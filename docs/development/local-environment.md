@@ -83,8 +83,30 @@ no certificate files, privileged port (443) or `sysctl` change
 remediation plan replaced the earlier plan to bind port 443. The only local requirement is that
 `127.0.0.1` accepts connections, which every standard loopback configuration does.
 
-After step R0.3 adds the `e2e` test tag split, `./gradlew test` will run without the `e2e`-tagged
-tests and a separate task will run them. Until then every test runs in `./gradlew test`.
+## `test` versus `check`
+
+- `./gradlew test` runs every test except the `e2e`-tagged ones. Use it for the fast loop.
+- `./gradlew e2eTest` runs only the `e2e`-tagged tests (they use the TLS receiver and Docker).
+- `./gradlew check` runs both, plus formatting and import checks. Run it before you report a
+  change as verified; `test` alone is not the full suite.
+
+Both test tasks fail when a test is skipped or when fewer tests ran than the task's floor (see
+"CI gates" in [`docs/testing.md`](../testing.md)). Totals are printed at the end of each task, for
+example `test: ran N tests (0 skipped, 0 failed or errored) ...`.
+
+## Repository checks without Gradle
+
+CI runs these before the Gradle build. They need only Python 3.11 or later (standard library) and
+run from the repository root:
+
+```bash
+python3 scripts/check-docs-placeholders.py   # unfilled template tokens, TODO markers, personal paths
+python3 scripts/check-stack-versions.py      # documented versions against the build's pins
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+Both scripts accept `--root <directory>` to check another checkout or an exported ref, for example
+`git archive main | tar -x -C "$dir"`.
 
 ## Dependency-Check needs `NVD_API_KEY`
 

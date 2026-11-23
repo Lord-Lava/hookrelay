@@ -152,8 +152,50 @@ receiver is running.
 ## Tags
 
 `Tags.E2E` (`"e2e"`) marks tests that need the loopback TLS receiver and Docker-backed
-infrastructure end to end. R0.3 wires a dedicated Gradle task for the tag. Until then, tagged tests
-run in `./gradlew test`.
+infrastructure end to end. All tests live in the one `test` source set; the tag decides which
+Gradle task runs them:
+
+| Task | Runs | Floor |
+|---|---|---|
+| `./gradlew test` | every test except `@Tag(Tags.E2E)` (the fast loop) | at least 250 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 1 test |
+| `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
+
+`./gradlew test` alone does not run the end-to-end suite. Run `./gradlew check` before you report
+a change as verified.
+
+## CI gates
+
+These conditions fail the build locally and in CI (`.github/workflows/verify.yml`):
+
+- **A skipped test.** After each test task, the build reads the task's JUnit XML files
+  (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
+  (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
+- **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 1). A task that ran fewer tests fails with
+  `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not exact counts.
+  Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
+  `./gradlew test --tests 'com.hookrelay.delivery.*'`) waives only the floor for that task; the
+  skipped-test gate still applies.
+- **No tests discovered.** `failOnNoDiscoveredTests` is set on every test task.
+- **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
+  template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
+  expressions, to-do and fix-me markers, personal home-directory paths and filler text in the
+  README files, `AGENTS.md`, `CONTRIBUTING.md`, `HOOKRELAY_OVERVIEW.md` and `docs/**/*.md`; the
+  script's docstring lists the exact rules. Fenced code blocks and HTML comments are ignored. A
+  line that must keep such text carries `<!-- docs-lint: allow -->`; use it rarely and explain
+  why next to it. The remediation master plan, which no step may modify, quotes these patterns
+  and is exempt from the path, template-expression and marker rules only (`RULE_EXEMPTIONS` in
+  the script).
+- **Stack-version drift.** `python3 scripts/check-stack-versions.py` compares the
+  `AGENTS.md` section 2 table and `docs/stack-versions.md` with the versions the build pins and
+  fails on any difference, on disagreeing copies of one pin (for example two image tags), and on a
+  pin that has no `docs/stack-versions.md` row.
+
+CI runs both scripts before Gradle and their unit tests with
+`python3 -m unittest discover -s scripts -p 'test_*.py'`. Every run uploads the JUnit XML of both
+test tasks as the `junit-xml` artifact (kept 14 days), so test totals in a verification record can
+be checked against the artifact.
 
 ## Rules for new tests
 
