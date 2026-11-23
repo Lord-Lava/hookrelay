@@ -1,5 +1,14 @@
 # HookRelay
 
+> **Status (2026-11-23): not production-ready.** An independent audit of commit `6c31087`
+> ([`docs/PRODUCTION_READINESS_AUDIT.md`](docs/PRODUCTION_READINESS_AUDIT.md)) rated the service
+> NOT READY. The outbound delivery engine is switched off by default
+> (`hookrelay.delivery.dispatcher.enabled` defaults to `false`) and has not yet delivered a
+> webhook through its production code path. Remediation follows
+> [`docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md`](docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md).
+> Where other statements in this README conflict with the audit, the audit is authoritative until
+> the documentation is rewritten.
+
 A production-oriented starter for a multi-tenant webhook delivery platform.
 
 ## Current stack baseline
@@ -97,7 +106,6 @@ Services:
 |---|---|
 | Backend | http://localhost:8080 |
 | Health | http://localhost:8080/actuator/health |
-| Metrics | http://localhost:8080/actuator/metrics |
 | PostgreSQL | localhost:5432 |
 | RabbitMQ AMQP | localhost:5672 |
 | RabbitMQ management | http://localhost:15672 |
