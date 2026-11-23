@@ -76,6 +76,11 @@ hookrelay:
     lease-seconds: 30
     confirm-timeout-seconds: 5
     max-publish-backoff-seconds: 60
+  delivery:
+    dispatcher:
+      # Operator switch for outbound delivery. When true, startup fails unless
+      # hookrelay.signing.encryption-key (SIGNING_ENCRYPTION_KEY) is configured.
+      enabled: ${DELIVERY_DISPATCHER_ENABLED:false}
   events:
     max-payload-bytes: 262144
   http:

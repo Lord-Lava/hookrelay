@@ -11,9 +11,8 @@ import org.springframework.test.context.DynamicPropertySource;
  * consumption and the delivery dispatcher are enabled with short intervals, and a {@link
  * TlsReceiver} listens on {@code 127.0.0.1} (ephemeral port) for the duration of the class.
  *
- * <p>First consumer: R1.1 ({@code DispatcherEnabledContextIntegrationTest}). On the R0.2 baseline a
- * dispatcher-enabled context cannot start (audit H-01: no {@code WebhookSigner} bean), so no test
- * extends this class yet.
+ * <p>First consumer: {@code DispatcherEnabledContextIntegrationTest} (R1.1), which proves the
+ * dispatcher-enabled context starts with one definition per delivery component.
  *
  * <p>Registering a receiver endpoint (ruling X-01): create it through {@code
  * EndpointService.createEndpoint} with {@link #receiverUrl(String)} (the canonical URL has no

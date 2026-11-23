@@ -4,6 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.delivery.application.DeliveryDispatcher;
+import com.hookrelay.delivery.application.DeliveryDispatcherStartupValidator;
+import com.hookrelay.delivery.application.DeliveryWorker;
+import com.hookrelay.delivery.repository.DeliveryStore;
+import com.hookrelay.delivery.signing.WebhookSigner;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
@@ -21,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ssl.SslBundles;
+import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
@@ -41,6 +47,7 @@ class HarnessContextIntegrationTest extends AbstractHookRelayIntegrationTest {
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private SslBundles sslBundles;
   @Autowired private WebhookTransportProperties transportProperties;
+  @Autowired private ApplicationContext applicationContext;
 
   private UUID projectId;
 
@@ -122,5 +129,23 @@ class HarnessContextIntegrationTest extends AbstractHookRelayIntegrationTest {
     // Then
     assertThat(context).isNotNull();
     assertThat(transportProperties.sslBundle()).isEqualTo(WEBHOOK_TEST_SSL_BUNDLE);
+  }
+
+  // ==================== DISPATCHER SWITCH TESTS ====================
+
+  @Test
+  void givenDispatcherDisabled_whenContextStarts_thenNoDispatcherOrValidatorBeans() {
+    // Given: application-test.yml keeps hookrelay.delivery.dispatcher.enabled=false
+
+    // When: the context has started
+
+    // Then
+    assertThat(applicationContext.getBeanNamesForType(DeliveryDispatcher.class)).isEmpty();
+    assertThat(applicationContext.getBeanNamesForType(DeliveryWorker.class)).isEmpty();
+    assertThat(applicationContext.getBeanNamesForType(WebhookSigner.class)).isEmpty();
+    assertThat(applicationContext.getBeanNamesForType(DeliveryDispatcherStartupValidator.class))
+        .isEmpty();
+    assertThat(applicationContext.getBeanNamesForType(DeliveryStore.class))
+        .containsExactly("deliveryStore");
   }
 }
