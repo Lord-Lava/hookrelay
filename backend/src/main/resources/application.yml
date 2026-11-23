@@ -81,6 +81,21 @@ hookrelay:
       # Operator switch for outbound delivery. When true, startup fails unless
       # hookrelay.signing.encryption-key (SIGNING_ENCRYPTION_KEY) is configured.
       enabled: ${DELIVERY_DISPATCHER_ENABLED:false}
+    transport:
+      # Outbound webhook HTTP client (WebhookTransportProperties); the values are the record
+      # defaults. Use positive durations (zero disables a bound).
+      # TCP connect, and waiting for a pooled connection.
+      connect-timeout: 3s
+      # Socket read timeout while the TLS handshake runs.
+      handshake-timeout: 3s
+      # Socket read timeout for the HTTP exchange after the request is sent.
+      response-timeout: 5s
+      # Response-body bytes kept as a diagnostic preview (maximum 1048576).
+      max-response-body-bytes: 8192
+      max-connections: 16
+      max-connections-per-route: 4
+      # total-timeout (default 15s) is validated but not enforced yet; the per-attempt total
+      # deadline becomes effective with remediation step R3.1.
   events:
     max-payload-bytes: 262144
   http:

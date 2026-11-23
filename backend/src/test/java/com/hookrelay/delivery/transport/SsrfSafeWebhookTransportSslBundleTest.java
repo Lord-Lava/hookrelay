@@ -88,7 +88,7 @@ class SsrfSafeWebhookTransportSslBundleTest {
   }
 
   private static WebhookTransportProperties properties(String sslBundleName) {
-    return new WebhookTransportProperties(null, null, null, 0, 0, 0, sslBundleName);
+    return new WebhookTransportProperties(null, null, null, 0, 0, 0, sslBundleName, null);
   }
 
   private static SsrfSafeWebhookTransport transport(

@@ -7,8 +7,14 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
 /**
  * Configuration for the SSRF-safe outbound webhook transport.
  *
- * <p>All timeouts are enforced by the underlying HTTP client. The transport does not retain
- * response bodies beyond the configured byte cap.
+ * <p>All timeouts are enforced by the underlying HTTP client. {@code connectTimeout} bounds the TCP
+ * connect (and waiting for a pooled connection). {@code handshakeTimeout} is the socket read
+ * timeout while the TLS handshake runs (default 3 s). {@code responseTimeout} is the socket read
+ * timeout for the HTTP exchange once the request was sent. These are per-read bounds; {@code
+ * totalTimeout} is validated but not yet enforced, and a total request deadline arrives with step
+ * R3.1. A zero duration disables the corresponding bound (HttpClient semantics), so production
+ * configuration must use positive values. The transport does not retain response bodies beyond the
+ * configured byte cap.
  *
  * <p>{@code sslBundle} optionally names a Spring Boot SSL bundle ({@code spring.ssl.bundle.*})
  * whose trust material verifies receiver certificates. When it is absent or blank the JDK default
@@ -22,7 +28,8 @@ public record WebhookTransportProperties(
     int maxResponseBodyBytes,
     int maxConnections,
     int maxConnectionsPerRoute,
-    String sslBundle) {
+    String sslBundle,
+    Duration handshakeTimeout) {
 
   @ConstructorBinding
   public WebhookTransportProperties {
@@ -33,10 +40,12 @@ public record WebhookTransportProperties(
     maxConnections = maxConnections <= 0 ? 16 : maxConnections;
     maxConnectionsPerRoute = maxConnectionsPerRoute <= 0 ? 4 : maxConnectionsPerRoute;
     sslBundle = sslBundle == null || sslBundle.isBlank() ? null : sslBundle;
+    handshakeTimeout = handshakeTimeout == null ? Duration.ofSeconds(3) : handshakeTimeout;
 
     if (connectTimeout.isNegative()
         || responseTimeout.isNegative()
         || totalTimeout.isNegative()
+        || handshakeTimeout.isNegative()
         || maxResponseBodyBytes > 1048576
         || maxConnections < 1
         || maxConnectionsPerRoute < 1) {
@@ -44,7 +53,10 @@ public record WebhookTransportProperties(
     }
   }
 
-  /** Creates properties that use the JDK default trust store (no SSL bundle). */
+  /**
+   * Creates properties that use the JDK default trust store (no SSL bundle) and the default
+   * handshake timeout.
+   */
   public WebhookTransportProperties(
       Duration connectTimeout,
       Duration responseTimeout,
@@ -59,6 +71,7 @@ public record WebhookTransportProperties(
         maxResponseBodyBytes,
         maxConnections,
         maxConnectionsPerRoute,
+        null,
         null);
   }
 }

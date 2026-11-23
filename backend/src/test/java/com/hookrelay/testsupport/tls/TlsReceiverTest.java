@@ -80,6 +80,7 @@ class TlsReceiverTest {
     assertThat(response.statusCode()).isEqualTo(204);
     RecordedRequest recorded = receiver.awaitRequests(1, AWAIT).getFirst();
     assertThat(recorded.method()).isEqualTo("POST");
+    assertThat(recorded.requestTarget()).isEqualTo("/tenants/acme%2Fprod/hook?token=a%26b");
     assertThat(recorded.rawPath()).isEqualTo("/tenants/acme%2Fprod/hook");
     assertThat(recorded.rawQuery()).isEqualTo("token=a%26b");
     assertThat(recorded.firstHeader("Webhook-Id")).contains("msg_2Kq");

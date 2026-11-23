@@ -15,6 +15,8 @@ import java.util.TreeMap;
  * One request observed by the {@link TlsReceiver}.
  *
  * @param method HTTP method
+ * @param requestTarget request target exactly as it appeared in the request line (path and query,
+ *     byte for byte); unlike {@code rawPath} it is not re-parsed, so a leading {@code //} survives
  * @param rawPath request path exactly as sent (percent-encoding preserved)
  * @param rawQuery raw query string, or {@code null} when absent
  * @param headers request headers; names are case-insensitive
@@ -26,6 +28,7 @@ import java.util.TreeMap;
  */
 public record RecordedRequest(
     String method,
+    String requestTarget,
     String rawPath,
     String rawQuery,
     Map<String, List<String>> headers,
@@ -64,6 +67,7 @@ public record RecordedRequest(
   public boolean equals(Object other) {
     return other instanceof RecordedRequest that
         && Objects.equals(method, that.method)
+        && Objects.equals(requestTarget, that.requestTarget)
         && Objects.equals(rawPath, that.rawPath)
         && Objects.equals(rawQuery, that.rawQuery)
         && headers.equals(that.headers)
@@ -78,6 +82,7 @@ public record RecordedRequest(
   public int hashCode() {
     return Objects.hash(
         method,
+        requestTarget,
         rawPath,
         rawQuery,
         headers,
@@ -93,8 +98,7 @@ public record RecordedRequest(
     return "RecordedRequest["
         + method
         + " "
-        + rawPath
-        + (rawQuery == null ? "" : "?" + rawQuery)
+        + requestTarget
         + ", bodyBytes="
         + body.length
         + ", sniNames="

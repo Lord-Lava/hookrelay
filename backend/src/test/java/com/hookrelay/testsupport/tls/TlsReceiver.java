@@ -198,6 +198,9 @@ public final class TlsReceiver implements AutoCloseable {
       requests.add(
           new RecordedRequest(
               exchange.getRequestMethod(),
+              // The server builds the URI with new URI(requestTarget); toString() returns that
+              // string unchanged, whereas getRawPath() would treat a leading "//" as an authority.
+              exchange.getRequestURI().toString(),
               exchange.getRequestURI().getRawPath(),
               exchange.getRequestURI().getRawQuery(),
               exchange.getRequestHeaders(),
