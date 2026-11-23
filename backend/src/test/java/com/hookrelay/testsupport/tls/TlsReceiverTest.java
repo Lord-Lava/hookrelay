@@ -81,6 +81,7 @@ class TlsReceiverTest {
     RecordedRequest recorded = receiver.awaitRequests(1, AWAIT).getFirst();
     assertThat(recorded.method()).isEqualTo("POST");
     assertThat(recorded.requestTarget()).isEqualTo("/tenants/acme%2Fprod/hook?token=a%26b");
+    assertThat(recorded.httpVersion()).isEqualTo("HTTP/1.1");
     assertThat(recorded.rawPath()).isEqualTo("/tenants/acme%2Fprod/hook");
     assertThat(recorded.rawQuery()).isEqualTo("token=a%26b");
     assertThat(recorded.firstHeader("Webhook-Id")).contains("msg_2Kq");
@@ -143,6 +144,27 @@ class TlsReceiverTest {
     assertThat(received).isEqualTo(body);
     int pauses = body.length / chunk - 1;
     assertThat(elapsed).isGreaterThanOrEqualTo(delay.multipliedBy(pauses));
+  }
+
+  @Test
+  void givenPathScripts_whenRequestsArriveForSeveralPaths_thenEachPathIsAnsweredFromItsOwnScript()
+      throws Exception {
+    // Given
+    receiver.script("/gone").defaultResponse(ScriptedResponse.status(410));
+    receiver.script("/hook").enqueue(ScriptedResponse.status(503));
+    receiver.script().defaultResponse(ScriptedResponse.status(202));
+
+    // When
+    List<Integer> statuses =
+        List.of(
+            post("/gone?attempt=1"), post("/hook"), post("/hook"), post("/other"), post("/gone"));
+
+    // Then
+    assertThat(statuses).containsExactly(410, 503, 204, 202, 410);
+    assertThat(receiver.script("/gone")).isSameAs(receiver.script("/gone"));
+    assertThat(receiver.requests())
+        .extracting(RecordedRequest::requestTarget)
+        .containsExactly("/gone?attempt=1", "/hook", "/hook", "/other", "/gone");
   }
 
   @Test
@@ -285,6 +307,16 @@ class TlsReceiverTest {
               new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
       return reader.readLine();
     }
+  }
+
+  /** Posts {@code {}} to {@code target} on the loopback URL and returns the status code. */
+  private int post(String target) throws IOException, InterruptedException {
+    HttpRequest request =
+        HttpRequest.newBuilder(URI.create(receiver.loopbackUrl(target)))
+            .timeout(AWAIT)
+            .POST(HttpRequest.BodyPublishers.ofString("{}"))
+            .build();
+    return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
   }
 
   private static InetAddress loopback() {

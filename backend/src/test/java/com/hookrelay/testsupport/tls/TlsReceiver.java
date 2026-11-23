@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -51,9 +52,10 @@ import javax.net.ssl.StandardConstants;
  * {@code 127.0.0.1}.
  *
  * <p>Only TLS 1.3 and 1.2 are offered. A recording {@link SNIMatcher} captures the server names of
- * every handshake. Each request is recorded ({@link RecordedRequest}) before it is answered from
- * the {@link ReceiverScript}. Handlers run on virtual threads, so slow-drip and header-delay
- * replies do not block other requests; {@link #close()} wakes every delayed handler.
+ * every handshake. Each request is recorded ({@link RecordedRequest}) before it is answered from a
+ * {@link ReceiverScript}: the script of its path ({@link #script(String)}) if one was requested,
+ * otherwise the receiver-wide {@link #script()}. Handlers run on virtual threads, so slow-drip and
+ * header-delay replies do not block other requests; {@link #close()} wakes every delayed handler.
  */
 public final class TlsReceiver implements AutoCloseable {
 
@@ -68,6 +70,7 @@ public final class TlsReceiver implements AutoCloseable {
   private final ExecutorService executor;
   private final int port;
   private final ReceiverScript script = new ReceiverScript();
+  private final Map<String, ReceiverScript> pathScripts = new ConcurrentHashMap<>();
   private final List<RecordedRequest> requests = new CopyOnWriteArrayList<>();
   private final List<String> handshakeServerNames = new CopyOnWriteArrayList<>();
   private final CountDownLatch closed = new CountDownLatch(1);
@@ -144,9 +147,19 @@ public final class TlsReceiver implements AutoCloseable {
     return "https://" + IPV4_LOOPBACK.getHostAddress() + ":" + port + requirePath(path);
   }
 
-  /** The script that answers requests. */
+  /** The script that answers every request whose path has no script of its own. */
   public ReceiverScript script() {
     return script;
+  }
+
+  /**
+   * The script that answers requests for {@code path}, created on first use. A request matches when
+   * its request target without the query ({@code ?...}) equals {@code path} byte for byte; other
+   * requests use {@link #script()}. Path scripts let tests give each endpoint its own replies while
+   * several deliveries run concurrently.
+   */
+  public ReceiverScript script(String path) {
+    return pathScripts.computeIfAbsent(requirePath(path), ignored -> new ReceiverScript());
   }
 
   /** Snapshot of the requests recorded so far, in arrival order. */
@@ -195,12 +208,14 @@ public final class TlsReceiver implements AutoCloseable {
     try (exchange) {
       byte[] body = readCapped(exchange.getRequestBody());
       SSLSession session = ((HttpsExchange) exchange).getSSLSession();
+      // The server builds the URI with new URI(requestTarget); toString() returns that string
+      // unchanged, whereas getRawPath() would treat a leading "//" as an authority.
+      String requestTarget = exchange.getRequestURI().toString();
       requests.add(
           new RecordedRequest(
               exchange.getRequestMethod(),
-              // The server builds the URI with new URI(requestTarget); toString() returns that
-              // string unchanged, whereas getRawPath() would treat a leading "//" as an authority.
-              exchange.getRequestURI().toString(),
+              requestTarget,
+              exchange.getProtocol(),
               exchange.getRequestURI().getRawPath(),
               exchange.getRequestURI().getRawQuery(),
               exchange.getRequestHeaders(),
@@ -209,8 +224,14 @@ public final class TlsReceiver implements AutoCloseable {
               requestedServerNames(session),
               session.getProtocol(),
               exchange.getRemoteAddress()));
-      respond(exchange, script.next());
+      respond(exchange, scriptFor(requestTarget).next());
     }
+  }
+
+  private ReceiverScript scriptFor(String requestTarget) {
+    int query = requestTarget.indexOf('?');
+    String path = query < 0 ? requestTarget : requestTarget.substring(0, query);
+    return pathScripts.getOrDefault(path, script);
   }
 
   private void respond(HttpExchange exchange, ScriptedResponse response) throws IOException {

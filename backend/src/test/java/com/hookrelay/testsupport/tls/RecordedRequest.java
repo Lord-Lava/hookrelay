@@ -17,6 +17,7 @@ import java.util.TreeMap;
  * @param method HTTP method
  * @param requestTarget request target exactly as it appeared in the request line (path and query,
  *     byte for byte); unlike {@code rawPath} it is not re-parsed, so a leading {@code //} survives
+ * @param httpVersion protocol version from the request line, for example {@code HTTP/1.1}
  * @param rawPath request path exactly as sent (percent-encoding preserved)
  * @param rawQuery raw query string, or {@code null} when absent
  * @param headers request headers; names are case-insensitive
@@ -29,6 +30,7 @@ import java.util.TreeMap;
 public record RecordedRequest(
     String method,
     String requestTarget,
+    String httpVersion,
     String rawPath,
     String rawQuery,
     Map<String, List<String>> headers,
@@ -68,6 +70,7 @@ public record RecordedRequest(
     return other instanceof RecordedRequest that
         && Objects.equals(method, that.method)
         && Objects.equals(requestTarget, that.requestTarget)
+        && Objects.equals(httpVersion, that.httpVersion)
         && Objects.equals(rawPath, that.rawPath)
         && Objects.equals(rawQuery, that.rawQuery)
         && headers.equals(that.headers)
@@ -83,6 +86,7 @@ public record RecordedRequest(
     return Objects.hash(
         method,
         requestTarget,
+        httpVersion,
         rawPath,
         rawQuery,
         headers,
@@ -99,6 +103,8 @@ public record RecordedRequest(
         + method
         + " "
         + requestTarget
+        + " "
+        + httpVersion
         + ", bodyBytes="
         + body.length
         + ", sniNames="
