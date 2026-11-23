@@ -124,6 +124,9 @@ VALUES ('{uuid.uuid4()}','{project_b}','Verification B','verifybb','{hashlib.sha
             status, _, accepted = request('POST', '/v1/events', key_a, {'eventType':'test.compose','data':{'synthetic':True}})
             assert status == 202
             if args.fanout:
+                # The Compose stack has no webhook receiver, so this smoke stops at a committed
+                # PENDING delivery. Executed delivery is proven by the backend's
+                # EndToEndDeliveryIntegrationTest; remediation step R7.3 adds a receiver here.
                 event_id = str(uuid.UUID(accepted['eventId']))
                 endpoint_id = str(uuid.UUID(endpoint['id']))
                 query = f"""SELECT count(*) FROM event_fanouts f

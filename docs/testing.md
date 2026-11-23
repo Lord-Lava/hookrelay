@@ -16,7 +16,7 @@ All commands run from `backend/`. `./gradlew check` needs Docker (Testcontainers
 | Store/SQL | real PostgreSQL through `SharedContainers`, no Spring | `DeliveryStoreIntegrationTest`, `SchemaUpgradeIntegrationTest` |
 | Spring integration | `extends AbstractHookRelayIntegrationTest` | `EndpointControllerIntegrationTest`, `FanoutIntegrationTest` |
 | HTTP | the Spring base plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` on the class | `HttpSecurityIntegrationTest` |
-| Delivery engine end to end | `extends AbstractDispatcherEnabledIntegrationTest` (first consumer: R1.1) | none yet |
+| Delivery engine end to end | `extends AbstractDispatcherEnabledIntegrationTest`, `@Tag(Tags.E2E)`, plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` to ingest over HTTP | `EndToEndDeliveryIntegrationTest` |
 
 Behaviour that depends on SQL, locking, broker acknowledgements, sockets or TLS is proven against
 real infrastructure, never against mocks of the component under test.
@@ -74,6 +74,14 @@ fan-out (reviewed rollout, cutoff 2000-01-01) and the delivery dispatcher (polli
 starts and has one bean definition per delivery component. It also proves that a blank signing
 key aborts startup.
 
+`EndToEndDeliveryIntegrationTest` (R1.4, tag `e2e`) is the executed proof of the delivery pipeline.
+It ingests events with a real `POST /v1/events` and lets the scheduled outbox publisher, the fan-out
+consumer, the dispatcher, the worker and the transport deliver them to the receiver over real TLS.
+It verifies each signature with its own JDK implementation of
+[`receiving-webhooks.md`](receiving-webhooks.md), never with the production signer. Each scenario
+seeds its own project and gives its receiver path its own script, so scenarios cannot answer each
+other's requests.
+
 ### Test profile (`src/test/resources/application-test.yml`)
 
 The profile holds static, infrastructure-independent defaults: the synthetic all-zero signing key,
@@ -116,11 +124,15 @@ password per run, which is passed to `keytool` through the environment.
 privileged port and no `sysctl` are needed on any platform, and a bind failure throws instead of
 skipping the test. It offers TLS 1.3 and 1.2 only, records SNI per handshake, runs handlers on
 virtual threads, and records every request as a `RecordedRequest`: method, the request target
-exactly as it appeared in the request line, raw path and raw query (percent-encoding preserved),
+exactly as it appeared in the request line, the HTTP version from the request line (for example
+`HTTP/1.1`), raw path and raw query (percent-encoding preserved),
 case-insensitive headers, body (capped at 1 MiB), receive time, SNI names, TLS protocol and the
 client's remote address. Assert on `requestTarget` when the exact bytes matter: `rawPath` comes
 from re-parsing the target, which reads a leading `//` as an authority. Responses come from a
-`ReceiverScript` (first in, first out, then a default `204`). `ScriptedResponse` factories cover
+`ReceiverScript` (first in, first out, then a default `204`). `script()` answers every path;
+`script(path)` gives one path its own script, matched against the request target without its
+query, so several endpoints can get different replies at the same time. `ScriptedResponse`
+factories cover
 these cases:
 `ok()`, `status(int)`, `retryAfterSeconds(int)`, `redirect(location)`,
 `slowDrip(body, chunk, delay)`, `oversized(bytes)`, `dropConnection()`, and
@@ -162,7 +174,7 @@ Gradle task runs them:
 | Task | Runs | Floor |
 |---|---|---|
 | `./gradlew test` | every test except `@Tag(Tags.E2E)` (the fast loop) | at least 250 tests |
-| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 1 test |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 5 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 
 `./gradlew test` alone does not run the end-to-end suite. Run `./gradlew check` before you report
@@ -176,7 +188,7 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 1). A task that ran fewer tests fails with
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 5). A task that ran fewer tests fails with
   `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
   `./gradlew test --tests 'com.hookrelay.delivery.*'`) waives only the floor for that task; the

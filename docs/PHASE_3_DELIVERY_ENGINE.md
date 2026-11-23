@@ -186,7 +186,35 @@ key is still accepted at startup; endpoint creation and secret rotation then fai
 - `response_body` is not captured by default (NULL); diagnostic capture is opt-in and bounded.
 - Endpoint disable pauses queued work; re-enable resumes without resetting budgets.
 
-## 10. Files affected
+## 10. Executed end-to-end verification
+
+`backend/src/test/java/com/hookrelay/delivery/EndToEndDeliveryIntegrationTest.java` is the
+executed proof of the delivery pipeline described above. It is tagged `e2e` and runs in the
+`e2eTest` task, which `./gradlew check` depends on. The test boots the application with outbox
+scheduling, fan-out and the dispatcher enabled against Testcontainers PostgreSQL and RabbitMQ,
+ingests events with a real `POST /v1/events`, and lets the scheduled outbox publisher, the
+RabbitMQ fan-out consumer, the dispatcher, the worker and the SSRF-safe transport deliver them
+over real TLS to an in-process loopback receiver. Nothing in the pipeline is mocked. The only
+test seams are the test DNS resolver, the loopback receiver address policy and the test trust
+bundle described in [`testing.md`](testing.md).
+
+| Scenario | Proven outcome |
+|---|---|
+| Receiver answers `200` | `DELIVERED` within 30 s of ingestion; one `SUCCEEDED` attempt with HTTP 200 and no error code; cycle 0 terminal `DELIVERED`; outbox row `PUBLISHED`; fan-out recipient count 1. The captured request is `POST /hook HTTP/1.1` with `Host` and SNI `receiver.test`, `Content-Type: application/json`, `webhook-id` equal to the delivery id, a fresh `webhook-timestamp` and one `v1` signature; its body is the frozen fan-out body. |
+| Two endpoints, one event | Each delivery's signature verifies with its own endpoint's secret and fails with the other's. |
+| Receiver answers `410` | `DEAD_LETTERED` with `HTTP_4XX` after exactly one `PERMANENT_FAILURE` attempt and one request. |
+| Receiver answers `503`, then `200` | `RETRY_SCHEDULED` with `HTTP_5XX` and a persisted `next_attempt_at`, then `DELIVERED` on attempt 2; both requests carry the same `webhook-id` and body. |
+
+The test verifies every signature with its own JDK HMAC-SHA256 code written from
+[`receiving-webhooks.md`](receiving-webhooks.md) sections 4 and 5, never with the production
+signer. Run against the code before remediation step R1.2, the same test fails: every delivery is
+dead-lettered with `TLS_FAILURE` (audit finding C-01).
+
+The Compose smoke test (`scripts/verify-compose.py --fanout`) still stops at a committed `PENDING`
+delivery because the Compose stack has no receiver. Remediation step R7.3 adds a receiver
+container to it.
+
+## 11. Files affected
 
 - `backend/src/main/java/com/hookrelay/delivery/application/DeliveryWorker.java` — failure
   classification, duration measurement, Retry-After overflow safety
@@ -200,3 +228,6 @@ key is still accepted at startup; endpoint creation and secret rotation then fai
   HTTP 500→200, 429→200, 400→dead-letter, timeout integration tests
 - `backend/src/test/java/com/hookrelay/delivery/repository/DeliveryStoreIntegrationTest.java` —
   horizon expiry, DLQ state, duplicate terminalization, restart recovery, attempt history
+- `backend/src/test/java/com/hookrelay/delivery/EndToEndDeliveryIntegrationTest.java` — executed
+  end-to-end delivery over real PostgreSQL, RabbitMQ and TLS with independent signature checks
+  (section 10)
