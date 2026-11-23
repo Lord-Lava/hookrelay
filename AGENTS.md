@@ -45,7 +45,7 @@ The project currently targets the following baseline. Treat it as the **approved
 | Spotless | 8.11.0 | Latest Gradle formatting plugin release on 2026-11-13. |
 | google-java-format | 2.0.0 | Latest formatter release compatible with Java 25 (1.37.0 threw InvocationTargetException on the Java 25 toolchain). |
 | OWASP Dependency-Check | 13.0.0 | Latest Gradle SCA plugin release on 2026-11-13. |
-| CycloneDX Gradle plugin | 3.5.1 | Latest plugin release on 2026-11-13. |
+| CycloneDX Gradle plugin | 3.6.1 | Pinned in `backend/gradle/libs.versions.toml`; `scripts/check-stack-versions.py` keeps this table in step with the build. |
 | PostgreSQL | 18.7 | Latest 18.x security/bugfix patch on 2026-11-13. |
 | RabbitMQ | 4.4.0 | Latest stable RabbitMQ release on 2026-11-13. |
 | Node.js (planned) | 26.13.0 LTS | Pin when the frontend is scaffolded. |

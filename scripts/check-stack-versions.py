@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Fail when the documented stack versions drift from the versions the build actually pins.
+
+Audit finding L-22: docs/stack-versions.md and AGENTS.md section 2 stated versions the build no
+longer used. This check reads every machine-readable pin, requires all occurrences of one pin to
+agree, and compares each documented row of the AGENTS.md section 2 table and the
+docs/stack-versions.md tables with it. A documented version without a machine source fails, and
+a machine pin without a docs/stack-versions.md row fails, so new pins must be documented.
+Next.js is planned and has no machine source yet; its rows are skipped.
+
+Prints a table; exit status 1 on any mismatch. Standard library only (Python 3.11+).
+"""
+import argparse
+import re
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+AGENTS = 'AGENTS.md'
+STACK_VERSIONS = 'docs/stack-versions.md'
+
+# Documented row label (lowercase, without "(planned)") -> canonical label.
+LABEL_ALIASES = {
+    'java': 'Java',
+    'spring boot': 'Spring Boot',
+    'gradle': 'Gradle',
+    'gradle wrapper': 'Gradle',
+    'spring framework': 'Spring Framework',
+    'spring amqp': 'Spring AMQP',
+    'jackson': 'Jackson',
+    'flyway': 'Flyway',
+    'micrometer': 'Micrometer',
+    'postgresql jdbc': 'PostgreSQL JDBC',
+    'spotless': 'Spotless',
+    'spotless gradle plugin': 'Spotless',
+    'google-java-format': 'google-java-format',
+    'owasp dependency-check': 'OWASP Dependency-Check',
+    'owasp dependency-check gradle plugin': 'OWASP Dependency-Check',
+    'cyclonedx': 'CycloneDX',
+    'cyclonedx gradle plugin': 'CycloneDX',
+    'postgresql': 'PostgreSQL',
+    'rabbitmq': 'RabbitMQ',
+    'node.js': 'Node.js',
+    'testcontainers': 'Testcontainers',
+    'lombok': 'Lombok',
+    'rabbitmq amqp client': 'RabbitMQ AMQP client',
+    'apache httpclient 5': 'Apache HttpClient 5',
+    'trivy': 'Trivy',
+}
+SKIPPED_LABELS = {'next.js'}
+
+# libs.versions.toml [versions] key -> canonical label. An unmapped key is a failure.
+CATALOG_VERSIONS = {
+    'spring-boot': 'Spring Boot',
+    'spotless': 'Spotless',
+    'google-java-format': 'google-java-format',
+    'owasp-dependency-check': 'OWASP Dependency-Check',
+    'cyclonedx': 'CycloneDX',
+    'lombok': 'Lombok',
+    'rabbitmqAmqpClient': 'RabbitMQ AMQP client',
+    'apacheHttpClient5': 'Apache HttpClient 5',
+}
+LOCKFILE_COORDINATES = {
+    'org.springframework:spring-core': 'Spring Framework',
+    'org.springframework.amqp:spring-rabbit': 'Spring AMQP',
+    'tools.jackson.core:jackson-databind': 'Jackson',
+    'org.flywaydb:flyway-core': 'Flyway',
+    'io.micrometer:micrometer-core': 'Micrometer',
+    'org.postgresql:postgresql': 'PostgreSQL JDBC',
+    'org.testcontainers:testcontainers': 'Testcontainers',
+    'org.projectlombok:lombok': 'Lombok',
+    'com.rabbitmq:amqp-client': 'RabbitMQ AMQP client',
+    'org.apache.httpcomponents.client5:httpclient5': 'Apache HttpClient 5',
+}
+IMAGE_SOURCES = (
+    'docker-compose.yml',
+    'scripts/verify-compose.py',
+    'backend/src/test/java/com/hookrelay/testsupport/containers/SharedContainers.java',
+)
+# (relative file, label, regex with one group). Every pattern must match at least once.
+TEXT_SOURCES = (
+    ('backend/gradle/wrapper/gradle-wrapper.properties', 'Gradle',
+     r'^distributionUrl=.*/gradle-([0-9][^-/]*)-(?:bin|all)\.zip$'),
+    ('backend/generate-wrapper.sh', 'Gradle', r'^GRADLE_VERSION="([^"]+)"'),
+    ('backend/Dockerfile', 'Java', r'eclipse-temurin:([0-9][0-9._+]*)-(?:jdk|jre)'),
+    ('.github/workflows/verify.yml', 'Java', r"java-version:\s*'([^']+)'"),
+    ('.github/workflows/verify.yml', 'Node.js', r"node-version:\s*'([^']+)'"),
+    ('.github/workflows/verify.yml', 'Trivy', r'trivy-\$\{\{ runner\.os \}\}-([0-9][0-9.]*)-'),
+    ('scripts/scan-containers.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+) + tuple(
+    (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
+    for path in IMAGE_SOURCES
+    for label, image in (('PostgreSQL', 'postgres'), ('RabbitMQ', 'rabbitmq'))
+)
+
+VERSION = re.compile(r'[0-9]+(?:\.[0-9]+)+(?:\+[0-9]+)?')
+
+
+@dataclass(frozen=True)
+class Observation:
+    label: str
+    value: str
+    source: str
+
+
+@dataclass(frozen=True)
+class DocumentedRow:
+    label: str
+    value: str
+    source: str
+
+
+def normalise(text):
+    """Return the first dotted version in text; Temurin's 25.0.5_8 equals 25.0.5+8."""
+    match = VERSION.search(text.replace('_', '+'))
+    return match.group(0) if match else None
+
+
+def machine_observations(root):
+    """Return (observations, errors) read from the build's machine-readable sources."""
+    observations, errors = [], []
+
+    def read(relative):
+        path = root / relative
+        if not path.is_file():
+            errors.append(f'machine source missing: {relative}')
+            return None
+        return path.read_text(encoding='utf-8')
+
+    catalog = read('backend/gradle/libs.versions.toml')
+    if catalog is not None:
+        for key, value in tomllib.loads(catalog).get('versions', {}).items():
+            label = CATALOG_VERSIONS.get(key)
+            if label is None:
+                errors.append(f'catalog version "{key}" = "{value}" has no documented label; '
+                              f'add it to {STACK_VERSIONS} and to this check')
+            else:
+                observations.append(Observation(label, str(value), f'libs.versions.toml:{key}'))
+
+    lockfile = read('backend/gradle.lockfile')
+    if lockfile is not None:
+        found = set()
+        for number, line in enumerate(lockfile.splitlines(), start=1):
+            coordinate, _, version = line.partition('=')[0].rpartition(':')
+            label = LOCKFILE_COORDINATES.get(coordinate)
+            if label:
+                found.add(coordinate)
+                observations.append(Observation(label, version, f'gradle.lockfile:{number}'))
+        errors.extend(f'gradle.lockfile has no entry for {coordinate}'
+                      for coordinate in LOCKFILE_COORDINATES if coordinate not in found)
+
+    for relative, label, pattern in TEXT_SOURCES:
+        text = read(relative)
+        if text is None:
+            continue
+        matches = [(text.count('\n', 0, m.start()) + 1, m.group(1))
+                   for m in re.finditer(pattern, text, re.MULTILINE)]
+        if not matches:
+            errors.append(f'{relative}: no {label} version found')
+        observations.extend(Observation(label, value, f'{relative}:{line}')
+                            for line, value in matches)
+    # Missing files are reported once even when several patterns read them.
+    return observations, list(dict.fromkeys(errors))
+
+
+def table_rows(lines):
+    """Yield (line_number, cells) for markdown table body rows (header and separator skipped)."""
+    previous = None
+    for number, line in lines:
+        stripped = line.strip()
+        if not (stripped.startswith('|') and stripped.endswith('|')):
+            if previous is not None:
+                yield previous
+            previous = None
+            continue
+        cells = [cell.strip() for cell in stripped.strip('|').split('|')]
+        if all(set(cell) <= set(':- ') for cell in cells):
+            previous = None  # the pending row was the header
+            continue
+        if previous is not None:
+            yield previous
+        previous = (number, cells)
+    if previous is not None:
+        yield previous
+
+
+def documented_rows(root, relative, section=None):
+    """Return (rows, errors) for the tables of a document, or of one '## <section>' section."""
+    path = root / relative
+    if not path.is_file():
+        return [], [f'documentation missing: {relative}']
+    lines = list(enumerate(path.read_text(encoding='utf-8').splitlines(), start=1))
+    if section is not None:
+        start = next((i for i, (_, line) in enumerate(lines)
+                      if re.match(rf'^##\s+{re.escape(section)}(?:\s|$)', line)), None)
+        if start is None:
+            return [], [f'{relative}: section "## {section}" not found']
+        end = next((i for i in range(start + 1, len(lines))
+                    if re.match(r'^##\s', lines[i][1])), len(lines))
+        lines = lines[start + 1:end]
+    rows, errors = [], []
+    for number, cells in table_rows(lines):
+        if len(cells) < 2:
+            continue
+        label_text = re.sub(r'[`*]', '', cells[0]).strip()
+        key = re.sub(r'\s*\(planned\)\s*', ' ', label_text).strip().lower()
+        if key in SKIPPED_LABELS:
+            continue
+        value = normalise(cells[1])
+        label = LABEL_ALIASES.get(key)
+        source = f'{relative}:{number}'
+        if label is None:
+            if value is not None:
+                errors.append(f'{source}: documented "{label_text}" {value} has no machine source')
+            continue
+        if value is None:
+            errors.append(f'{source}: row "{label_text}" states no version')
+            continue
+        rows.append(DocumentedRow(label, value, source))
+    return rows, errors
+
+
+def check(root):
+    """Return (report_lines, failures) for the repository at root."""
+    root = Path(root)
+    observations, failures = machine_observations(root)
+    machine = {}
+    for observation in observations:
+        machine.setdefault(observation.label, []).append(observation)
+    expected = {}
+    for label, items in sorted(machine.items()):
+        # Occurrences must agree exactly, except Temurin's '_' spelling of the '+' build separator.
+        values = sorted({item.value.replace('_', '+') for item in items})
+        if len(values) > 1:
+            detail = ', '.join(f'{item.source}={item.value}' for item in items)
+            failures.append(f'{label}: machine sources disagree: {detail}')
+        versions = {normalise(value) for value in values}
+        if len(versions) == 1 and None not in versions:
+            expected[label] = versions.pop()
+
+    rows, errors = documented_rows(root, AGENTS, section='2.')
+    failures.extend(errors)
+    stack_rows, errors = documented_rows(root, STACK_VERSIONS)
+    failures.extend(errors)
+    rows.extend(stack_rows)
+
+    report = ['Machine pins:']
+    report.extend(f'  {label:<24} {", ".join(sorted({item.value for item in items}))} '
+                  f'({", ".join(item.source for item in items)})'
+                  for label, items in sorted(machine.items()))
+    report.append('')
+    report.append(f'{"Label":<24} {"Documented":<12} {"Machine":<12} {"Status":<8} Row')
+    for row in rows:
+        actual = expected.get(row.label)
+        if row.label not in machine:
+            status = 'NO-PIN'
+            failures.append(f'{row.source}: {row.label} {row.value} has no machine source')
+        elif actual is None:
+            status = 'CONFLICT'
+        elif actual != row.value:
+            status = 'DRIFT'
+            failures.append(f'{row.source}: {row.label} documented {row.value}, build uses {actual}')
+        else:
+            status = 'OK'
+        report.append(f'{row.label:<24} {row.value:<12} {actual or "-":<12} {status:<8} {row.source}')
+
+    documented_in_stack = {row.label for row in stack_rows}
+    for label in sorted(set(machine) - documented_in_stack):
+        failures.append(f'{label} {expected.get(label, "?")} is pinned by '
+                        f'{machine[label][0].source} but has no row in {STACK_VERSIONS}')
+    return report, failures
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--root', type=Path, default=DEFAULT_ROOT,
+                        help='repository root to check (default: the parent of scripts/)')
+    args = parser.parse_args(argv)
+    report, failures = check(args.root)
+    print('\n'.join(report))
+    for failure in failures:
+        print(f'FAIL: {failure}')
+    print(f'{"FAIL" if failures else "OK"}: {len(failures)} stack-version problems', file=sys.stderr)
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
