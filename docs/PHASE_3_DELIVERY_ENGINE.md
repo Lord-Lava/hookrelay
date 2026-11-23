@@ -55,9 +55,9 @@ worker uses that classification to apply the following policy:
 | Result                             | Behaviour                                    |
 |------------------------------------|----------------------------------------------|
 | HTTP 2xx                           | Success (`DELIVERED`)                        |
-| HTTP 408                           | Retry                                        |
-| HTTP 429                           | Retry; bounded `Retry-After` honored         |
-| HTTP 5xx                           | Retry                                        |
+| HTTP 408                           | Retry (`HTTP_408`)                           |
+| HTTP 429                           | Retry (`HTTP_429`); bounded `Retry-After` honored |
+| HTTP 5xx                           | Retry (`HTTP_5XX`)                           |
 | Connection timeout / network IO    | Retry                                        |
 | SSRF policy violation              | Permanent (`SSRF_REJECTED`) — not retried    |
 | DNS lookup timeout                 | Retry (`DNS_TIMEOUT`)                        |
@@ -66,14 +66,18 @@ worker uses that classification to apply the following policy:
 | DNS failure without a retry cause  | Permanent (`DNS_FAILURE`)                   |
 | Peer EOF during TLS handshake      | Retry (`TRANSPORT_FAILURE`)                  |
 | Other TLS failure (including trust or hostname) | Permanent (`TLS_FAILURE`)        |
-| Most other HTTP 4xx                | Permanent failure                            |
-| HTTP 3xx                           | Do not follow redirects; permanent failure   |
+| Other HTTP 4xx (and any other non-2xx status) | Permanent failure (`HTTP_4XX`)    |
+| HTTP 3xx                           | Not followed; permanent failure (`HTTP_3XX`) |
 | Max attempts exhausted             | Dead-letter (`DEAD_LETTERED`)                |
 | Retry horizon exceeded             | Dead-letter (`DEAD_LETTERED`)                |
 
 DNS failures without a recognized retryable cause, SSRF rejections, and TLS trust or
 hostname verification failures are permanent. Only a final 2xx
 response (including 202/204) marks a delivery delivered.
+
+The `HTTP_*` reason codes are recorded as the attempt's `error_code` and the delivery's
+`last_error_code`; a 2xx response has none. When the response body cannot be read, the outcome
+still follows the status code and the reason code is `RESPONSE_READ_FAILED`.
 
 <!-- /coderabbit-ai-generated:v1 -->
 

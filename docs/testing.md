@@ -115,10 +115,13 @@ password per run, which is passed to `keytool` through the environment.
 `TlsReceiver` (`com.sun.net.httpserver.HttpsServer`) binds `127.0.0.1` on an ephemeral port. No
 privileged port and no `sysctl` are needed on any platform, and a bind failure throws instead of
 skipping the test. It offers TLS 1.3 and 1.2 only, records SNI per handshake, runs handlers on
-virtual threads, and records every request as a `RecordedRequest`: method, raw path and raw query
-(percent-encoding preserved), case-insensitive headers, body (capped at 1 MiB), receive time, SNI
-names, TLS protocol and the client's remote address. Responses come from a `ReceiverScript`
-(first in, first out, then a default `204`). `ScriptedResponse` factories cover these cases:
+virtual threads, and records every request as a `RecordedRequest`: method, the request target
+exactly as it appeared in the request line, raw path and raw query (percent-encoding preserved),
+case-insensitive headers, body (capped at 1 MiB), receive time, SNI names, TLS protocol and the
+client's remote address. Assert on `requestTarget` when the exact bytes matter: `rawPath` comes
+from re-parsing the target, which reads a leading `//` as an authority. Responses come from a
+`ReceiverScript` (first in, first out, then a default `204`). `ScriptedResponse` factories cover
+these cases:
 `ok()`, `status(int)`, `retryAfterSeconds(int)`, `redirect(location)`,
 `slowDrip(body, chunk, delay)`, `oversized(bytes)`, `dropConnection()`, and
 `withHeaderDelay(Duration)`.
