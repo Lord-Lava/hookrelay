@@ -28,6 +28,7 @@ import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
 import com.hookrelay.security.ssrf.DnsResolver;
+import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.io.EOFException;
 import java.io.IOException;
@@ -45,6 +46,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.ssl.DefaultSslBundleRegistry;
 import org.springframework.transaction.PlatformTransactionManager;
 
 @ExtendWith(MockitoExtension.class)
@@ -307,7 +309,9 @@ class DeliveryWorkerTest {
         new SsrfSafeWebhookTransport(
             new DefaultSsrfUrlValidator(resolver),
             resolver,
-            new WebhookTransportProperties(null, null, null, 0, 0, 0));
+            new PublicInternetAddressPolicy(),
+            new WebhookTransportProperties(null, null, null, 0, 0, 0),
+            new DefaultSslBundleRegistry());
     when(transport.send(any(String.class), any(byte[].class), anyMap()))
         .thenAnswer(call ->
             actualTransport.send(call.getArgument(0), call.getArgument(1), call.getArgument(2)));

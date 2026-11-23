@@ -10,6 +10,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.hookrelay.security.ssrf.DnsResolver;
+import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
+import com.hookrelay.security.ssrf.SsrfAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 class DnsPinningIntegrationTest {
 
+  private final SsrfAddressPolicy addressPolicy = new PublicInternetAddressPolicy();
   private SsrfUrlValidator urlValidator;
   private DnsResolver dnsResolver;
   private WebhookTransportProperties properties;
@@ -64,7 +67,8 @@ class DnsPinningIntegrationTest {
         });
 
     SsrfSafeWebhookTransport transport =
-        new SsrfSafeWebhookTransport(httpClient, urlValidator, dnsResolver, properties);
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
 
     TransportResult result = transport.send("https://evil.com/hook", new byte[] {1, 2, 3});
 
@@ -86,7 +90,8 @@ class DnsPinningIntegrationTest {
         };
 
     SsrfSafeWebhookTransport transport =
-        new SsrfSafeWebhookTransport(httpClient, urlValidator, dnsResolver, properties);
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
 
     assertThatThrownBy(() -> transport.send("https://example.com/hook", new byte[0]))
         .isInstanceOf(TransportException.class)
@@ -105,7 +110,8 @@ class DnsPinningIntegrationTest {
         };
 
     SsrfSafeWebhookTransport transport =
-        new SsrfSafeWebhookTransport(httpClient, urlValidator, dnsResolver, properties);
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
 
     assertThatThrownBy(() -> transport.send("https://nonexistent.invalid/hook", new byte[0]))
         .isInstanceOf(TransportException.class)

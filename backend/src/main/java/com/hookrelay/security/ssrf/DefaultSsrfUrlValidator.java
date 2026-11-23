@@ -1,7 +1,6 @@
 package com.hookrelay.security.ssrf;
 
 import java.net.Inet4Address;
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -9,18 +8,29 @@ import java.util.Locale;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-/** Registration policy only. Delivery must pin validated addresses at connection time. */
+/**
+ * Registration policy only. Delivery must pin validated addresses at connection time.
+ *
+ * <p>Address and port rules come from the injected {@link SsrfAddressPolicy}; the convenience
+ * constructors use the production {@link PublicInternetAddressPolicy}.
+ */
 @Service
 public class DefaultSsrfUrlValidator implements SsrfUrlValidator {
   private final DnsResolver resolver;
+  private final SsrfAddressPolicy addressPolicy;
 
   public DefaultSsrfUrlValidator() {
     this(InetAddress::getAllByName);
   }
 
-  @Autowired
   public DefaultSsrfUrlValidator(DnsResolver resolver) {
+    this(resolver, new PublicInternetAddressPolicy());
+  }
+
+  @Autowired
+  public DefaultSsrfUrlValidator(DnsResolver resolver, SsrfAddressPolicy addressPolicy) {
     this.resolver = resolver;
+    this.addressPolicy = addressPolicy;
   }
 
   @Override
@@ -39,7 +49,7 @@ public class DefaultSsrfUrlValidator implements SsrfUrlValidator {
     }
     if (uri.getFragment() != null)
       throw new SsrfValidationException("URL fragments are not allowed");
-    if (uri.getPort() != -1 && uri.getPort() != 443) {
+    if (uri.getPort() != -1 && !addressPolicy.isPortAllowed(uri.getPort())) {
       throw new SsrfValidationException("Only port 443 is allowed");
     }
     String host = uri.getHost();
@@ -53,7 +63,7 @@ public class DefaultSsrfUrlValidator implements SsrfUrlValidator {
     try {
       InetAddress literal = InetAddress.ofLiteral(host);
       if (host.contains(":") && literal instanceof Inet4Address) reject();
-      validateAddress(literal);
+      addressPolicy.validate(literal);
       return;
     } catch (IllegalArgumentException exception) {
       if (exception instanceof SsrfValidationException validation) throw validation;
@@ -72,42 +82,7 @@ public class DefaultSsrfUrlValidator implements SsrfUrlValidator {
     if (addresses == null || addresses.length == 0) {
       throw new SsrfValidationException("Unable to resolve endpoint hostname");
     }
-    for (InetAddress address : addresses) validateAddress(address);
-  }
-
-  public static void validateAddress(InetAddress address) {
-    if (address == null
-        || address.isAnyLocalAddress()
-        || address.isLoopbackAddress()
-        || address.isLinkLocalAddress()
-        || address.isMulticastAddress()
-        || address.isSiteLocalAddress()) reject();
-    byte[] bytes = address.getAddress();
-    int first = bytes[0] & 255;
-    int second = bytes[1] & 255;
-    if (address instanceof Inet4Address) {
-      int third = bytes[2] & 255;
-      if (first == 0
-          || first >= 224
-          || (first == 100 && second >= 64 && second <= 127)
-          || (first == 192 && second == 0 && (third == 0 || third == 2))
-          || (first == 192 && second == 88 && third == 99)
-          || (first == 198 && (second == 18 || second == 19))
-          || (first == 198 && second == 51 && third == 100)
-          || (first == 203 && second == 0 && third == 113)) reject();
-    } else if (address instanceof Inet6Address) {
-      // Permit global unicast 2000::/3, excluding protocol assignments, documentation,
-      // deprecated 6to4 and the 3fff::/20 documentation prefix. This also rejects
-      // local/translation/mapped ranges rather than relying on Java's site-local test.
-      if ((first & 0xe0) != 0x20
-          || (first == 0x20 && second == 0x01 && (bytes[2] & 255) < 2)
-          || (first == 0x20
-              && second == 0x01
-              && (bytes[2] & 255) == 0x0d
-              && (bytes[3] & 255) == 0xb8)
-          || (first == 0x20 && second == 0x02)
-          || (first == 0x3f && second == 0xff && (bytes[2] & 0xf0) == 0)) reject();
-    } else reject();
+    for (InetAddress address : addresses) addressPolicy.validate(address);
   }
 
   private static void reject() {

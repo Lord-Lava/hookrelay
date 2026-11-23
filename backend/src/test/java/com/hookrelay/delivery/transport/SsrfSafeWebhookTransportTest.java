@@ -8,6 +8,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.hookrelay.security.ssrf.DnsResolver;
+import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
+import com.hookrelay.security.ssrf.SsrfAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.io.EOFException;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 class SsrfSafeWebhookTransportTest {
 
+  private final SsrfAddressPolicy addressPolicy = new PublicInternetAddressPolicy();
   private SsrfUrlValidator urlValidator;
   private DnsResolver dnsResolver;
   private WebhookTransportProperties properties;
@@ -46,7 +49,8 @@ class SsrfSafeWebhookTransportTest {
         .validate("http://evil.com/hook");
 
     SsrfSafeWebhookTransport transport =
-        new SsrfSafeWebhookTransport(httpClient, urlValidator, dnsResolver, properties);
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
 
     assertThatThrownBy(() -> transport.send("http://evil.com/hook", new byte[0]))
         .isInstanceOf(TransportException.class)
@@ -60,7 +64,8 @@ class SsrfSafeWebhookTransportTest {
         .validate("https://evil.com:8080/hook");
 
     SsrfSafeWebhookTransport transport =
-        new SsrfSafeWebhookTransport(httpClient, urlValidator, dnsResolver, properties);
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
 
     assertThatThrownBy(() -> transport.send("https://evil.com:8080/hook", new byte[0]))
         .isInstanceOf(TransportException.class)
@@ -74,7 +79,8 @@ class SsrfSafeWebhookTransportTest {
         .validate("https://user:pass@evil.com/hook");
 
     SsrfSafeWebhookTransport transport =
-        new SsrfSafeWebhookTransport(httpClient, urlValidator, dnsResolver, properties);
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
 
     assertThatThrownBy(() -> transport.send("https://user:pass@evil.com/hook", new byte[0]))
         .isInstanceOf(TransportException.class)
@@ -88,7 +94,8 @@ class SsrfSafeWebhookTransportTest {
         .validate("https://evil.com/hook#fragment");
 
     SsrfSafeWebhookTransport transport =
-        new SsrfSafeWebhookTransport(httpClient, urlValidator, dnsResolver, properties);
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
 
     assertThatThrownBy(() -> transport.send("https://evil.com/hook#fragment", new byte[0]))
         .isInstanceOf(TransportException.class)
@@ -106,7 +113,9 @@ class SsrfSafeWebhookTransportTest {
     when(httpClient.execute(
             any(HttpHost.class), any(ClassicHttpRequest.class), any(HttpClientContext.class)))
         .thenThrow(upgradeFailure);
-    var transport = new SsrfSafeWebhookTransport(httpClient, urlValidator, dnsResolver, properties);
+    var transport =
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
 
     assertThatThrownBy(() -> transport.send(url, new byte[0]))
         .isInstanceOfSatisfying(

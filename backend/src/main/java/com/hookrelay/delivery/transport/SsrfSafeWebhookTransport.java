@@ -2,6 +2,7 @@ package com.hookrelay.delivery.transport;
 
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.security.ssrf.DnsResolver;
+import com.hookrelay.security.ssrf.SsrfAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.io.IOException;
@@ -44,15 +45,21 @@ import org.apache.hc.core5.util.Timeout;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.ssl.SslBundles;
 import org.springframework.stereotype.Component;
 
 /**
  * SSRF-safe outbound webhook transport.
  *
- * <p>Validates DNS at connection time: every resolved address must pass the public-address policy
- * before a socket is opened. Connections are pinned to validated addresses only, with TLS hostname
- * verification preserved against the original hostname. No redirects, no cookies, no automatic
- * retries, no connection reuse, bounded timeouts and bounded response-body consumption.
+ * <p>Validates DNS at connection time: every resolved address must pass the {@link
+ * SsrfAddressPolicy} before a socket is opened. Connections are pinned to validated addresses only,
+ * with TLS hostname verification preserved against the original hostname. No redirects, no cookies,
+ * no automatic retries, no connection reuse, bounded timeouts and bounded response-body
+ * consumption.
+ *
+ * <p>Server certificates are verified against the JDK default trust store unless {@code
+ * hookrelay.delivery.transport.ssl-bundle} names a Spring Boot SSL bundle, whose trust material is
+ * then used instead.
  */
 @Component
 @EnableConfigurationProperties(WebhookTransportProperties.class)
@@ -61,6 +68,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   private final CloseableHttpClient httpClient;
   private final SsrfUrlValidator urlValidator;
   private final DnsResolver dnsResolver;
+  private final SsrfAddressPolicy addressPolicy;
   private final WebhookTransportProperties properties;
 
   private static final String ORIGINAL_HOSTNAME_ATTR = "hookrelay.ssl.originalHostname";
@@ -69,10 +77,13 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   public SsrfSafeWebhookTransport(
       SsrfUrlValidator urlValidator,
       DnsResolver dnsResolver,
-      WebhookTransportProperties properties) {
-    this.httpClient = buildHttpClient(properties);
+      SsrfAddressPolicy addressPolicy,
+      WebhookTransportProperties properties,
+      SslBundles sslBundles) {
+    this.httpClient = buildHttpClient(properties, sslContext(properties, sslBundles));
     this.urlValidator = urlValidator;
     this.dnsResolver = dnsResolver;
+    this.addressPolicy = addressPolicy;
     this.properties = properties;
   }
 
@@ -81,20 +92,29 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       CloseableHttpClient httpClient,
       SsrfUrlValidator urlValidator,
       DnsResolver dnsResolver,
+      SsrfAddressPolicy addressPolicy,
       WebhookTransportProperties properties) {
     this.httpClient = httpClient;
     this.urlValidator = urlValidator;
     this.dnsResolver = dnsResolver;
+    this.addressPolicy = addressPolicy;
     this.properties = properties;
   }
 
-  private static CloseableHttpClient buildHttpClient(WebhookTransportProperties properties) {
-    SSLContext sslContext;
+  private static SSLContext sslContext(
+      WebhookTransportProperties properties, SslBundles sslBundles) {
+    if (properties.sslBundle() != null) {
+      return sslBundles.getBundle(properties.sslBundle()).createSslContext();
+    }
     try {
-      sslContext = SSLContext.getDefault();
+      return SSLContext.getDefault();
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException("Default SSLContext unavailable", e);
     }
+  }
+
+  private static CloseableHttpClient buildHttpClient(
+      WebhookTransportProperties properties, SSLContext sslContext) {
     // Use the JDK's default hostname verifier against the original URL hostname (not the resolved
     // IP address). Apache HttpClient enforces verification during the TLS handshake via
     // SSLConnectionSocketFactory.verifyHostname(), throwing SSLPeerUnverifiedException on mismatch.
@@ -216,7 +236,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       }
       // Validate every DNS answer; a single unsafe address rejects the hostname entirely.
       for (InetAddress address : addresses) {
-        SsrfAddressValidator.validate(address);
+        addressPolicy.validate(address);
       }
 
       // Pin the connection to the first validated address. Pass the InetAddress directly
