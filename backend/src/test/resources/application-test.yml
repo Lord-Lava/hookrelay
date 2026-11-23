@@ -1,0 +1,35 @@
+# Test profile: static, infrastructure-independent defaults shared by every Spring integration test.
+# Activated by @ActiveProfiles("test") on AbstractHookRelayIntegrationTest. This file lives in the
+# test source set only and is never packaged into the boot jar. Container- and run-derived values
+# (JDBC URL, broker host/port/virtual host, truststore path, flavour flags) are registered by the
+# base classes' @DynamicPropertySource methods instead. See docs/testing.md.
+spring:
+  datasource:
+    hikari:
+      # Every test context uses its own database on ONE shared PostgreSQL server
+      # (max_connections 100). Contexts close after each class (@DirtiesContext AFTER_CLASS);
+      # the small pool keeps the shared server within its connection budget. Deliberate
+      # deviation from application.yml (15/2), approved by ruling X-22.
+      maximum-pool-size: 6
+      minimum-idle: 1
+
+hookrelay:
+  signing:
+    # TEST-ONLY synthetic AES-256-GCM key (32 zero bytes, base64). It protects nothing and must
+    # never be used outside tests; production keys come from SIGNING_ENCRYPTION_KEY.
+    encryption-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    key-version: v1
+  outbox:
+    # Tests that need the publisher enable it per class and invoke it directly.
+    enabled: false
+    scheduling-enabled: false
+  fanout:
+    enabled: false
+    accept-events-from: 2000-01-01T00:00:00Z
+  delivery:
+    dispatcher:
+      enabled: false
+
+logging:
+  level:
+    com.hookrelay: INFO

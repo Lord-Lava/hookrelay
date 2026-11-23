@@ -1,0 +1,136 @@
+package com.hookrelay.testsupport.containers;
+
+import java.io.IOException;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
+import org.testcontainers.containers.Container.ExecResult;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.rabbitmq.RabbitMQContainer;
+
+/**
+ * One PostgreSQL and one RabbitMQ container per test JVM, with per-context isolation.
+ *
+ * <p>Containers start lazily on first use, under the class lock, and are never managed by the
+ * Testcontainers JUnit extension: their lifetime is the JVM, and the Testcontainers Ryuk sidecar
+ * removes them when the JVM exits. Callers that need isolation from other test classes obtain their
+ * own database ({@link #newDatabase(String)}) and virtual host ({@link #newVhost(String)}); a
+ * Spring context or a dispatcher loop must never see another class's rows or queues.
+ *
+ * <p>The image tags below are the single source of truth for test infrastructure versions.
+ */
+public final class SharedContainers {
+
+  public static final String POSTGRES_IMAGE = "postgres:18.7-alpine";
+  public static final String RABBITMQ_IMAGE = "rabbitmq:4.4.0-management";
+
+  private static final Pattern PREFIX = Pattern.compile("[a-z][a-z0-9]{0,15}");
+
+  private static PostgreSQLContainer postgres;
+  private static RabbitMQContainer rabbitmq;
+
+  private SharedContainers() {}
+
+  /** Returns the shared PostgreSQL server, starting it on first use. */
+  public static synchronized PostgreSQLContainer postgres() {
+    if (postgres == null) {
+      PostgreSQLContainer container = new PostgreSQLContainer(POSTGRES_IMAGE);
+      container.start();
+      postgres = container;
+    }
+    return postgres;
+  }
+
+  /** Returns the shared RabbitMQ broker, starting it on first use. */
+  public static synchronized RabbitMQContainer rabbitmq() {
+    if (rabbitmq == null) {
+      RabbitMQContainer container = new RabbitMQContainer(RABBITMQ_IMAGE);
+      container.start();
+      rabbitmq = container;
+    }
+    return rabbitmq;
+  }
+
+  /**
+   * Creates an empty database {@code hr_<prefix>_<8 hex>} on the shared PostgreSQL server.
+   *
+   * @param prefix lowercase alphanumeric label (1-16 characters, starting with a letter)
+   * @return connection details for the new database
+   */
+  public static IsolatedDatabase newDatabase(String prefix) {
+    String name = uniqueName(prefix);
+    PostgreSQLContainer server = postgres();
+    try (Connection admin =
+            DriverManager.getConnection(
+                server.getJdbcUrl(), server.getUsername(), server.getPassword());
+        Statement statement = admin.createStatement()) {
+      // The identifier is generated locally from a validated prefix and random hex digits; it is
+      // never derived from external input. CREATE DATABASE cannot take a bind parameter.
+      statement.execute("CREATE DATABASE " + name);
+    } catch (SQLException exception) {
+      throw new IllegalStateException("Could not create test database " + name, exception);
+    }
+    String jdbcUrl =
+        "jdbc:postgresql://"
+            + server.getHost()
+            + ":"
+            + server.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+            + "/"
+            + name;
+    return new IsolatedDatabase(name, jdbcUrl, server.getUsername(), server.getPassword());
+  }
+
+  /**
+   * Creates a virtual host {@code hr_<prefix>_<8 hex>} on the shared broker and grants the admin
+   * user full permissions on it. Testcontainers' {@link RabbitMQContainer} has no vhost builder, so
+   * this runs {@code rabbitmqctl} inside the container and fails on a non-zero exit code.
+   *
+   * @param prefix lowercase alphanumeric label (1-16 characters, starting with a letter)
+   * @return the virtual host name
+   */
+  public static String newVhost(String prefix) {
+    String name = uniqueName(prefix);
+    RabbitMQContainer broker = rabbitmq();
+    rabbitmqctl(broker, "add_vhost", name);
+    rabbitmqctl(broker, "set_permissions", "-p", name, broker.getAdminUsername(), ".*", ".*", ".*");
+    return name;
+  }
+
+  private static void rabbitmqctl(RabbitMQContainer broker, String... arguments) {
+    List<String> command = new ArrayList<>();
+    command.add("rabbitmqctl");
+    command.addAll(List.of(arguments));
+    ExecResult result;
+    try {
+      result = broker.execInContainer(command.toArray(String[]::new));
+    } catch (IOException exception) {
+      throw new IllegalStateException("Could not run " + String.join(" ", command), exception);
+    } catch (InterruptedException exception) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(
+          "Interrupted running " + String.join(" ", command), exception);
+    }
+    if (result.getExitCode() != 0) {
+      throw new IllegalStateException(
+          String.join(" ", command)
+              + " failed with exit code "
+              + result.getExitCode()
+              + ": "
+              + result.getStdout()
+              + result.getStderr());
+    }
+  }
+
+  private static String uniqueName(String prefix) {
+    if (prefix == null || !PREFIX.matcher(prefix).matches()) {
+      throw new IllegalArgumentException("Prefix must match " + PREFIX.pattern());
+    }
+    return "hr_" + prefix + "_" + HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextInt());
+  }
+}
