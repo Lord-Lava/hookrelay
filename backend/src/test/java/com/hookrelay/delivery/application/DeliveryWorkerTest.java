@@ -85,7 +85,8 @@ class DeliveryWorkerTest {
         .thenReturn(Optional.of(pendingDelivery()))
         .thenReturn(Optional.of(scheduled));
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
-    when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn("whsec_dGVzdA==");
+    when(endpointService.getSigningSecret(endpointId, projectId))
+        .thenReturn("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
     when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
@@ -132,7 +133,8 @@ class DeliveryWorkerTest {
         .thenReturn(Optional.of(pendingDelivery()))
         .thenReturn(Optional.of(dead));
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
-    when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn("whsec_dGVzdA==");
+    when(endpointService.getSigningSecret(endpointId, projectId))
+        .thenReturn("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
     when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
@@ -284,7 +286,8 @@ class DeliveryWorkerTest {
         .thenReturn(Optional.of(delivery))
         .thenReturn(Optional.of(Delivery.builder().status(status).build()));
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
-    when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn("whsec_dGVzdA==");
+    when(endpointService.getSigningSecret(endpointId, projectId))
+        .thenReturn("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
     when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))

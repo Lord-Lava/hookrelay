@@ -239,6 +239,9 @@ Concurrent requests sharing an idempotency key or subscription are resolved to a
 
 Endpoint signing secrets are encrypted at rest with AES-256-GCM. Provide `SIGNING_ENCRYPTION_KEY` (a base64-encoded 32-byte key, e.g. `openssl rand -base64 32`) and `SIGNING_KEY_VERSION` through external configuration; there is no default or hardcoded key. Without it, endpoint creation returns 503. Retain prior key versions under `hookrelay.signing.decryption-keys.<version>` so existing ciphertext stays decryptable; never commit keys to version control.
 
+## Receiving webhooks
+
+Each delivery is an HTTPS `POST` carrying the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers. The signature is `v1,` plus the base64 HMAC-SHA256 of `webhook-id.webhook-timestamp.rawBody`, keyed with the base64-decoded part of the endpoint's `whsec_` secret. The scheme is Standard Webhooks compatible. Switching newly issued secrets to standard base64 is still pending, so decode secrets with the alphabet rule in section 4 of the receiver contract. Receivers must verify the raw body with a constant-time comparison, reject timestamps more than 300 seconds away from their clock, and deduplicate by `webhook-id`, because delivery is at least once. [`docs/receiving-webhooks.md`](docs/receiving-webhooks.md) is the receiver contract. It covers headers, the body envelope, the secret format, retries, known-answer test vectors and verification examples in Java, Node.js and Python.
 
 ## Architecture notes
 

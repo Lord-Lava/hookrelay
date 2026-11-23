@@ -237,7 +237,8 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   private void whenSecret() {
-    when(endpointService.getSigningSecret(endpoint, project)).thenReturn("whsec_dGVzdA==");
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenReturn("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
   }
 
   private void whenSigner(UUID deliveryId) {

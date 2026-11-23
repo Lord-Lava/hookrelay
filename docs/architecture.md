@@ -243,3 +243,72 @@ the same, and the SSRF unit tests pass unchanged. The production context has exa
 that the primary policy in the `prod` profile is `PublicInternetAddressPolicy`. Until then, the
 guarantee rests on `LoopbackReceiverAddressPolicy` existing only in the test source set, which the
 boot jar does not contain.
+
+## ADR-015: Webhook signing protocol — Standard Webhooks compatible
+
+**Status:** accepted (remediation step R1.3, 2026-11-23). Addresses audit findings H-06, M-27,
+the documentation part of M-29 and the example part of L-24. **Implementation status:** decision
+points 2–4 are implemented. Decision point 1, switching secret generation to standard base64, is
+pending. The maintainer's tool-permission rules block the generating service, and H-06 stays
+open until it lands.
+
+**Context.** The signer already used the Standard Webhooks construction: the headers
+`webhook-id`, `webhook-timestamp` and `webhook-signature`, and a `v1` HMAC-SHA256 over
+`id.timestamp.body` with base64 output. Secrets, however, were issued as `whsec_` plus
+*URL-safe base64 without padding*, and the signer decoded them only with the URL-safe alphabet.
+Standard Webhooks libraries decode the secret with the *standard* alphabet, so about three out of
+four secrets (those containing `-` or `_`) failed or produced a different key there. No
+known-answer vector pinned the algorithm, and no receiver-side contract was documented. No
+customer has stored a secret yet, so the format can still change.
+
+**Decision.**
+
+1. New secrets are `whsec_` followed by the standard base64 encoding, with padding, of 32
+   `SecureRandom` bytes (44 characters after the prefix, matching `^[A-Za-z0-9+/]{43}=$`).
+2. The signer decodes secrets with a dual-alphabet rule. After stripping `whsec_`, material that
+   contains `-` or `_` is decoded with the URL-safe alphabet, and any other material with the
+   standard alphabet. Material that contains characters of both alphabets is rejected with
+   "Signing secret mixes base64 alphabets". The alphabets differ only in the characters for
+   values 62 and 63, so the rule is unambiguous; unpadded material without `-`/`_` decodes
+   identically under both. The key must still decode to exactly 32 bytes.
+3. The wire format does not change: `webhook-id` (delivery UUID), `webhook-timestamp` (Unix
+   seconds), `webhook-signature: v1,<base64>`. The header is documented as a space-separated list
+   so dual signatures during a future rotation overlap need no format change.
+4. [`receiving-webhooks.md`](receiving-webhooks.md) is the receiver contract: request,
+   headers, envelope, secret, verification algorithm, 300-second timestamp tolerance, retries,
+   vectors, examples and the compatibility statement.
+
+**Rationale.** Receivers can use maintained Standard Webhooks libraries instead of writing a
+HookRelay-specific verifier. Changing the format costs nothing before the first external beta.
+
+**Consequences.**
+
+- URL-safe secrets issued before this change keep working with HookRelay's own signer, but only
+  through the dual decoder. Standard Webhooks libraries do not decode them correctly. Operators
+  should rotate such secrets (`POST /v1/endpoints/{id}/rotate-secret`) before the external beta.
+  No production customers exist, so only development and test endpoints are affected.
+- Stored ciphertexts are unchanged and no migration is needed; only newly generated plaintext
+  secrets change shape.
+- Rollback: the old decoder rejects `+` and `/`. Rolling the signer back after new secrets were
+  issued would break signing for those endpoints, so either keep the dual decoder when reverting
+  the generator or rotate the affected secrets.
+- The HMAC key cache, AES-GCM additional authenticated data and dual signing are out of scope
+  (R2.3 and later).
+
+**Alternatives rejected.**
+
+- Keep URL-safe secrets and document a HookRelay-specific format with its own SDK: every receiver
+  would need a custom verifier.
+- Accept only the standard alphabet and rotate every existing secret: it breaks development and
+  test fixtures for no customer benefit, while the dual decoder is unambiguous and costs two
+  character scans.
+- Emit dual signatures now: no rotation overlap exists yet, and the documented list format allows
+  adding them later.
+
+**Verification.** Known-answer vectors are computed with OpenSSL 3.6.2
+(`openssl dgst -sha256 -mac HMAC -macopt hexkey:...`) and Python's `hmac`. They are asserted in
+`HmacSha256WebhookSignerTest`: vector A, vector B (the documented envelope), and key K2 in its
+standard, unpadded and legacy URL-safe spellings, all giving the same signature. They are also
+published in `receiving-webhooks.md`, and `ReceivingWebhooksDocumentationTest` asserts their
+presence. The Gradle test task declares the document as an input, so editing it re-runs the
+test.

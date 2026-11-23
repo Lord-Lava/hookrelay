@@ -133,6 +133,7 @@ tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     failOnNoDiscoveredTests = true
     inputs.file(rootProject.file("../docs/openapi.yaml"))
+    inputs.file(rootProject.file("../docs/receiving-webhooks.md"))
     testLogging {
         events("failed", "skipped")
     }

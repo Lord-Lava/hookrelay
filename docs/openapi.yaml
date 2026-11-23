@@ -443,7 +443,7 @@ components:
         projectId: { type: string, format: uuid }
         url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
         description: { type: [string, 'null'], maxLength: 160 }
-        signingSecret: { type: string, example: 'whsec_live_...', description: 'Signing secret, disclosed once.' }
+        signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'Signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.' }
         enabled: { type: boolean }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -454,7 +454,7 @@ components:
         id: { type: string, format: uuid }
         projectId: { type: string, format: uuid }
         url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
-        signingSecret: { type: string, example: 'whsec_live_...', description: 'New signing secret, disclosed once.' }
+        signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'New signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.' }
         enabled: { type: boolean }
         updatedAt: { type: string, format: date-time }
     UpdateEndpointRequest:

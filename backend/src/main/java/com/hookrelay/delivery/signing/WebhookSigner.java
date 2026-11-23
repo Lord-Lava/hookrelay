@@ -3,14 +3,15 @@ package com.hookrelay.delivery.signing;
 import java.util.UUID;
 
 /**
- * Signs webhook payloads using HMAC-SHA256 per the Standard Webhooks v1 specification.
+ * Signs webhook payloads with the Standard Webhooks v1 construction (HMAC-SHA256).
  *
  * <p>The signed message is: {@code webhook-id.webhook-timestamp.rawBodyBytes} The signature is
  * formatted as: {@code v1,<base64(HMAC-SHA256(key, message))>}
  *
  * <p>The signing key is derived from the webhook signing secret by stripping the {@code whsec_}
- * prefix (if present) and base64url-decoding the remainder. The resulting key must be 32 bytes (256
- * bits).
+ * prefix (if present) and decoding the remainder as standard base64; the URL-safe alphabet is
+ * accepted for legacy secrets. The resulting key must be 32 bytes (256 bits). The receiver-side
+ * contract is {@code docs/receiving-webhooks.md}.
  */
 public interface WebhookSigner {
 
