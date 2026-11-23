@@ -1,0 +1,166 @@
+# Testing guide
+
+This guide describes how the HookRelay backend test suite is organised, the shared test harness in
+`backend/src/test/java/com/hookrelay/testsupport/`, and the rules every new test follows. The
+engineering contract is [`AGENTS.md`](../AGENTS.md) section 12; workstation setup is in
+[`docs/development/local-environment.md`](development/local-environment.md). Design decisions are
+recorded as ADR-014 in [`docs/architecture.md`](architecture.md).
+
+All commands run from `backend/`. `./gradlew check` needs Docker (Testcontainers).
+
+## Test layers
+
+| Layer | How | Example |
+|---|---|---|
+| Unit | JUnit 5 + Mockito (`@ExtendWith(MockitoExtension.class)`), no Spring, no I/O | `PublicInternetAddressPolicyTest`, `RetrySchedulerTest` |
+| Store/SQL | real PostgreSQL through `SharedContainers`, no Spring | `DeliveryStoreIntegrationTest`, `SchemaUpgradeIntegrationTest` |
+| Spring integration | `extends AbstractHookRelayIntegrationTest` | `EndpointControllerIntegrationTest`, `FanoutIntegrationTest` |
+| HTTP | the Spring base plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` on the class | `HttpSecurityIntegrationTest` |
+| Delivery engine end to end | `extends AbstractDispatcherEnabledIntegrationTest` (first consumer: R1.1) | none yet |
+
+Behaviour that depends on SQL, locking, broker acknowledgements, sockets or TLS is proven against
+real infrastructure, never against mocks of the component under test.
+
+## Shared infrastructure and isolation
+
+`SharedContainers` starts one `postgres:18.7-alpine` and one `rabbitmq:4.4.0-management` container
+per test JVM, lazily, on first use. The image tags are defined there and nowhere else. The
+containers are not managed by the Testcontainers JUnit extension: do not declare container fields
+in test classes. The Testcontainers Ryuk sidecar removes the containers when the JVM exits.
+
+Isolation replaces the old "one container per class" model:
+
+| Consumer | Isolation unit | Created by |
+|---|---|---|
+| Spring context | its own database `hr_ctx_<8 hex>` and RabbitMQ virtual host `hr_ctx_<8 hex>` | `AbstractHookRelayIntegrationTest`, once per context build |
+| `AbstractDeliveryIntegrationTest` subclasses | one schema per test method on the shared server's default database | the base class `setUp` |
+| A test that migrates from empty | its own database (`SharedContainers.newDatabase("upgrade")`) | the test |
+
+`SharedContainers.newDatabase(prefix)` and `SharedContainers.newVhost(prefix)` accept a lowercase
+alphanumeric prefix of up to 16 characters; any other value is rejected before a statement is sent.
+Virtual hosts are created with `rabbitmqctl` inside the container because the Testcontainers
+RabbitMQ module has no vhost builder.
+
+A test that opens its own broker connection must join the context's virtual host, for example
+`client.setVirtualHost(connectionFactory.getVirtualHost())` with the context's Spring AMQP
+`ConnectionFactory`.
+
+## Spring context flavours
+
+### `AbstractHookRelayIntegrationTest`
+
+- `@SpringBootTest(webEnvironment = NONE)`, `@ActiveProfiles("test")`,
+  `@Import(HookRelayTestConfiguration.class)`, `@DirtiesContext(classMode = AFTER_CLASS)`.
+- One `@DynamicPropertySource` method registers the database, broker (host, port, credentials,
+  virtual host) and the `webhook-test` SSL bundle. It creates the database and virtual host
+  eagerly in the method body: suppliers registered with `DynamicPropertyRegistry` are re-evaluated
+  on every property read and must not have side effects.
+- `AFTER_CLASS` closes each class's context, which closes its connection pool, schedulers and
+  listener containers. That makes "one database per context" exact and keeps the shared server
+  within its connection budget.
+- A subclass may declare its own `@SpringBootTest` to change the web environment (the closest
+  annotation wins) and its own `@DynamicPropertySource` for deviations, for example
+  `hookrelay.outbox.enabled=true` in `OutboxIntegrationTest`.
+- Register each property key at one level only. spring-test calls a subclass's
+  `@DynamicPropertySource` methods before its superclasses' methods, so if both register the same
+  key, the superclass value wins.
+
+### `AbstractDispatcherEnabledIntegrationTest`
+
+Extends the plain base. It enables the outbox publisher with scheduling (poll interval 200 ms),
+fan-out (reviewed rollout, cutoff 2000-01-01) and the delivery dispatcher (polling 100 ms, recovery
+1 s). It starts a `TlsReceiver` in `@BeforeAll` and closes it in `@AfterAll`. No test extends it
+yet: a dispatcher-enabled context cannot start before R1.1 registers the `WebhookSigner` bean
+(audit H-01). R1.1 adds the first consumer, `DispatcherEnabledContextIntegrationTest`.
+
+### Test profile (`src/test/resources/application-test.yml`)
+
+The profile holds static, infrastructure-independent defaults: the synthetic all-zero signing key,
+`hookrelay.signing.key-version=v1`, outbox, fan-out and dispatcher disabled, fan-out cutoff
+2000-01-01, and a Hikari pool of 6 with 1 idle connection. The pool deviates from `application.yml`
+(15/2) on purpose (approved by ruling X-22). Values that come from containers or the run stay in
+`@DynamicPropertySource`. The file is in the test source set and is never packaged in the boot jar.
+No production YAML file has a test profile.
+
+## Test seams and their production counterparts
+
+`HookRelayTestConfiguration` is a `@TestConfiguration`. It is excluded from component scanning and
+only takes effect when it is imported, which the Spring base class does. Never add `@Component` to
+test-support classes: anything under `com.hookrelay` in the test source set would join every
+context.
+
+| Seam (production interface) | Production bean | Test bean (`@Primary`) | Test behaviour |
+|---|---|---|---|
+| `DnsResolver` | `SystemDnsResolver` (bounded platform DNS) | `StaticDnsResolver` | `receiver.test` and `other.test` resolve to `127.0.0.1`; every other host fails with `UnknownHostException`; lookups are counted per host |
+| `SsrfAddressPolicy` | `PublicInternetAddressPolicy` (public addresses, port 443 only) | `LoopbackReceiverAddressPolicy` | admits exactly `127.0.0.1` plus the ports of running `TlsReceiver` fixtures; every other address and port is decided by the production policy |
+| `hookrelay.delivery.transport.ssl-bundle` | unset: the JDK default trust store | `webhook-test` | trusts only the per-run test certificates |
+
+Because the test policy delegates to the production policy, `::1`, RFC 1918, link-local and
+`169.254.169.254` stay rejected in tests, and SSRF negative tests keep their meaning
+(`HarnessContextIntegrationTest` proves this inside a real context).
+
+## TLS receiver and certificates
+
+`TestCertificates` generates the test PKI once per JVM with the JDK's `keytool`, in a fresh
+temporary directory that is deleted on exit. Nothing is committed. All stores share one random
+password per run, which is passed to `keytool` through the environment.
+
+- `receiver.p12`: EC P-256 key, `CN=receiver.test`, SAN `dns:receiver.test, ip:127.0.0.1`,
+  serverAuth, valid for 2 days.
+- `other.p12`: `CN=other.test`, SAN `dns:other.test`, for hostname-mismatch tests.
+- `truststore.p12`: both certificates as trusted entries. `clientSslContext()` builds a client
+  context from it.
+
+`TlsReceiver` (`com.sun.net.httpserver.HttpsServer`) binds `127.0.0.1` on an ephemeral port. No
+privileged port and no `sysctl` are needed on any platform, and a bind failure throws instead of
+skipping the test. It offers TLS 1.3 and 1.2 only, records SNI per handshake, runs handlers on
+virtual threads, and records every request as a `RecordedRequest`: method, raw path and raw query
+(percent-encoding preserved), case-insensitive headers, body (capped at 1 MiB), receive time, SNI
+names, TLS protocol and the client's remote address. Responses come from a `ReceiverScript`
+(first in, first out, then a default `204`). `ScriptedResponse` factories cover these cases:
+`ok()`, `status(int)`, `retryAfterSeconds(int)`, `redirect(location)`,
+`slowDrip(body, chunk, delay)`, `oversized(bytes)`, `dropConnection()`, and
+`withHeaderDelay(Duration)`.
+
+### Registering the receiver as an endpoint (ruling X-01)
+
+`EndpointUrls.canonical` drops ports, and the production policy allows only port 443. An
+end-to-end test therefore does the following:
+
+1. Create the endpoint through the production path: `EndpointService.createEndpoint(project,
+   receiver.url("/hooks"), ...)`, which stores `https://receiver.test/hooks`.
+2. Store `receiver.deliveryUrl("/hooks")` (`https://receiver.test:<port>/hooks`) through the
+   repository or SQL, so the transport connects to the receiver's ephemeral port.
+
+This is a documented test-only workaround. The test policy accepts the port only while that
+receiver is running.
+
+## Concurrency and time helpers
+
+- `Races.race(n, operation)` starts `n` threads behind a `CyclicBarrier`, so all of them are ready
+  before any of them runs. It returns every result, and the first failure propagates (bounded at
+  20 s). `Races.raceOutcomes(n, operation)` returns a `Success` or `Failure` per racer instead of
+  throwing, for "exactly one wins" assertions.
+- `Poll.until`, `Poll.untilPresent` and `Poll.untilEquals` wait for a condition with a bound and
+  fail with `"<what> not satisfied after <elapsed>"`. The pause between probes inside `Poll` is the
+  only `Thread.sleep` allowed in test code. Awaitility 4.3.0 is also on the test classpath
+  (transitively through `spring-boot-starter-test`) and may be used, but the build does not declare
+  it.
+- `MutableClock` is a thread-safe `Clock` that tests move with `advance(Duration)` and
+  `set(Instant)`.
+
+## Tags
+
+`Tags.E2E` (`"e2e"`) marks tests that need the loopback TLS receiver and Docker-backed
+infrastructure end to end. R0.3 wires a dedicated Gradle task for the tag. Until then, tagged tests
+run in `./gradlew test`.
+
+## Rules for new tests
+
+- Name every test method `givenX_whenY_thenZ` and structure its body with `// Given`, `// When`
+  and `// Then` comments.
+- Use `@ParameterizedTest` for variations of one rule. Group tests with section-header comments.
+- Do not use `@Disabled`, assumptions or skip conditions. A test that cannot run must fail.
+- Do not sleep for a fixed time. Use `Poll`, Awaitility, an injected `Clock` or `MutableClock`.
+- Do not call real external hosts. Use `receiver.test` through the test resolver.
+- Use synthetic data only. Never use real credentials or customer payloads.

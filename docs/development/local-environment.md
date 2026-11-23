@@ -66,8 +66,25 @@ Engine must be running and reachable by the current user. The tests start these 
 - `rabbitmq:4.4.0-management`
 - the Testcontainers Ryuk image (container clean-up)
 
+The test JVM starts **one** PostgreSQL and **one** RabbitMQ container and shares them across all
+test classes. Each Spring test context gets its own database and RabbitMQ virtual host (see
+[`docs/testing.md`](../testing.md)). Ryuk removes the containers when the test JVM exits, so
+`docker ps` shows them only while tests run.
+
 Without Docker the integration tests fail; do not skip or exclude them to obtain a green build.
 Remove any containers you start manually; do not prune containers or images you did not create.
+
+### TLS receiver: no privileged port or `sysctl`
+
+The delivery tests use an in-process HTTPS receiver that listens on `127.0.0.1` on an **ephemeral**
+port. Its certificates are generated per run with the JDK's `keytool` (part of every JDK 25), so
+no certificate files, privileged port (443) or `sysctl` change
+(`net.ipv4.ip_unprivileged_port_start`) are needed on Linux, macOS or CI. Ruling X-01 in the
+remediation plan replaced the earlier plan to bind port 443. The only local requirement is that
+`127.0.0.1` accepts connections, which every standard loopback configuration does.
+
+After step R0.3 adds the `e2e` test tag split, `./gradlew test` will run without the `e2e`-tagged
+tests and a separate task will run them. Until then every test runs in `./gradlew test`.
 
 ## Dependency-Check needs `NVD_API_KEY`
 

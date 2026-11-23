@@ -192,3 +192,54 @@ bounded operator reconciliation (60-second grace, at most 100 IDs, five-second q
 limit); there is no automatic republish or retention job. No new schema migration or
 dependency was required; V8–V11 supply the persistence invariants. See
 [Step 2 rollout and verification](PHASE_3_STEP_2_VERIFICATION.md).
+
+## ADR-014: Test seams for outbound delivery verification
+
+**Status:** accepted (remediation step R0.2, 2026-11-23). R7.4 consolidates the testing ADRs.
+
+**Context.** No test could start the dispatcher or deliver to a real TLS endpoint (audit H-11).
+There were three obstacles. Address validation was a static method that rejects loopback
+unconditionally, with no bean to substitute. The transport trusted only `SSLContext.getDefault()`,
+so a test CA required JVM-global mutation. Every class started its own containers and had no base
+class that could enable the dispatcher.
+
+**Decision.** Production code gains two additive seams. Each has a production implementation and
+no test flag:
+
+1. **`SsrfAddressPolicy`** (`security.ssrf`) has two methods, `validate(InetAddress)` and
+   `isPortAllowed(int)`. The only production bean is `PublicInternetAddressPolicy`: its address
+   rules are the former static `validateAddress` body, unchanged, and `isPortAllowed` returns
+   `port == 443`. `DefaultSsrfUrlValidator` checks literal hosts, resolved answers and explicit
+   ports through the policy. `SsrfSafeWebhookTransport` validates every DNS answer through the
+   policy before it connects. The transport still connects to `uri.getPort()` when the URL has a
+   port. Production URLs cannot carry a port other than 443, because the URL validator rejects them
+   at registration and again at delivery time. The static `SsrfAddressValidator` was deleted.
+2. **Optional SSL bundle.** `hookrelay.delivery.transport.ssl-bundle` (`WebhookTransportProperties.sslBundle`)
+   names a Spring Boot SSL bundle (`spring.ssl.bundle.*`, from Boot's always-active
+   `SslAutoConfiguration`). When it is set, the transport builds its `SSLContext` from that bundle.
+   When it is unset or blank (the production default; no committed YAML sets it), the transport
+   uses the JDK default trust store. An unknown bundle name fails context startup. Hostname
+   verification does not change. A private-CA receiver pilot would use the same mechanism.
+
+The test source set (`com.hookrelay.testsupport`) supplies `@Primary` replacements through an
+imported `@TestConfiguration`. `StaticDnsResolver` maps `receiver.test` to `127.0.0.1`.
+`LoopbackReceiverAddressPolicy` admits exactly `127.0.0.1` plus the ports of running in-process
+`TlsReceiver` fixtures and delegates everything else to the production policy. The test bundle
+`webhook-test` trusts only certificates that `keytool` generates per run. The receiver binds
+`127.0.0.1` on an ephemeral port, so neither a privileged port nor `sysctl` is needed (ruling
+X-01). Because `EndpointUrls.canonical` drops ports, end-to-end tests register the endpoint through
+`EndpointService` and then store the ported receiver URL through SQL. This is a documented
+test-only workaround.
+
+The tests share one PostgreSQL and one RabbitMQ container per JVM. Each Spring context gets its
+own database and virtual host. `AbstractHookRelayIntegrationTest` (contexts closed after each
+class) and `AbstractDispatcherEnabledIntegrationTest` are the two context flavours. Static test
+defaults live in `src/test/resources/application-test.yml`, which is never packaged. See
+[`docs/testing.md`](testing.md).
+
+**Consequences.** Production behaviour is unchanged: the SSRF rules, messages and port rule are
+the same, and the SSRF unit tests pass unchanged. The production context has exactly one
+`SsrfAddressPolicy` bean and no bundle configured. Step R8.1 adds a fail-closed startup assertion
+that the primary policy in the `prod` profile is `PublicInternetAddressPolicy`. Until then, the
+guarantee rests on `LoopbackReceiverAddressPolicy` existing only in the test source set, which the
+boot jar does not contain.
