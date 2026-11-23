@@ -29,9 +29,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.testcontainers.junit.jupiter.Testcontainers;
 
-@Testcontainers
 class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private final FanoutStore fanoutStore = mock(FanoutStore.class);

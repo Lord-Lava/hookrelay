@@ -7,20 +7,15 @@ import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryPolicy;
 import com.hookrelay.delivery.domain.DeliveryStatus;
+import com.hookrelay.testsupport.concurrency.Races;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -89,7 +84,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   @Test
   void concurrentFanoutsCreateOnePairAndOneCycle() throws Exception {
-    race(() -> fanouts.create(project, event, List.of(endpoint), body, policy));
+    Races.race(4, () -> fanouts.create(project, event, List.of(endpoint), body, policy));
     assertThat(deliveries.list(project, 100, 0)).hasSize(1);
     assertThat(jdbc.queryForObject("SELECT count(*) FROM delivery_cycles", Integer.class))
         .isEqualTo(1);
@@ -157,10 +152,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @Test
   void onlyOneConcurrentClaimAndStartSucceeds() throws Exception {
     UUID id = create().id();
-    var claims = race(() -> deliveries.claim(project, id, "test", Duration.ofSeconds(60)));
+    var claims = Races.race(4, () -> deliveries.claim(project, id, "test", Duration.ofSeconds(60)));
     assertThat(claims.stream().filter(Optional::isPresent).count()).isEqualTo(1);
     var d = deliveries.find(project, id).orElseThrow();
-    var starts = race(() -> deliveries.startAttempt(project, id, d.leaseToken()));
+    var starts = Races.race(4, () -> deliveries.startAttempt(project, id, d.leaseToken()));
     assertThat(starts.stream().filter(Optional::isPresent).count()).isEqualTo(1);
     assertThat(deliveries.find(project, id).orElseThrow().attemptCount()).isEqualTo(1);
   }
@@ -170,17 +165,19 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     Delivery d = claim(create().id());
     var a = deliveries.startAttempt(project, d.id(), d.leaseToken()).orElseThrow();
     var results =
-        race(() ->
-            deliveries.finishAttempt(
-                project,
-                d.id(),
-                d.leaseToken(),
-                a.id(),
-                AttemptOutcome.SUCCEEDED,
-                204,
-                12,
-                null,
-                null));
+        Races.race(
+            4,
+            () ->
+                deliveries.finishAttempt(
+                    project,
+                    d.id(),
+                    d.leaseToken(),
+                    a.id(),
+                    AttemptOutcome.SUCCEEDED,
+                    204,
+                    12,
+                    null,
+                    null));
     assertThat(results.stream().filter(Boolean::booleanValue).count()).isEqualTo(1);
     assertThat(deliveries.attempts(project, d.id(), 100, 0)).hasSize(1);
     assertThat(deliveries.cycles(project, d.id(), 100, 0).getFirst().terminalStatus())
@@ -747,22 +744,5 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         .isEqualTo(DeliveryStatus.DEAD_LETTERED);
     assertThat(deliveries.cycles(project, d.id(), 100, 0).getFirst().terminalStatus())
         .isEqualTo(DeliveryStatus.DEAD_LETTERED);
-  }
-
-  private static <T> List<T> race(Callable<T> operation) throws Exception {
-    CountDownLatch start = new CountDownLatch(1);
-    try (var executor = Executors.newFixedThreadPool(4)) {
-      var futures = new ArrayList<Future<T>>();
-      for (int i = 0; i < 4; i++)
-        futures.add(
-            executor.submit(() -> {
-              start.await();
-              return operation.call();
-            }));
-      start.countDown();
-      var result = new ArrayList<T>();
-      for (var future : futures) result.add(future.get(20, TimeUnit.SECONDS));
-      return result;
-    }
   }
 }

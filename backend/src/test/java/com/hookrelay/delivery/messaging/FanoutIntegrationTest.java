@@ -11,6 +11,8 @@ import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.event.application.EventIngestionService;
 import com.hookrelay.outbox.OutboxPublisher;
+import com.hookrelay.testsupport.containers.SharedContainers;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.rabbitmq.client.Channel;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
@@ -36,37 +38,22 @@ import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.rabbitmq.RabbitMQContainer;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@Testcontainers
-class FanoutIntegrationTest {
-  @Container static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine");
-  @Container static RabbitMQContainer rabbit = new RabbitMQContainer("rabbitmq:4.4.0-management");
+class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   private static final String QUEUE = "hookrelay.events.ingested.v1";
   private static final String DLQ = "hookrelay.events.ingested.dlq";
 
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry r) {
-    r.add("test.context.marker", () -> "fanout-integration");
-    r.add("spring.datasource.url", postgres::getJdbcUrl);
-    r.add("spring.datasource.username", postgres::getUsername);
-    r.add("spring.datasource.password", postgres::getPassword);
-    r.add("spring.rabbitmq.host", rabbit::getHost);
-    r.add("spring.rabbitmq.port", rabbit::getAmqpPort);
-    r.add("spring.rabbitmq.username", () -> "guest");
-    r.add("spring.rabbitmq.password", () -> "guest");
+    // The publisher bean is injected below; the test profile disables the outbox by default.
+    r.add("hookrelay.outbox.enabled", () -> "true");
     r.add("hookrelay.outbox.scheduling-enabled", () -> "false");
     r.add("hookrelay.fanout.enabled", () -> "false");
     r.add("hookrelay.fanout.accept-events-from", () -> "2000-01-01T00:00:00Z");
@@ -396,8 +383,9 @@ class FanoutIntegrationTest {
         .atMost(Duration.ofSeconds(5))
         .untilAsserted(() -> assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1));
     var client = new com.rabbitmq.client.ConnectionFactory();
-    client.setHost(rabbit.getHost());
-    client.setPort(rabbit.getAmqpPort());
+    client.setHost(SharedContainers.rabbitmq().getHost());
+    client.setPort(SharedContainers.rabbitmq().getAmqpPort());
+    client.setVirtualHost(connections.getVirtualHost());
     var connection = client.newConnection();
     Channel channel = connection.createChannel();
     var received = channel.basicGet(QUEUE, false);
@@ -421,8 +409,9 @@ class FanoutIntegrationTest {
         .atMost(Duration.ofSeconds(5))
         .untilAsserted(() -> assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1));
     var client = new com.rabbitmq.client.ConnectionFactory();
-    client.setHost(rabbit.getHost());
-    client.setPort(rabbit.getAmqpPort());
+    client.setHost(SharedContainers.rabbitmq().getHost());
+    client.setPort(SharedContainers.rabbitmq().getAmqpPort());
+    client.setVirtualHost(connections.getVirtualHost());
     var connection = client.newConnection();
     Channel channel = connection.createChannel();
     try {

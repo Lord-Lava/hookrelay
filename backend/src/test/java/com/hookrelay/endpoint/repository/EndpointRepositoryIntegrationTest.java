@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.endpoint.domain.EndpointSubscription;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -14,37 +15,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@Testcontainers
-class EndpointRepositoryIntegrationTest {
+class EndpointRepositoryIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static final UUID ORGANIZATION_ID =
       UUID.fromString("aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa");
   private static final UUID PROJECT_ID_A = UUID.fromString("bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb");
   private static final UUID PROJECT_ID_B = UUID.fromString("cccccccc-3333-4333-8333-cccccccccccc");
-
-  @Container
-  static PostgreSQLContainer postgres =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:18.7-alpine"));
-
-  @DynamicPropertySource
-  static void configureProperties(DynamicPropertyRegistry registry) {
-    // Unique marker ensures this test class gets its own cached application context
-    registry.add("test.context.marker", () -> "endpoint-repository-integration");
-    registry.add("spring.datasource.url", postgres::getJdbcUrl);
-    registry.add("spring.datasource.username", postgres::getUsername);
-    registry.add("spring.datasource.password", postgres::getPassword);
-    registry.add("hookrelay.outbox.enabled", () -> "false");
-  }
 
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private DataSource dataSource;

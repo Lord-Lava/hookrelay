@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.event.api.CreateEventRequest;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -20,48 +21,22 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.rabbitmq.RabbitMQContainer;
-import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@Testcontainers
-class EventIngestionIntegrationTest {
+class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static final String TEST_API_KEY = "hr_live_testkey_integration_test_secret_value";
   private static final String TEST_API_KEY_HASH = ApiKeyAuthService.sha256(TEST_API_KEY);
 
-  @Container
-  static PostgreSQLContainer postgres =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:18.7-alpine"));
-
-  @Container
-  static RabbitMQContainer rabbitMQ =
-      new RabbitMQContainer(DockerImageName.parse("rabbitmq:4.4.0-management"));
-
   @DynamicPropertySource
   static void configureProperties(DynamicPropertyRegistry registry) {
-    // Unique marker ensures this test class gets its own cached application context
-    registry.add("test.context.marker", () -> "event-ingestion-integration");
-    registry.add("spring.datasource.url", postgres::getJdbcUrl);
-    registry.add("spring.datasource.username", postgres::getUsername);
-    registry.add("spring.datasource.password", postgres::getPassword);
-    registry.add("spring.rabbitmq.host", rabbitMQ::getHost);
-    registry.add("spring.rabbitmq.port", rabbitMQ::getAmqpPort);
-    registry.add("spring.rabbitmq.username", () -> "guest");
-    registry.add("spring.rabbitmq.password", () -> "guest");
     registry.add("spring.rabbitmq.publisher-confirm-type", () -> "correlated");
     registry.add("spring.rabbitmq.publisher-returns", () -> "true");
     registry.add("spring.rabbitmq.template.mandatory", () -> "true");
-    registry.add("hookrelay.outbox.enabled", () -> "false");
   }
 
   @Autowired private JdbcTemplate jdbcTemplate;

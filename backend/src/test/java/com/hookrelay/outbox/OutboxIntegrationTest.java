@@ -2,6 +2,7 @@ package com.hookrelay.outbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -12,39 +13,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.rabbitmq.RabbitMQContainer;
-import org.testcontainers.utility.DockerImageName;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@Testcontainers
-class OutboxIntegrationTest {
-
-  @Container
-  static PostgreSQLContainer postgres =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:18.7-alpine"));
-
-  @Container
-  static RabbitMQContainer rabbitMQ =
-      new RabbitMQContainer(DockerImageName.parse("rabbitmq:4.4.0-management"));
+class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   @DynamicPropertySource
   static void configureProperties(DynamicPropertyRegistry registry) {
-    // Unique marker ensures this test class gets its own cached application context
-    registry.add("test.context.marker", () -> "outbox-integration");
-    registry.add("spring.datasource.url", postgres::getJdbcUrl);
-    registry.add("spring.datasource.username", postgres::getUsername);
-    registry.add("spring.datasource.password", postgres::getPassword);
-    registry.add("spring.rabbitmq.host", rabbitMQ::getHost);
-    registry.add("spring.rabbitmq.port", rabbitMQ::getAmqpPort);
-    registry.add("spring.rabbitmq.username", () -> "guest");
-    registry.add("spring.rabbitmq.password", () -> "guest");
     registry.add("spring.rabbitmq.publisher-confirm-type", () -> "correlated");
     registry.add("spring.rabbitmq.publisher-returns", () -> "true");
     registry.add("spring.rabbitmq.template.mandatory", () -> "true");

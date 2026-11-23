@@ -2,24 +2,22 @@ package com.hookrelay.migration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.testsupport.containers.IsolatedDatabase;
+import com.hookrelay.testsupport.containers.SharedContainers;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
-@Testcontainers
 class SchemaUpgradeIntegrationTest {
-  @Container static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine");
 
   @Test
   void upgradesV4WithoutLosingAuditHistoryOrEnablingUnsignedEndpoints() {
+    // A fresh database on the shared server: Flyway migrates its public schema from empty.
+    IsolatedDatabase database = SharedContainers.newDatabase("upgrade");
     var source =
-        new DriverManagerDataSource(
-            postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
     Flyway.configure().dataSource(source).target("4").load().migrate();
     var jdbc = new JdbcTemplate(source);
     UUID org = UUID.randomUUID(),
