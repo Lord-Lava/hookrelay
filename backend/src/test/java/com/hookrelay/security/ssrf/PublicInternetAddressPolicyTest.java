@@ -8,7 +8,7 @@ import java.net.InetAddress;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 /**
@@ -146,23 +146,22 @@ class PublicInternetAddressPolicyTest {
 
   // ==================== PORT RULE TESTS ====================
 
-  @Test
-  void givenPort443_whenIsPortAllowed_thenTrue() {
-    // When
-    boolean allowed = policy.isPortAllowed(443);
-
-    // Then
-    assertThat(allowed).isTrue();
-  }
-
-  @ParameterizedTest
-  @ValueSource(ints = {0, 80, 444, 8080, 8443, 65535})
-  void givenPortOtherThan443_whenIsPortAllowed_thenFalse(int port) {
+  @ParameterizedTest(name = "port {0} -> allowed {1}")
+  @CsvSource({
+    "443, true",
+    "0, false",
+    "80, false",
+    "444, false",
+    "8080, false",
+    "8443, false",
+    "65535, false"
+  })
+  void givenPort_whenIsPortAllowed_thenOnly443Accepted(int port, boolean expected) {
     // When
     boolean allowed = policy.isPortAllowed(port);
 
     // Then
-    assertThat(allowed).isFalse();
+    assertThat(allowed).isEqualTo(expected);
   }
 
   private void assertRejected(InetAddress address) {
