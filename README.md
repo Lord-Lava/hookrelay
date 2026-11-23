@@ -35,6 +35,7 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - Endpoint management: create/list/get/update/enable/disable, event-type subscriptions, and one-time signing-secret creation/rotation (`POST /v1/endpoints`, `GET /v1/endpoints`, `GET|PATCH|DELETE /v1/endpoints/{id}`, `POST /v1/endpoints/{id}/{enable|disable|rotate-secret}`, `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}`)
 - Transactional outbox with PostgreSQL row locking, one-at-a-time leases, persistent JSON AMQP messages, publisher confirms, and retry scheduling
 - Phase 3 Steps 1–2: delivery persistence and opt-in RabbitMQ fan-out with transactional subscription snapshots, duplicate handling and acknowledgement after commit (no dispatcher or outbound HTTP yet)
+- Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY`, otherwise startup fails
 - HTTP admission controls: project rate limiting, streaming request-body caps, 8 KiB header cap, and Cache-Control/no-store on secret-bearing responses
 - Local-only seed organization, project, and API key; the secret is not printed to logs
 - Actuator health endpoint (metrics/info/Prometheus not exposed on the public listener)

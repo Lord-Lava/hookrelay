@@ -69,9 +69,10 @@ A test that opens its own broker connection must join the context's virtual host
 
 Extends the plain base. It enables the outbox publisher with scheduling (poll interval 200 ms),
 fan-out (reviewed rollout, cutoff 2000-01-01) and the delivery dispatcher (polling 100 ms, recovery
-1 s). It starts a `TlsReceiver` in `@BeforeAll` and closes it in `@AfterAll`. No test extends it
-yet: a dispatcher-enabled context cannot start before R1.1 registers the `WebhookSigner` bean
-(audit H-01). R1.1 adds the first consumer, `DispatcherEnabledContextIntegrationTest`.
+1 s). It starts a `TlsReceiver` in `@BeforeAll` and closes it in `@AfterAll`. Its first consumer is
+`DispatcherEnabledContextIntegrationTest` (R1.1). That test proves the dispatcher-enabled context
+starts and has one bean definition per delivery component. It also proves that a blank signing
+key aborts startup.
 
 ### Test profile (`src/test/resources/application-test.yml`)
 

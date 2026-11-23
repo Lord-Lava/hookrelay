@@ -162,7 +162,17 @@ The dispatcher is disabled by default (`hookrelay.delivery.dispatcher.enabled=fa
 explicitly enabled.
 
 Key settings:
-- `hookrelay.delivery.dispatcher.enabled` — enable workers (default: false)
+- `hookrelay.delivery.dispatcher.enabled` — enable workers (default: false). `application.yml`
+  binds it to the `DELIVERY_DISPATCHER_ENABLED` environment variable.
+
+Startup rule (fail fast): when the dispatcher is enabled, the application refuses to start unless
+`hookrelay.signing.encryption-key` (`SIGNING_ENCRYPTION_KEY`, a base64-encoded 256-bit key) is
+configured. `DeliveryDispatcherStartupValidator` aborts context startup with an
+`IllegalStateException` that names the key; the message never contains key material. Without
+this rule the process would report healthy while every delivery failed for lack of a signing key.
+With the dispatcher disabled, no dispatcher, worker, signer or validator bean exists and a blank
+key is still accepted at startup; endpoint creation and secret rotation then fail with
+`SigningUnavailableException`, as before.
 
 ## 9. Known limitations
 
