@@ -2,6 +2,7 @@ package com.hookrelay.delivery.application;
 
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
+import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
 import com.hookrelay.delivery.repository.DeliveryStore;
@@ -11,9 +12,12 @@ import com.hookrelay.delivery.transport.TransportException;
 import com.hookrelay.delivery.transport.TransportResult;
 import com.hookrelay.delivery.transport.WebhookTransport;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.security.SigningUnavailableException;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -23,14 +27,29 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Processes a single claimed delivery: start attempt, sign body, send via HTTPS transport, finalize
- * attempt result. All work is performed within short database transactions; no network I/O is held
- * inside a transaction.
+ * Processes a single claimed delivery: preflight (load body and secret, sign), start attempt, send
+ * via HTTPS transport, finalize attempt result. All work is performed within short database
+ * transactions; no network I/O is held inside a transaction.
  */
 @Slf4j
 @Service
 @ConditionalOnProperty(name = "hookrelay.delivery.dispatcher.enabled", havingValue = "true")
 public class DeliveryWorker {
+
+  /** Bounded-tag counter of preflight failures; the {@code reason} tag is one of three codes. */
+  static final String PREFLIGHT_FAILURES_METRIC = "hookrelay.delivery.preflight_failures";
+
+  /** Signing secret undecryptable, signing unconfigured, or signing rejected the secret. */
+  private static final String SIGNING_UNAVAILABLE = "SIGNING_UNAVAILABLE";
+
+  /** The frozen fan-out body is missing; the delivery can never be sent. */
+  private static final String FANOUT_BODY_MISSING = "FANOUT_BODY_MISSING";
+
+  /** Any other preflight failure, such as an endpoint deleted after the claim. */
+  private static final String PREFLIGHT_FAILED = "PREFLIGHT_FAILED";
+
+  /** Delay before a claim released for a retryable preflight failure becomes due again. */
+  private static final Duration PREFLIGHT_RETRY_DELAY = Duration.ofSeconds(60);
 
   private final DeliveryStore deliveryStore;
   private final FanoutStore fanoutStore;
@@ -39,6 +58,7 @@ public class DeliveryWorker {
   private final EndpointService endpointService;
   private final RetryScheduler retryScheduler;
   private final TransactionTemplate transactions;
+  private final MeterRegistry metrics;
 
   public DeliveryWorker(
       DeliveryStore deliveryStore,
@@ -47,7 +67,8 @@ public class DeliveryWorker {
       WebhookSigner signer,
       EndpointService endpointService,
       RetryScheduler retryScheduler,
-      PlatformTransactionManager transactionManager) {
+      PlatformTransactionManager transactionManager,
+      MeterRegistry metrics) {
     this.deliveryStore = deliveryStore;
     this.fanoutStore = fanoutStore;
     this.transport = transport;
@@ -58,28 +79,68 @@ public class DeliveryWorker {
     this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     this.transactions.setTimeout(10);
+    this.metrics = metrics;
   }
 
   /**
-   * Processes one claimed delivery. Returns the delivery's current status after processing.
+   * Processes one claimed delivery. Returns the delivery's current status after processing, or
+   * {@code null} when the claim is no longer owned (or the row vanished).
    *
-   * <p>Steps: (1) start attempt, (2) fetch frozen body + signing secret, (3) sign, (4) send via
-   * HTTPS transport, (5) finalize attempt result. Each step commits independently; network I/O is
-   * never inside a database transaction.
+   * <p>Steps: (1) preflight: load the frozen body and signing secret and sign, (2) start attempt,
+   * (3) send via HTTPS transport, (4) finalize attempt result. Each step commits independently;
+   * network I/O is never inside a database transaction.
+   *
+   * <p>A preflight failure releases the claim at once through {@link
+   * DeliveryStore#releasePreflightFailure} instead of holding the lease until recovery: a missing
+   * frozen body dead-letters with {@code FANOUT_BODY_MISSING}; a signing failure reschedules after
+   * 60 s with {@code SIGNING_UNAVAILABLE}; any other preflight exception reschedules with {@code
+   * PREFLIGHT_FAILED}. The reschedule is clamped to the cycle deadline (dead-letter with the same
+   * code). No attempt is consumed. Exceptions after {@code startAttempt} still propagate, because
+   * an HTTP attempt may have been sent and lease recovery is the correct semantics there.
    */
   public DeliveryStatus process(UUID projectId, UUID deliveryId, UUID leaseToken) {
-    // Preflight: load delivery, fanout snapshot, and signing secret before starting attempt.
-    // This ensures unavailable preparation does not consume an attempt.
-    Delivery delivery = deliveryStore.find(projectId, deliveryId).orElseThrow();
-    FanoutSnapshot snapshot =
-        fanoutStore.find(delivery.projectId(), delivery.eventId()).orElseThrow();
-    byte[] bodyBytes = snapshot.body();
+    Optional<Delivery> found = deliveryStore.find(projectId, deliveryId);
+    if (found.isEmpty()) {
+      log.warn(
+          "Delivery preflight skipped: delivery vanished; projectId={} deliveryId={}",
+          projectId,
+          deliveryId);
+      return null;
+    }
+    Delivery delivery = found.get();
 
-    String secretPlaintext =
-        endpointService.getSigningSecret(delivery.endpointId(), delivery.projectId());
-    Instant now = Instant.now();
-    long timestampSeconds = now.getEpochSecond();
-    String signature = signer.sign(delivery.id(), timestampSeconds, bodyBytes, secretPlaintext);
+    // Preflight: load the frozen body and signing secret and sign before starting an attempt, so
+    // unavailable preparation never consumes an attempt.
+    Optional<FanoutSnapshot> snapshot;
+    try {
+      snapshot = fanoutStore.find(delivery.projectId(), delivery.eventId());
+    } catch (RuntimeException e) {
+      return releaseRetryable(delivery, leaseToken, PREFLIGHT_FAILED, e);
+    }
+    if (snapshot.isEmpty()) {
+      // The body is frozen in the same transaction as the delivery row, so absence is data loss.
+      log.error(
+          "Delivery preflight failed: reason={} projectId={} deliveryId={} eventId={}",
+          FANOUT_BODY_MISSING,
+          delivery.projectId(),
+          delivery.id(),
+          delivery.eventId());
+      return release(delivery, leaseToken, FANOUT_BODY_MISSING, null);
+    }
+    byte[] bodyBytes = snapshot.get().body();
+
+    long timestampSeconds;
+    String signature;
+    try {
+      String secretPlaintext =
+          endpointService.getSigningSecret(delivery.endpointId(), delivery.projectId());
+      timestampSeconds = Instant.now().getEpochSecond();
+      signature = signer.sign(delivery.id(), timestampSeconds, bodyBytes, secretPlaintext);
+    } catch (SigningUnavailableException | IllegalStateException | IllegalArgumentException e) {
+      return releaseRetryable(delivery, leaseToken, SIGNING_UNAVAILABLE, e);
+    } catch (RuntimeException e) {
+      return releaseRetryable(delivery, leaseToken, PREFLIGHT_FAILED, e);
+    }
 
     Map<String, String> headers =
         Map.of(
@@ -87,7 +148,7 @@ public class DeliveryWorker {
             "webhook-timestamp", Long.toString(timestampSeconds),
             "webhook-signature", signature);
 
-    com.hookrelay.delivery.domain.DeliveryAttempt attempt =
+    DeliveryAttempt attempt =
         transactions
             .execute(tx -> deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
             .orElse(null);
@@ -132,6 +193,48 @@ public class DeliveryWorker {
               finalRetryAt);
       return finalized ? deliveryStore.find(projectId, deliveryId).orElse(null).status() : null;
     });
+  }
+
+  /**
+   * Logs a retryable preflight failure and releases the claim with a bounded reschedule. Only the
+   * exception class is logged: messages of decoding or decryption failures are not guaranteed to be
+   * free of secret material.
+   */
+  private DeliveryStatus releaseRetryable(
+      Delivery delivery, UUID leaseToken, String reason, RuntimeException failure) {
+    log.warn(
+        "Delivery preflight failed: reason={} projectId={} deliveryId={} endpointId={}"
+            + " exception={}",
+        reason,
+        delivery.projectId(),
+        delivery.id(),
+        delivery.endpointId(),
+        failure.getClass().getName());
+    return release(delivery, leaseToken, reason, Instant.now().plus(PREFLIGHT_RETRY_DELAY));
+  }
+
+  /** Counts the preflight failure and releases the claim; returns the post-release status. */
+  private DeliveryStatus release(
+      Delivery delivery, UUID leaseToken, String reason, Instant retryAt) {
+    metrics.counter(PREFLIGHT_FAILURES_METRIC, "reason", reason).increment();
+    boolean released =
+        Boolean.TRUE.equals(
+            transactions.execute(tx ->
+                deliveryStore.releasePreflightFailure(
+                    delivery.projectId(), delivery.id(), leaseToken, reason, retryAt)));
+    if (!released) {
+      log.warn(
+          "Delivery preflight release fenced: claim no longer owned; reason={} projectId={}"
+              + " deliveryId={}",
+          reason,
+          delivery.projectId(),
+          delivery.id());
+      return null;
+    }
+    return deliveryStore
+        .find(delivery.projectId(), delivery.id())
+        .map(Delivery::status)
+        .orElse(null);
   }
 
   /** Uses the transport's classification, with a fallback for uncategorized exceptions. */

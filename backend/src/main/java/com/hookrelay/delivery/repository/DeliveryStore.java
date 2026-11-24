@@ -347,6 +347,51 @@ public class DeliveryStore {
     });
   }
 
+  /**
+   * Releases a claim whose attempt could not be prepared (preflight failure), without consuming an
+   * attempt.
+   *
+   * <p>Fencing: the caller must still own the live lease (status {@code IN_PROGRESS}, matching
+   * {@code lease_token}, lease not expired) and no {@code STARTED} attempt may exist for the
+   * delivery. Preflight runs before {@link #startAttempt(UUID, UUID, UUID)}, so a started attempt
+   * means misuse; such calls, stale tokens and expired leases are refused without changing the row.
+   * Endpoint state is not checked: a preflight failure caused by a disabled or deleted endpoint
+   * must still release the claim instead of waiting for lease recovery.
+   *
+   * <p>The delivery moves to {@code RETRY_SCHEDULED} at {@code retryAt}, or to {@code
+   * DEAD_LETTERED} when {@code retryAt} is null, lies after the cycle deadline, or the cycle is
+   * exhausted. Either way the lease columns are cleared and {@code last_error_code} records {@code
+   * errorCode}. Attempt rows and attempt counters are never touched. {@code retryAt} must not lie
+   * in the past relative to the database clock.
+   *
+   * @return {@code true} when this call released the claim; {@code false} when it was fenced
+   */
+  public boolean releasePreflightFailure(
+      UUID projectId, UUID id, UUID token, String errorCode, Instant retryAt) {
+    if (errorCode == null)
+      throw new IllegalArgumentException("A preflight release needs a classification code");
+    checkError(errorCode);
+    return transactions.execute(tx -> {
+      var locked = lock(projectId, id);
+      if (locked.isEmpty()) return false;
+      Delivery d = locked.get().delivery();
+      Instant now = now();
+      if (!owns(d, token, now)) return false;
+      if (jdbc.queryForObject(
+              """
+              SELECT count(*) FROM delivery_attempts WHERE project_id=? AND delivery_id=? AND outcome='STARTED'
+              """,
+              Integer.class,
+              projectId,
+              id)
+          != 0) return false;
+      DeliveryStatus target = retryTarget(d, retryAt, now);
+      transition(
+          d, target, target == DeliveryStatus.RETRY_SCHEDULED ? retryAt : null, errorCode, now);
+      return true;
+    });
+  }
+
   public boolean cancel(UUID projectId, UUID id, String reasonCode) {
     checkError(reasonCode);
     return transactions.execute(tx -> {

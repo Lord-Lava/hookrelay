@@ -2,8 +2,10 @@ package com.hookrelay.delivery.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -15,9 +17,14 @@ import com.hookrelay.delivery.domain.FanoutSnapshot;
 import com.hookrelay.delivery.repository.AbstractDeliveryIntegrationTest;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.delivery.signing.WebhookSigner;
+import com.hookrelay.delivery.transport.TransportException;
 import com.hookrelay.delivery.transport.TransportResult;
 import com.hookrelay.delivery.transport.WebhookTransport;
+import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.security.SigningUnavailableException;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
@@ -36,10 +43,12 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
   private final EndpointService endpointService = mock(EndpointService.class);
   private final WebhookSigner signer = mock(WebhookSigner.class);
   private final WebhookTransport transport = mock(WebhookTransport.class);
+  private SimpleMeterRegistry meters;
 
   @BeforeEach
   protected void setUp() {
     reset(fanoutStore, endpointService, signer, transport);
+    meters = new SimpleMeterRegistry();
     super.setUp();
     jdbc.update(
         """
@@ -176,7 +185,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     DeliveryWorker worker = newWorker();
     IOException cause = new IOException("connect timed out");
     when(transport.send(any(String.class), any(byte[].class), any(Map.class)))
-        .thenThrow(new com.hookrelay.delivery.transport.TransportException("IO", cause));
+        .thenThrow(new TransportException("IO", cause));
     DeliveryStatus result = worker.process(project, d.id(), d.leaseToken());
     assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
 
@@ -186,6 +195,220 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(deliveries.attempts(project, d.id(), 100, 0).getFirst().outcome())
         .isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
     verify(transport).send(any(), any(), any());
+  }
+
+  // ==================== PREFLIGHT FAILURE TESTS ====================
+
+  @Test
+  void
+      givenUndecryptableSigningSecret_whenProcess_thenClaimReleasedWithSigningUnavailableAndNoAttemptRow()
+          throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new IllegalStateException("Unsupported key version: v9"));
+    DeliveryWorker worker = newWorker();
+    Instant before = Instant.now();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    Instant after = Instant.now();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery released = deliveries.find(project, claimed.id()).orElseThrow();
+    assertReleasedWithoutAttempt(
+        released, claimed, DeliveryStatus.RETRY_SCHEDULED, "SIGNING_UNAVAILABLE");
+    assertThat(released.nextAttemptAt()).isBetween(before.plusSeconds(55), after.plusSeconds(65));
+    assertThat(released.terminalAt()).isNull();
+    verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenSigningServiceUnavailable_whenProcess_thenClaimReleasedWithSigningUnavailable()
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new SigningUnavailableException());
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertReleasedWithoutAttempt(
+        deliveries.find(project, claimed.id()).orElseThrow(),
+        claimed,
+        DeliveryStatus.RETRY_SCHEDULED,
+        "SIGNING_UNAVAILABLE");
+    verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenMissingFanoutBody_whenProcess_thenDeadLetteredWithFanoutBodyMissingWithoutAttempt()
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    when(fanoutStore.find(project, claimed.eventId())).thenReturn(Optional.empty());
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    Delivery dead = deliveries.find(project, claimed.id()).orElseThrow();
+    assertReleasedWithoutAttempt(
+        dead, claimed, DeliveryStatus.DEAD_LETTERED, "FANOUT_BODY_MISSING");
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(dead.terminalAt()).isNotNull();
+    var cycle = deliveries.cycles(project, claimed.id(), 100, 0).getFirst();
+    assertThat(cycle.terminalStatus()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(cycle.terminalAt()).isNotNull();
+    verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("FANOUT_BODY_MISSING")).isEqualTo(1.0);
+  }
+
+  @Test
+  void
+      givenPreflightFailureWithinSixtySecondsOfDeadline_whenProcess_thenDeadLetteredWithSigningUnavailable() {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    jdbc.update(
+        "UPDATE deliveries SET cycle_deadline=clock_timestamp()+interval '10 seconds' WHERE project_id=? AND id=?",
+        project,
+        claimed.id());
+    jdbc.update(
+        """
+        UPDATE delivery_cycles SET deadline=clock_timestamp()+interval '10 seconds'
+        WHERE project_id=? AND delivery_id=? AND cycle_number=0
+        """,
+        project,
+        claimed.id());
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new IllegalStateException("Failed to decrypt signing secret"));
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    Delivery dead = deliveries.find(project, claimed.id()).orElseThrow();
+    assertReleasedWithoutAttempt(
+        dead, claimed, DeliveryStatus.DEAD_LETTERED, "SIGNING_UNAVAILABLE");
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(dead.terminalAt()).isNotNull();
+    assertThat(deliveries.cycles(project, claimed.id(), 100, 0).getFirst().terminalStatus())
+        .isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenUnexpectedPreflightException_whenProcess_thenClaimReleasedWithPreflightFailed()
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new EndpointNotFoundException("Endpoint not found: " + endpoint));
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertReleasedWithoutAttempt(
+        deliveries.find(project, claimed.id()).orElseThrow(),
+        claimed,
+        DeliveryStatus.RETRY_SCHEDULED,
+        "PREFLIGHT_FAILED");
+    verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("PREFLIGHT_FAILED")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenReleasedPreflightFailure_whenDueAgainAndSecretFixed_thenDeliveredOnNextClaim()
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new IllegalStateException("Unsupported key version: v9"));
+    DeliveryWorker worker = newWorker();
+    assertThat(worker.process(project, claimed.id(), claimed.leaseToken()))
+        .isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    jdbc.update(
+        "UPDATE deliveries SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
+        project,
+        claimed.id());
+    reset(endpointService);
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 40L, null, null));
+    Delivery reclaimed =
+        deliveries
+            .claim(project, claimed.id(), "integration-worker", Duration.ofSeconds(60))
+            .orElseThrow();
+
+    // When
+    DeliveryStatus result = worker.process(project, reclaimed.id(), reclaimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.DELIVERED);
+    Delivery delivered = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(delivered.status()).isEqualTo(DeliveryStatus.DELIVERED);
+    assertThat(delivered.lastErrorCode()).isNull();
+    assertThat(delivered.attemptCount()).isEqualTo(1);
+    var attempts = deliveries.attempts(project, claimed.id(), 100, 0);
+    assertThat(attempts).hasSize(1);
+    assertThat(attempts.getFirst().attemptNumber()).isEqualTo(1);
+    assertThat(attempts.getFirst().outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  /**
+   * Asserts the claim was released at once: the row left IN_PROGRESS with its lease columns
+   * cleared, carries the preflight code, consumed no attempt, and can never be recovered as an
+   * expired lease.
+   */
+  private void assertReleasedWithoutAttempt(
+      Delivery released, Delivery claimed, DeliveryStatus expectedStatus, String expectedCode) {
+    assertThat(released.status()).isEqualTo(expectedStatus);
+    assertThat(released.lastErrorCode()).isEqualTo(expectedCode);
+    assertThat(released.leaseOwner()).isNull();
+    assertThat(released.leaseToken()).isNull();
+    assertThat(released.leaseExpiresAt()).isNull();
+    assertThat(released.attemptCount()).isEqualTo(claimed.attemptCount()).isZero();
+    assertThat(released.cycleAttemptCount()).isEqualTo(claimed.cycleAttemptCount()).isZero();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM delivery_attempts WHERE project_id=? AND delivery_id=?",
+                Integer.class,
+                project,
+                claimed.id()))
+        .isZero();
+    assertThat(deliveries.listExpiredLeases(Instant.now().plus(Duration.ofHours(1)), 100))
+        .extracting(Delivery::id)
+        .doesNotContain(claimed.id());
+    assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
+  }
+
+  private double preflightFailures(String reason) {
+    Counter counter =
+        meters.find("hookrelay.delivery.preflight_failures").tag("reason", reason).counter();
+    return counter == null ? 0.0 : counter.count();
   }
 
   private Delivery createDeliveryAndClaim() {
@@ -254,6 +477,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         signer,
         endpointService,
         retryScheduler,
-        new DataSourceTransactionManager(source));
+        new DataSourceTransactionManager(source),
+        meters);
   }
 }

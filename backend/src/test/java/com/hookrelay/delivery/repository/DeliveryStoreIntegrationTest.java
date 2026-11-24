@@ -14,8 +14,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -744,5 +746,180 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         .isEqualTo(DeliveryStatus.DEAD_LETTERED);
     assertThat(deliveries.cycles(project, d.id(), 100, 0).getFirst().terminalStatus())
         .isEqualTo(DeliveryStatus.DEAD_LETTERED);
+  }
+
+  // ==================== PREFLIGHT RELEASE TESTS ====================
+
+  @Test
+  void givenOwnedClaim_whenReleasePreflightFailure_thenRescheduledWithoutAttempt() {
+    // Given
+    Delivery claimed = claim(create().id());
+    Instant retryAt = Instant.now().plusSeconds(60);
+
+    // When
+    boolean released =
+        deliveries.releasePreflightFailure(
+            project, claimed.id(), claimed.leaseToken(), "SIGNING_UNAVAILABLE", retryAt);
+
+    // Then
+    assertThat(released).isTrue();
+    Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.nextAttemptAt()).isEqualTo(retryAt.truncatedTo(ChronoUnit.MICROS));
+    assertThat(row.lastErrorCode()).isEqualTo("SIGNING_UNAVAILABLE");
+    assertThat(row.leaseOwner()).isNull();
+    assertThat(row.leaseToken()).isNull();
+    assertThat(row.leaseExpiresAt()).isNull();
+    assertThat(row.attemptCount()).isZero();
+    assertThat(row.cycleAttemptCount()).isZero();
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0)).isEmpty();
+  }
+
+  @Test
+  void givenStaleLeaseToken_whenReleasePreflightFailure_thenFencedAndRowUnchanged() {
+    // Given
+    Delivery claimed = claim(create().id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    boolean released =
+        deliveries.releasePreflightFailure(
+            project,
+            claimed.id(),
+            UUID.randomUUID(),
+            "SIGNING_UNAVAILABLE",
+            Instant.now().plusSeconds(60));
+
+    // Then
+    assertThat(released).isFalse();
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenExpiredLease_whenReleasePreflightFailure_thenFencedAndLeftForRecovery() {
+    // Given
+    Delivery claimed = claim(create().id());
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
+        project,
+        claimed.id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    boolean released =
+        deliveries.releasePreflightFailure(
+            project, claimed.id(), claimed.leaseToken(), "SIGNING_UNAVAILABLE", null);
+
+    // Then
+    assertThat(released).isFalse();
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenForeignProject_whenReleasePreflightFailure_thenFencedAndRowUnchanged() {
+    // Given
+    Delivery claimed = claim(create().id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    boolean released =
+        deliveries.releasePreflightFailure(
+            foreignProject, claimed.id(), claimed.leaseToken(), "SIGNING_UNAVAILABLE", null);
+
+    // Then
+    assertThat(released).isFalse();
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenStartedAttempt_whenReleasePreflightFailure_thenRefused() {
+    // Given
+    Delivery claimed = claim(create().id());
+    var attempt =
+        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    boolean released =
+        deliveries.releasePreflightFailure(
+            project,
+            claimed.id(),
+            claimed.leaseToken(),
+            "SIGNING_UNAVAILABLE",
+            Instant.now().plusSeconds(60));
+
+    // Then
+    assertThat(released).isFalse();
+    assertThat(row(claimed.id())).isEqualTo(before);
+    var attempts = deliveries.attempts(project, claimed.id(), 100, 0);
+    assertThat(attempts).hasSize(1);
+    assertThat(attempts.getFirst().id()).isEqualTo(attempt.id());
+    assertThat(attempts.getFirst().outcome()).isEqualTo(AttemptOutcome.STARTED);
+  }
+
+  @Test
+  void givenConcurrentReleaseAndRecovery_whenRaced_thenExactlyOneTransitionWins() throws Exception {
+    // Given
+    Delivery claimed = claim(create().id());
+    Instant retryAt = Instant.now().plusSeconds(60);
+    AtomicInteger racer = new AtomicInteger();
+
+    // When: two racers release the claim and two try to recover it with the same token.
+    var results =
+        Races.race(
+            4,
+            () ->
+                racer.getAndIncrement() % 2 == 0
+                    ? deliveries.releasePreflightFailure(
+                        project, claimed.id(), claimed.leaseToken(), "SIGNING_UNAVAILABLE", retryAt)
+                    : deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken()));
+
+    // Then
+    assertThat(results.stream().filter(Boolean::booleanValue).count()).isEqualTo(1);
+    Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo("SIGNING_UNAVAILABLE");
+    assertThat(row.attemptCount()).isZero();
+    assertThat(deliveries.listExpiredLeases(Instant.now().plus(Duration.ofHours(1)), 100))
+        .extracting(Delivery::id)
+        .doesNotContain(claimed.id());
+    assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
+    assertThat(
+            deliveries.releasePreflightFailure(
+                project, claimed.id(), claimed.leaseToken(), "SIGNING_UNAVAILABLE", retryAt))
+        .isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"signing unavailable", "SIGNING-UNAVAILABLE", ""})
+  void givenInvalidErrorCode_whenReleasePreflightFailure_thenRejected(String errorCode) {
+    // Given
+    Delivery claimed = claim(create().id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When / Then
+    assertThatThrownBy(() ->
+            deliveries.releasePreflightFailure(
+                project, claimed.id(), claimed.leaseToken(), errorCode, null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenNullErrorCode_whenReleasePreflightFailure_thenRejected() {
+    // Given
+    Delivery claimed = claim(create().id());
+
+    // When / Then
+    assertThatThrownBy(() ->
+            deliveries.releasePreflightFailure(
+                project, claimed.id(), claimed.leaseToken(), null, null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(deliveries.find(project, claimed.id()).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.IN_PROGRESS);
+  }
+
+  private Map<String, Object> row(UUID id) {
+    return jdbc.queryForMap("SELECT * FROM deliveries WHERE project_id=? AND id=?", project, id);
   }
 }

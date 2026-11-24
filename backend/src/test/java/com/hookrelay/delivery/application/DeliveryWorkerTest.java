@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -26,10 +27,12 @@ import com.hookrelay.delivery.transport.TransportResult;
 import com.hookrelay.delivery.transport.WebhookTransport;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
 import com.hookrelay.security.ssrf.DnsResolver;
 import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfValidationException;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.EOFException;
 import java.io.IOException;
 import java.net.UnknownHostException;
@@ -44,13 +47,19 @@ import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.ssl.DefaultSslBundleRegistry;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.transaction.PlatformTransactionManager;
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 class DeliveryWorkerTest {
+
+  private static final String SECRET = "whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
 
   private final UUID projectId = UUID.randomUUID();
   private final UUID deliveryId = UUID.randomUUID();
@@ -67,6 +76,7 @@ class DeliveryWorkerTest {
   private final RetryScheduler retryScheduler = mock(RetryScheduler.class);
   private final PlatformTransactionManager transactionManager =
       mock(PlatformTransactionManager.class);
+  private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
   private final DeliveryWorker worker =
       new DeliveryWorker(
@@ -76,7 +86,8 @@ class DeliveryWorkerTest {
           signer,
           endpointService,
           retryScheduler,
-          transactionManager);
+          transactionManager,
+          meters);
 
   @Test
   void givenHttp500_whenProcess_thenRetryScheduled() throws Exception {
@@ -274,6 +285,173 @@ class DeliveryWorkerTest {
             eq(73L),
             isNull(),
             isNull());
+  }
+
+  // ==================== PREFLIGHT FAILURE TESTS ====================
+
+  @Test
+  void givenSigningUnavailable_whenProcess_thenNeitherStartAttemptNorTransportInvoked()
+      throws Exception {
+    // Given
+    stubPreflightRelease(DeliveryStatus.RETRY_SCHEDULED);
+    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
+    when(endpointService.getSigningSecret(endpointId, projectId))
+        .thenThrow(new SigningUnavailableException());
+    Instant before = Instant.now();
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    Instant after = Instant.now();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    var retryAt = ArgumentCaptor.forClass(Instant.class);
+    verify(deliveryStore)
+        .releasePreflightFailure(
+            eq(projectId),
+            eq(deliveryId),
+            eq(leaseToken),
+            eq("SIGNING_UNAVAILABLE"),
+            retryAt.capture());
+    assertThat(retryAt.getValue()).isBetween(before.plusSeconds(60), after.plusSeconds(60));
+    verify(deliveryStore, never()).startAttempt(any(), any(), any());
+    verifyNoInteractions(transport, signer, retryScheduler);
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenFanoutBodyMissing_whenProcess_thenReleasedPermanently() throws Exception {
+    // Given
+    stubPreflightRelease(DeliveryStatus.DEAD_LETTERED);
+    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.empty());
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    verify(deliveryStore)
+        .releasePreflightFailure(
+            eq(projectId), eq(deliveryId), eq(leaseToken), eq("FANOUT_BODY_MISSING"), isNull());
+    verify(deliveryStore, never()).startAttempt(any(), any(), any());
+    verifyNoInteractions(endpointService, signer, transport);
+    assertThat(preflightFailures("FANOUT_BODY_MISSING")).isEqualTo(1.0);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      classes = {
+        SigningUnavailableException.class,
+        IllegalStateException.class,
+        IllegalArgumentException.class
+      })
+  void givenSignerRejectsSecret_whenProcess_thenReleasedWithSigningUnavailable(
+      Class<? extends RuntimeException> failureType) throws Exception {
+    // Given
+    stubPreflightRelease(DeliveryStatus.RETRY_SCHEDULED);
+    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
+    when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
+    when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
+        .thenThrow(failureType.getDeclaredConstructor().newInstance());
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    verify(deliveryStore)
+        .releasePreflightFailure(
+            eq(projectId), eq(deliveryId), eq(leaseToken), eq("SIGNING_UNAVAILABLE"), notNull());
+    verify(deliveryStore, never()).startAttempt(any(), any(), any());
+    verifyNoInteractions(transport);
+  }
+
+  @Test
+  void givenFanoutLookupThrows_whenProcess_thenReleasedWithPreflightFailed() throws Exception {
+    // Given
+    stubPreflightRelease(DeliveryStatus.RETRY_SCHEDULED);
+    when(fanoutStore.find(projectId, eventId)).thenThrow(new IllegalStateException("db"));
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    verify(deliveryStore)
+        .releasePreflightFailure(
+            eq(projectId), eq(deliveryId), eq(leaseToken), eq("PREFLIGHT_FAILED"), notNull());
+    verifyNoInteractions(endpointService, signer, transport);
+    assertThat(preflightFailures("PREFLIGHT_FAILED")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenSecretInExceptionMessage_whenPreflightFails_thenLogHasIdsAndClassButNoSecret(
+      CapturedOutput output) {
+    // Given
+    stubPreflightRelease(DeliveryStatus.RETRY_SCHEDULED);
+    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
+    when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
+    when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
+        .thenThrow(new IllegalArgumentException("bad key " + SECRET));
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(output.getAll())
+        .contains("reason=SIGNING_UNAVAILABLE")
+        .contains("projectId=" + projectId)
+        .contains("deliveryId=" + deliveryId)
+        .contains("endpointId=" + endpointId)
+        .contains("exception=java.lang.IllegalArgumentException")
+        .doesNotContain(SECRET)
+        .doesNotContain("bad key");
+  }
+
+  @Test
+  void givenReleaseFenced_whenPreflightFails_thenReturnsNullWithoutStartingAttempt()
+      throws Exception {
+    // Given
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.of(pendingDelivery()));
+    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.empty());
+    when(deliveryStore.releasePreflightFailure(any(), any(), any(), any(), any()))
+        .thenReturn(false);
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isNull();
+    verify(deliveryStore, never()).startAttempt(any(), any(), any());
+    verifyNoInteractions(transport);
+  }
+
+  @Test
+  void givenVanishedDelivery_whenProcess_thenReturnsNullWithoutRelease() {
+    // Given
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.empty());
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isNull();
+    verify(deliveryStore, never()).releasePreflightFailure(any(), any(), any(), any(), any());
+    verifyNoInteractions(fanoutStore, endpointService, signer, transport);
+    assertThat(meters.find(DeliveryWorker.PREFLIGHT_FAILURES_METRIC).counters()).isEmpty();
+  }
+
+  private void stubPreflightRelease(DeliveryStatus statusAfterRelease) {
+    when(deliveryStore.find(projectId, deliveryId))
+        .thenReturn(Optional.of(pendingDelivery()))
+        .thenReturn(Optional.of(Delivery.builder().status(statusAfterRelease).build()));
+    when(deliveryStore.releasePreflightFailure(any(), any(), any(), any(), any())).thenReturn(true);
+  }
+
+  private double preflightFailures(String reason) {
+    var counter =
+        meters.find(DeliveryWorker.PREFLIGHT_FAILURES_METRIC).tag("reason", reason).counter();
+    return counter == null ? 0.0 : counter.count();
   }
 
   private void stubAttempt(DeliveryStatus status) {
