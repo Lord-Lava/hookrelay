@@ -68,6 +68,9 @@ worker uses that classification to apply the following policy:
 | Other TLS failure (including trust or hostname) | Permanent (`TLS_FAILURE`)        |
 | Other HTTP 4xx (and any other non-2xx status) | Permanent failure (`HTTP_4XX`)    |
 | HTTP 3xx                           | Not followed; permanent failure (`HTTP_3XX`) |
+| Signing secret undecryptable, signing unconfigured, or signer rejects the secret (preflight) | Claim released; retry in 60 s (`SIGNING_UNAVAILABLE`); no attempt consumed |
+| Frozen fan-out body missing (preflight) | Claim released; dead-letter at once (`FANOUT_BODY_MISSING`); no attempt consumed |
+| Any other preflight exception (for example endpoint deleted after the claim) | Claim released; retry in 60 s (`PREFLIGHT_FAILED`); no attempt consumed |
 | Max attempts exhausted             | Dead-letter (`DEAD_LETTERED`)                |
 | Retry horizon exceeded             | Dead-letter (`DEAD_LETTERED`)                |
 
@@ -78,6 +81,30 @@ response (including 202/204) marks a delivery delivered.
 The `HTTP_*` reason codes are recorded as the attempt's `error_code` and the delivery's
 `last_error_code`; a 2xx response has none. When the response body cannot be read, the outcome
 still follows the status code and the reason code is `RESPONSE_READ_FAILED`.
+
+### Preflight failures
+
+Before it starts an attempt, the worker loads the frozen fan-out body and the endpoint's signing
+secret and signs the request (preflight). When preflight fails, `DeliveryWorker` releases the
+claim at once through `DeliveryStore.releasePreflightFailure` instead of letting the exception
+escape, which used to hold the lease for 60 s and end in `LEASE_EXPIRED` recovery every cycle:
+
+- The release is fenced like every other mutation: it needs the live lease token and an
+  `IN_PROGRESS` row, it is project-scoped, and it is refused when a `STARTED` attempt exists.
+- No attempt row is written and `attempt_count`/`cycle_attempt_count` are unchanged; a platform
+  fault never spends the customer's attempt budget.
+- Retryable preflight codes reschedule the delivery 60 s later. When that time lies after the
+  cycle deadline, the delivery is dead-lettered with the same code, so the final reason names the
+  preflight failure. `FANOUT_BODY_MISSING` dead-letters immediately, because the body is frozen
+  in the same transaction as the delivery row and its absence means data loss.
+- While a delivery waits for its next try, `deliveries.last_error_code` shows the preflight code.
+- Every preflight failure increments the counter `hookrelay.delivery.preflight_failures` with the
+  bounded tag `reason` (one of the three codes above; the name is provisional until the metrics
+  catalogue). The WARN/ERROR log line carries the project, delivery and endpoint (or event) ids
+  and the exception class only; exception messages are not logged because decoding and
+  decryption failures may describe secret material.
+- Exceptions after `startAttempt` still propagate and are handled by lease recovery, because an
+  HTTP request may already have been sent.
 
 <!-- /coderabbit-ai-generated:v1 -->
 
@@ -138,6 +165,8 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
   an expiry (`lease_expires_at`).
 - `recoverExpired` marks leases past their expiry as having an unknown outcome and reschedules the
   delivery, fencing stale completions.
+- Preflight failures do not wait for lease expiry: `releasePreflightFailure` clears the lease at
+  once (see "Preflight failures" in section 3).
 - `expireHorizon` transitions PENDING/RETRY_SCHEDULED deliveries whose cycle deadline has passed to
   `DEAD_LETTERED`.
 - Retry schedules survive application restarts because `next_attempt_at` is persisted in
@@ -217,7 +246,10 @@ container to it.
 ## 11. Files affected
 
 - `backend/src/main/java/com/hookrelay/delivery/application/DeliveryWorker.java` — failure
-  classification, duration measurement, Retry-After overflow safety
+  classification, duration measurement, Retry-After overflow safety, preflight failure release
+  with the `hookrelay.delivery.preflight_failures` counter
+- `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` —
+  `releasePreflightFailure` (fenced claim release without an attempt)
 - `backend/src/main/java/com/hookrelay/delivery/application/RetryScheduler.java` — injectable
   jitter, overflow-safe backoff
 - `backend/src/test/java/com/hookrelay/delivery/application/RetrySchedulerTest.java` — deterministic
@@ -225,9 +257,10 @@ container to it.
 - `backend/src/test/java/com/hookrelay/delivery/application/DeliveryWorkerTest.java` — failure
   classification unit tests
 - `backend/src/test/java/com/hookrelay/delivery/application/DeliveryWorkerIntegrationTest.java` —
-  HTTP 500→200, 429→200, 400→dead-letter, timeout integration tests
+  HTTP 500→200, 429→200, 400→dead-letter, timeout and preflight failure integration tests
 - `backend/src/test/java/com/hookrelay/delivery/repository/DeliveryStoreIntegrationTest.java` —
-  horizon expiry, DLQ state, duplicate terminalization, restart recovery, attempt history
+  horizon expiry, DLQ state, duplicate terminalization, restart recovery, attempt history,
+  preflight release fencing
 - `backend/src/test/java/com/hookrelay/delivery/EndToEndDeliveryIntegrationTest.java` — executed
   end-to-end delivery over real PostgreSQL, RabbitMQ and TLS with independent signature checks
   (section 10)
