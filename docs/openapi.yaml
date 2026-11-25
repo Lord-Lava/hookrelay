@@ -6,7 +6,8 @@ info:
     Project-scoped event ingestion and webhook endpoint management. All /v1 requests
     require X-Api-Key. The default body cap is 270336 bytes (264 KiB), enforced while
     reading even without Content-Length; event data is separately limited to 262144
-    serialized UTF-8 bytes. Request headers are capped at 8 KiB. Authenticated requests
+    serialized UTF-8 bytes; exceeding either limit returns 413. Request headers are capped
+    at 8 KiB. Authenticated requests
     share a project quota (default 1000 per 60 seconds); 429 includes Retry-After.
     Acceptance is durable and asynchronous, with at-least-once publishing. Idempotency
     keys are project-scoped; identical logical requests replay the original event and
@@ -15,6 +16,10 @@ info:
     /actuator/health/liveness and /actuator/health/readiness requires X-Api-Key, and a
     request path that is not canonical (empty or dot segments, encoded separators or
     control characters, malformed escapes) is rejected with 400 before authentication.
+    Errors are RFC 9457 application/problem+json documents with type, title, status,
+    detail and timestamp. Client-error details are fixed sentences that do not reflect
+    free-form request content (a 404 may name the validated endpoint ID or event type);
+    an unexpected server error returns 500 with a generic detail.
 servers:
   - url: http://localhost:8080
 paths:
@@ -61,7 +66,7 @@ paths:
                   eventId: { type: string, format: uuid }
                   createdAt: { type: string, format: date-time }
                   status: { type: string, const: ACCEPTED }
-        '400': { description: Invalid JSON or request fields }
+        '400': { description: 'Invalid JSON, invalid request fields, an invalid Idempotency-Key, or a NUL character in a data string or object key' }
         '415': { description: Unsupported content type; use application/json }
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -70,6 +75,8 @@ paths:
         '409': { description: Idempotency key reused with different content }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/endpoints:
     get:
@@ -99,6 +106,7 @@ paths:
                   page: { type: integer, minimum: 0 }
                   size: { type: integer, minimum: 1, maximum: 100 }
                   total: { type: integer, minimum: 0 }
+        '400': { description: Invalid page or size }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -125,7 +133,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatedEndpointResult'
-        '400': { description: Invalid URL or request fields }
+        '400': { description: 'Invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy) or invalid request fields' }
         '415': { description: Unsupported content type; use application/json }
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -134,6 +142,8 @@ paths:
         '409': { description: Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
         '503': { description: Signing service is not configured }
 
   /v1/endpoints/{endpointId}:
@@ -153,6 +163,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookEndpoint'
+        '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -182,7 +193,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookEndpoint'
-        '400': { description: Invalid URL or request fields }
+        '400': { description: 'endpointId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy), invalid request fields, or enabled=true without a configured signing secret' }
         '415': { description: Unsupported content type; use application/json }
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -203,6 +214,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '204': { description: Endpoint soft-deleted }
+        '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -223,7 +235,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200': { description: Endpoint enabled }
-        '400': { description: Endpoint has no configured signing secret }
+        '400': { description: endpointId is not a UUID, or the endpoint has no configured signing secret }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -244,6 +256,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200': { description: Endpoint disabled }
+        '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -272,6 +285,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RotateSecretResult'
+        '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -308,6 +322,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EndpointSubscription'
+        '400': { description: endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -327,9 +342,10 @@ paths:
         - in: path
           name: eventType
           required: true
-          schema: { type: string }
+          schema: { type: string, maxLength: 128, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$' }
       responses:
         '204': { description: Subscription removed }
+        '400': { description: endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -396,6 +412,12 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: Unexpected server error. The detail is generic and carries no internal information.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     RateLimited:
       description: Project request quota exceeded.
       headers:
@@ -444,7 +466,7 @@ components:
       type: object
       required: [url]
       properties:
-        url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
+        url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook', description: 'At most 2048 UTF-8 bytes in canonical form (lowercase host without a trailing dot or default port, / for an empty path; path and query bytes preserved). maxLength is the character pre-check of the same limit.' }
         description: { type: [string, 'null'], maxLength: 160 }
     CreatedEndpointResult:
       type: object
@@ -472,7 +494,7 @@ components:
       description: Omitted or null fields preserve their existing values.
       type: object
       properties:
-        url: { type: [string, 'null'], format: uri, maxLength: 2048 }
+        url: { type: [string, 'null'], format: uri, maxLength: 2048, description: 'At most 2048 UTF-8 bytes in canonical form (lowercase host without a trailing dot or default port, / for an empty path; path and query bytes preserved). maxLength is the character pre-check of the same limit.' }
         description: { type: [string, 'null'], maxLength: 160 }
         enabled: { type: [boolean, 'null'] }
     EndpointSubscription:

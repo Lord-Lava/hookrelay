@@ -1016,10 +1016,9 @@ means a new event each time. A committed 202 contains `eventId`, `createdAt`,
 It does not mean fan-out or HTTPS delivery happened.
 
 Current payload limit is 262,144 serialized UTF-8 bytes; whole request limit is
-270,336 bytes. Oversize serialized data currently throws `IllegalArgumentException`
-(400), although OpenAPI's shared 413 response includes it. Text-value NUL checking
-exists, but JSON field-name NUL handling also needs coverage. These are contract/input
-follow-ups, not functional changes in this plan.
+270,336 bytes. Remediation step R2.4 made oversize serialized data return 413, as
+OpenAPI's shared 413 response documents, and extended the NUL check to object keys at
+every depth (400).
 
 Endpoints support create/list/get/PATCH/delete, enable/disable and rotate-secret;
 subscriptions support GET list and idempotent PUT/DELETE by exact event type.
@@ -1032,8 +1031,8 @@ endpoint row. DNS checks precede write transactions. Deletion only sets endpoint
 `deleted_at`; it does not delete subscription rows, clear secrets or cancel work.
 Queries hide subscriptions through their deleted parent. URL identity preserves
 path/query case and escaped bytes, normalizes scheme/host/default port/empty path,
-and currently also enforces a 2,000-byte canonical URL cap beyond the DTO's
-2,048-character limit. OpenAPI does not yet describe that byte cap.
+and enforces one URL length rule: at most 2,048 UTF-8 bytes in canonical form, with the
+DTO's 2,048-character limit as a pre-check (remediation step R2.4; OpenAPI states the rule).
 
 ### 2.3 Database after V1–V7
 

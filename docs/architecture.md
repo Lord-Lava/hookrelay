@@ -94,8 +94,24 @@ management listener or proxy. Project API keys are not management credentials.
 
 HTTP regression tests use a real embedded server and JDK HTTP client, including a
 non-root context path, chunked bodies, revoked keys and concurrent quota exhaustion.
-HookRelay's validation advice has order -1, ahead of Boot's default ProblemDetail
-advice (order 0), so invalid fields retain the documented `errors` object. See
+`ApiExceptionHandler` extends Spring MVC's `ResponseEntityExceptionHandler` (remediation
+step R2.4). Spring Boot's own `ProblemDetailsExceptionHandler` is
+`@ConditionalOnMissingBean(ResponseEntityExceptionHandler.class)` and backs off, so HookRelay's
+advice is the only one and needs no `@Order`. The inherited mappings keep Spring MVC's statuses
+(404, 405, 415, 400 for unreadable bodies, type mismatches and validation failures);
+overrides keep the documented `errors` object for invalid fields, give unreadable bodies the
+fixed detail "Request body is not valid JSON", replace default details that echo request
+content (path, method, content type, rejected value) with fixed sentences, and add `type`
+`about:blank` and `timestamp` to every problem body. Client errors are typed:
+`InvalidRequestException` (400), `PayloadTooLargeException` (413) and
+`SsrfValidationException` (400, fixed messages). `IllegalArgumentException` is not a client
+error and is no longer mapped to 400. A catch-all `@ExceptionHandler(Exception.class)` logs the
+exception at ERROR and returns 500 with the generic detail "An unexpected error occurred";
+because Spring selects the closest declared exception type, it never shadows the inherited or
+specific mappings. Failures raised inside servlet filters, before `DispatcherServlet`, still
+reach Boot's `/error` path (`BasicErrorController`, messages hidden by
+`server.error.include-message: never`); remediation step R3.4 handles database unavailability
+inside the authentication filter. See
 https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-rest-exceptions.html.
 OpenAPI contract tests parse the specification and compare controller operations,
 DTO fields, request length constraints and local schema references.

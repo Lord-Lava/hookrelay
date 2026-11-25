@@ -211,7 +211,8 @@ Rules:
 
 - `eventType` must be lowercase and match `[a-z0-9]+([._-][a-z0-9]+)*` (maximum 128 characters).
 - `data` must be a JSON object (not an array or scalar).
-- The serialized `data` object is limited to 256 KiB; the HTTP request body is independently capped at 264 KiB before JSON parsing.
+- The serialized `data` object is limited to 256 KiB (262,144 UTF-8 bytes); the HTTP request body is independently capped at 264 KiB (270,336 bytes) while it is read, before JSON parsing. Exceeding either limit returns `413` with a problem body.
+- Strings and object keys anywhere in `data` must not contain a NUL character (`\u0000`); such a request returns `400`.
 - Idempotency is scoped to a project. Replaying a key with a different request fingerprint returns `409`.
 - The endpoint persists the event and an outbox message in one database transaction.
 
@@ -229,9 +230,13 @@ Response (`202 Accepted`):
 
 Missing, malformed, revoked, or unknown API keys return `401 Unauthorized`. Each request is scoped to the project associated with its key. There is no client-supplied tenant/project ID.
 
+### Error responses
+
+Errors are RFC 9457 `application/problem+json` documents with `type` (`about:blank`), `title`, `status`, `detail` and `timestamp`; bean-validation failures add an `errors` object keyed by field. Client-error details are fixed sentences that do not reflect free-form request content; a `404` may name the endpoint ID or event type it could not find, both validated first. For an authenticated request, unknown routes return `404`, unsupported methods `405` (with `Allow`), unsupported content types `415` and path or query values of the wrong type (for example a non-UUID endpoint ID) `400`. An unexpected server error returns `500` with the generic detail `An unexpected error occurred`; the cause is logged, never returned.
+
 ## Endpoint management
 
-Endpoints are destination webhook URLs owned by the authenticated project. All writes are serialized per project and require HTTPS on port 443 without credentials or fragments; hostnames are resolved and every DNS answer must be a public non-reserved address (registration-time SSRF policy).
+Endpoints are destination webhook URLs owned by the authenticated project. All writes are serialized per project and require HTTPS on port 443 without credentials or fragments; hostnames are resolved and every DNS answer must be a public non-reserved address (registration-time SSRF policy). The URL in canonical form (lowercase host without a trailing dot or default port, `/` for an empty path, path and query bytes preserved) must not exceed 2048 UTF-8 bytes; a longer URL returns `400`.
 
 - `POST /v1/endpoints` — `{"url":"https://8.8.8.8/hook","description":"..."}`. Creates an endpoint and returns a fresh `signingSecret` once (`Cache-Control: no-store`). Requires `SIGNING_ENCRYPTION_KEY`; returns 503 when signing is unconfigured.
 - `GET /v1/endpoints` — paginated list of the project's endpoints (bounded page size).
