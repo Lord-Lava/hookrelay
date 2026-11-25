@@ -1,5 +1,6 @@
 package com.hookrelay.common;
 
+import com.hookrelay.auth.ApiKeyAuthenticationEntryPoint;
 import com.hookrelay.auth.AuthenticationRequiredException;
 import com.hookrelay.endpoint.application.EndpointAlreadyExistsException;
 import com.hookrelay.endpoint.application.EndpointCapacityException;
@@ -12,7 +13,10 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -68,10 +72,14 @@ public class ApiExceptionHandler {
         .body(problem(HttpStatus.NOT_FOUND, exception.getMessage()));
   }
 
+  /** Same challenge and cache headers as the admission filter's 401 (ADR-016). */
   @ExceptionHandler(AuthenticationRequiredException.class)
   public ResponseEntity<ProblemDetail> handleAuthenticationRequired(
       AuthenticationRequiredException exception) {
     return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+        .header(HttpHeaders.WWW_AUTHENTICATE, ApiKeyAuthenticationEntryPoint.CHALLENGE)
+        .cacheControl(CacheControl.noStore())
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
         .body(problem(HttpStatus.UNAUTHORIZED, exception.getMessage()));
   }
 

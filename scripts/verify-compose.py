@@ -143,7 +143,10 @@ AND d.endpoint_id='{endpoint_id}' AND f.recipient_count=1 AND d.status='PENDING'
                         raise RuntimeError('Committed fan-out deadline exceeded')
                     time.sleep(0.2)
                 print('Compose fan-out smoke: accepted event -> outbox -> RabbitMQ -> committed pending delivery passed.', flush=True)
-            assert request('GET', '/actuator/metrics')[0] == 404
+            # Default-deny admission (ADR-016): non-allowlisted paths need an API key.
+            status, headers, _ = request('GET', '/actuator/metrics')
+            assert status == 401 and headers['WWW-Authenticate'] == 'ApiKey realm="hookrelay"'
+            assert headers['Cache-Control'] == 'no-store'
             assert request('DELETE', path, key_a)[0] == 204
             print('Compose image smoke: health, auth, signing, tenant isolation, ingestion, management exposure passed.', flush=True)
             if args.newman:
