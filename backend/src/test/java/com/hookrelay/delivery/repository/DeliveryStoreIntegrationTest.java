@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +23,7 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -652,8 +654,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         .isTrue();
     var scheduled = deliveries.find(project, d.id()).orElseThrow();
     assertThat(scheduled.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
-    assertThat(scheduled.nextAttemptAt().truncatedTo(java.time.temporal.ChronoUnit.MILLIS))
-        .isEqualTo(due.truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+    assertThat(scheduled.nextAttemptAt().truncatedTo(ChronoUnit.MILLIS))
+        .isEqualTo(due.truncatedTo(ChronoUnit.MILLIS));
     assertThat(deliveries.claim(project, d.id(), "too-early", Duration.ofSeconds(60))).isEmpty();
 
     jdbc.update(
@@ -917,6 +919,161 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(deliveries.find(project, claimed.id()).orElseThrow().status())
         .isEqualTo(DeliveryStatus.IN_PROGRESS);
+  }
+
+  // ==================== CLAIM RELEASE TESTS ====================
+
+  @Test
+  void givenClaimedDelivery_whenReleaseClaimWithToken_thenRetryScheduledDueNowWithoutAttempt() {
+    // Given
+    Delivery claimed = claim(create().id());
+
+    // When
+    Instant before = databaseNow();
+    boolean released =
+        deliveries.releaseClaim(project, claimed.id(), claimed.leaseToken(), "WORKER_SATURATED");
+    Instant after = databaseNow();
+
+    // Then: due again at the database clock, lease cleared, no attempt consumed
+    assertThat(released).isTrue();
+    Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.nextAttemptAt()).isBetween(before, after);
+    assertThat(row.lastErrorCode()).isEqualTo("WORKER_SATURATED");
+    assertThat(row.leaseOwner()).isNull();
+    assertThat(row.leaseToken()).isNull();
+    assertThat(row.leaseExpiresAt()).isNull();
+    assertThat(row.attemptCount()).isZero();
+    assertThat(row.cycleAttemptCount()).isZero();
+    assertThat(row.terminalAt()).isNull();
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0)).isEmpty();
+    assertThat(deliveries.listDue(after.plusSeconds(1), 100))
+        .extracting(Delivery::id)
+        .contains(claimed.id());
+    assertThat(claim(claimed.id()).status()).isEqualTo(DeliveryStatus.IN_PROGRESS);
+  }
+
+  @Test
+  void givenStaleToken_whenReleaseClaim_thenFalse() {
+    // Given
+    Delivery claimed = claim(create().id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    boolean released =
+        deliveries.releaseClaim(project, claimed.id(), UUID.randomUUID(), "WORKER_SATURATED");
+
+    // Then
+    assertThat(released).isFalse();
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenForeignProject_whenReleaseClaim_thenFalseAndRowUnchanged() {
+    // Given
+    Delivery claimed = claim(create().id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    boolean released =
+        deliveries.releaseClaim(
+            foreignProject, claimed.id(), claimed.leaseToken(), "WORKER_SATURATED");
+
+    // Then
+    assertThat(released).isFalse();
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenStartedAttempt_whenReleaseClaim_thenRefusedAndAttemptKept() {
+    // Given
+    Delivery claimed = claim(create().id());
+    var attempt =
+        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    boolean released =
+        deliveries.releaseClaim(project, claimed.id(), claimed.leaseToken(), "WORKER_SATURATED");
+
+    // Then
+    assertThat(released).isFalse();
+    assertThat(row(claimed.id())).isEqualTo(before);
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(only -> {
+          assertThat(only.id()).isEqualTo(attempt.id());
+          assertThat(only.outcome()).isEqualTo(AttemptOutcome.STARTED);
+        });
+  }
+
+  @Test
+  void givenAlreadyReleasedClaim_whenReleasedAgain_thenFalse() {
+    // Given
+    Delivery claimed = claim(create().id());
+    assertThat(
+            deliveries.releaseClaim(
+                project, claimed.id(), claimed.leaseToken(), "WORKER_SATURATED"))
+        .isTrue();
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    boolean releasedAgain =
+        deliveries.releaseClaim(project, claimed.id(), claimed.leaseToken(), "WORKER_SATURATED");
+
+    // Then
+    assertThat(releasedAgain).isFalse();
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenCycleDeadlinePassed_whenReleaseClaim_thenDueAtDeadlineAndHorizonDeadLetters() {
+    // Given: a claim whose cycle ended after it was taken
+    Delivery claimed = claim(create().id());
+    jdbc.update(
+        """
+        UPDATE deliveries SET cycle_started_at=clock_timestamp()-interval '2 hours',
+          cycle_deadline=clock_timestamp()-interval '1 second'
+        WHERE project_id=? AND id=?
+        """,
+        project,
+        claimed.id());
+
+    // When
+    boolean released =
+        deliveries.releaseClaim(project, claimed.id(), claimed.leaseToken(), "WORKER_SATURATED");
+
+    // Then: the due time is capped at the deadline, so it is never claimable again
+    assertThat(released).isTrue();
+    Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.nextAttemptAt()).isEqualTo(row.cycleDeadline());
+    assertThat(deliveries.listDue(Instant.now().plusSeconds(1), 100))
+        .extracting(Delivery::id)
+        .doesNotContain(claimed.id());
+    assertThat(deliveries.expireHorizon(project, claimed.id())).isTrue();
+    Delivery expired = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(expired.status()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(expired.lastErrorCode()).isEqualTo("RETRY_HORIZON_EXPIRED");
+  }
+
+  @ParameterizedTest
+  @NullAndEmptySource
+  @ValueSource(strings = {"worker saturated", "WORKER-SATURATED"})
+  void givenInvalidReasonCode_whenReleaseClaim_thenRejected(String reasonCode) {
+    // Given
+    Delivery claimed = claim(create().id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When / Then
+    assertThatThrownBy(
+            () -> deliveries.releaseClaim(project, claimed.id(), claimed.leaseToken(), reasonCode))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  private Instant databaseNow() {
+    return jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
   }
 
   private Map<String, Object> row(UUID id) {

@@ -211,7 +211,7 @@ tasks.test {
 val e2eTest = tasks.register<Test>("e2eTest") {
     description = "Runs the e2e-tagged tests that need the loopback TLS receiver and Docker."
     group = "verification"
-    extra["minimumTestCount"] = 5
+    extra["minimumTestCount"] = 8
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform {

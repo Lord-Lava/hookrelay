@@ -392,6 +392,47 @@ public class DeliveryStore {
     });
   }
 
+  /**
+   * Hands a claim back without consuming an attempt, because no worker could run it (the
+   * dispatcher's {@code WORKER_SATURATED} path).
+   *
+   * <p>One fenced statement: it changes the row only while it is {@code IN_PROGRESS} under exactly
+   * {@code token} in {@code projectId}, and only if no {@code STARTED} attempt exists (a claim
+   * whose attempt started is never handed back this way). The delivery becomes {@code
+   * RETRY_SCHEDULED} and due at the database clock, the lease columns are cleared and {@code
+   * last_error_code} records {@code reasonCode}. No attempt row and no attempt counter is touched.
+   * The due time is capped at the cycle deadline (a schema invariant); a delivery whose cycle has
+   * ended is then dead-lettered by horizon expiry. The statement takes only the delivery's row
+   * lock, so it cannot form a lock cycle with the project-control, endpoint-control, endpoint,
+   * delivery order of the other mutations.
+   *
+   * @return {@code true} when this call released the claim; {@code false} when it was fenced
+   */
+  public boolean releaseClaim(UUID projectId, UUID id, UUID token, String reasonCode) {
+    if (reasonCode == null)
+      throw new IllegalArgumentException("A claim release needs a classification code");
+    checkError(reasonCode);
+    if (token == null) return false;
+    DeliveryStatus.IN_PROGRESS.requireTransitionTo(DeliveryStatus.RETRY_SCHEDULED);
+    return jdbc.update(
+            """
+            UPDATE deliveries SET status='RETRY_SCHEDULED',
+              next_attempt_at=LEAST(clock_timestamp(), cycle_deadline),
+              lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL,
+              last_error_code=?, updated_at=clock_timestamp()
+            WHERE project_id=? AND id=? AND status='IN_PROGRESS' AND lease_token=?
+              AND NOT EXISTS (
+                SELECT 1 FROM delivery_attempts a
+                WHERE a.project_id=deliveries.project_id AND a.delivery_id=deliveries.id
+                  AND a.outcome='STARTED')
+            """,
+            reasonCode,
+            projectId,
+            id,
+            token)
+        == 1;
+  }
+
   public boolean cancel(UUID projectId, UUID id, String reasonCode) {
     checkError(reasonCode);
     return transactions.execute(tx -> {

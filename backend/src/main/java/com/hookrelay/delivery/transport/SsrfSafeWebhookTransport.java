@@ -21,6 +21,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
@@ -41,8 +44,11 @@ import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
+import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -61,6 +67,15 @@ import org.springframework.stereotype.Component;
  * (percent-encoding preserved). No redirects, no cookies, no automatic retries, no connection
  * reuse, bounded connect/handshake/read timeouts and bounded response-body consumption.
  *
+ * <p>Total deadline (audit H-04): per-read timeouts cannot stop a receiver that answers slowly but
+ * steadily, and a worker thread blocked in socket I/O is not interruptible. Immediately before the
+ * request is executed, a single daemon watchdog thread ({@value #WATCHDOG_THREAD_NAME}) schedules
+ * {@link HttpPost#abort()} at {@code totalTimeout}; the schedule is cancelled when the attempt
+ * ends. {@code abort()} closes the connection, so a blocked connect, handshake, header wait or body
+ * read fails at once. An aborted attempt without a status line throws {@code
+ * TOTAL_DEADLINE_EXCEEDED} (retryable); an attempt aborted while its body was being read keeps the
+ * status-derived outcome, with error code {@code TOTAL_DEADLINE_EXCEEDED} and no body.
+ *
  * <p>Server certificates are verified against the JDK default trust store unless {@code
  * hookrelay.delivery.transport.ssl-bundle} names a Spring Boot SSL bundle, whose trust material is
  * then used instead.
@@ -69,11 +84,16 @@ import org.springframework.stereotype.Component;
 @EnableConfigurationProperties(WebhookTransportProperties.class)
 public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBean {
 
+  private static final Logger log = LoggerFactory.getLogger(SsrfSafeWebhookTransport.class);
+
+  static final String WATCHDOG_THREAD_NAME = "webhook-deadline";
+
   private final CloseableHttpClient httpClient;
   private final SsrfUrlValidator urlValidator;
   private final DnsResolver dnsResolver;
   private final SsrfAddressPolicy addressPolicy;
   private final WebhookTransportProperties properties;
+  private final ScheduledThreadPoolExecutor deadlineWatchdog = newDeadlineWatchdog();
 
   private static final String ORIGINAL_HOSTNAME_ATTR = "hookrelay.ssl.originalHostname";
 
@@ -125,7 +145,20 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     }
   }
 
-  private static CloseableHttpClient buildHttpClient(
+  /**
+   * One daemon thread runs every deadline; cancelled schedules are removed at once, so completed
+   * attempts leave nothing queued.
+   */
+  private static ScheduledThreadPoolExecutor newDeadlineWatchdog() {
+    ScheduledThreadPoolExecutor watchdog =
+        new ScheduledThreadPoolExecutor(
+            1, Thread.ofPlatform().name(WATCHDOG_THREAD_NAME).daemon().factory());
+    watchdog.setRemoveOnCancelPolicy(true);
+    return watchdog;
+  }
+
+  /** Builds the production client; package-visible so tests can decorate the real client. */
+  static CloseableHttpClient buildHttpClient(
       WebhookTransportProperties properties, SSLContext sslContext) {
     // HttpClient's own verifier (RFC 2818/6125 rules with public-suffix matching). With a verifier
     // and no explicit policy the strategy uses HostnameVerificationPolicy.BOTH: JSSE endpoint
@@ -282,34 +315,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       HttpClientContext context = HttpClientContext.create();
       context.setAttribute(ORIGINAL_HOSTNAME_ATTR, uri.getHost());
 
-      Instant sentAt = Instant.now();
-      long startNanos = System.nanoTime();
-      try (CloseableHttpResponse response = httpClient.execute(target, httpPost, context)) {
-        // execute returns once the status line and headers were received.
-        long durationMs = Duration.ofNanos(System.nanoTime() - startNanos).toMillis();
-        int statusCode = response.getCode();
-        AttemptOutcome outcome = outcomeFor(statusCode);
-        String responseBody;
-        try {
-          responseBody = readBounded(response.getEntity(), properties.maxResponseBodyBytes());
-        } catch (TransportException e) {
-          // Read failure after the HTTP response: keep the status-based outcome.
-          return new TransportResult(
-              statusCode, null, sentAt, outcome, durationMs, "RESPONSE_READ_FAILED", null);
-        }
-        Instant retryAt =
-            outcome == AttemptOutcome.RETRYABLE_FAILURE
-                ? retryAfter(response.getFirstHeader("Retry-After"), sentAt)
-                : null;
-        return new TransportResult(
-            statusCode,
-            responseBody,
-            sentAt,
-            outcome,
-            durationMs,
-            httpErrorCode(statusCode),
-            retryAt);
-      }
+      return executeWithinDeadline(target, httpPost, context);
     } catch (SsrfValidationException e) {
       throw TransportException.classify("URL validation failed: " + e.getMessage(), e);
     } catch (UnknownHostException e) {
@@ -321,6 +327,105 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     } catch (Exception e) {
       throw TransportException.classify("Transport failure: " + e.getMessage(), e);
     }
+  }
+
+  /**
+   * Executes the request under the total deadline. The watchdog's abort surfaces as whatever the
+   * interrupted phase throws ({@code RequestFailedException}, {@code SocketException}, {@code
+   * SSLException}, ...), so {@link HttpPost#isAborted()} is checked before any other
+   * classification.
+   */
+  private TransportResult executeWithinDeadline(
+      HttpHost target, HttpPost httpPost, HttpClientContext context)
+      throws IOException, TransportException {
+    Duration totalTimeout = properties.totalTimeout();
+    Instant sentAt = Instant.now();
+    long startNanos = System.nanoTime();
+    ScheduledFuture<?> deadline =
+        deadlineWatchdog.schedule(httpPost::abort, totalTimeout.toNanos(), TimeUnit.NANOSECONDS);
+    try {
+      CloseableHttpResponse response;
+      try {
+        // execute returns once the status line and headers were received.
+        response = httpClient.execute(target, httpPost, context);
+      } catch (IOException | RuntimeException e) {
+        if (httpPost.isAborted()) {
+          log.warn(
+              "Webhook attempt exceeded its total deadline before a response; totalTimeoutMs={}",
+              totalTimeout.toMillis());
+          throw TransportException.deadlineExceeded(
+              "Total deadline of " + totalTimeout.toMillis() + " ms exceeded", e);
+        }
+        throw e;
+      }
+      try {
+        return readResponse(response, httpPost, sentAt, startNanos);
+      } finally {
+        closeResponse(response);
+      }
+    } finally {
+      deadline.cancel(false);
+    }
+  }
+
+  /** Builds the result from a received status line; the bounded body read may still be aborted. */
+  private TransportResult readResponse(
+      CloseableHttpResponse response, HttpPost httpPost, Instant sentAt, long startNanos) {
+    long durationMs = elapsedMillis(startNanos);
+    int statusCode = response.getCode();
+    AttemptOutcome outcome = outcomeFor(statusCode);
+    String responseBody;
+    try {
+      responseBody = readBounded(response.getEntity(), properties.maxResponseBodyBytes());
+    } catch (TransportException e) {
+      if (httpPost.isAborted()) {
+        // The receiver answered; the deadline expired while its body was read. The status-derived
+        // outcome stands, the partial body is dropped, and the duration covers the whole attempt.
+        log.warn(
+            "Webhook response body exceeded the total deadline; statusCode={} totalTimeoutMs={}",
+            statusCode,
+            properties.totalTimeout().toMillis());
+        return new TransportResult(
+            statusCode,
+            null,
+            sentAt,
+            outcome,
+            elapsedMillis(startNanos),
+            TransportException.TOTAL_DEADLINE_EXCEEDED,
+            null);
+      }
+      // Read failure after the HTTP response: keep the status-based outcome.
+      return new TransportResult(
+          statusCode, null, sentAt, outcome, durationMs, "RESPONSE_READ_FAILED", null);
+    }
+    Instant retryAt =
+        outcome == AttemptOutcome.RETRYABLE_FAILURE
+            ? retryAfter(response.getFirstHeader("Retry-After"), sentAt)
+            : null;
+    return new TransportResult(
+        statusCode, responseBody, sentAt, outcome, durationMs, httpErrorCode(statusCode), retryAt);
+  }
+
+  /**
+   * Releases the exchange once its outcome is known. Connections are never reused, so a failure
+   * here (for example after a late abort) cannot affect another attempt and must not replace the
+   * outcome the receiver already returned.
+   */
+  private static void closeResponse(CloseableHttpResponse response) {
+    try {
+      response.close();
+    } catch (IOException e) {
+      log.debug("Closing a webhook response failed: {}", e.getClass().getName());
+    }
+  }
+
+  private static long elapsedMillis(long startNanos) {
+    return Duration.ofNanos(System.nanoTime() - startNanos).toMillis();
+  }
+
+  /** Number of deadlines still scheduled; zero once every attempt has ended. */
+  int pendingDeadlines() {
+    return deadlineWatchdog.getQueue().size();
   }
 
   /** Raw (still percent-encoded) path and query; an empty path becomes {@code /}. */
@@ -458,12 +563,14 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     }
   }
 
+  /**
+   * Runs after the dispatcher's drain (bean destruction follows the lifecycle stop): attempts still
+   * connected have outlived the shutdown budget, so their sockets are closed at once and their
+   * leases are left to recovery.
+   */
   @Override
   public void destroy() {
-    try {
-      httpClient.close();
-    } catch (IOException e) {
-      // Best-effort close; log and continue.
-    }
+    httpClient.close(CloseMode.IMMEDIATE);
+    deadlineWatchdog.shutdownNow();
   }
 }

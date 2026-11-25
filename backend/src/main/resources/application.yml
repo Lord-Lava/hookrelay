@@ -31,7 +31,22 @@ spring:
   jackson:
     default-property-inclusion: non_null
   lifecycle:
+    # Graceful-shutdown budget per lifecycle phase. The web server and the delivery dispatcher
+    # drain in the same phase; the dispatcher waits for in-flight attempts up to this value
+    # minus 1 s.
     timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      pool:
+        # One thread per scheduled loop (outbox publisher, dispatcher poll, lease recovery,
+        # horizon expiry), so a slow loop never delays another. With the dispatcher enabled,
+        # startup fails below 4.
+        size: 4
+      thread-name-prefix: hookrelay-sched-
+      shutdown:
+        # Let a loop finish its current statement at shutdown instead of interrupting it.
+        await-termination: true
+        await-termination-period: 15s
 
 server:
   port: ${SERVER_PORT:8080}
@@ -78,24 +93,54 @@ hookrelay:
     max-publish-backoff-seconds: 60
   delivery:
     dispatcher:
+      # DeliveryDispatcherProperties; the values below are the record defaults.
       # Operator switch for outbound delivery. When true, startup fails unless
-      # hookrelay.signing.encryption-key (SIGNING_ENCRYPTION_KEY) is configured.
+      # hookrelay.signing.encryption-key (SIGNING_ENCRYPTION_KEY) is configured and the timing
+      # rules of DeliveryTimingInvariants hold (see the transport block).
       enabled: ${DELIVERY_DISPATCHER_ENABLED:false}
+      # Lease owner written to claimed rows ([A-Za-z0-9._:-]{1,80}); blank means
+      # <hostname>-<pid>. Set it to a stable, unique name per instance where possible.
+      instance-id: ""
+      # Delay between two polls for due deliveries.
+      polling-interval: 250ms
+      # Delivery worker threads (delivery-worker-N): the most attempts this instance runs at
+      # once. The poller claims only as many rows as there are free workers (maximum 1000).
+      max-concurrent-claims: 16
+      # Lease of a claimed delivery (1 s to 5 min, whole seconds). Must be at least
+      # transport connect-timeout + handshake-timeout + total-timeout + 5 s.
+      lease-duration: 60s
+      # Delay between two lease-recovery passes and between two horizon-expiry passes.
+      recovery-interval: 5s
+      # In-memory admission limits of this instance.
+      max-concurrent-per-project: 4
+      max-concurrent-per-endpoint: 1
+      rate-per-project-per-second: 20
+      rate-per-endpoint-per-second: 5
+      # retry-base-seconds (10), retry-max-seconds (3600) and cycle-deadline (24h) are bound but
+      # unused; remediation step R4.1 removes them.
     transport:
       # Outbound webhook HTTP client (WebhookTransportProperties); the values are the record
-      # defaults. Use positive durations (zero disables a bound).
+      # defaults. Use positive durations (zero disables a per-read bound).
       # TCP connect, and waiting for a pooled connection.
       connect-timeout: 3s
       # Socket read timeout while the TLS handshake runs.
       handshake-timeout: 3s
-      # Socket read timeout for the HTTP exchange after the request is sent.
+      # Socket read timeout for the HTTP exchange after the request is sent; must not exceed
+      # total-timeout.
       response-timeout: 5s
+      # Bound of the whole attempt from the moment the request is handed to the HTTP client
+      # (must be positive). A watchdog aborts the request when it expires; the attempt is then
+      # recorded with TOTAL_DEADLINE_EXCEEDED.
+      total-timeout: 10s
       # Response-body bytes kept as a diagnostic preview (maximum 1048576).
       max-response-body-bytes: 8192
+      # Connections are never reused, so the pool only limits concurrency: must be at least
+      # dispatcher.max-concurrent-claims.
       max-connections: 16
-      max-connections-per-route: 4
-      # total-timeout (default 15s) is validated but not enforced yet; the per-attempt total
-      # deadline becomes effective with remediation step R3.1.
+      # max-connections-per-route defaults to max-connections: a route is one pinned IP:port that
+      # several endpoints may share, and a lower cap would make them wait for each other.
+      # ssl-bundle: optional Spring Boot SSL bundle whose trust material verifies receivers;
+      # unset means the JDK default trust store.
   events:
     max-payload-bytes: 262144
   http:

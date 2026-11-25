@@ -2,9 +2,14 @@ package com.hookrelay.delivery.application;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -16,24 +21,42 @@ import org.springframework.stereotype.Service;
  * finalized (success, permanent failure, or dead-letter). All counters are approximate and
  * eventually consistent across application instances; the database remains the source of truth for
  * claim ownership.
+ *
+ * <p>Thread safety (audit L-11): the dispatcher's poller acquires while delivery workers release
+ * from their own threads, so the check and the increment of {@link #tryAcquire} and the decrement
+ * of {@link #release} run under one {@link ReentrantLock}. The critical section is a few map
+ * operations. The counter maps stay concurrent so that {@link #projectActiveClaims} and {@link
+ * #endpointActiveClaims} read without the lock. A release never drives a counter below zero.
  */
 @Service
 @ConditionalOnProperty(name = "hookrelay.delivery.dispatcher.enabled", havingValue = "true")
 public class DispatchControlService {
 
-  /** Active claim count per project. */
+  private static final Duration RATE_WINDOW = Duration.ofSeconds(1);
+
+  private final InstantSource clock;
+  private final ReentrantLock lock = new ReentrantLock();
+
+  /** Active claim count per project; absent means zero. */
   private final ConcurrentHashMap<UUID, Integer> projectActiveClaims = new ConcurrentHashMap<>();
 
-  /** Active claim count per endpoint. */
+  /** Active claim count per endpoint; absent means zero. */
   private final ConcurrentHashMap<UUID, Integer> endpointActiveClaims = new ConcurrentHashMap<>();
 
-  /** Recent start timestamps per project for sliding-window rate limiting. */
-  private final ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> projectStartTimes =
-      new ConcurrentHashMap<>();
+  /** Recent start timestamps per project for sliding-window rate limiting; guarded by the lock. */
+  private final Map<UUID, Deque<Instant>> projectStartTimes = new HashMap<>();
 
-  /** Recent start timestamps per endpoint for sliding-window rate limiting. */
-  private final ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> endpointStartTimes =
-      new ConcurrentHashMap<>();
+  /** Recent start timestamps per endpoint for sliding-window rate limiting; guarded by the lock. */
+  private final Map<UUID, Deque<Instant>> endpointStartTimes = new HashMap<>();
+
+  public DispatchControlService() {
+    this(InstantSource.system());
+  }
+
+  /** Uses {@code clock} for the rate-limit window; tests inject a controllable source. */
+  public DispatchControlService(InstantSource clock) {
+    this.clock = clock;
+  }
 
   /**
    * Attempts to acquire dispatch capacity for a project/endpoint pair.
@@ -48,37 +71,38 @@ public class DispatchControlService {
       int maxConcurrentPerEndpoint,
       int ratePerProjectPerSecond,
       int ratePerEndpointPerSecond) {
-
-    Instant now = Instant.now();
-
-    int projectCount = projectActiveClaims.getOrDefault(projectId, 0);
-    int endpointCount = endpointActiveClaims.getOrDefault(endpointId, 0);
-    if (projectCount >= maxConcurrentPerProject || endpointCount >= maxConcurrentPerEndpoint) {
-      return false;
+    lock.lock();
+    try {
+      Instant now = clock.instant();
+      if (projectActiveClaims.getOrDefault(projectId, 0) >= maxConcurrentPerProject
+          || endpointActiveClaims.getOrDefault(endpointId, 0) >= maxConcurrentPerEndpoint) {
+        return false;
+      }
+      if (!withinRate(projectStartTimes, projectId, now, ratePerProjectPerSecond)
+          || !withinRate(endpointStartTimes, endpointId, now, ratePerEndpointPerSecond)) {
+        return false;
+      }
+      projectActiveClaims.merge(projectId, 1, Integer::sum);
+      endpointActiveClaims.merge(endpointId, 1, Integer::sum);
+      projectStartTimes.computeIfAbsent(projectId, ignored -> new ArrayDeque<>()).addLast(now);
+      endpointStartTimes.computeIfAbsent(endpointId, ignored -> new ArrayDeque<>()).addLast(now);
+      return true;
+    } finally {
+      lock.unlock();
     }
-
-    if (!checkRateLimit(projectStartTimes.get(projectId), now, ratePerProjectPerSecond)
-        || !checkRateLimit(endpointStartTimes.get(endpointId), now, ratePerEndpointPerSecond)) {
-      return false;
-    }
-
-    projectActiveClaims.merge(projectId, 1, Integer::sum);
-    endpointActiveClaims.merge(endpointId, 1, Integer::sum);
-    recordStart(projectStartTimes, projectId, now);
-    recordStart(endpointStartTimes, endpointId, now);
-
-    return true;
   }
 
-  /** Releases one unit of dispatch capacity for a project/endpoint pair. */
+  /**
+   * Releases one unit of dispatch capacity for a project/endpoint pair. Releasing without a
+   * matching acquisition is a no-op: counters never become negative.
+   */
   public void release(UUID projectId, UUID endpointId) {
-    projectActiveClaims.merge(projectId, -1, Integer::sum);
-    endpointActiveClaims.merge(endpointId, -1, Integer::sum);
-    if (projectActiveClaims.get(projectId) <= 0) {
-      projectActiveClaims.remove(projectId);
-    }
-    if (endpointActiveClaims.get(endpointId) <= 0) {
-      endpointActiveClaims.remove(endpointId);
+    lock.lock();
+    try {
+      projectActiveClaims.computeIfPresent(projectId, (id, count) -> decrement(count));
+      endpointActiveClaims.computeIfPresent(endpointId, (id, count) -> decrement(count));
+    } finally {
+      lock.unlock();
     }
   }
 
@@ -92,40 +116,29 @@ public class DispatchControlService {
     return endpointActiveClaims.getOrDefault(endpointId, 0);
   }
 
-  private static boolean checkRateLimit(
-      ConcurrentLinkedDeque<Instant> times, Instant now, int maxPerSecond) {
-    if (times == null) return true;
-    Duration window = Duration.ofSeconds(1);
-    Instant cutoff = now.minus(window);
-    while (!times.isEmpty() && times.peekFirst().isBefore(cutoff)) {
-      times.pollFirst();
+  /** Returning {@code null} from a remapping function removes the entry. */
+  private static Integer decrement(int count) {
+    return count <= 1 ? null : count - 1;
+  }
+
+  /**
+   * Drops starts older than the window and reports whether another start fits. An emptied history
+   * is removed, so idle projects and endpoints do not accumulate entries.
+   */
+  private static boolean withinRate(
+      Map<UUID, Deque<Instant>> startTimes, UUID id, Instant now, int maxPerSecond) {
+    Deque<Instant> times = startTimes.get(id);
+    if (times == null) {
+      return true;
     }
-    return times.size() < maxPerSecond;
-  }
-
-  private static void recordStart(
-      ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> map, UUID id, Instant now) {
-    timesMap(map, id).addLast(now);
-    prune(map, id, map.get(id), now);
-  }
-
-  private static ConcurrentLinkedDeque<Instant> timesMap(
-      ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> map, UUID id) {
-    return map.computeIfAbsent(id, k -> new ConcurrentLinkedDeque<>());
-  }
-
-  private static void prune(
-      ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> map,
-      UUID id,
-      ConcurrentLinkedDeque<Instant> times,
-      Instant now) {
-    Duration window = Duration.ofSeconds(1);
-    Instant cutoff = now.minus(window);
+    Instant cutoff = now.minus(RATE_WINDOW);
     while (!times.isEmpty() && times.peekFirst().isBefore(cutoff)) {
       times.pollFirst();
     }
     if (times.isEmpty()) {
-      map.remove(id, times);
+      startTimes.remove(id);
+      return true;
     }
+    return times.size() < maxPerSecond;
   }
 }

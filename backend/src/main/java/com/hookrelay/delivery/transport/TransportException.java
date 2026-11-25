@@ -41,11 +41,20 @@ import javax.net.ssl.SSLPeerUnverifiedException;
  *       other failure.
  * </ul>
  *
+ * <p>{@link #deadlineExceeded(String, Throwable)} assigns {@code TOTAL_DEADLINE_EXCEEDED}
+ * (retryable): the transport's total-deadline watchdog aborted the request before the status line
+ * arrived. The transport checks for its own abort before calling {@link #classify}, because the
+ * abort surfaces as whatever I/O exception the interrupted phase throws.
+ *
  * <p>HTTP responses are not exceptions: their codes ({@code HTTP_3XX}, {@code HTTP_4XX}, {@code
  * HTTP_408}, {@code HTTP_429}, {@code HTTP_5XX}) are assigned by the transport's {@code
- * TransportResult}.
+ * TransportResult}, which also carries {@code TOTAL_DEADLINE_EXCEEDED} when the deadline expired
+ * while the body was being read.
  */
 public class TransportException extends Exception {
+
+  /** Error code of an attempt that the total-deadline watchdog aborted. */
+  public static final String TOTAL_DEADLINE_EXCEEDED = "TOTAL_DEADLINE_EXCEEDED";
 
   @Serial private static final long serialVersionUID = 1L;
 
@@ -75,6 +84,14 @@ public class TransportException extends Exception {
   /** Authoritative failure category assigned at the transport boundary, or {@code null}. */
   public String failureCategory() {
     return failureCategory;
+  }
+
+  /**
+   * The attempt's total deadline expired before a status line was received. Retryable: the receiver
+   * may simply be slow, and the retry policy bounds the cost.
+   */
+  public static TransportException deadlineExceeded(String message, Throwable cause) {
+    return new TransportException(message, cause, false, TOTAL_DEADLINE_EXCEEDED);
   }
 
   /**
