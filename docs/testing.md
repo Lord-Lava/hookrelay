@@ -151,6 +151,16 @@ end-to-end test therefore does the following:
 This is a documented test-only workaround. The test policy accepts the port only while that
 receiver is running.
 
+## Raw HTTP requests
+
+`java.net.http.HttpClient` needs a `java.net.URI`, which rejects malformed escapes such as `%zz`
+and may re-encode other request-targets. `RawHttpClient` (`testsupport.http`) writes the request
+line byte-for-byte over a plain socket, sends `Connection: close` and reads the response to end of
+stream, de-chunking `Transfer-Encoding: chunked` bodies; `RawHttpResponse` exposes the status,
+the first value of each header (case-insensitive) and the body. `HttpSecurityIntegrationTest`
+uses it for the admission matrix (path parameters, percent-encoded prefixes, `//`, dot segments,
+encoded separators and control characters).
+
 ## Concurrency and time helpers
 
 - `Races.race(n, operation)` starts `n` threads behind a `CyclicBarrier`, so all of them are ready
