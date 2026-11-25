@@ -26,6 +26,7 @@ import com.hookrelay.security.SigningUnavailableException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -195,6 +196,45 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(deliveries.attempts(project, d.id(), 100, 0).getFirst().outcome())
         .isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
     verify(transport).send(any(), any(), any());
+  }
+
+  @Test
+  void givenTransientDnsFailure_whenProcess_thenRetryScheduledNotDeadLettered() throws Exception {
+    // Given: an uncategorized failure, so the worker classifies it; the JDK reports SERVFAIL
+    // with the same UnknownHostException it uses for NXDOMAIN.
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    DeliveryWorker worker = newWorker();
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenThrow(new TransportException("Send failed", new UnknownHostException("servfail")));
+    Instant before = Instant.now();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery scheduled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(scheduled.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(scheduled.nextAttemptAt()).isNotNull().isAfter(before);
+    assertThat(scheduled.terminalAt()).isNull();
+    assertThat(scheduled.lastErrorCode()).isEqualTo("DNS_FAILURE");
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(attempt -> {
+          assertThat(attempt.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+          assertThat(attempt.errorCode()).isEqualTo("DNS_FAILURE");
+          assertThat(attempt.httpStatus()).isNull();
+        });
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_error_code FROM deliveries WHERE project_id=? AND id=?",
+                String.class,
+                project,
+                claimed.id()))
+        .isEqualTo("DNS_FAILURE");
   }
 
   // ==================== PREFLIGHT FAILURE TESTS ====================

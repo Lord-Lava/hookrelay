@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -338,8 +339,8 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
 
   @Test
   void givenRetryAfterHttpDate_whenSend_thenRetryAtParsed() throws Exception {
-    // Given
-    Instant retryAt = Instant.parse("2030-01-15T10:00:00Z");
+    // Given: a date inside the transport's 24-hour sanity bound (HTTP dates have whole seconds).
+    Instant retryAt = Instant.now().plus(Duration.ofHours(2)).truncatedTo(ChronoUnit.SECONDS);
     String httpDate = DateTimeFormatter.RFC_1123_DATE_TIME.format(retryAt.atOffset(ZoneOffset.UTC));
     receiver.script().enqueue(ScriptedResponse.status(503).withHeader("Retry-After", httpDate));
 
@@ -361,6 +362,75 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
 
     // Then
     assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+    assertThat(result.retryAt()).isNull();
+  }
+
+  @Test
+  void givenRetryAfterLongMaxOn429_whenSend_thenStatus429AndRetryAtClampedTo24Hours()
+      throws Exception {
+    // Given
+    receiver
+        .script()
+        .enqueue(
+            ScriptedResponse.status(429).withHeader("Retry-After", String.valueOf(Long.MAX_VALUE)));
+
+    // When
+    TransportResult result = transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS);
+
+    // Then
+    assertThat(result.statusCode()).isEqualTo(429);
+    assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+    assertThat(result.errorCode()).isEqualTo("HTTP_429");
+    assertThat(result.retryAt()).isEqualTo(result.sentAt().plus(Duration.ofHours(24)));
+  }
+
+  @Test
+  void givenRetryAfterTwentyDigitsOn503_whenSend_thenStatus503AndNoRetryAt() throws Exception {
+    // Given
+    receiver
+        .script()
+        .enqueue(ScriptedResponse.status(503).withHeader("Retry-After", "12345678901234567890"));
+
+    // When
+    TransportResult result = transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS);
+
+    // Then
+    assertThat(result.statusCode()).isEqualTo(503);
+    assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+    assertThat(result.errorCode()).isEqualTo("HTTP_5XX");
+    assertThat(result.retryAt()).isNull();
+  }
+
+  @Test
+  void givenRetryAfterPastHttpDateOn503_whenSend_thenNoRetryAt() throws Exception {
+    // Given
+    String pastDate =
+        DateTimeFormatter.RFC_1123_DATE_TIME.format(
+            Instant.now().minus(Duration.ofDays(1)).atOffset(ZoneOffset.UTC));
+    receiver.script().enqueue(ScriptedResponse.status(503).withHeader("Retry-After", pastDate));
+
+    // When
+    TransportResult result = transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS);
+
+    // Then
+    assertThat(result.statusCode()).isEqualTo(503);
+    assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+    assertThat(result.errorCode()).isEqualTo("HTTP_5XX");
+    assertThat(result.retryAt()).isNull();
+  }
+
+  @Test
+  void givenRetryAfterOn200_whenSend_thenIgnored() throws Exception {
+    // Given
+    receiver.script().enqueue(ScriptedResponse.status(200).withHeader("Retry-After", "120"));
+
+    // When
+    TransportResult result = transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS);
+
+    // Then
+    assertThat(result.statusCode()).isEqualTo(200);
+    assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
+    assertThat(result.errorCode()).isNull();
     assertThat(result.retryAt()).isNull();
   }
 
@@ -420,7 +490,7 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
           .isInstanceOfSatisfying(
               TransportException.class,
               failure -> {
-                assertThat(failure.failureCategory()).isEqualTo("TRANSPORT_FAILURE");
+                assertThat(failure.failureCategory()).isEqualTo("TIMEOUT");
                 assertThat(failure.isPermanent()).isFalse();
               });
       assertThat(causes(thrown))

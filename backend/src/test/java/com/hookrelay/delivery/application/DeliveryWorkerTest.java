@@ -196,11 +196,13 @@ class DeliveryWorkerTest {
   }
 
   @Test
-  void givenUnknownHost_whenProcess_thenDeadLetteredNotRetried() throws Exception {
-    stubAttempt(DeliveryStatus.DEAD_LETTERED, "https://customer.example/hook");
+  void givenUnresolvableHost_whenProcess_thenRetryScheduledWithDnsFailure() throws Exception {
+    // Given: the JDK reports NXDOMAIN and SERVFAIL/EAI_AGAIN with the same exception.
+    stubAttempt(DeliveryStatus.RETRY_SCHEDULED, "https://customer.example/hook");
     var actualTransport = stubDnsFailure(new UnknownHostException("no such host"));
     try {
-      assertPermanentFailure("DNS_FAILURE");
+      // When / Then
+      assertRetryableFailure("DNS_FAILURE");
     } finally {
       actualTransport.destroy();
     }

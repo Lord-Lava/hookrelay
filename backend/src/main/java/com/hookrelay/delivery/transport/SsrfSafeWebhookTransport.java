@@ -13,13 +13,15 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.NoSuchAlgorithmException;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
@@ -74,6 +76,14 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   private final WebhookTransportProperties properties;
 
   private static final String ORIGINAL_HOSTNAME_ATTR = "hookrelay.ssl.originalHostname";
+
+  /** Transport sanity bound for {@code Retry-After}; the retry policy clamps further. */
+  private static final Duration MAX_RETRY_AFTER = Duration.ofHours(24);
+
+  private static final int MAX_DELTA_SECONDS_DIGITS = 19;
+  private static final int MAX_EXACT_DIGITS = 9;
+  private static final Pattern DELTA_SECONDS =
+      Pattern.compile("[0-9]{1," + MAX_DELTA_SECONDS_DIGITS + "}");
 
   @Autowired
   public SsrfSafeWebhookTransport(
@@ -354,23 +364,64 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     return "HTTP_4XX";
   }
 
-  /**
-   * Parses {@code Retry-After} as delta-seconds or an HTTP date; unparseable values are ignored.
-   */
+  /** Retry hint for a retryable response, or {@code null} without a usable header. */
   private static Instant retryAfter(Header retryAfterHeader, Instant sentAt) {
-    if (retryAfterHeader == null || retryAfterHeader.getValue() == null) {
+    if (retryAfterHeader == null) {
       return null;
     }
-    String value = retryAfterHeader.getValue().trim();
+    return parseRetryAfter(retryAfterHeader.getValue(), sentAt).orElse(null);
+  }
+
+  /**
+   * Parses a {@code Retry-After} value as delta-seconds or an RFC 1123 HTTP date. Total: never
+   * throws, whatever the value.
+   *
+   * <p>Delta-seconds are 1 to {@value #MAX_DELTA_SECONDS_DIGITS} ASCII digits (the width of a
+   * signed 64-bit value); longer digit strings, signs, fractions and anything that is not an HTTP
+   * date are ignored. A result at or before {@code now} is ignored. A result beyond {@code now}
+   * plus {@link #MAX_RETRY_AFTER} is clamped to that bound, a transport sanity limit; the retry
+   * policy applies its own, tighter clamp downstream.
+   *
+   * @param headerValue the raw header value, possibly {@code null}
+   * @param now the instant the hint is relative to
+   * @return the hinted retry instant, or empty when the value is unusable
+   */
+  static Optional<Instant> parseRetryAfter(String headerValue, Instant now) {
+    if (headerValue == null) {
+      return Optional.empty();
+    }
+    String value = headerValue.trim();
+    Instant bound = now.plus(MAX_RETRY_AFTER);
+    Optional<Instant> hinted =
+        DELTA_SECONDS.matcher(value).matches()
+            ? Optional.of(deltaSecondsAfter(value, now, bound))
+            : httpDate(value);
+    return hinted
+        .filter(retryAt -> retryAt.isAfter(now))
+        .map(retryAt -> retryAt.isAfter(bound) ? bound : retryAt);
+  }
+
+  /**
+   * Values with more significant digits than {@value #MAX_EXACT_DIGITS} exceed the bound in any
+   * case, so only short values are converted, and an {@code int} holds every one of them.
+   */
+  private static Instant deltaSecondsAfter(String digits, Instant now, Instant bound) {
+    int firstSignificant = 0;
+    while (firstSignificant < digits.length() - 1 && digits.charAt(firstSignificant) == '0') {
+      firstSignificant++;
+    }
+    String significant = digits.substring(firstSignificant);
+    if (significant.length() > MAX_EXACT_DIGITS) {
+      return bound;
+    }
+    return now.plusSeconds(Integer.parseInt(significant));
+  }
+
+  private static Optional<Instant> httpDate(String value) {
     try {
-      long retryAfterSeconds = Long.parseLong(value);
-      return retryAfterSeconds > 0 ? sentAt.plusSeconds(retryAfterSeconds) : null;
-    } catch (NumberFormatException e) {
-      try {
-        return Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(value));
-      } catch (DateTimeParseException e2) {
-        return null;
-      }
+      return Optional.of(Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(value)));
+    } catch (DateTimeException e) {
+      return Optional.empty();
     }
   }
 
