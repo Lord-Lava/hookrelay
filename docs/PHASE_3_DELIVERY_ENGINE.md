@@ -48,9 +48,11 @@ state.
 
 <!-- coderabbit-ai-generated-section:v1:cc05c90b86ec34a26c8f8474ef5eda66a7d5f545be201ab25621a3f792a1803c -->
 
-The transport classifies HTTP responses and transport failures. For DNS failures, a
-timeout, executor rejection, or interruption in the cause chain signals a retryable failure. The
-worker uses that classification to apply the following policy:
+The transport classifies HTTP responses and transport failures once, at its boundary
+(`TransportException.classify` is the single classification table; its Javadoc lists every
+category). For DNS failures, a timeout, executor rejection, or interruption in the cause chain
+selects a dedicated code; every DNS failure is retryable. The worker uses that classification to
+apply the following policy:
 
 | Result                             | Behaviour                                    |
 |------------------------------------|----------------------------------------------|
@@ -58,14 +60,16 @@ worker uses that classification to apply the following policy:
 | HTTP 408                           | Retry (`HTTP_408`)                           |
 | HTTP 429                           | Retry (`HTTP_429`); bounded `Retry-After` honored |
 | HTTP 5xx                           | Retry (`HTTP_5XX`)                           |
-| Connection timeout / network IO    | Retry                                        |
+| Connect, TLS handshake, read or connection-pool timeout | Retry (`TIMEOUT`)       |
+| Connection refused/reset, no route, no or malformed response, other network I/O | Retry (`TRANSPORT_FAILURE`) |
 | SSRF policy violation              | Permanent (`SSRF_REJECTED`) — not retried    |
 | DNS lookup timeout                 | Retry (`DNS_TIMEOUT`)                        |
 | DNS lookup interrupted             | Retry (`DNS_INTERRUPTED`)                    |
 | DNS executor capacity unavailable  | Retry (`DNS_CAPACITY_UNAVAILABLE`)            |
-| DNS failure without a retry cause  | Permanent (`DNS_FAILURE`)                   |
-| Peer EOF during TLS handshake      | Retry (`TRANSPORT_FAILURE`)                  |
-| Other TLS failure (including trust or hostname) | Permanent (`TLS_FAILURE`)        |
+| Any other DNS failure (NXDOMAIN and SERVFAIL are indistinguishable) | Retry (`DNS_FAILURE`) |
+| Peer EOF or connection reset during the TLS handshake | Retry (`TRANSPORT_FAILURE`) |
+| TLS I/O error after the handshake  | Retry (`TRANSPORT_FAILURE`)                  |
+| Untrusted or invalid certificate, hostname mismatch, or handshake alert | Permanent (`TLS_FAILURE`) |
 | Other HTTP 4xx (and any other non-2xx status) | Permanent failure (`HTTP_4XX`)    |
 | HTTP 3xx                           | Not followed; permanent failure (`HTTP_3XX`) |
 | Signing secret undecryptable, signing unconfigured, or signer rejects the secret (preflight) | Claim released; retry in 60 s (`SIGNING_UNAVAILABLE`); no attempt consumed |
@@ -74,9 +78,18 @@ worker uses that classification to apply the following policy:
 | Max attempts exhausted             | Dead-letter (`DEAD_LETTERED`)                |
 | Retry horizon exceeded             | Dead-letter (`DEAD_LETTERED`)                |
 
-DNS failures without a recognized retryable cause, SSRF rejections, and TLS trust or
-hostname verification failures are permanent. Only a final 2xx
-response (including 202/204) marks a delivery delivered.
+SSRF rejections, TLS certificate or hostname verification failures, and TLS handshake alerts
+are permanent. Every DNS failure is retryable: the JDK exposes no DNS response code, so a resolver
+incident (SERVFAIL/EAI_AGAIN) cannot be told apart from a name that no longer exists (NXDOMAIN), and
+a dead name now reaches `DEAD_LETTERED` (with `last_error_code=DNS_FAILURE`) through the retry
+budget instead of after one attempt. Only a final 2xx response (including 202/204) marks a delivery
+delivered.
+
+`Retry-After` is honoured only on retryable responses (408, 429, 5xx). The transport accepts 1 to
+19 ASCII digits of delta-seconds or an RFC 1123 HTTP date; any other value, and any value at or
+before the send instant, is ignored. A hint beyond 24 hours is clamped to 24 hours (a transport
+sanity bound; `RetryScheduler` then clamps it to the policy maximum). Parsing never throws, so the
+real HTTP status and its error code are always recorded.
 
 The `HTTP_*` reason codes are recorded as the attempt's `error_code` and the delivery's
 `last_error_code`; a 2xx response has none. When the response body cannot be read, the outcome
