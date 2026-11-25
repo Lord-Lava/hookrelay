@@ -100,6 +100,15 @@ https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-rest-except
 OpenAPI contract tests parse the specification and compare controller operations,
 DTO fields, request length constraints and local schema references.
 
+**Amendment (remediation step R2.1, 2026-11-25; see ADR-016).** The `/v1/` scope above was
+enforced by a prefix check on the raw request URI, which path parameters, percent-encoding,
+doubled slashes and dot segments bypassed (audit H-02). Admission is now default-deny. Every
+request authenticates and consumes its project's allowance, except `GET` and `HEAD` on the three
+health probe paths. The streaming body cap applies to every request. Every 401 carries
+`WWW-Authenticate: ApiKey realm="hookrelay"` and `Cache-Control: no-store`. Unauthenticated
+requests to other Actuator paths, including metrics, info and Prometheus, now return 401 instead
+of 404; with a valid key they still return 404 because those endpoints are not exposed.
+
 
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
 
@@ -312,3 +321,86 @@ standard, unpadded and legacy URL-safe spellings, all giving the same signature.
 published in `receiving-webhooks.md`, and `ReceivingWebhooksDocumentationTest` asserts their
 presence. The Gradle test task declares the document as an input, so editing it re-runs the
 test.
+
+## ADR-016: Default-deny admission without Spring Security
+
+**Status:** accepted (remediation step R2.1, 2026-11-25). Addresses audit finding H-02 and the
+first half of L-06 (decision D-07 of the remediation plan).
+
+**Context.** `ApiKeyAuthenticationFilter` and `RequestBodySizeLimitFilter` decided whether they
+applied with `getRequestURI().startsWith("/v1/")` after removing the context path. The servlet
+request URI is the raw request-target, while Spring MVC routes on the percent-decoded segments
+with `;parameters` removed. `POST /v1;x/events` and `POST /%76%31/events` therefore reached the
+event controller with authentication, rate limiting and the body cap skipped: the 1,025-byte test
+body was parsed before `TenantContext.require()` answered 401. Unknown paths answered 404 to
+anonymous clients, which disclosed routing, and 401 responses carried no challenge.
+
+**Decision.**
+
+1. **Default-deny.** Both filters run for every request dispatch; neither overrides
+   `shouldNotFilter`. The only authentication exemption is `GET` or `HEAD` on exactly
+   `/actuator/health`, `/actuator/health/liveness` or `/actuator/health/readiness`. The match is
+   case-sensitive, without prefixes or a trailing slash. `/error`, `/` and unknown paths are not
+   exempt.
+2. **Decision path.** `AdmissionPath` parses the request with Spring's `RequestPath.parse(uri,
+   contextPath)`, the parser `DispatcherServlet` uses for `PathPattern` matching. The allowlist is
+   matched against the decoded, parameter-free path within the application, which is the path
+   the router matches.
+3. **400 when normalization would change the path.** A request-target that is not canonical is
+   answered with a 400 problem ("Request path is not acceptable", `Cache-Control: no-store`)
+   before authentication. Rejected shapes: malformed escapes or a context-path mismatch, two
+   consecutive separators, a segment that holds only `;parameters`, a `.` or `..` segment (also
+   when percent-encoded), and a decoded segment containing `/`, `\` or an ISO control character.
+   The rules cover the context path portion too. Only a fixed reason code is logged, at DEBUG;
+   the raw path is never logged. `UrlPathHelper` was rejected as the mechanism because it
+   collapses `//` silently, so the "changed by normalization" rule could not be applied to it.
+4. **Filter order.** Authentication (`HIGHEST_PRECEDENCE + 10`) runs before the body cap
+   (`+ 20`), so an unauthenticated request is rejected before up to 264 KiB is buffered. The body
+   cap has no exemption; for a probe without a body it costs one empty read.
+5. **Dispatcher types.** Both registrations cover `REQUEST`, `ASYNC` and `ERROR`. As
+   `OncePerRequestFilter`s they keep the defaults that pass `ASYNC` and `ERROR` dispatches through
+   (`shouldNotFilterAsyncDispatch` and `shouldNotFilterErrorDispatch` are not overridden). The
+   container's error dispatch to `/error` must never become a 401: that would hide every 500 and
+   every Tomcat-level 4xx behind an authentication failure. The tenant context is already cleared
+   when the error dispatch runs. A client's own `GET /error` is a `REQUEST` dispatch and is denied
+   like any other path.
+6. **One problem shape.** `ProblemResponseWriter` writes the filters' 400, 401, 413 and 429
+   bodies with Spring Boot's mapper, in the same shape as the controller path (`type`
+   `about:blank`, `title`, `status`, `detail`, `timestamp`). Every 401 carries
+   `WWW-Authenticate: ApiKey realm="hookrelay"` and `Cache-Control: no-store`: the entry point's
+   and the controller path's (`ApiExceptionHandler`, reached only if a controller runs without a
+   tenant context).
+7. **No Spring Security.** The existing filters solve the problem with no new dependency. The
+   revisit trigger is the first dashboard or user authentication (sessions, roles, CSRF), at which
+   point Spring Security replaces this mechanism.
+
+**Consequences.**
+
+- Contract change (ruling X-07): every unauthenticated request to a non-allowlisted path on the
+  application port answers 401 where it used to answer 404, including `/actuator/metrics`,
+  `/actuator/prometheus` and `/actuator/info`. With a valid key those still answer 404.
+- Authenticated requests to any path, not only `/v1/`, consume the project's request allowance.
+- Rollout: a load balancer or uptime probe that uses another path (for example
+  `/actuator/health/` with a trailing slash) now receives 401. Check probe paths before deploying.
+- Tomcat 11 itself rejects some shapes with its own 400 before the filters run (`%2F`, `%5C`, `%00`,
+  invalid escapes, raw backslashes) and refuses `TRACE` with 405. These are the current defaults
+  (`encodedSolidusHandling=reject`, `allowBackslash=false`, `allowTrace=false`); R8.1 pins them
+  (ruling X-08). `AdmissionPath` rejects the same path shapes itself, so path admission does not
+  depend on those defaults; the `TRACE` refusal does until R8.1 pins it.
+- Unauthenticated traffic is not rate limited by the application. Per-IP limits and slow-client
+  timeouts remain edge controls (R8.3).
+- When R6.1 moves Actuator to the private management port, the allowlist entries for the
+  application port are removed there.
+
+**Alternatives rejected.** Spring Security now (a large change before user authentication
+exists); a `HandlerInterceptor` (unknown routes and non-MVC paths would bypass it, so it is not
+default-deny); 404 instead of 400 for non-canonical paths (400 is accurate and discloses nothing
+about routing); the body cap before authentication (it buffers bodies of anonymous requests);
+allowlisting `/actuator/**` (exact paths only).
+
+**Verification.** `AdmissionPathTest` covers the rejection and normalization table and the
+allowlist. `ProblemResponseWriterTest` and `ApiExceptionHandlerTest` cover the problem shape
+and the 401 headers. `HttpSecurityIntegrationTest` sends the adversarial matrix byte-for-byte
+through `RawHttpClient` to the embedded server under the context path `/relay`.
+`scripts/verify-compose.py` asserts 401 and the challenge headers for `/actuator/metrics`
+against the built image.

@@ -36,9 +36,9 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - Transactional outbox with PostgreSQL row locking, one-at-a-time leases, persistent JSON AMQP messages, publisher confirms, and retry scheduling
 - Phase 3 Steps 1–2: delivery persistence and opt-in RabbitMQ fan-out with transactional subscription snapshots, duplicate handling and acknowledgement after commit (no dispatcher or outbound HTTP yet)
 - Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY`, otherwise startup fails
-- HTTP admission controls: project rate limiting, streaming request-body caps, 8 KiB header cap, and Cache-Control/no-store on secret-bearing responses
+- HTTP admission controls: default-deny API-key authentication on every path except the three health probes, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
 - Local-only seed organization, project, and API key; the secret is not printed to logs
-- Actuator health endpoint (metrics/info/Prometheus not exposed on the public listener)
+- Actuator health endpoint and liveness/readiness probes, the only paths served without an API key (metrics/info/Prometheus are not exposed on the public listener)
 - Spotless Java formatting, legacy-import guard, OWASP Dependency-Check, Gradle dependency locking, dependency verification metadata, and CycloneDX SBOM generation
 
 Pinned Gradle plugin versions live in `backend/gradle/libs.versions.toml`; Spring runtime libraries are governed by the Spring Boot 4.1.2 BOM.
@@ -107,9 +107,16 @@ Services:
 |---|---|
 | Backend | http://localhost:8080 |
 | Health | http://localhost:8080/actuator/health |
+| Liveness probe | http://localhost:8080/actuator/health/liveness |
+| Readiness probe | http://localhost:8080/actuator/health/readiness |
 | PostgreSQL | localhost:5432 |
 | RabbitMQ AMQP | localhost:5672 |
 | RabbitMQ management | http://localhost:15672 |
+
+Admission on the backend port is default-deny. Only `GET` and `HEAD` on the three health paths
+above (exact match: no trailing slash, no other Actuator path) are served without an API key.
+Every other path answers 401 without a valid `X-Api-Key`, including `/actuator/metrics`, which is
+not exposed and answers 404 with a key.
 
 The `local` Spring profile seeds a development organization and project and registers the API key from `HOOKRELAY_DEV_API_KEY`. Its value is supplied through `.env`; it is never logged. The sample key is local-only. Do not use it in shared, staging, or production environments.
 

@@ -11,6 +11,10 @@ info:
     Acceptance is durable and asynchronous, with at-least-once publishing. Idempotency
     keys are project-scoped; identical logical requests replay the original event and
     conflicting reuse returns 409. Limits can be changed by deployment configuration.
+    Admission is default-deny: every path except GET and HEAD on /actuator/health,
+    /actuator/health/liveness and /actuator/health/readiness requires X-Api-Key, and a
+    request path that is not canonical (empty or dot segments, encoded separators or
+    control characters, malformed escapes) is rejected with 400 before authentication.
 servers:
   - url: http://localhost:8080
 paths:
@@ -375,6 +379,13 @@ components:
   responses:
     Unauthorized:
       description: Missing, malformed, unknown or revoked project API key.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema: { type: string, const: 'ApiKey realm="hookrelay"' }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/problem+json:
           schema:
