@@ -45,12 +45,15 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   private static final String FILTER_401_DETAIL = "A valid X-Api-Key header is required.";
   private static final String PATH_400_DETAIL = "Request path is not acceptable";
   private static final String CHALLENGE = "ApiKey realm=\"hookrelay\"";
+  private static final String EVENT_DATA_413_DETAIL =
+      "Serialized event data exceeds the configured maximum of 512 bytes.";
   private static final byte[] NO_BODY = new byte[0];
 
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry r) {
     r.add("hookrelay.rate-limit.requests", () -> 10);
     r.add("hookrelay.http.max-request-bytes", () -> 1024);
+    r.add("hookrelay.events.max-payload-bytes", () -> 512);
     r.add("server.servlet.context-path", () -> "/relay");
   }
 
@@ -505,6 +508,120 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertRawProblem(response, 404, path);
   }
 
+  // ==================== ERROR CONTRACT: TYPED CLIENT ERRORS ====================
+
+  @Test
+  void givenOversizedEventDataWithinBodyCap_whenPost_thenReturns413ProblemMentioningEventData()
+      throws Exception {
+    // Given: a 700-byte body, under the 1024-byte body cap, whose data serializes above 512 bytes
+    byte[] body = jsonOfLength(700);
+
+    // When
+    RawHttpResponse response = raw("POST", "/v1/events", KEY_A, body);
+
+    // Then
+    JsonNode problem = assertShapedProblem(response, 413, "POST /v1/events");
+    assertThat(problem.get("detail").asString()).isEqualTo(EVENT_DATA_413_DETAIL);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM events WHERE project_id = ?", Integer.class, projectA))
+        .isZero();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "/v1/endpoints?page=-1",
+        "/v1/endpoints?size=0",
+        "/v1/endpoints?size=101",
+        "/v1/endpoints?page=abc"
+      })
+  void givenInvalidPagination_whenListWithKey_thenReturns400ProblemDetail(String target)
+      throws Exception {
+    // Given: a valid key and the invalid page/size query supplied by the source
+
+    // When
+    RawHttpResponse response = raw("GET", target, KEY_A, NO_BODY);
+
+    // Then
+    JsonNode problem = assertShapedProblem(response, 400, "GET " + target);
+    assertThat(problem.get("detail").asString()).doesNotContain("abc");
+  }
+
+  @Test
+  void givenInvalidEventType_whenSubscribeWithKey_thenReturns400ProblemDetail() throws Exception {
+    // Given
+    String path = "/v1/endpoints/" + endpoint() + "/subscriptions/Invalid.Type";
+
+    // When
+    RawHttpResponse response = raw("PUT", path, KEY_A, NO_BODY);
+
+    // Then
+    JsonNode problem = assertShapedProblem(response, 400, "PUT " + path);
+    assertThat(problem.get("detail").asString())
+        .isEqualTo(
+            "eventType must be lowercase and contain only letters, numbers, dots, underscores or"
+                + " hyphens");
+  }
+
+  // ==================== ERROR CONTRACT: INHERITED SPRING MVC MAPPINGS ====================
+
+  @ParameterizedTest
+  @CsvSource({
+    "GET, /v1/endpoints/not-a-uuid",
+    "DELETE, /v1/endpoints/not-a-uuid",
+    "POST, /v1/endpoints/not-a-uuid/disable",
+    "POST, /v1/endpoints/not-a-uuid/rotate-secret",
+    "PUT, /v1/endpoints/not-a-uuid/subscriptions/test.event",
+    "DELETE, /v1/endpoints/not-a-uuid/subscriptions/test.event",
+    "GET, /v1/endpoints/not-a-uuid/subscriptions"
+  })
+  void givenNonUuidEndpointId_whenRequestWithKey_thenReturns400ProblemDetail(
+      String method, String path) throws Exception {
+    // Given: a valid key and a path whose endpointId is not a UUID, supplied by the source
+
+    // When
+    RawHttpResponse response = raw(method, path, KEY_A, NO_BODY);
+
+    // Then
+    JsonNode problem = assertShapedProblem(response, 400, method + " " + path);
+    assertThat(problem.get("title").asString()).isEqualTo("Bad Request");
+    assertThat(problem.get("detail").asString())
+        .isEqualTo("Request parameter 'endpointId' has an invalid value");
+  }
+
+  @Test
+  void givenWrongMethod_whenRequestWithKey_thenReturns405ProblemDetail() throws Exception {
+    // Given
+    String path = "/v1/events";
+
+    // When
+    RawHttpResponse response = raw("DELETE", path, KEY_A, NO_BODY);
+
+    // Then
+    JsonNode problem = assertShapedProblem(response, 405, "DELETE " + path);
+    assertThat(problem.get("detail").asString()).doesNotContain("DELETE");
+    assertThat(response.header("Allow")).hasValueSatisfying(v -> assertThat(v).contains("POST"));
+  }
+
+  @Test
+  void givenUnsupportedMediaType_whenPostWithKey_thenReturns415ProblemDetail() throws Exception {
+    // Given
+    Map<String, String> headers = new LinkedHashMap<>();
+    headers.put("Content-Type", "text/x-hookrelay-probe");
+    headers.put("X-Api-Key", KEY_A);
+    byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+
+    // When
+    RawHttpResponse response = rawClient.send("POST", CONTEXT_PATH + "/v1/events", headers, body);
+
+    // Then
+    JsonNode problem = assertShapedProblem(response, 415, "POST /v1/events text/x-hookrelay-probe");
+    assertThat(problem.get("detail").asString()).doesNotContain("x-hookrelay-probe");
+    assertThat(response.header("Accept"))
+        .hasValueSatisfying(v -> assertThat(v).contains("application/json"));
+  }
+
   // ==================== RAW HTTP HELPERS ====================
 
   /** Sends {@code CONTEXT_PATH + path} byte-for-byte. */
@@ -539,6 +656,14 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   /** A problem written by an admission filter: it also carries the {@code timestamp} property. */
   private JsonNode assertAdmissionProblem(RawHttpResponse response, int status, String request) {
+    return assertShapedProblem(response, status, request);
+  }
+
+  /**
+   * The shared problem shape of filter and controller errors: {@code type} {@code about:blank} and
+   * a {@code timestamp} property in addition to status and detail.
+   */
+  private JsonNode assertShapedProblem(RawHttpResponse response, int status, String request) {
     JsonNode problem = assertRawProblem(response, status, request);
     assertThat(problem.get("type")).as("%s type", request).isNotNull();
     assertThat(problem.get("type").asString()).isEqualTo("about:blank");

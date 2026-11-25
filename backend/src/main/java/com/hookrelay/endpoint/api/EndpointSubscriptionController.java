@@ -1,6 +1,7 @@
 package com.hookrelay.endpoint.api;
 
 import com.hookrelay.auth.TenantContext;
+import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.application.EndpointSubscriptionService;
 import com.hookrelay.endpoint.domain.EndpointSubscription;
 import java.util.List;
@@ -50,10 +51,10 @@ public class EndpointSubscriptionController {
       @RequestParam(defaultValue = "0") int page,
       @RequestParam(defaultValue = "20") int size) {
     if (page < 0) {
-      throw new IllegalArgumentException("page must be greater than or equal to 0");
+      throw new InvalidRequestException("page must be greater than or equal to 0");
     }
     if (size <= 0 || size > 100) {
-      throw new IllegalArgumentException("size must be between 1 and 100");
+      throw new InvalidRequestException("size must be between 1 and 100");
     }
     UUID projectId = TenantContext.require().projectId();
     List<EndpointSubscription> subscriptions =

@@ -1,6 +1,7 @@
 package com.hookrelay.endpoint.api;
 
 import com.hookrelay.auth.TenantContext;
+import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import jakarta.validation.Valid;
@@ -42,10 +43,10 @@ public class EndpointController {
   public ResponseEntity<EndpointListResponse> listEndpoints(
       @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
     if (page < 0) {
-      throw new IllegalArgumentException("page must be greater than or equal to 0");
+      throw new InvalidRequestException("page must be greater than or equal to 0");
     }
     if (size <= 0 || size > 100) {
-      throw new IllegalArgumentException("size must be between 1 and 100");
+      throw new InvalidRequestException("size must be between 1 and 100");
     }
     UUID projectId = TenantContext.require().projectId();
     List<WebhookEndpoint> endpoints = endpointService.listEndpoints(projectId, page, size);

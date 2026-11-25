@@ -3,6 +3,7 @@ package com.hookrelay.endpoint.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.domain.EndpointSubscription;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.EndpointSubscriptionRepository;
@@ -155,7 +156,7 @@ class EndpointSubscriptionServiceIntegrationTest extends AbstractHookRelayIntegr
   void createSubscriptionRejectsBlankEventType() {
     assertThatThrownBy(
             () -> subscriptionService.createOrUpdateSubscription(projectId, endpointId, "  "))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("eventType must not be blank");
   }
 
@@ -164,7 +165,7 @@ class EndpointSubscriptionServiceIntegrationTest extends AbstractHookRelayIntegr
     String longType = "a".repeat(129);
     assertThatThrownBy(
             () -> subscriptionService.createOrUpdateSubscription(projectId, endpointId, longType))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("128 characters");
   }
 
@@ -172,7 +173,7 @@ class EndpointSubscriptionServiceIntegrationTest extends AbstractHookRelayIntegr
   void createSubscriptionRejectsInvalidEventTypeFormat() {
     assertThatThrownBy(() ->
             subscriptionService.createOrUpdateSubscription(projectId, endpointId, "INVALID_TYPE"))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("lowercase");
   }
 

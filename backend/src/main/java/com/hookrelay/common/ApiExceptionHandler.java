@@ -8,68 +8,192 @@ import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.SubscriptionNotFoundException;
 import com.hookrelay.event.application.IdempotencyConflictException;
 import com.hookrelay.security.SigningUnavailableException;
-import java.net.URI;
-import java.time.Instant;
+import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import org.springframework.core.annotation.Order;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+/**
+ * Maps every exception that leaves a controller to an RFC 9457 {@code application/problem+json}
+ * response with the shape built by {@link Problems}.
+ *
+ * <p>Extending {@link ResponseEntityExceptionHandler} keeps Spring MVC's own mappings (404, 405,
+ * 415, 400 for unreadable bodies, type mismatches and validation failures, and the rest of its
+ * list) and makes Spring Boot's default {@code ProblemDetailsExceptionHandler} back off, so this is
+ * the only controller advice and no ordering is needed. Spring selects the handler whose declared
+ * exception type is closest to the thrown one, so the catch-all {@link #handleUnexpected} never
+ * shadows the inherited mappings or the specific handlers below.
+ *
+ * <p>Client-error details are fixed sentences or carry only server-side constants. Request content
+ * is never echoed, and unexpected exceptions return a generic 500 detail: their messages, class
+ * names, SQL and stack traces are logged, never sent.
+ */
 @RestControllerAdvice
-// Boot's framework ProblemDetail advice has order 0; preserve our field-error contract.
-@Order(-1)
-public class ApiExceptionHandler {
-  @ExceptionHandler(MethodArgumentNotValidException.class)
-  public ResponseEntity<ProblemDetail> handleValidation(MethodArgumentNotValidException exception) {
+public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
+
+  static final String UNEXPECTED_ERROR_DETAIL = "An unexpected error occurred";
+
+  private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+  // ==================== INHERITED SPRING MVC MAPPINGS ====================
+
+  @Override
+  protected ResponseEntity<Object> handleMethodArgumentNotValid(
+      MethodArgumentNotValidException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
     Map<String, String> errors = new LinkedHashMap<>();
     for (FieldError error : exception.getBindingResult().getFieldErrors()) {
       errors.putIfAbsent(error.getField(), error.getDefaultMessage());
     }
-    ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, "Request validation failed");
+    ProblemDetail problem = Problems.of(status, "Request validation failed");
     problem.setProperty("errors", errors);
-    return ResponseEntity.badRequest().body(problem);
+    return handleExceptionInternal(exception, problem, headers, status, request);
   }
 
-  @ExceptionHandler(HttpMessageNotReadableException.class)
-  public ResponseEntity<ProblemDetail> handleUnreadable(HttpMessageNotReadableException exception) {
-    return ResponseEntity.badRequest()
-        .body(problem(HttpStatus.BAD_REQUEST, "Request body is not valid JSON"));
+  @Override
+  protected ResponseEntity<Object> handleHttpMessageNotReadable(
+      HttpMessageNotReadableException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    return handleExceptionInternal(
+        exception, Problems.of(status, "Request body is not valid JSON"), headers, status, request);
+  }
+
+  /** Names the parameter (a server-side constant) but never echoes the rejected value. */
+  @Override
+  protected ResponseEntity<Object> handleTypeMismatch(
+      TypeMismatchException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    String name =
+        exception instanceof MethodArgumentTypeMismatchException argument
+            ? argument.getName()
+            : exception.getPropertyName();
+    String detail =
+        name == null
+            ? "A request parameter has an invalid value"
+            : "Request parameter '" + name + "' has an invalid value";
+    return handleExceptionInternal(
+        exception, Problems.of(status, detail), headers, status, request);
+  }
+
+  /** The default detail echoes the request path. */
+  @Override
+  protected ResponseEntity<Object> handleNoResourceFoundException(
+      NoResourceFoundException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    return handleExceptionInternal(
+        exception,
+        Problems.of(status, "The requested resource does not exist"),
+        headers,
+        status,
+        request);
+  }
+
+  /** The default detail echoes the request method; the {@code Allow} header is kept. */
+  @Override
+  protected ResponseEntity<Object> handleHttpRequestMethodNotSupported(
+      HttpRequestMethodNotSupportedException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    return handleExceptionInternal(
+        exception,
+        Problems.of(status, "The request method is not supported for this resource"),
+        headers,
+        status,
+        request);
+  }
+
+  /** The default detail echoes the request content type; the {@code Accept} header is kept. */
+  @Override
+  protected ResponseEntity<Object> handleHttpMediaTypeNotSupported(
+      HttpMediaTypeNotSupportedException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    return handleExceptionInternal(
+        exception,
+        Problems.of(status, "The request content type is not supported"),
+        headers,
+        status,
+        request);
+  }
+
+  /** Gives every inherited {@code ProblemDetail} body the shared {@code type} and timestamp. */
+  @Override
+  protected ResponseEntity<Object> createResponseEntity(
+      Object body, HttpHeaders headers, HttpStatusCode statusCode, WebRequest request) {
+    if (body instanceof ProblemDetail problem) {
+      Problems.complete(problem);
+    }
+    return super.createResponseEntity(body, headers, statusCode, request);
+  }
+
+  // ==================== CLIENT ERRORS ====================
+
+  @ExceptionHandler(InvalidRequestException.class)
+  public ResponseEntity<ProblemDetail> handleInvalidRequest(InvalidRequestException exception) {
+    return problem(HttpStatus.BAD_REQUEST, exception.getMessage());
+  }
+
+  @ExceptionHandler(PayloadTooLargeException.class)
+  public ResponseEntity<ProblemDetail> handlePayloadTooLarge(PayloadTooLargeException exception) {
+    return problem(HttpStatus.CONTENT_TOO_LARGE, exception.getMessage());
+  }
+
+  /** Registration-time SSRF rejections carry fixed messages ({@code DefaultSsrfUrlValidator}). */
+  @ExceptionHandler(SsrfValidationException.class)
+  public ResponseEntity<ProblemDetail> handleSsrfValidation(SsrfValidationException exception) {
+    return problem(HttpStatus.BAD_REQUEST, exception.getMessage());
   }
 
   @ExceptionHandler(IdempotencyConflictException.class)
   public ResponseEntity<ProblemDetail> handleIdempotencyConflict(
       IdempotencyConflictException exception) {
-    return ResponseEntity.status(HttpStatus.CONFLICT)
-        .body(problem(HttpStatus.CONFLICT, exception.getMessage()));
+    return problem(HttpStatus.CONFLICT, exception.getMessage());
   }
 
   @ExceptionHandler(EndpointNotFoundException.class)
   public ResponseEntity<ProblemDetail> handleEndpointNotFound(EndpointNotFoundException exception) {
-    return ResponseEntity.status(HttpStatus.NOT_FOUND)
-        .body(problem(HttpStatus.NOT_FOUND, exception.getMessage()));
+    return problem(HttpStatus.NOT_FOUND, exception.getMessage());
   }
 
   @ExceptionHandler({EndpointAlreadyExistsException.class, EndpointCapacityException.class})
   public ResponseEntity<ProblemDetail> handleEndpointAlreadyExists(RuntimeException exception) {
-    return ResponseEntity.status(HttpStatus.CONFLICT)
-        .body(problem(HttpStatus.CONFLICT, exception.getMessage()));
+    return problem(HttpStatus.CONFLICT, exception.getMessage());
   }
 
   @ExceptionHandler(SubscriptionNotFoundException.class)
   public ResponseEntity<ProblemDetail> handleSubscriptionNotFound(
       SubscriptionNotFoundException exception) {
-    return ResponseEntity.status(HttpStatus.NOT_FOUND)
-        .body(problem(HttpStatus.NOT_FOUND, exception.getMessage()));
+    return problem(HttpStatus.NOT_FOUND, exception.getMessage());
   }
 
   /** Same challenge and cache headers as the admission filter's 401 (ADR-016). */
@@ -80,27 +204,34 @@ public class ApiExceptionHandler {
         .header(HttpHeaders.WWW_AUTHENTICATE, ApiKeyAuthenticationEntryPoint.CHALLENGE)
         .cacheControl(CacheControl.noStore())
         .contentType(MediaType.APPLICATION_PROBLEM_JSON)
-        .body(problem(HttpStatus.UNAUTHORIZED, exception.getMessage()));
+        .body(Problems.of(HttpStatus.UNAUTHORIZED, exception.getMessage()));
   }
 
-  @ExceptionHandler(IllegalArgumentException.class)
-  public ResponseEntity<ProblemDetail> handleIllegalArgument(IllegalArgumentException exception) {
-    return ResponseEntity.badRequest()
-        .body(problem(HttpStatus.BAD_REQUEST, exception.getMessage()));
-  }
+  // ==================== SERVER ERRORS ====================
 
   @ExceptionHandler(SigningUnavailableException.class)
   public ResponseEntity<ProblemDetail> handleSigningUnavailable() {
-    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-        .body(
-            problem(HttpStatus.SERVICE_UNAVAILABLE, "Signing service is temporarily unavailable"));
+    return problem(HttpStatus.SERVICE_UNAVAILABLE, "Signing service is temporarily unavailable");
   }
 
-  private ProblemDetail problem(HttpStatus status, String detail) {
-    ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
-    problem.setType(URI.create("about:blank"));
-    problem.setTitle(status.getReasonPhrase());
-    problem.setProperty("timestamp", Instant.now());
-    return problem;
+  /**
+   * Any other exception is a server fault, including a violated internal argument check: client
+   * errors are the typed exceptions above. It is logged with its stack trace and answered with a
+   * generic 500.
+   */
+  @ExceptionHandler(Exception.class)
+  public ResponseEntity<Object> handleUnexpected(Exception exception, WebRequest request) {
+    LOG.error("Unexpected exception while handling a request", exception);
+    HttpStatus status = HttpStatus.INTERNAL_SERVER_ERROR;
+    return handleExceptionInternal(
+        exception,
+        Problems.of(status, UNEXPECTED_ERROR_DETAIL),
+        new HttpHeaders(),
+        status,
+        request);
+  }
+
+  private static ResponseEntity<ProblemDetail> problem(HttpStatus status, String detail) {
+    return ResponseEntity.status(status).body(Problems.of(status, detail));
   }
 }

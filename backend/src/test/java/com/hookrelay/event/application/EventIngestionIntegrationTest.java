@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.sql.Timestamp;
@@ -31,6 +33,7 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static final String TEST_API_KEY = "hr_live_testkey_integration_test_secret_value";
   private static final String TEST_API_KEY_HASH = ApiKeyAuthService.sha256(TEST_API_KEY);
+  private static final String NUL_DETAIL = "Request data must not contain NUL bytes";
 
   @DynamicPropertySource
   static void configureProperties(DynamicPropertyRegistry registry) {
@@ -271,9 +274,85 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
   void rejectsNulBytesInPayload() throws Exception {
     var request = buildRequest("payment.succeeded", new PaymentPayload("\u0000", 1));
     assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, "idem-nul"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Request data must not contain NUL bytes");
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(NUL_DETAIL);
   }
+
+  // ==================== CLIENT ERROR CONTRACT ====================
+
+  @Test
+  void givenNulByteInObjectKey_whenAccept_thenInvalidRequestExceptionNot500() throws Exception {
+    // Given
+    CreateEventRequest request =
+        new CreateEventRequest("payment.succeeded", objectMapper.readTree("{\"a\\u0000b\": 1}"));
+
+    // When / Then
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, "idem-nul-key"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(NUL_DETAIL);
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenNulByteInNestedKey_whenAccept_thenInvalidRequestException() throws Exception {
+    // Given: the NUL key sits in an object inside an array inside an object
+    CreateEventRequest request =
+        new CreateEventRequest(
+            "payment.succeeded",
+            objectMapper.readTree("{\"outer\": {\"items\": [1, {\"in\\u0000ner\": true}]}}"));
+
+    // When / Then
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, null))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(NUL_DETAIL);
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenOversizedData_whenAccept_thenPayloadTooLargeException() throws Exception {
+    // Given: data whose canonical serialization is one byte over the default 262144-byte limit
+    String padding = "a".repeat(262144 - "{\"pad\":\"\"}".length() + 1);
+    CreateEventRequest request = buildRequest("payment.succeeded", new PaddedPayload(padding));
+
+    // When / Then
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, "idem-large"))
+        .isInstanceOf(PayloadTooLargeException.class)
+        .hasMessage("Serialized event data exceeds the configured maximum of 262144 bytes.");
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenDataExactlyAtLimit_whenAccept_thenAccepted() throws Exception {
+    // Given: data whose canonical serialization is exactly the default 262144-byte limit
+    String padding = "a".repeat(262144 - "{\"pad\":\"\"}".length());
+    CreateEventRequest request = buildRequest("payment.succeeded", new PaddedPayload(padding));
+
+    // When
+    EventIngestionService.AcceptedEvent accepted =
+        eventIngestionService.accept(projectId, request, "idem-at-limit");
+
+    // Then
+    assertThat(accepted.replayed()).isFalse();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM events WHERE project_id = ?", Integer.class, projectId))
+        .isEqualTo(1);
+  }
+
+  private void assertNothingPersisted() {
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM events WHERE project_id = ?", Integer.class, projectId))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM outbox_messages WHERE project_id = ?",
+                Integer.class,
+                projectId))
+        .isZero();
+  }
+
+  private record PaddedPayload(String pad) {}
 
   private record PaymentPayload(String paymentId, int amount) {}
 }

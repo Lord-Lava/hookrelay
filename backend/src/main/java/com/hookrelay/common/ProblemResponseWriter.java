@@ -2,8 +2,6 @@ package com.hookrelay.common;
 
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.net.URI;
-import java.time.Instant;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -15,15 +13,14 @@ import tools.jackson.databind.ObjectMapper;
  * Writes RFC 9457 problem responses from servlet filters, outside Spring MVC.
  *
  * <p>The body has the same shape as the controller path's {@code ProblemDetail} responses ({@code
- * ApiExceptionHandler}): {@code type} {@code about:blank}, {@code title} the status reason phrase,
- * {@code status}, {@code detail} and a {@code timestamp} property. It is serialized with Spring
- * Boot's auto-configured mapper, which registers Spring's {@code ProblemDetail} mixin, so {@code
- * timestamp} is a top-level member rather than nested under {@code properties}.
+ * ApiExceptionHandler}), built by {@link Problems}: {@code type} {@code about:blank}, {@code title}
+ * the status reason phrase, {@code status}, {@code detail} and a {@code timestamp} property. It is
+ * serialized with Spring Boot's auto-configured mapper, which registers Spring's {@code
+ * ProblemDetail} mixin, so {@code timestamp} is a top-level member rather than nested under {@code
+ * properties}.
  */
 @Component
 public class ProblemResponseWriter {
-
-  private static final URI ABOUT_BLANK = URI.create("about:blank");
 
   private final ObjectMapper objectMapper;
 
@@ -43,10 +40,7 @@ public class ProblemResponseWriter {
   public void write(
       HttpServletResponse response, HttpStatus status, String detail, Map<String, String> headers)
       throws IOException {
-    ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
-    problem.setType(ABOUT_BLANK);
-    problem.setTitle(status.getReasonPhrase());
-    problem.setProperty("timestamp", Instant.now());
+    ProblemDetail problem = Problems.of(status, detail);
     response.setStatus(status.value());
     headers.forEach(response::setHeader);
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);

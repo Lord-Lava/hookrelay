@@ -1,9 +1,19 @@
 package com.hookrelay.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.security.ssrf.SsrfValidationException;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import java.net.URI;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -11,16 +21,169 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Pure unit tests for {@link ApiExceptionHandler}. The handler has no collaborators, so nothing is
- * mocked; the HTTP-level shape of the filter-path 401 is proven by {@code
- * HttpSecurityIntegrationTest}.
+ * Unit tests for {@link ApiExceptionHandler}: a standalone {@link MockMvc} (no Spring context, no
+ * containers) routes a test-only controller's exceptions through the handler, so the status, the
+ * {@code application/problem+json} body and the absence of internal details are asserted as a
+ * client sees them. The real-server behaviour of the inherited Spring MVC mappings is proven by
+ * {@code HttpSecurityIntegrationTest}.
  */
 @ExtendWith(MockitoExtension.class)
 class ApiExceptionHandlerTest {
 
+  private static final String INTERNAL_MESSAGE =
+      "SELECT key_hash FROM api_keys WHERE key_prefix = 'hr_live_internal'";
+  private static final String GENERIC_500_DETAIL = "An unexpected error occurred";
+
   private final ApiExceptionHandler handler = new ApiExceptionHandler();
+  private MockMvc mockMvc;
+
+  @BeforeEach
+  void setUp() {
+    mockMvc =
+        MockMvcBuilders.standaloneSetup(new ThrowingController())
+            .setControllerAdvice(handler)
+            .build();
+  }
+
+  // ==================== CLIENT ERROR TESTS ====================
+
+  @Test
+  void givenInvalidRequestException_whenHandled_thenReturns400ProblemWithDetail() throws Exception {
+    // Given
+    String path = "/test/invalid-request";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 400, "Bad Request")
+        .andExpect(jsonPath("$.detail").value(ThrowingController.INVALID_REQUEST_DETAIL));
+  }
+
+  @Test
+  void givenPayloadTooLargeException_whenHandled_thenReturns413Problem() throws Exception {
+    // Given
+    String path = "/test/payload-too-large";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 413, "Content Too Large")
+        .andExpect(jsonPath("$.detail").value(ThrowingController.PAYLOAD_TOO_LARGE_DETAIL));
+  }
+
+  @Test
+  void givenSsrfValidationException_whenHandled_thenReturns400WithFixedMessage() throws Exception {
+    // Given
+    String path = "/test/ssrf";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 400, "Bad Request")
+        .andExpect(jsonPath("$.detail").value("URL host is not allowed"));
+  }
+
+  @Test
+  void givenMethodArgumentNotValid_whenHandled_thenKeepsErrorsMap() throws Exception {
+    // Given
+    String body = "{\"name\":\" \"}";
+
+    // When
+    ResultActions result =
+        mockMvc.perform(
+            post("/test/validated").contentType(MediaType.APPLICATION_JSON).content(body));
+
+    // Then
+    assertProblem(result, 400, "Bad Request")
+        .andExpect(jsonPath("$.detail").value("Request validation failed"))
+        .andExpect(jsonPath("$.errors.name").value("name is required"));
+  }
+
+  @Test
+  void givenMalformedJson_whenHandled_thenReturns400InvalidJson() throws Exception {
+    // Given
+    String body = "{\"name\":";
+
+    // When
+    ResultActions result =
+        mockMvc.perform(
+            post("/test/validated").contentType(MediaType.APPLICATION_JSON).content(body));
+
+    // Then
+    assertProblem(result, 400, "Bad Request")
+        .andExpect(jsonPath("$.detail").value("Request body is not valid JSON"));
+  }
+
+  @Test
+  void givenNonUuidPathVariable_whenHandled_thenReturns400WithoutEchoingTheValue()
+      throws Exception {
+    // Given
+    String rejectedValue = "not-a-uuid-<script>";
+
+    // When
+    ResultActions result = mockMvc.perform(get("/test/items/{id}", rejectedValue));
+
+    // Then
+    // (only the RFC 9457 instance member identifies the request, as the encoded request URI)
+    assertProblem(result, 400, "Bad Request")
+        .andExpect(jsonPath("$.detail").value("Request parameter 'id' has an invalid value"))
+        .andExpect(jsonPath("$.instance").value("/test/items/not-a-uuid-%3Cscript%3E"));
+  }
+
+  // ==================== UNEXPECTED ERROR TESTS ====================
+
+  @Test
+  void givenIllegalArgumentException_whenHandled_thenReturns500WithoutMessageEcho()
+      throws Exception {
+    // Given
+    String path = "/test/illegal-argument";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 500, "Internal Server Error")
+        .andExpect(jsonPath("$.detail").value(GENERIC_500_DETAIL));
+    assertThat(body(result)).doesNotContain(INTERNAL_MESSAGE, "api_keys", "IllegalArgument");
+  }
+
+  @Test
+  void givenRuntimeException_whenHandled_thenReturns500ProblemJsonWithoutInternalDetails()
+      throws Exception {
+    // Given
+    String path = "/test/runtime";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 500, "Internal Server Error")
+        .andExpect(jsonPath("$.detail").value(GENERIC_500_DETAIL));
+    assertThat(body(result))
+        .doesNotContain(
+            INTERNAL_MESSAGE,
+            "SELECT",
+            "IllegalStateException",
+            "java.",
+            "com.hookrelay",
+            "\tat ",
+            "trace",
+            "exception");
+  }
 
   // ==================== AUTHENTICATION TESTS ====================
 
@@ -48,4 +211,69 @@ class ApiExceptionHandlerTest {
     assertThat(response.getHeaders().getContentType())
         .isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
   }
+
+  // ==================== HELPERS ====================
+
+  /** The shared problem shape: status, title, {@code type} about:blank and a timestamp. */
+  private static ResultActions assertProblem(ResultActions result, int status, String title)
+      throws Exception {
+    return result
+        .andExpect(status().is(status))
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(jsonPath("$.status").value(status))
+        .andExpect(jsonPath("$.title").value(title))
+        .andExpect(jsonPath("$.type").value("about:blank"))
+        .andExpect(jsonPath("$.timestamp").isNotEmpty());
+  }
+
+  private static String body(ResultActions result) throws Exception {
+    MvcResult mvcResult = result.andReturn();
+    return mvcResult.getResponse().getContentAsString();
+  }
+
+  /** Test-only controller: each route throws one exception type. */
+  @RestController
+  static class ThrowingController {
+
+    static final String INVALID_REQUEST_DETAIL = "page must be greater than or equal to 0";
+    static final String PAYLOAD_TOO_LARGE_DETAIL =
+        "Serialized event data exceeds the configured maximum of 512 bytes.";
+
+    @GetMapping("/test/invalid-request")
+    String invalidRequest() {
+      throw new InvalidRequestException(INVALID_REQUEST_DETAIL);
+    }
+
+    @GetMapping("/test/payload-too-large")
+    String payloadTooLarge() {
+      throw new PayloadTooLargeException(PAYLOAD_TOO_LARGE_DETAIL);
+    }
+
+    @GetMapping("/test/ssrf")
+    String ssrf() {
+      throw new SsrfValidationException("URL host is not allowed");
+    }
+
+    @GetMapping("/test/illegal-argument")
+    String illegalArgument() {
+      throw new IllegalArgumentException(INTERNAL_MESSAGE);
+    }
+
+    @GetMapping("/test/runtime")
+    String runtime() {
+      throw new IllegalStateException(INTERNAL_MESSAGE, new RuntimeException("root cause"));
+    }
+
+    @GetMapping("/test/items/{id}")
+    String item(@PathVariable UUID id) {
+      return id.toString();
+    }
+
+    @PostMapping("/test/validated")
+    String validated(@Valid @RequestBody NamedRequest request) {
+      return request.name();
+    }
+  }
+
+  record NamedRequest(@NotBlank(message = "name is required") String name) {}
 }

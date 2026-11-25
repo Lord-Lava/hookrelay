@@ -1,12 +1,19 @@
 package com.hookrelay.endpoint.application;
 
+import com.hookrelay.common.InvalidRequestException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
-/** Applied after security validation; preserves path/query bytes and case. */
+/**
+ * Applied after security validation; preserves path/query bytes and case.
+ *
+ * <p>The one URL length rule: the canonical URL must not exceed {@link #MAX_URL_BYTES} UTF-8 bytes.
+ * The request DTOs' {@code @Size(max = 2048)} and the OpenAPI {@code maxLength: 2048} are a cheaper
+ * character pre-check of the same number; this byte check is authoritative.
+ */
 final class EndpointUrls {
-  private static final int MAX_URL_BYTES = 2000;
+  static final int MAX_URL_BYTES = 2048;
 
   private EndpointUrls() {}
 
@@ -21,7 +28,8 @@ final class EndpointUrls {
             + (path == null || path.isEmpty() ? "/" : path)
             + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
     if (canonical.getBytes(StandardCharsets.UTF_8).length > MAX_URL_BYTES) {
-      throw new IllegalArgumentException("URL must not exceed " + MAX_URL_BYTES + " UTF-8 bytes");
+      throw new InvalidRequestException(
+          "url must not exceed " + MAX_URL_BYTES + " UTF-8 bytes in canonical form");
     }
     return canonical;
   }

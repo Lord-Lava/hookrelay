@@ -1,5 +1,6 @@
 package com.hookrelay.endpoint.application;
 
+import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.SigningSecretService;
@@ -16,6 +17,14 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class EndpointService {
+
+  /**
+   * Nondeleted endpoints per project. It equals the fan-out recipient bound, the {@code
+   * recipient_count BETWEEN 0 AND 1000} CHECK on {@code event_fanouts} (V9) and its mirror in
+   * {@code FanoutStore}, so one event can always fan out to every endpoint of a project. Change the
+   * two together (remediation step R5.2 owns either change).
+   */
+  public static final int MAX_ENDPOINTS_PER_PROJECT = 1000;
 
   private final WebhookEndpointRepository endpointRepository;
   private final SigningSecretService signingSecretService;
@@ -56,7 +65,8 @@ public class EndpointService {
 
     jdbcTemplate.queryForObject(
         "SELECT id FROM projects WHERE id=? FOR UPDATE", UUID.class, projectId);
-    if (endpointRepository.countByProject(projectId) >= 1000) throw new EndpointCapacityException();
+    if (endpointRepository.countByProject(projectId) >= MAX_ENDPOINTS_PER_PROJECT)
+      throw new EndpointCapacityException();
     String plaintextSecret = signingSecretService.generateSecret();
     SigningSecretService.EncryptedSecret encrypted = signingSecretService.encrypt(plaintextSecret);
 
@@ -89,8 +99,7 @@ public class EndpointService {
   }
 
   public List<WebhookEndpoint> listEndpoints(UUID projectId, int page, int size) {
-    if (page < 0 || size < 1 || size > 100)
-      throw new IllegalArgumentException("Invalid pagination");
+    if (page < 0 || size < 1 || size > 100) throw new InvalidRequestException("Invalid pagination");
     long offset = (long) page * size;
     return endpointRepository.findByProjectPaginated(projectId, offset, size);
   }
@@ -251,12 +260,12 @@ public class EndpointService {
         || endpoint.signingSecretCiphertext().isBlank()
         || endpoint.nonce() == null
         || endpoint.keyVersion() == null)
-      throw new IllegalArgumentException("Rotate the signing secret before enabling this endpoint");
+      throw new InvalidRequestException("Rotate the signing secret before enabling this endpoint");
   }
 
   private static void requireNoNullBytes(String value) {
     if (value != null && value.indexOf('\u0000') >= 0) {
-      throw new IllegalArgumentException("Value must not contain NUL bytes");
+      throw new InvalidRequestException("Value must not contain NUL bytes");
     }
   }
 
