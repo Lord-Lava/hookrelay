@@ -115,6 +115,10 @@ Given the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers and 
 - Every retry of a delivery carries the same `webhook-id` and the same body bytes. Each attempt is
   re-signed with a fresh `webhook-timestamp`, so an older captured attempt fails the tolerance
   check while a genuine retry passes it.
+- HookRelay waits at most 10 seconds for one attempt (its total deadline; operators can change
+  it). Answer with a `2xx` status quickly and do slow work after responding. A `2xx` status line
+  that arrives within the deadline counts as delivered, even when the rest of the response is
+  cut off by the deadline. An attempt that gets no status line within the deadline is retried.
 - Retried: connection errors and timeouts, `408`, `429` (a valid `Retry-After` is honoured within
   HookRelay's bounds) and `5xx`. Not retried: `3xx` and other `4xx` responses, TLS trust or
   hostname failures and SSRF-policy rejections.

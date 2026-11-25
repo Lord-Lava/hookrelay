@@ -61,6 +61,8 @@ apply the following policy:
 | HTTP 429                           | Retry (`HTTP_429`); bounded `Retry-After` honored |
 | HTTP 5xx                           | Retry (`HTTP_5XX`)                           |
 | Connect, TLS handshake, read or connection-pool timeout | Retry (`TIMEOUT`)       |
+| Attempt still running when `total-timeout` expires, no status line yet | Retry (`TOTAL_DEADLINE_EXCEEDED`) |
+| `total-timeout` expires while the response body is read | Outcome follows the status code; body dropped (`TOTAL_DEADLINE_EXCEEDED`) |
 | Connection refused/reset, no route, no or malformed response, other network I/O | Retry (`TRANSPORT_FAILURE`) |
 | SSRF policy violation              | Permanent (`SSRF_REJECTED`) — not retried    |
 | DNS lookup timeout                 | Retry (`DNS_TIMEOUT`)                        |
@@ -75,6 +77,7 @@ apply the following policy:
 | Signing secret undecryptable, signing unconfigured, or signer rejects the secret (preflight) | Claim released; retry in 60 s (`SIGNING_UNAVAILABLE`); no attempt consumed |
 | Frozen fan-out body missing (preflight) | Claim released; dead-letter at once (`FANOUT_BODY_MISSING`); no attempt consumed |
 | Any other preflight exception (for example endpoint deleted after the claim) | Claim released; retry in 60 s (`PREFLIGHT_FAILED`); no attempt consumed |
+| Worker pool rejected a claimed delivery (defensive; impossible by construction) | Claim released; due again at once (`WORKER_SATURATED`); no attempt consumed |
 | Max attempts exhausted             | Dead-letter (`DEAD_LETTERED`)                |
 | Retry horizon exceeded             | Dead-letter (`DEAD_LETTERED`)                |
 
@@ -179,7 +182,13 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
 - `recoverExpired` marks leases past their expiry as having an unknown outcome and reschedules the
   delivery, fencing stale completions.
 - Preflight failures do not wait for lease expiry: `releasePreflightFailure` clears the lease at
-  once (see "Preflight failures" in section 3).
+  once (see "Preflight failures" in section 3). A claim the worker pool could not take is handed
+  back the same way by `releaseClaim` (`WORKER_SATURATED`, due at once, no attempt).
+- An attempt cannot outlive its lease by construction: startup fails unless `connect-timeout +
+  handshake-timeout + total-timeout + 5 s <= lease-duration` (section 8), and the total deadline
+  aborts the HTTP request when it expires. A late completion after a lease expiry can therefore
+  only follow a process stall (for example a long GC pause), and is still fenced by the lease
+  token.
 - `expireHorizon` transitions PENDING/RETRY_SCHEDULED deliveries whose cycle deadline has passed to
   `DEAD_LETTERED`.
 - Retry schedules survive application restarts because `next_attempt_at` is persisted in
@@ -188,41 +197,128 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
 
 ## 7. Concurrency and failure recovery guarantees
 
+### Execution model (ADR-017)
+
+- **One scheduler thread per loop.** `spring.task.scheduling.pool.size=4` gives the outbox
+  publisher, the dispatcher poll, lease recovery and horizon expiry a thread each
+  (`hookrelay-sched-1` to `-4`). Every loop uses `fixedDelay`, so a loop never overlaps itself, and
+  a slow loop cannot delay another one.
+- **No HTTP on a scheduler thread.** `DeliveryDispatcher.pollAndDispatch` only claims. Each claimed
+  delivery is handed to the delivery worker pool: `max-concurrent-claims` platform threads named
+  `delivery-worker-N` (default 16), so up to 16 attempts really run at once per instance.
+- **Claim budget.** Each poll claims at most `min(max-concurrent-claims, workers - inFlight)` rows,
+  and a worker is reserved before its row is claimed. When every worker is busy the poll claims
+  nothing and queries nothing: due work waits in PostgreSQL, not in memory, and no lease is taken
+  for work that cannot start. The pool's hand-off queue holds as many tasks as the pool has
+  threads, so a submission is never rejected; the rejection branch (hand-back with
+  `WORKER_SATURATED`) is kept as a guard.
+- **Total deadline.** `total-timeout` (default 10 s) bounds every attempt from the moment the
+  request is handed to the HTTP client. A watchdog thread (`webhook-deadline`) calls
+  `HttpPost.abort()` when it expires, which closes the connection whatever phase is blocked:
+  connect, TLS handshake, waiting for headers, or a body that arrives one byte at a time. Per-read
+  timeouts alone cannot stop such a slow drip, and blocking socket I/O is not interruptible.
+- **Graceful drain.** The dispatcher is a `SmartLifecycle` in the web server's graceful-shutdown
+  phase. On shutdown it stops claiming at once, also in the middle of a poll, and waits for
+  in-flight attempts for up to `spring.lifecycle.timeout-per-shutdown-phase` minus 1 s (19 s by
+  default). Attempts still running after that are logged at WARN; their sockets are closed when
+  the transport is destroyed and their leases are recovered after expiry.
+- **Thread-safe admission.** `DispatchControlService` checks and increments the per-project and
+  per-endpoint counters under one lock, and a release never drives a counter below zero. The
+  counters are per instance and approximate across instances; PostgreSQL remains the source of
+  truth for claim ownership.
+- **Lease owner.** Claimed rows carry `hookrelay.delivery.dispatcher.instance-id` (default
+  `<hostname>-<pid>`) in `lease_owner`, so an operator can see which instance holds a lease.
+
+### Guarantees
+
 - Lease fencing: a stale worker cannot overwrite a newer terminal or scheduled state.
 - `finishAttempt` checks the lease token before mutating; stale completions are rejected.
 - `DELIVERED`/`DEAD_LETTERED`/`CANCELLED` cannot be transitioned out of.
-- Concurrent workers claiming the same delivery: only one succeeds (`SKIP LOCKED` + lease token).
+- Concurrent workers claiming the same delivery: only one succeeds (row lock + lease token).
 - Duplicate terminalization is idempotent (`finishAttempt` returns `false` the second time).
 - Endpoint disable/delete excludes the delivery from `listDue` (via endpoint predicate) but retains
   history.
 - All state mutations respect project/tenant isolation (project-scoped queries and FKs).
+- One tenant's slow endpoints occupy at most `max-concurrent-per-project` workers; other tenants'
+  due deliveries are claimed by the next poll (`DeliveryExecutionIsolationIntegrationTest`).
 
 HookRelay provides at-least-once delivery, not exactly-once. A small window exists in which a
-delivery may be attempted more than once (e.g., worker crash after HTTP success but before
-persisting the result). Consumers should deduplicate by delivery ID.
+delivery may be attempted more than once (for example a worker crash after HTTP success but
+before persisting the result, or an attempt still running when the shutdown drain times out).
+Consumers should deduplicate by delivery ID.
 
 ## 8. Operational configuration
 
-Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.delivery.dispatcher`).
-The dispatcher is disabled by default (`hookrelay.delivery.dispatcher.enabled=false`) and must be
-explicitly enabled.
+Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.delivery.dispatcher`) and
+`WebhookTransportProperties` (prefix `hookrelay.delivery.transport`). `application.yml` lists every
+key with its default. The dispatcher is disabled by default
+(`hookrelay.delivery.dispatcher.enabled=false`) and must be explicitly enabled.
 
-Key settings:
-- `hookrelay.delivery.dispatcher.enabled` — enable workers (default: false). `application.yml`
-  binds it to the `DELIVERY_DISPATCHER_ENABLED` environment variable.
+| Key | Default | Meaning |
+|---|---|---|
+| `hookrelay.delivery.dispatcher.enabled` | `false` | Operator switch; `application.yml` binds it to `DELIVERY_DISPATCHER_ENABLED` |
+| `hookrelay.delivery.dispatcher.instance-id` | `<hostname>-<pid>` | Lease owner of claimed rows, `[A-Za-z0-9._:-]{1,80}` |
+| `hookrelay.delivery.dispatcher.polling-interval` | `250ms` | Delay between two polls for due deliveries |
+| `hookrelay.delivery.dispatcher.max-concurrent-claims` | `16` | Delivery worker threads and the most attempts in flight per instance |
+| `hookrelay.delivery.dispatcher.lease-duration` | `60s` | Lease of a claimed delivery (1 s to 5 min) |
+| `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Delay between lease-recovery passes and between horizon-expiry passes |
+| `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `4` | In-memory concurrency cap per project |
+| `hookrelay.delivery.dispatcher.max-concurrent-per-endpoint` | `1` | In-memory concurrency cap per endpoint |
+| `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `20` | Attempt starts per project per second |
+| `hookrelay.delivery.dispatcher.rate-per-endpoint-per-second` | `5` | Attempt starts per endpoint per second |
+| `hookrelay.delivery.transport.connect-timeout` | `3s` | TCP connect, and waiting for a pooled connection |
+| `hookrelay.delivery.transport.handshake-timeout` | `3s` | Socket read timeout during the TLS handshake |
+| `hookrelay.delivery.transport.response-timeout` | `5s` | Socket read timeout after the request was sent |
+| `hookrelay.delivery.transport.total-timeout` | `10s` | Bound of the whole attempt (watchdog abort); must be positive |
+| `hookrelay.delivery.transport.max-response-body-bytes` | `8192` | Response-body preview kept per attempt (maximum 1 MiB) |
+| `hookrelay.delivery.transport.max-connections` | `16` | Connection pool size; connections are never reused |
+| `hookrelay.delivery.transport.max-connections-per-route` | `max-connections` | Per pinned `IP:port`; several endpoints can share one route |
+| `hookrelay.delivery.transport.ssl-bundle` | unset | Spring Boot SSL bundle that verifies receiver certificates |
+| `spring.task.scheduling.pool.size` | `4` | Scheduler threads, one per loop (`hookrelay-sched-*`) |
+| `spring.task.scheduling.shutdown.await-termination` | `true` | Let a loop finish its statement at shutdown |
+| `spring.task.scheduling.shutdown.await-termination-period` | `15s` | Upper bound of that wait |
+| `spring.lifecycle.timeout-per-shutdown-phase` | `20s` | Shutdown phase budget; the dispatcher drains for this minus 1 s |
 
-Startup rule (fail fast): when the dispatcher is enabled, the application refuses to start unless
-`hookrelay.signing.encryption-key` (`SIGNING_ENCRYPTION_KEY`, a base64-encoded 256-bit key) is
-configured. `DeliveryDispatcherStartupValidator` aborts context startup with an
-`IllegalStateException` that names the key; the message never contains key material. Without
-this rule the process would report healthy while every delivery failed for lack of a signing key.
-With the dispatcher disabled, no dispatcher, worker, signer or validator bean exists and a blank
-key is still accepted at startup; endpoint creation and secret rotation then fail with
-`SigningUnavailableException`, as before.
+`retry-base-seconds`, `retry-max-seconds` and `cycle-deadline` are still bound but unused;
+remediation step R4.1 removes them.
+
+Startup rules (fail fast). When the dispatcher is enabled, the application refuses to start
+unless:
+
+1. `hookrelay.signing.encryption-key` (`SIGNING_ENCRYPTION_KEY`, a base64-encoded 256-bit key) is
+   configured. `DeliveryDispatcherStartupValidator` aborts context startup with an
+   `IllegalStateException` that names the key; the message never contains key material. Without
+   this rule the process would report healthy while every delivery failed for lack of a signing
+   key.
+2. `connect-timeout + handshake-timeout + total-timeout + 5 s <= lease-duration` (defaults:
+   3 + 3 + 10 + 5 = 21 s, lease 60 s), so an attempt always ends before its lease.
+3. `response-timeout <= total-timeout`.
+4. `max-connections >= max-concurrent-claims`, so no worker waits for a connection.
+5. `spring.task.scheduling.pool.size >= 4`, one scheduler thread per loop.
+
+`DeliveryTimingInvariants` checks rules 2 to 5 and reports every violation in one
+`IllegalStateException` that names the keys and their values. With the dispatcher disabled, no
+dispatcher, worker, signer, worker pool or validator bean exists and a blank key is still accepted
+at startup; endpoint creation and secret rotation then fail with `SigningUnavailableException`, as
+before.
+
+Sizing. Raising `max-concurrent-claims` raises the worker threads, and `max-connections` must
+follow (rule 4). Each running attempt uses a database connection only for its short start and
+finish transactions; pool sizing against Hikari and Tomcat is remediation step R3.4.
+
+Saturation behaviour. With every worker busy, the poller claims nothing until a worker is free;
+due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant holds at most
+`max-concurrent-per-project` workers, so other tenants keep being delivered.
 
 ## 9. Known limitations
 
 - At-least-once delivery: a delivery may be attempted more than once in failure scenarios.
+- The total deadline starts when the request is handed to the HTTP client. DNS resolution and URL
+  validation run before it and are bounded by the resolver's own timeout.
+- When a response body is longer than the preview cap, the rest of it is still read and discarded
+  until the connection closes; the total deadline bounds that drain.
+- Admission limits are per instance; several instances together can exceed a project's limit.
+  Fleet-wide fairness is remediation step R3.2.
 - Replay of dead-lettered deliveries is Step 7 work and is not implemented in this step.
 - No customer-facing DLQ API yet (Step 8).
 - `response_body` is not captured by default (NULL); diagnostic capture is opt-in and bounded.
@@ -257,6 +353,19 @@ delivery because the Compose stack has no receiver. Remediation step R7.3 adds a
 container to it.
 
 ## 11. Files affected
+
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcher.java` — claim budget,
+  hand-off to the worker pool, `WORKER_SATURATED` hand-back, `SmartLifecycle` drain (R3.1)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcherConfiguration.java` —
+  bounded `deliveryWorkerExecutor`, `DeliveryTimingInvariants` (R3.1)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryTimingInvariants.java` — startup
+  timing and sizing rules (R3.1)
+- `backend/src/main/java/com/hookrelay/delivery/application/DispatchControlService.java` — locked
+  admission, non-negative release, injectable clock (R3.1)
+- `backend/src/main/java/com/hookrelay/delivery/transport/SsrfSafeWebhookTransport.java` — total
+  deadline watchdog (R3.1)
+- `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` — `releaseClaim`
+  (R3.1)
 
 - `backend/src/main/java/com/hookrelay/delivery/application/DeliveryWorker.java` — failure
   classification, duration measurement, Retry-After overflow safety, preflight failure release

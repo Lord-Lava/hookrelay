@@ -420,3 +420,105 @@ and the 401 headers. `HttpSecurityIntegrationTest` sends the adversarial matrix 
 through `RawHttpClient` to the embedded server under the context path `/relay`.
 `scripts/verify-compose.py` asserts 401 and the challenge headers for `/actuator/metrics`
 against the built image.
+
+## ADR-017: Delivery execution model and claiming
+
+**Status:** accepted for the execution model (remediation step R3.1, 2026-11-25). Addresses audit
+findings H-03, H-04, L-11 and L-25. Remediation step R3.2 appends the claiming sections (fair
+claim, admission in the claim transaction) to this ADR.
+
+**Context.** Every `@Scheduled` loop shared Spring Boot's single scheduler thread, and
+`DeliveryDispatcher.pollAndDispatch` executed each webhook request inline on it. One slow
+endpoint therefore stalled outbox publishing, lease recovery, horizon expiry and every other
+tenant. `hookrelay.delivery.transport.total-timeout` was validated and never applied: per-read
+timeouts cannot stop a receiver that answers one byte at a time, so an attempt could outlive its
+60 s lease, be recovered as `LEASE_EXPIRED`, and be sent again while its real outcome was
+discarded by the lease fence. The in-memory admission check was check-then-act, a release could
+unbox a missing counter, and shutdown interrupted in-flight attempts.
+
+**Decision (execution model).**
+
+1. **Scheduler isolation.** `spring.task.scheduling.pool.size=4` with the thread name prefix
+   `hookrelay-sched-`: one thread each for the outbox publisher, the dispatcher poll, lease
+   recovery and horizon expiry. All loops use `fixedDelay`, so a loop never overlaps itself.
+   `shutdown.await-termination=true` (15 s) lets a loop finish its statement at shutdown.
+2. **Bounded worker pool.** Attempts run on `deliveryWorkerExecutor`, a `ThreadPoolExecutor` with
+   `max-concurrent-claims` platform threads (`delivery-worker-N`). The poller is the only
+   submitter. It reserves a worker before claiming a row and claims at most
+   `min(max-concurrent-claims, workers - inFlight)` rows per poll; with no free worker it neither
+   queries nor claims, so due work waits in PostgreSQL (no lease churn, no in-memory backlog). The
+   hand-off queue holds as many tasks as the pool has threads. The specification asked for a
+   `SynchronousQueue`, but a worker that has just finished a task is briefly neither running nor
+   waiting for work, and a zero-capacity hand-off rejects the next submission in that window (a
+   JDK-only reproduction recorded 70,686 rejections in 1.24 million submissions made strictly
+   within the worker count). With a queue of the pool size, rejection is impossible and a queued
+   task waits only for that window. `AbortPolicy` remains the guard: a rejected claim is handed
+   back by `DeliveryStore.releaseClaim` (`WORKER_SATURATED`), a single fenced UPDATE (project,
+   id, `IN_PROGRESS`, lease token, no `STARTED` attempt) that makes the delivery due at the
+   database clock, capped at the cycle deadline, without an attempt. The bean is a non-default
+   autowire candidate injected by its qualifier, so it neither displaces Spring Boot's
+   `applicationTaskExecutor` nor becomes an `@Async` or MVC executor.
+3. **Total deadline inside HttpClient 5.** `total-timeout` defaults to 10 s and must be positive.
+   Immediately before `execute`, a single daemon watchdog thread (`webhook-deadline`) schedules
+   `HttpPost.abort()`; the schedule is cancelled when the attempt ends (cancelled schedules are
+   removed at once). `abort()` closes the connection, so a blocked connect, handshake, header wait
+   or body read fails. If the request was aborted and no status line had arrived, the transport
+   throws `TOTAL_DEADLINE_EXCEEDED` (retryable). If the status line had arrived, the
+   status-derived outcome stands (2xx stays `SUCCEEDED`: the receiver acknowledged), the error
+   code is `TOTAL_DEADLINE_EXCEEDED`, the body is dropped and `durationMs` covers the whole
+   attempt. Interrupting the worker thread was rejected because blocking socket I/O is not
+   interruptible; `Future.get(timeout)` around `send` was rejected because the blocked thread and
+   its connection would leak.
+4. **Deadline shorter than the lease by construction.** `DeliveryTimingInvariants` aborts startup
+   unless `connect-timeout + handshake-timeout + total-timeout + 5 s <= lease-duration`,
+   `response-timeout <= total-timeout`, `max-connections >= max-concurrent-claims` and
+   `spring.task.scheduling.pool.size >= 4`. `max-connections-per-route` defaults to
+   `max-connections`: connections are never reused, so the pool only limits concurrency, and a
+   route (one pinned `IP:port`) can be shared by several endpoints that a lower cap would make
+   wait for each other.
+5. **Graceful drain.** `DeliveryDispatcher` is a `SmartLifecycle` in
+   `WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE` (`Integer.MAX_VALUE - 1024`, the phase of
+   the web server's graceful shutdown; the specification named
+   `WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE`, which Spring Boot 4.0 deprecated for
+   removal with the same value). `stop(callback)` clears the running flag under the lock that
+   worker reservation takes, so a claim either starts before the stop and is waited for, or does
+   not start. It then waits off the caller's thread for in-flight attempts, up to
+   `spring.lifecycle.timeout-per-shutdown-phase` minus 1 s, so the web server drains in the same
+   phase and budget. All three loops return at once while the dispatcher is not running, and a
+   poll re-checks the flag before each further claim. Attempts still running when the drain
+   times out are logged at WARN; bean destruction then interrupts the workers and closes the
+   transport's sockets, and lease recovery reschedules those deliveries.
+6. **Thread-safe admission.** `DispatchControlService` guards `tryAcquire` and `release` with one
+   `ReentrantLock` (a few map operations; the counter maps stay concurrent for lock-free reads).
+   `release` uses `computeIfPresent` and never goes below zero. An `InstantSource` constructor
+   makes rate-window tests deterministic.
+7. **Lease owner.** `lease_owner` is `hookrelay.delivery.dispatcher.instance-id`, by default
+   `<hostname>-<pid>` sanitized to `[A-Za-z0-9._:-]{1,80}`, the alphabet `DeliveryStore.claim`
+   enforces. Fencing still relies on the random lease token, not on the owner.
+
+**Consequences.**
+
+- Up to `max-concurrent-claims` attempts run at once per instance; one tenant holds at most
+  `max-concurrent-per-project` of them. A worker and a scheduler thread are platform threads; the
+  default footprint is 16 workers, 4 scheduler threads and one watchdog thread.
+- New reason codes (ruling X-04): `TOTAL_DEADLINE_EXCEEDED` (attempt) and `WORKER_SATURATED`
+  (claim hand-back, no attempt). `last_error_code` has no CHECK constraint, so both are additive.
+- Shutdown takes up to the receiver latency of in-flight attempts, at most the phase budget.
+- At-least-once stays the contract: an attempt that outlives the drain is recovered and sent again.
+- No migration; claim SQL, lock order and housekeeping SQL are unchanged (R3.2 and R3.3).
+
+**Alternatives rejected.** A separate worker deployment (operational cost without benefit at beta
+scale); a virtual thread per delivery without a bound (unbounded attempts and connections); a
+Spring `ThreadPoolTaskExecutor` (equivalent, but a second lifecycle participant); a global
+`synchronized` on the dispatcher instead of a lock in the admission service (workers release from
+their own threads, so the admission object must own its invariant).
+
+**Verification.** `SsrfSafeWebhookTransportDeadlineIntegrationTest` (slow-drip body and silent
+receiver over real TLS, watchdog cancellation), `DeliveryExecutionIsolationIntegrationTest`
+(another tenant delivered within 2 s while a slow tenant holds its slots, lease recovery keeps
+ticking, client-side thread names, in-flight bound sampled from PostgreSQL),
+`DeliveryDispatcherLifecycleIntegrationTest` (context close drains in-flight attempts and claims
+nothing more), `DeliveryDispatcherTest`, `DeliveryTimingInvariantsTest`,
+`DispatchControlServiceTest` (32 concurrent callers over 200 iterations) and the `releaseClaim`
+cases of `DeliveryStoreIntegrationTest`. The outbox-progress-under-saturation scenario is R3.5's
+scenario S10 (ruling X-12).
