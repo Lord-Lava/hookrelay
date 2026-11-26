@@ -6,10 +6,12 @@ import com.hookrelay.security.SigningSecretService.SecretBinding;
 import com.hookrelay.security.SigningUnavailableException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -25,14 +27,27 @@ import org.springframework.transaction.support.TransactionTemplate;
  * waits: a row that a concurrent rotation holds is skipped and picked up by the next run. Each row
  * is decrypted with its stored key version and format, encrypted again with the current key in the
  * current format bound to (project id, endpoint id), and written back with a project-scoped {@code
- * UPDATE}. The plaintext secret does not change, so no audit row is written. The transaction does
- * no network I/O and locks only {@code endpoints} rows, which is compatible with the canonical lock
+ * UPDATE} that matches only the exact ciphertext the job decrypted (a second fence behind the row
+ * lock). The plaintext secret does not change, so no audit row is written. The transaction does no
+ * network I/O and locks only {@code endpoints} rows, which is compatible with the canonical lock
  * order ({@code endpoint_dispatch_controls}, then {@code endpoints}, then {@code deliveries}).
  *
- * <p>A row that cannot be decrypted (unknown key version, failed tag check, malformed values) is
- * counted, logged with its endpoint id and key version only, and left unchanged; the cursor moves
- * past it, so the loop always ends. The job is idempotent and resumable: a second run finds nothing
- * to do, and a run interrupted after some batches resumes where the committed batches left off.
+ * <p>Failures are handled in two ways:
+ *
+ * <ul>
+ *   <li>Any failure while one row is decrypted or encrypted again (unknown or missing key version,
+ *       failed tag check, malformed values, a blank secret, or an unexpected runtime exception) is
+ *       confined to that row: no SQL has run for it yet, so the batch continues. The row is counted
+ *       as undecryptable, logged at WARN with its endpoint id, key version and exception class, and
+ *       left unchanged; the cursor moves past it, so one bad row never blocks the others.
+ *   <li>A failed write aborts the PostgreSQL transaction, so the batch cannot continue. The run
+ *       stops loudly: an ERROR names the endpoint id and the exception class, the batch rolls back
+ *       as a whole, and the exception propagates. Committed batches stay re-encrypted.
+ * </ul>
+ *
+ * <p>Exception messages are never logged: decoding, decryption and database messages are not
+ * guaranteed free of ciphertext. The job is idempotent and resumable: a second run finds nothing to
+ * do, and a run that stopped resumes where the committed batches left off.
  */
 @Service
 public class SigningSecretReencryptionService {
@@ -54,22 +69,26 @@ public class SigningSecretReencryptionService {
   private static final Pattern LOGGABLE_KEY_VERSION = Pattern.compile("[A-Za-z0-9_-]{1,32}");
 
   // Fleet-wide on purpose (operator job); every UPDATE below carries the row's project_id.
+  // IS DISTINCT FROM: a row without a key version is pending too, whatever its format.
   private static final String SELECT_PENDING =
       """
       SELECT id, project_id, signing_secret_ciphertext, signing_secret_nonce,
              signing_secret_key_version, signing_secret_format
       FROM endpoints
       WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL
-        AND (signing_secret_format <> ? OR signing_secret_key_version <> ?)
+        AND (signing_secret_format <> ? OR signing_secret_key_version IS DISTINCT FROM ?)
         AND id > ?
       ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED
       """;
 
+  // Tenant predicate plus a compare-and-set fence on the values the job read and decrypted.
   private static final String UPDATE_CIPHERTEXT =
       """
       UPDATE endpoints SET signing_secret_ciphertext = ?, signing_secret_nonce = ?,
         signing_secret_key_version = ?, signing_secret_format = ?, updated_at = now()
-      WHERE id = ? AND project_id = ?
+      WHERE id = ? AND project_id = ? AND deleted_at IS NULL
+        AND signing_secret_ciphertext = ? AND signing_secret_nonce = ?
+        AND signing_secret_key_version = ? AND signing_secret_format = ?
       """;
 
   private final JdbcTemplate jdbcTemplate;
@@ -95,8 +114,10 @@ public class SigningSecretReencryptionService {
    *
    * @param batchSize rows per batch, 1 to {@value #MAX_BATCH_SIZE}
    * @throws IllegalArgumentException when {@code batchSize} is out of range
-   * @throws IllegalStateException when called inside a transaction
+   * @throws IllegalStateException when called inside a transaction, or when a locked row changed
+   *     before it was written (its batch rolls back)
    * @throws SigningUnavailableException when no encryption key is configured
+   * @throws DataAccessException when a write fails (its batch rolls back; earlier batches stay)
    */
   public Report reencryptPending(int batchSize) {
     if (batchSize < 1 || batchSize > MAX_BATCH_SIZE) {
@@ -113,22 +134,28 @@ public class SigningSecretReencryptionService {
         new Target(signingSecretService.currentFormat(), signingSecretService.currentKeyVersion());
     int scanned = 0;
     int reencrypted = 0;
-    List<UUID> undecryptable = new ArrayList<>();
+    int undecryptableCount = 0;
+    // Bounded: only the first MAX_REPORTED_IDS ids are kept, however many rows fail.
+    List<UUID> undecryptableIds = new ArrayList<>();
     UUID cursor = CURSOR_START;
     while (true) {
       UUID after = cursor;
       BatchResult batch = transactions.execute(status -> reencryptBatch(target, after, batchSize));
       scanned += batch.scanned();
       reencrypted += batch.reencrypted();
-      undecryptable.addAll(batch.undecryptable());
+      undecryptableCount += batch.undecryptable().size();
+      for (UUID id : batch.undecryptable()) {
+        if (undecryptableIds.size() >= MAX_REPORTED_IDS) {
+          break;
+        }
+        undecryptableIds.add(id);
+      }
       if (batch.scanned() < batchSize) {
         break;
       }
       cursor = batch.lastId();
     }
-    List<UUID> reported =
-        undecryptable.subList(0, Math.min(undecryptable.size(), MAX_REPORTED_IDS));
-    return new Report(scanned, reencrypted, undecryptable.size(), reported);
+    return new Report(scanned, reencrypted, undecryptableCount, undecryptableIds);
   }
 
   private BatchResult reencryptBatch(Target target, UUID after, int batchSize) {
@@ -151,22 +178,51 @@ public class SigningSecretReencryptionService {
     int reencrypted = 0;
     List<UUID> undecryptable = new ArrayList<>();
     for (PendingRow row : rows) {
-      SecretBinding binding = new SecretBinding(row.projectId(), row.id());
-      String plaintext;
-      try {
-        plaintext = signingSecretService.decrypt(row.stored(), binding);
-      } catch (IllegalStateException | IllegalArgumentException exception) {
-        // Never log the exception: messages of decoding failures are not guaranteed free of
-        // ciphertext. The endpoint id and key version identify the row for the operator.
-        log.warn(
-            "Signing secret of endpoint {} (key version {}) cannot be decrypted; row left unchanged",
-            row.id(),
-            loggableKeyVersion(row.stored().keyVersion()));
+      Optional<EncryptedSecret> fresh = reencrypt(row);
+      if (fresh.isEmpty()) {
         undecryptable.add(row.id());
         continue;
       }
-      EncryptedSecret fresh = signingSecretService.encrypt(plaintext, binding);
-      int updated =
+      write(row, fresh.get());
+      reencrypted++;
+    }
+    UUID lastId = rows.isEmpty() ? after : rows.getLast().id();
+    return new BatchResult(rows.size(), reencrypted, undecryptable, lastId);
+  }
+
+  /**
+   * Decrypts the row with its stored key version and format and encrypts the plaintext again with
+   * the current key, bound to the row; empty when either step fails.
+   */
+  private Optional<EncryptedSecret> reencrypt(PendingRow row) {
+    SecretBinding binding = new SecretBinding(row.projectId(), row.id());
+    try {
+      String plaintext = signingSecretService.decrypt(row.stored(), binding);
+      return Optional.of(signingSecretService.encrypt(plaintext, binding));
+    } catch (RuntimeException exception) {
+      // Per-row boundary: no SQL has run for this row, so the batch can continue without it, and
+      // one bad row must never block the fleet's migration. Never log the exception or its
+      // message (not guaranteed free of ciphertext); the class tells the operator what failed.
+      log.warn(
+          "Signing secret of endpoint {} (key version {}) cannot be re-encrypted ({}); row left"
+              + " unchanged",
+          row.id(),
+          loggableKeyVersion(row.stored().keyVersion()),
+          exception.getClass().getName());
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Writes the fresh ciphertext. A failed statement aborts the PostgreSQL transaction, so the batch
+   * cannot continue: the failure is logged with the endpoint id and propagates, and the batch rolls
+   * back.
+   */
+  private void write(PendingRow row, EncryptedSecret fresh) {
+    EncryptedSecret read = row.stored();
+    int updated;
+    try {
+      updated =
           jdbcTemplate.update(
               UPDATE_CIPHERTEXT,
               fresh.ciphertext(),
@@ -174,22 +230,36 @@ public class SigningSecretReencryptionService {
               fresh.keyVersion(),
               fresh.format(),
               row.id(),
-              row.projectId());
-      if (updated != 1) {
-        // The row is locked by this transaction, so it cannot vanish; roll the batch back.
-        throw new IllegalStateException("Locked endpoint row was not updated: " + row.id());
-      }
-      reencrypted++;
+              row.projectId(),
+              read.ciphertext(),
+              read.nonce(),
+              read.keyVersion(),
+              read.format());
+    } catch (DataAccessException exception) {
+      // The message can quote the failing row (ciphertext included): log its class only.
+      log.error(
+          "Signing secret re-encryption stopped at endpoint {} ({}); its batch was rolled back",
+          row.id(),
+          exception.getClass().getName());
+      throw exception;
     }
-    UUID lastId = rows.isEmpty() ? after : rows.getLast().id();
-    return new BatchResult(rows.size(), reencrypted, undecryptable, lastId);
+    if (updated != 1) {
+      // The row is locked by this transaction, so it cannot change or vanish; if it did anyway,
+      // never overwrite a secret the job did not read.
+      log.error(
+          "Signing secret re-encryption stopped at endpoint {}: the row changed after it was"
+              + " locked; its batch was rolled back",
+          row.id());
+      throw new IllegalStateException("Endpoint row changed after it was locked: " + row.id());
+    }
   }
 
   /** Key versions come from the database; log only well-formed ones. */
   private static String loggableKeyVersion(String keyVersion) {
-    return keyVersion != null && LOGGABLE_KEY_VERSION.matcher(keyVersion).matches()
-        ? keyVersion
-        : "<malformed>";
+    if (keyVersion == null) {
+      return "<none>";
+    }
+    return LOGGABLE_KEY_VERSION.matcher(keyVersion).matches() ? keyVersion : "<malformed>";
   }
 
   /**
@@ -197,8 +267,10 @@ public class SigningSecretReencryptionService {
    *
    * @param scanned pending rows read (re-encrypted plus undecryptable)
    * @param reencrypted rows written in the current format under the current key
-   * @param undecryptable rows left unchanged because they could not be decrypted
+   * @param undecryptable rows left unchanged because they could not be decrypted or encrypted again
+   *     (exact count)
    * @param undecryptableEndpointIds ids of the first {@value #MAX_REPORTED_IDS} undecryptable rows
+   *     in id order
    */
   public record Report(
       int scanned, int reencrypted, int undecryptable, List<UUID> undecryptableEndpointIds) {
