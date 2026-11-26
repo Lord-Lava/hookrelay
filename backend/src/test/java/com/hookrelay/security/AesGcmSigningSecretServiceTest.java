@@ -246,6 +246,24 @@ class AesGcmSigningSecretServiceTest {
         .hasMessageContaining("Unsupported key version");
   }
 
+  /**
+   * V6 allows a disabled endpoint row with a nonce but no key version. Decrypting it fails like any
+   * other unknown key version, never with a NullPointerException from the keyring lookup.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {SigningSecretService.FORMAT_UNBOUND, SigningSecretService.FORMAT_BOUND})
+  void givenMissingKeyVersion_whenDecrypting_thenFailsAsUnsupportedKeyVersion(int format) {
+    // Given
+    EncryptedSecret encrypted = service.encrypt("whsec_missing_key_version", BINDING_A);
+    EncryptedSecret unlabelled =
+        new EncryptedSecret(encrypted.ciphertext(), encrypted.nonce(), null, format);
+
+    // When / Then
+    assertThatThrownBy(() -> service.decrypt(unlabelled, BINDING_A))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Unsupported key version: null");
+  }
+
   @Test
   void givenMissingEncryptionKey_whenServiceInitialized_thenReportsNotConfigured()
       throws Exception {

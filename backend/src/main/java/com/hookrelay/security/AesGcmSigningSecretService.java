@@ -156,9 +156,12 @@ public class AesGcmSigningSecretService implements SigningSecretService, Initial
     if (format != FORMAT_UNBOUND && format != FORMAT_BOUND) {
       throw new IllegalStateException("Unsupported ciphertext format");
     }
-    SecretKeySpec key = decryptionKeys.get(stored.keyVersion());
+    // A disabled legacy row may have a nonce but no key version (V6); the immutable keyring map
+    // rejects a null lookup key, so a missing version is handled like an unknown one.
+    String version = stored.keyVersion();
+    SecretKeySpec key = version == null ? null : decryptionKeys.get(version);
     if (key == null) {
-      throw new IllegalStateException("Unsupported key version: " + stored.keyVersion());
+      throw new IllegalStateException("Unsupported key version: " + version);
     }
     try {
       Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
