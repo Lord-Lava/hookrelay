@@ -79,7 +79,8 @@ apply the following policy:
 | Any other preflight exception (for example endpoint deleted after the claim) | Claim released; retry in 60 s (`PREFLIGHT_FAILED`); no attempt consumed |
 | Worker pool rejected a claimed delivery (defensive; impossible by construction) | Claim released; due again at once (`WORKER_SATURATED`); no attempt consumed |
 | Max attempts exhausted             | Dead-letter (`DEAD_LETTERED`)                |
-| Retry horizon exceeded             | Dead-letter (`DEAD_LETTERED`)                |
+| Retry horizon exceeded while queued | Dead-letter by horizon expiry (`RETRY_HORIZON_EXPIRED`, `ENDPOINT_DISABLED_HORIZON_EXPIRED` or `ENDPOINT_DELETED`; section 5) |
+| Lease expired before the attempt reported a result | Attempt `UNKNOWN`; retry, or dead-letter when the cycle cannot take another attempt (`LEASE_EXPIRED`; section 6) |
 
 SSRF rejections, TLS certificate or hostname verification failures, and TLS handshake alerts
 are permanent. Every DNS failure is retryable: the JDK exposes no DNS response code, so a resolver
@@ -158,17 +159,36 @@ HookRelay's customer-visible DLQ is logically separate from RabbitMQ's broker-le
 exchange. It is represented by PostgreSQL rows in `DEAD_LETTERED` plus attempt/cycle history.
 
 A delivery transitions to `DEAD_LETTERED` when:
-1. A permanent failure occurs (most 4xx, SSRF rejection, unknown host, TLS verification failure,
-   or invalid destination).
+1. A permanent failure occurs (most 4xx, SSRF rejection, TLS verification failure, or invalid
+   destination).
 2. Retry attempts are exhausted (cycle attempt count reaches `max_attempts`).
 3. The retry horizon (cycle deadline) is exceeded.
+4. A lease expires on the cycle's last attempt, or when the next retry would fall after the cycle
+   deadline (lease recovery, section 6).
 
-Terminal transitions are persisted atomically in a single database transaction via
-`DeliveryStore.finishAttempt`. Dead-lettered deliveries:
+`deliveries.last_error_code` records why. The reasons written by housekeeping and by the
+dispatcher's own release paths are:
+
+| Reason | Written by | Meaning |
+|---|---|---|
+| `RETRY_HORIZON_EXPIRED` | horizon expiry | The cycle deadline passed while the delivery was queued (`PENDING` or `RETRY_SCHEDULED`) on an enabled endpoint. |
+| `ENDPOINT_DISABLED_HORIZON_EXPIRED` | horizon expiry | The cycle deadline passed while the endpoint was disabled, so the work could not be attempted. Whether disabled endpoints keep queuing is decided by remediation step R4.2; this step only makes the reason honest. |
+| `ENDPOINT_DELETED` | horizon expiry; also endpoint deletion through `cancel` | The endpoint was deleted. Horizon expiry writes it for queued work that the deleted-endpoint sweep (remediation step R4.4) has not cancelled yet; a deleted endpoint wins over a disabled one. |
+| `LEASE_EXPIRED` | lease recovery | The worker's lease expired before its attempt reported a result (crash, stall or lost connection). The delivery is retried, or dead-lettered when the cycle cannot take another attempt; the attempt is `UNKNOWN`. |
+| `WORKER_SATURATED` | claim hand-back (`releaseClaim`) | No worker could take a claimed delivery; it is due again at once (not a dead-letter reason, shown while it waits). |
+
+Attempt-level codes (`HTTP_4XX`, `HTTP_5XX`, `TIMEOUT`, `TLS_FAILURE`, `SSRF_REJECTED` and the
+others in section 3) are copied to `last_error_code` when an attempt result dead-letters a
+delivery. Remediation step R4.1 adds `RETRY_EXHAUSTED` for attempt-budget exhaustion; until then
+an exhausted delivery keeps the code of its last attempt.
+
+Terminal transitions are persisted atomically in one database transaction: the delivery row, its
+attempt (if any) and its current cycle (`terminal_status`, `terminal_at` equal to the delivery's
+`terminal_at`). Dead-lettered deliveries:
 - Are never automatically reclaimed (excluded from `claimBatch` and `claim`).
 - Preserve the original event and endpoint references (foreign keys survive endpoint soft-delete).
 - Retain failure category (`last_error_code`), final HTTP status, terminal timestamp, and attempt
-  history.
+  history. Horizon expiry never invents an attempt row.
 - Retain project/tenant ownership (all queries are project-scoped).
 - Are idempotent under concurrent terminalization (`finishAttempt` returns `false` on duplicate).
 
@@ -180,8 +200,6 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
 - The dispatcher claims due deliveries in one set-based transaction: it locks the endpoints'
   `endpoint_dispatch_controls` rows with `FOR UPDATE SKIP LOCKED` and gives every claimed row a
   random `lease_token` and a lease expiry (`lease_expires_at`); see section 7.
-- `recoverExpired` marks leases past their expiry as having an unknown outcome and reschedules the
-  delivery, fencing stale completions.
 - Preflight failures do not wait for lease expiry: `releasePreflightFailure` clears the lease at
   once (see "Preflight failures" in section 3). A claim the worker pool could not take is handed
   back the same way by `releaseClaim` (`WORKER_SATURATED`, due at once, no attempt).
@@ -190,11 +208,64 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
   aborts the HTTP request when it expires. A late completion after a lease expiry can therefore
   only follow a process stall (for example a long GC pause), and is still fenced by the lease
   token.
-- `expireHorizon` transitions PENDING/RETRY_SCHEDULED deliveries whose cycle deadline has passed to
-  `DEAD_LETTERED`.
 - Retry schedules survive application restarts because `next_attempt_at` is persisted in
   PostgreSQL.
 - No database transaction is held open during an external HTTP request.
+
+### Housekeeping: lease recovery and horizon expiry (remediation step R3.3)
+
+Lease recovery and horizon expiry each run on their own scheduler thread every
+`recovery-interval` (5 s). Neither makes a network call, so neither takes per-project admission
+(audit M-31: before R3.3 both asked the outbound admission limiter for every row and handled at
+most 16 rows per tick, so 100,000 rows that expired together took about 28 hours).
+
+- **Set-based batches.** Each statement handles up to `housekeeping-batch-size` rows (default 500,
+  at most 1,000). A tick repeats the statement while a batch is full, at most
+  `max-batches-per-tick` times (default 20, at most 100), and stops early when the dispatcher
+  stops. A tick therefore handles at most 10,000 rows per job by default; the rest waits 5 s for
+  the next tick. A failed batch is logged and ends that job's tick; the other job is unaffected.
+  Setting `housekeeping-batch-size: 1` degrades to per-row processing without a code change.
+- **Skip, never wait.** Both jobs select their rows with `FOR UPDATE SKIP LOCKED`. A row that a
+  worker holds (for example while it records its result) is skipped and, if it is still expired,
+  recovered by a later batch. Housekeeping therefore never blocks a worker and never waits for
+  one.
+- **Lease recovery** (`DeliveryStore.recoverExpiredLeases`) runs one transaction per batch:
+  1. lock up to the batch size of `IN_PROGRESS` rows whose `lease_expires_at` has passed, oldest
+     lease first;
+  2. read the database clock once, and for each row compute the retry time with
+     `RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow)`: relative to the
+     delivery's cycle, so a replayed delivery's earlier cycles do not lengthen its backoff;
+  3. mark the `STARTED` attempt of that lease `UNKNOWN` with error code `LEASE_EXPIRED` (an
+     attempt of an earlier lease, or one that already has a result, is never touched);
+  4. move each delivery, fenced on `IN_PROGRESS`, its lease token and the expired lease, to
+     `RETRY_SCHEDULED` at that time, no earlier than the database clock and no later than the cycle
+     deadline, or to `DEAD_LETTERED` when the cycle's attempt budget is used or the retry would
+     fall after the deadline; `last_error_code` is `LEASE_EXPIRED` and the lease columns are
+     cleared;
+  5. close the current cycle of every dead-lettered delivery.
+  If any selected row is not transitioned, the whole batch rolls back. The dispatcher also heals
+  missing endpoint control rows once at the start of every lease-recovery tick.
+- **Horizon expiry** (`DeliveryStore.expireHorizons`) is one statement per batch: it locks up to
+  the batch size of `PENDING` or `RETRY_SCHEDULED` rows whose cycle deadline has passed, earliest
+  deadline first, derives each row's reason from its endpoint (section 5), dead-letters them
+  without inventing an attempt and closes their cycles. `IN_PROGRESS` rows are left to lease
+  recovery.
+- **Database clock only** (audit L-10). Housekeeping and every worker mutation compare
+  `lease_expires_at`, `cycle_deadline` and `next_attempt_at` with PostgreSQL's clock, never the
+  JVM's. The selections use `statement_timestamp()`, which the partial indexes
+  `idx_deliveries_lease_expiry` and `idx_deliveries_cycle_deadline` can use as a scan bound; the
+  fenced updates re-check against `clock_timestamp()`. With `clock_timestamp()` in the selection,
+  PostgreSQL 18.7 read every queued row on each tick that found nothing to expire (35 ms and
+  100,280 buffers for 100,000 queued rows), so the selection deliberately uses the statement
+  timestamp; a row that expires while the statement runs is taken by the next batch.
+- **Clock skew is tolerated, not hidden.** Workers still compute retry times from the JVM clock.
+  When such a time lies before the database clock, `finishAttempt` and `releasePreflightFailure`
+  clamp it to the database clock (the delivery is due at once) instead of failing, and log
+  `delivery.clock_skew` at WARN with the skew in milliseconds and the delivery's ids when the skew
+  exceeds 5 s. Before R3.3 a JVM clock more than a few seconds behind PostgreSQL made every
+  retryable result fail with "Retry time must not be in the past".
+- The single-row `recoverExpired` and `expireHorizon` remain for tests and for later replay work;
+  they apply the same fences and reasons against the database clock.
 
 ## 7. Concurrency and failure recovery guarantees
 
@@ -290,7 +361,9 @@ key with its default. The dispatcher is disabled by default
 | `hookrelay.delivery.dispatcher.polling-interval` | `250ms` | Delay between two polls for due deliveries |
 | `hookrelay.delivery.dispatcher.max-concurrent-claims` | `16` | Delivery worker threads and the most attempts in flight per instance |
 | `hookrelay.delivery.dispatcher.lease-duration` | `60s` | Lease of a claimed delivery (1 s to 5 min) |
-| `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Delay between lease-recovery passes and between horizon-expiry passes |
+| `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Delay between lease-recovery ticks and between horizon-expiry ticks |
+| `hookrelay.delivery.dispatcher.housekeeping-batch-size` | `500` | Rows one lease-recovery or horizon-expiry statement handles (1 to 1,000) |
+| `hookrelay.delivery.dispatcher.max-batches-per-tick` | `20` | Most batches per housekeeping tick (1 to 100); a tick handles at most batch size x this many rows per job |
 | `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `4` | Attempts one project may have in flight on this instance, and the most rows of one project per claim; per instance, approximate |
 | `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `20` | Attempt starts per project per second on this instance; per instance, approximate |
 | `hookrelay.delivery.transport.connect-timeout` | `3s` | TCP connect, and waiting for a pooled connection |
@@ -361,7 +434,16 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
 - Replay of dead-lettered deliveries is Step 7 work and is not implemented in this step.
 - No customer-facing DLQ API yet (Step 8).
 - `response_body` is not captured by default (NULL); diagnostic capture is opt-in and bounded.
-- Endpoint disable pauses queued work; re-enable resumes without resetting budgets.
+- Endpoint disable pauses queued work; re-enable resumes without resetting budgets. The cycle
+  deadline still applies while an endpoint is disabled: queued work that reaches it is
+  dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`. Remediation step R4.2 decides the
+  disabled-endpoint semantics; R4.4 adds the deleted-endpoint sweep, until which queued work of a
+  deleted endpoint is dead-lettered at its deadline with `ENDPOINT_DELETED`.
+- Housekeeping handles at most `housekeeping-batch-size x max-batches-per-tick` rows per job and
+  tick (10,000 every 5 s by default). A larger backlog of expired leases or deadlines drains over
+  several ticks.
+- Worker retry times still come from the JVM clock; a skew of more than 5 s is logged
+  (`delivery.clock_skew`) and clamped, not corrected. Keep the hosts synchronized (NTP).
 
 ## 10. Executed end-to-end verification
 
@@ -392,6 +474,18 @@ delivery because the Compose stack has no receiver. Remediation step R7.3 adds a
 container to it.
 
 ## 11. Files affected
+
+- `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` — set-based
+  `recoverExpiredLeases` and `expireHorizons` with distinct expiry reasons, database-clock
+  selections, retry times clamped to the database clock with a `delivery.clock_skew` WARN;
+  `listExpiredLeases` and `listExpiredDeliveries` removed (R3.3)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcher.java` — bounded
+  housekeeping batch loops without admission (R3.3)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcherProperties.java` —
+  `housekeeping-batch-size` and `max-batches-per-tick` (R3.3)
+- `backend/src/test/java/com/hookrelay/delivery/repository/DeliveryStoreIntegrationTest.java` and
+  `DeliveryHousekeepingPlanIntegrationTest.java` — housekeeping throughput, fencing, race, reasons,
+  clock-skew clamp and the EXPLAIN gate of the expiry selection (R3.3)
 
 - `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` — `claimBatch`
   (three-statement fair claim), single-row `claim` on the same path, `ensureControlRows`, worker

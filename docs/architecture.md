@@ -426,9 +426,11 @@ against the built image.
 ## ADR-017: Delivery execution model and claiming
 
 **Status:** accepted for the execution model (remediation step R3.1, 2026-11-25; audit findings
-H-03, H-04, L-11 and L-25) and for claiming (remediation step R3.2, 2026-11-26; audit findings
-H-09, M-11, M-12 and M-30, and the lock-order part of H-07). The claiming sections follow the
-execution model below.
+H-03, H-04, L-11 and L-25), for claiming (remediation step R3.2, 2026-11-26; audit findings
+H-09, M-11, M-12 and M-30, and the lock-order part of H-07) and for set-based housekeeping and
+the database-clock rule (remediation step R3.3, 2026-11-26; audit findings M-31, L-10, and the
+store part of M-06 and M-10). The claiming sections follow the execution model below; the
+housekeeping addendum closes the record.
 
 **Context.** Every `@Scheduled` loop shared Spring Boot's single scheduler thread, and
 `DeliveryDispatcher.pollAndDispatch` executed each webhook request inline on it. One slow
@@ -596,7 +598,8 @@ the project-leading V11 indexes (M-11).
    rows of one project. The dispatcher counts each claimed row with `acquire(projectId)` and
    releases it when its attempt ends. N instances can together run up to N times the limit for
    one project, a project just below its limit can exceed it on one instance by up to one claim's
-   batch, and the counters reset on restart. Housekeeping still uses `tryAcquire` until R3.3.
+   batch, and the counters reset on restart. Housekeeping still used `tryAcquire` until R3.3
+   removed admission from it (addendum below).
 4. **Control rows exist for every endpoint.** Statement 2 can lock only rows that exist. V12
    backfills one row per endpoint. `FanoutStore.create` and `createSubscribed` insert the rows of
    their recipients in the fan-out statement: the same snapshot as recipient selection, the same
@@ -702,3 +705,120 @@ plain `FOR UPDATE`. `FanoutStoreIntegrationTest` (control rows per recipient, ro
 fan-out, no wait on a locked row), `DeliveryClaimPlanIntegrationTest` (EXPLAIN gate),
 `SchemaUpgradeIntegrationTest` (V11 to V12: indexes, backfill, deprecation comment),
 `DispatchControlServiceTest`, `DeliveryDispatcherTest` and `DeliveryDispatcherPropertiesBindingTest`.
+
+### Addendum: set-based housekeeping and the database-clock rule (R3.3)
+
+**Context.** Lease recovery and horizon expiry listed rows with the JVM clock
+(`listExpiredLeases(Instant.now(), 16)`, `listExpiredDeliveries(Instant.now(), 16)`) and asked
+`DispatchControlService.tryAcquire` before each row, so housekeeping, which makes no network
+call, was throttled by the outbound admission limiter: 16 rows per 5 s tick, about 28 hours for
+100,000 deliveries whose deadline passed together (audit M-31). `finishAttempt` threw "Retry
+time must not be in the past" whenever the worker's JVM clock lagged PostgreSQL by more than the
+retry margin, failing every retryable result (L-10). Horizon expiry wrote `RETRY_HORIZON_EXPIRED`
+also for disabled and deleted endpoints, so an operator could not tell exhaustion from a paused
+or removed endpoint (store part of M-06 and M-10).
+
+**Decision.**
+
+1. **Set-based batches, no admission.** `DeliveryStore.recoverExpiredLeases(batch)` and
+   `DeliveryStore.expireHorizons(batch)` process up to `housekeeping-batch-size` rows (default
+   500, at most 1,000) per call. The dispatcher's recovery and expiry ticks repeat the call while
+   a batch is full, at most `max-batches-per-tick` times (default 20, at most 100), and stop when
+   the dispatcher stops; a failed batch is logged and ends that job's tick. Neither tick touches
+   `DispatchControlService`; `tryAcquire` has no production caller any more. The recovery tick
+   still heals missing control rows once, before its batches.
+2. **Lease recovery** is one READ COMMITTED transaction per batch:
+   (A) `SELECT ... WHERE status='IN_PROGRESS' AND lease_expires_at <= statement_timestamp()
+   ORDER BY lease_expires_at, id LIMIT ? FOR UPDATE SKIP LOCKED`; the database clock is read once
+   and, per row in Java, `RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow)`
+   chooses `RETRY_SCHEDULED` or, when it returns null, the cycle budget is used or the time lies
+   after `cycle_deadline`, `DEAD_LETTERED` (the backoff policy stays in one place, the scheduler);
+   (B) `UPDATE delivery_attempts ... FROM unnest(project_ids, delivery_ids, lease_tokens)` sets
+   the `STARTED` attempt of each lease to `UNKNOWN`/`LEASE_EXPIRED`;
+   (C) `UPDATE deliveries ... FROM unnest(project_ids, ids, lease_tokens, targets, retry_ats)`,
+   fenced per row on `status='IN_PROGRESS'`, the lease token and `lease_expires_at <=
+   clock_timestamp()`, sets `next_attempt_at = LEAST(GREATEST(retry_at, clock_timestamp()),
+   cycle_deadline)` or `terminal_at`, `last_error_code='LEASE_EXPIRED'`, clears the lease and
+   `RETURNING` the rows; (D) closes the current cycle of each dead-lettered row with the
+   delivery's own `terminal_at`. If (C) returns fewer rows than (A) locked, the batch rolls back.
+3. **Horizon expiry** is one data-modifying statement per batch: `due` locks queued rows past
+   `cycle_deadline` (earliest first, `FOR UPDATE OF d SKIP LOCKED`, joined to `endpoints` without
+   a lock to derive the reason), `expired` dead-letters them re-checking status and deadline
+   against `clock_timestamp()`, and `closed` closes their cycles with the delivery's
+   `terminal_at`. The reason is `ENDPOINT_DELETED` when the endpoint is deleted, else
+   `ENDPOINT_DISABLED_HORIZON_EXPIRED` when it is disabled, else `RETRY_HORIZON_EXPIRED` (ruling
+   X-04: the first two are new codes, `RETRY_HORIZON_EXPIRED` and `LEASE_EXPIRED` are unchanged).
+   The single-row `expireHorizon` derives the same reason. No attempt row is written.
+4. **Database clock only.** No housekeeping or worker comparison of `lease_expires_at`,
+   `cycle_deadline` or `next_attempt_at` uses the JVM clock. Selections use the statement's
+   database timestamp, fences use `clock_timestamp()` (in SQL, or read in the same transaction for
+   the Java fences). The specification put `clock_timestamp()` into the selections as well; that
+   was measured and rejected: a volatile function is never an index condition, so on PostgreSQL
+   18.7 the horizon selection read and filtered every queued row on each tick that found nothing
+   (100,000 queued rows: 100,280 buffers, 35 ms, every 5 s), while `statement_timestamp()` is a
+   scan bound on `idx_deliveries_cycle_deadline` (2 buffers, 0.04 ms). `statement_timestamp()` is
+   never later than `clock_timestamp()`, so the selection is a subset of the specified one; a row
+   that expires during the statement is taken by the next batch. `DeliveryHousekeepingPlanIntegrationTest`
+   keeps the plan honest.
+5. **Clamp, never refuse, a JVM retry time** (ruling X-12). `finishAttempt` and
+   `releasePreflightFailure` still receive retry times computed by the worker's JVM clock. One
+   that lies before the database clock is clamped to it (the delivery is due at once) and then
+   to the cycle deadline; a skew of more than 5 s is logged at WARN as `delivery.clock_skew
+   skewMs=<n> projectId=<id> deliveryId=<id>`, without payload or secrets. A retry time after the
+   deadline still dead-letters.
+6. **Array binding.** The `unnest` arrays are bound with `Connection.createArrayOf` through
+   Spring's `SqlArrayValue`: `uuid[]`, `text[]`, `int4[]` and `timestamptz[]`. Timestamp elements
+   are `OffsetDateTime` at UTC: the driver renders array elements as text, and a
+   `java.sql.Timestamp` element loses its offset, so PostgreSQL reads it in the session time zone
+   (a 9.5 h shift was reproduced with a JVM in America/New_York and a session in Asia/Kolkata).
+
+**Fencing predicates added by R3.3** (every statement carries `project_id`, pairs through
+`unnest`):
+
+| Mutation | Row lock | Fence |
+|---|---|---|
+| `recoverExpiredLeases` | delivery rows (`FOR UPDATE SKIP LOCKED`) | selection: `IN_PROGRESS`, lease expired; attempts: `lease_token` of the lease and `outcome='STARTED'`; delivery: `IN_PROGRESS`, same `lease_token`, `lease_expires_at <= clock_timestamp()`; cycle: `terminal_status IS NULL` |
+| `expireHorizons` | delivery rows (`FOR UPDATE OF d SKIP LOCKED`) | selection and update: `PENDING` or `RETRY_SCHEDULED`, `cycle_deadline` passed; cycle: `terminal_status IS NULL` |
+
+Both follow the canonical lock order (delivery rows, then attempts, then cycles), lock no control
+row and no `endpoints` row, and never wait: the `pg_locks` footprint test covers them with the
+worker mutations.
+
+**Consequences.**
+
+- With the defaults one tick handles up to 10,000 rows per job: 100,000 deliveries whose
+  deadline passed together drain in about ten ticks (under a minute) instead of about 28 hours.
+  A horizon-expiry batch of 500 took 10 to 15 ms on PostgreSQL 18.7 (scratch measurement with
+  1,200 and with 100,000 expired rows).
+- A row that a worker holds is skipped, never waited for; it is recovered by a later batch if its
+  lease is still expired, so recovery and completion never both win (race test).
+- A JVM clock behind PostgreSQL no longer fails retryable completions; the skew is visible in the
+  logs instead. Operators must still keep hosts synchronized.
+- Expiry reasons are additive strings (`last_error_code` has no CHECK), so no migration was
+  needed; R6.1's error-code catalogue adds the two new codes.
+- `listExpiredLeases` and `listExpiredDeliveries` are removed. The single-row `recoverExpired`
+  and `expireHorizon` stay for tests and replay; `listDue(Instant, int)` stays a read-only
+  diagnostic that compares against the instant its caller passes.
+
+**Alternatives rejected.** Computing the backoff in SQL (a second copy of the retry policy that
+R4.1 replaces); one statement per row through `batchUpdate` (one round trip per row; kept as the
+fallback if array binding ever fails); keeping admission on housekeeping (it protects
+destinations, not the database); throwing on clock skew (one skewed host would stall every
+retryable completion); `clock_timestamp()` in the selections (full scan per idle tick, see
+decision 4).
+
+**Verification.** `DeliveryStoreIntegrationTest`: 1,000 expired leases on 50 endpoints of two
+projects recovered by one real dispatcher tick in two 500-row transactions with no admission
+recorded (fails on the R3.2 code: 984 rows left in flight); cycle-relative rescheduling of a
+replayed delivery with an earlier completed attempt untouched; budget exhaustion dead-letters with
+the cycle closed; a row held by another session is skipped within 2 s and recovered by the next
+batch; an unexpired lease is untouched; 20 rounds of `finishAttempt` racing a recovery batch each
+persist exactly one outcome (both outcomes occur); the three expiry reasons (parameterized,
+batch and single-row) with closed cycles and no attempt rows; 1,200 expired rows in batches of
+500, 500 and 200; `IN_PROGRESS` rows untouched by expiry; a retry time 8 s behind the database
+clock clamped with one `delivery.clock_skew` WARN (fails on the R3.2 code with
+`IllegalArgumentException`), a 1 s skew clamped without a warning, a retry time after the
+deadline dead-letters; `pg_locks` footprints of both batches. `DeliveryHousekeepingPlanIntegrationTest`
+(EXPLAIN gate; fails when the selection uses `clock_timestamp()`), `DeliveryDispatcherTest`
+(bounded ticks, short batch, stop flag, failed batch, no `DispatchControlService` interaction)
+and the properties tests.
