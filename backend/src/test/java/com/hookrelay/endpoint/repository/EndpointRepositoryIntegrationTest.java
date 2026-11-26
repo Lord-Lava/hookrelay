@@ -87,6 +87,7 @@ class EndpointRepositoryIntegrationTest extends AbstractHookRelayIntegrationTest
         "encrypted-ciphertext-placeholder",
         new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
         "v1",
+        1,
         enabled,
         Instant.now(),
         Instant.now(),
@@ -172,26 +173,34 @@ class EndpointRepositoryIntegrationTest extends AbstractHookRelayIntegrationTest
     assertThat(endpointRepository.findByIdAndProject(endpoint.id(), PROJECT_ID_A)).isPresent();
   }
 
+  /**
+   * Kept under its original name: since remediation step R2.3 new endpoints are written with {@code
+   * insert} under a caller-chosen id (the signing-secret ciphertext is bound to it), and {@code
+   * save} only updates.
+   */
   @Test
   void saveInsertsNewEndpoint() {
     UUID projectId = PROJECT_ID_A;
+    UUID id = UUID.randomUUID();
     WebhookEndpoint toCreate =
         new WebhookEndpoint(
-            null,
+            id,
             projectId,
             "https://8.8.8.40/webhook",
             "New endpoint",
             "encrypted-ciphertext",
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             true,
             null,
             null,
             null);
 
-    WebhookEndpoint saved = endpointRepository.save(toCreate);
+    WebhookEndpoint saved = endpointRepository.insert(toCreate);
 
-    assertThat(saved.id()).isNotNull();
+    assertThat(saved.id()).isEqualTo(id);
+    assertThat(saved.signingSecretFormat()).isEqualTo(2);
     assertThat(saved.projectId()).isEqualTo(projectId);
     assertThat(saved.url()).isEqualTo("https://8.8.8.40/webhook");
     assertThat(saved.enabled()).isTrue();
@@ -202,6 +211,32 @@ class EndpointRepositoryIntegrationTest extends AbstractHookRelayIntegrationTest
     var found = endpointRepository.findByIdAndProject(saved.id(), projectId);
     assertThat(found).isPresent();
     assertThat(found.get().url()).isEqualTo("https://8.8.8.40/webhook");
+  }
+
+  @Test
+  void givenEndpointWithoutId_whenSaveOrInsert_thenRejectedWithoutWriting() {
+    // Given
+    WebhookEndpoint withoutId =
+        new WebhookEndpoint(
+            null,
+            PROJECT_ID_A,
+            "https://8.8.8.42/webhook",
+            "No id",
+            "encrypted-ciphertext",
+            new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+            "v1",
+            2,
+            true,
+            null,
+            null,
+            null);
+
+    // When / Then
+    assertThatThrownBy(() -> endpointRepository.save(withoutId))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> endpointRepository.insert(withoutId))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(endpointRepository.countByProject(PROJECT_ID_A)).isZero();
   }
 
   @Test
@@ -221,6 +256,7 @@ class EndpointRepositoryIntegrationTest extends AbstractHookRelayIntegrationTest
             beforeUpdate.signingSecretCiphertext(),
             beforeUpdate.nonce(),
             beforeUpdate.keyVersion(),
+            beforeUpdate.signingSecretFormat(),
             false,
             beforeUpdate.createdAt(),
             beforeUpdate.updatedAt(),

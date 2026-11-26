@@ -1,6 +1,7 @@
 package com.hookrelay.migration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
@@ -12,6 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -69,6 +71,14 @@ class SchemaUpgradeIntegrationTest {
             jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_messages WHERE project_id=?", Integer.class, project))
         .isZero();
+    // Rows written before AAD binding (remediation step R2.3) read as the legacy format.
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT signing_secret_format FROM endpoints WHERE id=? AND project_id=?",
+                Integer.class,
+                endpoint,
+                project))
+        .isEqualTo(1);
   }
 
   @Test
@@ -171,6 +181,62 @@ class SchemaUpgradeIntegrationTest {
     assertThat(
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-        .isEqualTo(12);
+        .isEqualTo(13);
+  }
+
+  @Test
+  void givenLatestSchema_whenSigningSecretFormatWritten_thenDefaultsToOneAndOnlyAcceptsOneOrTwo() {
+    // Given: an endpoint inserted without naming the format column
+    IsolatedDatabase database = SharedContainers.newDatabase("format");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'format')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'format','development')",
+        project,
+        org);
+    jdbc.update(
+        "INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,enabled) VALUES (?,?,'https://8.8.8.8/format','',false)",
+        endpoint,
+        project);
+    String select = "SELECT signing_secret_format FROM endpoints WHERE id=? AND project_id=?";
+
+    // When
+    Integer defaulted = jdbc.queryForObject(select, Integer.class, endpoint, project);
+    int toBound =
+        jdbc.update(
+            "UPDATE endpoints SET signing_secret_format = 2 WHERE id=? AND project_id=?",
+            endpoint,
+            project);
+
+    // Then
+    assertThat(defaulted).isEqualTo(1);
+    assertThat(toBound).isEqualTo(1);
+    assertThat(jdbc.queryForObject(select, Integer.class, endpoint, project)).isEqualTo(2);
+    for (int unsupported : new int[] {0, 3}) {
+      assertThatThrownBy(() ->
+              jdbc.update(
+                  "UPDATE endpoints SET signing_secret_format = ? WHERE id=? AND project_id=?",
+                  unsupported,
+                  endpoint,
+                  project))
+          .isInstanceOf(DataIntegrityViolationException.class)
+          .hasMessageContaining("ck_endpoint_signing_secret_format");
+    }
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT col_description('endpoints'::regclass, attnum) FROM pg_attribute
+                WHERE attrelid = 'endpoints'::regclass AND attname = 'signing_secret_format'
+                """,
+                String.class))
+        .isEqualTo(
+            "1 = AES-256-GCM, no AAD (legacy); 2 = AES-256-GCM with AAD bound to (project_id,"
+                + " endpoint_id)");
   }
 }

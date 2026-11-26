@@ -72,33 +72,35 @@ class EndpointSubscriptionServiceIntegrationTest extends AbstractHookRelayIntegr
 
     WebhookEndpoint endpoint =
         new WebhookEndpoint(
-            null,
+            UUID.randomUUID(),
             projectId,
             "https://8.8.4.10/webhook",
             "Test",
             "synthetic-ciphertext",
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             true,
             null,
             null,
             null);
-    endpointId = endpointRepository.save(endpoint).id();
+    endpointId = endpointRepository.insert(endpoint).id();
 
     WebhookEndpoint otherEndpoint =
         new WebhookEndpoint(
-            null,
+            UUID.randomUUID(),
             otherProjectId,
             "https://8.8.8.50/webhook",
             "Other",
             "synthetic-ciphertext",
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             true,
             null,
             null,
             null);
-    otherEndpointId = endpointRepository.save(otherEndpoint).id();
+    otherEndpointId = endpointRepository.insert(otherEndpoint).id();
   }
 
   @AfterEach

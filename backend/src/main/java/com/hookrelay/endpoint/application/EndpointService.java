@@ -4,6 +4,8 @@ import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.SigningSecretService;
+import com.hookrelay.security.SigningSecretService.EncryptedSecret;
+import com.hookrelay.security.SigningSecretService.SecretBinding;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import java.util.List;
@@ -67,18 +69,22 @@ public class EndpointService {
         "SELECT id FROM projects WHERE id=? FOR UPDATE", UUID.class, projectId);
     if (endpointRepository.countByProject(projectId) >= MAX_ENDPOINTS_PER_PROJECT)
       throw new EndpointCapacityException();
+    // The ciphertext is bound to the endpoint id, so the id is chosen before encryption.
+    UUID endpointId = UUID.randomUUID();
     String plaintextSecret = signingSecretService.generateSecret();
-    SigningSecretService.EncryptedSecret encrypted = signingSecretService.encrypt(plaintextSecret);
+    EncryptedSecret encrypted =
+        signingSecretService.encrypt(plaintextSecret, new SecretBinding(projectId, endpointId));
 
     WebhookEndpoint endpoint =
         WebhookEndpoint.builder()
-            .id(null)
+            .id(endpointId)
             .projectId(projectId)
             .url(url)
             .description(description)
             .signingSecretCiphertext(encrypted.ciphertext())
             .nonce(encrypted.nonce())
             .keyVersion(encrypted.keyVersion())
+            .signingSecretFormat(encrypted.format())
             .enabled(true)
             .createdAt(null)
             .updatedAt(null)
@@ -86,7 +92,7 @@ public class EndpointService {
             .build();
     requireNoNullBytes(description);
     try {
-      WebhookEndpoint saved = endpointRepository.save(endpoint);
+      WebhookEndpoint saved = endpointRepository.insert(endpoint);
       return new CreatedEndpointResult(saved, plaintextSecret);
     } catch (DataIntegrityViolationException exception) {
       throw new EndpointAlreadyExistsException(
@@ -136,6 +142,7 @@ public class EndpointService {
             .signingSecretCiphertext(existing.signingSecretCiphertext())
             .nonce(existing.nonce())
             .keyVersion(existing.keyVersion())
+            .signingSecretFormat(existing.signingSecretFormat())
             .enabled(enabled != null ? enabled : existing.enabled())
             .createdAt(existing.createdAt())
             .updatedAt(null)
@@ -171,6 +178,7 @@ public class EndpointService {
             .signingSecretCiphertext(existing.signingSecretCiphertext())
             .nonce(existing.nonce())
             .keyVersion(existing.keyVersion())
+            .signingSecretFormat(existing.signingSecretFormat())
             .enabled(true)
             .createdAt(existing.createdAt())
             .updatedAt(null)
@@ -194,6 +202,7 @@ public class EndpointService {
             .signingSecretCiphertext(existing.signingSecretCiphertext())
             .nonce(existing.nonce())
             .keyVersion(existing.keyVersion())
+            .signingSecretFormat(existing.signingSecretFormat())
             .enabled(false)
             .createdAt(existing.createdAt())
             .updatedAt(null)
@@ -212,7 +221,9 @@ public class EndpointService {
 
   /**
    * Decrypts and returns the plaintext signing secret for an endpoint. Used internally by delivery
-   * signing; never exposed through API responses.
+   * signing; never exposed through API responses. A format-2 ciphertext decrypts only for the
+   * endpoint it was encrypted for, so a ciphertext copied from another row fails with {@link
+   * IllegalStateException}.
    */
   public String getSigningSecret(UUID id, UUID projectId) {
     if (!signingSecretService.isConfigured()) {
@@ -225,14 +236,20 @@ public class EndpointService {
         || endpoint.keyVersion() == null) {
       throw new IllegalStateException("Endpoint has no signing secret configured: " + id);
     }
-    return signingSecretService.decrypt(
-        endpoint.signingSecretCiphertext(), endpoint.nonce(), endpoint.keyVersion());
+    EncryptedSecret stored =
+        new EncryptedSecret(
+            endpoint.signingSecretCiphertext(),
+            endpoint.nonce(),
+            endpoint.keyVersion(),
+            endpoint.signingSecretFormat());
+    return signingSecretService.decrypt(stored, new SecretBinding(projectId, id));
   }
 
   /**
-   * Rotates the signing secret for an endpoint atomically. Generates a fresh secret, encrypts it,
-   * and persists the new ciphertext/nonce/key version in the same transaction as an audit event.
-   * The plaintext secret is returned once; subsequent reads never expose it.
+   * Rotates the signing secret for an endpoint atomically. Generates a fresh secret, encrypts it
+   * bound to the endpoint (format 2), and persists the new ciphertext/nonce/key version/format in
+   * the same transaction as an audit event. The plaintext secret is returned once; subsequent reads
+   * never expose it.
    */
   @Transactional
   public RotateSecretResult rotateSigningSecret(UUID id, UUID projectId) {
@@ -240,14 +257,20 @@ public class EndpointService {
       throw new SigningUnavailableException();
     }
 
-    WebhookEndpoint existing = lockEndpoint(id, projectId);
+    lockEndpoint(id, projectId);
 
     String plaintextSecret = signingSecretService.generateSecret();
-    SigningSecretService.EncryptedSecret encrypted = signingSecretService.encrypt(plaintextSecret);
+    EncryptedSecret encrypted =
+        signingSecretService.encrypt(plaintextSecret, new SecretBinding(projectId, id));
 
     WebhookEndpoint updated =
         endpointRepository.updateSigningSecret(
-            id, projectId, encrypted.ciphertext(), encrypted.nonce(), encrypted.keyVersion());
+            id,
+            projectId,
+            encrypted.ciphertext(),
+            encrypted.nonce(),
+            encrypted.keyVersion(),
+            encrypted.format());
 
     // Record audit event without storing any secret material.
     recordSecretRotationAudit(projectId, id);

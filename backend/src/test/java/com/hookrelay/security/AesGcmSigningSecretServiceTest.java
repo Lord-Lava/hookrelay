@@ -5,15 +5,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.delivery.signing.HmacSha256WebhookSigner;
 import com.hookrelay.delivery.signing.WebhookSigner;
+import com.hookrelay.security.SigningSecretService.EncryptedSecret;
+import com.hookrelay.security.SigningSecretService.SecretBinding;
+import com.hookrelay.testsupport.crypto.LegacyFormatCipher;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
+import javax.crypto.AEADBadTagException;
+import javax.crypto.Cipher;
 import javax.crypto.Mac;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.InitializingBean;
 
 class AesGcmSigningSecretServiceTest {
@@ -36,6 +45,38 @@ class AesGcmSigningSecretServiceTest {
    * without either character practically impossible (about 1e-38).
    */
   private static final int GENERATED_SECRET_SAMPLES = 64;
+
+  /**
+   * Fixed binding of the AAD known-answer test. The project id's first byte is 0x8f, so its most
+   * significant 64 bits are negative as a Java long and a sign-handling mistake changes the bytes.
+   */
+  private static final UUID KNOWN_PROJECT_ID =
+      UUID.fromString("8f0c6a52-3b1d-4e7a-9c25-d4e3f2a1b0c9");
+
+  private static final UUID KNOWN_ENDPOINT_ID =
+      UUID.fromString("01234567-89ab-4cde-8f01-23456789abcd");
+
+  /**
+   * The 66-byte format-2 AAD of the known binding, generated once outside Java with
+   *
+   * <pre>
+   * printf '%s' 'hookrelay.endpoint.signing-secret' | xxd -p   # 33-byte label
+   * printf '02'                                                 # format byte
+   * printf '%s' 8f0c6a52-3b1d-4e7a-9c25-d4e3f2a1b0c9 | tr -d -  # project id
+   * printf '%s' 01234567-89ab-4cde-8f01-23456789abcd | tr -d -  # endpoint id
+   * </pre>
+   */
+  private static final String KNOWN_AAD_HEX =
+      "686f6f6b72656c61792e656e64706f696e742e7369676e696e672d736563726574"
+          + "02"
+          + "8f0c6a523b1d4e7a9c25d4e3f2a1b0c9"
+          + "0123456789ab4cde8f0123456789abcd";
+
+  private static final UUID PROJECT_A = UUID.fromString("aaaaaaaa-0000-4000-8000-000000000001");
+  private static final UUID PROJECT_B = UUID.fromString("bbbbbbbb-0000-4000-8000-000000000002");
+  private static final UUID ENDPOINT_A = UUID.fromString("aaaaaaaa-1111-4111-8111-000000000001");
+  private static final UUID ENDPOINT_B = UUID.fromString("bbbbbbbb-1111-4111-8111-000000000002");
+  private static final SecretBinding BINDING_A = new SecretBinding(PROJECT_A, ENDPOINT_A);
 
   private SigningSecretService service;
 
@@ -124,22 +165,22 @@ class AesGcmSigningSecretServiceTest {
   @Test
   void givenPlaintext_whenEncryptThenDecrypt_thenReturnsOriginalPlaintext() {
     String plaintext = "whsec_test_secret_plaintext_value";
-    SigningSecretService.EncryptedSecret encrypted = service.encrypt(plaintext);
+    EncryptedSecret encrypted = service.encrypt(plaintext, BINDING_A);
 
     assertThat(encrypted.ciphertext()).isNotBlank();
     assertThat(encrypted.nonce()).isNotNull();
     assertThat(encrypted.nonce()).hasSize(12);
     assertThat(encrypted.keyVersion()).isEqualTo("v1");
 
-    String decrypted = service.decrypt(encrypted.ciphertext(), encrypted.nonce(), "v1");
+    String decrypted = service.decrypt(encrypted, BINDING_A);
     assertThat(decrypted).isEqualTo(plaintext);
   }
 
   @Test
   void givenSamePlaintext_whenEncryptingTwice_thenProducesUniqueNonces() {
     String plaintext = "whsec_same_plaintext_twice";
-    SigningSecretService.EncryptedSecret e1 = service.encrypt(plaintext);
-    SigningSecretService.EncryptedSecret e2 = service.encrypt(plaintext);
+    EncryptedSecret e1 = service.encrypt(plaintext, BINDING_A);
+    EncryptedSecret e2 = service.encrypt(plaintext, BINDING_A);
 
     assertThat(e1.nonce()).isNotEqualTo(e2.nonce());
     assertThat(e1.ciphertext()).isNotEqualTo(e2.ciphertext());
@@ -148,32 +189,38 @@ class AesGcmSigningSecretServiceTest {
   @Test
   void givenTamperedCiphertext_whenDecrypting_thenFails() {
     String plaintext = "whsec_tamper_me";
-    SigningSecretService.EncryptedSecret encrypted = service.encrypt(plaintext);
+    EncryptedSecret encrypted = service.encrypt(plaintext, BINDING_A);
 
     byte[] ciphertextBytes = Base64.getDecoder().decode(encrypted.ciphertext());
     ciphertextBytes[0] ^= 0x01;
     String tamperedCiphertext = Base64.getEncoder().encodeToString(ciphertextBytes);
+    EncryptedSecret tampered =
+        new EncryptedSecret(
+            tamperedCiphertext, encrypted.nonce(), encrypted.keyVersion(), encrypted.format());
 
-    assertThatThrownBy(() -> service.decrypt(tamperedCiphertext, encrypted.nonce(), "v1"))
+    assertThatThrownBy(() -> service.decrypt(tampered, BINDING_A))
         .isInstanceOf(IllegalStateException.class);
   }
 
   @Test
   void givenTamperedNonce_whenDecrypting_thenFails() {
     String plaintext = "whsec_tamper_nonce";
-    SigningSecretService.EncryptedSecret encrypted = service.encrypt(plaintext);
+    EncryptedSecret encrypted = service.encrypt(plaintext, BINDING_A);
 
     byte[] tamperedNonce = encrypted.nonce().clone();
     tamperedNonce[0] ^= 0x01;
+    EncryptedSecret tampered =
+        new EncryptedSecret(
+            encrypted.ciphertext(), tamperedNonce, encrypted.keyVersion(), encrypted.format());
 
-    assertThatThrownBy(() -> service.decrypt(encrypted.ciphertext(), tamperedNonce, "v1"))
+    assertThatThrownBy(() -> service.decrypt(tampered, BINDING_A))
         .isInstanceOf(IllegalStateException.class);
   }
 
   @Test
   void givenWrongKey_whenDecrypting_thenFails() throws Exception {
     String plaintext = "whsec_wrong_key_test";
-    SigningSecretService.EncryptedSecret encrypted = service.encrypt(plaintext);
+    EncryptedSecret encrypted = service.encrypt(plaintext, BINDING_A);
 
     byte[] differentKey = new byte[32];
     for (int i = 0; i < 32; i++) {
@@ -183,16 +230,18 @@ class AesGcmSigningSecretServiceTest {
     SigningSecretService otherService = newService(differentKeyBase64);
     ((InitializingBean) otherService).afterPropertiesSet();
 
-    assertThatThrownBy(() -> otherService.decrypt(encrypted.ciphertext(), encrypted.nonce(), "v1"))
+    assertThatThrownBy(() -> otherService.decrypt(encrypted, BINDING_A))
         .isInstanceOf(IllegalStateException.class);
   }
 
   @Test
   void givenUnsupportedKeyVersion_whenDecrypting_thenFails() {
     String plaintext = "whsec_version_test";
-    SigningSecretService.EncryptedSecret encrypted = service.encrypt(plaintext);
+    EncryptedSecret encrypted = service.encrypt(plaintext, BINDING_A);
+    EncryptedSecret relabelled =
+        new EncryptedSecret(encrypted.ciphertext(), encrypted.nonce(), "v2", encrypted.format());
 
-    assertThatThrownBy(() -> service.decrypt(encrypted.ciphertext(), encrypted.nonce(), "v2"))
+    assertThatThrownBy(() -> service.decrypt(relabelled, BINDING_A))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("Unsupported key version");
   }
@@ -205,10 +254,12 @@ class AesGcmSigningSecretServiceTest {
     // Service initializes but reports not configured
     assertThat(service.isConfigured()).isFalse();
     // Cannot encrypt/decrypt without a valid key
-    assertThatThrownBy(() -> service.encrypt("whsec_test"))
+    assertThatThrownBy(() -> service.encrypt("whsec_test", BINDING_A))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("not configured");
-    assertThatThrownBy(() -> service.decrypt("whsec_ciphertext", new byte[12], "v1"))
+    assertThatThrownBy(() ->
+            service.decrypt(
+                new EncryptedSecret("whsec_ciphertext", new byte[12], "v1", 2), BINDING_A))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("not configured");
   }
@@ -233,36 +284,243 @@ class AesGcmSigningSecretServiceTest {
 
   @Test
   void givenBlankPlaintext_whenEncrypting_thenThrows() {
-    assertThatThrownBy(() -> service.encrypt("")).isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> service.encrypt("   ")).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> service.encrypt("", BINDING_A))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> service.encrypt("   ", BINDING_A))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
   void givenBlankCiphertext_whenDecrypting_thenThrows() {
-    assertThatThrownBy(() -> service.decrypt("", new byte[12], "v1"))
+    assertThatThrownBy(
+            () -> service.decrypt(new EncryptedSecret("", new byte[12], "v1", 2), BINDING_A))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
   void givenEmptyNonce_whenDecrypting_thenThrows() {
-    assertThatThrownBy(() -> service.decrypt("whsec_ciphertext", new byte[0], "v1"))
+    assertThatThrownBy(() ->
+            service.decrypt(
+                new EncryptedSecret("whsec_ciphertext", new byte[0], "v1", 2), BINDING_A))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
   void givenOldKeyVersion_whenDecryptingAfterRotation_thenReturnsOriginalPlaintext()
       throws Exception {
-    var old = service.encrypt("whsec_retained");
+    var old = service.encrypt("whsec_retained", BINDING_A);
     String newKey = Base64.getEncoder().encodeToString(new byte[32]);
     var rotated =
         new AesGcmSigningSecretService(
             new SigningProperties(newKey, "v2", Map.of("v1", TEST_KEY_BASE64)));
     rotated.afterPropertiesSet();
-    assertThat(rotated.decrypt(old.ciphertext(), old.nonce(), old.keyVersion()))
-        .isEqualTo("whsec_retained");
-    var current = rotated.encrypt("whsec_current");
+    assertThat(rotated.decrypt(old, BINDING_A)).isEqualTo("whsec_retained");
+    var current = rotated.encrypt("whsec_current", BINDING_A);
     assertThat(current.keyVersion()).isEqualTo("v2");
-    assertThat(rotated.decrypt(current.ciphertext(), current.nonce(), current.keyVersion()))
-        .isEqualTo("whsec_current");
+    assertThat(rotated.decrypt(current, BINDING_A)).isEqualTo("whsec_current");
+  }
+
+  // ==================== FORMAT AND BINDING TESTS ====================
+
+  @Test
+  void givenEncrypt_whenInspected_thenFormatIsTwoAndKeyVersionCurrent() {
+    // Given
+    String plaintext = "whsec_format_inspection";
+
+    // When
+    EncryptedSecret encrypted = service.encrypt(plaintext, BINDING_A);
+
+    // Then
+    assertThat(encrypted.format()).isEqualTo(SigningSecretService.FORMAT_BOUND).isEqualTo(2);
+    assertThat(encrypted.keyVersion()).isEqualTo(service.currentKeyVersion()).isEqualTo("v1");
+    assertThat(service.currentFormat()).isEqualTo(2);
+  }
+
+  @Test
+  void givenKnownBinding_whenAadComputed_thenMatchesPinnedHex() {
+    // Given
+    SecretBinding binding = new SecretBinding(KNOWN_PROJECT_ID, KNOWN_ENDPOINT_ID);
+
+    // When
+    byte[] aad = AesGcmSigningSecretService.additionalData(binding);
+
+    // Then
+    assertThat(KNOWN_AAD_HEX).hasSize(132);
+    assertThat(aad).hasSize(66);
+    assertThat(HexFormat.of().formatHex(aad)).isEqualTo(KNOWN_AAD_HEX);
+  }
+
+  /**
+   * Ties the encryption path to the pinned bytes: a plain JCE decryption that supplies exactly the
+   * pinned AAD recovers the plaintext, and the same decryption without AAD fails the tag check.
+   */
+  @Test
+  void givenFormatTwoCiphertext_whenDecryptedIndependentlyWithPinnedAad_thenReturnsPlaintext()
+      throws GeneralSecurityException {
+    // Given
+    SecretBinding binding = new SecretBinding(KNOWN_PROJECT_ID, KNOWN_ENDPOINT_ID);
+    EncryptedSecret encrypted = service.encrypt("whsec_independent_aad_check", binding);
+    byte[] ciphertext = Base64.getDecoder().decode(encrypted.ciphertext());
+
+    // When
+    Cipher withPinnedAad = independentDecryptCipher(encrypted.nonce());
+    withPinnedAad.updateAAD(HexFormat.of().parseHex(KNOWN_AAD_HEX));
+    byte[] plaintext = withPinnedAad.doFinal(ciphertext);
+
+    // Then
+    assertThat(new String(plaintext, StandardCharsets.UTF_8))
+        .isEqualTo("whsec_independent_aad_check");
+    Cipher withoutAad = independentDecryptCipher(encrypted.nonce());
+    assertThatThrownBy(() -> withoutAad.doFinal(ciphertext))
+        .isInstanceOf(AEADBadTagException.class);
+  }
+
+  @Test
+  void givenFormatTwoCiphertextOfEndpointA_whenDecryptedWithEndpointBBinding_thenFails() {
+    // Given
+    EncryptedSecret ofEndpointA = service.encrypt("whsec_endpoint_a", BINDING_A);
+    SecretBinding endpointB = new SecretBinding(PROJECT_A, ENDPOINT_B);
+
+    // When / Then
+    assertThatThrownBy(() -> service.decrypt(ofEndpointA, endpointB))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Failed to decrypt signing secret")
+        .hasCauseInstanceOf(AEADBadTagException.class);
+  }
+
+  @Test
+  void givenFormatTwoCiphertext_whenDecryptedWithOtherProjectBinding_thenFails() {
+    // Given
+    EncryptedSecret ofProjectA = service.encrypt("whsec_project_a", BINDING_A);
+    SecretBinding sameEndpointOtherProject = new SecretBinding(PROJECT_B, ENDPOINT_A);
+
+    // When / Then
+    assertThatThrownBy(() -> service.decrypt(ofProjectA, sameEndpointOtherProject))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseInstanceOf(AEADBadTagException.class);
+  }
+
+  /**
+   * Documents the legacy weakness that format 2 removes: a format-1 ciphertext authenticates no row
+   * identity, so it decrypts under every binding until the re-encryption job migrates it.
+   */
+  @Test
+  void givenLegacyFormatOneCiphertext_whenDecryptedWithAnyBinding_thenReturnsPlaintext() {
+    // Given
+    EncryptedSecret legacy = LegacyFormatCipher.encrypt(TEST_KEY_BASE64, "v1", "whsec_legacy");
+
+    // When
+    String forA = service.decrypt(legacy, BINDING_A);
+    String forOther = service.decrypt(legacy, new SecretBinding(PROJECT_B, ENDPOINT_B));
+
+    // Then
+    assertThat(legacy.format()).isEqualTo(SigningSecretService.FORMAT_UNBOUND);
+    assertThat(forA).isEqualTo("whsec_legacy");
+    assertThat(forOther).isEqualTo("whsec_legacy");
+  }
+
+  /** A database writer cannot strip the binding by relabelling a format-2 row as format 1. */
+  @Test
+  void givenFormatTwoCiphertextRelabelledAsFormatOne_whenDecrypt_thenFails() {
+    // Given
+    EncryptedSecret bound = service.encrypt("whsec_downgrade", BINDING_A);
+    EncryptedSecret relabelled =
+        new EncryptedSecret(bound.ciphertext(), bound.nonce(), bound.keyVersion(), 1);
+
+    // When / Then
+    assertThatThrownBy(() -> service.decrypt(relabelled, BINDING_A))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseInstanceOf(AEADBadTagException.class);
+  }
+
+  @Test
+  void givenLegacyCiphertextRelabelledAsFormatTwo_whenDecrypt_thenFails() {
+    // Given
+    EncryptedSecret legacy = LegacyFormatCipher.encrypt(TEST_KEY_BASE64, "v1", "whsec_relabel");
+    EncryptedSecret relabelled =
+        new EncryptedSecret(legacy.ciphertext(), legacy.nonce(), legacy.keyVersion(), 2);
+
+    // When / Then
+    assertThatThrownBy(() -> service.decrypt(relabelled, BINDING_A))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseInstanceOf(AEADBadTagException.class);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 3, -1, 255})
+  void givenUnsupportedFormat_whenDecrypt_thenFails(int format) {
+    // Given
+    EncryptedSecret encrypted = service.encrypt("whsec_unsupported_format", BINDING_A);
+    EncryptedSecret unknown =
+        new EncryptedSecret(encrypted.ciphertext(), encrypted.nonce(), "v1", format);
+
+    // When / Then
+    assertThatThrownBy(() -> service.decrypt(unknown, BINDING_A))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("Unsupported ciphertext format");
+  }
+
+  /** Flips one bit at the start, in the middle and in the last byte (the GCM tag). */
+  @ParameterizedTest
+  @ValueSource(strings = {"first", "middle", "last"})
+  void givenTamperedCiphertextFormatTwo_whenDecrypt_thenFails(String position) {
+    // Given
+    EncryptedSecret encrypted = service.encrypt("whsec_tampered_format_two", BINDING_A);
+    byte[] bytes = Base64.getDecoder().decode(encrypted.ciphertext());
+    int index =
+        switch (position) {
+          case "first" -> 0;
+          case "middle" -> bytes.length / 2;
+          default -> bytes.length - 1;
+        };
+    bytes[index] ^= 0x01;
+    EncryptedSecret tampered =
+        new EncryptedSecret(
+            Base64.getEncoder().encodeToString(bytes),
+            encrypted.nonce(),
+            encrypted.keyVersion(),
+            encrypted.format());
+
+    // When / Then
+    assertThat(encrypted.format()).isEqualTo(2);
+    assertThatThrownBy(() -> service.decrypt(tampered, BINDING_A))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseInstanceOf(AEADBadTagException.class);
+  }
+
+  @Test
+  void givenNullBinding_whenEncryptOrDecrypt_thenRejects() {
+    // Given
+    EncryptedSecret encrypted = service.encrypt("whsec_null_binding", BINDING_A);
+
+    // When / Then
+    assertThatThrownBy(() -> service.encrypt("whsec_null_binding", null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> service.decrypt(encrypted, null))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SecretBinding(null, ENDPOINT_A))
+        .isInstanceOf(NullPointerException.class);
+  }
+
+  @Test
+  void givenEncryptedSecret_whenToString_thenOmitsCiphertextAndNonce() {
+    // Given
+    EncryptedSecret encrypted = service.encrypt("whsec_to_string", BINDING_A);
+
+    // When
+    String text = encrypted.toString();
+
+    // Then
+    assertThat(text).isEqualTo("EncryptedSecret[keyVersion=v1, format=2]");
+    assertThat(text).doesNotContain(encrypted.ciphertext());
+  }
+
+  private static Cipher independentDecryptCipher(byte[] nonce) throws GeneralSecurityException {
+    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+    cipher.init(
+        Cipher.DECRYPT_MODE,
+        new SecretKeySpec(Base64.getDecoder().decode(TEST_KEY_BASE64), "AES"),
+        new GCMParameterSpec(128, nonce));
+    return cipher;
   }
 }

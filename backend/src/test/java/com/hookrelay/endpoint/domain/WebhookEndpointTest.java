@@ -23,6 +23,7 @@ class WebhookEndpointTest {
             "ciphertext",
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             true,
             now,
             now,
@@ -33,6 +34,7 @@ class WebhookEndpointTest {
     assertThat(endpoint.url()).isEqualTo("https://example.com/webhook");
     assertThat(endpoint.description()).isEqualTo("My endpoint");
     assertThat(endpoint.signingSecretCiphertext()).isEqualTo("ciphertext");
+    assertThat(endpoint.signingSecretFormat()).isEqualTo(2);
     assertThat(endpoint.enabled()).isTrue();
     assertThat(endpoint.createdAt()).isEqualTo(now);
     assertThat(endpoint.updatedAt()).isEqualTo(now);
@@ -52,6 +54,7 @@ class WebhookEndpointTest {
             null,
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             false,
             Instant.now(),
             Instant.now(),
@@ -79,6 +82,7 @@ class WebhookEndpointTest {
             null,
             nonce,
             "v1",
+            2,
             true,
             now,
             now,
@@ -92,6 +96,7 @@ class WebhookEndpointTest {
             null,
             nonce,
             "v1",
+            2,
             true,
             now,
             now,
@@ -112,6 +117,7 @@ class WebhookEndpointTest {
             null,
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             true,
             Instant.now(),
             Instant.now(),
@@ -125,6 +131,7 @@ class WebhookEndpointTest {
             null,
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             true,
             Instant.now(),
             Instant.now(),
