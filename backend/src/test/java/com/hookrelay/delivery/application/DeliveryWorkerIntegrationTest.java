@@ -478,6 +478,15 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
           deliveryId,
           Timestamp.from(now),
           Timestamp.from(now.plus(Duration.ofHours(24))));
+      // The claim locks the endpoint's dispatch control row; FanoutStore creates it with the
+      // deliveries, so this raw seed creates it too.
+      jdbc.update(
+          """
+          INSERT INTO endpoint_dispatch_controls(project_id,endpoint_id) VALUES (?,?)
+          ON CONFLICT DO NOTHING
+          """,
+          project,
+          endpoint);
     });
 
     var claimed =

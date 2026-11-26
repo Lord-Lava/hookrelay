@@ -68,6 +68,6 @@ class DeliveryDispatcherPropertiesTest {
 
   private static DeliveryDispatcherProperties properties(String instanceId) {
     return new DeliveryDispatcherProperties(
-        true, null, 0, null, null, 0, 0, 0, 0, 0, 0, null, instanceId);
+        true, null, 0, null, null, 0, 0, 0, 0, null, instanceId);
   }
 }

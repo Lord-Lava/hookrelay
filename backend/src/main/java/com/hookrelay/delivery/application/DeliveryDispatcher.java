@@ -6,7 +6,7 @@ import com.hookrelay.delivery.repository.DeliveryStore;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -29,21 +29,28 @@ import org.springframework.stereotype.Component;
  *
  * <p>Execution model (audit H-03). Each {@code @Scheduled} loop has its own scheduler thread
  * ({@code spring.task.scheduling.pool.size}), and no loop performs HTTP: {@link #pollAndDispatch}
- * claims at most as many rows as there are free workers ({@code free = min(maxConcurrentClaims,
- * workers - inFlight)}), reserves a worker before each claim and submits each claimed delivery to
- * the worker pool. When every worker is busy the poller claims nothing, so due work waits in
- * PostgreSQL, not in memory.
+ * reserves the free workers ({@code free = min(maxConcurrentClaims, workers - inFlight)}), claims
+ * at most that many rows in one fair set-based claim ({@link DeliveryStore#claimBatch}), returns
+ * the reservations it did not use and submits each claimed delivery to the worker pool. When every
+ * worker is busy the poller claims nothing, so due work waits in PostgreSQL, not in memory.
+ *
+ * <p>Fairness and admission (audits H-09, M-12, M-30). The claim takes the head delivery of each
+ * endpoint, at most one in flight per endpoint fleet-wide, at most {@code maxConcurrentPerProject}
+ * per project per claim, oldest first. Projects that {@link DispatchControlService} reports
+ * saturated on this instance (concurrency or start rate) are skipped; these per-project limits are
+ * approximate and per instance.
  *
  * <p>A submission the pool rejects (impossible by construction, still handled) hands the claim back
  * with {@link DeliveryStore#releaseClaim} and {@code WORKER_SATURATED}: due again at once, no
  * attempt consumed.
  *
  * <p>Lifecycle (audit L-25). The dispatcher is a {@link SmartLifecycle} in the web server's
- * graceful-shutdown phase. While it is not running, every loop returns at once, and a poll that is
- * claiming re-checks the flag before each further claim. {@link #stop(Runnable)} clears the flag
- * and waits, off the caller's thread, for in-flight attempts to finish, at most {@code
- * spring.lifecycle.timeout-per-shutdown-phase} minus one second; attempts still running then are
- * logged and left to lease recovery.
+ * graceful-shutdown phase. While it is not running, every loop returns at once. Workers are
+ * reserved for a claim under the lock that {@link #stop} takes to clear the flag, so a claim either
+ * starts before the stop, and the deliveries it returns run and are drained, or does not start at
+ * all. {@link #stop(Runnable)} clears the flag and waits, off the caller's thread, for in-flight
+ * attempts to finish, at most {@code spring.lifecycle.timeout-per-shutdown-phase} minus one second;
+ * attempts still running then are logged and left to lease recovery.
  */
 @Slf4j
 @Component
@@ -111,8 +118,8 @@ public class DeliveryDispatcher implements SmartLifecycle {
   }
 
   /**
-   * Claims due deliveries up to the number of free workers and submits each to the worker pool.
-   * Called on a fixed delay; never performs HTTP itself.
+   * Claims due deliveries up to the number of free workers in one fair claim and submits each to
+   * the worker pool. Called on a fixed delay; never performs HTTP itself.
    */
   @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.polling-interval:250ms}")
   public void pollAndDispatch() {
@@ -120,23 +127,49 @@ public class DeliveryDispatcher implements SmartLifecycle {
       return;
     }
     int free = Math.min(properties.maxConcurrentClaims(), workerPoolSize - inFlight.get());
-    if (free <= 0) {
+    if (free <= 0 || !reserveWorkers(free)) {
       return;
     }
-    List<Delivery> due = deliveryStore.listDue(Instant.now(), free);
-    for (Delivery delivery : due) {
-      if (!running) {
-        return;
-      }
-      dispatch(delivery);
+    List<Delivery> claimed;
+    try {
+      Set<UUID> saturated =
+          dispatchControl.saturatedProjects(
+              properties.maxConcurrentPerProject(), properties.ratePerProjectPerSecond());
+      claimed =
+          deliveryStore.claimBatch(
+              properties.instanceId(),
+              properties.leaseDuration(),
+              free,
+              properties.maxConcurrentPerProject(),
+              saturated);
+    } catch (RuntimeException e) {
+      log.warn("Delivery claim failed: {}", e.getMessage(), e);
+      returnWorkers(free);
+      return;
+    }
+    returnWorkers(free - claimed.size());
+    for (Delivery delivery : claimed) {
+      dispatchControl.acquire(delivery.projectId());
+      submit(delivery);
     }
   }
 
-  /** Recovers expired leases and retries them. */
+  /**
+   * Heals missing endpoint control rows, then recovers expired leases and retries them. A failed
+   * heal is logged and does not stop the recovery pass.
+   */
   @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.recovery-interval:5s}")
   public void recoverExpiredLeases() {
     if (!running) {
       return;
+    }
+    try {
+      int healed = deliveryStore.ensureControlRows();
+      if (healed > 0) {
+        log.warn("Created {} missing endpoint dispatch control row(s)", healed);
+      }
+    } catch (RuntimeException e) {
+      log.warn("Endpoint dispatch control self-heal failed: {}", e.getMessage(), e);
     }
 
     Instant now = Instant.now();
@@ -152,10 +185,10 @@ public class DeliveryDispatcher implements SmartLifecycle {
 
       try {
         deliveryStore.recoverExpired(delivery.projectId(), delivery.id(), delivery.leaseToken());
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
+        dispatchControl.release(delivery.projectId());
       } catch (Exception e) {
         log.warn("Lease recovery for delivery {} failed: {}", delivery.id(), e.getMessage(), e);
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
+        dispatchControl.release(delivery.projectId());
       }
     }
   }
@@ -185,10 +218,10 @@ public class DeliveryDispatcher implements SmartLifecycle {
 
       try {
         deliveryStore.expireHorizon(delivery.projectId(), delivery.id());
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
+        dispatchControl.release(delivery.projectId());
       } catch (Exception e) {
         log.warn("Expiration for delivery {} failed: {}", delivery.id(), e.getMessage(), e);
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
+        dispatchControl.release(delivery.projectId());
       }
     }
   }
@@ -196,73 +229,47 @@ public class DeliveryDispatcher implements SmartLifecycle {
   // ==================== DISPATCH ====================
 
   /**
-   * Admits, reserves a worker, claims and submits one due delivery. A lost or failed claim returns
-   * the admission and the reserved worker.
+   * Reserves {@code count} workers before claiming. Checking {@code running} under the lock that
+   * {@link #stop} takes to clear it means a claim either starts before the stop, and the drain
+   * waits for its deliveries, or does not start at all.
    */
-  private void dispatch(Delivery delivery) {
-    UUID projectId = delivery.projectId();
-    UUID endpointId = delivery.endpointId();
-    if (!tryAcquire(delivery)) {
-      return;
-    }
-    if (!reserveWorker()) {
-      dispatchControl.release(projectId, endpointId);
-      return;
-    }
-    Optional<Delivery> claimed;
-    try {
-      claimed =
-          deliveryStore.claim(
-              projectId, delivery.id(), properties.instanceId(), properties.leaseDuration());
-    } catch (RuntimeException e) {
-      log.warn("Delivery {} claim failed: {}", delivery.id(), e.getMessage(), e);
-      finished(projectId, endpointId);
-      return;
-    }
-    if (claimed.isEmpty()) {
-      // Claim lost to another instance, or the row is no longer due.
-      finished(projectId, endpointId);
-      return;
-    }
-    UUID leaseToken = claimed.get().leaseToken();
-    try {
-      workerExecutor.execute(() -> runAttempt(projectId, endpointId, delivery.id(), leaseToken));
-    } catch (RejectedExecutionException e) {
-      handBack(projectId, endpointId, delivery.id(), leaseToken);
-    }
-  }
-
-  /**
-   * Counts a worker as taken before claiming. Checking {@code running} under the lock that {@link
-   * #stop} takes to clear it means a claim either starts before the stop, and the drain waits for
-   * it, or does not start at all.
-   */
-  private boolean reserveWorker() {
+  private boolean reserveWorkers(int count) {
     drainLock.lock();
     try {
       if (!running) {
         return false;
       }
-      inFlight.incrementAndGet();
+      inFlight.addAndGet(count);
       return true;
     } finally {
       drainLock.unlock();
     }
   }
 
+  /** Hands one claimed delivery to the worker pool, or back to PostgreSQL if the pool refuses. */
+  private void submit(Delivery delivery) {
+    UUID projectId = delivery.projectId();
+    UUID leaseToken = delivery.leaseToken();
+    try {
+      workerExecutor.execute(() -> runAttempt(projectId, delivery.id(), leaseToken));
+    } catch (RejectedExecutionException e) {
+      handBack(projectId, delivery.id(), leaseToken);
+    }
+  }
+
   /** Runs on a delivery worker thread; always returns the admission and the worker slot. */
-  private void runAttempt(UUID projectId, UUID endpointId, UUID deliveryId, UUID leaseToken) {
+  private void runAttempt(UUID projectId, UUID deliveryId, UUID leaseToken) {
     try {
       deliveryWorker.process(projectId, deliveryId, leaseToken);
     } catch (RuntimeException e) {
       log.warn("Delivery {} processing failed: {}", deliveryId, e.getMessage(), e);
     } finally {
-      finished(projectId, endpointId);
+      finished(projectId);
     }
   }
 
   /** The pool refused the attempt: return the claim to PostgreSQL, due now, no attempt used. */
-  private void handBack(UUID projectId, UUID endpointId, UUID deliveryId, UUID leaseToken) {
+  private void handBack(UUID projectId, UUID deliveryId, UUID leaseToken) {
     try {
       boolean released =
           deliveryStore.releaseClaim(projectId, deliveryId, leaseToken, WORKER_SATURATED);
@@ -281,13 +288,19 @@ public class DeliveryDispatcher implements SmartLifecycle {
           deliveryId,
           e);
     } finally {
-      finished(projectId, endpointId);
+      finished(projectId);
     }
   }
 
-  private void finished(UUID projectId, UUID endpointId) {
-    dispatchControl.release(projectId, endpointId);
-    if (inFlight.decrementAndGet() == 0) {
+  /** One claimed delivery is done: returns its project admission and its worker. */
+  private void finished(UUID projectId) {
+    dispatchControl.release(projectId);
+    returnWorkers(1);
+  }
+
+  /** Returns {@code count} reserved workers and wakes the drain when none is left. */
+  private void returnWorkers(int count) {
+    if (count > 0 && inFlight.addAndGet(-count) == 0) {
       drainLock.lock();
       try {
         drained.signalAll();
@@ -297,14 +310,12 @@ public class DeliveryDispatcher implements SmartLifecycle {
     }
   }
 
+  /** Housekeeping admission (per project); remediation step R3.3 removes it. */
   private boolean tryAcquire(Delivery delivery) {
     return dispatchControl.tryAcquire(
         delivery.projectId(),
-        delivery.endpointId(),
         properties.maxConcurrentPerProject(),
-        properties.maxConcurrentPerEndpoint(),
-        properties.ratePerProjectPerSecond(),
-        properties.ratePerEndpointPerSecond());
+        properties.ratePerProjectPerSecond());
   }
 
   // ==================== LIFECYCLE ====================

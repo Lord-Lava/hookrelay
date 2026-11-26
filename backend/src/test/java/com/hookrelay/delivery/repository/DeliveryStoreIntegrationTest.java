@@ -2,6 +2,7 @@ package com.hookrelay.delivery.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
@@ -9,20 +10,32 @@ import com.hookrelay.delivery.domain.DeliveryPolicy;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.testsupport.concurrency.Races;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -545,7 +558,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               old.queryForObject(
                   "SELECT max(version::int) FROM flyway_schema_history WHERE success",
                   Integer.class))
-          .isEqualTo(existingHistory ? 7 : 11);
+          .isEqualTo(existingHistory ? 7 : 12);
     } finally {
       jdbc.execute("DROP SCHEMA " + legacy + " CASCADE");
     }
@@ -1070,6 +1083,622 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
             () -> deliveries.releaseClaim(project, claimed.id(), claimed.leaseToken(), reasonCode))
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  // ==================== FAIR CLAIM TESTS ====================
+
+  private static final Duration LEASE = Duration.ofSeconds(60);
+
+  @Test
+  void
+      givenTwoProjectsWithSkewedBacklog_whenClaimBatch_thenFreshProjectIsServedAndPerProjectCapHolds() {
+    // Given: project A with 200 due rows (20 endpoints x 10 events), one hour older than
+    // project B's 3 rows (3 endpoints x 1 event)
+    UUID projectB = foreignProject;
+    List<UUID> endpointsA = endpoints(project, 20);
+    List<UUID> endpointsB = endpoints(projectB, 3);
+    for (int index = 0; index < 10; index++) {
+      fanOut(project, endpointsA);
+    }
+    jdbc.update(
+        "UPDATE deliveries SET next_attempt_at=next_attempt_at-interval '1 hour' WHERE project_id=?",
+        project);
+    List<UUID> rowsB = fanOut(projectB, endpointsB);
+
+    // When: one claim with sixteen free workers and a per-project batch of four
+    List<Delivery> claimed = deliveries.claimBatch("fair-node", LEASE, 16, 4, Set.of());
+
+    // Then: B is served in the same poll, A is capped at four, oldest first
+    assertThat(claimed).hasSizeLessThanOrEqualTo(16);
+    assertThat(claimed)
+        .filteredOn(d -> d.projectId().equals(projectB))
+        .extracting(Delivery::id)
+        .containsExactlyInAnyOrderElementsOf(rowsB);
+    assertThat(claimed).filteredOn(d -> d.projectId().equals(project)).hasSize(4);
+    assertThat(claimed.subList(0, 4)).allSatisfy(d -> assertThat(d.projectId()).isEqualTo(project));
+    assertThat(claimed)
+        .allSatisfy(d -> {
+          assertThat(d.status()).isEqualTo(DeliveryStatus.IN_PROGRESS);
+          assertThat(d.leaseOwner()).isEqualTo("fair-node");
+          assertThat(d.leaseToken()).isNotNull();
+          assertThat(d.nextAttemptAt()).isNull();
+        });
+    assertThat(claimed).extracting(Delivery::endpointId).doesNotHaveDuplicates();
+  }
+
+  @Test
+  void givenEndpointWithInFlightDelivery_whenClaimBatch_thenNoSecondClaimForThatEndpoint() {
+    // Given: two endpoints with two due rows each; the first endpoint already has one in flight
+    List<UUID> endpoints = endpoints(project, 2);
+    List<UUID> first = fanOut(project, endpoints);
+    fanOut(project, endpoints);
+    deliveries.claim(project, first.get(0), "other-node", LEASE).orElseThrow();
+
+    // When
+    List<Delivery> claimed = deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of());
+
+    // Then: only the second endpoint's head is claimed
+    assertThat(claimed).extracting(Delivery::id).containsExactly(first.get(1));
+    assertThat(inFlightPerEndpoint())
+        .containsEntry(endpoints.get(0), 1L)
+        .containsEntry(endpoints.get(1), 1L);
+  }
+
+  @Test
+  void givenTwoDueRowsSameEndpoint_whenClaimBatch_thenOnlyOldestClaimed() {
+    // Given: one endpoint with an older and a newer due row
+    List<UUID> endpoints = endpoints(project, 1);
+    UUID newer = fanOut(project, endpoints).getFirst();
+    UUID older = fanOut(project, endpoints).getFirst();
+    jdbc.update(
+        "UPDATE deliveries SET next_attempt_at=next_attempt_at-interval '1 minute' WHERE project_id=? AND id=?",
+        project,
+        older);
+
+    // When
+    List<Delivery> claimed = deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of());
+
+    // Then: the head is claimed, the newer row waits for it
+    assertThat(claimed).extracting(Delivery::id).containsExactly(older);
+    assertThat(deliveries.find(project, newer).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.PENDING);
+    assertThat(deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of())).isEmpty();
+  }
+
+  @Test
+  void givenControlRowLockedByAnotherSession_whenClaimBatch_thenEndpointSkippedAndOthersClaimed()
+      throws Exception {
+    // Given: a second session holds the first endpoint's control row in an open transaction
+    List<UUID> endpoints = endpoints(project, 2);
+    List<UUID> due = fanOut(project, endpoints);
+    List<Delivery> whileLocked;
+    try (Connection holder = source.getConnection()) {
+      holder.setAutoCommit(false);
+      try (PreparedStatement lock =
+          holder.prepareStatement(
+              """
+              SELECT endpoint_id FROM endpoint_dispatch_controls
+              WHERE project_id=? AND endpoint_id=? FOR UPDATE
+              """)) {
+        lock.setObject(1, project);
+        lock.setObject(2, endpoints.get(0));
+        try (ResultSet locked = lock.executeQuery()) {
+          assertThat(locked.next()).as("control row locked").isTrue();
+        }
+      }
+
+      // When: the claim must skip, not wait
+      whileLocked =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(2),
+              () -> deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of()));
+      holder.commit();
+    }
+
+    // Then: the locked endpoint was skipped; once released, the next claim takes it
+    assertThat(whileLocked).extracting(Delivery::id).containsExactly(due.get(1));
+    assertThat(deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of()))
+        .extracting(Delivery::id)
+        .containsExactly(due.get(0));
+  }
+
+  @Test
+  void
+      givenCommittedInFlightAfterCandidateSelection_whenClaimBatch_thenFreshSnapshotPreventsDoubleInFlight() {
+    // Given: one endpoint with its head and a second due row
+    List<UUID> endpoints = endpoints(project, 1);
+    UUID second = fanOut(project, endpoints).getFirst();
+    UUID head = fanOut(project, endpoints).getFirst();
+    jdbc.update(
+        "UPDATE deliveries SET next_attempt_at=next_attempt_at-interval '1 minute' WHERE project_id=? AND id=?",
+        project,
+        head);
+    DeliveryStore otherInstance = new DeliveryStore(jdbc, tx, retryScheduler);
+    AtomicReference<Optional<Delivery>> otherClaim = new AtomicReference<>();
+
+    // When: after statement 1 chose the head, another instance claims the endpoint's second row
+    // on its own connection and commits; then this claim locks the control row and updates
+    List<Delivery> claimed =
+        deliveries.claimBatch(
+            "first-node",
+            LEASE,
+            16,
+            16,
+            Set.of(),
+            () ->
+                otherClaim.set(
+                    CompletableFuture.supplyAsync(
+                            () -> otherInstance.claim(project, second, "second-node", LEASE))
+                        .orTimeout(10, TimeUnit.SECONDS)
+                        .join()));
+
+    // Then: statement 3 saw the committed in-flight row and claimed nothing for the endpoint
+    assertThat(otherClaim.get()).isPresent();
+    assertThat(claimed).isEmpty();
+    assertThat(
+            jdbc.queryForList(
+                "SELECT id FROM deliveries WHERE project_id=? AND endpoint_id=? AND status='IN_PROGRESS'",
+                UUID.class,
+                project,
+                endpoints.getFirst()))
+        .containsExactly(second);
+    assertThat(deliveries.find(project, head).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.PENDING);
+  }
+
+  @Test
+  void
+      givenTwoStoreInstances_whenRacingClaimBatches_thenEveryDeliveryClaimedOnceAndNoEndpointHasTwoInFlight()
+          throws Exception {
+    // Given: 400 due rows on 16 endpoints of two projects (25 events each), two store instances
+    List<UUID> endpointsA = endpoints(project, 8);
+    List<UUID> endpointsB = endpoints(foreignProject, 8);
+    Set<UUID> due = new HashSet<>();
+    for (int event = 0; event < 25; event++) {
+      due.addAll(fanOut(project, endpointsA));
+      due.addAll(fanOut(foreignProject, endpointsB));
+    }
+    assertThat(due).hasSize(400);
+    List<DeliveryStore> stores =
+        List.of(
+            new DeliveryStore(jdbc, tx, retryScheduler),
+            new DeliveryStore(jdbc, tx, retryScheduler));
+    AtomicInteger racer = new AtomicInteger();
+    List<UUID> claimedIds = new ArrayList<>();
+
+    for (int round = 0; round < 25; round++) {
+      // When: four racers per store claim at once
+      List<List<Delivery>> results =
+          Races.race(
+              8,
+              () -> {
+                int index = racer.getAndIncrement() % 2;
+                return stores.get(index).claimBatch("store-" + index, LEASE, 16, 16, Set.of());
+              });
+      List<Delivery> roundClaims = results.stream().flatMap(List::stream).toList();
+
+      // Then (every round): one claim per endpoint and never two in flight on one endpoint
+      assertThat(endpointsWithTwoInFlight()).as("round %d", round).isEmpty();
+      assertThat(roundClaims)
+          .as("round %d", round)
+          .hasSize(16)
+          .extracting(Delivery::endpointId)
+          .doesNotHaveDuplicates();
+      roundClaims.forEach(d -> claimedIds.add(d.id()));
+      roundClaims.forEach(this::deliver);
+    }
+
+    // Then: the claimed id sets are disjoint and together cover every due delivery
+    assertThat(claimedIds).doesNotHaveDuplicates().hasSize(400);
+    assertThat(new HashSet<>(claimedIds)).isEqualTo(due);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "disabled | UPDATE endpoints SET enabled=false WHERE project_id=? AND id=?",
+        "soft-deleted | UPDATE endpoints SET deleted_at=clock_timestamp() WHERE project_id=? AND id=?"
+      })
+  void givenDisabledOrDeletedEndpoint_whenClaimBatch_thenExcluded(String state, String change) {
+    // Given
+    List<UUID> endpoints = endpoints(project, 2);
+    List<UUID> due = fanOut(project, endpoints);
+    jdbc.update(change, project, endpoints.get(0));
+
+    // When
+    List<Delivery> claimed = deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of());
+
+    // Then
+    assertThat(claimed).extracting(Delivery::id).containsExactly(due.get(1));
+    assertThat(deliveries.find(project, due.get(0)).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.PENDING);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "cycle deadline passed | UPDATE deliveries SET cycle_started_at=clock_timestamp()-interval"
+            + " '2 hours', cycle_deadline=clock_timestamp()-interval '1 hour',"
+            + " next_attempt_at=clock_timestamp()-interval '90 minutes'"
+            + " WHERE project_id=? AND id=?",
+        "attempt budget exhausted | UPDATE deliveries SET attempt_count=max_attempts,"
+            + " cycle_attempt_count=max_attempts WHERE project_id=? AND id=?"
+      })
+  void givenDueRowPastDeadlineOrExhausted_whenClaimBatch_thenExcluded(String state, String change) {
+    // Given
+    List<UUID> endpoints = endpoints(project, 2);
+    List<UUID> due = fanOut(project, endpoints);
+    jdbc.update(change, project, due.get(0));
+
+    // When
+    List<Delivery> claimed = deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of());
+
+    // Then
+    assertThat(claimed).extracting(Delivery::id).containsExactly(due.get(1));
+    assertThat(deliveries.find(project, due.get(0)).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.PENDING);
+  }
+
+  @Test
+  void givenSaturatedProject_whenClaimBatch_thenProjectExcluded() {
+    // Given
+    fanOut(project, endpoints(project, 2));
+    List<UUID> foreignDue = fanOut(foreignProject, endpoints(foreignProject, 2));
+
+    // When
+    List<Delivery> claimed = deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of(project));
+
+    // Then
+    assertThat(claimed).extracting(Delivery::projectId).containsOnly(foreignProject);
+    assertThat(claimed).extracting(Delivery::id).containsExactlyInAnyOrderElementsOf(foreignDue);
+  }
+
+  @ParameterizedTest(name = "free={0} perProjectBatch={1}")
+  @CsvSource({"0, 4", "1001, 4", "16, 0", "16, 1001"})
+  void givenOutOfRangeBatch_whenClaimBatch_thenRejectedWithoutClaiming(
+      int free, int perProjectBatch) {
+    // Given
+    Delivery d = create();
+
+    // When / Then
+    assertThatThrownBy(
+            () -> deliveries.claimBatch("batch-node", LEASE, free, perProjectBatch, Set.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(deliveries.find(project, d.id()).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.PENDING);
+  }
+
+  // ==================== CONTROL ROW TESTS ====================
+
+  @Test
+  void givenDeliveryWithoutControlRow_whenEnsureControlRows_thenClaimable() {
+    // Given: a due delivery whose endpoint lost its control row
+    Delivery d = create();
+    jdbc.update(
+        "DELETE FROM endpoint_dispatch_controls WHERE project_id=? AND endpoint_id=?",
+        project,
+        endpoint);
+    assertThat(deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of())).isEmpty();
+
+    // When
+    int healed = deliveries.ensureControlRows();
+
+    // Then
+    assertThat(healed).isEqualTo(1);
+    assertThat(deliveries.ensureControlRows()).isZero();
+    assertThat(deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of()))
+        .extracting(Delivery::id)
+        .containsExactly(d.id());
+  }
+
+  // ==================== LOCK FOOTPRINT TESTS ====================
+
+  /** Worker and housekeeping mutations whose lock footprint is inspected. */
+  enum Mutation {
+    START_ATTEMPT,
+    FINISH_ATTEMPT,
+    RECOVER_EXPIRED,
+    RELEASE_PREFLIGHT_FAILURE,
+    RELEASE_CLAIM,
+    CANCEL,
+    EXPIRE_HORIZON
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mutation.class)
+  void givenWorkerMutationInTransaction_whenInspectingPgLocks_thenNoControlOrEndpointRelationLocked(
+      Mutation mutation) {
+    // Given
+    Runnable call = prepare(mutation);
+
+    // When: the mutation joins an outer transaction, so its locks are still held when read
+    List<Map<String, Object>> locks =
+        tx.execute(status -> {
+          call.run();
+          return heldLocks();
+        });
+
+    // Then: no lock at all on either control table; endpoints is at most read (no row lock)
+    assertThat(locks)
+        .as("relation locks held by %s", mutation)
+        .allSatisfy(lock -> {
+          assertThat(lock.get("relname")).isEqualTo("endpoints");
+          assertThat(lock.get("mode")).isEqualTo("AccessShareLock");
+        });
+  }
+
+  @Test
+  void givenClaimBatchInTransaction_whenInspectingPgLocks_thenOnlyEndpointControlRowsLocked() {
+    // Given
+    create();
+
+    // When
+    List<Map<String, Object>> locks =
+        tx.execute(status -> {
+          assertThat(deliveries.claimBatch("batch-node", LEASE, 16, 16, Set.of())).hasSize(1);
+          return heldLocks();
+        });
+
+    // Then: the control rows are row-locked, endpoints only read, the project table untouched
+    assertThat(locks)
+        .extracting(lock -> lock.get("relname") + ":" + lock.get("mode"))
+        .contains("endpoint_dispatch_controls:RowShareLock")
+        .doesNotContain("endpoints:RowShareLock")
+        .noneMatch(entry -> entry.startsWith("project_dispatch_controls:"));
+  }
+
+  // ==================== FENCING TESTS ====================
+
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(strings = {"disabled", "soft-deleted"})
+  void givenClaimedDelivery_whenStartAttemptWithDisabledEndpoint_thenEmpty(String state) {
+    // Given
+    Delivery claimed = claim(create().id());
+    jdbc.update(
+        state.equals("disabled")
+            ? "UPDATE endpoints SET enabled=false WHERE project_id=? AND id=?"
+            : "UPDATE endpoints SET deleted_at=clock_timestamp() WHERE project_id=? AND id=?",
+        project,
+        endpoint);
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    Optional<?> attempt = deliveries.startAttempt(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(attempt).isEmpty();
+    assertThat(row(claimed.id())).isEqualTo(before);
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0)).isEmpty();
+  }
+
+  @Test
+  void givenStaleTokenTransition_whenFinishAttempt_thenDeliveryRowUnchanged() {
+    // Given: the first worker's lease was recovered and the delivery claimed again
+    Delivery first = claim(create().id());
+    var attempt = deliveries.startAttempt(project, first.id(), first.leaseToken()).orElseThrow();
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
+        project,
+        first.id());
+    assertThat(deliveries.recoverExpired(project, first.id(), first.leaseToken())).isTrue();
+    jdbc.update(
+        "UPDATE deliveries SET next_attempt_at=clock_timestamp() WHERE project_id=? AND id=?",
+        project,
+        first.id());
+    Delivery second = claim(first.id());
+    Map<String, Object> before = row(first.id());
+
+    // When: the stale worker reports success
+    boolean finished =
+        deliveries.finishAttempt(
+            project,
+            first.id(),
+            first.leaseToken(),
+            attempt.id(),
+            AttemptOutcome.SUCCEEDED,
+            200,
+            1,
+            null,
+            null);
+
+    // Then
+    assertThat(finished).isFalse();
+    assertThat(row(first.id())).isEqualTo(before);
+    assertThat(row(first.id())).containsEntry("lease_token", second.leaseToken());
+  }
+
+  @ParameterizedTest(name = "fence={0}")
+  @CsvSource({"stale, 0", "owner, 1", "housekeeping, 1"})
+  void givenFenceToken_whenTransitionStatementRuns_thenOnlyOwnerOrHousekeepingChangesRow(
+      String fence, int expectedRows) {
+    // Given
+    Delivery claimed = claim(create().id());
+    Map<String, Object> before = row(claimed.id());
+    UUID token =
+        switch (fence) {
+          case "stale" -> UUID.randomUUID();
+          case "owner" -> claimed.leaseToken();
+          default -> null;
+        };
+    Instant now = databaseNow();
+
+    // When: the transition statement itself runs with that fencing token
+    int changed =
+        jdbc.update(
+            DeliveryStore.TRANSITION,
+            "RETRY_SCHEDULED",
+            Timestamp.from(now.plusSeconds(60)),
+            null,
+            "HTTP_5XX",
+            Timestamp.from(now),
+            project,
+            claimed.id(),
+            "IN_PROGRESS",
+            token,
+            token);
+
+    // Then
+    assertThat(changed).isEqualTo(expectedRows);
+    if (expectedRows == 0) {
+      assertThat(row(claimed.id())).isEqualTo(before);
+    } else {
+      assertThat(deliveries.find(project, claimed.id()).orElseThrow().status())
+          .isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    }
+  }
+
+  // ==================== CLAIM TEST HELPERS ====================
+
+  /** Inserts {@code count} enabled endpoints of {@code projectId}; returns their ids. */
+  private List<UUID> endpoints(UUID projectId, int count) {
+    List<UUID> ids = new ArrayList<>();
+    for (int index = 0; index < count; index++) {
+      UUID id = UUID.randomUUID();
+      jdbc.update(
+          """
+          INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,signing_secret_key_version)
+          VALUES (?,?,?,'synthetic-ciphertext',?,'v1')
+          """,
+          id,
+          projectId,
+          "https://8.8.8.8/claim-" + id,
+          new byte[12]);
+      ids.add(id);
+    }
+    return ids;
+  }
+
+  /** Fans one new event out to {@code recipients}; returns the delivery ids in recipient order. */
+  private List<UUID> fanOut(UUID projectId, List<UUID> recipients) {
+    UUID eventId = UUID.randomUUID();
+    seedEvent(eventId, projectId);
+    fanouts.create(projectId, eventId, recipients, body, policy);
+    return recipients.stream()
+        .map(recipient ->
+            jdbc.queryForObject(
+                "SELECT id FROM deliveries WHERE project_id=? AND event_id=? AND endpoint_id=?",
+                UUID.class,
+                projectId,
+                eventId,
+                recipient))
+        .toList();
+  }
+
+  /** Completes a claimed delivery successfully, so its endpoint's next row becomes the head. */
+  private void deliver(Delivery claimed) {
+    var attempt =
+        deliveries
+            .startAttempt(claimed.projectId(), claimed.id(), claimed.leaseToken())
+            .orElseThrow();
+    assertThat(
+            deliveries.finishAttempt(
+                claimed.projectId(),
+                claimed.id(),
+                claimed.leaseToken(),
+                attempt.id(),
+                AttemptOutcome.SUCCEEDED,
+                204,
+                1,
+                null,
+                null))
+        .isTrue();
+  }
+
+  private Map<UUID, Long> inFlightPerEndpoint() {
+    Map<UUID, Long> counts = new HashMap<>();
+    jdbc.query(
+        "SELECT endpoint_id, count(*) AS n FROM deliveries WHERE status='IN_PROGRESS' GROUP BY endpoint_id",
+        rs -> {
+          counts.put(rs.getObject("endpoint_id", UUID.class), rs.getLong("n"));
+        });
+    return counts;
+  }
+
+  private List<UUID> endpointsWithTwoInFlight() {
+    return jdbc.queryForList(
+        "SELECT endpoint_id FROM deliveries WHERE status='IN_PROGRESS' GROUP BY 1 HAVING count(*)>1",
+        UUID.class);
+  }
+
+  /** Relation locks this session holds on the control tables and on endpoints. */
+  private List<Map<String, Object>> heldLocks() {
+    return jdbc.queryForList(
+        """
+        SELECT c.relname, l.mode FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+        WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation'
+          AND c.relnamespace = current_schema()::regnamespace
+          AND c.relname IN ('project_dispatch_controls','endpoint_dispatch_controls','endpoints')
+        """);
+  }
+
+  /**
+   * Puts a delivery into the state {@code mutation} needs; returns the call (it asserts success).
+   */
+  private Runnable prepare(Mutation mutation) {
+    if (mutation == Mutation.EXPIRE_HORIZON) {
+      Delivery queued = create();
+      tx.executeWithoutResult(status -> {
+        jdbc.update(
+            """
+            UPDATE deliveries SET cycle_started_at=clock_timestamp()-interval '2 hours',
+            cycle_deadline=clock_timestamp()-interval '1 hour',next_attempt_at=clock_timestamp()-interval '90 minutes'
+            WHERE project_id=? AND id=?
+            """,
+            project,
+            queued.id());
+        jdbc.update(
+            """
+            UPDATE delivery_cycles SET started_at=clock_timestamp()-interval '2 hours',deadline=clock_timestamp()-interval '1 hour'
+            WHERE project_id=? AND delivery_id=?
+            """,
+            project,
+            queued.id());
+      });
+      return () -> assertThat(deliveries.expireHorizon(project, queued.id())).isTrue();
+    }
+    Delivery claimed = claim(create().id());
+    UUID id = claimed.id();
+    UUID token = claimed.leaseToken();
+    return switch (mutation) {
+      case START_ATTEMPT ->
+          () -> assertThat(deliveries.startAttempt(project, id, token)).isPresent();
+      case FINISH_ATTEMPT -> {
+        UUID attemptId = deliveries.startAttempt(project, id, token).orElseThrow().id();
+        yield () ->
+            assertThat(
+                    deliveries.finishAttempt(
+                        project,
+                        id,
+                        token,
+                        attemptId,
+                        AttemptOutcome.SUCCEEDED,
+                        204,
+                        1,
+                        null,
+                        null))
+                .isTrue();
+      }
+      case RECOVER_EXPIRED -> {
+        jdbc.update(
+            "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
+            project,
+            id);
+        yield () -> assertThat(deliveries.recoverExpired(project, id, token)).isTrue();
+      }
+      case RELEASE_PREFLIGHT_FAILURE ->
+          () ->
+              assertThat(
+                      deliveries.releasePreflightFailure(
+                          project, id, token, "SIGNING_UNAVAILABLE", Instant.now().plusSeconds(60)))
+                  .isTrue();
+      case RELEASE_CLAIM ->
+          () ->
+              assertThat(deliveries.releaseClaim(project, id, token, "WORKER_SATURATED")).isTrue();
+      case CANCEL -> () -> assertThat(deliveries.cancel(project, id, "CANCELLED")).isTrue();
+      case EXPIRE_HORIZON -> throw new IllegalStateException("handled above");
+    };
   }
 
   private Instant databaseNow() {

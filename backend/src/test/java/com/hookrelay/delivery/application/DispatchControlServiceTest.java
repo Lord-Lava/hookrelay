@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -17,10 +18,14 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
- * Pure unit tests for {@link DispatchControlService}: limits, deterministic rate windows (injected
- * clock) and thread safety under 32 concurrent callers (audit L-11, M-27).
+ * Pure unit tests for {@link DispatchControlService}: per-project limits, the saturated-project
+ * view the claim uses, deterministic rate windows (injected clock) and thread safety under 32
+ * concurrent callers (audit L-11, M-27). Per-endpoint exclusion is enforced by the claim in
+ * PostgreSQL and tested in {@code DeliveryStoreIntegrationTest}.
  */
 class DispatchControlServiceTest {
 
@@ -28,39 +33,35 @@ class DispatchControlServiceTest {
 
   private final UUID projectA = UUID.randomUUID();
   private final UUID projectB = UUID.randomUUID();
-  private final UUID endpointA1 = UUID.randomUUID();
-  private final UUID endpointA2 = UUID.randomUUID();
-  private final UUID endpointB1 = UUID.randomUUID();
 
   // ==================== ADMISSION LIMIT TESTS ====================
 
   @Test
   void givenCapacityLimit_whenAcquiringConcurrently_thenRejectsExcessAcquisitions() {
-    assertThat(control.tryAcquire(projectA, endpointA1, 2, 1, 1000, 1000)).isTrue();
-    assertThat(control.tryAcquire(projectA, endpointA2, 2, 1, 1000, 1000)).isTrue();
-    assertThat(control.tryAcquire(projectA, endpointA1, 2, 1, 1000, 1000))
-        .isFalse(); // project at limit
+    assertThat(control.tryAcquire(projectA, 2, 1000)).isTrue();
+    assertThat(control.tryAcquire(projectA, 2, 1000)).isTrue();
+    assertThat(control.tryAcquire(projectA, 2, 1000)).isFalse(); // project at limit
     assertThat(control.projectActiveClaims(projectA)).isEqualTo(2);
 
-    control.release(projectA, endpointA1);
+    control.release(projectA);
     assertThat(control.projectActiveClaims(projectA)).isEqualTo(1);
 
     // Now project A has room again
-    assertThat(control.tryAcquire(projectA, endpointA1, 2, 1, 1000, 1000)).isTrue();
+    assertThat(control.tryAcquire(projectA, 2, 1000)).isTrue();
     assertThat(control.projectActiveClaims(projectA)).isEqualTo(2);
   }
 
   @Test
-  void givenEndpointLimit_whenAcquiringConcurrently_thenRejectsExcessAcquisitions() {
-    assertThat(control.tryAcquire(projectA, endpointA1, 100, 1, 1000, 1000)).isTrue();
-    assertThat(control.tryAcquire(projectA, endpointA1, 100, 1, 1000, 1000))
-        .isFalse(); // endpoint at limit
-    assertThat(control.tryAcquire(projectA, endpointA2, 100, 1, 1000, 1000))
-        .isTrue(); // different endpoint OK
-    assertThat(control.tryAcquire(projectB, endpointA1, 100, 1, 1000, 1000))
-        .isFalse(); // endpoint at limit across projects
-    assertThat(control.tryAcquire(projectB, endpointB1, 100, 1, 1000, 1000))
-        .isTrue(); // different endpoint OK
+  void givenOneProjectAtLimit_whenOtherProjectAcquires_thenAdmitted() {
+    // Given
+    assertThat(control.tryAcquire(projectA, 1, 1000)).isTrue();
+
+    // When
+    boolean otherProject = control.tryAcquire(projectB, 1, 1000);
+
+    // Then: limits are per project
+    assertThat(otherProject).isTrue();
+    assertThat(control.tryAcquire(projectA, 1, 1000)).isFalse();
   }
 
   @Test
@@ -69,16 +70,15 @@ class DispatchControlServiceTest {
     MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
     DispatchControlService rateLimited = new DispatchControlService(clock);
     for (int i = 0; i < 20; i++) {
-      assertThat(rateLimited.tryAcquire(projectA, endpointA1, 100, 100, 20, 100)).isTrue();
+      assertThat(rateLimited.tryAcquire(projectA, 100, 20)).isTrue();
     }
 
     // When
-    boolean twentyFirst = rateLimited.tryAcquire(projectA, endpointA1, 100, 100, 20, 100);
+    boolean twentyFirst = rateLimited.tryAcquire(projectA, 100, 20);
 
-    // Then: the project rate (20 per second) rejects it and the counters are unchanged
+    // Then: the project rate (20 per second) rejects it and the counter is unchanged
     assertThat(twentyFirst).isFalse();
     assertThat(rateLimited.projectActiveClaims(projectA)).isEqualTo(20);
-    assertThat(rateLimited.endpointActiveClaims(endpointA1)).isEqualTo(20);
   }
 
   @Test
@@ -87,33 +87,110 @@ class DispatchControlServiceTest {
     MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
     DispatchControlService rateLimited = new DispatchControlService(clock);
     for (int i = 0; i < 20; i++) {
-      assertThat(rateLimited.tryAcquire(projectA, endpointA1, 100, 100, 20, 100)).isTrue();
+      assertThat(rateLimited.tryAcquire(projectA, 100, 20)).isTrue();
     }
-    assertThat(rateLimited.tryAcquire(projectA, endpointA1, 100, 100, 20, 100)).isFalse();
+    assertThat(rateLimited.tryAcquire(projectA, 100, 20)).isFalse();
 
     // When: just over one second later every recorded start is outside the window
     clock.advance(Duration.ofMillis(1001));
 
     // Then
-    assertThat(rateLimited.tryAcquire(projectA, endpointA1, 100, 100, 20, 100)).isTrue();
+    assertThat(rateLimited.tryAcquire(projectA, 100, 20)).isTrue();
   }
 
   @Test
   void givenAcquiredCapacity_whenReleased_thenDecrementsCounters() {
-    assertThat(control.tryAcquire(projectA, endpointA1, 5, 5, 1000, 1000)).isTrue();
+    assertThat(control.tryAcquire(projectA, 5, 1000)).isTrue();
     assertThat(control.projectActiveClaims(projectA)).isEqualTo(1);
-    assertThat(control.endpointActiveClaims(endpointA1)).isEqualTo(1);
 
-    control.release(projectA, endpointA1);
+    control.release(projectA);
     assertThat(control.projectActiveClaims(projectA)).isEqualTo(0);
-    assertThat(control.endpointActiveClaims(endpointA1)).isEqualTo(0);
   }
 
   @Test
   void givenReleaseWithoutAcquire_whenReleasing_thenDoesNotGoNegative() {
-    control.release(projectA, endpointA1); // release without acquire
+    control.release(projectA); // release without acquire
     assertThat(control.projectActiveClaims(projectA)).isEqualTo(0);
-    assertThat(control.endpointActiveClaims(endpointA1)).isEqualTo(0);
+  }
+
+  // ==================== SATURATED PROJECT TESTS ====================
+
+  @Test
+  void givenNoActivity_whenSaturatedProjects_thenEmpty() {
+    // When
+    Set<UUID> saturated = control.saturatedProjects(4, 20);
+
+    // Then
+    assertThat(saturated).isEmpty();
+  }
+
+  @ParameterizedTest(name = "{0} acquisitions, limit 4 -> saturated={1}")
+  @CsvSource({"3, false", "4, true", "5, true"})
+  void givenActiveClaims_whenSaturatedProjects_thenSaturatedAtConcurrencyLimit(
+      int acquisitions, boolean expectedSaturated) {
+    // Given: acquisitions count unconditionally; the rate limit is far away
+    for (int i = 0; i < acquisitions; i++) {
+      control.acquire(projectA);
+    }
+    control.acquire(projectB);
+
+    // When
+    Set<UUID> saturated = control.saturatedProjects(4, 1000);
+
+    // Then: only project A can reach the limit
+    assertThat(saturated.contains(projectA)).isEqualTo(expectedSaturated);
+    assertThat(saturated).doesNotContain(projectB);
+    assertThat(control.projectActiveClaims(projectA)).isEqualTo(acquisitions);
+  }
+
+  @Test
+  void givenSaturatedByConcurrency_whenOneReleased_thenNoLongerSaturated() {
+    // Given
+    for (int i = 0; i < 4; i++) {
+      control.acquire(projectA);
+    }
+    assertThat(control.saturatedProjects(4, 1000)).containsExactly(projectA);
+
+    // When
+    control.release(projectA);
+
+    // Then
+    assertThat(control.saturatedProjects(4, 1000)).isEmpty();
+  }
+
+  @Test
+  void givenStartsAtRateLimit_whenSaturatedProjects_thenSaturatedUntilWindowSlides() {
+    // Given: twenty starts in the same instant, all released again
+    MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+    DispatchControlService rateLimited = new DispatchControlService(clock);
+    for (int i = 0; i < 20; i++) {
+      rateLimited.acquire(projectA);
+      rateLimited.release(projectA);
+    }
+
+    // When
+    Set<UUID> withinWindow = rateLimited.saturatedProjects(4, 20);
+    clock.advance(Duration.ofMillis(1001));
+    Set<UUID> afterWindow = rateLimited.saturatedProjects(4, 20);
+
+    // Then: saturated by rate alone (nothing in flight), free once the starts age out
+    assertThat(rateLimited.projectActiveClaims(projectA)).isZero();
+    assertThat(withinWindow).containsExactly(projectA);
+    assertThat(afterWindow).isEmpty();
+  }
+
+  @Test
+  void givenSaturatedProjectsSnapshot_whenStateChanges_thenSnapshotUnchanged() {
+    // Given
+    control.acquire(projectA);
+    Set<UUID> snapshot = control.saturatedProjects(1, 1000);
+
+    // When
+    control.release(projectA);
+    control.acquire(projectB);
+
+    // Then
+    assertThat(snapshot).containsExactly(projectA);
   }
 
   // ==================== CONCURRENCY TESTS ====================
@@ -125,7 +202,7 @@ class DispatchControlServiceTest {
   @Test
   void givenThirtyTwoThreads_whenAcquiringConcurrentlyWithLimitFour_thenNeverMoreThanFourActive()
       throws Exception {
-    // Given: 32 racers per iteration, each on its own endpoint, so only the project limit binds
+    // Given: 32 racers per iteration on one project
     List<String> excesses = new ArrayList<>();
     try (ExecutorService racers = Executors.newFixedThreadPool(RACERS)) {
       for (int iteration = 0; iteration < ITERATIONS; iteration++) {
@@ -133,12 +210,7 @@ class DispatchControlServiceTest {
         UUID project = UUID.randomUUID();
 
         // When: every racer is parked on the start barrier, then all acquire at once
-        int granted =
-            race(
-                racers,
-                () ->
-                    fresh.tryAcquire(
-                        project, UUID.randomUUID(), PROJECT_LIMIT, 1, 100_000, 100_000));
+        int granted = race(racers, () -> fresh.tryAcquire(project, PROJECT_LIMIT, 100_000));
 
         // Then (collected): no iteration grants more than the project limit
         int active = fresh.projectActiveClaims(project);
@@ -155,9 +227,8 @@ class DispatchControlServiceTest {
   @Test
   void givenConcurrentAcquireReleaseCycles_whenRacing_thenNoExceptionAndCountersReturnToZero()
       throws Exception {
-    // Given: every racer repeatedly acquires and releases on one shared project and endpoint
+    // Given: every racer repeatedly acquires and releases on one shared project
     UUID project = UUID.randomUUID();
-    UUID endpoint = UUID.randomUUID();
     ConcurrentLinkedQueue<Throwable> failures = new ConcurrentLinkedQueue<>();
     AtomicInteger cycles = new AtomicInteger();
 
@@ -168,9 +239,9 @@ class DispatchControlServiceTest {
             racers,
             () -> {
               try {
-                if (control.tryAcquire(project, endpoint, RACERS, RACERS, 1_000_000, 1_000_000)) {
+                if (control.tryAcquire(project, RACERS, 1_000_000)) {
                   cycles.incrementAndGet();
-                  control.release(project, endpoint);
+                  control.release(project);
                 }
               } catch (RuntimeException failure) {
                 failures.add(failure);
@@ -184,7 +255,6 @@ class DispatchControlServiceTest {
     assertThat(failures).as("exceptions thrown by tryAcquire/release").isEmpty();
     assertThat(cycles.get()).isPositive();
     assertThat(control.projectActiveClaims(project)).isZero();
-    assertThat(control.endpointActiveClaims(endpoint)).isZero();
   }
 
   /** Releases {@value #RACERS} racers together and returns how many returned {@code true}. */

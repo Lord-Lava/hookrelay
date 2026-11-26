@@ -4,6 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -64,5 +69,108 @@ class SchemaUpgradeIntegrationTest {
             jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_messages WHERE project_id=?", Integer.class, project))
         .isZero();
+  }
+
+  @Test
+  void
+      givenV11SchemaWithEndpoints_whenMigratingToLatest_thenIndexesExistAndControlRowsBackfilled() {
+    // Given: a V11 database with three endpoints (one disabled, one soft-deleted) and no control
+    // rows
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev12");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("11").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    List<UUID> endpoints = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+    for (int index = 0; index < endpoints.size(); index++) {
+      jdbc.update(
+          """
+          INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+            signing_secret_key_version,enabled,deleted_at)
+          VALUES (?,?,?,'synthetic-ciphertext',?,'v1',?,?)
+          """,
+          endpoints.get(index),
+          project,
+          "https://8.8.8.8/upgrade-" + index,
+          new byte[12],
+          index != 1,
+          index == 2 ? Timestamp.from(Instant.now()) : null);
+    }
+    assertThat(
+            jdbc.queryForObject("SELECT count(*) FROM endpoint_dispatch_controls", Integer.class))
+        .isZero();
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: the five work indexes exist with their partial predicates
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'deliveries'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "idx_deliveries_due_global",
+            def ->
+                assertThat(def)
+                    .contains("(next_attempt_at, created_at, id)")
+                    .contains("'PENDING'")
+                    .contains("'RETRY_SCHEDULED'"))
+        .hasEntrySatisfying(
+            "idx_deliveries_endpoint_due",
+            def ->
+                assertThat(def)
+                    .contains("(endpoint_id, next_attempt_at, created_at, id)")
+                    .contains("'PENDING'")
+                    .contains("'RETRY_SCHEDULED'"))
+        .hasEntrySatisfying(
+            "idx_deliveries_lease_expiry",
+            def -> assertThat(def).contains("(lease_expires_at)").contains("'IN_PROGRESS'"))
+        .hasEntrySatisfying(
+            "idx_deliveries_cycle_deadline",
+            def ->
+                assertThat(def)
+                    .contains("(cycle_deadline)")
+                    .contains("'PENDING'")
+                    .contains("'RETRY_SCHEDULED'"))
+        .hasEntrySatisfying(
+            "idx_deliveries_endpoint_inflight",
+            def -> assertThat(def).contains("(endpoint_id)").contains("'IN_PROGRESS'"));
+    // Then: V11's project-leading indexes stay for the API
+    assertThat(indexes)
+        .containsKeys(
+            "idx_deliveries_due",
+            "idx_deliveries_expired_lease",
+            "idx_deliveries_history",
+            "idx_deliveries_endpoint_active");
+    // Then: every endpoint has exactly one control row
+    assertThat(
+            jdbc.queryForList(
+                "SELECT endpoint_id FROM endpoint_dispatch_controls WHERE project_id=?",
+                UUID.class,
+                project))
+        .containsExactlyInAnyOrderElementsOf(endpoints);
+    // Then: the project-wide control table is marked deprecated
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT obj_description('project_dispatch_controls'::regclass, 'pg_class')",
+                String.class))
+        .startsWith("Deprecated since remediation step R3.2");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(12);
   }
 }

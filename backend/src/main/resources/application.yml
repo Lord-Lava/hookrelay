@@ -111,11 +111,14 @@ hookrelay:
       lease-duration: 60s
       # Delay between two lease-recovery passes and between two horizon-expiry passes.
       recovery-interval: 5s
-      # In-memory admission limits of this instance.
+      # Per-project admission of this instance (in memory, approximate; several instances together
+      # can exceed it). A claim returns at most max-concurrent-per-project deliveries of one
+      # project, and a project at either limit is skipped by the next claim.
       max-concurrent-per-project: 4
-      max-concurrent-per-endpoint: 1
       rate-per-project-per-second: 20
-      rate-per-endpoint-per-second: 5
+      # Per-endpoint concurrency is exactly one attempt in flight fleet-wide, enforced by the claim
+      # in PostgreSQL (ADR-017). max-concurrent-per-endpoint and rate-per-endpoint-per-second were
+      # removed; an unknown hookrelay.delivery.dispatcher key fails startup.
       # retry-base-seconds (10), retry-max-seconds (3600) and cycle-deadline (24h) are bound but
       # unused; remediation step R4.1 removes them.
     transport:

@@ -8,7 +8,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * Delivery dispatcher settings ({@code hookrelay.delivery.dispatcher.*}); a null or non-positive
- * value takes the default shown.
+ * value takes the default shown. An unknown key under the prefix fails startup, so a removed
+ * setting cannot be left in place silently.
+ *
+ * <p>Per-endpoint concurrency is not configurable: the claim allows exactly one attempt in flight
+ * per endpoint fleet-wide (ADR-017). {@code max-concurrent-per-endpoint} and {@code
+ * rate-per-endpoint-per-second} were removed in remediation step R3.2.
  *
  * @param enabled operator switch for outbound delivery (default {@code false})
  * @param pollingInterval delay between two polls for due deliveries (default 250 ms)
@@ -18,17 +23,18 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     it ({@code DeliveryTimingInvariants})
  * @param recoveryInterval delay between two lease-recovery and two horizon-expiry passes (default 5
  *     s)
- * @param maxConcurrentPerProject in-memory concurrency cap per project (default 4)
- * @param maxConcurrentPerEndpoint in-memory concurrency cap per endpoint (default 1)
- * @param ratePerProjectPerSecond attempt starts per project per second (default 20)
- * @param ratePerEndpointPerSecond attempt starts per endpoint per second (default 5)
+ * @param maxConcurrentPerProject attempts one project may have in flight on this instance, and the
+ *     most deliveries of one project a single claim returns (default 4); approximate and per
+ *     instance
+ * @param ratePerProjectPerSecond attempt starts per project per second on this instance (default
+ *     20); approximate and per instance
  * @param retryBaseSeconds unused; removed by remediation step R4.1 (default 10)
  * @param retryMaxSeconds unused; removed by remediation step R4.1 (default 3600)
  * @param cycleDeadline unused; removed by remediation step R4.1 (default 24 h)
  * @param instanceId lease owner written to claimed rows, {@code [A-Za-z0-9._:-]{1,80}}; when blank
  *     it defaults to {@code <hostname>-<pid>}, sanitized to that alphabet and length
  */
-@ConfigurationProperties("hookrelay.delivery.dispatcher")
+@ConfigurationProperties(prefix = "hookrelay.delivery.dispatcher", ignoreUnknownFields = false)
 public record DeliveryDispatcherProperties(
     Boolean enabled,
     Duration pollingInterval,
@@ -36,9 +42,7 @@ public record DeliveryDispatcherProperties(
     Duration leaseDuration,
     Duration recoveryInterval,
     int maxConcurrentPerProject,
-    int maxConcurrentPerEndpoint,
     int ratePerProjectPerSecond,
-    int ratePerEndpointPerSecond,
     int retryBaseSeconds,
     int retryMaxSeconds,
     Duration cycleDeadline,
@@ -56,9 +60,7 @@ public record DeliveryDispatcherProperties(
     leaseDuration = leaseDuration == null ? Duration.ofSeconds(60) : leaseDuration;
     recoveryInterval = recoveryInterval == null ? Duration.ofSeconds(5) : recoveryInterval;
     maxConcurrentPerProject = maxConcurrentPerProject <= 0 ? 4 : maxConcurrentPerProject;
-    maxConcurrentPerEndpoint = maxConcurrentPerEndpoint <= 0 ? 1 : maxConcurrentPerEndpoint;
     ratePerProjectPerSecond = ratePerProjectPerSecond <= 0 ? 20 : ratePerProjectPerSecond;
-    ratePerEndpointPerSecond = ratePerEndpointPerSecond <= 0 ? 5 : ratePerEndpointPerSecond;
     retryBaseSeconds = retryBaseSeconds <= 0 ? 10 : retryBaseSeconds;
     retryMaxSeconds = retryMaxSeconds <= 0 ? 3600 : retryMaxSeconds;
     cycleDeadline = cycleDeadline == null ? Duration.ofHours(24) : cycleDeadline;
@@ -75,15 +77,10 @@ public record DeliveryDispatcherProperties(
     if (maxConcurrentClaims < 1
         || maxConcurrentClaims > 1000
         || maxConcurrentPerProject < 1
-        || maxConcurrentPerProject > 100
-        || maxConcurrentPerEndpoint < 1
-        || maxConcurrentPerEndpoint > 100) {
+        || maxConcurrentPerProject > 100) {
       throw new IllegalArgumentException("Invalid concurrency limits");
     }
-    if (ratePerProjectPerSecond < 1
-        || ratePerProjectPerSecond > 100000
-        || ratePerEndpointPerSecond < 1
-        || ratePerEndpointPerSecond > 100000) {
+    if (ratePerProjectPerSecond < 1 || ratePerProjectPerSecond > 100000) {
       throw new IllegalArgumentException("Invalid rate limits");
     }
     if (retryBaseSeconds < 1

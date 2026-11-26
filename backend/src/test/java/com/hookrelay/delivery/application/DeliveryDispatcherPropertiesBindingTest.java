@@ -1,0 +1,70 @@
+package com.hookrelay.delivery.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+/**
+ * Binding rules of {@link DeliveryDispatcherProperties} through Spring Boot's real configuration
+ * properties binder ({@link ApplicationContextRunner}: a minimal context holding only these
+ * properties; no application beans, no database). The per-endpoint keys removed in remediation step
+ * R3.2 must fail startup instead of being ignored.
+ */
+class DeliveryDispatcherPropertiesBindingTest {
+
+  private final ApplicationContextRunner runner =
+      new ApplicationContextRunner().withUserConfiguration(BindingConfiguration.class);
+
+  // ==================== REMOVED KEY TESTS ====================
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "hookrelay.delivery.dispatcher.max-concurrent-per-endpoint",
+        "hookrelay.delivery.dispatcher.rate-per-endpoint-per-second"
+      })
+  void givenRemovedPerEndpointKey_whenBinding_thenStartupFailsNamingTheKey(String removedKey) {
+    runner
+        .withPropertyValues(removedKey + "=2", "hookrelay.delivery.dispatcher.instance-id=node-1")
+        .run(context -> {
+          // Then
+          assertThat(context).hasFailed();
+          assertThat(context)
+              .getFailure()
+              .hasStackTraceContaining("left unbound")
+              .hasStackTraceContaining(removedKey);
+        });
+  }
+
+  // ==================== PER-PROJECT KEY TESTS ====================
+
+  @Test
+  void givenPerProjectKeys_whenBinding_thenBound() {
+    runner
+        .withPropertyValues(
+            "hookrelay.delivery.dispatcher.max-concurrent-per-project=6",
+            "hookrelay.delivery.dispatcher.rate-per-project-per-second=30",
+            "hookrelay.delivery.dispatcher.instance-id=node-1")
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+          DeliveryDispatcherProperties properties =
+              context.getBean(DeliveryDispatcherProperties.class);
+          assertThat(properties.maxConcurrentPerProject()).isEqualTo(6);
+          assertThat(properties.ratePerProjectPerSecond()).isEqualTo(30);
+          assertThat(properties.instanceId()).isEqualTo("node-1");
+        });
+  }
+
+  /**
+   * Registered with the runner only. Deliberately not a {@code @Configuration}: contexts built with
+   * {@code SpringApplicationBuilder} in other tests scan {@code com.hookrelay} without Spring
+   * Boot's test exclusion filter and would pick a stereotype up.
+   */
+  @EnableConfigurationProperties(DeliveryDispatcherProperties.class)
+  static class BindingConfiguration {}
+}

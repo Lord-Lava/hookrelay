@@ -2,9 +2,11 @@ package com.hookrelay.delivery.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -19,7 +21,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -34,16 +36,19 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 
 /**
- * Pure unit tests for {@link DeliveryDispatcher}: the claim budget, the hand-off to the worker
- * pool, the {@code WORKER_SATURATED} hand-back and the stop flag. The executor is a stub: {@link
+ * Pure unit tests for {@link DeliveryDispatcher}: the claim budget, the per-project admission
+ * around the batch claim, the hand-off to the worker pool, the {@code WORKER_SATURATED} hand-back,
+ * the control-row self-heal on the recovery tick and the stop flag. The executor is a stub: {@link
  * #held} keeps submitted attempts until a test runs them, {@link Runnable#run} runs them inline.
  * Real threads, PostgreSQL and TLS are covered by {@code DeliveryExecutionIsolationIntegrationTest}
- * and {@code DeliveryDispatcherLifecycleIntegrationTest}.
+ * and {@code DeliveryDispatcherLifecycleIntegrationTest}; claim fairness and exclusivity by {@code
+ * DeliveryStoreIntegrationTest}.
  */
 @ExtendWith(MockitoExtension.class)
 class DeliveryDispatcherTest {
@@ -51,14 +56,15 @@ class DeliveryDispatcherTest {
   private static final String INSTANCE_ID = "unit-node-1";
   private static final Duration LEASE = Duration.ofSeconds(60);
   private static final Duration DRAIN_TIMEOUT = Duration.ofSeconds(5);
+  private static final int PER_PROJECT = 4;
+  private static final int RATE_PER_PROJECT = 20;
 
   @Mock private DeliveryStore deliveryStore;
   @Mock private DeliveryWorker deliveryWorker;
   @Mock private DispatchControlService dispatchControl;
 
   private final DeliveryDispatcherProperties properties =
-      new DeliveryDispatcherProperties(
-          true, null, 4, LEASE, null, 0, 0, 0, 0, 0, 0, null, INSTANCE_ID);
+      new DeliveryDispatcherProperties(true, null, 4, LEASE, null, 0, 0, 0, 0, null, INSTANCE_ID);
   private final List<Runnable> held = new ArrayList<>();
   private final Executor holding = held::add;
   private final UUID projectId = UUID.randomUUID();
@@ -71,22 +77,19 @@ class DeliveryDispatcherTest {
   // ==================== CLAIM BUDGET TESTS ====================
 
   @Test
-  void givenSomeWorkersBusy_whenPoll_thenListsOnlyFreeWorkers() {
+  void givenSomeWorkersBusy_whenPoll_thenClaimsOnlyFreeWorkers() {
     // Given: four workers, three already running held attempts
     DeliveryDispatcher dispatcher = started(holding, 4);
-    List<Delivery> first = dueDeliveries(3);
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(first);
-    admitAll();
-    claimAll(first);
+    claimReturns(4, claimed(3));
     dispatcher.pollAndDispatch();
     assertThat(dispatcher.inFlight()).isEqualTo(3);
-    when(deliveryStore.listDue(any(Instant.class), eq(1))).thenReturn(List.of());
+    claimReturns(1, List.of());
 
     // When
     dispatcher.pollAndDispatch();
 
-    // Then
-    verify(deliveryStore).listDue(any(Instant.class), eq(1));
+    // Then: the second claim asks for the one free worker
+    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 1, PER_PROJECT, Set.of());
     assertThat(held).hasSize(3);
   }
 
@@ -94,38 +97,92 @@ class DeliveryDispatcherTest {
   void givenPoolFull_whenPoll_thenNoClaimAttempted() {
     // Given: both workers busy
     DeliveryDispatcher dispatcher = started(holding, 2);
-    List<Delivery> due = dueDeliveries(2);
-    when(deliveryStore.listDue(any(Instant.class), eq(2))).thenReturn(due);
-    admitAll();
-    claimAll(due);
+    claimReturns(2, claimed(2));
     dispatcher.pollAndDispatch();
 
     // When
     dispatcher.pollAndDispatch();
 
-    // Then: the second poll neither lists nor claims
-    verify(deliveryStore, times(1)).listDue(any(Instant.class), anyInt());
-    verify(deliveryStore, times(2)).claim(any(), any(), eq(INSTANCE_ID), eq(LEASE));
+    // Then: the second poll neither asks for admission nor claims
+    verify(deliveryStore, times(1)).claimBatch(any(), any(), anyInt(), anyInt(), anyCollection());
+    verify(dispatchControl, times(1)).saturatedProjects(anyInt(), anyInt());
     verifyNoMoreInteractions(deliveryStore);
     assertThat(dispatcher.inFlight()).isEqualTo(2);
+  }
+
+  @Test
+  void givenFewerDueThanFree_whenPoll_thenUnusedReservationsReturned() {
+    // Given: four free workers, one claimable delivery
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    claimReturns(4, claimed(1));
+
+    // When
+    dispatcher.pollAndDispatch();
+
+    // Then
+    assertThat(held).hasSize(1);
+    assertThat(dispatcher.inFlight()).isEqualTo(1);
+  }
+
+  @Test
+  void givenNothingDue_whenPoll_thenAllReservationsReturned() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+
+    // When: the mocked claim returns no rows
+    dispatcher.pollAndDispatch();
+
+    // Then
+    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of());
+    verify(dispatchControl, never()).acquire(any());
+    assertThat(dispatcher.inFlight()).isZero();
+  }
+
+  // ==================== ADMISSION TESTS ====================
+
+  @Test
+  void givenSaturatedProjects_whenPoll_thenClaimSkipsThem() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    UUID saturatedProject = UUID.randomUUID();
+    when(dispatchControl.saturatedProjects(PER_PROJECT, RATE_PER_PROJECT))
+        .thenReturn(Set.of(saturatedProject));
+
+    // When
+    dispatcher.pollAndDispatch();
+
+    // Then: the per-project limits reach the claim as projects to skip and as the batch cap
+    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(saturatedProject));
+  }
+
+  @Test
+  void givenClaimedDeliveries_whenPoll_thenEachCountedAgainstItsProject() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    claimReturns(4, claimed(2));
+
+    // When
+    dispatcher.pollAndDispatch();
+
+    // Then
+    verify(dispatchControl, times(2)).acquire(projectId);
+    verify(dispatchControl, never()).release(any());
   }
 
   @Test
   void givenHeldAttemptFinishes_whenItRuns_thenAdmissionAndWorkerReturned() {
     // Given
     DeliveryDispatcher dispatcher = started(holding, 4);
-    Delivery due = dueDeliveries(1).getFirst();
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(List.of(due));
-    admitAll();
-    UUID token = claimAll(List.of(due)).getFirst();
+    Delivery due = claimed(1).getFirst();
+    claimReturns(4, List.of(due));
     dispatcher.pollAndDispatch();
 
     // When: the worker runs the attempt
     held.getFirst().run();
 
     // Then
-    verify(deliveryWorker).process(projectId, due.id(), token);
-    verify(dispatchControl).release(projectId, due.endpointId());
+    verify(deliveryWorker).process(projectId, due.id(), due.leaseToken());
+    verify(dispatchControl).release(projectId);
     assertThat(dispatcher.inFlight()).isZero();
   }
 
@@ -133,67 +190,33 @@ class DeliveryDispatcherTest {
   void givenAttemptThrows_whenItRuns_thenAdmissionAndWorkerStillReturned() {
     // Given
     DeliveryDispatcher dispatcher = started(Runnable::run, 4);
-    Delivery due = dueDeliveries(1).getFirst();
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(List.of(due));
-    admitAll();
-    UUID token = claimAll(List.of(due)).getFirst();
-    when(deliveryWorker.process(projectId, due.id(), token))
+    Delivery due = claimed(1).getFirst();
+    claimReturns(4, List.of(due));
+    when(deliveryWorker.process(projectId, due.id(), due.leaseToken()))
         .thenThrow(new IllegalStateException("finish failed"));
 
     // When
     dispatcher.pollAndDispatch();
 
     // Then
-    verify(dispatchControl).release(projectId, due.endpointId());
+    verify(dispatchControl).release(projectId);
     assertThat(dispatcher.inFlight()).isZero();
   }
 
   @Test
-  void givenAdmissionRefused_whenPoll_thenDeliveryNotClaimed() {
+  void givenClaimThrows_whenPoll_thenWorkersReturnedAndNothingSubmitted() {
     // Given
     DeliveryDispatcher dispatcher = started(holding, 4);
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(dueDeliveries(1));
-    when(dispatchControl.tryAcquire(any(), any(), anyInt(), anyInt(), anyInt(), anyInt()))
-        .thenReturn(false);
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of()))
+        .thenThrow(new IllegalStateException("database unavailable"));
 
     // When
     dispatcher.pollAndDispatch();
 
     // Then
-    verify(deliveryStore, never()).claim(any(), any(), any(), any());
-    verify(dispatchControl, never()).release(any(), any());
-    assertThat(dispatcher.inFlight()).isZero();
-  }
-
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("failedClaims")
-  void givenClaimNotObtained_whenPoll_thenAdmissionAndWorkerReturned(
-      String scenario, boolean claimThrows) {
-    // Given
-    DeliveryDispatcher dispatcher = started(holding, 4);
-    Delivery due = dueDeliveries(1).getFirst();
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(List.of(due));
-    admitAll();
-    if (claimThrows) {
-      when(deliveryStore.claim(projectId, due.id(), INSTANCE_ID, LEASE))
-          .thenThrow(new IllegalStateException("database unavailable"));
-    } else {
-      when(deliveryStore.claim(projectId, due.id(), INSTANCE_ID, LEASE))
-          .thenReturn(Optional.empty());
-    }
-
-    // When
-    dispatcher.pollAndDispatch();
-
-    // Then
-    verify(dispatchControl).release(projectId, due.endpointId());
     assertThat(held).isEmpty();
+    verify(dispatchControl, never()).acquire(any());
     assertThat(dispatcher.inFlight()).isZero();
-  }
-
-  static Stream<Arguments> failedClaims() {
-    return Stream.of(
-        Arguments.of("claim lost to another instance", false), Arguments.of("claim threw", true));
   }
 
   // ==================== REJECTION TESTS ====================
@@ -206,19 +229,17 @@ class DeliveryDispatcherTest {
           throw new RejectedExecutionException("worker pool saturated");
         };
     DeliveryDispatcher dispatcher = started(rejecting, 4);
-    Delivery due = dueDeliveries(1).getFirst();
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(List.of(due));
-    admitAll();
-    UUID token = claimAll(List.of(due)).getFirst();
-    when(deliveryStore.releaseClaim(projectId, due.id(), token, "WORKER_SATURATED"))
+    Delivery due = claimed(1).getFirst();
+    claimReturns(4, List.of(due));
+    when(deliveryStore.releaseClaim(projectId, due.id(), due.leaseToken(), "WORKER_SATURATED"))
         .thenReturn(true);
 
     // When
     dispatcher.pollAndDispatch();
 
     // Then: the claim goes back to PostgreSQL, no attempt runs, nothing stays reserved
-    verify(deliveryStore).releaseClaim(projectId, due.id(), token, "WORKER_SATURATED");
-    verify(dispatchControl, times(1)).release(projectId, due.endpointId());
+    verify(deliveryStore).releaseClaim(projectId, due.id(), due.leaseToken(), "WORKER_SATURATED");
+    verify(dispatchControl, times(1)).release(projectId);
     verifyNoInteractions(deliveryWorker);
     assertThat(dispatcher.inFlight()).isZero();
   }
@@ -231,20 +252,53 @@ class DeliveryDispatcherTest {
           throw new RejectedExecutionException("worker pool saturated");
         };
     DeliveryDispatcher dispatcher = started(rejecting, 4);
-    Delivery due = dueDeliveries(1).getFirst();
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(List.of(due));
-    admitAll();
-    UUID token = claimAll(List.of(due)).getFirst();
+    Delivery due = claimed(1).getFirst();
+    claimReturns(4, List.of(due));
     doThrow(new IllegalStateException("database unavailable"))
         .when(deliveryStore)
-        .releaseClaim(projectId, due.id(), token, "WORKER_SATURATED");
+        .releaseClaim(projectId, due.id(), due.leaseToken(), "WORKER_SATURATED");
 
     // When
     dispatcher.pollAndDispatch();
 
     // Then: the lease is left to recovery; the in-memory reservations are returned
-    verify(dispatchControl, times(1)).release(projectId, due.endpointId());
+    verify(dispatchControl, times(1)).release(projectId);
     assertThat(dispatcher.inFlight()).isZero();
+  }
+
+  // ==================== RECOVERY TESTS ====================
+
+  @Test
+  void givenRecoveryTick_whenRun_thenControlRowsHealedBeforeLeaseRecovery() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    when(deliveryStore.ensureControlRows()).thenReturn(2);
+
+    // When
+    dispatcher.recoverExpiredLeases();
+
+    // Then
+    InOrder order = inOrder(deliveryStore);
+    order.verify(deliveryStore).ensureControlRows();
+    order.verify(deliveryStore).listExpiredLeases(any(Instant.class), eq(4));
+  }
+
+  @Test
+  void givenControlRowHealFails_whenRecoveryTick_thenExpiredLeaseStillRecovered() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    Delivery expired = claimed(1).getFirst();
+    when(deliveryStore.ensureControlRows())
+        .thenThrow(new IllegalStateException("database unavailable"));
+    when(deliveryStore.listExpiredLeases(any(Instant.class), eq(4))).thenReturn(List.of(expired));
+    when(dispatchControl.tryAcquire(projectId, PER_PROJECT, RATE_PER_PROJECT)).thenReturn(true);
+
+    // When
+    dispatcher.recoverExpiredLeases();
+
+    // Then
+    verify(deliveryStore).recoverExpired(projectId, expired.id(), expired.leaseToken());
+    verify(dispatchControl).release(projectId);
   }
 
   // ==================== LIFECYCLE TESTS ====================
@@ -278,26 +332,27 @@ class DeliveryDispatcherTest {
   }
 
   @Test
-  void givenStopRequestedMidBatch_whenPolling_thenRemainingRowsNotClaimed() throws Exception {
-    // Given: three due rows; stop is requested while the first one is being claimed
+  void givenStopRequestedDuringClaim_whenPolling_thenClaimedDeliveriesRunAndNoFurtherClaim()
+      throws Exception {
+    // Given: stop is requested while the batch claim runs
     DeliveryDispatcher dispatcher = started(Runnable::run, 4);
-    List<Delivery> due = dueDeliveries(3);
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(due);
-    admitAll();
+    List<Delivery> due = claimed(2);
     CountDownLatch drained = new CountDownLatch(1);
-    UUID token = UUID.randomUUID();
-    when(deliveryStore.claim(projectId, due.getFirst().id(), INSTANCE_ID, LEASE))
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of()))
         .thenAnswer(invocation -> {
           dispatcher.stop(drained::countDown);
-          return Optional.of(claimed(due.getFirst(), token));
+          return due;
         });
 
     // When
     dispatcher.pollAndDispatch();
+    dispatcher.pollAndDispatch();
 
-    // Then: the claimed row still runs; the other two are never claimed
-    verify(deliveryWorker).process(projectId, due.getFirst().id(), token);
-    verify(deliveryStore, times(1)).claim(any(), any(), any(), any());
+    // Then: the claim started before the stop, so its rows run and are drained; nothing more
+    for (Delivery delivery : due) {
+      verify(deliveryWorker).process(projectId, delivery.id(), delivery.leaseToken());
+    }
+    verify(deliveryStore, times(1)).claimBatch(any(), any(), anyInt(), anyInt(), anyCollection());
     assertThat(drained.await(5, TimeUnit.SECONDS)).as("drain callback").isTrue();
     assertThat(dispatcher.isRunning()).isFalse();
     assertThat(dispatcher.inFlight()).isZero();
@@ -308,10 +363,7 @@ class DeliveryDispatcherTest {
       throws Exception {
     // Given: one attempt held by its worker
     DeliveryDispatcher dispatcher = started(holding, 4);
-    Delivery due = dueDeliveries(1).getFirst();
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(List.of(due));
-    admitAll();
-    claimAll(List.of(due));
+    claimReturns(4, claimed(1));
     dispatcher.pollAndDispatch();
     CountDownLatch drained = new CountDownLatch(1);
 
@@ -322,7 +374,7 @@ class DeliveryDispatcherTest {
     assertThat(dispatcher.isRunning()).isFalse();
     assertThat(drained.getCount()).isEqualTo(1);
     dispatcher.pollAndDispatch();
-    verify(deliveryStore, times(1)).listDue(any(Instant.class), anyInt());
+    verify(deliveryStore, times(1)).claimBatch(any(), any(), anyInt(), anyInt(), anyCollection());
     held.getFirst().run();
     assertThat(drained.await(5, TimeUnit.SECONDS)).as("drain callback").isTrue();
   }
@@ -340,10 +392,7 @@ class DeliveryDispatcherTest {
             4,
             Duration.ofMillis(100));
     dispatcher.start();
-    Delivery due = dueDeliveries(1).getFirst();
-    when(deliveryStore.listDue(any(Instant.class), eq(4))).thenReturn(List.of(due));
-    admitAll();
-    claimAll(List.of(due));
+    claimReturns(4, claimed(1));
     dispatcher.pollAndDispatch();
 
     // When
@@ -406,45 +455,26 @@ class DeliveryDispatcherTest {
     return dispatcher;
   }
 
-  private List<Delivery> dueDeliveries(int count) {
-    List<Delivery> due = new ArrayList<>();
+  /** The claim for {@code free} rows (no saturated project) returns {@code claimed}. */
+  private void claimReturns(int free, List<Delivery> claimed) {
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, free, PER_PROJECT, Set.of()))
+        .thenReturn(claimed);
+  }
+
+  /** {@code count} claimed deliveries of {@link #projectId}, each with a fresh lease token. */
+  private List<Delivery> claimed(int count) {
+    List<Delivery> claimed = new ArrayList<>();
     for (int index = 0; index < count; index++) {
-      due.add(
+      claimed.add(
           Delivery.builder()
               .id(UUID.randomUUID())
               .projectId(projectId)
               .endpointId(UUID.randomUUID())
-              .status(DeliveryStatus.PENDING)
+              .status(DeliveryStatus.IN_PROGRESS)
+              .leaseOwner(INSTANCE_ID)
+              .leaseToken(UUID.randomUUID())
               .build());
     }
-    return due;
-  }
-
-  private void admitAll() {
-    when(dispatchControl.tryAcquire(any(), any(), anyInt(), anyInt(), anyInt(), anyInt()))
-        .thenReturn(true);
-  }
-
-  /** Every delivery is claimed with a fresh lease token; returns the tokens in order. */
-  private List<UUID> claimAll(List<Delivery> due) {
-    List<UUID> tokens = new ArrayList<>();
-    for (Delivery delivery : due) {
-      UUID token = UUID.randomUUID();
-      tokens.add(token);
-      when(deliveryStore.claim(projectId, delivery.id(), INSTANCE_ID, LEASE))
-          .thenReturn(Optional.of(claimed(delivery, token)));
-    }
-    return tokens;
-  }
-
-  private static Delivery claimed(Delivery delivery, UUID token) {
-    return Delivery.builder()
-        .id(delivery.id())
-        .projectId(delivery.projectId())
-        .endpointId(delivery.endpointId())
-        .status(DeliveryStatus.IN_PROGRESS)
-        .leaseOwner(INSTANCE_ID)
-        .leaseToken(token)
-        .build();
+    return claimed;
   }
 }
