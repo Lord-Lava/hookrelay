@@ -4,27 +4,42 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.net.URI;
+import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.BadSqlGrammarException;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -185,6 +200,93 @@ class ApiExceptionHandlerTest {
             "exception");
   }
 
+  // ==================== DATABASE UNAVAILABLE TESTS ====================
+
+  @Test
+  void givenCannotGetJdbcConnection_whenHandled_then503WithRetryAfter() throws Exception {
+    // Given
+    String path = "/test/database/cannot-get-connection";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertDatabaseUnavailable(result);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"query-timeout", "cannot-acquire-lock", "transient-resource"})
+  void givenTransientDataAccess_whenHandled_then503(String kind) throws Exception {
+    // Given
+    String path = "/test/database/" + kind;
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertDatabaseUnavailable(result);
+  }
+
+  @Test
+  void givenCannotCreateTransactionAfterPoolTimeout_whenHandled_then503WithRetryAfter()
+      throws Exception {
+    // Given
+    String path = "/test/database/cannot-create-transaction-pool-timeout";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertDatabaseUnavailable(result);
+  }
+
+  @Test
+  void givenDataIntegrityViolation_whenHandled_thenNotMappedTo503() throws Exception {
+    // Given
+    String path = "/test/database/data-integrity-violation";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertGeneric500WithoutRetryAfter(result);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "duplicate-key",
+        "bad-sql-grammar",
+        "resource-failure",
+        "cannot-create-transaction-other-cause"
+      })
+  void givenOtherNonTransientDatabaseFailure_whenHandled_thenGeneric500(String kind)
+      throws Exception {
+    // Given: non-transient failures, and a transaction that failed without a pool timeout
+    String path = "/test/database/" + kind;
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertGeneric500WithoutRetryAfter(result);
+  }
+
+  @Test
+  void givenSigningUnavailable_whenHandled_then503WithRetryAfterFiveSeconds() throws Exception {
+    // Given
+    String path = "/test/signing-unavailable";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 503, "Service Unavailable")
+        .andExpect(jsonPath("$.detail").value("Signing service is temporarily unavailable"))
+        .andExpect(header().string("Retry-After", "5"))
+        .andExpect(header().string("Cache-Control", "no-store"));
+  }
+
   // ==================== AUTHENTICATION TESTS ====================
 
   @Test
@@ -214,6 +316,17 @@ class ApiExceptionHandlerTest {
 
   // ==================== HELPERS ====================
 
+  /** The database 503: fixed detail, Retry-After 2, no-store, and no exception text. */
+  private static void assertDatabaseUnavailable(ResultActions result) throws Exception {
+    assertProblem(result, 503, "Service Unavailable")
+        .andExpect(jsonPath("$.detail").value("Database is temporarily unavailable"))
+        .andExpect(header().string("Retry-After", "2"))
+        .andExpect(header().string("Cache-Control", "no-store"));
+    assertThat(body(result))
+        .doesNotContain(
+            INTERNAL_MESSAGE, "SELECT", "HikariPool", "db.internal", "SQLState", "Exception");
+  }
+
   /** The shared problem shape: status, title, {@code type} about:blank and a timestamp. */
   private static ResultActions assertProblem(ResultActions result, int status, String title)
       throws Exception {
@@ -224,6 +337,13 @@ class ApiExceptionHandlerTest {
         .andExpect(jsonPath("$.title").value(title))
         .andExpect(jsonPath("$.type").value("about:blank"))
         .andExpect(jsonPath("$.timestamp").isNotEmpty());
+  }
+
+  private static void assertGeneric500WithoutRetryAfter(ResultActions result) throws Exception {
+    assertProblem(result, 500, "Internal Server Error")
+        .andExpect(jsonPath("$.detail").value(GENERIC_500_DETAIL))
+        .andExpect(header().doesNotExist("Retry-After"));
+    assertThat(body(result)).doesNotContain(INTERNAL_MESSAGE, "SELECT", "db.internal");
   }
 
   private static String body(ResultActions result) throws Exception {
@@ -272,6 +392,39 @@ class ApiExceptionHandlerTest {
     @PostMapping("/test/validated")
     String validated(@Valid @RequestBody NamedRequest request) {
       return request.name();
+    }
+
+    @GetMapping("/test/signing-unavailable")
+    String signingUnavailable() {
+      throw new SigningUnavailableException();
+    }
+
+    @GetMapping("/test/database/{kind}")
+    String database(@PathVariable String kind) {
+      SQLTransientConnectionException poolTimeout =
+          new SQLTransientConnectionException(
+              "HikariPool-1 - Connection is not available, request timed out after 2000ms"
+                  + " (jdbc:postgresql://db.internal:5432/hookrelay)");
+      throw switch (kind) {
+        case "cannot-get-connection" ->
+            new CannotGetJdbcConnectionException("Failed to obtain JDBC Connection", poolTimeout);
+        case "query-timeout" -> new QueryTimeoutException(INTERNAL_MESSAGE);
+        case "cannot-acquire-lock" -> new CannotAcquireLockException(INTERNAL_MESSAGE);
+        case "transient-resource" -> new TransientDataAccessResourceException(INTERNAL_MESSAGE);
+        case "cannot-create-transaction-pool-timeout" ->
+            new CannotCreateTransactionException(
+                "Could not open JDBC Connection for transaction", poolTimeout);
+        case "data-integrity-violation" -> new DataIntegrityViolationException(INTERNAL_MESSAGE);
+        case "duplicate-key" -> new DuplicateKeyException(INTERNAL_MESSAGE);
+        case "bad-sql-grammar" ->
+            new BadSqlGrammarException("query", INTERNAL_MESSAGE, new SQLException("syntax"));
+        case "resource-failure" -> new DataAccessResourceFailureException(INTERNAL_MESSAGE);
+        case "cannot-create-transaction-other-cause" ->
+            new CannotCreateTransactionException(
+                "Could not open JDBC Connection for transaction",
+                new SQLException(INTERNAL_MESSAGE + " at db.internal"));
+        default -> new IllegalStateException("unknown kind");
+      };
     }
   }
 

@@ -6,9 +6,19 @@ spring:
     username: ${SPRING_DATASOURCE_USERNAME:hookrelay}
     password: ${SPRING_DATASOURCE_PASSWORD}
     hikari:
-      maximum-pool-size: ${DB_POOL_MAX_SIZE:15}
+      # Connection budget (audit M-32; ConnectionBudgetValidator fails startup when it is not met).
+      # Starting values for the private beta, revisited by the R5.4 benchmark; not tuned.
+      #   component           threads                                   connections reserved
+      #   scheduler loops     spring.task.scheduling.pool.size (4)      4, one each
+      #   fan-out listeners   hookrelay.fanout.concurrency (2)          2 (0 when fan-out is off)
+      #   delivery workers    dispatcher.max-concurrent-claims (16)     min(workers, 8) (0 when off)
+      #   HTTP requests       server.tomcat.threads.max (48)            web floor 4, then the rest
+      # maximum-pool-size >= 4 + 2 + 8 + 4 = 18 with every component on; 24 leaves 6 more for HTTP.
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:24}
       minimum-idle: ${DB_POOL_MIN_IDLE:2}
-      connection-timeout: 5000
+      # Longest wait for a pooled connection, in milliseconds (Hikari minimum 250). When it expires
+      # the request is answered with 503 + Retry-After instead of waiting longer.
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:2000}
       validation-timeout: 3000
   flyway:
     enabled: true
@@ -50,6 +60,12 @@ spring:
 
 server:
   port: ${SERVER_PORT:8080}
+  tomcat:
+    threads:
+      # Request threads (Boot default 200). Each request holds a database connection only for its
+      # statements; keep this at most twice maximum-pool-size, otherwise startup logs a WARN
+      # (requests beyond the pool wait up to connection-timeout and are then answered with 503).
+      max: ${HTTP_MAX_THREADS:48}
   max-http-request-header-size: 8KB
   shutdown: graceful
   compression:

@@ -87,4 +87,28 @@ class ProblemResponseWriterTest {
     assertThat(body.get("status").asInt()).isEqualTo(status.value());
     assertThat(body.get("detail").asString()).isEqualTo("Synthetic detail");
   }
+
+  // ==================== SERVICE UNAVAILABLE TESTS ====================
+
+  @Test
+  void givenRetryAfter_whenServiceUnavailableWritten_then503ProblemWithRetryAfterAndNoStore()
+      throws Exception {
+    // Given
+    MockHttpServletResponse response = new MockHttpServletResponse();
+
+    // When
+    writer.writeServiceUnavailable(response, 2);
+
+    // Then
+    assertThat(response.getStatus()).isEqualTo(503);
+    assertThat(response.getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+    assertThat(response.getHeader("Retry-After")).isEqualTo("2");
+    assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+    JsonNode body = mapper.readTree(response.getContentAsByteArray());
+    assertThat(body.propertyNames())
+        .containsExactlyInAnyOrder("type", "title", "status", "detail", "timestamp");
+    assertThat(body.get("title").asString()).isEqualTo("Service Unavailable");
+    assertThat(body.get("status").asInt()).isEqualTo(503);
+    assertThat(body.get("detail").asString()).isEqualTo("Database is temporarily unavailable");
+  }
 }

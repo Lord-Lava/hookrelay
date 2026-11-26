@@ -14,6 +14,8 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -22,6 +24,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -46,12 +50,16 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
  *
  * <p>Client-error details are fixed sentences or carry only server-side constants. Request content
  * is never echoed, and unexpected exceptions return a generic 500 detail: their messages, class
- * names, SQL and stack traces are logged, never sent.
+ * names, SQL and stack traces are logged, never sent. A temporary database unavailability ({@link
+ * DatabaseUnavailability}) is a fast {@code 503} with {@code Retry-After} instead of a 500.
  */
 @RestControllerAdvice
 public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   static final String UNEXPECTED_ERROR_DETAIL = "An unexpected error occurred";
+
+  /** {@code Retry-After} of the signing 503: the key is configuration, so retry less eagerly. */
+  static final int SIGNING_RETRY_AFTER_SECONDS = 5;
 
   private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
@@ -211,7 +219,37 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler(SigningUnavailableException.class)
   public ResponseEntity<ProblemDetail> handleSigningUnavailable() {
-    return problem(HttpStatus.SERVICE_UNAVAILABLE, "Signing service is temporarily unavailable");
+    return serviceUnavailable(
+        "Signing service is temporarily unavailable", SIGNING_RETRY_AFTER_SECONDS);
+  }
+
+  /**
+   * A temporary database unavailability ({@link DatabaseUnavailability}): the pool had no
+   * connection within {@code connection-timeout}, the database is unreachable, or a statement hit a
+   * transient failure. Answered at once with {@code 503} and {@code Retry-After} instead of a 500
+   * (audit M-32); the exception message, which can carry SQL or host names, is logged by class only
+   * and never sent. Integrity violations and other non-transient failures stay 500.
+   */
+  @ExceptionHandler({CannotGetJdbcConnectionException.class, TransientDataAccessException.class})
+  public ResponseEntity<ProblemDetail> handleDatabaseUnavailable(DataAccessException exception) {
+    logDatabaseUnavailable(exception);
+    return databaseUnavailable();
+  }
+
+  /**
+   * A {@code @Transactional} method that cannot open its transaction: {@code
+   * DataSourceTransactionManager} reports a pool timeout as {@link
+   * CannotCreateTransactionException}, not as a {@code DataAccessException}. Only that cause is a
+   * 503; any other failure to begin a transaction is handled as unexpected.
+   */
+  @ExceptionHandler(CannotCreateTransactionException.class)
+  public ResponseEntity<?> handleCannotCreateTransaction(
+      CannotCreateTransactionException exception, WebRequest request) {
+    if (!DatabaseUnavailability.isTemporary(exception)) {
+      return handleUnexpected(exception, request);
+    }
+    logDatabaseUnavailable(exception);
+    return databaseUnavailable();
   }
 
   /**
@@ -233,5 +271,27 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static ResponseEntity<ProblemDetail> problem(HttpStatus status, String detail) {
     return ResponseEntity.status(status).body(Problems.of(status, detail));
+  }
+
+  private static ResponseEntity<ProblemDetail> databaseUnavailable() {
+    return serviceUnavailable(
+        DatabaseUnavailability.DETAIL, DatabaseUnavailability.RETRY_AFTER_SECONDS);
+  }
+
+  private static ResponseEntity<ProblemDetail> serviceUnavailable(
+      String detail, int retryAfterSeconds) {
+    HttpStatus status = HttpStatus.SERVICE_UNAVAILABLE;
+    return ResponseEntity.status(status)
+        .header(HttpHeaders.RETRY_AFTER, Integer.toString(retryAfterSeconds))
+        .cacheControl(CacheControl.noStore())
+        .body(Problems.of(status, detail));
+  }
+
+  private static void logDatabaseUnavailable(RuntimeException exception) {
+    Throwable cause = exception.getCause();
+    LOG.warn(
+        "Database unavailable while handling a request: {} (cause {})",
+        exception.getClass().getSimpleName(),
+        cause == null ? "none" : cause.getClass().getSimpleName());
   }
 }

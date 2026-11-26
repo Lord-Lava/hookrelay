@@ -7,10 +7,13 @@ spring:
   datasource:
     hikari:
       # Every test context uses its own database on ONE shared PostgreSQL server
-      # (max_connections 100). Contexts close after each class (@DirtiesContext AFTER_CLASS);
-      # the small pool keeps the shared server within its connection budget. Deliberate
-      # deviation from application.yml (15/2), approved by ruling X-22.
-      maximum-pool-size: 6
+      # (max_connections 100). Contexts close after each class (@DirtiesContext AFTER_CLASS) and
+      # keep one idle connection, so the shared server stays within its connection budget.
+      # The maximum is the largest connection budget of a test context (ConnectionBudgetValidator):
+      # dispatcher, fan-out and outbox enabled = 4 scheduler + 2 fan-out + min(16, 8) workers
+      # + 4 web floor = 18. Ruling X-22 approved 6/1; R3.4's startup budget check raised the
+      # maximum (application.yml: 24/2). Hikari opens connections beyond the idle one only on demand.
+      maximum-pool-size: 18
       minimum-idle: 1
 
 hookrelay:

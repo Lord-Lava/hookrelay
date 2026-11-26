@@ -17,6 +17,7 @@ import com.hookrelay.event.api.EventController;
 import jakarta.validation.constraints.Size;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -30,7 +31,20 @@ import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
+/**
+ * Checks {@code docs/openapi.yaml} against the implementation: every controller operation is
+ * documented, DTO properties and length limits match, references resolve and OpenAPI 3.1
+ * nullability is used.
+ *
+ * <p>Deliberate extension (remediation step R3.4, audit M-32): every operation must declare a
+ * {@code '503'} response that references {@code components.responses.ServiceUnavailable}, which
+ * documents the required {@code Retry-After} and {@code Cache-Control} headers. Any operation can
+ * meet an exhausted connection pool, in the admission filter or in its handler, and is then
+ * answered with that response.
+ */
 class OpenApiContractTest {
+  private static final String SERVICE_UNAVAILABLE_REF = "#/components/responses/ServiceUnavailable";
+
   private Map<?, ?> spec;
 
   @BeforeEach
@@ -161,6 +175,42 @@ class OpenApiContractTest {
             .isEqualTo(limit.max());
       }
     }
+  }
+
+  @Test
+  void givenEveryOperation_whenContractRead_thenDeclaresServiceUnavailableWithRetryAfter() {
+    // Given
+    List<String> operations = new ArrayList<>();
+    List<String> missing = new ArrayList<>();
+    at(spec, "paths")
+        .forEach((path, methods) ->
+            object(methods)
+                .forEach((verb, operation) -> {
+                  operations.add(verb + " " + path);
+                  Object unavailable = at(operation, "responses").get("503");
+                  if (!(unavailable instanceof Map<?, ?> response)
+                      || !SERVICE_UNAVAILABLE_REF.equals(response.get("$ref"))) {
+                    missing.add(verb + " " + path);
+                  }
+                }));
+
+    // When
+    var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
+
+    // Then
+    assertThat(operations).hasSize(12);
+    assertThat(missing).isEmpty();
+    assertThat(at(headers, "Retry-After").get("required")).isEqualTo(true);
+    assertThat(at(headers, "Cache-Control").get("required")).isEqualTo(true);
+    assertThat(
+            at(
+                spec,
+                "components",
+                "responses",
+                "ServiceUnavailable",
+                "content",
+                "application/problem+json"))
+        .isNotEmpty();
   }
 
   @Test

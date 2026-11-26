@@ -3,6 +3,7 @@ package com.hookrelay.common;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Map;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -21,6 +22,8 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Component
 public class ProblemResponseWriter {
+
+  private static final String NO_STORE = "no-store";
 
   private final ObjectMapper objectMapper;
 
@@ -45,5 +48,28 @@ public class ProblemResponseWriter {
     headers.forEach(response::setHeader);
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     objectMapper.writeValue(response.getOutputStream(), problem);
+  }
+
+  /**
+   * Writes the {@code 503} for a temporary database unavailability ({@link
+   * DatabaseUnavailability}): detail {@value DatabaseUnavailability#DETAIL}, {@code Retry-After}
+   * and {@code Cache-Control: no-store}, the same response {@code ApiExceptionHandler} gives on the
+   * controller path.
+   *
+   * @param response a response that is not yet committed
+   * @param retryAfterSeconds the {@code Retry-After} value in seconds
+   * @throws IOException if the body cannot be written
+   */
+  public void writeServiceUnavailable(HttpServletResponse response, int retryAfterSeconds)
+      throws IOException {
+    write(
+        response,
+        HttpStatus.SERVICE_UNAVAILABLE,
+        DatabaseUnavailability.DETAIL,
+        Map.of(
+            HttpHeaders.RETRY_AFTER,
+            String.valueOf(retryAfterSeconds),
+            HttpHeaders.CACHE_CONTROL,
+            NO_STORE));
   }
 }
