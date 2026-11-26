@@ -264,7 +264,7 @@ Endpoint signing secrets are encrypted at rest with AES-256-GCM. Provide `SIGNIN
 | `SIGNING_KEY_VERSION` | `v1` | Label of the current key (`hookrelay.signing.key-version`), 1-32 characters from `[A-Za-z0-9_-]`. |
 | `SIGNING_REENCRYPT_ON_STARTUP` | `false` | When `true`, runs the one-shot re-encryption job after startup (`hookrelay.signing.reencrypt-on-startup`): legacy format-1 ciphertexts and ciphertexts under a retired key version are re-encrypted with the current key, in batches of 100, skipping rows locked at that moment. Enable it on one instance after a key rotation (or once after deploying this build, to migrate format-1 rows), check the logged report, then set it back to `false`. |
 
-After a key rotation and a job run, confirm that nothing is left before removing the old key: `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND (signing_secret_format <> 2 OR signing_secret_key_version <> '<current version>')`. Once format-2 rows exist, rolling back to a build older than this change breaks signing for them; roll forward instead. ADR-010 in [`docs/architecture.md`](docs/architecture.md) describes the format, the job and the operator procedure.
+After a key rotation and a job run, confirm that nothing is left before removing the old key: `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM '<current version>')`. Once format-2 rows exist, rolling back to a build older than this change breaks signing for them; roll forward instead. ADR-010 in [`docs/architecture.md`](docs/architecture.md) describes the format, the job and the operator procedure.
 
 ## Receiving webhooks
 

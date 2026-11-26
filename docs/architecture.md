@@ -77,7 +77,7 @@ historical rotation outbox rows into that table. Outbox rows are now constrained
 Previously published rotation messages may already be in a broker queue: drain/quarantine them
 before enabling the opt-in ingestion consumer. A migration cannot retract an already published message.
 
-### Amendment (remediation step R2.3, 2026-11-26): row-bound ciphertexts, re-encryption, keyring
+### Amendment (remediation steps R2.3 and R2.3b, 2026-11-26): row-bound ciphertexts, re-encryption, keyring
 
 Addresses audit findings M-20 (AES-GCM without associated data), M-21 (no re-encryption path,
 undocumented and untested keyring binding) and L-02 (plaintext-keyed HMAC key cache).
@@ -149,28 +149,49 @@ the current key version. It walks `endpoints` in id order (keyset cursor) and co
 transaction per batch:
 
 - `SELECT ... WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND
-  (signing_secret_format <> 2 OR signing_secret_key_version <> <current>) AND id > <cursor>
-  ORDER BY id LIMIT <batch> FOR UPDATE SKIP LOCKED`;
+  (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM <current>) AND
+  id > <cursor> ORDER BY id LIMIT <batch> FOR UPDATE SKIP LOCKED` (`IS DISTINCT FROM`, so a row
+  without a key version is selected whatever its format);
 - per row: decrypt with the stored format and key version and the row's `(project_id, id)`,
   encrypt with the current key, then `UPDATE endpoints SET <ciphertext, nonce, key version,
-  format>, updated_at = now() WHERE id = ? AND project_id = ?`.
+  format>, updated_at = now() WHERE id = ? AND project_id = ? AND deleted_at IS NULL AND
+  <ciphertext, nonce, key version, format> = <the values read>`.
 
 The selection is fleet-wide on purpose (operator job); every `UPDATE` carries the row's
 `project_id`. A batch does no network I/O and locks only `endpoints` rows, so it fits the canonical
 lock order and never waits: rows locked by a concurrent rotation (or by a fan-out foreign-key
-check) are skipped and picked up by the next run. A row that cannot be decrypted (unknown key
-version, failed tag check, malformed values) is counted, logged at WARN with its endpoint id and
-key version only, and left unchanged; the cursor moves past it, so the loop always ends. The loop
-stops after a batch shorter than the batch size. The job is idempotent and resumable, and writes no
-audit row: the plaintext secret does not change, and `endpoint_audit_events.action` only allows
-`SECRET_ROTATED`. It returns
-`Report(scanned, reencrypted, undecryptable, undecryptableEndpointIds)`, with at most 100 ids.
+check) are skipped and picked up by the next run. The row lock keeps other writers out between the
+read and the write; the compare-and-set predicate on the values read is a second fence, so the job
+never overwrites a secret it did not decrypt. The loop stops after a batch shorter than the batch
+size. The job is idempotent and resumable, and writes no audit row: the plaintext secret does not
+change, and `endpoint_audit_events.action` only allows `SECRET_ROTATED`.
+
+Failures are handled per row or per run (remediation step R2.3b):
+
+- A failure while one row is decrypted or encrypted again is confined to that row. This covers an
+  unknown or missing key version (V6 allows a disabled row with a nonce but no key version), a
+  failed tag check, malformed values, a secret that decrypts to a blank value, and any unexpected
+  runtime exception. No SQL has run for the row, so the batch continues without it: the row is
+  counted as undecryptable, logged at WARN with its endpoint id, key version (`<none>` when
+  missing, `<malformed>` when it is not a valid label) and exception class, and left unchanged. The
+  cursor moves past it, so one bad row never blocks the migration of the others.
+- A failed write aborts the PostgreSQL transaction, so the batch cannot continue. The run stops
+  loudly: an ERROR names the endpoint id and the exception class, the batch rolls back as a whole,
+  and the exception propagates. Committed batches stay re-encrypted, and the next run resumes. The
+  same applies if the fenced `UPDATE` matches no row, which the row lock rules out.
+- Exception messages are never logged: decoding, decryption and database messages are not
+  guaranteed free of ciphertext (PostgreSQL's constraint-violation detail quotes the failing row).
+
+It returns `Report(scanned, reencrypted, undecryptable, undecryptableEndpointIds)`. The count is
+exact; the list holds the first 100 undecryptable ids in id order, and the job keeps no more than
+those 100 ids in memory however many rows fail.
 
 `SigningSecretReencryptionRunner` runs the job once after startup, on the startup thread, when
 `hookrelay.signing.reencrypt-on-startup` is `true` (`SIGNING_REENCRYPT_ON_STARTUP`, default `false`).
 It logs the report (WARN when rows were undecryptable) and never fails startup; if the job stops,
-committed batches stay re-encrypted and the next run resumes. There is no scheduled
-re-encryption: it would occupy a scheduler thread and hide operator intent.
+it logs an ERROR with the exception class, committed batches stay re-encrypted and the next run
+resumes. There is no scheduled re-encryption: it would occupy a scheduler thread and hide operator
+intent.
 
 **Operator procedure** (mechanism only; remediation step R8.4 writes the rotation runbook):
 
@@ -181,11 +202,14 @@ re-encryption: it would occupy a scheduler thread and hide operator intent.
    `hookrelay.signing.decryption-keys.v1`. To migrate format-1 rows without a key change, keep
    both settings as they are.
 3. Start one instance with `SIGNING_REENCRYPT_ON_STARTUP=true` and read the report in its log.
+   If the log shows `Signing secret re-encryption stopped at endpoint <id>`, the run stopped on a
+   failed write: fix the cause (usually database availability) and run it again.
 4. Confirm that nothing is left:
    `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL
-   AND (signing_secret_format <> 2 OR signing_secret_key_version <> '<new version>')`.
-   Rows the job skipped because they were locked need another run; undecryptable rows need a
-   secret rotation (`POST /v1/endpoints/{id}/rotate-secret`).
+   AND (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM '<new version>')`.
+   Rows the job skipped because they were locked need another run; undecryptable rows (listed in
+   the WARN lines and the report) need a secret rotation (`POST /v1/endpoints/{id}/rotate-secret`),
+   which also works for a disabled endpoint such as a legacy row without a key version.
 5. Set `SIGNING_REENCRYPT_ON_STARTUP` back to `false`. Only then remove the old key from the
    keyring. Backups taken before the migration still need the old key, as stated above.
 
