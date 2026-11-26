@@ -409,7 +409,48 @@ before.
 
 Sizing. Raising `max-concurrent-claims` raises the worker threads, and `max-connections` must
 follow (rule 4). Each running attempt uses a database connection only for its short start and
-finish transactions; pool sizing against Hikari and Tomcat is remediation step R3.4.
+finish transactions. The database pool is sized against these threads below.
+
+### Database connection budget (remediation step R3.4)
+
+One Hikari pool serves Tomcat request threads, the scheduler loops, the fan-out listeners and the
+delivery workers. Each component reserves connections as follows:
+
+| Component | Threads | Connection use | Connections reserved |
+|---|---|---|---|
+| HTTP requests (Tomcat) | `server.tomcat.threads.max`, `${HTTP_MAX_THREADS:48}` | Up to 3 short statements in the admission filter (key lookup, `last_used_at` write, rate-limit UPSERT), then the handler's transaction | Web floor of 4, plus whatever the background components leave |
+| Scheduler loops | `spring.task.scheduling.pool.size` (4) | One connection at a time per loop (outbox claim and mark, dispatcher claim, housekeeping batches) | 4 |
+| Fan-out listeners | `hookrelay.fanout.concurrency` (2) | One transaction per listener | 2 (0 when `hookrelay.fanout.enabled=false`) |
+| Delivery workers | `hookrelay.delivery.dispatcher.max-concurrent-claims` (16) | Short transactions before and after the HTTP exchange, never during it | `min(max-concurrent-claims, 8)` (0 when the dispatcher is disabled); HTTP time dominates an attempt |
+| Pool | `spring.datasource.hikari.maximum-pool-size`, `${DB_POOL_MAX_SIZE:24}` | | `>= 4 + 2 + 8 + 4 = 18` with every component on |
+
+| Key | Default | Environment variable | Meaning |
+|---|---|---|---|
+| `spring.datasource.hikari.maximum-pool-size` | `24` | `DB_POOL_MAX_SIZE` | Pool size; must cover the budget above |
+| `spring.datasource.hikari.minimum-idle` | `2` | `DB_POOL_MIN_IDLE` | Idle connections kept open |
+| `spring.datasource.hikari.connection-timeout` | `2000` (ms) | `DB_CONNECTION_TIMEOUT_MS` | Longest wait for a pooled connection (Hikari minimum 250 ms) |
+| `server.tomcat.threads.max` | `48` | `HTTP_MAX_THREADS` | Tomcat request threads |
+
+Startup rule (fail fast). `ConnectionBudgetValidator` aborts startup with an
+`IllegalStateException` when `maximum-pool-size < spring.task.scheduling.pool.size +
+fan-out listeners + min(workers, 8) + 4`. The message names the keys and their values only. A
+component that is switched off reserves nothing, so a deployment with fan-out and the dispatcher
+disabled needs 4 + 4 = 8 connections. When `server.tomcat.threads.max` is more than twice the pool,
+startup logs a WARN but continues: those requests can only wait for a connection.
+
+Exhaustion behaviour. A request that gets no connection within `connection-timeout` is answered
+at once with `503 Service Unavailable`, `application/problem+json` detail "Database is temporarily
+unavailable", `Retry-After: 2` and `Cache-Control: no-store`, both from the admission filter and
+from controllers (a `@Transactional` method reports the timeout as
+`CannotCreateTransactionException`, which is mapped only when a pool timeout caused it). Transient
+database failures (query timeouts, lock timeouts, deadlocks) get the same 503. Integrity violations
+and other non-transient failures stay 500. The response never contains SQL, SQL states, host names
+or exception messages. Ingestion durability is unchanged: a 503 means nothing was committed, and the
+client retries. The signing-unavailable 503 now also carries `Retry-After: 5` and `Cache-Control:
+no-store`.
+
+These numbers are starting points for the private beta, not tuned values; the capacity benchmark
+(remediation step R5.4) revisits them. Environment variables change them without a rebuild.
 
 Saturation behaviour. With every worker busy, the poller claims nothing until a worker is free;
 due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant holds at most

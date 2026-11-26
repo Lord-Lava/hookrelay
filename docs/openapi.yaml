@@ -19,7 +19,9 @@ info:
     Errors are RFC 9457 application/problem+json documents with type, title, status,
     detail and timestamp. Client-error details are fixed sentences that do not reflect
     free-form request content (a 404 may name the validated endpoint ID or event type);
-    an unexpected server error returns 500 with a generic detail.
+    an unexpected server error returns 500 with a generic detail. When the database is
+    temporarily unavailable (no pooled connection within the connection timeout, 2 s by
+    default), any operation returns 503 with Retry-After and Cache-Control: no-store at once.
 servers:
   - url: http://localhost:8080
 paths:
@@ -75,6 +77,8 @@ paths:
         '409': { description: Idempotency key reused with different content }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -113,6 +117,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     post:
       summary: Create a webhook endpoint and return its signing secret once
       security:
@@ -142,9 +148,11 @@ paths:
         '409': { description: Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
         '500':
           $ref: '#/components/responses/InternalError'
-        '503': { description: Signing service is not configured }
 
   /v1/endpoints/{endpointId}:
     get:
@@ -171,6 +179,8 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     patch:
       summary: Update an endpoint's URL, description, or enabled state
       security:
@@ -203,6 +213,8 @@ paths:
         '409': { description: Endpoint URL already exists for this project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       summary: Soft-delete an endpoint owned by the authenticated project
       security:
@@ -222,6 +234,8 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints/{endpointId}/enable:
     post:
@@ -243,6 +257,8 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints/{endpointId}/disable:
     post:
@@ -264,6 +280,8 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints/{endpointId}/rotate-secret:
     post:
@@ -293,7 +311,9 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
-        '503': { description: Signing service is not configured }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
 
   /v1/endpoints/{endpointId}/subscriptions/{eventType}:
     put:
@@ -330,6 +350,8 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       summary: Remove an endpoint's subscription to an event type
       security:
@@ -353,6 +375,8 @@ paths:
         '404': { description: Unknown endpoint, subscription, or wrong project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints/{endpointId}/subscriptions:
     get:
@@ -385,6 +409,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
 components:
   securitySchemes:
@@ -414,6 +440,22 @@ components:
             $ref: '#/components/schemas/Problem'
     InternalError:
       description: Unexpected server error. The detail is generic and carries no internal information.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: >-
+        The database is temporarily unavailable (no pooled connection within the configured
+        connection timeout, or a transient database failure); retry after Retry-After seconds.
+        The detail is fixed and carries no internal information.
+      headers:
+        Retry-After:
+          required: true
+          schema: { type: integer, minimum: 1, description: Seconds until retry }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/problem+json:
           schema:

@@ -118,6 +118,13 @@ above (exact match: no trailing slash, no other Actuator path) are served withou
 Every other path answers 401 without a valid `X-Api-Key`, including `/actuator/metrics`, which is
 not exposed and answers 404 with a key.
 
+Database connections and request threads follow a documented budget (Hikari pool
+`DB_POOL_MAX_SIZE`, default 24; `DB_CONNECTION_TIMEOUT_MS`, default 2000; Tomcat threads
+`HTTP_MAX_THREADS`, default 48). Startup fails when the pool cannot cover the background
+components plus a floor for HTTP requests, and a request that gets no connection in time is
+answered with `503` and `Retry-After`. See "Database connection budget" in
+[docs/PHASE_3_DELIVERY_ENGINE.md](docs/PHASE_3_DELIVERY_ENGINE.md) section 8.
+
 The `local` Spring profile seeds a development organization and project and registers the API key from `HOOKRELAY_DEV_API_KEY`. Its value is supplied through `.env`; it is never logged. The sample key is local-only. Do not use it in shared, staging, or production environments.
 
 ## Send your first event
