@@ -77,6 +77,124 @@ historical rotation outbox rows into that table. Outbox rows are now constrained
 Previously published rotation messages may already be in a broker queue: drain/quarantine them
 before enabling the opt-in ingestion consumer. A migration cannot retract an already published message.
 
+### Amendment (remediation step R2.3, 2026-11-26): row-bound ciphertexts, re-encryption, keyring
+
+Addresses audit findings M-20 (AES-GCM without associated data), M-21 (no re-encryption path,
+undocumented and untested keyring binding) and L-02 (plaintext-keyed HMAC key cache).
+
+**Ciphertext format.** `V13__add_signing_secret_format.sql` adds
+`endpoints.signing_secret_format SMALLINT NOT NULL DEFAULT 1` with
+`CHECK (signing_secret_format IN (1, 2))`. Every row that existed before V13 reads as format 1.
+
+- Format 1 (legacy): AES-256-GCM, random 96-bit nonce, 128-bit tag, no additional authenticated
+  data (AAD). A database writer could copy `(ciphertext, nonce, key version)` from one endpoint
+  row to another, and the target endpoint would then sign with the source endpoint's secret.
+- Format 2: the same cipher with this AAD, passed to `Cipher.updateAAD` before `doFinal` on
+  encryption and decryption:
+
+  ```text
+  AAD = ASCII "hookrelay.endpoint.signing-secret"   33 bytes, domain separation
+     || 0x02                                        format byte
+     || project_id    16 bytes: most significant 64 bits, then least significant, big-endian
+     || endpoint_id   16 bytes, same encoding
+                      66 bytes in total
+  ```
+
+Every write produces format 2 under the current key: creation, rotation and the re-encryption
+job. Creation chooses the endpoint id (`UUID.randomUUID()`) before it encrypts and inserts the row
+under that id (`WebhookEndpointRepository.insert`; `save` only updates). Decryption follows the
+stored format: format 2 with the AAD of the row being read, format 1 without AAD, any other value
+fails with `Unsupported ciphertext format`. A format-2 ciphertext copied onto another row, or
+relabelled as format 1, fails the GCM tag check. The key version is not part of the AAD: a wrong
+key already fails the tag. `AesGcmSigningSecretServiceTest` pins the 66-byte AAD for two fixed
+UUIDs as a hex constant generated with `printf` and `xxd`, and decrypts a service ciphertext with
+plain JCE and exactly those bytes.
+
+Residual risk: format-1 rows stay unbound until the job migrates them, and a database writer could
+still plant a format-1 ciphertext taken from an old backup or another row, because format 1 never
+authenticated its row. Pairing the migration with a master-key rotation closes this: once the job
+has moved every row to the new key and the old key leaves the keyring (operator procedure below),
+a planted format-1 ciphertext names a retired key version and no longer decrypts. Without a key
+change, the gap stays open until a later forward migration restricts the CHECK to format 2 and
+removes the legacy decryption path (follow-up with the rotation runbook, remediation step R8.4).
+
+**HMAC key cache removed.** `HmacSha256WebhookSigner` derives the HMAC key from the secret on every
+call and keeps no map keyed by plaintext secrets. The cost is one base64 decode per attempt.
+
+**Keyring injection.** Two forms are supported and proven by `SigningPropertiesBindingTest`:
+
+1. A YAML map in external configuration:
+
+   ```yaml
+   hookrelay:
+     signing:
+       encryption-key: ${SIGNING_ENCRYPTION_KEY:}
+       key-version: ${SIGNING_KEY_VERSION:v1}
+       decryption-keys:
+         v1: ${SIGNING_DECRYPTION_KEY_V1:}
+   ```
+
+2. `SPRING_APPLICATION_JSON` for containers, for example
+   `{"hookrelay":{"signing":{"decryption-keys":{"v1":"<base64 key>"}}}}`.
+
+Entries whose value is blank are dropped, so an unset placeholder such as the one above does not
+fail startup. A retired version equal to `key-version` or outside `[A-Za-z0-9_-]{1,32}` still fails
+startup, and every key must decode to exactly 32 bytes. Relaxed environment-variable names for
+map entries (`HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`) are not a supported form: no test proves
+them, and the map key is derived from the variable name.
+
+**Re-encryption job.** `SigningSecretReencryptionService.reencryptPending(batchSize)` (1 to 500,
+default 100) migrates every nondeleted row that has a nonce and is not in the current format under
+the current key version. It walks `endpoints` in id order (keyset cursor) and commits one
+transaction per batch:
+
+- `SELECT ... WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND
+  (signing_secret_format <> 2 OR signing_secret_key_version <> <current>) AND id > <cursor>
+  ORDER BY id LIMIT <batch> FOR UPDATE SKIP LOCKED`;
+- per row: decrypt with the stored format and key version and the row's `(project_id, id)`,
+  encrypt with the current key, then `UPDATE endpoints SET <ciphertext, nonce, key version,
+  format>, updated_at = now() WHERE id = ? AND project_id = ?`.
+
+The selection is fleet-wide on purpose (operator job); every `UPDATE` carries the row's
+`project_id`. A batch does no network I/O and locks only `endpoints` rows, so it fits the canonical
+lock order and never waits: rows locked by a concurrent rotation (or by a fan-out foreign-key
+check) are skipped and picked up by the next run. A row that cannot be decrypted (unknown key
+version, failed tag check, malformed values) is counted, logged at WARN with its endpoint id and
+key version only, and left unchanged; the cursor moves past it, so the loop always ends. The loop
+stops after a batch shorter than the batch size. The job is idempotent and resumable, and writes no
+audit row: the plaintext secret does not change, and `endpoint_audit_events.action` only allows
+`SECRET_ROTATED`. It returns
+`Report(scanned, reencrypted, undecryptable, undecryptableEndpointIds)`, with at most 100 ids.
+
+`SigningSecretReencryptionRunner` runs the job once after startup, on the startup thread, when
+`hookrelay.signing.reencrypt-on-startup` is `true` (`SIGNING_REENCRYPT_ON_STARTUP`, default `false`).
+It logs the report (WARN when rows were undecryptable) and never fails startup; if the job stops,
+committed batches stay re-encrypted and the next run resumes. There is no scheduled
+re-encryption: it would occupy a scheduler thread and hide operator intent.
+
+**Operator procedure** (mechanism only; remediation step R8.4 writes the rotation runbook):
+
+1. Deploy this build on every instance and verify it. Endpoints created or rotated from now on are
+   format 2.
+2. To rotate the master key, set the new key as `SIGNING_ENCRYPTION_KEY` with a new
+   `SIGNING_KEY_VERSION` (for example `v2`) and keep the old key under
+   `hookrelay.signing.decryption-keys.v1`. To migrate format-1 rows without a key change, keep
+   both settings as they are.
+3. Start one instance with `SIGNING_REENCRYPT_ON_STARTUP=true` and read the report in its log.
+4. Confirm that nothing is left:
+   `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL
+   AND (signing_secret_format <> 2 OR signing_secret_key_version <> '<new version>')`.
+   Rows the job skipped because they were locked need another run; undecryptable rows need a
+   secret rotation (`POST /v1/endpoints/{id}/rotate-secret`).
+5. Set `SIGNING_REENCRYPT_ON_STARTUP` back to `false`. Only then remove the old key from the
+   keyring. Backups taken before the migration still need the old key, as stated above.
+
+**Rollback.** V13 is additive with a default, so the previous build runs against the new schema as
+long as no format-2 row exists. Once any format-2 row exists (an endpoint created or rotated by
+this build, or a job run), the previous build cannot decrypt it, because it passes no AAD, and
+signing fails for that endpoint. From that point roll forward with a fix instead of rolling back:
+deploy, verify, run the job, and stay forward-only.
+
 ## ADR-011: HTTP limits and management exposure
 
 All `/v1/` requests authenticate and consume a project request allowance before their bodies are

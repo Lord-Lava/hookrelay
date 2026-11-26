@@ -256,7 +256,15 @@ Concurrent requests sharing an idempotency key or subscription are resolved to a
 
 ## Signing configuration
 
-Endpoint signing secrets are encrypted at rest with AES-256-GCM. Provide `SIGNING_ENCRYPTION_KEY` (a base64-encoded 32-byte key, e.g. `openssl rand -base64 32`) and `SIGNING_KEY_VERSION` through external configuration; there is no default or hardcoded key. Without it, endpoint creation returns 503. Retain prior key versions under `hookrelay.signing.decryption-keys.<version>` so existing ciphertext stays decryptable; never commit keys to version control.
+Endpoint signing secrets are encrypted at rest with AES-256-GCM. Provide `SIGNING_ENCRYPTION_KEY` (a base64-encoded 32-byte key, e.g. `openssl rand -base64 32`) and `SIGNING_KEY_VERSION` through external configuration; there is no default or hardcoded key. Without it, endpoint creation returns 503. Retain prior key versions under `hookrelay.signing.decryption-keys.<version>` so existing ciphertext stays decryptable; never commit keys to version control. Supply that map as YAML in external configuration or through `SPRING_APPLICATION_JSON` (for example `{"hookrelay":{"signing":{"decryption-keys":{"v1":"<base64 key>"}}}}`); entries with a blank value are ignored. Each ciphertext is bound to its project and endpoint through AES-GCM additional authenticated data (format 2), so a ciphertext copied to another endpoint row does not decrypt; rows written before this change (format 1) keep decrypting until they are re-encrypted.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SIGNING_ENCRYPTION_KEY` | none | Base64-encoded 32-byte AES-256-GCM master key (`hookrelay.signing.encryption-key`). Secret. |
+| `SIGNING_KEY_VERSION` | `v1` | Label of the current key (`hookrelay.signing.key-version`), 1-32 characters from `[A-Za-z0-9_-]`. |
+| `SIGNING_REENCRYPT_ON_STARTUP` | `false` | When `true`, runs the one-shot re-encryption job after startup (`hookrelay.signing.reencrypt-on-startup`): legacy format-1 ciphertexts and ciphertexts under a retired key version are re-encrypted with the current key, in batches of 100, skipping rows locked at that moment. Enable it on one instance after a key rotation (or once after deploying this build, to migrate format-1 rows), check the logged report, then set it back to `false`. |
+
+After a key rotation and a job run, confirm that nothing is left before removing the old key: `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND (signing_secret_format <> 2 OR signing_secret_key_version <> '<current version>')`. Once format-2 rows exist, rolling back to a build older than this change breaks signing for them; roll forward instead. ADR-010 in [`docs/architecture.md`](docs/architecture.md) describes the format, the job and the operator procedure.
 
 ## Receiving webhooks
 
