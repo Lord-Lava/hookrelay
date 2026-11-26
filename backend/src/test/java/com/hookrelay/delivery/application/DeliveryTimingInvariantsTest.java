@@ -47,7 +47,8 @@ class DeliveryTimingInvariantsTest {
     // Given: every record default, and the application.yml scheduler size
     DeliveryTimingInvariants invariants =
         new DeliveryTimingInvariants(
-            new DeliveryDispatcherProperties(null, null, 0, null, null, 0, 0, 0, 0, null, "node-1"),
+            new DeliveryDispatcherProperties(
+                null, null, 0, null, null, 0, 0, 0, 0, null, "node-1", 0, 0),
             new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null),
             scheduling(4));
 
@@ -139,7 +140,7 @@ class DeliveryTimingInvariantsTest {
 
   private static DeliveryDispatcherProperties dispatcher(int maxConcurrentClaims, String lease) {
     return new DeliveryDispatcherProperties(
-        true, null, maxConcurrentClaims, duration(lease), null, 0, 0, 0, 0, null, "node-1");
+        true, null, maxConcurrentClaims, duration(lease), null, 0, 0, 0, 0, null, "node-1", 0, 0);
   }
 
   private static WebhookTransportProperties transport(

@@ -1,10 +1,8 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.delivery.domain.Delivery;
-import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -14,6 +12,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.IntUnaryOperator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -44,6 +43,12 @@ import org.springframework.stereotype.Component;
  * with {@link DeliveryStore#releaseClaim} and {@code WORKER_SATURATED}: due again at once, no
  * attempt consumed.
  *
+ * <p>Housekeeping (audit M-31). Lease recovery and horizon expiry run on their own scheduler
+ * threads in set-based batches ({@link DeliveryStore#recoverExpiredLeases(int)}, {@link
+ * DeliveryStore#expireHorizons(int)}): {@code housekeepingBatchSize} rows per statement, repeated
+ * while a batch is full, at most {@code maxBatchesPerTick} batches per tick. They take no
+ * admission, because they make no network call, and compare times on the database clock only.
+ *
  * <p>Lifecycle (audit L-25). The dispatcher is a {@link SmartLifecycle} in the web server's
  * graceful-shutdown phase. While it is not running, every loop returns at once. Workers are
  * reserved for a claim under the lock that {@link #stop} takes to clear the flag, so a claim either
@@ -59,6 +64,10 @@ public class DeliveryDispatcher implements SmartLifecycle {
 
   /** Reason code of a claim handed back because no worker could take it. */
   static final String WORKER_SATURATED = "WORKER_SATURATED";
+
+  private static final String LEASE_RECOVERY = "Lease recovery";
+
+  private static final String HORIZON_EXPIRY = "Horizon expiry";
 
   private static final Duration DRAIN_HEADROOM = Duration.ofSeconds(1);
 
@@ -155,8 +164,9 @@ public class DeliveryDispatcher implements SmartLifecycle {
   }
 
   /**
-   * Heals missing endpoint control rows, then recovers expired leases and retries them. A failed
-   * heal is logged and does not stop the recovery pass.
+   * Heals missing endpoint control rows, then recovers expired leases in set-based batches (audit
+   * M-31). A failed heal is logged and does not stop the recovery pass. No admission is involved:
+   * recovery makes no network call.
    */
   @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.recovery-interval:5s}")
   public void recoverExpiredLeases() {
@@ -171,59 +181,55 @@ public class DeliveryDispatcher implements SmartLifecycle {
     } catch (RuntimeException e) {
       log.warn("Endpoint dispatch control self-heal failed: {}", e.getMessage(), e);
     }
-
-    Instant now = Instant.now();
-    List<Delivery> expired = deliveryStore.listExpiredLeases(now, properties.maxConcurrentClaims());
-
-    for (Delivery delivery : expired) {
-      if (!running) {
-        return;
-      }
-      if (!tryAcquire(delivery)) {
-        continue;
-      }
-
-      try {
-        deliveryStore.recoverExpired(delivery.projectId(), delivery.id(), delivery.leaseToken());
-        dispatchControl.release(delivery.projectId());
-      } catch (Exception e) {
-        log.warn("Lease recovery for delivery {} failed: {}", delivery.id(), e.getMessage(), e);
-        dispatchControl.release(delivery.projectId());
-      }
-    }
+    runBatches(LEASE_RECOVERY, deliveryStore::recoverExpiredLeases);
   }
 
-  /** Expires queued deliveries whose cycle deadline has passed. */
+  /**
+   * Dead-letters queued deliveries whose cycle deadline has passed, in set-based batches, without
+   * admission (audit M-31).
+   */
   @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.recovery-interval:5s}")
   public void expireHorizon() {
     if (!running) {
       return;
     }
-    Instant now = Instant.now();
-    List<Delivery> expired =
-        deliveryStore.listExpiredDeliveries(now, properties.maxConcurrentClaims());
+    runBatches(HORIZON_EXPIRY, deliveryStore::expireHorizons);
+  }
 
-    for (Delivery delivery : expired) {
-      if (!running) {
-        return;
-      }
-      if (delivery.status() != DeliveryStatus.PENDING
-          && delivery.status() != DeliveryStatus.RETRY_SCHEDULED) {
-        continue;
-      }
+  // ==================== HOUSEKEEPING ====================
 
-      if (!tryAcquire(delivery)) {
-        continue;
-      }
-
+  /**
+   * Runs one housekeeping job in batches of {@code housekeepingBatchSize} rows until a batch is
+   * short, {@code maxBatchesPerTick} batches have run, or the dispatcher stops. A failed batch is
+   * logged and ends the tick; the next tick starts again. Each job has its own scheduler thread, so
+   * a failure or a long tick of one job never delays the other.
+   *
+   * @return the rows processed in this tick
+   */
+  private int runBatches(String job, IntUnaryOperator batch) {
+    int batchSize = properties.housekeepingBatchSize();
+    int total = 0;
+    int batches = 0;
+    int processed = batchSize;
+    while (processed == batchSize && batches < properties.maxBatchesPerTick() && running) {
       try {
-        deliveryStore.expireHorizon(delivery.projectId(), delivery.id());
-        dispatchControl.release(delivery.projectId());
-      } catch (Exception e) {
-        log.warn("Expiration for delivery {} failed: {}", delivery.id(), e.getMessage(), e);
-        dispatchControl.release(delivery.projectId());
+        processed = batch.applyAsInt(batchSize);
+      } catch (RuntimeException e) {
+        log.warn("{} batch failed after {} row(s) this tick: {}", job, total, e.getMessage(), e);
+        return total;
       }
+      batches++;
+      total += processed;
     }
+    if (total > 0) {
+      log.info(
+          "{}: {} delivery row(s) in {} batch(es){}",
+          job,
+          total,
+          batches,
+          processed == batchSize ? "; more remain for the next tick" : "");
+    }
+    return total;
   }
 
   // ==================== DISPATCH ====================
@@ -308,14 +314,6 @@ public class DeliveryDispatcher implements SmartLifecycle {
         drainLock.unlock();
       }
     }
-  }
-
-  /** Housekeeping admission (per project); remediation step R3.3 removes it. */
-  private boolean tryAcquire(Delivery delivery) {
-    return dispatchControl.tryAcquire(
-        delivery.projectId(),
-        properties.maxConcurrentPerProject(),
-        properties.ratePerProjectPerSecond());
   }
 
   // ==================== LIFECYCLE ====================

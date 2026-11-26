@@ -27,8 +27,8 @@ import org.springframework.stereotype.Service;
  *
  * <p>The dispatcher asks for {@link #saturatedProjects} before a claim, passes them to the claim as
  * projects to skip, then calls {@link #acquire} for every claimed delivery and {@link #release}
- * when its attempt ends. Housekeeping still uses {@link #tryAcquire} (until remediation step R3.3
- * removes admission from it).
+ * when its attempt ends. Housekeeping (lease recovery, horizon expiry) takes no admission: it makes
+ * no network call (remediation step R3.3). {@link #tryAcquire} has no production caller since then.
  *
  * <p>Thread safety (audit L-11): the dispatcher's poller acquires while delivery workers release
  * from their own threads, so every read-modify-write runs under one {@link ReentrantLock}. The

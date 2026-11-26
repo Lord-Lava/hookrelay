@@ -6,11 +6,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-/** Pure unit tests for the lease-owner rule of {@link DeliveryDispatcherProperties}. */
+/**
+ * Pure unit tests for the lease-owner rule and the housekeeping batch bounds of {@link
+ * DeliveryDispatcherProperties}.
+ */
 @ExtendWith(MockitoExtension.class)
 class DeliveryDispatcherPropertiesTest {
 
@@ -66,8 +70,47 @@ class DeliveryDispatcherPropertiesTest {
         .hasMessageContaining("hookrelay.delivery.dispatcher.instance-id");
   }
 
+  // ==================== HOUSEKEEPING BATCH TESTS ====================
+
+  @Test
+  void givenUnsetHousekeepingKeys_whenCreated_thenBatchOfFiveHundredAndTwentyBatchesPerTick() {
+    // When
+    DeliveryDispatcherProperties properties = properties("node-1");
+
+    // Then
+    assertThat(properties.housekeepingBatchSize()).isEqualTo(500);
+    assertThat(properties.maxBatchesPerTick()).isEqualTo(20);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"1, 1", "1000, 100", "250, 5"})
+  void givenHousekeepingValuesInBounds_whenCreated_thenKept(int batchSize, int maxBatches) {
+    // When
+    DeliveryDispatcherProperties properties = housekeeping(batchSize, maxBatches);
+
+    // Then
+    assertThat(properties.housekeepingBatchSize()).isEqualTo(batchSize);
+    assertThat(properties.maxBatchesPerTick()).isEqualTo(maxBatches);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"1001, 20", "500, 101"})
+  void givenHousekeepingValueAboveBound_whenCreated_thenRejectedNamingTheKeys(
+      int batchSize, int maxBatches) {
+    // When / Then
+    assertThatThrownBy(() -> housekeeping(batchSize, maxBatches))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("housekeeping-batch-size")
+        .hasMessageContaining("max-batches-per-tick");
+  }
+
+  private static DeliveryDispatcherProperties housekeeping(int batchSize, int maxBatches) {
+    return new DeliveryDispatcherProperties(
+        true, null, 0, null, null, 0, 0, 0, 0, null, "node-1", batchSize, maxBatches);
+  }
+
   private static DeliveryDispatcherProperties properties(String instanceId) {
     return new DeliveryDispatcherProperties(
-        true, null, 0, null, null, 0, 0, 0, 0, null, instanceId);
+        true, null, 0, null, null, 0, 0, 0, 0, null, instanceId, 0, 0);
   }
 }

@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.delivery.repository.DeliveryStore;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Duration;
@@ -21,8 +22,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     runs at once (default 16, at most 1000)
  * @param leaseDuration lease of a claimed delivery (default 60 s); an attempt must end well within
  *     it ({@code DeliveryTimingInvariants})
- * @param recoveryInterval delay between two lease-recovery and two horizon-expiry passes (default 5
- *     s)
+ * @param recoveryInterval delay between two lease-recovery ticks and between two horizon-expiry
+ *     ticks (default 5 s)
  * @param maxConcurrentPerProject attempts one project may have in flight on this instance, and the
  *     most deliveries of one project a single claim returns (default 4); approximate and per
  *     instance
@@ -33,6 +34,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param cycleDeadline unused; removed by remediation step R4.1 (default 24 h)
  * @param instanceId lease owner written to claimed rows, {@code [A-Za-z0-9._:-]{1,80}}; when blank
  *     it defaults to {@code <hostname>-<pid>}, sanitized to that alphabet and length
+ * @param housekeepingBatchSize rows one lease-recovery or horizon-expiry statement processes
+ *     (default 500, at most 1000); a tick runs batches until one is short
+ * @param maxBatchesPerTick most batches one lease-recovery or horizon-expiry tick runs (default 20,
+ *     at most 100), so a tick handles at most {@code housekeepingBatchSize x maxBatchesPerTick}
+ *     rows and the rest waits for the next tick
  */
 @ConfigurationProperties(prefix = "hookrelay.delivery.dispatcher", ignoreUnknownFields = false)
 public record DeliveryDispatcherProperties(
@@ -46,12 +52,16 @@ public record DeliveryDispatcherProperties(
     int retryBaseSeconds,
     int retryMaxSeconds,
     Duration cycleDeadline,
-    String instanceId) {
+    String instanceId,
+    int housekeepingBatchSize,
+    int maxBatchesPerTick) {
 
   /** The alphabet and length {@code DeliveryStore.claim} accepts for a lease owner. */
   static final Pattern INSTANCE_ID = Pattern.compile("[A-Za-z0-9._:-]{1,80}");
 
   private static final int MAX_INSTANCE_ID_LENGTH = 80;
+
+  private static final int MAX_BATCHES_PER_TICK = 100;
 
   public DeliveryDispatcherProperties {
     enabled = enabled == null ? false : enabled;
@@ -65,6 +75,8 @@ public record DeliveryDispatcherProperties(
     retryMaxSeconds = retryMaxSeconds <= 0 ? 3600 : retryMaxSeconds;
     cycleDeadline = cycleDeadline == null ? Duration.ofHours(24) : cycleDeadline;
     instanceId = instanceId == null || instanceId.isBlank() ? defaultInstanceId() : instanceId;
+    housekeepingBatchSize = housekeepingBatchSize <= 0 ? 500 : housekeepingBatchSize;
+    maxBatchesPerTick = maxBatchesPerTick <= 0 ? 20 : maxBatchesPerTick;
 
     if (pollingInterval.isNegative()
         || pollingInterval.isZero()
@@ -91,6 +103,14 @@ public record DeliveryDispatcherProperties(
     }
     if (cycleDeadline.isNegative() || cycleDeadline.isZero()) {
       throw new IllegalArgumentException("Cycle deadline must be positive");
+    }
+    if (housekeepingBatchSize > DeliveryStore.MAX_HOUSEKEEPING_BATCH
+        || maxBatchesPerTick > MAX_BATCHES_PER_TICK) {
+      throw new IllegalArgumentException(
+          "hookrelay.delivery.dispatcher.housekeeping-batch-size must be at most "
+              + DeliveryStore.MAX_HOUSEKEEPING_BATCH
+              + " and max-batches-per-tick at most "
+              + MAX_BATCHES_PER_TICK);
     }
     if (!INSTANCE_ID.matcher(instanceId).matches()) {
       throw new IllegalArgumentException(

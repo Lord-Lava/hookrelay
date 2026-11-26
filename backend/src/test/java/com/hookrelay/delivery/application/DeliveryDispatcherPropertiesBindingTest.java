@@ -60,6 +60,25 @@ class DeliveryDispatcherPropertiesBindingTest {
         });
   }
 
+  // ==================== HOUSEKEEPING KEY TESTS ====================
+
+  @Test
+  void givenHousekeepingKeys_whenBinding_thenBound() {
+    runner
+        .withPropertyValues(
+            "hookrelay.delivery.dispatcher.housekeeping-batch-size=200",
+            "hookrelay.delivery.dispatcher.max-batches-per-tick=7",
+            "hookrelay.delivery.dispatcher.instance-id=node-1")
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+          DeliveryDispatcherProperties properties =
+              context.getBean(DeliveryDispatcherProperties.class);
+          assertThat(properties.housekeepingBatchSize()).isEqualTo(200);
+          assertThat(properties.maxBatchesPerTick()).isEqualTo(7);
+        });
+  }
+
   /**
    * Registered with the runner only. Deliberately not a {@code @Configuration}: contexts built with
    * {@code SpringApplicationBuilder} in other tests scan {@code com.hookrelay} without Spring

@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -18,7 +17,6 @@ import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -28,6 +26,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.ToIntBiFunction;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +34,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -44,10 +44,11 @@ import org.springframework.boot.web.server.context.WebServerApplicationContext;
 /**
  * Pure unit tests for {@link DeliveryDispatcher}: the claim budget, the per-project admission
  * around the batch claim, the hand-off to the worker pool, the {@code WORKER_SATURATED} hand-back,
- * the control-row self-heal on the recovery tick and the stop flag. The executor is a stub: {@link
- * #held} keeps submitted attempts until a test runs them, {@link Runnable#run} runs them inline.
- * Real threads, PostgreSQL and TLS are covered by {@code DeliveryExecutionIsolationIntegrationTest}
- * and {@code DeliveryDispatcherLifecycleIntegrationTest}; claim fairness and exclusivity by {@code
+ * the control-row self-heal on the recovery tick, the bounded housekeeping batches (which take no
+ * admission) and the stop flag. The executor is a stub: {@link #held} keeps submitted attempts
+ * until a test runs them, {@link Runnable#run} runs them inline. Real threads, PostgreSQL and TLS
+ * are covered by {@code DeliveryExecutionIsolationIntegrationTest} and {@code
+ * DeliveryDispatcherLifecycleIntegrationTest}; claim fairness and exclusivity by {@code
  * DeliveryStoreIntegrationTest}.
  */
 @ExtendWith(MockitoExtension.class)
@@ -58,13 +59,17 @@ class DeliveryDispatcherTest {
   private static final Duration DRAIN_TIMEOUT = Duration.ofSeconds(5);
   private static final int PER_PROJECT = 4;
   private static final int RATE_PER_PROJECT = 20;
+  private static final int DEFAULT_BATCH = 500;
+  private static final int SMALL_BATCH = 10;
+  private static final int MAX_BATCHES = 3;
 
   @Mock private DeliveryStore deliveryStore;
   @Mock private DeliveryWorker deliveryWorker;
   @Mock private DispatchControlService dispatchControl;
 
   private final DeliveryDispatcherProperties properties =
-      new DeliveryDispatcherProperties(true, null, 4, LEASE, null, 0, 0, 0, 0, null, INSTANCE_ID);
+      new DeliveryDispatcherProperties(
+          true, null, 4, LEASE, null, 0, 0, 0, 0, null, INSTANCE_ID, 0, 0);
   private final List<Runnable> held = new ArrayList<>();
   private final Executor holding = held::add;
   private final UUID projectId = UUID.randomUUID();
@@ -280,25 +285,107 @@ class DeliveryDispatcherTest {
     // Then
     InOrder order = inOrder(deliveryStore);
     order.verify(deliveryStore).ensureControlRows();
-    order.verify(deliveryStore).listExpiredLeases(any(Instant.class), eq(4));
+    order.verify(deliveryStore).recoverExpiredLeases(DEFAULT_BATCH);
   }
 
   @Test
   void givenControlRowHealFails_whenRecoveryTick_thenExpiredLeaseStillRecovered() {
     // Given
     DeliveryDispatcher dispatcher = started(holding, 4);
-    Delivery expired = claimed(1).getFirst();
     when(deliveryStore.ensureControlRows())
         .thenThrow(new IllegalStateException("database unavailable"));
-    when(deliveryStore.listExpiredLeases(any(Instant.class), eq(4))).thenReturn(List.of(expired));
-    when(dispatchControl.tryAcquire(projectId, PER_PROJECT, RATE_PER_PROJECT)).thenReturn(true);
+    when(deliveryStore.recoverExpiredLeases(DEFAULT_BATCH)).thenReturn(1);
 
     // When
     dispatcher.recoverExpiredLeases();
 
+    // Then: the batch ran, without any admission
+    verify(deliveryStore).recoverExpiredLeases(DEFAULT_BATCH);
+    verifyNoInteractions(dispatchControl);
+  }
+
+  // ==================== HOUSEKEEPING BATCH TESTS ====================
+
+  /** The two housekeeping jobs: the scheduled tick and the store batch it repeats. */
+  enum Housekeeping {
+    LEASE_RECOVERY(DeliveryDispatcher::recoverExpiredLeases, DeliveryStore::recoverExpiredLeases),
+    HORIZON_EXPIRY(DeliveryDispatcher::expireHorizon, DeliveryStore::expireHorizons);
+
+    private final Consumer<DeliveryDispatcher> tick;
+    private final ToIntBiFunction<DeliveryStore, Integer> batch;
+
+    Housekeeping(Consumer<DeliveryDispatcher> tick, ToIntBiFunction<DeliveryStore, Integer> batch) {
+      this.tick = tick;
+      this.batch = batch;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Housekeeping.class)
+  void givenFullBatches_whenHousekeepingTick_thenStopsAtMaxBatchesPerTick(Housekeeping job) {
+    // Given: every batch is full; at most three batches per tick
+    DeliveryDispatcher dispatcher = startedHousekeeping();
+    when(job.batch.applyAsInt(deliveryStore, SMALL_BATCH)).thenReturn(SMALL_BATCH);
+
+    // When
+    job.tick.accept(dispatcher);
+
     // Then
-    verify(deliveryStore).recoverExpired(projectId, expired.id(), expired.leaseToken());
-    verify(dispatchControl).release(projectId);
+    job.batch.applyAsInt(verify(deliveryStore, times(MAX_BATCHES)), SMALL_BATCH);
+    verifyNoInteractions(dispatchControl);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Housekeeping.class)
+  void givenShortBatch_whenHousekeepingTick_thenStopsAfterIt(Housekeeping job) {
+    // Given: one full batch, then a short one
+    DeliveryDispatcher dispatcher = startedHousekeeping();
+    when(job.batch.applyAsInt(deliveryStore, SMALL_BATCH)).thenReturn(SMALL_BATCH, 4);
+
+    // When
+    job.tick.accept(dispatcher);
+
+    // Then
+    job.batch.applyAsInt(verify(deliveryStore, times(2)), SMALL_BATCH);
+    verifyNoInteractions(dispatchControl);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Housekeeping.class)
+  void givenStopRequested_whenHousekeepingTick_thenReturnsEarly(Housekeeping job) {
+    // Given: the dispatcher is stopped while the first (full) batch runs
+    DeliveryDispatcher dispatcher = startedHousekeeping();
+    when(job.batch.applyAsInt(deliveryStore, SMALL_BATCH))
+        .thenAnswer(invocation -> {
+          dispatcher.stop();
+          return SMALL_BATCH;
+        });
+
+    // When
+    job.tick.accept(dispatcher);
+
+    // Then: no further batch after the stop
+    job.batch.applyAsInt(verify(deliveryStore, times(1)), SMALL_BATCH);
+    verifyNoInteractions(dispatchControl);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Housekeeping.class)
+  void givenBatchFails_whenHousekeepingTick_thenTickEndsAndNextTickRetries(Housekeeping job) {
+    // Given: the first batch fails, the retry finds nothing left
+    DeliveryDispatcher dispatcher = startedHousekeeping();
+    when(job.batch.applyAsInt(deliveryStore, SMALL_BATCH))
+        .thenThrow(new IllegalStateException("database unavailable"))
+        .thenReturn(0);
+
+    // When
+    job.tick.accept(dispatcher);
+    job.batch.applyAsInt(verify(deliveryStore, times(1)), SMALL_BATCH);
+    job.tick.accept(dispatcher);
+
+    // Then
+    job.batch.applyAsInt(verify(deliveryStore, times(2)), SMALL_BATCH);
+    verifyNoInteractions(dispatchControl);
   }
 
   // ==================== LIFECYCLE TESTS ====================
@@ -451,6 +538,34 @@ class DeliveryDispatcherTest {
 
   private DeliveryDispatcher started(Executor executor, int poolSize) {
     DeliveryDispatcher dispatcher = dispatcher(executor, poolSize);
+    dispatcher.start();
+    return dispatcher;
+  }
+
+  /** A started dispatcher with batches of {@value #SMALL_BATCH}, {@value #MAX_BATCHES} per tick. */
+  private DeliveryDispatcher startedHousekeeping() {
+    DeliveryDispatcher dispatcher =
+        new DeliveryDispatcher(
+            deliveryStore,
+            deliveryWorker,
+            dispatchControl,
+            new DeliveryDispatcherProperties(
+                true,
+                null,
+                4,
+                LEASE,
+                null,
+                0,
+                0,
+                0,
+                0,
+                null,
+                INSTANCE_ID,
+                SMALL_BATCH,
+                MAX_BATCHES),
+            holding,
+            4,
+            DRAIN_TIMEOUT);
     dispatcher.start();
     return dispatcher;
   }

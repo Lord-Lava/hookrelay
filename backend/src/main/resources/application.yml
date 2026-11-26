@@ -109,8 +109,14 @@ hookrelay:
       # Lease of a claimed delivery (1 s to 5 min, whole seconds). Must be at least
       # transport connect-timeout + handshake-timeout + total-timeout + 5 s.
       lease-duration: 60s
-      # Delay between two lease-recovery passes and between two horizon-expiry passes.
+      # Delay between two lease-recovery ticks and between two horizon-expiry ticks.
       recovery-interval: 5s
+      # Housekeeping (lease recovery, horizon expiry) runs set-based batches without admission:
+      # rows per statement (1 to 1000), repeated while a batch is full, at most
+      # max-batches-per-tick batches per tick (1 to 100). The defaults bound a tick to 10,000 rows
+      # per job; housekeeping-batch-size: 1 degrades to per-row processing without a redeploy.
+      housekeeping-batch-size: 500
+      max-batches-per-tick: 20
       # Per-project admission of this instance (in memory, approximate; several instances together
       # can exceed it). A claim returns at most max-concurrent-per-project deliveries of one
       # project, and a project at either limit is skipped by the next claim.

@@ -3,12 +3,23 @@ package com.hookrelay.delivery.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.mockito.Mockito.mock;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.hookrelay.delivery.application.DeliveryDispatcher;
+import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
+import com.hookrelay.delivery.application.DeliveryWorker;
+import com.hookrelay.delivery.application.DispatchControlService;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryPolicy;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.testsupport.concurrency.Races;
+import com.hookrelay.testsupport.time.MutableClock;
+import com.hookrelay.testsupport.time.Poll;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -26,21 +37,29 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestReporter;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.context.LifecycleProperties;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.support.SqlArrayValue;
 
 class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   private FanoutStore fanouts;
@@ -457,6 +476,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(deliveries.expireHorizon(project, d.id())).isFalse();
     assertThat(deliveries.find(project, d.id()).orElseThrow().status())
         .isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(deliveries.find(project, d.id()).orElseThrow().lastErrorCode())
+        .isEqualTo("ENDPOINT_DISABLED_HORIZON_EXPIRED");
     assertThat(deliveries.attempts(project, d.id(), 100, 0)).isEmpty();
   }
 
@@ -895,9 +916,9 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     assertThat(row.lastErrorCode()).isEqualTo("SIGNING_UNAVAILABLE");
     assertThat(row.attemptCount()).isZero();
-    assertThat(deliveries.listExpiredLeases(Instant.now().plus(Duration.ofHours(1)), 100))
-        .extracting(Delivery::id)
-        .doesNotContain(claimed.id());
+    assertThat(row.leaseExpiresAt()).isNull();
+    assertThat(deliveries.recoverExpiredLeases(500)).isZero();
+    assertThat(deliveries.find(project, claimed.id()).orElseThrow()).isEqualTo(row);
     assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
     assertThat(
             deliveries.releasePreflightFailure(
@@ -1403,7 +1424,9 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     RELEASE_PREFLIGHT_FAILURE,
     RELEASE_CLAIM,
     CANCEL,
-    EXPIRE_HORIZON
+    EXPIRE_HORIZON,
+    RECOVER_EXPIRED_LEASES_BATCH,
+    EXPIRE_HORIZONS_BATCH
   }
 
   @ParameterizedTest
@@ -1549,6 +1572,881 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     }
   }
 
+  // ==================== LEASE RECOVERY BATCH TESTS ====================
+
+  @Test
+  void
+      givenThousandExpiredLeases_whenRecoverExpiredLeasesLoop_thenAllRecoveredWithinThreeBatchesAndNoAdmission()
+          throws Exception {
+    // Given: 1,000 crashed IN_PROGRESS deliveries with STARTED attempts on 50 endpoints of two
+    // projects; 200 of them (10 endpoints) have used their last attempt
+    seedExpiredLeases(project, 25, 20, 5);
+    seedExpiredLeases(foreignProject, 25, 20, 5);
+    assertThat(countWhere("status='IN_PROGRESS' AND lease_expires_at < clock_timestamp()"))
+        .isEqualTo(1000);
+    DispatchControlService admission =
+        new DispatchControlService(new MutableClock(Instant.parse("2026-11-26T00:00:00Z")));
+    Instant tickStart = databaseNow();
+
+    // When: one lease-recovery tick of a dispatcher with the production defaults
+    try (ThreadPoolExecutor workers = singleWorkerPool()) {
+      DeliveryDispatcher dispatcher =
+          new DeliveryDispatcher(
+              deliveries,
+              mock(DeliveryWorker.class),
+              admission,
+              defaultDispatcherProperties(),
+              workers,
+              new LifecycleProperties());
+      dispatcher.start();
+      dispatcher.recoverExpiredLeases();
+    }
+    Instant tickEnd = databaseNow();
+
+    // Then: nothing is left in flight, each row got its cycle-relative target
+    assertThat(countWhere("status='IN_PROGRESS'")).as("left in flight").isZero();
+    assertThat(countWhere("status='RETRY_SCHEDULED' AND last_error_code='LEASE_EXPIRED'"))
+        .isEqualTo(800);
+    assertThat(countWhere("status='DEAD_LETTERED' AND last_error_code='LEASE_EXPIRED'"))
+        .isEqualTo(200);
+    assertThat(countWhere("lease_owner IS NOT NULL OR lease_token IS NOT NULL")).isZero();
+    // nextAttemptAt(2): equal jitter over [10 s, 20 s], never after the cycle deadline
+    assertThat(
+            countWhere(
+                "status='RETRY_SCHEDULED' AND next_attempt_at BETWEEN ? AND ?"
+                    + " AND next_attempt_at <= cycle_deadline",
+                Timestamp.from(tickStart.plusSeconds(10)),
+                Timestamp.from(tickEnd.plusSeconds(20))))
+        .isEqualTo(800);
+    assertThat(
+            countWhere(
+                "status='DEAD_LETTERED' AND terminal_at IS NOT NULL AND next_attempt_at IS NULL"))
+        .isEqualTo(200);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM delivery_cycles c JOIN deliveries d
+                  ON d.project_id=c.project_id AND d.id=c.delivery_id AND d.cycle_number=c.cycle_number
+                WHERE d.status='DEAD_LETTERED' AND c.terminal_status='DEAD_LETTERED'
+                  AND c.terminal_at=d.terminal_at
+                """,
+                Integer.class))
+        .as("closed cycles of dead-lettered rows")
+        .isEqualTo(200);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM delivery_cycles WHERE terminal_status IS NOT NULL",
+                Integer.class))
+        .isEqualTo(200);
+    // every STARTED attempt became UNKNOWN/LEASE_EXPIRED; no attempt row was added
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM delivery_attempts
+                WHERE outcome='UNKNOWN' AND error_code='LEASE_EXPIRED' AND completed_at IS NOT NULL
+                """,
+                Integer.class))
+        .isEqualTo(1000);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM delivery_attempts", Integer.class))
+        .isEqualTo(1000);
+    // two set-based transactions of 500 rows each (the third, empty batch ended the loop)
+    assertThat(
+            jdbc.queryForList(
+                "SELECT count(*) FROM deliveries GROUP BY xmin::text ORDER BY 1", Integer.class))
+        .as("rows per recovery transaction")
+        .containsExactly(500, 500);
+    // housekeeping neither asked for nor recorded admission
+    assertThat(admission.saturatedProjects(1, 1)).isEmpty();
+    assertThat(admission.projectActiveClaims(project)).isZero();
+  }
+
+  @Test
+  void
+      givenExpiredLeaseWithStartedAttempt_whenRecoverBatch_thenRescheduledCycleRelativeWithinDeadline() {
+    // Given: a replayed delivery in cycle 1 (attempt 10 overall, attempt 2 of the cycle) whose
+    // worker crashed during the attempt; attempt 9 of the same cycle already failed
+    UUID oldToken = UUID.randomUUID();
+    UUID token = UUID.randomUUID();
+    Delivery d = create();
+    seedReplayCycleInProgress(d.id(), oldToken, token);
+    Map<String, Object> earlierAttempt = attemptRow(d.id(), 9);
+    Instant before = databaseNow();
+
+    // When
+    int recovered = deliveries.recoverExpiredLeases(500);
+    Instant after = databaseNow();
+
+    // Then: rescheduled for attempt 3 of the cycle, nextAttemptAt(3) = [20 s, 40 s], not for
+    // attempt 11 overall ([30 min, 1 h])
+    assertThat(recovered).isEqualTo(1);
+    Delivery row = deliveries.find(project, d.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo("LEASE_EXPIRED");
+    assertThat(row.nextAttemptAt())
+        .isBetween(before.plusSeconds(20), after.plusSeconds(40))
+        .isBefore(row.cycleDeadline());
+    assertThat(row.leaseOwner()).isNull();
+    assertThat(row.leaseToken()).isNull();
+    assertThat(row.leaseExpiresAt()).isNull();
+    assertThat(row.terminalAt()).isNull();
+    assertThat(row.cycleNumber()).isEqualTo(1);
+    assertThat(row.attemptCount()).isEqualTo(10);
+    assertThat(row.cycleAttemptCount()).isEqualTo(2);
+    // only the crashed attempt changed; the earlier, completed attempt kept its result
+    assertThat(attemptRow(d.id(), 9)).isEqualTo(earlierAttempt);
+    var attempts = deliveries.attempts(project, d.id(), 100, 0);
+    assertThat(attempts).hasSize(2);
+    assertThat(attempts.get(1).attemptNumber()).isEqualTo(10);
+    assertThat(attempts.get(1).outcome()).isEqualTo(AttemptOutcome.UNKNOWN);
+    assertThat(attempts.get(1).errorCode()).isEqualTo("LEASE_EXPIRED");
+    assertThat(attempts.get(1).completedAt()).isNotNull();
+    assertThat(attempts.get(1).httpStatus()).isNull();
+    var cycles = deliveries.cycles(project, d.id(), 100, 0);
+    assertThat(cycles)
+        .extracting(c -> c.terminalStatus())
+        .containsExactly(DeliveryStatus.DEAD_LETTERED, null);
+  }
+
+  @Test
+  void
+      givenExpiredLeaseAtAttemptBudget_whenRecoverBatch_thenDeadLetteredLeaseExpiredAndCycleClosed() {
+    // Given: the cycle's only attempt was started, then the worker's lease expired
+    fanouts.create(
+        project, event, List.of(endpoint), body, new DeliveryPolicy("v1", 1, Duration.ofHours(24)));
+    Delivery claimed = claim(deliveries.list(project, 100, 0).getFirst().id());
+    var attempt =
+        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    expireLease(claimed.id());
+
+    // When
+    int recovered = deliveries.recoverExpiredLeases(500);
+
+    // Then
+    assertThat(recovered).isEqualTo(1);
+    Delivery dead = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(dead.status()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(dead.lastErrorCode()).isEqualTo("LEASE_EXPIRED");
+    assertThat(dead.cycleAttemptCount()).isEqualTo(dead.maxAttempts()).isEqualTo(1);
+    assertThat(dead.terminalAt()).isNotNull();
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(dead.leaseToken()).isNull();
+    assertThat(deliveries.cycles(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(cycle -> {
+          assertThat(cycle.terminalStatus()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+          assertThat(cycle.terminalAt()).isEqualTo(dead.terminalAt());
+        });
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(only -> {
+          assertThat(only.id()).isEqualTo(attempt.id());
+          assertThat(only.outcome()).isEqualTo(AttemptOutcome.UNKNOWN);
+          assertThat(only.errorCode()).isEqualTo("LEASE_EXPIRED");
+        });
+    assertThat(deliveries.claim(project, claimed.id(), "next", LEASE)).isEmpty();
+    assertThat(deliveries.recoverExpiredLeases(500)).isZero();
+  }
+
+  @Test
+  void givenRowLockedByFinishingWorker_whenRecoverBatch_thenSkippedAndRecoveredNextTick()
+      throws Exception {
+    // Given: two crashed attempts on two endpoints; a worker transaction holds the first row
+    List<UUID> endpointIds = endpoints(project, 2);
+    List<UUID> ids = fanOut(project, endpointIds);
+    List<Delivery> claimed = new ArrayList<>();
+    for (UUID id : ids) {
+      Delivery delivery = claim(id);
+      deliveries.startAttempt(project, id, delivery.leaseToken()).orElseThrow();
+      expireLease(id);
+      claimed.add(delivery);
+    }
+    int whileLocked;
+    try (Connection holder = source.getConnection()) {
+      holder.setAutoCommit(false);
+      try (PreparedStatement lock =
+          holder.prepareStatement(
+              "SELECT id FROM deliveries WHERE project_id=? AND id=? FOR UPDATE")) {
+        lock.setObject(1, project);
+        lock.setObject(2, ids.get(0));
+        try (ResultSet locked = lock.executeQuery()) {
+          assertThat(locked.next()).as("delivery row locked").isTrue();
+        }
+      }
+
+      // When: the batch must skip the held row, not wait for it
+      whileLocked =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(2), () -> deliveries.recoverExpiredLeases(500));
+      assertThat(deliveries.find(project, ids.get(0)).orElseThrow().status())
+          .isEqualTo(DeliveryStatus.IN_PROGRESS);
+      holder.commit();
+    }
+
+    // Then: the free row was recovered; the held one is recovered by the next batch
+    assertThat(whileLocked).isEqualTo(1);
+    assertThat(deliveries.find(project, ids.get(1)).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(deliveries.attempts(project, ids.get(0), 100, 0).getFirst().outcome())
+        .isEqualTo(AttemptOutcome.STARTED);
+    assertThat(deliveries.recoverExpiredLeases(500)).isEqualTo(1);
+    Delivery recovered = deliveries.find(project, ids.get(0)).orElseThrow();
+    assertThat(recovered.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(recovered.lastErrorCode()).isEqualTo("LEASE_EXPIRED");
+    assertThat(deliveries.attempts(project, ids.get(0), 100, 0).getFirst().outcome())
+        .isEqualTo(AttemptOutcome.UNKNOWN);
+    assertThat(claimed).hasSize(2);
+  }
+
+  @Test
+  void givenUnexpiredLease_whenRecoverBatch_thenRowAndAttemptUntouched() {
+    // Given: a worker inside its lease, attempt started
+    Delivery claimed = claim(create().id());
+    deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    int recovered = deliveries.recoverExpiredLeases(500);
+
+    // Then
+    assertThat(recovered).isZero();
+    assertThat(row(claimed.id())).isEqualTo(before);
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0).getFirst().outcome())
+        .isEqualTo(AttemptOutcome.STARTED);
+  }
+
+  @Test
+  void givenRecoveryAndFinishAttemptRacing_whenBoth_thenExactlyOneOutcomePersisted(
+      TestReporter reporter) throws Exception {
+    Map<DeliveryStatus, Integer> outcomes = new HashMap<>();
+    for (int round = 0; round < 20; round++) {
+      // Given: a started attempt whose lease expires 0 to 9 ms after now
+      UUID id = fanOut(project, endpoints(project, 1)).getFirst();
+      Delivery claimed = claim(id);
+      var attempt = deliveries.startAttempt(project, id, claimed.leaseToken()).orElseThrow();
+      jdbc.update(
+          """
+          UPDATE deliveries SET lease_expires_at=clock_timestamp() + ? * interval '1 millisecond'
+          WHERE project_id=? AND id=?
+          """,
+          round % 10,
+          project,
+          id);
+      AtomicInteger racer = new AtomicInteger();
+      AtomicReference<Boolean> finished = new AtomicReference<>();
+      AtomicInteger recovered = new AtomicInteger();
+
+      // When: the worker reports success while the recovery batch runs
+      Races.race(
+          2,
+          () -> {
+            if (racer.getAndIncrement() == 0) {
+              finished.set(
+                  deliveries.finishAttempt(
+                      project,
+                      id,
+                      claimed.leaseToken(),
+                      attempt.id(),
+                      AttemptOutcome.SUCCEEDED,
+                      204,
+                      5,
+                      null,
+                      null));
+            } else {
+              recovered.addAndGet(deliveries.recoverExpiredLeases(500));
+            }
+            return null;
+          });
+      if (!finished.get() && recovered.get() == 0) {
+        // the worker was fenced while recovery skipped its locked row: the next tick recovers it
+        Poll.until(
+            Duration.ofSeconds(2), Duration.ofMillis(5), "lease expired", () -> leaseExpired(id));
+        recovered.addAndGet(deliveries.recoverExpiredLeases(500));
+      }
+
+      // Then: exactly one of the two outcomes, with a matching attempt and one attempt row
+      Delivery row = deliveries.find(project, id).orElseThrow();
+      var attempts = deliveries.attempts(project, id, 100, 0);
+      assertThat(attempts).as("round %d", round).hasSize(1);
+      if (row.status() == DeliveryStatus.DELIVERED) {
+        assertThat(finished.get()).as("round %d", round).isTrue();
+        assertThat(recovered.get()).as("round %d", round).isZero();
+        assertThat(attempts.getFirst().outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
+        assertThat(attempts.getFirst().httpStatus()).isEqualTo(204);
+        assertThat(row.lastErrorCode()).isNull();
+      } else {
+        assertThat(row.status()).as("round %d", round).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+        assertThat(finished.get()).as("round %d", round).isFalse();
+        assertThat(recovered.get()).as("round %d", round).isEqualTo(1);
+        assertThat(attempts.getFirst().outcome()).isEqualTo(AttemptOutcome.UNKNOWN);
+        assertThat(attempts.getFirst().errorCode()).isEqualTo("LEASE_EXPIRED");
+        assertThat(row.lastErrorCode()).isEqualTo("LEASE_EXPIRED");
+      }
+      assertThat(row.leaseToken()).isNull();
+      outcomes.merge(row.status(), 1, Integer::sum);
+    }
+    reporter.publishEntry("outcomes over 20 rounds", outcomes.toString());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1001})
+  void givenOutOfRangeBatch_whenRecoverOrExpire_thenRejectedWithoutChanges(int batch) {
+    // Given
+    Delivery claimed = claim(create().id());
+    expireLease(claimed.id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When / Then
+    assertThatThrownBy(() -> deliveries.recoverExpiredLeases(batch))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> deliveries.expireHorizons(batch))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(row(claimed.id())).isEqualTo(before);
+  }
+
+  // ==================== HORIZON EXPIRY BATCH TESTS ====================
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "enabled | UPDATE endpoints SET enabled=true WHERE project_id=? AND id=? | RETRY_HORIZON_EXPIRED",
+        "disabled | UPDATE endpoints SET enabled=false WHERE project_id=? AND id=?"
+            + " | ENDPOINT_DISABLED_HORIZON_EXPIRED",
+        "deleted | UPDATE endpoints SET deleted_at=clock_timestamp() WHERE project_id=? AND id=?"
+            + " | ENDPOINT_DELETED",
+        "disabled and deleted | UPDATE endpoints SET enabled=false, deleted_at=clock_timestamp()"
+            + " WHERE project_id=? AND id=? | ENDPOINT_DELETED"
+      })
+  void givenEnabledDisabledAndDeletedEndpointsPastDeadline_whenExpireHorizons_thenReasonsDistinct(
+      String state, String change, String expectedReason) {
+    // Given
+    Delivery d = create();
+    pastDeadline(d.id());
+    jdbc.update(change, project, endpoint);
+
+    // When
+    int expired = deliveries.expireHorizons(500);
+
+    // Then
+    assertThat(expired).isEqualTo(1);
+    assertExpired(d.id(), expectedReason);
+    assertThat(deliveries.expireHorizons(500)).isZero();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "enabled | UPDATE endpoints SET enabled=true WHERE project_id=? AND id=? | RETRY_HORIZON_EXPIRED",
+        "disabled | UPDATE endpoints SET enabled=false WHERE project_id=? AND id=?"
+            + " | ENDPOINT_DISABLED_HORIZON_EXPIRED",
+        "deleted | UPDATE endpoints SET deleted_at=clock_timestamp() WHERE project_id=? AND id=?"
+            + " | ENDPOINT_DELETED"
+      })
+  void givenEndpointStatePastDeadline_whenExpireHorizonSingleRow_thenSameReasonAsBatch(
+      String state, String change, String expectedReason) {
+    // Given
+    Delivery d = create();
+    pastDeadline(d.id());
+    jdbc.update(change, project, endpoint);
+
+    // When
+    boolean expired = deliveries.expireHorizon(project, d.id());
+
+    // Then
+    assertThat(expired).isTrue();
+    assertExpired(d.id(), expectedReason);
+  }
+
+  @Test
+  void
+      givenTwelveHundredExpiredQueuedRows_whenExpireHorizonsLoop_thenThreeBatchesAndAllDeadLettered() {
+    // Given: 1,200 queued rows past their deadline on 40 endpoints of two projects, plus 60 rows
+    // whose deadline has not passed
+    seedQueued(project, 20, 30, "- interval '1 hour'");
+    seedQueued(foreignProject, 20, 30, "- interval '1 hour'");
+    seedQueued(foreignProject, 2, 30, "+ interval '1 hour'");
+    assertThat(countWhere("status IN ('PENDING','RETRY_SCHEDULED')")).isEqualTo(1260);
+
+    // When: batches of 500 until one is short
+    List<Integer> batches = new ArrayList<>();
+    int expired;
+    do {
+      expired = deliveries.expireHorizons(500);
+      batches.add(expired);
+    } while (expired == 500);
+
+    // Then
+    assertThat(batches).containsExactly(500, 500, 200);
+    assertThat(countWhere("status='DEAD_LETTERED' AND last_error_code='RETRY_HORIZON_EXPIRED'"))
+        .isEqualTo(1200);
+    assertThat(
+            countWhere(
+                "status='DEAD_LETTERED' AND terminal_at IS NOT NULL AND next_attempt_at IS NULL"))
+        .isEqualTo(1200);
+    assertThat(
+            countWhere(
+                "status IN ('PENDING','RETRY_SCHEDULED') AND cycle_deadline > clock_timestamp()"))
+        .as("rows inside their deadline")
+        .isEqualTo(60);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM delivery_cycles c JOIN deliveries d
+                  ON d.project_id=c.project_id AND d.id=c.delivery_id AND d.cycle_number=c.cycle_number
+                WHERE d.status='DEAD_LETTERED' AND c.terminal_status='DEAD_LETTERED'
+                  AND c.terminal_at=d.terminal_at
+                """,
+                Integer.class))
+        .isEqualTo(1200);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM delivery_attempts", Integer.class))
+        .isZero();
+  }
+
+  @Test
+  void givenInProgressRowPastDeadline_whenExpireHorizons_thenUntouched() {
+    // Given: a claimed delivery whose cycle deadline passed while its lease is still valid
+    Delivery claimed = claim(create().id());
+    deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    jdbc.update(
+        """
+        UPDATE deliveries SET cycle_started_at=clock_timestamp()-interval '2 hours',
+          cycle_deadline=clock_timestamp()-interval '1 second'
+        WHERE project_id=? AND id=?
+        """,
+        project,
+        claimed.id());
+    Map<String, Object> before = row(claimed.id());
+
+    // When
+    int expired = deliveries.expireHorizons(500);
+
+    // Then: lease recovery, not horizon expiry, owns IN_PROGRESS rows
+    assertThat(expired).isZero();
+    assertThat(row(claimed.id())).isEqualTo(before);
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0).getFirst().outcome())
+        .isEqualTo(AttemptOutcome.STARTED);
+  }
+
+  // ==================== CLOCK SKEW TESTS ====================
+
+  @Test
+  void givenJvmClockBehindDatabase_whenFinishAttemptRetryable_thenDueTimeClampedNotThrown() {
+    // Given: a started attempt and a retry time from a JVM clock 8 s behind PostgreSQL
+    Delivery claimed = claim(create().id());
+    var attempt =
+        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    Instant before = databaseNow();
+    Instant retryAt = before.minusSeconds(8);
+    ListAppender<ILoggingEvent> logs = captureStoreLogs();
+
+    // When
+    boolean finished;
+    try {
+      finished =
+          deliveries.finishAttempt(
+              project,
+              claimed.id(),
+              claimed.leaseToken(),
+              attempt.id(),
+              AttemptOutcome.RETRYABLE_FAILURE,
+              503,
+              10,
+              "HTTP_5XX",
+              retryAt);
+    } finally {
+      releaseStoreLogs(logs);
+    }
+    Instant after = databaseNow();
+
+    // Then: rescheduled at the database clock, the skew logged at WARN
+    assertThat(finished).isTrue();
+    Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo("HTTP_5XX");
+    assertThat(row.nextAttemptAt()).isBetween(before, after);
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(only -> assertThat(only.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE));
+    assertThat(logs.list)
+        .filteredOn(event -> event.getLevel() == Level.WARN)
+        .singleElement()
+        .satisfies(event ->
+            assertThat(event.getFormattedMessage())
+                .contains("delivery.clock_skew")
+                .containsPattern("skewMs=8\\d{3}\\b")
+                .contains("deliveryId=" + claimed.id()));
+  }
+
+  @Test
+  void givenSmallClockSkew_whenFinishAttemptRetryable_thenClampedWithoutWarning() {
+    // Given: a retry time one second behind the database clock
+    Delivery claimed = claim(create().id());
+    var attempt =
+        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    Instant before = databaseNow();
+    ListAppender<ILoggingEvent> logs = captureStoreLogs();
+
+    // When
+    boolean finished;
+    try {
+      finished =
+          deliveries.finishAttempt(
+              project,
+              claimed.id(),
+              claimed.leaseToken(),
+              attempt.id(),
+              AttemptOutcome.RETRYABLE_FAILURE,
+              503,
+              10,
+              "HTTP_5XX",
+              before.minusSeconds(1));
+    } finally {
+      releaseStoreLogs(logs);
+    }
+    Instant after = databaseNow();
+
+    // Then
+    assertThat(finished).isTrue();
+    assertThat(deliveries.find(project, claimed.id()).orElseThrow().nextAttemptAt())
+        .isBetween(before, after);
+    assertThat(logs.list).noneMatch(event -> event.getLevel() == Level.WARN);
+  }
+
+  @Test
+  void givenJvmClockBehindDatabase_whenPreflightReleaseRetryable_thenDueTimeClampedNotThrown() {
+    // Given: the worker's 60 s preflight retry time, computed by a JVM clock 90 s behind
+    Delivery claimed = claim(create().id());
+    Instant before = databaseNow();
+
+    // When
+    boolean released =
+        deliveries.releasePreflightFailure(
+            project,
+            claimed.id(),
+            claimed.leaseToken(),
+            "SIGNING_UNAVAILABLE",
+            before.minusSeconds(30));
+    Instant after = databaseNow();
+
+    // Then
+    assertThat(released).isTrue();
+    Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.nextAttemptAt()).isBetween(before, after);
+  }
+
+  @Test
+  void givenRetryAtAfterDeadline_whenFinishAttempt_thenDeadLettered() {
+    // Given: a retry time one second after the cycle deadline
+    fanouts.create(
+        project, event, List.of(endpoint), body, new DeliveryPolicy("v1", 8, Duration.ofHours(1)));
+    Delivery claimed = claim(deliveries.list(project, 100, 0).getFirst().id());
+    var attempt =
+        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+
+    // When
+    boolean finished =
+        deliveries.finishAttempt(
+            project,
+            claimed.id(),
+            claimed.leaseToken(),
+            attempt.id(),
+            AttemptOutcome.RETRYABLE_FAILURE,
+            503,
+            10,
+            "HTTP_5XX",
+            claimed.cycleDeadline().plusSeconds(1));
+
+    // Then
+    assertThat(finished).isTrue();
+    Delivery dead = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(dead.status()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(dead.lastErrorCode()).isEqualTo("HTTP_5XX");
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(dead.terminalAt()).isNotNull();
+    assertThat(deliveries.cycles(project, claimed.id(), 100, 0).getFirst().terminalStatus())
+        .isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0).getFirst().outcome())
+        .isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+  }
+
+  // ==================== HOUSEKEEPING TEST HELPERS ====================
+
+  /**
+   * Seeds {@code endpointCount x eventCount} crashed deliveries of {@code projectId}: {@code
+   * IN_PROGRESS} under a lease that expired a minute ago, cycle 0 with one {@code STARTED} attempt
+   * and a deadline 23 hours ahead. The first {@code exhaustedEndpoints} endpoints' rows have {@code
+   * max_attempts=1}, so that attempt was their last.
+   */
+  private void seedExpiredLeases(
+      UUID projectId, int endpointCount, int eventCount, int exhaustedEndpoints) {
+    List<UUID> endpointIds = endpoints(projectId, endpointCount);
+    List<UUID> exhausted = endpointIds.subList(0, exhaustedEndpoints);
+    List<UUID> eventIds = new ArrayList<>();
+    tx.executeWithoutResult(status -> {
+      for (int index = 0; index < eventCount; index++) {
+        UUID eventId = UUID.randomUUID();
+        seedEvent(eventId, projectId);
+        eventIds.add(eventId);
+      }
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,lease_owner,lease_token,lease_expires_at,cycle_number,
+            cycle_attempt_count,cycle_started_at,cycle_deadline,policy_version,max_attempts)
+          SELECT gen_random_uuid(), ev.project_id, ev.id, en.id, en.url, 'IN_PROGRESS', 1, NULL,
+            'crashed-node', gen_random_uuid(),
+            clock_timestamp() - interval '1 minute' - random() * interval '1 second', 0, 1,
+            clock_timestamp() - interval '1 hour', clock_timestamp() + interval '23 hours', 'v1',
+            CASE WHEN en.id = ANY(?::uuid[]) THEN 1 ELSE 8 END
+          FROM events ev JOIN endpoints en ON en.project_id = ev.project_id
+          WHERE ev.project_id = ? AND ev.id = ANY(?::uuid[]) AND en.id = ANY(?::uuid[])
+          """,
+          new SqlArrayValue("uuid", exhausted.toArray()),
+          projectId,
+          new SqlArrayValue("uuid", eventIds.toArray()),
+          new SqlArrayValue("uuid", endpointIds.toArray()));
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts)
+          SELECT project_id, id, 0, cycle_started_at, cycle_deadline, policy_version, max_attempts
+          FROM deliveries d WHERE project_id = ? AND NOT EXISTS (
+            SELECT 1 FROM delivery_cycles c WHERE c.project_id = d.project_id AND c.delivery_id = d.id)
+          """,
+          projectId);
+      jdbc.update(
+          """
+          INSERT INTO delivery_attempts(id,project_id,delivery_id,attempt_number,cycle_number,
+            lease_token,started_at,attempted_at,outcome)
+          SELECT gen_random_uuid(), project_id, id, 1, 0, lease_token,
+            clock_timestamp() - interval '2 minutes', clock_timestamp() - interval '2 minutes',
+            'STARTED'
+          FROM deliveries d WHERE project_id = ? AND status = 'IN_PROGRESS' AND NOT EXISTS (
+            SELECT 1 FROM delivery_attempts a WHERE a.project_id = d.project_id AND a.delivery_id = d.id)
+          """,
+          projectId);
+    });
+  }
+
+  /**
+   * Seeds {@code endpointCount x eventCount} queued deliveries of {@code projectId}, half {@code
+   * PENDING} and half {@code RETRY_SCHEDULED}, whose cycle deadline is {@code clock_timestamp()
+   * <deadlineOffset>} (a test constant such as {@code - interval '1 hour'}).
+   */
+  private void seedQueued(
+      UUID projectId, int endpointCount, int eventCount, String deadlineOffset) {
+    List<UUID> endpointIds = endpoints(projectId, endpointCount);
+    List<UUID> eventIds = new ArrayList<>();
+    tx.executeWithoutResult(status -> {
+      for (int index = 0; index < eventCount; index++) {
+        UUID eventId = UUID.randomUUID();
+        seedEvent(eventId, projectId);
+        eventIds.add(eventId);
+      }
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+            cycle_deadline,policy_version,max_attempts)
+          SELECT gen_random_uuid(), ev.project_id, ev.id, en.id, en.url,
+            CASE WHEN random() < 0.5 THEN 'PENDING' ELSE 'RETRY_SCHEDULED' END, 0,
+            clock_timestamp() %1$s - interval '1 minute', 0, 0,
+            clock_timestamp() - interval '25 hours', clock_timestamp() %1$s
+              - random() * interval '1 minute', 'v1', 8
+          FROM events ev JOIN endpoints en ON en.project_id = ev.project_id
+          WHERE ev.project_id = ? AND ev.id = ANY(?::uuid[]) AND en.id = ANY(?::uuid[])
+          """
+              .formatted(deadlineOffset),
+          projectId,
+          new SqlArrayValue("uuid", eventIds.toArray()),
+          new SqlArrayValue("uuid", endpointIds.toArray()));
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts)
+          SELECT project_id, id, 0, cycle_started_at, cycle_deadline, policy_version, max_attempts
+          FROM deliveries d WHERE project_id = ? AND event_id = ANY(?::uuid[])
+          """,
+          projectId,
+          new SqlArrayValue("uuid", eventIds.toArray()));
+    });
+  }
+
+  /**
+   * Turns {@code id} (fresh, cycle 0) into a replayed delivery crashed in cycle 1: cycle 0
+   * dead-lettered with 8 attempts, cycle 1 started 10 minutes ago with a 1 hour deadline, attempt 9
+   * failed under {@code oldToken}, attempt 10 {@code STARTED} under {@code token}, whose lease
+   * expired a second ago.
+   */
+  private void seedReplayCycleInProgress(UUID id, UUID oldToken, UUID token) {
+    UUID apiKey = UUID.randomUUID();
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          "INSERT INTO api_keys(id,project_id,name,key_prefix,key_hash) VALUES (?,?,'replay',?,?)",
+          apiKey,
+          project,
+          "r33" + apiKey.toString().substring(0, 8),
+          "b".repeat(64));
+      jdbc.update(
+          """
+          UPDATE delivery_cycles SET started_at=clock_timestamp()-interval '30 hours',
+            deadline=clock_timestamp()-interval '6 hours', terminal_status='DEAD_LETTERED',
+            terminal_at=clock_timestamp()-interval '6 hours'
+          WHERE project_id=? AND delivery_id=? AND cycle_number=0
+          """,
+          project,
+          id);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts,replay_key,replay_fingerprint,actor_api_key_id,reason)
+          VALUES (?,?,1,clock_timestamp()-interval '10 minutes',clock_timestamp()+interval '1 hour',
+            'v1',8,?,?,?,'manual-replay')
+          """,
+          project,
+          id,
+          "replay-" + id,
+          "c".repeat(64),
+          apiKey);
+      jdbc.update(
+          """
+          UPDATE deliveries SET status='IN_PROGRESS', next_attempt_at=NULL, cycle_number=1,
+            attempt_count=10, cycle_attempt_count=2,
+            cycle_started_at=clock_timestamp()-interval '10 minutes',
+            cycle_deadline=clock_timestamp()+interval '1 hour', lease_owner='crashed-node',
+            lease_token=?, lease_expires_at=clock_timestamp()-interval '1 second'
+          WHERE project_id=? AND id=?
+          """,
+          token,
+          project,
+          id);
+      jdbc.update(
+          """
+          INSERT INTO delivery_attempts(id,project_id,delivery_id,attempt_number,cycle_number,
+            lease_token,started_at,attempted_at,completed_at,outcome,http_status,duration_ms,error_code)
+          VALUES (?,?,?,9,1,?,clock_timestamp()-interval '5 minutes',
+            clock_timestamp()-interval '5 minutes',clock_timestamp()-interval '299 seconds',
+            'RETRYABLE_FAILURE',503,20,'HTTP_5XX')
+          """,
+          UUID.randomUUID(),
+          project,
+          id,
+          oldToken);
+      jdbc.update(
+          """
+          INSERT INTO delivery_attempts(id,project_id,delivery_id,attempt_number,cycle_number,
+            lease_token,started_at,attempted_at,outcome)
+          VALUES (?,?,?,10,1,?,clock_timestamp()-interval '2 minutes',
+            clock_timestamp()-interval '2 minutes','STARTED')
+          """,
+          UUID.randomUUID(),
+          project,
+          id,
+          token);
+    });
+  }
+
+  /** Moves a fresh queued delivery's cycle (row and cycle 0) one hour past its deadline. */
+  private void pastDeadline(UUID id) {
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          """
+          UPDATE deliveries SET cycle_started_at=clock_timestamp()-interval '2 hours',
+          cycle_deadline=clock_timestamp()-interval '1 hour',next_attempt_at=clock_timestamp()-interval '90 minutes'
+          WHERE project_id=? AND id=?
+          """,
+          project,
+          id);
+      jdbc.update(
+          """
+          UPDATE delivery_cycles SET started_at=clock_timestamp()-interval '2 hours',deadline=clock_timestamp()-interval '1 hour'
+          WHERE project_id=? AND delivery_id=?
+          """,
+          project,
+          id);
+    });
+  }
+
+  /** Asserts {@code id} was dead-lettered by horizon expiry with {@code reason}, no attempt. */
+  private void assertExpired(UUID id, String reason) {
+    Delivery dead = deliveries.find(project, id).orElseThrow();
+    assertThat(dead.status()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(dead.lastErrorCode()).isEqualTo(reason);
+    assertThat(dead.terminalAt()).isNotNull();
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(deliveries.attempts(project, id, 100, 0)).isEmpty();
+    assertThat(dead.attemptCount()).isZero();
+    assertThat(deliveries.cycles(project, id, 100, 0))
+        .singleElement()
+        .satisfies(cycle -> {
+          assertThat(cycle.terminalStatus()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+          assertThat(cycle.terminalAt()).isEqualTo(dead.terminalAt());
+        });
+  }
+
+  /** Lets the lease of claimed delivery {@code id} expire a second ago. */
+  private void expireLease(UUID id) {
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
+        project,
+        id);
+  }
+
+  /** True once {@code id} is no longer in flight or its lease has expired by the database clock. */
+  private boolean leaseExpired(UUID id) {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            """
+            SELECT status <> 'IN_PROGRESS' OR lease_expires_at <= clock_timestamp()
+            FROM deliveries WHERE project_id=? AND id=?
+            """,
+            Boolean.class,
+            project,
+            id));
+  }
+
+  private Map<String, Object> attemptRow(UUID deliveryId, int attemptNumber) {
+    return jdbc.queryForMap(
+        "SELECT * FROM delivery_attempts WHERE project_id=? AND delivery_id=? AND attempt_number=?",
+        project,
+        deliveryId,
+        attemptNumber);
+  }
+
+  /** Deliveries of the test schema matching {@code predicate}. */
+  private int countWhere(String predicate, Object... arguments) {
+    return jdbc.queryForObject(
+        "SELECT count(*) FROM deliveries WHERE " + predicate, Integer.class, arguments);
+  }
+
+  /** The dispatcher settings an operator gets without configuring anything but the owner. */
+  private static DeliveryDispatcherProperties defaultDispatcherProperties() {
+    return new Binder(
+            new MapConfigurationPropertySource(
+                Map.of("hookrelay.delivery.dispatcher.instance-id", "housekeeping-node")))
+        .bindOrCreate("hookrelay.delivery.dispatcher", DeliveryDispatcherProperties.class);
+  }
+
+  /** A worker pool the housekeeping tick never uses; the dispatcher only reads its size. */
+  private static ThreadPoolExecutor singleWorkerPool() {
+    return new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1));
+  }
+
+  /** Captures every event of the {@link DeliveryStore} logger until released. */
+  private static ListAppender<ILoggingEvent> captureStoreLogs() {
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    ((Logger) LoggerFactory.getLogger(DeliveryStore.class)).addAppender(appender);
+    return appender;
+  }
+
+  private static void releaseStoreLogs(ListAppender<ILoggingEvent> appender) {
+    ((Logger) LoggerFactory.getLogger(DeliveryStore.class)).detachAppender(appender);
+    appender.stop();
+  }
+
   // ==================== CLAIM TEST HELPERS ====================
 
   /** Inserts {@code count} enabled endpoints of {@code projectId}; returns their ids. */
@@ -1658,6 +2556,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
       });
       return () -> assertThat(deliveries.expireHorizon(project, queued.id())).isTrue();
     }
+    if (mutation == Mutation.EXPIRE_HORIZONS_BATCH) {
+      Delivery queued = create();
+      pastDeadline(queued.id());
+      return () -> assertThat(deliveries.expireHorizons(500)).isEqualTo(1);
+    }
     Delivery claimed = claim(create().id());
     UUID id = claimed.id();
     UUID token = claimed.leaseToken();
@@ -1697,7 +2600,13 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
           () ->
               assertThat(deliveries.releaseClaim(project, id, token, "WORKER_SATURATED")).isTrue();
       case CANCEL -> () -> assertThat(deliveries.cancel(project, id, "CANCELLED")).isTrue();
-      case EXPIRE_HORIZON -> throw new IllegalStateException("handled above");
+      case RECOVER_EXPIRED_LEASES_BATCH -> {
+        deliveries.startAttempt(project, id, token).orElseThrow();
+        expireLease(id);
+        yield () -> assertThat(deliveries.recoverExpiredLeases(500)).isEqualTo(1);
+      }
+      case EXPIRE_HORIZON, EXPIRE_HORIZONS_BATCH ->
+          throw new IllegalStateException("handled above");
     };
   }
 

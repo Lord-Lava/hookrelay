@@ -439,9 +439,9 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
                 project,
                 claimed.id()))
         .isZero();
-    assertThat(deliveries.listExpiredLeases(Instant.now().plus(Duration.ofHours(1)), 100))
-        .extracting(Delivery::id)
-        .doesNotContain(claimed.id());
+    assertThat(deliveries.recoverExpiredLeases(500)).isZero();
+    assertThat(deliveries.find(project, claimed.id()).orElseThrow().status())
+        .isEqualTo(expectedStatus);
     assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
   }
 
