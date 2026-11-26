@@ -3,8 +3,15 @@ package com.hookrelay.security;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.delivery.signing.HmacSha256WebhookSigner;
+import com.hookrelay.delivery.signing.WebhookSigner;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.Base64;
 import java.util.Map;
+import java.util.UUID;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.InitializingBean;
@@ -21,6 +28,15 @@ class AesGcmSigningSecretServiceTest {
                 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20
               });
 
+  /** {@code whsec_} material: standard alphabet, 43 data characters and one padding character. */
+  private static final String STANDARD_SECRET_MATERIAL = "^[A-Za-z0-9+/]{43}=$";
+
+  /**
+   * About one generated secret in four has no {@code +} or {@code /}; 64 samples make a sample
+   * without either character practically impossible (about 1e-38).
+   */
+  private static final int GENERATED_SECRET_SAMPLES = 64;
+
   private SigningSecretService service;
 
   @BeforeEach
@@ -33,6 +49,8 @@ class AesGcmSigningSecretServiceTest {
     return new AesGcmSigningSecretService(keyBase64, "v1");
   }
 
+  // ==================== SECRET GENERATION TESTS ====================
+
   @Test
   void givenSigningService_whenGeneratingSecret_thenHasWhsecPrefix() {
     String secret = service.generateSecret();
@@ -40,12 +58,58 @@ class AesGcmSigningSecretServiceTest {
   }
 
   @Test
-  void givenSigningService_whenGeneratingSecret_thenHas256BitsOfEntropy() {
-    String secret = service.generateSecret();
-    String entropyPart = secret.substring("whsec_".length());
-    assertThat(entropyPart).hasSize(43);
-    byte[] decoded = Base64.getUrlDecoder().decode(entropyPart);
-    assertThat(decoded).hasSize(32);
+  void givenSigningService_whenGeneratingSecret_thenIsStandardBase64WithPaddingDecodingTo32Bytes() {
+    // Given
+    SigningSecretService generator = service;
+
+    // When
+    String secret = generator.generateSecret();
+
+    // Then
+    String material = secret.substring("whsec_".length());
+    assertThat(material).hasSize(44).endsWith("=").matches(STANDARD_SECRET_MATERIAL);
+    assertThat(Base64.getDecoder().decode(material)).hasSize(32);
+  }
+
+  /**
+   * Standard Webhooks libraries strip {@code whsec_} and decode the rest with the standard base64
+   * alphabet only. Every generated secret must verify that way, including those whose encoding
+   * contains {@code +} or {@code /} (the characters that differ from the URL-safe alphabet).
+   */
+  @Test
+  void
+      givenGeneratedSecret_whenSignedWithProductionSigner_thenSignatureVerifiableByIndependentHmac()
+          throws GeneralSecurityException {
+    // Given
+    WebhookSigner signer = new HmacSha256WebhookSigner();
+    UUID deliveryId = UUID.fromString("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    long timestamp = 1735689600L;
+    byte[] body = "{\"eventType\":\"test.created\",\"data\":{}}".getBytes(StandardCharsets.UTF_8);
+    boolean sawAlphabetSpecificCharacter = false;
+
+    for (int i = 0; i < GENERATED_SECRET_SAMPLES; i++) {
+      String secret = service.generateSecret();
+      String material = secret.substring("whsec_".length());
+      sawAlphabetSpecificCharacter |= material.indexOf('+') >= 0 || material.indexOf('/') >= 0;
+
+      // When
+      String signature = signer.sign(deliveryId, timestamp, body, secret);
+
+      // Then
+      assertThat(signature).isEqualTo(independentSignature(material, deliveryId, timestamp, body));
+    }
+    assertThat(sawAlphabetSpecificCharacter)
+        .as("the sample contains secrets with '+' or '/'")
+        .isTrue();
+  }
+
+  private static String independentSignature(
+      String material, UUID deliveryId, long timestamp, byte[] body)
+      throws GeneralSecurityException {
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(Base64.getDecoder().decode(material), "HmacSHA256"));
+    mac.update((deliveryId + "." + timestamp + ".").getBytes(StandardCharsets.UTF_8));
+    return "v1," + Base64.getEncoder().encodeToString(mac.doFinal(body));
   }
 
   @Test
@@ -54,6 +118,8 @@ class AesGcmSigningSecretServiceTest {
     String secret2 = service.generateSecret();
     assertThat(secret1).isNotEqualTo(secret2);
   }
+
+  // ==================== ENCRYPTION TESTS ====================
 
   @Test
   void givenPlaintext_whenEncryptThenDecrypt_thenReturnsOriginalPlaintext() {

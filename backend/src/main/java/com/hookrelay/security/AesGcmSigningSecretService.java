@@ -87,7 +87,7 @@ public class AesGcmSigningSecretService implements SigningSecretService, Initial
   public String generateSecret() {
     byte[] entropy = new byte[SECRET_ENTROPY_BYTES];
     SECURE_RANDOM.nextBytes(entropy);
-    return SECRET_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(entropy);
+    return SECRET_PREFIX + Base64.getEncoder().encodeToString(entropy);
   }
 
   @Override

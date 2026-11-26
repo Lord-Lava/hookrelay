@@ -3,8 +3,12 @@ package com.hookrelay.security;
 public interface SigningSecretService {
 
   /**
-   * Generates a new signing secret with the {@code whsec_} prefix and at least 256 bits of
-   * cryptographically secure randomness.
+   * Generates a new signing secret: {@code whsec_} followed by the standard base64 encoding (RFC
+   * 4648 section 4, with {@code =} padding) of 32 bytes from a cryptographically secure random
+   * generator, 44 characters after the prefix. This is the Standard Webhooks secret convention;
+   * receivers decode the material after the prefix with the standard alphabet to obtain the
+   * HMAC-SHA256 key. Secrets issued before this format (URL-safe alphabet, no padding) remain
+   * verifiable through the signer's dual-alphabet decoder.
    */
   String generateSecret();
 

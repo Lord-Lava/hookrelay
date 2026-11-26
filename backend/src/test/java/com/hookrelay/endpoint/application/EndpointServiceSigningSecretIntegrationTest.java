@@ -106,7 +106,7 @@ class EndpointServiceSigningSecretIntegrationTest extends AbstractHookRelayInteg
 
     assertThat(result.endpoint().id()).isNotNull();
     assertThat(result.signingSecret()).startsWith("whsec_");
-    assertThat(result.signingSecret()).isNotEmpty();
+    assertThat(result.signingSecret()).matches("^whsec_[A-Za-z0-9+/]{43}=$");
   }
 
   @Test

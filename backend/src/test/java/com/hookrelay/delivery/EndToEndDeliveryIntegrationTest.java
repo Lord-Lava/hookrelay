@@ -75,6 +75,7 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
   private static final int SIGNING_KEY_BYTES = 32;
   private static final String HMAC_ALGORITHM = "HmacSHA256";
   private static final String SIGNATURE_FORMAT = "^v1,[A-Za-z0-9+/]{43}=$";
+  private static final String STANDARD_SECRET_MATERIAL = "^[A-Za-z0-9+/]{43}=$";
   private static final String ORDER_DATA = "{\"amount\":\"10.00\",\"currency\":\"EUR\"}";
   private static final InetAddress IPV4_LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
 
@@ -529,17 +530,20 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
   }
 
   /**
-   * Section 4: strip {@code whsec_} and base64-decode the rest. Material that contains {@code -} or
-   * {@code _} is a legacy URL-safe secret, anything else uses the standard alphabet; the rule holds
-   * both before and after secret generation switches to the standard format.
+   * Section 4: strip {@code whsec_} and decode the rest with the standard base64 alphabet only, as
+   * Standard Webhooks libraries do. The endpoints here are created through the service, so their
+   * secrets are newly generated and must be in the standard, padded format; the legacy URL-safe
+   * format is covered by {@code HmacSha256WebhookSignerTest}.
    */
   private static byte[] signingKey(String signingSecret) {
     assertThat(signingSecret.startsWith(SIGNING_SECRET_PREFIX))
         .as("signing secret carries the whsec_ prefix")
         .isTrue();
     String material = signingSecret.substring(SIGNING_SECRET_PREFIX.length());
-    boolean urlSafe = material.indexOf('-') >= 0 || material.indexOf('_') >= 0;
-    byte[] key = (urlSafe ? Base64.getUrlDecoder() : Base64.getDecoder()).decode(material);
+    assertThat(material.matches(STANDARD_SECRET_MATERIAL))
+        .as("signing secret material is standard base64 with padding")
+        .isTrue();
+    byte[] key = Base64.getDecoder().decode(material);
     assertThat(key.length).as("decoded signing key length").isEqualTo(SIGNING_KEY_BYTES);
     return key;
   }
