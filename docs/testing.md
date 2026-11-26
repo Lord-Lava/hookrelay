@@ -138,8 +138,10 @@ query, so several endpoints can get different replies at the same time. `Scripte
 factories cover
 these cases:
 `ok()`, `status(int)`, `retryAfterSeconds(int)`, `redirect(location)`,
-`slowDrip(body, chunk, delay)`, `oversized(bytes)`, `dropConnection()`, and
-`withHeaderDelay(Duration)`.
+`slowDrip(body, chunk, delay)`, `oversized(bytes)`, `dropConnection()`,
+`withHeaderDelay(Duration)`, and `heldUntil(CountDownLatch)`. A held reply is recorded at once and
+answered only after the test counts the latch down (or the receiver closes), so a test can keep a
+request in flight for exactly as long as a scenario needs, without a fixed delay.
 
 ### Registering the receiver as an endpoint (ruling X-01)
 
@@ -164,6 +166,27 @@ the first value of each header (case-insensitive) and the body. `HttpSecurityInt
 uses it for the admission matrix (path parameters, percent-encoded prefixes, `//`, dot segments,
 encoded separators and control characters).
 
+## Execution-layer suite (`delivery.execution`)
+
+Remediation step R3.5 adds scenarios that run one or two complete delivery engines against one
+PostgreSQL schema and the receiver; `docs/PHASE_3_DELIVERY_ENGINE.md` section 10 lists them.
+
+- `AbstractExecutionIntegrationTest` gives every test a fresh schema (migrated to the latest
+  Flyway version), an observer pool, a fresh `TlsReceiver`, a random signing key and an
+  `ExecutionScenario` for seeding through `EndpointService` and `FanoutStore`. Teardown opens
+  every gate the test created, closes the instances, the receiver and the pools, drops the schema
+  and fails the test if the captured output shows an integrity violation.
+- `EngineInstance.start(id, settings, infrastructure)` builds one engine from the production
+  classes with its own pool and `instance-id`. Drive it with `pollOnce()`, `recoverOnce()`,
+  `expireOnce()` or `startPolling(delay)`/`stopPolling()`; each runs on the instance's own
+  `hookrelay-sched-<id>` thread. Store-level steps use `store()`, and `sendAsWorker(delivery)` sends
+  a claimed delivery the way a worker does, on one of the instance's `delivery-worker-N` threads.
+  Claims, completions, hand-backs, exceptions and client-side send threads are recorded.
+- `InvariantSampler.start(jdbc, poolByOwner)` checks INV-1, INV-2, INV-3 and INV-5 every 20 ms and
+  once more on `close()`, which throws the first violation. Use it in `try`-with-resources.
+- Short leases belong in store-level calls only (`store().claimBatch(owner, Duration.ofSeconds(1),
+  ...)`); the instance's dispatcher claims with its configured lease.
+
 ## Concurrency and time helpers
 
 - `Races.race(n, operation)` starts `n` threads behind a `CyclicBarrier`, so all of them are ready
@@ -187,7 +210,7 @@ Gradle task runs them:
 | Task | Runs | Floor |
 |---|---|---|
 | `./gradlew test` | every test except `@Tag(Tags.E2E)` (the fast loop) | at least 250 tests |
-| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 5 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 19 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 
 `./gradlew test` alone does not run the end-to-end suite. Run `./gradlew check` before you report
@@ -201,7 +224,7 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 5). A task that ran fewer tests fails with
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 19). A task that ran fewer tests fails with
   `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
   `./gradlew test --tests 'com.hookrelay.delivery.*'`) waives only the floor for that task; the

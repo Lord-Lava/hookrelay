@@ -681,6 +681,11 @@ stays deferred and is recorded in the V12 header.
   endpoint count grows by orders of magnitude.
 - The dispatcher reserves all free workers before the claim and returns the reservations the
   claim did not use; a stop during the claim still drains the rows it returned.
+- Under contention a claim can take less than it could. Statement 1 ranks a project's oldest heads
+  before statement 2 skips control rows that another claim holds, so of two simultaneous claims
+  the second may get none of the rows the first holds while the project has further idle
+  endpoints. The first claim serves the project in that round and the next poll takes the rest;
+  the R3.5 two-instance scenario measures it (1 to 5 of 238 to 269 polls per run locally).
 - At-least-once delivery is unchanged.
 
 **Alternatives rejected (claiming).** Keeping the project-wide lock and adding the worker pool
@@ -822,3 +827,19 @@ deadline dead-letters; `pg_locks` footprints of both batches. `DeliveryHousekeep
 (EXPLAIN gate; fails when the selection uses `clock_timestamp()`), `DeliveryDispatcherTest`
 (bounded ticks, short batch, stop flag, failed batch, no `DispatchControlService` interaction)
 and the properties tests.
+
+### Addendum: execution-layer verification (R3.5)
+
+The guarantees of this ADR are proven at runtime by the scenarios in
+`backend/src/test/java/com/hookrelay/delivery/execution/` (listed in
+`docs/PHASE_3_DELIVERY_ENGINE.md` sections 7 and 10). Two in-process engine instances, each with
+its own pool, store, worker, admission, worker pool and `instance-id`, run against one PostgreSQL
+schema and the loopback TLS receiver; ruling X-12 accepts this as Gate B evidence because every
+cross-instance guarantee is enforced in PostgreSQL. Interleavings are driven by receiver latches,
+store-level steps with a 1 s lease and bounded polls on the database clock; an invariant sampler
+checks per-endpoint exclusion, bounded in-flight work per instance, one started attempt per
+delivery and attempt accounting every 20 ms. The scenarios cover slow-tenant isolation, the total
+deadline, crashes before and after HTTP, lease expiry during a request (the stale result is
+fenced), two-instance claim exclusivity and fairness over 400 deliveries, a contended control row,
+the graceful drain and outbox progress while every worker is busy. Receiver duplicates are
+exactly the deliveries with an `UNKNOWN` attempt. Two separate JVMs are left to R7.3 and R9.2.

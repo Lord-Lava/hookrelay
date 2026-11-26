@@ -327,25 +327,46 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
 - **Lease owner.** Claimed rows carry `hookrelay.delivery.dispatcher.instance-id` (default
   `<hostname>-<pid>`) in `lease_owner`, so an operator can see which instance holds a lease.
 
-### Guarantees
+### Guarantees and their tests
 
-- Lease fencing: a stale worker cannot overwrite a newer terminal or scheduled state.
-- `finishAttempt` checks the lease token before mutating; stale completions are rejected.
-- `DELIVERED`/`DEAD_LETTERED`/`CANCELLED` cannot be transitioned out of.
-- Concurrent claims of the same delivery or endpoint: only one succeeds (control-row lock with
-  `SKIP LOCKED`, fenced UPDATE on a fresh snapshot, lease token).
-- At most one attempt per endpoint is in flight across all instances.
-- Duplicate terminalization is idempotent (`finishAttempt` returns `false` the second time).
-- Endpoint disable/delete excludes the delivery from claims (via the endpoint predicate) but
-  retains history.
-- All state mutations respect project/tenant isolation (project-scoped queries and FKs).
-- One tenant's slow endpoints occupy at most `max-concurrent-per-project` workers; other tenants'
-  due deliveries are claimed by the next poll (`DeliveryExecutionIsolationIntegrationTest`).
+Each guarantee below is proven by the named tests against real PostgreSQL (and, where HTTP is
+involved, the real transport and the loopback TLS receiver). `S1` to `S10` are the scenarios of the
+execution-layer suite in `backend/src/test/java/com/hookrelay/delivery/execution/` (section 10),
+which run two engine instances against one database with the invariant sampler active.
 
-HookRelay provides at-least-once delivery, not exactly-once. A small window exists in which a
-delivery may be attempted more than once (for example a worker crash after HTTP success but
-before persisting the result, or an attempt still running when the shutdown drain times out).
-Consumers should deduplicate by delivery ID.
+| Guarantee | Tests |
+|---|---|
+| Lease fencing: a worker whose lease expired cannot start, finish or release; its late result is refused and the newer outcome stands | `DeliveryStoreIntegrationTest.expiredWorkerCannotStartOrCompleteAndRecoveryFencesItsToken`, `givenStaleTokenTransition_whenFinishAttempt_thenDeliveryRowUnchanged`; S5 `CrashAndFencingWindowsIntegrationTest.givenLeaseExpiredDuringBlockedRequest_whenStaleWorkerFinishes_thenResultFencedAndSecondInstanceOutcomeKept` (stale `finishAttempt` returns `false`) |
+| The worker returns `null` and does nothing further when the store fences it (`startAttempt` empty, `finishAttempt` false) | `DeliveryWorkerTest.givenStartAttemptFenced_whenProcess_thenReturnsNullWithoutSendingOrFinishing`, `givenFinishAttemptFenced_whenProcess_thenReturnsNullWithoutRereadingStatus` |
+| The worker hands the store the transport's classification and the computed retry time | `DeliveryWorkerTest.givenHttp500_whenProcess_thenFinishAttemptCalledWithRetryableOutcomeAndComputedRetryAt`, `givenHttp400_whenProcess_thenFinishAttemptCalledWithPermanentOutcomeAndNoRetryAt` and the other outcome tests |
+| `DELIVERED`, `DEAD_LETTERED` and `CANCELLED` are terminal | `DeliveryStateTest.permitsOnlyDocumentedTransitions`, `DeliveryStoreIntegrationTest.successFinalizesAttemptDeliveryAndCycleWithoutAllowingAnotherClaim` |
+| Concurrent claims of one delivery: exactly one succeeds | `DeliveryStoreIntegrationTest.onlyOneConcurrentClaimAndStartSucceeds`, `givenTwoStoreInstances_whenRacingClaimBatches_thenEveryDeliveryClaimedOnceAndNoEndpointHasTwoInFlight`; S6 `TwoInstanceClaimExclusivityIntegrationTest.givenTwoInstancesAndSkewedBacklog_whenBothPollConcurrently_thenInvariantsHoldAndEveryDeliveryDeliveredExactlyOnce` (400 deliveries, each claimed once by one of two instances) |
+| At most one attempt in flight per endpoint across all instances | `DeliveryStoreIntegrationTest.givenEndpointWithInFlightDelivery_whenClaimBatch_thenNoSecondClaimForThatEndpoint`, `givenCommittedInFlightAfterCandidateSelection_whenClaimBatch_thenFreshSnapshotPreventsDoubleInFlight`; INV-1 sampled every 20 ms in S1 to S10 |
+| A claim never waits for a control row another session holds; it skips that endpoint and claims it on a later poll | `DeliveryStoreIntegrationTest.givenControlRowLockedByAnotherSession_whenClaimBatch_thenEndpointSkippedAndOthersClaimed`; S7 `TwoInstanceClaimExclusivityIntegrationTest.givenControlRowHeldByForeignSession_whenPolling_thenEndpointSkippedThenClaimedAfterRelease` |
+| Fair claiming: a large old backlog of one tenant does not starve others | `DeliveryStoreIntegrationTest.givenTwoProjectsWithSkewedBacklog_whenClaimBatch_thenFreshProjectIsServedAndPerProjectCapHolds`; S6 with the per-poll fairness evaluation (`ClaimFairness`, unit-tested in `ClaimFairnessTest`) |
+| One tenant's slow endpoints occupy at most `max-concurrent-per-project` workers; another tenant is delivered at once | S1 `SlowTenantIsolationIntegrationTest.givenSlowTenantHoldingFourSlots_whenFastTenantDue_thenFastTenantDeliveredWithinTwoSecondsAndNoHttpOnSchedulerThreads`, `DeliveryExecutionIsolationIntegrationTest` |
+| No webhook HTTP on a scheduler thread | INV-7 in S1 to S10 (client-side thread names, all `delivery-worker-N`), `DeliveryExecutionIsolationIntegrationTest` |
+| In-flight attempts never exceed the worker pool, and a full pool claims nothing and hands nothing back | S9 `SlowTenantIsolationIntegrationTest.givenPoolOfTwoAndTenBlockedDeliveries_whenPollingRepeatedly_thenNeverMoreThanTwoInFlightAndNoWorkerSaturatedRows`; INV-2 in S1 to S10; `DeliveryDispatcherTest.givenPoolFull_whenPoll_thenNoClaimAttempted` |
+| The total deadline bounds a whole attempt, whatever phase stalls | S2 `TotalDeadlineIntegrationTest.givenSlowDripReceiver_whenDispatched_thenAttemptSucceededWithTotalDeadlineExceededWithinBudget`, S2b `givenReceiverNeverSendsStatus_whenDispatched_thenRetryScheduledWithTotalDeadlineExceeded`; `SsrfSafeWebhookTransportDeadlineIntegrationTest` |
+| A crash before HTTP consumes no attempt; another instance recovers and delivers | S3 `CrashAndFencingWindowsIntegrationTest.givenClaimWithoutStart_whenLeaseExpiresAndOtherInstanceRecovers_thenNoAttemptConsumedAndDeliveredOnce`; `DeliveryStoreIntegrationTest.abandonedClaimBeforeStartConsumesNoAttempt` |
+| A crash after HTTP is recorded as an `UNKNOWN` attempt and the delivery is sent again (the at-least-once window) | S4 `CrashAndFencingWindowsIntegrationTest.givenCrashAfterHttpBeforeFinish_whenOtherInstanceRecoversAndRedelivers_thenExactlyOneDuplicateAndUnknownAttemptRecorded` |
+| Every duplicate a receiver sees belongs to a delivery with an `UNKNOWN` attempt | INV-6 in S1 to S10 (receiver request log against `delivery_attempts`) |
+| Attempt accounting: `attempt_count` equals the attempt rows and `cycle_attempt_count <= max_attempts`; one `STARTED` attempt per delivery | INV-5 and INV-3 in S1 to S10; `uq_attempt_started` (V11) |
+| The V10 shape constraints are never violated by the engine | INV-4 in S1 to S10 (constraints present and validated; no integrity violation raised or logged) |
+| Duplicate terminalization is idempotent | `DeliveryStoreIntegrationTest.concurrentCompletionsFinalizeExactlyOneStoredResult`, `givenRecoveryAndFinishAttemptRacing_whenBoth_thenExactlyOneOutcomePersisted` |
+| Endpoint disable or delete excludes deliveries from claims and keeps their history | `DeliveryStoreIntegrationTest.disabledEndpointCannotBeClaimedOrStarted`, `givenDisabledOrDeletedEndpoint_whenClaimBatch_thenExcluded`, `cancellationWinsOverLateCompletionAndRetainsDeletedEndpointHistory` |
+| Tenant isolation of every store read and mutation | `DeliveryStoreIntegrationTest.crossTenantReadsAndMutationsAreDenied`, `databaseRejectsCrossProjectReferencesInvalidStateAndRawResponseStorage` |
+| Housekeeping is set-based, needs no admission and compares on the database clock | `DeliveryStoreIntegrationTest.givenThousandExpiredLeases_whenRecoverExpiredLeasesLoop_thenAllRecoveredWithinThreeBatchesAndNoAdmission`, `givenTwelveHundredExpiredQueuedRows_whenExpireHorizonsLoop_thenThreeBatchesAndAllDeadLettered`, `givenJvmClockBehindDatabase_whenFinishAttemptRetryable_thenDueTimeClampedNotThrown` |
+| Graceful drain: shutdown finishes in-flight attempts within the phase timeout and claims nothing after stop | S8 `DeliveryEngineLifecycleIntegrationTest.givenInFlightAttempts_whenContextCloses_thenDrainedWithoutNewClaimsWithinPhaseTimeout`, `DeliveryDispatcherLifecycleIntegrationTest` |
+| The outbox publisher keeps publishing while every delivery worker is busy | S10 `DeliveryEngineLifecycleIntegrationTest.givenSaturatedWorkers_whenOutboxRowPending_thenPublishedWithinTwoSeconds` |
+
+HookRelay provides at-least-once delivery, not exactly-once. The window in which a delivery may be
+attempted more than once is exactly the one S4 and S5 exercise: a worker sent the request but its
+result was not recorded before its lease expired, because the process crashed or stalled after
+the HTTP exchange (S4) or because the lease expired while the request was still running (S5, or an
+attempt still running when the shutdown drain times out). Lease recovery then records the attempt
+as `UNKNOWN` with `LEASE_EXPIRED` and the delivery is sent again with the same `webhook-id`.
+Consumers should deduplicate by `webhook-id` (the delivery id).
 
 ## 8. Operational configuration
 
@@ -458,14 +479,28 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
 
 ## 9. Known limitations
 
-- At-least-once delivery: a delivery may be attempted more than once in failure scenarios.
+- At-least-once delivery: a delivery is attempted more than once exactly when a sent request's
+  result is not recorded before its lease expires (a crash or stall after the HTTP exchange, a
+  lease that expires while the request runs, or an attempt still running when the shutdown drain
+  times out). Each such duplicate leaves an `UNKNOWN`/`LEASE_EXPIRED` attempt and reuses the
+  `webhook-id`; scenarios S4 and S5 (section 10) prove both windows and that no other duplicate
+  occurs.
 - The total deadline starts when the request is handed to the HTTP client. DNS resolution and URL
   validation run before it and are bounded by the resolver's own timeout.
 - When a response body is longer than the preview cap, the rest of it is still read and discarded
   until the connection closes; the total deadline bounds that drain.
 - Per-project admission limits are per instance and approximate (audit M-30, accepted): several
-  instances together can exceed a project's limits, and a restart resets the counters. Per-endpoint
-  concurrency (exactly one in flight) is enforced fleet-wide in PostgreSQL.
+  instances together can exceed a project's limits, and a restart resets the counters. One claim
+  can also take up to `max-concurrent-per-project` rows of a project that already has attempts in
+  flight on that instance, so an instance can briefly run more than the limit. Per-endpoint
+  concurrency (exactly one in flight) is enforced fleet-wide in PostgreSQL. Scenario S6 runs two
+  instances with the limits active.
+- Under contention a claim can come away with less than it could have taken. Statement 1 ranks a
+  project's oldest heads before statement 2 skips the control rows another claim holds, so when
+  two instances claim at the same moment the second may get none of the rows the first holds,
+  although the project has further idle endpoints. The project is still served by the first claim
+  in that round, and the next poll claims the rest. S6 counts these skips
+  (`skipsServedByOverlappingClaim`: 1 to 5 of 238 to 269 polls per run in six local runs).
 - There is no per-endpoint start-rate limit; with one attempt in flight per endpoint, the start
   rate is bounded by the receiver's latency.
 - Each poll probes the head of every active endpoint, so its cost grows with the number of active
@@ -514,7 +549,64 @@ The Compose smoke test (`scripts/verify-compose.py --fanout`) still stops at a c
 delivery because the Compose stack has no receiver. Remediation step R7.3 adds a receiver
 container to it.
 
+### Execution-layer verification suite (remediation step R3.5)
+
+`backend/src/test/java/com/hookrelay/delivery/execution/` turns the execution guarantees of
+section 7 into repeatable scenarios. The scenarios are tagged `e2e` and run in `./gradlew check`.
+
+- **Engine instances.** `EngineInstance` builds one complete engine from the production classes:
+  its own Hikari pool, store, fan-out store, endpoint service, worker with the real
+  `SsrfSafeWebhookTransport` and HMAC signer, admission, the production worker pool
+  (`delivery-worker-N`) and a dispatcher with its own `instance-id`. Two instances share only
+  PostgreSQL and the receiver, which is all two application instances share, because claim
+  exclusion, lease fencing and recovery live in the database. The test drives each dispatcher loop
+  explicitly on the instance's own scheduler thread (`hookrelay-sched-<id>`), so interleavings are
+  decided by latches and database state, never by sleeps. Two separate JVMs are exercised by the
+  Compose smoke test (R7.3) and the game day (R9.2).
+- **Evidence.** The transport is wrapped in a client-side thread recorder; the store and worker are
+  subclasses that call the production code unchanged and record every claim (time window, free
+  workers, admission view, rows), every returned attempt and every exception. The receiver records
+  each request with its `webhook-id` and receive time, and can hold a reply until the test opens a
+  latch (`ScriptedResponse.heldUntil`).
+- **Invariants.** `InvariantSampler` checks INV-1 (no endpoint with two `IN_PROGRESS` rows),
+  INV-2 (`IN_PROGRESS` rows per lease owner never above that instance's pool), INV-3 (one
+  `STARTED` attempt per delivery) and INV-5 (attempt accounting) every 20 ms and at the end, and
+  verifies the INV-4 constraints are present and validated. At the end of every scenario the
+  suite checks INV-4 (no integrity violation raised or logged by any thread), INV-6 (the
+  `webhook-id`s the receiver saw more than once are exactly the deliveries with an `UNKNOWN`
+  attempt) and INV-7 (every client-side send ran on a `delivery-worker-N` thread).
+
+| Scenario | Test class | Proven outcome |
+|---|---|---|
+| S1 slow tenant | `SlowTenantIsolationIntegrationTest` | 8 held deliveries of tenant A, 1 of tenant B, one poll: A holds exactly 4 workers, B is delivered within 2 s (27 to 58 ms locally); after release all 8 of A are delivered on their first attempt |
+| S9 saturation | `SlowTenantIsolationIntegrationTest` | pool of 2 and 10 held deliveries: never more than 2 in flight, no claim while the pool is full, no hand-back and no `WORKER_SATURATED` row; all 10 delivered, each claimed once |
+| S2 slow drip | `TotalDeadlineIntegrationTest` | `200` then one byte every 2 s with a 3 s total deadline: attempt `SUCCEEDED`/`TOTAL_DEADLINE_EXCEEDED`, delivered and worker free within 4 s |
+| S2b no status | `TotalDeadlineIntegrationTest` | no status line: attempt `RETRYABLE_FAILURE`/`TOTAL_DEADLINE_EXCEEDED`, `RETRY_SCHEDULED` within 4 s |
+| S3 crash before HTTP | `CrashAndFencingWindowsIntegrationTest` | A claims with a 1 s lease and dies; B recovers (`LEASE_EXPIRED`, no attempt) and delivers; one attempt, one request |
+| S4 crash after HTTP | `CrashAndFencingWindowsIntegrationTest` | A sends, the receiver answers `200`, A dies before recording; B recovers (`UNKNOWN`/`LEASE_EXPIRED`) and delivers: two requests with one `webhook-id`, the one permitted duplicate |
+| S5 lease expiry during a request | `CrashAndFencingWindowsIntegrationTest` | A's request is held past its lease; B recovers and delivers; A's late `finishAttempt` returns `false` and B's `DELIVERED` stands |
+| S6 two instances | `TwoInstanceClaimExclusivityIntegrationTest` | 400 deliveries, 16 endpoints, 4 projects (one holding 250): all delivered, each claimed exactly once, 400 requests with 400 distinct `webhook-id`s, every poll with spare workers served every project that had an idle endpoint with work (or an overlapping claim of the other instance served it) |
+| S7 contended control row | `TwoInstanceClaimExclusivityIntegrationTest` | a foreign session holds one endpoint's control row: that endpoint is skipped without waiting, the others are claimed, and it is claimed by the first poll after the session commits |
+| S8 graceful drain | `DeliveryEngineLifecycleIntegrationTest` | closing a dispatcher-enabled application with 4 attempts in flight returns after they finish (2 s, phase timeout 20 s), leaves nothing in flight and does not claim the deliveries queued behind them |
+| S10 outbox under saturation | `DeliveryEngineLifecycleIntegrationTest` | with every worker held, an accepted event's outbox row is published within 2 s (90 to 165 ms locally) |
+
+Each scenario logs a one-line `R3.5 <scenario> summary` with its counts, the sampler summary and
+its durations; the lines are in the JUnit XML `system-out` of the `e2eTest` task. The suite ran
+in 28 to 46 s locally, including the container starts.
+
 ## 11. Files affected
+
+- `backend/src/test/java/com/hookrelay/delivery/execution/` — execution-layer verification suite:
+  `EngineInstance`, `EngineInfrastructure`, `InvariantSampler`, `ExecutionInvariants`,
+  `ExecutionScenario`, `ClaimFairness` (with `ClaimFairnessTest`), `ThreadRecordingTransport`,
+  `AbstractExecutionIntegrationTest` and the scenario classes `SlowTenantIsolationIntegrationTest`,
+  `TotalDeadlineIntegrationTest`, `CrashAndFencingWindowsIntegrationTest`,
+  `TwoInstanceClaimExclusivityIntegrationTest`, `DeliveryEngineLifecycleIntegrationTest` (R3.5)
+- `backend/src/test/java/com/hookrelay/testsupport/tls/ScriptedResponse.java` and
+  `TlsReceiver.java` — replies held until a latch opens (`heldUntil`) (R3.5)
+- `backend/src/test/java/com/hookrelay/delivery/application/DeliveryWorkerTest.java` — outcome
+  assertions on the `finishAttempt` arguments instead of stubbed statuses; worker-level fencing
+  outcomes (audit M-27) (R3.5)
 
 - `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` — set-based
   `recoverExpiredLeases` and `expireHorizons` with distinct expiry reasons, database-clock
