@@ -71,16 +71,15 @@ again, so store it in your secret manager.
 - Format: `whsec_` followed by the standard base64 encoding (RFC 4648 section 4, with `=`
   padding) of 32 random bytes, 50 characters in total. Example (test key K1, never use it):
   `whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=`.
-- Current status: HookRelay's signer and this contract already accept this format, but the
-  service that generates secrets has not been switched yet. Until that change lands, newly
-  issued secrets still use the legacy URL-safe format described below, so decode with the
-  alphabet rule in the "Legacy secrets" item. The rule works for both formats.
+- Every secret HookRelay issues, on endpoint creation and on rotation, is in this standard
+  format.
 - The HMAC key is the 32 decoded bytes: strip the `whsec_` prefix and decode the remainder with
   standard base64. Never use the printable `whsec_...` string itself as the key.
-- Legacy secrets: secrets issued before remediation step R1.3 use the URL-safe base64 alphabet
-  (`-` and `_`) without padding. HookRelay still signs with them. If a secret contains `-` or
-  `_`, decode it with the URL-safe alphabet (or rotate the secret to obtain a standard one, which
-  is the recommended path before relying on a Standard Webhooks library).
+- Legacy secrets: secrets issued before HookRelay switched to the standard format use the
+  URL-safe base64 alphabet (`-` and `_`) without padding. HookRelay still signs with them,
+  because its signer accepts both alphabets. If a secret contains `-` or `_`, decode it with the
+  URL-safe alphabet, or rotate the secret to obtain a standard one. Rotating is the recommended
+  path before relying on a Standard Webhooks library.
 - Rotation replaces the secret immediately. Deliveries signed after the rotation use the new
   secret.
 
@@ -273,10 +272,8 @@ HookRelay follows the Standard Webhooks signature scheme:
   output, in a space-separated signature list;
 - the same secret convention (`whsec_` plus standard base64 of the key).
 
-A Standard Webhooks library can therefore verify HookRelay deliveries with a secret in the
-standard format. Secrets in the legacy URL-safe format are not decoded correctly by such
-libraries. Until secret generation is switched (see section 4, "Current status"), every
-secret HookRelay issues is in the legacy format, so use the decoding rule from section 4
-instead of a Standard Webhooks library. HookRelay does not use asymmetric
-(`v1a`) signatures. Its delivery semantics (at-least-once, retries, timeouts) are described in
+A Standard Webhooks library can therefore verify HookRelay deliveries with the secrets HookRelay
+issues, which are all in the standard format. Secrets in the legacy URL-safe format (section 4)
+are not decoded correctly by such libraries: rotate them, or decode them with the URL-safe
+alphabet in your own verifier. HookRelay does not use asymmetric (`v1a`) signatures. Its delivery semantics (at-least-once, retries, timeouts) are described in
 sections 1 and 7 and are not defined by Standard Webhooks.

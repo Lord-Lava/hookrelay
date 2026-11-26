@@ -273,11 +273,9 @@ boot jar does not contain.
 
 ## ADR-015: Webhook signing protocol — Standard Webhooks compatible
 
-**Status:** accepted (remediation step R1.3, 2026-11-23). Addresses audit findings H-06, M-27,
-the documentation part of M-29 and the example part of L-24. **Implementation status:** decision
-points 2–4 are implemented. Decision point 1, switching secret generation to standard base64, is
-pending. The maintainer's tool-permission rules block the generating service, and H-06 stays
-open until it lands.
+**Status:** accepted (remediation step R1.3, 2026-11-23; decision point 1 implemented by R1.3b,
+2026-11-26). Addresses audit findings H-06, M-27, the documentation part of M-29 and the example
+part of L-24. All four decision points are implemented.
 
 **Context.** The signer already used the Standard Webhooks construction: the headers
 `webhook-id`, `webhook-timestamp` and `webhook-signature`, and a `v1` HMAC-SHA256 over
@@ -338,7 +336,10 @@ HookRelay-specific verifier. Changing the format costs nothing before the first 
 standard, unpadded and legacy URL-safe spellings, all giving the same signature. They are also
 published in `receiving-webhooks.md`, and `ReceivingWebhooksDocumentationTest` asserts their
 presence. The Gradle test task declares the document as an input, so editing it re-runs the
-test.
+test. `AesGcmSigningSecretServiceTest` asserts the generated format (44 characters, `=` padding,
+standard decoding to 32 bytes) and checks generated secrets against an independent
+`javax.crypto.Mac` keyed with `Base64.getDecoder()`, which is what Standard Webhooks libraries do.
+`EndToEndDeliveryIntegrationTest` verifies real deliveries the same way.
 
 ## ADR-016: Default-deny admission without Spring Security
 
