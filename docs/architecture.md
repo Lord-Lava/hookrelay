@@ -150,8 +150,10 @@ adding later subscribers. The explicit-recipient persistence entry point validat
 consumer uses the set-based subscription selection described below.
 
 `DeliveryStore` provides scoped, bounded reads and guarded claim/start/completion,
-lease-expiry recovery, cancellation and horizon expiry. Mutation lock order is project
-control, endpoint control, endpoint, delivery, attempt. Fresh tokens and database time
+lease-expiry recovery, cancellation and horizon expiry. Mutation lock order was project
+control, endpoint control, endpoint, delivery, attempt; ADR-017 (remediation step R3.2)
+replaced it with the canonical order in which no transaction locks the project control
+row and worker mutations lock only their delivery row. Fresh tokens and database time
 fence expired workers. A claim consumes no attempt; STARTED increments lifetime and
 cycle counts atomically. Completion updates attempt, delivery and cycle in one transaction.
 Recovery marks an unfinished attempt UNKNOWN without inventing an HTTP outcome.
@@ -423,9 +425,10 @@ against the built image.
 
 ## ADR-017: Delivery execution model and claiming
 
-**Status:** accepted for the execution model (remediation step R3.1, 2026-11-25). Addresses audit
-findings H-03, H-04, L-11 and L-25. Remediation step R3.2 appends the claiming sections (fair
-claim, admission in the claim transaction) to this ADR.
+**Status:** accepted for the execution model (remediation step R3.1, 2026-11-25; audit findings
+H-03, H-04, L-11 and L-25) and for claiming (remediation step R3.2, 2026-11-26; audit findings
+H-09, M-11, M-12 and M-30, and the lock-order part of H-07). The claiming sections follow the
+execution model below.
 
 **Context.** Every `@Scheduled` loop shared Spring Boot's single scheduler thread, and
 `DeliveryDispatcher.pollAndDispatch` executed each webhook request inline on it. One slow
@@ -505,7 +508,8 @@ unbox a missing counter, and shutdown interrupted in-flight attempts.
   (claim hand-back, no attempt). `last_error_code` has no CHECK constraint, so both are additive.
 - Shutdown takes up to the receiver latency of in-flight attempts, at most the phase budget.
 - At-least-once stays the contract: an attempt that outlives the drain is recovered and sent again.
-- No migration; claim SQL, lock order and housekeeping SQL are unchanged (R3.2 and R3.3).
+- R3.1 itself needed no migration and left the claim SQL, lock order and housekeeping SQL
+  unchanged; R3.2 replaced the claim and the lock order (below), and R3.3 owns housekeeping.
 
 **Alternatives rejected.** A separate worker deployment (operational cost without benefit at beta
 scale); a virtual thread per delivery without a bound (unbounded attempts and connections); a
@@ -522,3 +526,179 @@ nothing more), `DeliveryDispatcherTest`, `DeliveryTimingInvariantsTest`,
 `DispatchControlServiceTest` (32 concurrent callers over 200 iterations) and the `releaseClaim`
 cases of `DeliveryStoreIntegrationTest`. The outbox-progress-under-saturation scenario is R3.5's
 scenario S10 (ruling X-12).
+
+### Fair set-based claiming, per-endpoint fleet exclusion and canonical lock order (R3.2)
+
+**Context.** Every delivery mutation called `DeliveryStore.lock()`, which took
+`project_dispatch_controls FOR UPDATE`, the endpoint control row, the `endpoints` row and the
+delivery row, about seven statements before the real work. All of a tenant's delivery
+transactions were serialized across instances on one row (audit M-12), although admission was
+in memory anyway and the control rows were never updated (M-30). The poller listed due rows
+fleet-wide by `ORDER BY next_attempt_at LIMIT free` and skipped rows in memory, so one tenant's
+old backlog starved every other tenant (H-09): on the R3.1 code, a fresh project's 3 due rows got
+0 claims behind another project's 200-row backlog. The fleet-wide polling queries could not use
+the project-leading V11 indexes (M-11).
+
+**Decision (claiming).**
+
+1. **One claim transaction, three statements, READ COMMITTED.**
+   `DeliveryStore.claimBatch(owner, lease, free, perProjectBatch, saturatedProjects)`:
+   - *Statement 1, candidates (no locks).* For every enabled, nondeleted endpoint of a project
+     that is not saturated and that has no `IN_PROGRESS` delivery, take its head: the oldest
+     delivery by `(next_attempt_at, created_at, id)` that is `PENDING` or `RETRY_SCHEDULED`, due
+     (`next_attempt_at <= now()`), inside its cycle deadline and below its attempt budget. Keep
+     at most `perProjectBatch` heads per project (`row_number()` per project) and the `free`
+     oldest heads overall.
+   - *Statement 2, exclusion.* `SELECT ... FROM endpoint_dispatch_controls c JOIN
+     unnest(project_ids, endpoint_ids) ... ORDER BY c.endpoint_id FOR UPDATE OF c SKIP LOCKED`.
+     A control row that another claim holds is skipped: that endpoint waits for the next poll.
+     The locks last until commit.
+   - *Statement 3, fenced claim.* `UPDATE deliveries ... FROM unnest(project_ids, ids)` for
+     exactly the candidates whose control row statement 2 locked. It re-checks every statement-1
+     predicate, including "no `IN_PROGRESS` delivery for this endpoint", and sets `IN_PROGRESS`,
+     `lease_owner`, `lease_token = gen_random_uuid()` and `lease_expires_at = clock_timestamp() +
+     lease`, `RETURNING d.*`.
+
+   Statement 3 is separate from statement 2 on purpose. Under READ COMMITTED each statement takes
+   a new snapshot, so statement 3 sees an `IN_PROGRESS` row that another instance committed after
+   statement 1 ran, and then claims nothing for that endpoint. One CTE that locked and updated
+   would evaluate that check against a snapshot taken before the lock was acquired. `now()` (the
+   transaction start) is the due-time reference of all three statements. The arrays are bound as
+   `uuid[]` with `Connection.createArrayOf("uuid", ...)` (Spring's `SqlArrayValue`); the
+   saturated list is an empty array, never NULL.
+
+   Statement 1 is written as a loose index scan, a `LATERAL ... LIMIT 1` head probe per active
+   endpoint on `idx_deliveries_endpoint_due`, instead of the specified `DISTINCT ON (endpoint_id)`
+   over the whole due set. Both return the same rows: every endpoint-level predicate (endpoint
+   active, project not saturated, nothing in flight) holds for all rows of one endpoint or for
+   none, so it can be applied before the head probe. The `DISTINCT ON` form failed the EXPLAIN
+   gate: with 50,000 due rows on 1,000 endpoints PostgreSQL 18.7 chose a sequential scan and an
+   external-merge sort of all 50,000 rows (32 ms). The lateral form reads one index entry per
+   endpoint, its largest sort orders the 1,000 heads, and it ran in 3.6 to 4.9 ms with a generic
+   and a custom plan. Its cost grows with the number of active endpoints, not with a backlog.
+
+   `claim(projectId, id, owner, lease)` is the single-row variant: statement 1 restricted to one
+   `(project_id, id)`, then the same statements 2 and 3. It does not require the row to be its
+   endpoint's head, so only `claimBatch` guarantees per-endpoint order; the dispatcher uses
+   `claimBatch` only.
+2. **Exactly one attempt in flight per endpoint, fleet-wide, in due order.** Statement 1 offers
+   only heads of endpoints with nothing in flight, statement 2 serializes claims of one endpoint
+   across instances without waiting, and statement 3 re-checks on a fresh snapshot.
+   `max-concurrent-per-endpoint` and `rate-per-endpoint-per-second` are removed: with one attempt
+   in flight per endpoint the start rate is bounded by the attempt latency, and a fleet-wide
+   per-endpoint pacing limit would need database-backed admission (deferred until a customer
+   needs it). `DeliveryDispatcherProperties` binds with `ignoreUnknownFields = false`, so a
+   removed key left in a deployment fails startup instead of being ignored.
+3. **Per-project admission is per instance and approximate** (M-30, accepted and documented).
+   Before a claim, `DispatchControlService.saturatedProjects(max-concurrent-per-project,
+   rate-per-project-per-second)` lists the projects that are at their in-flight limit or start
+   rate on this instance; the claim skips them and returns at most `max-concurrent-per-project`
+   rows of one project. The dispatcher counts each claimed row with `acquire(projectId)` and
+   releases it when its attempt ends. N instances can together run up to N times the limit for
+   one project, a project just below its limit can exceed it on one instance by up to one claim's
+   batch, and the counters reset on restart. Housekeeping still uses `tryAcquire` until R3.3.
+4. **Control rows exist for every endpoint.** Statement 2 can lock only rows that exist. V12
+   backfills one row per endpoint. `FanoutStore.create` and `createSubscribed` insert the rows of
+   their recipients in the fan-out statement: the same snapshot as recipient selection, the same
+   transaction as the deliveries, `endpoint_id` order, and `ON CONFLICT DO NOTHING`, which locks
+   no existing row and therefore never waits for a claim. `DeliveryStore.ensureControlRows()`
+   inserts missing rows (anti-join over `endpoints`, at most 1,000 per call, `endpoint_id` order)
+   at the start of every lease-recovery tick, so a delivery whose endpoint lost its row is
+   claimable again within one recovery interval.
+5. **Worker mutations lock only their delivery row.** `lock()` is deleted. `startAttempt`,
+   `finishAttempt`, `recoverExpired`, `releasePreflightFailure`, `cancel` and `expireHorizon` run
+   `SELECT * FROM deliveries WHERE project_id=? AND id=? FOR UPDATE`, check their fences in Java
+   against `clock_timestamp()` read in the same transaction, and then write. Endpoint activity in
+   `startAttempt` is a non-locking `EXISTS` read. The transition statement gained `AND
+   (lease_token = ? OR ? IS NULL)`: worker paths pass their lease token, housekeeping and
+   cancellation pass null. Under the row lock it always matches; if it ever did not, the
+   transaction is rolled back instead of committing an attempt result without its delivery state.
+6. **`project_dispatch_controls` is deprecated.** No code reads or writes it; V12 records the
+   deprecation as a table comment, and remediation step R5.2 drops it after one release.
+
+**Fencing predicates after R3.2** (every statement also carries `project_id`):
+
+| Mutation | Row lock | Fence |
+|---|---|---|
+| `claimBatch`, `claim` | `endpoint_dispatch_controls` (`FOR UPDATE SKIP LOCKED`), then the delivery rows by the UPDATE | `status IN ('PENDING','RETRY_SCHEDULED') AND next_attempt_at <= now() AND cycle_deadline > now() AND cycle_attempt_count < max_attempts`, no `IN_PROGRESS` row for the endpoint, endpoint enabled and not deleted |
+| `startAttempt` | the delivery row (`FOR UPDATE`) | Java: `IN_PROGRESS`, matching `lease_token`, lease not expired, inside the cycle deadline, below the attempt budget, endpoint active; no `STARTED` attempt (`uq_attempt_started` is the database guard); then `UPDATE ... WHERE status='IN_PROGRESS' AND lease_token=?` |
+| `finishAttempt` | the delivery row (`FOR UPDATE`) | attempt: `id=? AND lease_token=? AND outcome='STARTED'`; delivery: expected status and `lease_token=?`; cycle: `terminal_status IS NULL` |
+| `releasePreflightFailure` | the delivery row (`FOR UPDATE`) | Java: owns the live lease, no `STARTED` attempt; delivery: expected status and `lease_token=?` |
+| `releaseClaim` (R3.1) | none beyond its single UPDATE | `status='IN_PROGRESS' AND lease_token=?` and no `STARTED` attempt |
+| `recoverExpired` | the delivery row (`FOR UPDATE`) | Java: `IN_PROGRESS`, matching token, lease expired; attempts: `lease_token=? AND outcome='STARTED'`; delivery: expected status and `lease_token=?` |
+| `expireHorizon` | the delivery row (`FOR UPDATE`) | Java: `PENDING` or `RETRY_SCHEDULED`, cycle deadline passed; delivery: expected status |
+| `cancel` | the delivery row (`FOR UPDATE`) | Java: not terminal; attempts `STARTED` become `ABORTED`; delivery: expected status |
+
+**Canonical lock order.** Every transaction that touches several of these tables acquires them in
+the order `endpoint_dispatch_controls` (ascending `endpoint_id`) → `endpoints` → `deliveries` →
+`delivery_attempts` → `delivery_cycles`, and none takes `project_dispatch_controls`.
+
+| Transaction (owner) | Locks, in order | Notes |
+|---|---|---|
+| Claim (dispatcher, R3.2) | control rows by `endpoint_id` (`SKIP LOCKED`) → delivery rows (UPDATE) | never waits on a control row; never locks an `endpoints` row; may wait briefly on a delivery row held by a worker or housekeeping transaction, which never waits on a control row |
+| Worker mutations (`startAttempt`, `finishAttempt`, `releasePreflightFailure`, `releaseClaim`, `recoverExpired`) and `expireHorizon`, `cancel` | one delivery row → its attempts → its cycle | one delivery subtree, so two such transactions cannot form a cycle |
+| Housekeeping batches (R3.3) | delivery rows through a `FOR UPDATE SKIP LOCKED` subselect → attempts → cycles | skips rows that workers hold; never waits |
+| Fan-out (`FanoutStore.create*`) | event row (`FOR UPDATE`) → inserts only: control rows (`ON CONFLICT DO NOTHING`, `endpoint_id` order), deliveries, cycles, `event_fanouts` | locks no existing delivery or control row |
+| Control-row self-heal (`ensureControlRows`) | inserts only, `endpoint_id` order | same order as fan-out, so two first-time inserts of the same rows cannot deadlock |
+| Replay (R4.3) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) | never claims a delivery |
+| Endpoint mutations that touch deliveries (R4.2 retarget, R4.4 delete and cancel) | control row (`FOR UPDATE`, waits) → `endpoints` row (`FOR UPDATE`) → delivery rows in bounded batches | specified here, implemented in Phase 4; replaces the reverse order of PR #19 (audit H-07) |
+| Endpoint mutations that do not touch deliveries (create, enable, disable, rotate secret) | `endpoints` row | unchanged; claims never lock `endpoints` |
+
+The only transaction that waits on a control row is a Phase 4 endpoint mutation; claims skip
+them. A claim updates only deliveries of endpoints whose control row it holds, so an endpoint
+mutation for the same endpoint waits for the claim to commit and never holds those delivery rows
+while the claim waits. Worker paths hold one delivery subtree and never wait on a control or an
+endpoint row. No cycle is therefore possible; the R3.5 two-session test and the R4.4 deadlock
+test prove it empirically.
+
+**Indexes (V12).** `idx_deliveries_endpoint_due (endpoint_id, next_attempt_at, created_at, id)`
+and `idx_deliveries_due_global (next_attempt_at, created_at, id)`, both `WHERE status IN
+('PENDING','RETRY_SCHEDULED')`; `idx_deliveries_lease_expiry (lease_expires_at) WHERE
+status='IN_PROGRESS'` and `idx_deliveries_cycle_deadline (cycle_deadline) WHERE status IN
+('PENDING','RETRY_SCHEDULED')` for R3.3's housekeeping; `idx_deliveries_endpoint_inflight
+(endpoint_id) WHERE status='IN_PROGRESS'` for statement 3's in-flight check. The V11
+project-leading indexes stay for the API. The EXPLAIN gate (`DeliveryClaimPlanIntegrationTest`,
+50,000 due rows) records that statement 1 uses `idx_deliveries_endpoint_due`;
+`idx_deliveries_due_global` is used by no claim statement, and remediation step R5.2 drops the
+unused one (ruling X-12) after confirming with production-like data. V12 builds the indexes with
+plain `CREATE INDEX IF NOT EXISTS`, which holds a SHARE lock on `deliveries` until commit; that is
+acceptable while V8 guarantees empty delivery tables at Phase 3 start. On a populated table the
+operator builds them with `CREATE INDEX CONCURRENTLY` first (the V12 header gives the procedure;
+the R8.6 runbook owns it). L-14 (blocking DDL of V6, V10 and V11 on populated non-delivery tables)
+stays deferred and is recorded in the V12 header.
+
+**Consequences (claiming).**
+
+- A fresh tenant is served in the same poll as another tenant's older backlog, and one project
+  gets at most `max-concurrent-per-project` rows per claim.
+- A tenant's transactions no longer serialize on one row. A claim is three statements whatever
+  its batch size; a worker mutation locks one row before its work.
+- The poll cost grows with the number of active endpoints (one index probe each every polling
+  interval), even when nothing is due. Revisit this with the throughput work of Phase 5 if the
+  endpoint count grows by orders of magnitude.
+- The dispatcher reserves all free workers before the claim and returns the reservations the
+  claim did not use; a stop during the claim still drains the rows it returned.
+- At-least-once delivery is unchanged.
+
+**Alternatives rejected (claiming).** Keeping the project-wide lock and adding the worker pool
+(throughput ceiling per tenant and the H-07 ordering hazard remain); a unique partial index on
+`(endpoint_id) WHERE status='IN_PROGRESS'` as the only exclusion (concurrent batch claims would
+abort on unique violations; it may come later as defence in depth); one select and one update per
+delivery (N round trips, no fairness); locking and updating in one CTE (stale snapshot, see
+above); locking the `endpoints` row with `SKIP LOCKED` (endpoint API mutations hold it and would
+make claims skip endpoints during unrelated updates); the `DISTINCT ON` statement 1 (fails the
+EXPLAIN gate, see above).
+
+**Verification (claiming).** `DeliveryStoreIntegrationTest`: skewed-backlog fairness (fails on the
+R3.1 poll path: 0 of 3 fresh rows claimed), no second claim for an endpoint with one in flight,
+head-only per endpoint, a control row held by another session is skipped within 2 s and claimed
+after release, the fresh-snapshot test through a package-private hook between statements 1 and 2,
+two store instances racing over 400 rows on 16 endpoints (disjoint and complete claimed sets, never
+two in flight per endpoint), disabled, deleted, expired, exhausted and saturated exclusions, the
+control-row self-heal, `pg_locks` footprints of every worker mutation and of the claim, and the
+transition token predicate. Mutation checks confirmed that the fresh-snapshot test fails with a
+REPEATABLE READ claim or without statement 3's in-flight check, and that the skip test fails with
+plain `FOR UPDATE`. `FanoutStoreIntegrationTest` (control rows per recipient, rolled back with the
+fan-out, no wait on a locked row), `DeliveryClaimPlanIntegrationTest` (EXPLAIN gate),
+`SchemaUpgradeIntegrationTest` (V11 to V12: indexes, backfill, deprecation comment),
+`DispatchControlServiceTest`, `DeliveryDispatcherTest` and `DeliveryDispatcherPropertiesBindingTest`.

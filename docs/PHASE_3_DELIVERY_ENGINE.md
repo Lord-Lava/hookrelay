@@ -150,7 +150,7 @@ it scales iteratively and stops once the value reaches `maxSeconds`, so very lar
 cannot overflow `long`.
 
 Retry schedules are persisted in `deliveries.next_attempt_at`. Workers never sleep while waiting
-for retry times; the dispatcher polls due deliveries via `listDue`.
+for retry times; the dispatcher claims due deliveries with `claimBatch` (section 7).
 
 ## 5. Persistent customer-visible DLQ
 
@@ -165,7 +165,7 @@ A delivery transitions to `DEAD_LETTERED` when:
 
 Terminal transitions are persisted atomically in a single database transaction via
 `DeliveryStore.finishAttempt`. Dead-lettered deliveries:
-- Are never automatically reclaimed (excluded from `listDue` and `claim`).
+- Are never automatically reclaimed (excluded from `claimBatch` and `claim`).
 - Preserve the original event and endpoint references (foreign keys survive endpoint soft-delete).
 - Retain failure category (`last_error_code`), final HTTP status, terminal timestamp, and attempt
   history.
@@ -177,8 +177,9 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
 
 ## 6. Crash and lease recovery
 
-- Workers claim deliveries with `FOR UPDATE SKIP LOCKED` and a random `lease_token`; the lease has
-  an expiry (`lease_expires_at`).
+- The dispatcher claims due deliveries in one set-based transaction: it locks the endpoints'
+  `endpoint_dispatch_controls` rows with `FOR UPDATE SKIP LOCKED` and gives every claimed row a
+  random `lease_token` and a lease expiry (`lease_expires_at`); see section 7.
 - `recoverExpired` marks leases past their expiry as having an unknown outcome and reschedules the
   delivery, fencing stale completions.
 - Preflight failures do not wait for lease expiry: `releasePreflightFailure` clears the lease at
@@ -206,10 +207,10 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
 - **No HTTP on a scheduler thread.** `DeliveryDispatcher.pollAndDispatch` only claims. Each claimed
   delivery is handed to the delivery worker pool: `max-concurrent-claims` platform threads named
   `delivery-worker-N` (default 16), so up to 16 attempts really run at once per instance.
-- **Claim budget.** Each poll claims at most `min(max-concurrent-claims, workers - inFlight)` rows,
-  and a worker is reserved before its row is claimed. When every worker is busy the poll claims
-  nothing and queries nothing: due work waits in PostgreSQL, not in memory, and no lease is taken
-  for work that cannot start. The pool's hand-off queue holds as many tasks as the pool has
+- **Claim budget.** Each poll reserves the free workers, `min(max-concurrent-claims, workers -
+  inFlight)`, claims at most that many rows in one claim, and returns the reservations the claim
+  did not use. When every worker is busy the poll claims nothing and queries nothing: due work
+  waits in PostgreSQL, not in memory, and no lease is taken for work that cannot start. The pool's hand-off queue holds as many tasks as the pool has
   threads, so a submission is never rejected; the rejection branch (hand-back with
   `WORKER_SATURATED`) is kept as a guard.
 - **Total deadline.** `total-timeout` (default 10 s) bounds every attempt from the moment the
@@ -218,14 +219,40 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
   connect, TLS handshake, waiting for headers, or a body that arrives one byte at a time. Per-read
   timeouts alone cannot stop such a slow drip, and blocking socket I/O is not interruptible.
 - **Graceful drain.** The dispatcher is a `SmartLifecycle` in the web server's graceful-shutdown
-  phase. On shutdown it stops claiming at once, also in the middle of a poll, and waits for
+  phase. On shutdown it stops claiming at once (a claim that had already started still hands its
+  rows to the workers, and the drain waits for them), and waits for
   in-flight attempts for up to `spring.lifecycle.timeout-per-shutdown-phase` minus 1 s (19 s by
   default). Attempts still running after that are logged at WARN; their sockets are closed when
   the transport is destroyed and their leases are recovered after expiry.
-- **Thread-safe admission.** `DispatchControlService` checks and increments the per-project and
-  per-endpoint counters under one lock, and a release never drives a counter below zero. The
-  counters are per instance and approximate across instances; PostgreSQL remains the source of
-  truth for claim ownership.
+- **Thread-safe admission.** `DispatchControlService` keeps the per-project counters and start
+  times under one lock, and a release never drives a counter below zero. The counters are per
+  instance and approximate across instances; PostgreSQL remains the source of truth for claim
+  ownership.
+
+### Fair claiming and per-endpoint exclusion (ADR-017, R3.2)
+
+- **One claim, three statements.** `DeliveryStore.claimBatch` runs in one READ COMMITTED
+  transaction: (1) pick the head delivery (oldest due row) of every active endpoint that has
+  nothing in flight and whose project is not saturated, at most `max-concurrent-per-project` per
+  project, oldest first, up to the free workers; (2) lock those endpoints'
+  `endpoint_dispatch_controls` rows with `FOR UPDATE SKIP LOCKED`; (3) claim, with one fenced
+  `UPDATE ... RETURNING` on a fresh snapshot, the heads whose control row the transaction locked.
+- **Fairness.** A tenant with a large old backlog gets at most `max-concurrent-per-project` rows
+  per claim, so another tenant's fresh delivery is claimed in the same poll.
+- **Exactly one attempt in flight per endpoint, fleet-wide.** The control-row lock serializes
+  claims of one endpoint across instances without waiting, and statement 3 re-checks that the
+  endpoint has nothing in flight. An endpoint's deliveries start in due order.
+- **Per-project limits are per instance and approximate.** Projects at
+  `max-concurrent-per-project` attempts in flight or at `rate-per-project-per-second` starts on
+  this instance are skipped by the next claim. Several instances together can exceed a project's
+  limits, and the counters reset on restart.
+- **Lock order.** Claims lock control rows (ordered by endpoint, skipping held rows) and then
+  delivery rows; every other delivery mutation locks only its delivery row, and no transaction
+  locks `project_dispatch_controls` (deprecated) or, in the delivery engine, an `endpoints` row.
+  The full lock-order table is in ADR-017.
+- **Control rows.** Fan-out creates the control row of every recipient, migration V12 backfilled
+  existing endpoints, and the lease-recovery tick inserts any missing row
+  (`ensureControlRows`).
 - **Lease owner.** Claimed rows carry `hookrelay.delivery.dispatcher.instance-id` (default
   `<hostname>-<pid>`) in `lease_owner`, so an operator can see which instance holds a lease.
 
@@ -234,10 +261,12 @@ No sensitive response headers, plaintext secrets, or unbounded response bodies a
 - Lease fencing: a stale worker cannot overwrite a newer terminal or scheduled state.
 - `finishAttempt` checks the lease token before mutating; stale completions are rejected.
 - `DELIVERED`/`DEAD_LETTERED`/`CANCELLED` cannot be transitioned out of.
-- Concurrent workers claiming the same delivery: only one succeeds (row lock + lease token).
+- Concurrent claims of the same delivery or endpoint: only one succeeds (control-row lock with
+  `SKIP LOCKED`, fenced UPDATE on a fresh snapshot, lease token).
+- At most one attempt per endpoint is in flight across all instances.
 - Duplicate terminalization is idempotent (`finishAttempt` returns `false` the second time).
-- Endpoint disable/delete excludes the delivery from `listDue` (via endpoint predicate) but retains
-  history.
+- Endpoint disable/delete excludes the delivery from claims (via the endpoint predicate) but
+  retains history.
 - All state mutations respect project/tenant isolation (project-scoped queries and FKs).
 - One tenant's slow endpoints occupy at most `max-concurrent-per-project` workers; other tenants'
   due deliveries are claimed by the next poll (`DeliveryExecutionIsolationIntegrationTest`).
@@ -262,10 +291,8 @@ key with its default. The dispatcher is disabled by default
 | `hookrelay.delivery.dispatcher.max-concurrent-claims` | `16` | Delivery worker threads and the most attempts in flight per instance |
 | `hookrelay.delivery.dispatcher.lease-duration` | `60s` | Lease of a claimed delivery (1 s to 5 min) |
 | `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Delay between lease-recovery passes and between horizon-expiry passes |
-| `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `4` | In-memory concurrency cap per project |
-| `hookrelay.delivery.dispatcher.max-concurrent-per-endpoint` | `1` | In-memory concurrency cap per endpoint |
-| `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `20` | Attempt starts per project per second |
-| `hookrelay.delivery.dispatcher.rate-per-endpoint-per-second` | `5` | Attempt starts per endpoint per second |
+| `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `4` | Attempts one project may have in flight on this instance, and the most rows of one project per claim; per instance, approximate |
+| `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `20` | Attempt starts per project per second on this instance; per instance, approximate |
 | `hookrelay.delivery.transport.connect-timeout` | `3s` | TCP connect, and waiting for a pooled connection |
 | `hookrelay.delivery.transport.handshake-timeout` | `3s` | Socket read timeout during the TLS handshake |
 | `hookrelay.delivery.transport.response-timeout` | `5s` | Socket read timeout after the request was sent |
@@ -281,6 +308,11 @@ key with its default. The dispatcher is disabled by default
 
 `retry-base-seconds`, `retry-max-seconds` and `cycle-deadline` are still bound but unused;
 remediation step R4.1 removes them.
+
+Per-endpoint concurrency is not configurable: exactly one attempt per endpoint is in flight
+fleet-wide (section 7). Remediation step R3.2 removed `max-concurrent-per-endpoint` and
+`rate-per-endpoint-per-second`. An unknown key under `hookrelay.delivery.dispatcher` fails startup
+("left unbound"), so a removed key cannot stay in a deployment unnoticed.
 
 Startup rules (fail fast). When the dispatcher is enabled, the application refuses to start
 unless:
@@ -317,8 +349,15 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   validation run before it and are bounded by the resolver's own timeout.
 - When a response body is longer than the preview cap, the rest of it is still read and discarded
   until the connection closes; the total deadline bounds that drain.
-- Admission limits are per instance; several instances together can exceed a project's limit.
-  Fleet-wide fairness is remediation step R3.2.
+- Per-project admission limits are per instance and approximate (audit M-30, accepted): several
+  instances together can exceed a project's limits, and a restart resets the counters. Per-endpoint
+  concurrency (exactly one in flight) is enforced fleet-wide in PostgreSQL.
+- There is no per-endpoint start-rate limit; with one attempt in flight per endpoint, the start
+  rate is bounded by the receiver's latency.
+- Each poll probes the head of every active endpoint, so its cost grows with the number of active
+  endpoints even when nothing is due.
+- A delivery whose endpoint lacks a control row is not claimable until the next lease-recovery
+  tick creates the row.
 - Replay of dead-lettered deliveries is Step 7 work and is not implemented in this step.
 - No customer-facing DLQ API yet (Step 8).
 - `response_body` is not captured by default (NULL); diagnostic capture is opt-in and bounded.
@@ -353,6 +392,22 @@ delivery because the Compose stack has no receiver. Remediation step R7.3 adds a
 container to it.
 
 ## 11. Files affected
+
+- `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` — `claimBatch`
+  (three-statement fair claim), single-row `claim` on the same path, `ensureControlRows`, worker
+  mutations on a single delivery-row lock, token-fenced transition; `lock()` removed (R3.2)
+- `backend/src/main/java/com/hookrelay/delivery/repository/FanoutStore.java` — control rows for
+  recipients in the fan-out statement (R3.2)
+- `backend/src/main/java/com/hookrelay/delivery/application/DispatchControlService.java` —
+  per-project admission only, `saturatedProjects`, `acquire` (R3.2)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcher.java` — one batch
+  claim per poll, control-row self-heal on the recovery tick (R3.2)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcherProperties.java` —
+  per-endpoint keys removed, unknown keys fail binding (R3.2)
+- `backend/src/main/resources/db/migration/V12__fleet_claim_indexes_and_control_backfill.sql` —
+  fleet-wide work indexes, control-row backfill, `project_dispatch_controls` deprecated (R3.2)
+- `backend/src/test/java/com/hookrelay/delivery/repository/DeliveryClaimPlanIntegrationTest.java`
+  and `FanoutStoreIntegrationTest.java` — EXPLAIN gate and fan-out control rows (R3.2)
 
 - `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcher.java` — claim budget,
   hand-off to the worker pool, `WORKER_SATURATED` hand-back, `SmartLifecycle` drain (R3.1)

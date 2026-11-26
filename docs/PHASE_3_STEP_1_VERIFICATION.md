@@ -47,7 +47,8 @@ has been introduced.
 
 All delivery mutations use project-control → endpoint-control → endpoint → delivery
 → attempt locks. Future dispatch admission must participate in that transaction and
-lock order. Dispatch-control rows do not yet enforce rates or capacity. Later code
+lock order. (Superseded by remediation step R3.2: see the canonical lock order in
+ADR-017 of `architecture.md`; no transaction locks the project control row any more.) Dispatch-control rows do not yet enforce rates or capacity. Later code
 must discover due work in bounded batches, skip contention, enforce quotas, provide
 transport deadlines and schedule recovery. No current application caller invokes
 these persistence primitives automatically.
