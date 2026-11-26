@@ -54,8 +54,9 @@ import javax.net.ssl.StandardConstants;
  * <p>Only TLS 1.3 and 1.2 are offered. A recording {@link SNIMatcher} captures the server names of
  * every handshake. Each request is recorded ({@link RecordedRequest}) before it is answered from a
  * {@link ReceiverScript}: the script of its path ({@link #script(String)}) if one was requested,
- * otherwise the receiver-wide {@link #script()}. Handlers run on virtual threads, so slow-drip and
- * header-delay replies do not block other requests; {@link #close()} wakes every delayed handler.
+ * otherwise the receiver-wide {@link #script()}. Handlers run on virtual threads, so slow-drip,
+ * header-delay and held replies ({@link ScriptedResponse#heldUntil}) do not block other requests;
+ * {@link #close()} wakes every delayed or held handler.
  */
 public final class TlsReceiver implements AutoCloseable {
 
@@ -65,6 +66,9 @@ public final class TlsReceiver implements AutoCloseable {
   private static final InetAddress IPV4_LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
   private static final String[] PROTOCOLS = {"TLSv1.3", "TLSv1.2"};
   private static final Set<Integer> RUNNING_PORTS = ConcurrentHashMap.newKeySet();
+
+  /** How often a held handler checks whether the receiver is closing. */
+  private static final Duration HOLD_CHECK_INTERVAL = Duration.ofMillis(50);
 
   private final HttpsServer server;
   private final ExecutorService executor;
@@ -235,7 +239,9 @@ public final class TlsReceiver implements AutoCloseable {
   }
 
   private void respond(HttpExchange exchange, ScriptedResponse response) throws IOException {
-    if (!pause(response.headerDelay()) || response.closeWithoutResponse()) {
+    if (!hold(response.release())
+        || !pause(response.headerDelay())
+        || response.closeWithoutResponse()) {
       // Closing the exchange before the response headers were sent closes the connection.
       return;
     }
@@ -257,6 +263,27 @@ public final class TlsReceiver implements AutoCloseable {
       output.flush();
     }
     output.close();
+  }
+
+  /**
+   * Waits until {@code release} is open, if there is one, unless the receiver closes first; returns
+   * false if it closed.
+   */
+  private boolean hold(CountDownLatch release) {
+    if (release == null) {
+      return closed.getCount() > 0;
+    }
+    try {
+      while (!release.await(HOLD_CHECK_INTERVAL.toNanos(), TimeUnit.NANOSECONDS)) {
+        if (closed.getCount() == 0) {
+          return false;
+        }
+      }
+      return closed.getCount() > 0;
+    } catch (InterruptedException exception) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
   }
 
   /** Waits for {@code delay} unless the receiver closes first; returns false if it closed. */

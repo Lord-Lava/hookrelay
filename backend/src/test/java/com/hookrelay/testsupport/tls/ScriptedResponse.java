@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
 
 /**
  * One scripted reply of the {@link TlsReceiver}.
@@ -19,6 +20,8 @@ import java.util.Objects;
  * @param bodyChunkSize when positive, the body is written in chunks of this many bytes
  * @param bodyChunkDelay pause between two body chunks (slow drip)
  * @param closeWithoutResponse close the connection instead of answering
+ * @param release when not null, the reply waits until this latch reaches zero (or the receiver
+ *     closes) before anything else happens: a request held by a test until it decides to answer
  */
 public record ScriptedResponse(
     int status,
@@ -27,7 +30,8 @@ public record ScriptedResponse(
     Duration headerDelay,
     int bodyChunkSize,
     Duration bodyChunkDelay,
-    boolean closeWithoutResponse) {
+    boolean closeWithoutResponse,
+    CountDownLatch release) {
 
   public ScriptedResponse {
     if (status < 100 || status > 599) {
@@ -53,7 +57,7 @@ public record ScriptedResponse(
 
   /** The given status with no body. */
   public static ScriptedResponse status(int status) {
-    return new ScriptedResponse(status, null, Map.of(), null, 0, null, false);
+    return new ScriptedResponse(status, null, Map.of(), null, 0, null, false, null);
   }
 
   /** {@code 503} with {@code Retry-After: <seconds>}; use {@link #withStatus(int)} for 429. */
@@ -71,7 +75,7 @@ public record ScriptedResponse(
     if (chunk <= 0) {
       throw new IllegalArgumentException("Chunk size must be positive");
     }
-    return new ScriptedResponse(200, body, Map.of(), null, chunk, delay, false);
+    return new ScriptedResponse(200, body, Map.of(), null, chunk, delay, false, null);
   }
 
   /** {@code 200} with a body of {@code bytes} ASCII {@code x} characters. */
@@ -83,17 +87,31 @@ public record ScriptedResponse(
 
   /** Closes the TCP connection after reading the request, without any response bytes. */
   public static ScriptedResponse dropConnection() {
-    return new ScriptedResponse(200, null, Map.of(), null, 0, null, true);
+    return new ScriptedResponse(200, null, Map.of(), null, 0, null, true, null);
   }
 
   public ScriptedResponse withStatus(int newStatus) {
     return new ScriptedResponse(
-        newStatus, body, headers, headerDelay, bodyChunkSize, bodyChunkDelay, closeWithoutResponse);
+        newStatus,
+        body,
+        headers,
+        headerDelay,
+        bodyChunkSize,
+        bodyChunkDelay,
+        closeWithoutResponse,
+        release);
   }
 
   public ScriptedResponse withBody(byte[] newBody) {
     return new ScriptedResponse(
-        status, newBody, headers, headerDelay, bodyChunkSize, bodyChunkDelay, closeWithoutResponse);
+        status,
+        newBody,
+        headers,
+        headerDelay,
+        bodyChunkSize,
+        bodyChunkDelay,
+        closeWithoutResponse,
+        release);
   }
 
   public ScriptedResponse withBody(String newBody) {
@@ -107,13 +125,39 @@ public record ScriptedResponse(
     values.add(value);
     copy.put(name, values);
     return new ScriptedResponse(
-        status, body, copy, headerDelay, bodyChunkSize, bodyChunkDelay, closeWithoutResponse);
+        status,
+        body,
+        copy,
+        headerDelay,
+        bodyChunkSize,
+        bodyChunkDelay,
+        closeWithoutResponse,
+        release);
   }
 
   /** Delays the status line (and headers) by {@code delay}. */
   public ScriptedResponse withHeaderDelay(Duration delay) {
     return new ScriptedResponse(
-        status, body, headers, delay, bodyChunkSize, bodyChunkDelay, closeWithoutResponse);
+        status, body, headers, delay, bodyChunkSize, bodyChunkDelay, closeWithoutResponse, release);
+  }
+
+  /**
+   * Holds this reply until {@code latch} reaches zero, then answers as scripted (header delay,
+   * body, close). The receiver records the request before the hold, so a test can observe that a
+   * request is in flight, decide what happens meanwhile and release it with {@link
+   * CountDownLatch#countDown()}. Closing the receiver ends a held request without an answer. Once
+   * the latch is open, the reply is no longer held, so one latch can gate a whole path.
+   */
+  public ScriptedResponse heldUntil(CountDownLatch latch) {
+    return new ScriptedResponse(
+        status,
+        body,
+        headers,
+        headerDelay,
+        bodyChunkSize,
+        bodyChunkDelay,
+        closeWithoutResponse,
+        Objects.requireNonNull(latch, "latch"));
   }
 
   /** Returns a copy of the body bytes. */
@@ -128,6 +172,7 @@ public record ScriptedResponse(
         && status == that.status
         && bodyChunkSize == that.bodyChunkSize
         && closeWithoutResponse == that.closeWithoutResponse
+        && release == that.release
         && Arrays.equals(body, that.body)
         && headers.equals(that.headers)
         && headerDelay.equals(that.headerDelay)
@@ -143,7 +188,8 @@ public record ScriptedResponse(
         headerDelay,
         bodyChunkSize,
         bodyChunkDelay,
-        closeWithoutResponse);
+        closeWithoutResponse,
+        release);
   }
 
   @Override
@@ -162,6 +208,8 @@ public record ScriptedResponse(
         + bodyChunkDelay
         + ", closeWithoutResponse="
         + closeWithoutResponse
+        + ", held="
+        + (release != null)
         + "]";
   }
 }

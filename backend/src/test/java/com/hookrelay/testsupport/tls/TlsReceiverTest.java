@@ -21,6 +21,10 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -165,6 +169,54 @@ class TlsReceiverTest {
     assertThat(receiver.requests())
         .extracting(RecordedRequest::requestTarget)
         .containsExactly("/gone?attempt=1", "/hook", "/hook", "/other", "/gone");
+  }
+
+  @Test
+  void givenHeldScript_whenRequestArrives_thenRecordedAtOnceAndAnsweredOnlyAfterRelease()
+      throws Exception {
+    // Given
+    CountDownLatch release = new CountDownLatch(1);
+    receiver.script("/held").enqueue(ScriptedResponse.status(200).heldUntil(release));
+    HttpRequest request =
+        HttpRequest.newBuilder(URI.create(receiver.loopbackUrl("/held")))
+            .timeout(AWAIT)
+            .POST(HttpRequest.BodyPublishers.ofString("{}"))
+            .build();
+
+    // When
+    CompletableFuture<HttpResponse<Void>> response =
+        client.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+    List<RecordedRequest> whileHeld = receiver.awaitRequests(1, AWAIT);
+    boolean answeredBeforeRelease = response.isDone();
+    release.countDown();
+
+    // Then
+    assertThat(whileHeld).singleElement().extracting(RecordedRequest::rawPath).isEqualTo("/held");
+    assertThat(answeredBeforeRelease).isFalse();
+    assertThat(response.get(AWAIT.toMillis(), TimeUnit.MILLISECONDS).statusCode()).isEqualTo(200);
+    assertThat(post("/held")).isEqualTo(204);
+  }
+
+  @Test
+  void givenHeldScript_whenReceiverCloses_thenHeldRequestEndsWithoutAnswer() {
+    // Given
+    receiver.script().enqueue(ScriptedResponse.ok().heldUntil(new CountDownLatch(1)));
+    HttpRequest request =
+        HttpRequest.newBuilder(URI.create(receiver.loopbackUrl("/held-forever")))
+            .timeout(AWAIT)
+            .POST(HttpRequest.BodyPublishers.ofString("{}"))
+            .build();
+    CompletableFuture<HttpResponse<Void>> response =
+        client.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+    receiver.awaitRequests(1, AWAIT);
+
+    // When: close() fails if a handler is still running 10 s later
+    receiver.close();
+
+    // Then
+    assertThatThrownBy(() -> response.get(AWAIT.toMillis(), TimeUnit.MILLISECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .hasCauseInstanceOf(IOException.class);
   }
 
   @Test

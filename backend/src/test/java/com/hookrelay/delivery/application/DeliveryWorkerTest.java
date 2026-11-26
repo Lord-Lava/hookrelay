@@ -7,8 +7,10 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.notNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -50,12 +52,23 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.ssl.DefaultSslBundleRegistry;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.transaction.PlatformTransactionManager;
 
+/**
+ * Pure unit tests for {@link DeliveryWorker}: what the worker hands to the store for each transport
+ * outcome and preflight failure, and what {@code process} returns when the store fences it.
+ *
+ * <p>The store is a mock, so the delivery status it would compute is not observable here (audit
+ * M-27): outcome tests assert the {@code finishAttempt} and {@code releasePreflightFailure}
+ * arguments, and only the return-value tests assert the status, which {@code process} reads back
+ * after its last write. The resulting states are proven against PostgreSQL by {@code
+ * DeliveryWorkerIntegrationTest} and the execution suite ({@code delivery.execution}).
+ */
 @ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 class DeliveryWorkerTest {
 
@@ -89,19 +102,13 @@ class DeliveryWorkerTest {
           transactionManager,
           meters);
 
+  // ==================== TRANSPORT OUTCOME TESTS ====================
+
   @Test
-  void givenHttp500_whenProcess_thenRetryScheduled() throws Exception {
-    Delivery scheduled = Delivery.builder().status(DeliveryStatus.RETRY_SCHEDULED).build();
-    when(deliveryStore.find(projectId, deliveryId))
-        .thenReturn(Optional.of(pendingDelivery()))
-        .thenReturn(Optional.of(scheduled));
-    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
-    when(endpointService.getSigningSecret(endpointId, projectId))
-        .thenReturn("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
-    when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
-        .thenReturn("v1,sig");
-    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
-        .thenReturn(Optional.of(startedAttempt()));
+  void givenHttp500_whenProcess_thenFinishAttemptCalledWithRetryableOutcomeAndComputedRetryAt()
+      throws Exception {
+    // Given: the receiver answers 500 with a Retry-After 60 s ahead
+    stubAttempt();
     Instant retryAfter = Instant.now().plusSeconds(60);
     when(transport.send(any(String.class), any(byte[].class), anyMap()))
         .thenReturn(
@@ -115,13 +122,13 @@ class DeliveryWorkerTest {
                 retryAfter));
     Instant retryAt = retryAfter.plusSeconds(10);
     when(retryScheduler.nextAttemptAt(eq(1), notNull(), any(Instant.class))).thenReturn(retryAt);
-    when(deliveryStore.finishAttempt(
-            any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
-        .thenReturn(true);
 
-    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
 
-    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    // Then: the store receives the transport's classification and the scheduler's retry time
+    var outcome = ArgumentCaptor.forClass(AttemptOutcome.class);
+    var errorCode = ArgumentCaptor.forClass(String.class);
     var savedRetryAt = ArgumentCaptor.forClass(Instant.class);
     verify(deliveryStore)
         .finishAttempt(
@@ -129,27 +136,25 @@ class DeliveryWorkerTest {
             eq(deliveryId),
             eq(leaseToken),
             eq(attemptId),
-            eq(AttemptOutcome.RETRYABLE_FAILURE),
+            outcome.capture(),
             eq(500),
             eq(100L),
-            eq("HTTP_5XX"),
+            errorCode.capture(),
             savedRetryAt.capture());
+    assertThat(outcome.getValue()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+    assertThat(errorCode.getValue()).isEqualTo("HTTP_5XX");
     assertThat(savedRetryAt.getValue()).isEqualTo(retryAt);
+    // Then: the Retry-After hint passed to the scheduler is the remaining delay in whole seconds
+    var retryAfterHint = ArgumentCaptor.forClass(Integer.class);
+    verify(retryScheduler).nextAttemptAt(eq(1), retryAfterHint.capture(), any(Instant.class));
+    assertThat(retryAfterHint.getValue()).isBetween(58, 60);
   }
 
   @Test
-  void givenHttp400_whenProcess_thenDeadLettered() throws Exception {
-    Delivery dead = Delivery.builder().status(DeliveryStatus.DEAD_LETTERED).build();
-    when(deliveryStore.find(projectId, deliveryId))
-        .thenReturn(Optional.of(pendingDelivery()))
-        .thenReturn(Optional.of(dead));
-    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
-    when(endpointService.getSigningSecret(endpointId, projectId))
-        .thenReturn("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
-    when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
-        .thenReturn("v1,sig");
-    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
-        .thenReturn(Optional.of(startedAttempt()));
+  void givenHttp400_whenProcess_thenFinishAttemptCalledWithPermanentOutcomeAndNoRetryAt()
+      throws Exception {
+    // Given
+    stubAttempt();
     when(transport.send(any(String.class), any(byte[].class), anyMap()))
         .thenReturn(
             new TransportResult(
@@ -160,18 +165,34 @@ class DeliveryWorkerTest {
                 50L,
                 "HTTP_4XX",
                 null));
-    when(deliveryStore.finishAttempt(
-            any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
-        .thenReturn(true);
 
-    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
 
-    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    // Then
+    var outcome = ArgumentCaptor.forClass(AttemptOutcome.class);
+    var errorCode = ArgumentCaptor.forClass(String.class);
+    var retryAt = ArgumentCaptor.forClass(Instant.class);
+    verify(deliveryStore)
+        .finishAttempt(
+            eq(projectId),
+            eq(deliveryId),
+            eq(leaseToken),
+            eq(attemptId),
+            outcome.capture(),
+            eq(400),
+            eq(50L),
+            errorCode.capture(),
+            retryAt.capture());
+    assertThat(outcome.getValue()).isEqualTo(AttemptOutcome.PERMANENT_FAILURE);
+    assertThat(errorCode.getValue()).isEqualTo("HTTP_4XX");
+    assertThat(retryAt.getValue()).isNull();
+    verifyNoInteractions(retryScheduler);
   }
 
   @Test
   void givenSsrfRejected_whenProcess_thenDeadLetteredNotRetried() throws Exception {
-    stubAttempt(DeliveryStatus.DEAD_LETTERED);
+    stubAttempt();
     stubTransportFailure(new SsrfValidationException("prohibited address"));
 
     assertPermanentFailure("SSRF_REJECTED");
@@ -179,7 +200,7 @@ class DeliveryWorkerTest {
 
   @Test
   void givenHostnameMismatch_whenProcess_thenDeadLetteredNotRetried() throws Exception {
-    stubAttempt(DeliveryStatus.DEAD_LETTERED);
+    stubAttempt();
     stubTransportFailure(new SSLPeerUnverifiedException("hostname mismatch"));
 
     assertPermanentFailure("TLS_FAILURE");
@@ -187,7 +208,7 @@ class DeliveryWorkerTest {
 
   @Test
   void givenUntrustedCertificate_whenProcess_thenDeadLetteredNotRetried() throws Exception {
-    stubAttempt(DeliveryStatus.DEAD_LETTERED);
+    stubAttempt();
     var failure = new SSLHandshakeException("certificate failed");
     failure.initCause(new CertificateException("untrusted", new EOFException()));
     stubTransportFailure(failure);
@@ -198,7 +219,7 @@ class DeliveryWorkerTest {
   @Test
   void givenUnresolvableHost_whenProcess_thenRetryScheduledWithDnsFailure() throws Exception {
     // Given: the JDK reports NXDOMAIN and SERVFAIL/EAI_AGAIN with the same exception.
-    stubAttempt(DeliveryStatus.RETRY_SCHEDULED, "https://customer.example/hook");
+    stubAttempt("https://customer.example/hook");
     var actualTransport = stubDnsFailure(new UnknownHostException("no such host"));
     try {
       // When / Then
@@ -210,7 +231,7 @@ class DeliveryWorkerTest {
 
   @Test
   void givenInterruptedDnsLookup_whenProcess_thenRetryScheduled() throws Exception {
-    stubAttempt(DeliveryStatus.RETRY_SCHEDULED, "https://customer.example/hook");
+    stubAttempt("https://customer.example/hook");
     var failure = new UnknownHostException("DNS lookup interrupted");
     failure.initCause(new InterruptedException());
     var actualTransport = stubDnsFailure(failure);
@@ -223,7 +244,7 @@ class DeliveryWorkerTest {
 
   @Test
   void givenDnsLookupTimeout_whenProcess_thenRetryScheduled() throws Exception {
-    stubAttempt(DeliveryStatus.RETRY_SCHEDULED, "https://customer.example/hook");
+    stubAttempt("https://customer.example/hook");
     var failure = new UnknownHostException("DNS lookup timed out");
     failure.initCause(new TimeoutException());
     var actualTransport = stubDnsFailure(failure);
@@ -236,7 +257,7 @@ class DeliveryWorkerTest {
 
   @Test
   void givenDnsExecutorSaturation_whenProcess_thenRetryScheduled() throws Exception {
-    stubAttempt(DeliveryStatus.RETRY_SCHEDULED, "https://customer.example/hook");
+    stubAttempt("https://customer.example/hook");
     var failure = new UnknownHostException("DNS capacity unavailable");
     failure.initCause(new RejectedExecutionException());
     var actualTransport = stubDnsFailure(failure);
@@ -249,7 +270,7 @@ class DeliveryWorkerTest {
 
   @Test
   void givenPeerEofDuringTlsHandshake_whenProcess_thenRetryScheduled() throws Exception {
-    stubAttempt(DeliveryStatus.RETRY_SCHEDULED);
+    stubAttempt();
     var failure = new SSLHandshakeException("Remote host terminated the handshake");
     failure.initCause(new EOFException());
     stubTransportFailure(new IllegalStateException("TLS upgrade failed", failure));
@@ -259,7 +280,7 @@ class DeliveryWorkerTest {
 
   @Test
   void givenIoFailure_whenProcess_thenRetryScheduledWithElapsedDuration() throws Exception {
-    stubAttempt(DeliveryStatus.RETRY_SCHEDULED);
+    stubAttempt();
     stubTransportFailure(new IOException("connection reset"));
 
     assertRetryableFailure("TRANSPORT_FAILURE");
@@ -267,15 +288,17 @@ class DeliveryWorkerTest {
 
   @Test
   void givenTransportDuration_whenSendSucceeds_thenExactDurationIsStored() throws Exception {
-    stubAttempt(DeliveryStatus.DELIVERED);
+    // Given
+    stubAttempt();
     when(transport.send(any(String.class), any(byte[].class), anyMap()))
         .thenReturn(
             new TransportResult(
                 200, "ok", Instant.now(), AttemptOutcome.SUCCEEDED, 73L, null, null));
 
-    assertThat(worker.process(projectId, deliveryId, leaseToken))
-        .isEqualTo(DeliveryStatus.DELIVERED);
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
 
+    // Then
     verify(deliveryStore)
         .finishAttempt(
             eq(projectId),
@@ -287,6 +310,103 @@ class DeliveryWorkerTest {
             eq(73L),
             isNull(),
             isNull());
+    verifyNoInteractions(retryScheduler);
+  }
+
+  // ==================== RETURN VALUE AND FENCING TESTS ====================
+
+  @Test
+  void givenFinishAttemptApplied_whenProcess_thenReturnsStatusReadAfterFinish() throws Exception {
+    // Given: the row the store holds after the finish says DELIVERED
+    when(deliveryStore.find(projectId, deliveryId))
+        .thenReturn(Optional.of(pendingDelivery()))
+        .thenReturn(Optional.of(Delivery.builder().status(DeliveryStatus.DELIVERED).build()));
+    stubPreflightAndStart();
+    when(deliveryStore.finishAttempt(
+            any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
+        .thenReturn(true);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, "ok", Instant.now(), AttemptOutcome.SUCCEEDED, 12L, null, null));
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then: the status comes from a read that follows the committed finish
+    assertThat(result).isEqualTo(DeliveryStatus.DELIVERED);
+    InOrder order = inOrder(deliveryStore);
+    order.verify(deliveryStore).find(projectId, deliveryId);
+    order.verify(deliveryStore).startAttempt(projectId, deliveryId, leaseToken);
+    order
+        .verify(deliveryStore)
+        .finishAttempt(any(), any(), any(), any(), any(), any(), anyLong(), any(), any());
+    order.verify(deliveryStore).find(projectId, deliveryId);
+  }
+
+  @Test
+  void givenStartAttemptFenced_whenProcess_thenReturnsNullWithoutSendingOrFinishing()
+      throws Exception {
+    // Given: the lease was lost between the claim and the start
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.of(pendingDelivery()));
+    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
+    when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
+    when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
+        .thenReturn("v1,sig");
+    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
+        .thenReturn(Optional.empty());
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isNull();
+    verifyNoInteractions(transport, retryScheduler);
+    verify(deliveryStore, never())
+        .finishAttempt(any(), any(), any(), any(), any(), any(), anyLong(), any(), any());
+    verify(deliveryStore, never()).releasePreflightFailure(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void givenFinishAttemptFenced_whenProcess_thenReturnsNullWithoutRereadingStatus()
+      throws Exception {
+    // Given: the lease expired during the request and recovery moved the row on
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.of(pendingDelivery()));
+    stubPreflightAndStart();
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, "ok", Instant.now(), AttemptOutcome.SUCCEEDED, 9L, null, null));
+    when(deliveryStore.finishAttempt(
+            any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
+        .thenReturn(false);
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isNull();
+    verify(deliveryStore, times(1)).find(projectId, deliveryId);
+  }
+
+  @Test
+  void givenPreflightReleaseApplied_whenProcess_thenReturnsStatusReadAfterRelease() {
+    // Given: the frozen body is missing and the release commits
+    when(deliveryStore.find(projectId, deliveryId))
+        .thenReturn(Optional.of(pendingDelivery()))
+        .thenReturn(Optional.of(Delivery.builder().status(DeliveryStatus.DEAD_LETTERED).build()));
+    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.empty());
+    when(deliveryStore.releasePreflightFailure(any(), any(), any(), any(), any())).thenReturn(true);
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    InOrder order = inOrder(deliveryStore);
+    order.verify(deliveryStore).find(projectId, deliveryId);
+    order.verify(deliveryStore).releasePreflightFailure(any(), any(), any(), any(), any());
+    order.verify(deliveryStore).find(projectId, deliveryId);
   }
 
   // ==================== PREFLIGHT FAILURE TESTS ====================
@@ -295,18 +415,17 @@ class DeliveryWorkerTest {
   void givenSigningUnavailable_whenProcess_thenNeitherStartAttemptNorTransportInvoked()
       throws Exception {
     // Given
-    stubPreflightRelease(DeliveryStatus.RETRY_SCHEDULED);
+    stubPreflightRelease();
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
     when(endpointService.getSigningSecret(endpointId, projectId))
         .thenThrow(new SigningUnavailableException());
     Instant before = Instant.now();
 
     // When
-    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+    worker.process(projectId, deliveryId, leaseToken);
 
     // Then
     Instant after = Instant.now();
-    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     var retryAt = ArgumentCaptor.forClass(Instant.class);
     verify(deliveryStore)
         .releasePreflightFailure(
@@ -324,14 +443,13 @@ class DeliveryWorkerTest {
   @Test
   void givenFanoutBodyMissing_whenProcess_thenReleasedPermanently() throws Exception {
     // Given
-    stubPreflightRelease(DeliveryStatus.DEAD_LETTERED);
+    stubPreflightRelease();
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.empty());
 
     // When
-    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+    worker.process(projectId, deliveryId, leaseToken);
 
     // Then
-    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
     verify(deliveryStore)
         .releasePreflightFailure(
             eq(projectId), eq(deliveryId), eq(leaseToken), eq("FANOUT_BODY_MISSING"), isNull());
@@ -350,17 +468,16 @@ class DeliveryWorkerTest {
   void givenSignerRejectsSecret_whenProcess_thenReleasedWithSigningUnavailable(
       Class<? extends RuntimeException> failureType) throws Exception {
     // Given
-    stubPreflightRelease(DeliveryStatus.RETRY_SCHEDULED);
+    stubPreflightRelease();
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
     when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenThrow(failureType.getDeclaredConstructor().newInstance());
 
     // When
-    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+    worker.process(projectId, deliveryId, leaseToken);
 
     // Then
-    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     verify(deliveryStore)
         .releasePreflightFailure(
             eq(projectId), eq(deliveryId), eq(leaseToken), eq("SIGNING_UNAVAILABLE"), notNull());
@@ -371,14 +488,13 @@ class DeliveryWorkerTest {
   @Test
   void givenFanoutLookupThrows_whenProcess_thenReleasedWithPreflightFailed() throws Exception {
     // Given
-    stubPreflightRelease(DeliveryStatus.RETRY_SCHEDULED);
+    stubPreflightRelease();
     when(fanoutStore.find(projectId, eventId)).thenThrow(new IllegalStateException("db"));
 
     // When
-    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+    worker.process(projectId, deliveryId, leaseToken);
 
     // Then
-    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     verify(deliveryStore)
         .releasePreflightFailure(
             eq(projectId), eq(deliveryId), eq(leaseToken), eq("PREFLIGHT_FAILED"), notNull());
@@ -390,7 +506,7 @@ class DeliveryWorkerTest {
   void givenSecretInExceptionMessage_whenPreflightFails_thenLogHasIdsAndClassButNoSecret(
       CapturedOutput output) {
     // Given
-    stubPreflightRelease(DeliveryStatus.RETRY_SCHEDULED);
+    stubPreflightRelease();
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
     when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
@@ -443,10 +559,14 @@ class DeliveryWorkerTest {
     assertThat(meters.find(DeliveryWorker.PREFLIGHT_FAILURES_METRIC).counters()).isEmpty();
   }
 
-  private void stubPreflightRelease(DeliveryStatus statusAfterRelease) {
-    when(deliveryStore.find(projectId, deliveryId))
-        .thenReturn(Optional.of(pendingDelivery()))
-        .thenReturn(Optional.of(Delivery.builder().status(statusAfterRelease).build()));
+  // ==================== HELPERS ====================
+
+  /**
+   * Preflight fails and the release commits. The status read afterwards is not asserted by the
+   * release tests: it would only echo this stub.
+   */
+  private void stubPreflightRelease() {
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.of(pendingDelivery()));
     when(deliveryStore.releasePreflightFailure(any(), any(), any(), any(), any())).thenReturn(true);
   }
 
@@ -456,25 +576,32 @@ class DeliveryWorkerTest {
     return counter == null ? 0.0 : counter.count();
   }
 
-  private void stubAttempt(DeliveryStatus status) {
-    stubAttempt(status, "https://8.8.8.8/hook");
+  private void stubAttempt() {
+    stubAttempt("https://8.8.8.8/hook");
   }
 
-  private void stubAttempt(DeliveryStatus status, String destinationUrl) {
-    var delivery = pendingDelivery(destinationUrl);
+  /**
+   * A claimed delivery whose attempt starts and whose finish commits. The status read after the
+   * finish is not asserted by the outcome tests: it would only echo this stub, so the outcome is
+   * asserted on the {@code finishAttempt} arguments instead (audit M-27).
+   */
+  private void stubAttempt(String destinationUrl) {
     when(deliveryStore.find(projectId, deliveryId))
-        .thenReturn(Optional.of(delivery))
-        .thenReturn(Optional.of(Delivery.builder().status(status).build()));
+        .thenReturn(Optional.of(pendingDelivery(destinationUrl)));
+    stubPreflightAndStart();
+    when(deliveryStore.finishAttempt(
+            any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
+        .thenReturn(true);
+  }
+
+  /** Body, secret and signature are available and the attempt starts. */
+  private void stubPreflightAndStart() {
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
-    when(endpointService.getSigningSecret(endpointId, projectId))
-        .thenReturn("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
+    when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
     when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
         .thenReturn(Optional.of(startedAttempt()));
-    when(deliveryStore.finishAttempt(
-            any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
-        .thenReturn(true);
   }
 
   private void stubTransportFailure(Throwable cause) throws TransportException {
@@ -502,8 +629,7 @@ class DeliveryWorkerTest {
   }
 
   private void assertPermanentFailure(String expectedErrorCode) {
-    assertThat(worker.process(projectId, deliveryId, leaseToken))
-        .isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    worker.process(projectId, deliveryId, leaseToken);
 
     var outcome = ArgumentCaptor.forClass(AttemptOutcome.class);
     var httpStatus = ArgumentCaptor.forClass(Integer.class);
@@ -532,8 +658,7 @@ class DeliveryWorkerTest {
     when(retryScheduler.nextAttemptAt(eq(1), isNull(), any(Instant.class))).thenReturn(retryAt);
 
     long startedNanos = System.nanoTime();
-    assertThat(worker.process(projectId, deliveryId, leaseToken))
-        .isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    worker.process(projectId, deliveryId, leaseToken);
     long elapsedMs = Duration.ofNanos(System.nanoTime() - startedNanos).toMillis();
 
     var duration = ArgumentCaptor.forClass(Long.class);
