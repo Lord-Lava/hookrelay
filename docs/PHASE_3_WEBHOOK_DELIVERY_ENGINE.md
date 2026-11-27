@@ -571,7 +571,7 @@ Use the selected 8-attempt/24-hour cycle budget, equal jitter with a 10-second b
 
 <!-- coderabbit-ai-generated-section:v1:99458b16dd5d71c5a42f7d3e8d4cabb64823875727b3ce5bfe3b89a874eb2feb -->
 
-- `RetryScheduler` computes exponential backoff with equal jitter (`[cap/2, cap]`), clamps Retry-After to `maxSeconds`, combines via `max(jittered, retryAfter)`, and is overflow-safe for large attempt numbers. The jitter source is injectable for deterministic tests.
+- `RetryScheduler` computed exponential backoff with equal jitter (`[cap/2, cap]`), clamped Retry-After to `maxSeconds`, combined via `max(jittered, retryAfter)`, and was overflow-safe for large attempt numbers; remediation step R4.1 replaced it with the explicit schedule of retry policy v2 (ADR-018, [`PHASE_3_DELIVERY_ENGINE.md`](PHASE_3_DELIVERY_ENGINE.md) section 4). The jitter source is injectable for deterministic tests.
 - `DeliveryWorker` applies the transport's classification (`TransportException.classify`): every DNS failure (`DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`, `DNS_CAPACITY_UNAVAILABLE`), connect/handshake/read timeouts (`TIMEOUT`), and other network or post-handshake TLS I/O failures (`TRANSPORT_FAILURE`) are retried. SSRF rejections (`SSRF_REJECTED`) and TLS certificate, hostname or handshake-alert failures (`TLS_FAILURE`) are permanent. The worker measures failed sends with a monotonic clock and clamps Retry-After hints before converting them to `int`.
 - `DeliveryStore` persists `next_attempt_at`, `last_error_code`, `terminal_at`, and attempt history atomically. Dead-lettered deliveries (`DEAD_LETTERED`) are excluded from `listDue` and `claim`, never automatically retried, and are idempotent under concurrent terminalization.
 - Crash/restart recovery uses `recoverExpired` (fenced lease expiry) and `expireHorizon` (cycle deadline exceeded → `DEAD_LETTERED`).
@@ -1391,6 +1391,11 @@ The worker starts the attempt before the transport resolves DNS, so these
 retryable DNS failures consume an attempt.
 
 <!-- /coderabbit-ai-generated:v1 -->
+
+> Superseded by retry policy v2 (remediation step R4.1, ADR-018): the delays follow the explicit
+> schedule `hookrelay.delivery.retry.schedule` (default `10s,1m,5m,30m,2h,5h,10h`, +/-50 %
+> jitter, clamped to `cycle_deadline - 60 s`, Retry-After honoured up to 1 h). The current
+> policy is in [`PHASE_3_DELIVERY_ENGINE.md`](PHASE_3_DELIVERY_ENGINE.md) section 4.
 
 After failed attempt number `n` within its cycle, compute
 `cap=min(3600s,10s*2^(n-1))` and equal-jitter delay uniformly from `[cap/2,cap]`.
