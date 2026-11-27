@@ -16,7 +16,7 @@ HTTPS transport). Key components:
 | `DeliveryDispatcher` | Polls PostgreSQL for due deliveries, claims with `FOR UPDATE SKIP LOCKED`, dispatches to workers, enforces concurrency/rate limits |
 | `DeliveryWorker` | Starts attempt, signs body via HMAC-SHA256, sends via SSRF-safe HTTPS transport, finalizes attempt result |
 | `DispatchControlService` | In-memory project concurrency and rate-limit admission (per instance; the endpoint half was removed in remediation step R3.2) |
-| `RetryScheduler` | Exponential backoff with equal jitter, bounded Retry-After honoring, cycle deadline enforcement |
+| `RetryScheduler` | Exponential backoff with equal jitter, bounded Retry-After honoring, cycle deadline enforcement (replaced by the explicit schedule of retry policy v2 in remediation step R4.1, ADR-018) |
 | `DeliveryDispatcherProperties` | Configurable timeouts, concurrency and rate limits |
 | `DeliveryDispatcherConfiguration` | Spring configuration (conditional on `hookrelay.delivery.dispatcher.enabled=true`) |
 

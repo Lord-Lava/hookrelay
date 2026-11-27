@@ -8,8 +8,9 @@ implemented in Phase 3 Step 6 of HookRelay's delivery engine. It complements the
 
 A delivery represents one event destined for one endpoint. After fan-out creates a delivery record
 (PENDING), a delivery worker claims it, performs an HTTPS POST to the endpoint, and persists the
-result. Transient failures are retried on a bounded backoff schedule persisted in PostgreSQL.
-Permanent failures and exhausted retry budgets transition the delivery to `DEAD_LETTERED`, which is
+result. Transient failures are retried on an explicit, configurable schedule (section 4) whose due
+times are persisted in PostgreSQL. Permanent failures, exhausted retry budgets and retries that no
+longer fit before the cycle deadline transition the delivery to `DEAD_LETTERED`, which is
 HookRelay's customer-visible dead-letter queue (DLQ), stored in PostgreSQL and independent of
 RabbitMQ's broker-level DLQ.
 
@@ -78,26 +79,31 @@ apply the following policy:
 | Frozen fan-out body missing (preflight) | Claim released; dead-letter at once (`FANOUT_BODY_MISSING`); no attempt consumed |
 | Any other preflight exception (for example endpoint deleted after the claim) | Claim released; retry in 60 s (`PREFLIGHT_FAILED`); no attempt consumed |
 | Worker pool rejected a claimed delivery (defensive; impossible by construction) | Claim released; due again at once (`WORKER_SATURATED`); no attempt consumed |
-| Max attempts exhausted             | Dead-letter (`DEAD_LETTERED`)                |
+| Retryable result on the cycle's last attempt (attempt budget used) | Dead-letter (`RETRY_EXHAUSTED`); the attempt keeps its own code |
+| Retryable result when no retry fits before the cycle deadline minus 60 s | Dead-letter (`RETRY_HORIZON_EXPIRED`); the attempt keeps its own code |
 | Retry horizon exceeded while queued | Dead-letter by horizon expiry (`RETRY_HORIZON_EXPIRED`, `ENDPOINT_DISABLED_HORIZON_EXPIRED` or `ENDPOINT_DELETED`; section 5) |
-| Lease expired before the attempt reported a result | Attempt `UNKNOWN`; retry, or dead-letter when the cycle cannot take another attempt (`LEASE_EXPIRED`; section 6) |
+| Lease expired before the attempt reported a result | Attempt `UNKNOWN`/`LEASE_EXPIRED`; retry (`LEASE_EXPIRED`), or dead-letter with `RETRY_EXHAUSTED` or `RETRY_HORIZON_EXPIRED` when the cycle cannot take another attempt (section 6) |
 
 SSRF rejections, TLS certificate or hostname verification failures, and TLS handshake alerts
 are permanent. Every DNS failure is retryable: the JDK exposes no DNS response code, so a resolver
 incident (SERVFAIL/EAI_AGAIN) cannot be told apart from a name that no longer exists (NXDOMAIN), and
-a dead name now reaches `DEAD_LETTERED` (with `last_error_code=DNS_FAILURE`) through the retry
-budget instead of after one attempt. Only a final 2xx response (including 202/204) marks a delivery
-delivered.
+a dead name now reaches `DEAD_LETTERED` through the whole retry budget (8 attempts over about
+17.6 h nominal, section 4) instead of after one attempt; the delivery then records
+`RETRY_EXHAUSTED` and every attempt `DNS_FAILURE`. Only a final 2xx response (including 202/204)
+marks a delivery delivered.
 
 `Retry-After` is honoured only on retryable responses (408, 429, 5xx). The transport accepts 1 to
 19 ASCII digits of delta-seconds or an RFC 1123 HTTP date; any other value, and any value at or
 before the send instant, is ignored. A hint beyond 24 hours is clamped to 24 hours (a transport
-sanity bound; `RetryScheduler` then clamps it to the policy maximum). Parsing never throws, so the
-real HTTP status and its error code are always recorded.
+sanity bound; `RetryScheduler` then shortens it to `max-retry-after`, 1 h by default, section 4).
+Parsing never throws, so the real HTTP status and its error code are always recorded.
 
-The `HTTP_*` reason codes are recorded as the attempt's `error_code` and the delivery's
-`last_error_code`; a 2xx response has none. When the response body cannot be read, the outcome
-still follows the status code and the reason code is `RESPONSE_READ_FAILED`.
+The `HTTP_*` reason codes are recorded as the attempt's `error_code`, and as the delivery's
+`last_error_code` while it waits for a retry or when a permanent failure dead-letters it; a 2xx
+response has none. When retries are exhausted or no retry fits before the deadline, the delivery
+records `RETRY_EXHAUSTED` or `RETRY_HORIZON_EXPIRED` instead and the attempt keeps its `HTTP_*`
+code (section 5). When the response body cannot be read, the outcome still follows the status
+code and the reason code is `RESPONSE_READ_FAILED`.
 
 ### Preflight failures
 
@@ -125,30 +131,78 @@ escape, which used to hold the lease for 60 s and end in `LEASE_EXPIRED` recover
 
 <!-- /coderabbit-ai-generated:v1 -->
 
-## 4. Exponential backoff and retry scheduling
+## 4. Retry schedule (policy v2, ADR-018)
 
-`RetryScheduler` computes `next_attempt_at` using exponential backoff with equal jitter:
+`RetryScheduler` computes `next_attempt_at` from an explicit step schedule
+(`hookrelay.delivery.retry.schedule`, remediation step R4.1). Before R4.1 an exponential formula
+(10 s base, 1 h cap) gave seven retries that ended 11 to 21 minutes after the first attempt; the
+documented 24 h retry window was never reached (audit M-05).
 
-- For attempt number `n` (1-based): `cap = min(maxSeconds, baseSeconds * 2^(n-1))`
-- Equal jitter: delay uniformly from `[cap/2, cap]`
-- Retry-After: clamped to `maxSeconds`, combined as `max(jittered, retryAfterClamped)`
-- Past Retry-After dates contribute zero delay (jittered backoff used)
-- The cycle deadline caps the schedule; attempts beyond it are dead-lettered
+- **Steps.** After attempt `n` of a cycle fails retryably, the next attempt waits step
+  `schedule[min(n, steps) - 1]`. A cycle makes `steps + 1` attempts (8 with the default 7 steps);
+  `max_attempts` is persisted with the cycle, and a cycle whose `max_attempts` exceeds the current
+  schedule repeats the last step.
+- **Cycle-relative.** `n` counts attempts in the current cycle (`cycle_attempt_count + 1`), never
+  the delivery's lifetime `attempt_count` (audit M-08). The worker, lease recovery and the
+  single-row `recoverExpired` all pass the cycle's number and the cycle's persisted
+  `cycle_deadline`, so a replayed cycle starts again at step 1.
+- **Equal jitter.** The delay is drawn uniformly from `[step/2, step + step/2]` whole seconds
+  (+/-50 %). Each draw uses `ThreadLocalRandom.current()` of the thread that computes it. Until
+  R4.1 the scheduler held a `ThreadLocalRandom` obtained on the thread that built the bean, so
+  worker threads drew from an uninitialised seed and every application instance computed the same
+  delays (remediation step R1.4 finding); `RetryJitterSourceTest` now compares two JVMs.
+- **Retry-After.** A positive hint on a retryable response is honoured when it is longer than the
+  jittered delay, up to `max-retry-after` (1 h); a longer hint is shortened to 1 h. Zero, negative
+  or past hints are ignored.
+- **Deadline clamp.** No retry is scheduled later than `cycle_deadline - deadline-margin` (60 s
+  before the deadline), which leaves the dispatcher time to claim it. A delay that would cross that
+  instant, including a long Retry-After, is clamped to it instead of losing the attempt. When that
+  instant has already passed, no retry fits: the delivery is dead-lettered with
+  `RETRY_HORIZON_EXPIRED`.
+- **Budget.** A retryable result on the cycle's last attempt dead-letters with `RETRY_EXHAUSTED`.
 
-### Current retry policy values
+### Default schedule
 
-| Policy value               | Current value |
-|----------------------------|-----------|
-| Base backoff               | 10 s      |
-| Maximum backoff            | 1 h (3600 s) |
-| Max attempts per cycle     | 8         |
-| Cycle deadline             | 24 h      |
-| Jitter                     | equal jitter `[cap/2, cap]` |
+Times are measured from the cycle's first attempt and leave out the attempts' own duration (at
+most `total-timeout`, 10 s, each) and claim latency.
 
-The jitter source is injectable (`RetryScheduler(int, int, Duration, Random)`) for deterministic
-tests; the default uses `ThreadLocalRandom.current()`. The backoff calculation is overflow-safe:
-it scales iteratively and stops once the value reaches `maxSeconds`, so very large attempt numbers
-cannot overflow `long`.
+| Attempt | Delay before it (step) | Jitter range of the delay | Nominal time | Earliest to latest time |
+|---|---|---|---|---|
+| 1 | due at fan-out | none | 0 | 0 |
+| 2 | 10 s | 5 s to 15 s | 10 s | 5 s to 15 s |
+| 3 | 1 min | 30 s to 90 s | 1 min 10 s | 35 s to 1 min 45 s |
+| 4 | 5 min | 2.5 min to 7.5 min | 6 min 10 s | 3 min 5 s to 9 min 15 s |
+| 5 | 30 min | 15 min to 45 min | 36 min 10 s | 18 min 5 s to 54 min 15 s |
+| 6 | 2 h | 1 h to 3 h | 2 h 36 min | 1 h 18 min to 3 h 54 min |
+| 7 | 5 h | 2.5 h to 7.5 h | 7 h 36 min | 3 h 48 min to 11 h 24 min |
+| 8 | 10 h | 5 h to 15 h | 17 h 36 min | 8 h 48 min to 23 h 59 min (clamped) |
+
+- 8 attempts per cycle, about 17.6 h (63,370 s) nominal to the last one, inside the hard 24 h
+  cycle deadline. With every delay at its +50 % maximum the schedule would take 26.4 h; the clamp
+  to `deadline - 60 s` keeps the 8th attempt inside the cycle instead of dropping it.
+- A 30-minute receiver outage is survived: nominally attempt 5 is at about 36 minutes, and even
+  with every delay at its -50 % minimum attempts 6 to 8 come after the outage (attempt 6 no earlier
+  than 1 h 18 min). An outage shorter than about 8.8 h always leaves the last attempt after it;
+  one shorter than about 17.6 h does so nominally.
+- No per-error-code attempt caps (ruling X-14): a permanently failing name (`DNS_FAILURE`) uses the
+  whole budget.
+
+### Configuration
+
+| Key | Default | Meaning |
+|---|---|---|
+| `hookrelay.delivery.retry.schedule` | `10s,1m,5m,30m,2h,5h,10h` | Delay before each retry; 1 to 99 steps, each whole seconds from 1 s to 24 h, sum at most `cycle-horizon` |
+| `hookrelay.delivery.retry.cycle-horizon` | `24h` | Cycle start to cycle deadline, persisted with each new cycle; whole seconds, 1 s to 24 h |
+| `hookrelay.delivery.retry.max-retry-after` | `1h` | Longest Retry-After honoured; 0 to 24 h |
+| `hookrelay.delivery.retry.deadline-margin` | `60s` | No retry later than deadline minus this; at least 0, less than `cycle-horizon` |
+| `hookrelay.delivery.retry.policy-version` | `v2` | Label persisted with each new cycle, `[A-Za-z0-9_-]{1,32}` |
+
+`RetryPolicyProperties` validates every rule when the application starts and refuses to start
+when one is violated; an unknown key under `hookrelay.delivery.retry` also fails startup. The
+values apply to cycles created afterwards: fan-out (and later replay) read the attempts and the
+horizon from `DeliveryPolicyProvider`, and a persisted cycle keeps its `max_attempts` and
+`cycle_deadline`. Cycles created before R4.1 carry `policy_version` `v1` with the same 8 attempts
+and 24 h, and are retried on the new schedule.
 
 Retry schedules are persisted in `deliveries.next_attempt_at`. Workers never sleep while waiting
 for retry times; the dispatcher claims due deliveries with `claimBatch` (section 7).
@@ -161,26 +215,27 @@ exchange. It is represented by PostgreSQL rows in `DEAD_LETTERED` plus attempt/c
 A delivery transitions to `DEAD_LETTERED` when:
 1. A permanent failure occurs (most 4xx, SSRF rejection, TLS verification failure, or invalid
    destination).
-2. Retry attempts are exhausted (cycle attempt count reaches `max_attempts`).
-3. The retry horizon (cycle deadline) is exceeded.
-4. A lease expires on the cycle's last attempt, or when the next retry would fall after the cycle
-   deadline (lease recovery, section 6).
+2. Retry attempts are exhausted: the cycle's last attempt (`cycle_attempt_count` reaches
+   `max_attempts`) fails retryably or its lease expires.
+3. No retry fits before the cycle deadline: the scheduler finds no time before `cycle_deadline -
+   60 s`, or the deadline passes while the delivery is queued.
 
-`deliveries.last_error_code` records why. The reasons written by housekeeping and by the
-dispatcher's own release paths are:
+`deliveries.last_error_code` records why; the attempt rows keep their own outcome and
+`error_code` (`HTTP_5XX`, `TIMEOUT`, `LEASE_EXPIRED`, ...), so the HTTP classification of every
+attempt stays visible. The reason codes written by the delivery engine itself are
+(`DeliveryErrorCodes`, ruling X-04):
 
-| Reason | Written by | Meaning |
-|---|---|---|
-| `RETRY_HORIZON_EXPIRED` | horizon expiry | The cycle deadline passed while the delivery was queued (`PENDING` or `RETRY_SCHEDULED`) on an enabled endpoint. |
-| `ENDPOINT_DISABLED_HORIZON_EXPIRED` | horizon expiry | The cycle deadline passed while the endpoint was disabled, so the work could not be attempted. Whether disabled endpoints keep queuing is decided by remediation step R4.2; this step only makes the reason honest. |
-| `ENDPOINT_DELETED` | horizon expiry; also endpoint deletion through `cancel` | The endpoint was deleted. Horizon expiry writes it for queued work that the deleted-endpoint sweep (remediation step R4.4) has not cancelled yet; a deleted endpoint wins over a disabled one. |
-| `LEASE_EXPIRED` | lease recovery | The worker's lease expired before its attempt reported a result (crash, stall or lost connection). The delivery is retried, or dead-lettered when the cycle cannot take another attempt; the attempt is `UNKNOWN`. |
-| `WORKER_SATURATED` | claim hand-back (`releaseClaim`) | No worker could take a claimed delivery; it is due again at once (not a dead-letter reason, shown while it waits). |
-
-Attempt-level codes (`HTTP_4XX`, `HTTP_5XX`, `TIMEOUT`, `TLS_FAILURE`, `SSRF_REJECTED` and the
-others in section 3) are copied to `last_error_code` when an attempt result dead-letters a
-delivery. Remediation step R4.1 adds `RETRY_EXHAUSTED` for attempt-budget exhaustion; until then
-an exhausted delivery keeps the code of its last attempt.
+| Reason | Status | Written by | Meaning |
+|---|---|---|---|
+| `RETRY_EXHAUSTED` | `DEAD_LETTERED` | `finishAttempt`, lease recovery | The cycle's attempt budget is used: its last attempt failed retryably or its lease expired (remediation step R4.1). |
+| `RETRY_HORIZON_EXPIRED` | `DEAD_LETTERED` | `finishAttempt`, lease recovery, horizon expiry | No retry fits before the cycle deadline minus 60 s, or the deadline passed while the delivery was queued (`PENDING` or `RETRY_SCHEDULED`) on an enabled endpoint. |
+| attempt code (`HTTP_4XX`, `HTTP_3XX`, `TLS_FAILURE`, `SSRF_REJECTED`, ...) | `DEAD_LETTERED` | `finishAttempt` | A permanent failure: the receiver or the destination caused it. It wins over exhaustion on the last attempt. |
+| attempt code (`HTTP_5XX`, `HTTP_429`, `TIMEOUT`, `DNS_FAILURE`, ...) | `RETRY_SCHEDULED` | `finishAttempt` | The last attempt failed retryably; the next one is scheduled (section 4). |
+| `ENDPOINT_DISABLED_HORIZON_EXPIRED` | `DEAD_LETTERED` | horizon expiry | The cycle deadline passed while the endpoint was disabled, so the work could not be attempted. Whether disabled endpoints keep queuing is decided by remediation step R4.2; R3.3 only made the reason honest. |
+| `ENDPOINT_DELETED` | `DEAD_LETTERED` or `CANCELLED` | horizon expiry; endpoint deletion through `cancel` | The endpoint was deleted. Horizon expiry writes it for queued work that the deleted-endpoint sweep (remediation step R4.4) has not cancelled yet; a deleted endpoint wins over a disabled one. |
+| `LEASE_EXPIRED` | `RETRY_SCHEDULED` | lease recovery | The worker's lease expired before its attempt reported a result (crash, stall or lost connection); the attempt is `UNKNOWN`/`LEASE_EXPIRED` and the delivery is retried. |
+| `SIGNING_UNAVAILABLE`, `PREFLIGHT_FAILED`, `FANOUT_BODY_MISSING` | `RETRY_SCHEDULED` or `DEAD_LETTERED` | preflight release | Preflight failed and no attempt was made (section 3); a preflight release that reaches the deadline keeps its own code. |
+| `WORKER_SATURATED` | `RETRY_SCHEDULED` | claim hand-back (`releaseClaim`) | No worker could take a claimed delivery; it is due again at once (not a dead-letter reason, shown while it waits). |
 
 Terminal transitions are persisted atomically in one database transaction: the delivery row, its
 attempt (if any) and its current cycle (`terminal_status`, `terminal_at` equal to the delivery's
@@ -233,14 +288,16 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
   1. lock up to the batch size of `IN_PROGRESS` rows whose `lease_expires_at` has passed, oldest
      lease first;
   2. read the database clock once, and for each row compute the retry time with
-     `RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow)`: relative to the
-     delivery's cycle, so a replayed delivery's earlier cycles do not lengthen its backoff;
+     `RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow, cycle_deadline)`:
+     relative to the delivery's cycle, so a replayed delivery's earlier cycles do not lengthen its
+     backoff, and clamped to the row's own deadline minus 60 s (section 4);
   3. mark the `STARTED` attempt of that lease `UNKNOWN` with error code `LEASE_EXPIRED` (an
      attempt of an earlier lease, or one that already has a result, is never touched);
   4. move each delivery, fenced on `IN_PROGRESS`, its lease token and the expired lease, to
      `RETRY_SCHEDULED` at that time, no earlier than the database clock and no later than the cycle
-     deadline, or to `DEAD_LETTERED` when the cycle's attempt budget is used or the retry would
-     fall after the deadline; `last_error_code` is `LEASE_EXPIRED` and the lease columns are
+     deadline, with `last_error_code` `LEASE_EXPIRED`; or to `DEAD_LETTERED` with
+     `RETRY_EXHAUSTED` when the cycle's attempt budget is used, or with `RETRY_HORIZON_EXPIRED`
+     when no retry fits before the deadline (remediation step R4.1); the lease columns are
      cleared;
   5. close the current cycle of every dead-lettered delivery.
   If any selected row is not transitioned, the whole batch rolls back. The dispatcher also heals
@@ -370,9 +427,9 @@ Consumers should deduplicate by `webhook-id` (the delivery id).
 
 ## 8. Operational configuration
 
-Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.delivery.dispatcher`) and
-`WebhookTransportProperties` (prefix `hookrelay.delivery.transport`). `application.yml` lists every
-key with its default. The dispatcher is disabled by default
+Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.delivery.dispatcher`),
+`RetryPolicyProperties` (prefix `hookrelay.delivery.retry`) and `WebhookTransportProperties` (prefix
+`hookrelay.delivery.transport`). `application.yml` lists every key with its default. The dispatcher is disabled by default
 (`hookrelay.delivery.dispatcher.enabled=false`) and must be explicitly enabled.
 
 | Key | Default | Meaning |
@@ -387,6 +444,11 @@ key with its default. The dispatcher is disabled by default
 | `hookrelay.delivery.dispatcher.max-batches-per-tick` | `20` | Most batches per housekeeping tick (1 to 100); a tick handles at most batch size x this many rows per job |
 | `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `4` | Attempts one project may have in flight on this instance, and the most rows of one project per claim; per instance, approximate |
 | `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `20` | Attempt starts per project per second on this instance; per instance, approximate |
+| `hookrelay.delivery.retry.schedule` | `10s,1m,5m,30m,2h,5h,10h` | Retry steps; a cycle makes steps + 1 attempts (section 4) |
+| `hookrelay.delivery.retry.cycle-horizon` | `24h` | Cycle start to deadline (1 s to 24 h) |
+| `hookrelay.delivery.retry.max-retry-after` | `1h` | Longest Retry-After honoured (0 to 24 h) |
+| `hookrelay.delivery.retry.deadline-margin` | `60s` | No retry later than deadline minus this |
+| `hookrelay.delivery.retry.policy-version` | `v2` | Label persisted with each new cycle |
 | `hookrelay.delivery.transport.connect-timeout` | `3s` | TCP connect, and waiting for a pooled connection |
 | `hookrelay.delivery.transport.handshake-timeout` | `3s` | Socket read timeout during the TLS handshake |
 | `hookrelay.delivery.transport.response-timeout` | `5s` | Socket read timeout after the request was sent |
@@ -400,8 +462,11 @@ key with its default. The dispatcher is disabled by default
 | `spring.task.scheduling.shutdown.await-termination-period` | `15s` | Upper bound of that wait |
 | `spring.lifecycle.timeout-per-shutdown-phase` | `20s` | Shutdown phase budget; the dispatcher drains for this minus 1 s |
 
-`retry-base-seconds`, `retry-max-seconds` and `cycle-deadline` are still bound but unused;
-remediation step R4.1 removes them.
+`retry-base-seconds`, `retry-max-seconds` and `cycle-deadline` under `hookrelay.delivery.dispatcher`
+were bound but never read; remediation step R4.1 removed them (audit M-04). Because an unknown key
+fails startup, a deployment that still sets one of them must drop it, and set the retry policy under
+`hookrelay.delivery.retry` instead. The retry policy beans exist with the dispatcher disabled, so an
+invalid `hookrelay.delivery.retry` block fails every startup.
 
 Per-endpoint concurrency is not configurable: exactly one attempt per endpoint is in flight
 fleet-wide (section 7). Remediation step R3.2 removed `max-concurrent-per-endpoint` and
@@ -520,6 +585,12 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   several ticks.
 - Worker retry times still come from the JVM clock; a skew of more than 5 s is logged
   (`delivery.clock_skew`) and clamped, not corrected. Keep the hosts synchronized (NTP).
+- Retry policy (section 4): the schedule, attempts and horizon are global, not per tenant or per
+  endpoint; there are no per-error-code attempt caps, so a dead destination uses all 8 attempts over
+  about 17.6 h. A receiver's `Retry-After` is honoured only up to 1 h and never past the cycle
+  deadline minus 60 s, so near the end of a cycle a retry can come earlier than the receiver asked.
+  The cycle horizon cannot exceed 24 h (the `DeliveryPolicy` limit). A changed policy applies to
+  new cycles only.
 
 ## 10. Executed end-to-end verification
 
@@ -595,6 +666,26 @@ its durations; the lines are in the JUnit XML `system-out` of the `e2eTest` task
 in 28 to 46 s locally, including the container starts.
 
 ## 11. Files affected
+
+- `backend/src/main/java/com/hookrelay/delivery/application/RetryPolicyProperties.java`,
+  `DeliveryPolicyProvider.java`, `RetrySchedulerConfiguration.java` and `RetryScheduler.java` —
+  explicit retry schedule (`hookrelay.delivery.retry`), fail-fast validation, one cycle-policy
+  source, jitter drawn on the calling thread, deadline clamp (R4.1)
+- `backend/src/main/java/com/hookrelay/delivery/domain/DeliveryErrorCodes.java` — the engine's
+  reason codes, including the new `RETRY_EXHAUSTED` (R4.1)
+- `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` — terminal decision
+  with distinct `RETRY_EXHAUSTED` and `RETRY_HORIZON_EXPIRED` reasons in `finishAttempt` and lease
+  recovery (R4.1)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryWorker.java` — cycle-relative
+  attempt number and the persisted cycle deadline for backoff (R4.1)
+- `backend/src/main/java/com/hookrelay/delivery/application/EventFanoutService.java` — cycle policy
+  from `DeliveryPolicyProvider` (R4.1)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcherProperties.java` —
+  unused retry fields removed (R4.1)
+- `backend/src/test/java/com/hookrelay/delivery/application/RetrySchedulerTest.java`,
+  `RetryPolicyPropertiesTest.java`, `RetryPolicyBindingTest.java`, `DeliveryPolicyProviderTest.java`,
+  `RetryJitterSourceTest.java` (with `RetryJitterProbe`) and the retry-policy cases of
+  `DeliveryWorkerIntegrationTest`, `DeliveryStoreIntegrationTest` and `FanoutIntegrationTest` (R4.1)
 
 - `backend/src/test/java/com/hookrelay/delivery/execution/` — execution-layer verification suite:
   `EngineInstance`, `EngineInfrastructure`, `InvariantSampler`, `ExecutionInvariants`,

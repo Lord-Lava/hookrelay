@@ -920,6 +920,13 @@ or removed endpoint (store part of M-06 and M-10).
    `java.sql.Timestamp` element loses its offset, so PostgreSQL reads it in the session time zone
    (a 9.5 h shift was reproduced with a JVM in America/New_York and a session in Asia/Kolkata).
 
+**Amendment (remediation step R4.1, see ADR-018).** Lease recovery now calls
+`RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow, cycle_deadline)`, and
+statement (C) takes a sixth array with each row's reason instead of the literal
+`last_error_code='LEASE_EXPIRED'`: `LEASE_EXPIRED` for a retry, `RETRY_EXHAUSTED` when the cycle's
+attempt budget is used, `RETRY_HORIZON_EXPIRED` when no retry fits before the deadline. The
+attempt still becomes `UNKNOWN`/`LEASE_EXPIRED`; every fence is unchanged.
+
 **Fencing predicates added by R3.3** (every statement carries `project_id`, pairs through
 `unnest`):
 
@@ -986,3 +993,108 @@ deadline, crashes before and after HTTP, lease expiry during a request (the stal
 fenced), two-instance claim exclusivity and fairness over 400 deliveries, a contended control row,
 the graceful drain and outbox progress while every worker is busy. Receiver duplicates are
 exactly the deliveries with an `UNKNOWN` attempt. Two separate JVMs are left to R7.3 and R9.2.
+
+## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
+
+**Status.** Accepted (remediation step R4.1, 2026-11-27). Decision D-04 of the remediation plan;
+ruling X-14 (clamp to `cycle_deadline - 60 s`, no per-error-code caps) and X-04 (`RETRY_EXHAUSTED`
+is the only new code).
+
+**Context.** The retry policy existed in three hard-coded places: `RetrySchedulerConfiguration`
+built `RetryScheduler(10, 3600, 24 h)`, `EventFanoutService` persisted `DeliveryPolicy("v1", 8,
+24 h)`, and the three `hookrelay.delivery.dispatcher` retry keys were validated but never read
+(audit M-04). Seven exponential retries of `10 s x 2^k` summed to at most 1,270 s, so every
+delivery was dead-lettered 11 to 21 minutes after its first attempt while the documentation
+promised a 24 h window; a 30-minute receiver outage lost every delivery (M-05). The worker passed
+the lifetime attempt number to the scheduler while recovery passed the cycle-relative one, so a
+replayed delivery waited 30 to 60 minutes for its first retry (M-08). `finishAttempt` copied the
+attempt's code to `last_error_code` for every dead letter, so retry exhaustion, an exceeded
+horizon and a customer's 4xx looked alike (M-06, reasons part). The scheduler also held a
+`ThreadLocalRandom` obtained on the thread that built the bean; drawn from other threads it uses
+their uninitialised seed, so every instance computed the same delays (remediation step R1.4
+finding).
+
+**Decision.**
+
+1. **Explicit schedule.** `RetryPolicyProperties` (`hookrelay.delivery.retry`, declared in
+   `application.yml`) holds `schedule` (default `10s,1m,5m,30m,2h,5h,10h`), `cycle-horizon` (24 h),
+   `max-retry-after` (1 h), `deadline-margin` (60 s) and `policy-version` (`v2`). It fails startup
+   unless there are 1 to 99 steps of whole seconds from 1 s to 24 h, their sum is at most the
+   horizon, the horizon is whole seconds from 1 s to 24 h (the `DeliveryPolicy` limit, not raised
+   here), `0 <= max-retry-after <= 24 h`, `0 <= deadline-margin < cycle-horizon` and the version
+   matches `[A-Za-z0-9_-]{1,32}`. Unknown keys fail startup.
+2. **Scheduler.** `nextAttemptAt(cycleAttemptNumber, retryAfterSeconds, now, cycleDeadline)`:
+   `step = schedule[min(n, steps) - 1]` (the last step repeats when a persisted `max_attempts`
+   exceeds the schedule); `delay` uniform in `[step/2, step + step/2]` whole seconds; a positive
+   Retry-After raises it up to `max-retry-after`; the result is `min(now + delay, cycleDeadline -
+   deadlineMargin)`, or `null` when `cycleDeadline - deadlineMargin` is not after `now`. Each
+   computation draws from `ThreadLocalRandom.current()` of the calling thread; tests inject a
+   fixed `Random`.
+3. **Cycle-relative everywhere.** The worker passes `cycle_attempt_count + 1` from its preflight
+   read (stable while it holds the lease) and the delivery's `cycle_deadline`; lease recovery and
+   the single-row `recoverExpired` pass the row's `cycle_attempt_count + 1` and `cycle_deadline`.
+   No caller passes the lifetime attempt number.
+4. **One policy source.** `DeliveryPolicyProvider` (an unconditional bean, like the scheduler) turns
+   the properties into `DeliveryPolicy(policyVersion, steps + 1, cycleHorizon)`. Fan-out persists
+   it with cycle 0; replay (R4.3) reads the same provider. It is the only `new DeliveryPolicy(` in
+   production code.
+5. **Distinct reasons.** `DeliveryStore` decides the end of a cycle after a retryable or unknown
+   result in one place, in this order: `cycle_attempt_count >= max_attempts` gives `DEAD_LETTERED`
+   with `RETRY_EXHAUSTED`; no retry time, a deadline already passed or a retry time after the
+   deadline gives `DEAD_LETTERED` with `RETRY_HORIZON_EXPIRED` (the existing code, also written by
+   horizon expiry); otherwise `RETRY_SCHEDULED` with the result's own code. `finishAttempt` and
+   lease recovery apply it; a permanent failure keeps its attempt code (`HTTP_4XX`, `TLS_FAILURE`,
+   ...), which wins over exhaustion; a preflight release keeps its preflight code. Attempt rows
+   always keep their real outcome and code. `DeliveryErrorCodes` lists the engine's codes as a
+   bounded set for R6.1. `transition()`, the fences and every CHECK constraint are unchanged; no
+   migration (`last_error_code` has no CHECK, and `policy_version` `v2` satisfies the existing one).
+6. **Dead configuration removed.** `retry-base-seconds`, `retry-max-seconds` and `cycle-deadline`
+   are gone from `DeliveryDispatcherProperties`.
+
+**Why clamp instead of dropping the attempt.** With +/-50 % jitter the default schedule takes up
+to 26.4 h, longer than the 24 h horizon. Returning `null` whenever the jittered time crosses the
+deadline (the old behaviour) would cost about 1.6 % of cycles their 8th attempt at random (a
+simulation of 400,000 default cycles; attempt durations ignored);
+clamping to `deadline - 60 s` keeps "8 attempts within 24 h" true. The 60 s margin leaves the
+dispatcher a claim window before `claim` refuses a row whose deadline has passed. "Never null"
+(ruling X-14) applies to the jitter: the scheduler returns `null` only when less than the margin is
+left, where no retry can be claimed in time; the delivery then records `RETRY_HORIZON_EXPIRED`.
+
+**Alternatives rejected.** Keeping exponential backoff with a larger base or cap (D-04): coarse,
+hard to explain to customers, and it still either overshoots or undershoots the deadline. Returning
+`null` when the jittered step crosses the deadline: makes the attempt count nondeterministic (see
+above). A `terminal_reason` column instead of distinct `last_error_code` values: a migration on
+`deliveries` for no extra information, since the attempt row keeps the HTTP classification. Policy
+fields on `DeliveryDispatcherProperties`: fan-out and replay run without the dispatcher, so the
+policy must be an unconditional bean. Per-error-code attempt caps: ruled out for v2 (X-14).
+
+**Consequences.**
+
+- Default: 8 attempts, about 17.6 h (63,370 s) nominal to the last one, never after the 24 h
+  deadline; a 30-minute outage is survived (attempt 5 is at about 36 minutes, attempt 6 no earlier
+  than 1 h 18 min). A dead destination keeps its delivery in `RETRY_SCHEDULED` for that long before
+  it is dead-lettered with `RETRY_EXHAUSTED`.
+- Cycles persisted under `v1` keep their 8 attempts and deadline and are retried on the new
+  schedule. A changed configuration affects new cycles only; the persisted `max_attempts` always
+  wins over the schedule length.
+- Near the end of a cycle a receiver's Retry-After can be shortened to `deadline - 60 s`.
+- Retry instances no longer share one jitter sequence.
+
+**Rollback.** No migration: reverting the change is enough, and rows written with `policy_version`
+`v2` remain valid for the old code, which reads `max_attempts` and `cycle_deadline` from the row.
+Operators can restore the old nominal window without a revert with
+`hookrelay.delivery.retry.schedule=10s,20s,40s,80s,160s,320s,640s`.
+
+**Verification.** `RetrySchedulerTest` (every default step's jitter range, last step repeating,
+Retry-After bounds, the clamp, `null` without room, all 8 attempts fitting at maximum jitter),
+`RetryPolicyPropertiesTest` (each validation rule), `RetryPolicyBindingTest` (the packaged
+`application.yml` binds to the defaults; overrides; invalid and unknown keys abort context
+startup), `DeliveryPolicyProviderTest`, `RetryJitterSourceTest` (two child JVMs must produce
+different delays; on the pre-R4.1 code both printed the same 16 values in each of three runs),
+`DeliveryWorkerTest` (the scheduler receives the cycle-relative number and the cycle deadline) and,
+against PostgreSQL, `DeliveryWorkerIntegrationTest` (a replayed cycle's first retry is due in 5 to
+15 s, not 30 to 60 min; no room before the deadline gives `RETRY_HORIZON_EXPIRED`; a one-hour
+Retry-After lands at one hour), `DeliveryStoreIntegrationTest` (`RETRY_EXHAUSTED`,
+`RETRY_HORIZON_EXPIRED`, a permanent code on the last attempt, recovery clamped to the row's
+deadline and reasons in the recovery batch) and `FanoutIntegrationTest` (new cycles carry `v2` and
+8 attempts through RabbitMQ).

@@ -270,6 +270,20 @@ After a key rotation and a job run, confirm that nothing is left before removing
 
 Each delivery is an HTTPS `POST` carrying the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers. The signature is `v1,` plus the base64 HMAC-SHA256 of `webhook-id.webhook-timestamp.rawBody`, keyed with the base64-decoded part of the endpoint's `whsec_` secret. The scheme is Standard Webhooks compatible: new secrets are `whsec_` plus the standard base64 (padded) encoding of 32 bytes, so Standard Webhooks libraries can verify deliveries. Secrets issued earlier in the URL-safe format still sign correctly but should be rotated; section 4 of the receiver contract describes how to decode them. Receivers must verify the raw body with a constant-time comparison, reject timestamps more than 300 seconds away from their clock, and deduplicate by `webhook-id`, because delivery is at least once. [`docs/receiving-webhooks.md`](docs/receiving-webhooks.md) is the receiver contract. It covers headers, the body envelope, the secret format, retries, known-answer test vectors and verification examples in Java, Node.js and Python.
 
+## Retry policy
+
+A retryable failure (connection error, timeout, `408`, `429`, `5xx`) is retried on an explicit schedule, not exponential backoff (policy v2, ADR-018 in [`docs/architecture.md`](docs/architecture.md)). A delivery cycle makes 8 attempts: the retries wait 10 s, 1 min, 5 min, 30 min, 2 h, 5 h and 10 h, each drawn within +/-50 %, so the last attempt comes about 17.6 h after the first (nominal) and always before the cycle deadline 24 h after the cycle started. A receiver's `Retry-After` is honoured up to 1 hour. The delivery then records why it stopped: `RETRY_EXHAUSTED` when every attempt failed, `RETRY_HORIZON_EXPIRED` when no retry fits before the deadline, or the attempt's own code (for example `HTTP_4XX`) for a permanent failure. Section 4 of [docs/PHASE_3_DELIVERY_ENGINE.md](docs/PHASE_3_DELIVERY_ENGINE.md) has the full schedule and the reason codes.
+
+| Key | Default | Unit and bounds |
+|---|---|---|
+| `hookrelay.delivery.retry.schedule` | `10s,1m,5m,30m,2h,5h,10h` | Delay before each retry, in order; 1 to 99 steps, each a whole number of seconds from 1 s to 24 h, summing to at most `cycle-horizon`. A cycle makes one more attempt than there are steps. |
+| `hookrelay.delivery.retry.cycle-horizon` | `24h` | Cycle start to cycle deadline; whole seconds, 1 s to 24 h. |
+| `hookrelay.delivery.retry.max-retry-after` | `1h` | Longest receiver `Retry-After` honoured; 0 to 24 h. |
+| `hookrelay.delivery.retry.deadline-margin` | `60s` | No retry is scheduled later than the cycle deadline minus this; at least 0, less than `cycle-horizon`. |
+| `hookrelay.delivery.retry.policy-version` | `v2` | Label stored with every new cycle, `[A-Za-z0-9_-]{1,32}`. |
+
+These keys are not secrets. An invalid value, or an unknown key under `hookrelay.delivery.retry`, stops the application at startup. A change applies to cycles created afterwards; existing cycles keep their attempt budget and deadline. Override a key with Spring Boot's relaxed binding, for example `HOOKRELAY_DELIVERY_RETRY_SCHEDULE=10s,20s,40s,80s,160s,320s,640s` (the pre-v2 nominal window of about 21 minutes, kept as the documented rollback form).
+
 ## Architecture notes
 
 ### Ingestion and transactional outbox
