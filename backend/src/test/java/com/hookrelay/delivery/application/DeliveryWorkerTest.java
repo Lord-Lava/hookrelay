@@ -80,6 +80,7 @@ class DeliveryWorkerTest {
   private final UUID endpointId = UUID.randomUUID();
   private final UUID leaseToken = UUID.randomUUID();
   private final UUID attemptId = UUID.randomUUID();
+  private final Instant cycleDeadline = Instant.now().plus(Duration.ofHours(24));
 
   private final DeliveryStore deliveryStore = mock(DeliveryStore.class);
   private final FanoutStore fanoutStore = mock(FanoutStore.class);
@@ -121,7 +122,8 @@ class DeliveryWorkerTest {
                 "HTTP_5XX",
                 retryAfter));
     Instant retryAt = retryAfter.plusSeconds(10);
-    when(retryScheduler.nextAttemptAt(eq(1), notNull(), any(Instant.class))).thenReturn(retryAt);
+    when(retryScheduler.nextAttemptAt(eq(1), notNull(), any(Instant.class), eq(cycleDeadline)))
+        .thenReturn(retryAt);
 
     // When
     worker.process(projectId, deliveryId, leaseToken);
@@ -146,7 +148,8 @@ class DeliveryWorkerTest {
     assertThat(savedRetryAt.getValue()).isEqualTo(retryAt);
     // Then: the Retry-After hint passed to the scheduler is the remaining delay in whole seconds
     var retryAfterHint = ArgumentCaptor.forClass(Integer.class);
-    verify(retryScheduler).nextAttemptAt(eq(1), retryAfterHint.capture(), any(Instant.class));
+    verify(retryScheduler)
+        .nextAttemptAt(eq(1), retryAfterHint.capture(), any(Instant.class), eq(cycleDeadline));
     assertThat(retryAfterHint.getValue()).isBetween(58, 60);
   }
 
@@ -311,6 +314,75 @@ class DeliveryWorkerTest {
             isNull(),
             isNull());
     verifyNoInteractions(retryScheduler);
+  }
+
+  // ==================== RETRY SCHEDULING TESTS ====================
+
+  @Test
+  void givenReplayedCycle_whenRetryableFailure_thenSchedulerGetsCycleAttemptNumberAndDeadline()
+      throws Exception {
+    // Given: cycle 1 of a replayed delivery, 10 attempts overall, 2 of them in this cycle
+    when(deliveryStore.find(projectId, deliveryId))
+        .thenReturn(Optional.of(pendingDelivery("https://8.8.8.8/hook", 10, 1, 2)));
+    stubPreflightAndStart();
+    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
+        .thenReturn(Optional.of(startedAttempt(11, 1)));
+    when(deliveryStore.finishAttempt(
+            any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
+        .thenReturn(true);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                503, null, Instant.now(), AttemptOutcome.RETRYABLE_FAILURE, 5L, "HTTP_5XX", null));
+    Instant retryAt = Instant.now().plusSeconds(300);
+    when(retryScheduler.nextAttemptAt(eq(3), isNull(), any(Instant.class), eq(cycleDeadline)))
+        .thenReturn(retryAt);
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
+
+    // Then: attempt 3 of the cycle, not lifetime attempt 11, against the persisted deadline
+    verify(retryScheduler).nextAttemptAt(eq(3), isNull(), any(Instant.class), eq(cycleDeadline));
+    verify(deliveryStore)
+        .finishAttempt(
+            eq(projectId),
+            eq(deliveryId),
+            eq(leaseToken),
+            eq(attemptId),
+            eq(AttemptOutcome.RETRYABLE_FAILURE),
+            eq(503),
+            eq(5L),
+            eq("HTTP_5XX"),
+            eq(retryAt));
+  }
+
+  @Test
+  void givenSchedulerFindsNoRoom_whenRetryableFailure_thenFinishAttemptGetsNoRetryTime()
+      throws Exception {
+    // Given: the scheduler returns null (no retry fits before the deadline)
+    stubAttempt();
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                503, null, Instant.now(), AttemptOutcome.RETRYABLE_FAILURE, 5L, "HTTP_5XX", null));
+    when(retryScheduler.nextAttemptAt(eq(1), isNull(), any(Instant.class), eq(cycleDeadline)))
+        .thenReturn(null);
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
+
+    // Then: the store decides the reason (RETRY_HORIZON_EXPIRED) from the missing retry time
+    verify(deliveryStore)
+        .finishAttempt(
+            eq(projectId),
+            eq(deliveryId),
+            eq(leaseToken),
+            eq(attemptId),
+            eq(AttemptOutcome.RETRYABLE_FAILURE),
+            eq(503),
+            eq(5L),
+            eq("HTTP_5XX"),
+            isNull());
   }
 
   // ==================== RETURN VALUE AND FENCING TESTS ====================
@@ -655,7 +727,8 @@ class DeliveryWorkerTest {
 
   private void assertRetryableFailure(String expectedErrorCode) {
     Instant retryAt = Instant.now().plusSeconds(10);
-    when(retryScheduler.nextAttemptAt(eq(1), isNull(), any(Instant.class))).thenReturn(retryAt);
+    when(retryScheduler.nextAttemptAt(eq(1), isNull(), any(Instant.class), eq(cycleDeadline)))
+        .thenReturn(retryAt);
 
     long startedNanos = System.nanoTime();
     worker.process(projectId, deliveryId, leaseToken);
@@ -681,6 +754,14 @@ class DeliveryWorkerTest {
   }
 
   private Delivery pendingDelivery(String destinationUrl) {
+    return pendingDelivery(destinationUrl, 0, 0, 0);
+  }
+
+  /**
+   * A claimed delivery with the given lifetime and cycle counters, due under {@code cycleDeadline}.
+   */
+  private Delivery pendingDelivery(
+      String destinationUrl, int attemptCount, int cycleNumber, int cycleAttemptCount) {
     return Delivery.builder()
         .id(deliveryId)
         .projectId(projectId)
@@ -688,15 +769,15 @@ class DeliveryWorkerTest {
         .endpointId(endpointId)
         .destinationUrl(destinationUrl)
         .status(DeliveryStatus.PENDING)
-        .attemptCount(0)
-        .cycleNumber(0)
-        .cycleAttemptCount(0)
+        .attemptCount(attemptCount)
+        .cycleNumber(cycleNumber)
+        .cycleAttemptCount(cycleAttemptCount)
         .nextAttemptAt(Instant.now())
         .leaseOwner("worker")
         .leaseToken(leaseToken)
         .leaseExpiresAt(Instant.now().plusSeconds(60))
         .cycleStartedAt(Instant.now())
-        .cycleDeadline(Instant.now().plus(Duration.ofHours(24)))
+        .cycleDeadline(cycleDeadline)
         .policyVersion("v1")
         .maxAttempts(8)
         .terminalAt(null)
@@ -707,12 +788,16 @@ class DeliveryWorkerTest {
   }
 
   private DeliveryAttempt startedAttempt() {
+    return startedAttempt(1, 0);
+  }
+
+  private DeliveryAttempt startedAttempt(int attemptNumber, int cycleNumber) {
     return DeliveryAttempt.builder()
         .id(attemptId)
         .projectId(projectId)
         .deliveryId(deliveryId)
-        .attemptNumber(1)
-        .cycleNumber(0)
+        .attemptNumber(attemptNumber)
+        .cycleNumber(cycleNumber)
         .leaseToken(leaseToken)
         .startedAt(Instant.now())
         .completedAt(null)

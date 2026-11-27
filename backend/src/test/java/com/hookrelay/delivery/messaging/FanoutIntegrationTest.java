@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import com.hookrelay.delivery.application.DeliveryPolicyProvider;
 import com.hookrelay.delivery.application.EventFanoutService;
 import com.hookrelay.delivery.application.FanoutProperties;
 import com.hookrelay.delivery.application.RejectedNotification;
@@ -22,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -70,6 +72,7 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   @Autowired RabbitTemplate rabbitTemplate;
   @Autowired OutboxPublisher publisher;
   @Autowired FanoutProperties properties;
+  @Autowired DeliveryPolicyProvider policies;
   private RabbitAdmin admin;
   private FanoutConsumer consumer;
   private SimpleMeterRegistry metrics;
@@ -318,6 +321,51 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
                 event))
         .isEqualTo("https://8.8.8.8/" + eligible);
     assertThat(fanouts.find(project, event).orElseThrow().body()).isEqualTo(snapshot.body());
+  }
+
+  @Test
+  void givenFanout_whenCyclesInspected_thenPolicyVersionV2AndMaxAttemptsFromProvider() {
+    // Given: one subscribed endpoint, fan-out through the broker consumer
+    UUID event = event();
+    endpoint(project, "test.created", true, false);
+    start();
+
+    // When
+    send(notification(event));
+    processed(1);
+
+    // Then: the delivery row and its cycle 0 carry the provider's policy (ADR-018)
+    assertThat(policies.current().version()).isEqualTo("v2");
+    assertThat(policies.current().maxAttempts()).isEqualTo(8);
+    Map<String, Object> delivery =
+        jdbc.queryForMap(
+            """
+            SELECT policy_version, max_attempts,
+              extract(epoch FROM cycle_deadline - cycle_started_at)::bigint AS horizon_seconds
+            FROM deliveries WHERE project_id=? AND event_id=?
+            """,
+            project,
+            event);
+    assertThat(delivery)
+        .containsEntry("policy_version", "v2")
+        .containsEntry("max_attempts", 8)
+        .containsEntry("horizon_seconds", 86_400L);
+    Map<String, Object> cycle =
+        jdbc.queryForMap(
+            """
+            SELECT c.cycle_number, c.policy_version, c.max_attempts,
+              extract(epoch FROM c.deadline - c.started_at)::bigint AS horizon_seconds
+            FROM delivery_cycles c JOIN deliveries d
+              ON d.project_id=c.project_id AND d.id=c.delivery_id
+            WHERE d.project_id=? AND d.event_id=?
+            """,
+            project,
+            event);
+    assertThat(cycle)
+        .containsEntry("cycle_number", 0)
+        .containsEntry("policy_version", "v2")
+        .containsEntry("max_attempts", 8)
+        .containsEntry("horizon_seconds", 86_400L);
   }
 
   @Test

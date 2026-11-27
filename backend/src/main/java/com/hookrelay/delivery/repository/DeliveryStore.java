@@ -5,6 +5,7 @@ import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryCycle;
+import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -80,7 +81,7 @@ public class DeliveryStore {
   static final Duration CLOCK_SKEW_WARNING = Duration.ofSeconds(5);
 
   /** Reason code of a delivery whose lease expired before its attempt reported a result. */
-  static final String LEASE_EXPIRED = "LEASE_EXPIRED";
+  static final String LEASE_EXPIRED = DeliveryErrorCodes.LEASE_EXPIRED;
 
   /**
    * The dead-letter reason of queued work whose cycle deadline passed, from the endpoint row
@@ -245,10 +246,11 @@ public class DeliveryStore {
       """;
 
   /**
-   * Lease recovery, statement C: the fenced transition. Each row moves to its target only while it
-   * is still {@code IN_PROGRESS} under the same lease token and its lease has expired by {@code
-   * clock_timestamp()}. A retry is due no earlier than the database clock and no later than the
-   * cycle deadline ({@code ck_delivery_due}).
+   * Lease recovery, statement C: the fenced transition. Each row moves to its target, with its
+   * reason ({@code LEASE_EXPIRED} for a retry, {@code RETRY_EXHAUSTED} or {@code
+   * RETRY_HORIZON_EXPIRED} for a dead letter), only while it is still {@code IN_PROGRESS} under the
+   * same lease token and its lease has expired by {@code clock_timestamp()}. A retry is due no
+   * earlier than the database clock and no later than the cycle deadline ({@code ck_delivery_due}).
    */
   private static final String RECOVERY_TRANSITION =
       """
@@ -258,11 +260,11 @@ public class DeliveryStore {
                                  THEN LEAST(GREATEST(u.retry_at, clock_timestamp()), d.cycle_deadline)
                             END,
           terminal_at = CASE WHEN u.target = 'DEAD_LETTERED' THEN clock_timestamp() END,
-          last_error_code = 'LEASE_EXPIRED',
+          last_error_code = u.reason,
           lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL,
           updated_at = clock_timestamp()
-      FROM unnest(?::uuid[], ?::uuid[], ?::uuid[], ?::text[], ?::timestamptz[])
-             AS u(project_id, id, lease_token, target, retry_at)
+      FROM unnest(?::uuid[], ?::uuid[], ?::uuid[], ?::text[], ?::timestamptz[], ?::text[])
+             AS u(project_id, id, lease_token, target, retry_at, reason)
       WHERE d.project_id = u.project_id AND d.id = u.id
         AND d.status = 'IN_PROGRESS' AND d.lease_token = u.lease_token
         AND d.lease_expires_at <= clock_timestamp()
@@ -639,12 +641,15 @@ public class DeliveryStore {
   /**
    * Stores a caller-classified result and due time; deliberately does not calculate retries.
    *
-   * <p>A retryable or unknown result is rescheduled at {@code retryAt}, or dead-lettered when
-   * {@code retryAt} is null or after the cycle deadline, the deadline has passed, or the cycle's
-   * attempt budget is used. {@code retryAt} is computed from the worker's JVM clock: when it lies
-   * before the database clock it is clamped to the database clock (due at once) instead of being
-   * refused, and a skew of more than five seconds is logged at WARN ({@code delivery.clock_skew},
-   * audit L-10).
+   * <p>A success delivers. A permanent failure dead-letters with the attempt's own {@code
+   * errorCode} as the delivery's reason (the receiver or the destination caused it). A retryable or
+   * unknown result is dead-lettered with {@code RETRY_EXHAUSTED} when the cycle's attempt budget is
+   * used, else with {@code RETRY_HORIZON_EXPIRED} when {@code retryAt} is null or after the cycle
+   * deadline or the deadline has passed, else rescheduled at {@code retryAt} with {@code errorCode}
+   * as the reason (ADR-018). The attempt row always keeps {@code errorCode}. {@code retryAt} is
+   * computed from the worker's JVM clock: when it lies before the database clock it is clamped to
+   * the database clock (due at once) instead of being refused, and a skew of more than five seconds
+   * is logged at WARN ({@code delivery.clock_skew}, audit L-10).
    */
   public boolean finishAttempt(
       UUID projectId,
@@ -671,9 +676,11 @@ public class DeliveryStore {
       Instant now = now();
       if (!owns(d, token, now)) return false;
       Schedule next =
-          outcome == AttemptOutcome.SUCCEEDED
-              ? new Schedule(DeliveryStatus.DELIVERED, null)
-              : schedule(d, retryAt, now);
+          switch (outcome) {
+            case SUCCEEDED -> new Schedule(DeliveryStatus.DELIVERED, null, errorCode);
+            case PERMANENT_FAILURE -> new Schedule(DeliveryStatus.DEAD_LETTERED, null, errorCode);
+            default -> schedule(d, retryAt, now, errorCode);
+          };
       int changed =
           jdbc.update(
               """
@@ -690,7 +697,7 @@ public class DeliveryStore {
               attemptId,
               token);
       if (changed == 0) return false;
-      transition(d, next.status(), next.dueAt(), errorCode, now, token);
+      transition(d, next.status(), next.dueAt(), next.reasonCode(), now, token);
       return true;
     });
   }
@@ -698,7 +705,8 @@ public class DeliveryStore {
   /**
    * Recovers one expired claim, fenced on its exact lease token: its {@code STARTED} attempt
    * becomes {@code UNKNOWN}/{@code LEASE_EXPIRED} and the delivery is rescheduled relative to its
-   * cycle, or dead-lettered when the cycle cannot take another attempt. The single-row form of
+   * cycle ({@code LEASE_EXPIRED}), or dead-lettered with {@code RETRY_EXHAUSTED} or {@code
+   * RETRY_HORIZON_EXPIRED} when the cycle cannot take another attempt. The single-row form of
    * {@link #recoverExpiredLeases(int)}, compared against the database clock; the dispatcher uses
    * the batch.
    */
@@ -721,9 +729,10 @@ public class DeliveryStore {
           projectId,
           id,
           token);
-      Instant retryAt = retryScheduler.nextAttemptAt(d.cycleAttemptCount() + 1, null, now);
-      Schedule next = schedule(d, retryAt, now);
-      transition(d, next.status(), next.dueAt(), LEASE_EXPIRED, now, token);
+      Instant retryAt =
+          retryScheduler.nextAttemptAt(d.cycleAttemptCount() + 1, null, now, d.cycleDeadline());
+      Schedule next = schedule(d, retryAt, now, LEASE_EXPIRED);
+      transition(d, next.status(), next.dueAt(), next.reasonCode(), now, token);
       return true;
     });
   }
@@ -742,8 +751,9 @@ public class DeliveryStore {
    * <p>The delivery moves to {@code RETRY_SCHEDULED} at {@code retryAt}, or to {@code
    * DEAD_LETTERED} when {@code retryAt} is null, lies after the cycle deadline, or the cycle is
    * exhausted. Either way the lease columns are cleared and {@code last_error_code} records {@code
-   * errorCode}. Attempt rows and attempt counters are never touched. A {@code retryAt} in the past
-   * relative to the database clock is clamped to it (see {@link #finishAttempt}).
+   * errorCode}: no attempt was made, so the preflight failure stays the reason even when the
+   * horizon ends the cycle. Attempt rows and attempt counters are never touched. A {@code retryAt}
+   * in the past relative to the database clock is clamped to it (see {@link #finishAttempt}).
    *
    * @return {@code true} when this call released the claim; {@code false} when it was fenced
    */
@@ -766,7 +776,7 @@ public class DeliveryStore {
               projectId,
               id)
           != 0) return false;
-      Schedule next = schedule(d, retryAt, now);
+      Schedule next = schedule(d, retryAt, now, errorCode);
       transition(d, next.status(), next.dueAt(), errorCode, now, token);
       return true;
     });
@@ -865,12 +875,13 @@ public class DeliveryStore {
    *
    * <p>For each row, the {@code STARTED} attempt of that lease becomes {@code UNKNOWN} with {@code
    * LEASE_EXPIRED}, and the delivery is rescheduled at {@code
-   * RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow)} (relative to its cycle,
-   * from the database clock), capped at the cycle deadline; it is dead-lettered, with its cycle
-   * closed, when the scheduler returns no time, the cycle's attempt budget is used, or the retry
-   * time lies after the deadline. {@code last_error_code} is {@code LEASE_EXPIRED} either way. The
-   * transition is fenced per row on status, lease token and lease expiry; if any selected row is
-   * not transitioned, the whole batch rolls back.
+   * RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow, cycle_deadline)} (relative
+   * to its cycle, from the database clock), capped at the cycle deadline, with {@code
+   * last_error_code = LEASE_EXPIRED}. It is dead-lettered, with its cycle closed, when the cycle's
+   * attempt budget is used ({@code RETRY_EXHAUSTED}) or when the scheduler returns no time or the
+   * retry time lies after the deadline ({@code RETRY_HORIZON_EXPIRED}). The transition is fenced
+   * per row on status, lease token and lease expiry; if any selected row is not transitioned, the
+   * whole batch rolls back.
    *
    * @param batch most rows to recover, 1 to {@value #MAX_HOUSEKEEPING_BATCH}
    * @return the number of deliveries recovered; fewer than {@code batch} means no further unlocked
@@ -891,22 +902,29 @@ public class DeliveryStore {
       UUID[] tokens = new UUID[size];
       String[] targets = new String[size];
       OffsetDateTime[] retryAts = new OffsetDateTime[size];
+      String[] reasons = new String[size];
       for (int index = 0; index < size; index++) {
         ExpiredLease lease = expired.get(index);
-        Instant retryAt = retryScheduler.nextAttemptAt(lease.cycleAttemptCount() + 1, null, now);
-        DeliveryStatus target =
-            retryTarget(
+        Instant retryAt =
+            retryScheduler.nextAttemptAt(
+                lease.cycleAttemptCount() + 1, null, now, lease.cycleDeadline());
+        TerminalDecision decision =
+            decide(
                 lease.cycleDeadline(),
                 lease.cycleAttemptCount(),
                 lease.maxAttempts(),
                 retryAt,
-                now);
+                now,
+                LEASE_EXPIRED);
         projectIds[index] = lease.projectId();
         ids[index] = lease.id();
         tokens[index] = lease.leaseToken();
-        targets[index] = target.name();
+        targets[index] = decision.status().name();
         retryAts[index] =
-            target == DeliveryStatus.RETRY_SCHEDULED ? retryAt.atOffset(ZoneOffset.UTC) : null;
+            decision.status() == DeliveryStatus.RETRY_SCHEDULED
+                ? retryAt.atOffset(ZoneOffset.UTC)
+                : null;
+        reasons[index] = decision.reasonCode();
       }
       jdbc.update(RECOVERY_ATTEMPTS, uuidArray(projectIds), uuidArray(ids), uuidArray(tokens));
       List<Recovered> recovered =
@@ -917,7 +935,8 @@ public class DeliveryStore {
               uuidArray(ids),
               uuidArray(tokens),
               new SqlArrayValue("text", (Object[]) targets),
-              timestampArray(retryAts));
+              timestampArray(retryAts),
+              new SqlArrayValue("text", (Object[]) reasons));
       if (recovered.size() != size) throw new IllegalStateException("Lease recovery was fenced");
       List<Recovered> deadLettered =
           recovered.stream().filter(r -> r.status() == DeliveryStatus.DEAD_LETTERED).toList();
@@ -957,21 +976,30 @@ public class DeliveryStore {
   // ==================== HELPERS ====================
 
   /**
-   * Where a delivery goes after a retryable result, and when it is due again: {@code dueAt} is null
-   * unless {@code status} is {@code RETRY_SCHEDULED}.
+   * Where a delivery goes after a result, when it is due again and the reason it records: {@code
+   * dueAt} is null unless {@code status} is {@code RETRY_SCHEDULED}.
    */
-  private record Schedule(DeliveryStatus status, Instant dueAt) {}
+  private record Schedule(DeliveryStatus status, Instant dueAt, String reasonCode) {}
 
   /**
-   * The schedule for a retryable result of {@code d} with the caller's {@code retryAt}, judged
-   * against the database clock {@code now}. A retry time in the past is clamped to {@code now}
-   * (never refused) and then to the cycle deadline; a skew of more than {@link #CLOCK_SKEW_WARNING}
-   * is logged at WARN with the delivery's ids and the skew only.
+   * Whether a retryable or unknown result ends the cycle, and the delivery's reason: {@code
+   * DEAD_LETTERED} with {@code RETRY_EXHAUSTED} or {@code RETRY_HORIZON_EXPIRED}, or {@code
+   * RETRY_SCHEDULED} with the result's own code.
    */
-  private static Schedule schedule(Delivery d, Instant retryAt, Instant now) {
-    DeliveryStatus target =
-        retryTarget(d.cycleDeadline(), d.cycleAttemptCount(), d.maxAttempts(), retryAt, now);
-    if (target == DeliveryStatus.DEAD_LETTERED) return new Schedule(target, null);
+  private record TerminalDecision(DeliveryStatus status, String reasonCode) {}
+
+  /**
+   * The schedule for a retryable or unknown result of {@code d} with the caller's {@code retryAt}
+   * and {@code retryCode} (the reason a rescheduled delivery records), judged against the database
+   * clock {@code now}. A retry time in the past is clamped to {@code now} (never refused) and then
+   * to the cycle deadline; a skew of more than {@link #CLOCK_SKEW_WARNING} is logged at WARN with
+   * the delivery's ids and the skew only.
+   */
+  private static Schedule schedule(Delivery d, Instant retryAt, Instant now, String retryCode) {
+    TerminalDecision decision =
+        decide(d.cycleDeadline(), d.cycleAttemptCount(), d.maxAttempts(), retryAt, now, retryCode);
+    if (decision.status() == DeliveryStatus.DEAD_LETTERED)
+      return new Schedule(decision.status(), null, decision.reasonCode());
     Instant dueAt = retryAt;
     if (retryAt.isBefore(now)) {
       Duration skew = Duration.between(retryAt, now);
@@ -985,22 +1013,29 @@ public class DeliveryStore {
       dueAt = now;
     }
     if (dueAt.isAfter(d.cycleDeadline())) dueAt = d.cycleDeadline();
-    return new Schedule(target, dueAt);
+    return new Schedule(decision.status(), dueAt, decision.reasonCode());
   }
 
   /**
-   * {@code DEAD_LETTERED} when there is no retry time, the cycle deadline has passed at {@code
-   * now}, the cycle's attempt budget is used, or the retry time lies after the deadline; otherwise
-   * {@code RETRY_SCHEDULED}.
+   * The cycle's end after a retryable or unknown result (ADR-018), checked in this order: the
+   * attempt budget is used ({@code cycleAttemptCount >= maxAttempts}): {@code RETRY_EXHAUSTED};
+   * there is no retry time, the deadline has passed at {@code now}, or the retry time lies after
+   * the deadline: {@code RETRY_HORIZON_EXPIRED}; otherwise {@code RETRY_SCHEDULED} with {@code
+   * retryCode}.
    */
-  private static DeliveryStatus retryTarget(
-      Instant cycleDeadline, int cycleAttemptCount, int maxAttempts, Instant retryAt, Instant now) {
-    return retryAt == null
-            || !cycleDeadline.isAfter(now)
-            || cycleAttemptCount >= maxAttempts
-            || retryAt.isAfter(cycleDeadline)
-        ? DeliveryStatus.DEAD_LETTERED
-        : DeliveryStatus.RETRY_SCHEDULED;
+  private static TerminalDecision decide(
+      Instant cycleDeadline,
+      int cycleAttemptCount,
+      int maxAttempts,
+      Instant retryAt,
+      Instant now,
+      String retryCode) {
+    if (cycleAttemptCount >= maxAttempts)
+      return new TerminalDecision(DeliveryStatus.DEAD_LETTERED, DeliveryErrorCodes.RETRY_EXHAUSTED);
+    if (retryAt == null || !cycleDeadline.isAfter(now) || retryAt.isAfter(cycleDeadline))
+      return new TerminalDecision(
+          DeliveryStatus.DEAD_LETTERED, DeliveryErrorCodes.RETRY_HORIZON_EXPIRED);
+    return new TerminalDecision(DeliveryStatus.RETRY_SCHEDULED, retryCode);
   }
 
   /**

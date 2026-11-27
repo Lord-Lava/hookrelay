@@ -14,7 +14,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * <p>Per-endpoint concurrency is not configurable: the claim allows exactly one attempt in flight
  * per endpoint fleet-wide (ADR-017). {@code max-concurrent-per-endpoint} and {@code
- * rate-per-endpoint-per-second} were removed in remediation step R3.2.
+ * rate-per-endpoint-per-second} were removed in remediation step R3.2. The unused {@code
+ * retry-base-seconds}, {@code retry-max-seconds} and {@code cycle-deadline} were removed in R4.1:
+ * the retry policy is {@code hookrelay.delivery.retry} ({@link RetryPolicyProperties}).
  *
  * @param enabled operator switch for outbound delivery (default {@code false})
  * @param pollingInterval delay between two polls for due deliveries (default 250 ms)
@@ -29,9 +31,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     instance
  * @param ratePerProjectPerSecond attempt starts per project per second on this instance (default
  *     20); approximate and per instance
- * @param retryBaseSeconds unused; removed by remediation step R4.1 (default 10)
- * @param retryMaxSeconds unused; removed by remediation step R4.1 (default 3600)
- * @param cycleDeadline unused; removed by remediation step R4.1 (default 24 h)
  * @param instanceId lease owner written to claimed rows, {@code [A-Za-z0-9._:-]{1,80}}; when blank
  *     it defaults to {@code <hostname>-<pid>}, sanitized to that alphabet and length
  * @param housekeepingBatchSize rows one lease-recovery or horizon-expiry statement processes
@@ -49,9 +48,6 @@ public record DeliveryDispatcherProperties(
     Duration recoveryInterval,
     int maxConcurrentPerProject,
     int ratePerProjectPerSecond,
-    int retryBaseSeconds,
-    int retryMaxSeconds,
-    Duration cycleDeadline,
     String instanceId,
     int housekeepingBatchSize,
     int maxBatchesPerTick) {
@@ -71,9 +67,6 @@ public record DeliveryDispatcherProperties(
     recoveryInterval = recoveryInterval == null ? Duration.ofSeconds(5) : recoveryInterval;
     maxConcurrentPerProject = maxConcurrentPerProject <= 0 ? 4 : maxConcurrentPerProject;
     ratePerProjectPerSecond = ratePerProjectPerSecond <= 0 ? 20 : ratePerProjectPerSecond;
-    retryBaseSeconds = retryBaseSeconds <= 0 ? 10 : retryBaseSeconds;
-    retryMaxSeconds = retryMaxSeconds <= 0 ? 3600 : retryMaxSeconds;
-    cycleDeadline = cycleDeadline == null ? Duration.ofHours(24) : cycleDeadline;
     instanceId = instanceId == null || instanceId.isBlank() ? defaultInstanceId() : instanceId;
     housekeepingBatchSize = housekeepingBatchSize <= 0 ? 500 : housekeepingBatchSize;
     maxBatchesPerTick = maxBatchesPerTick <= 0 ? 20 : maxBatchesPerTick;
@@ -94,15 +87,6 @@ public record DeliveryDispatcherProperties(
     }
     if (ratePerProjectPerSecond < 1 || ratePerProjectPerSecond > 100000) {
       throw new IllegalArgumentException("Invalid rate limits");
-    }
-    if (retryBaseSeconds < 1
-        || retryBaseSeconds > 3600
-        || retryMaxSeconds < retryBaseSeconds
-        || retryMaxSeconds > 86400) {
-      throw new IllegalArgumentException("Invalid retry configuration");
-    }
-    if (cycleDeadline.isNegative() || cycleDeadline.isZero()) {
-      throw new IllegalArgumentException("Cycle deadline must be positive");
     }
     if (housekeepingBatchSize > DeliveryStore.MAX_HOUSEKEEPING_BATCH
         || maxBatchesPerTick > MAX_BATCHES_PER_TICK) {

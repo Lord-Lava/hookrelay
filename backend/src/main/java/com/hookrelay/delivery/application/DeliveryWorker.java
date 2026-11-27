@@ -97,6 +97,13 @@ public class DeliveryWorker {
    * PREFLIGHT_FAILED}. The reschedule is clamped to the cycle deadline (dead-letter with the same
    * code). No attempt is consumed. Exceptions after {@code startAttempt} still propagate, because
    * an HTTP attempt may have been sent and lease recovery is the correct semantics there.
+   *
+   * <p>A retryable result is rescheduled by {@link RetryScheduler} for the attempt's number within
+   * the delivery's current cycle ({@code cycle_attempt_count + 1} of the preflight read), never its
+   * lifetime attempt number, and against the cycle's persisted deadline (ADR-018, audit M-08). The
+   * preflight read is stable while the lease is held: only the lease owner's {@code startAttempt}
+   * changes the cycle counters, replay never touches an {@code IN_PROGRESS} row, and recovery would
+   * fence this lease token.
    */
   public DeliveryStatus process(UUID projectId, UUID deliveryId, UUID leaseToken) {
     Optional<Delivery> found = deliveryStore.find(projectId, deliveryId);
@@ -108,6 +115,7 @@ public class DeliveryWorker {
       return null;
     }
     Delivery delivery = found.get();
+    int cycleAttemptNumber = delivery.cycleAttemptCount() + 1;
 
     // Preflight: load the frozen body and signing secret and sign before starting an attempt, so
     // unavailable preparation never consumes an attempt.
@@ -168,13 +176,11 @@ public class DeliveryWorker {
     }
 
     Instant retryAt = result.retryAt();
-    Instant now2 = Instant.now();
-    if (retryAt != null && result.outcome() == AttemptOutcome.RETRYABLE_FAILURE) {
-      long delaySeconds = Math.max(0L, Duration.between(now2, retryAt).getSeconds());
-      int retryAfterHint = (int) Math.min(delaySeconds, Integer.MAX_VALUE);
-      retryAt = retryScheduler.nextAttemptAt(attempt.attemptNumber(), retryAfterHint, now2);
-    } else if (result.outcome() == AttemptOutcome.RETRYABLE_FAILURE) {
-      retryAt = retryScheduler.nextAttemptAt(attempt.attemptNumber(), null, now2);
+    if (result.outcome() == AttemptOutcome.RETRYABLE_FAILURE) {
+      Instant now2 = Instant.now();
+      retryAt =
+          retryScheduler.nextAttemptAt(
+              cycleAttemptNumber, retryAfterSeconds(retryAt, now2), now2, delivery.cycleDeadline());
     }
     final TransportResult finalResult = result;
     final Instant finalRetryAt = retryAt;
@@ -235,6 +241,16 @@ public class DeliveryWorker {
         .find(delivery.projectId(), delivery.id())
         .map(Delivery::status)
         .orElse(null);
+  }
+
+  /**
+   * The receiver's Retry-After as whole seconds from {@code now} (0 when it lies in the past), or
+   * null when the response carried none.
+   */
+  private static Integer retryAfterSeconds(Instant retryAfter, Instant now) {
+    if (retryAfter == null) return null;
+    long delaySeconds = Math.max(0L, Duration.between(now, retryAfter).getSeconds());
+    return (int) Math.min(delaySeconds, Integer.MAX_VALUE);
   }
 
   /** Uses the transport's classification, with a fallback for uncategorized exceptions. */

@@ -473,9 +473,6 @@ final class EngineInstance implements AutoCloseable {
           null,
           maxConcurrentPerProject,
           ratePerProjectPerSecond,
-          0,
-          0,
-          null,
           instanceId,
           0,
           0);

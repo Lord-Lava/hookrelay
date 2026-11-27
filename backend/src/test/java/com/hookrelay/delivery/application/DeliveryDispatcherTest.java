@@ -68,8 +68,7 @@ class DeliveryDispatcherTest {
   @Mock private DispatchControlService dispatchControl;
 
   private final DeliveryDispatcherProperties properties =
-      new DeliveryDispatcherProperties(
-          true, null, 4, LEASE, null, 0, 0, 0, 0, null, INSTANCE_ID, 0, 0);
+      new DeliveryDispatcherProperties(true, null, 4, LEASE, null, 0, 0, INSTANCE_ID, 0, 0);
   private final List<Runnable> held = new ArrayList<>();
   private final Executor holding = held::add;
   private final UUID projectId = UUID.randomUUID();
@@ -550,19 +549,7 @@ class DeliveryDispatcherTest {
             deliveryWorker,
             dispatchControl,
             new DeliveryDispatcherProperties(
-                true,
-                null,
-                4,
-                LEASE,
-                null,
-                0,
-                0,
-                0,
-                0,
-                null,
-                INSTANCE_ID,
-                SMALL_BATCH,
-                MAX_BATCHES),
+                true, null, 4, LEASE, null, 0, 0, INSTANCE_ID, SMALL_BATCH, MAX_BATCHES),
             holding,
             4,
             DRAIN_TIMEOUT);

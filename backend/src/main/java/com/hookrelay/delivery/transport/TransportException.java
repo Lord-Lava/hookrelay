@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.transport;
 
+import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.io.EOFException;
 import java.io.InterruptedIOException;
@@ -54,7 +55,7 @@ import javax.net.ssl.SSLPeerUnverifiedException;
 public class TransportException extends Exception {
 
   /** Error code of an attempt that the total-deadline watchdog aborted. */
-  public static final String TOTAL_DEADLINE_EXCEEDED = "TOTAL_DEADLINE_EXCEEDED";
+  public static final String TOTAL_DEADLINE_EXCEEDED = DeliveryErrorCodes.TOTAL_DEADLINE_EXCEEDED;
 
   @Serial private static final long serialVersionUID = 1L;
 

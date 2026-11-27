@@ -288,7 +288,7 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
               .isAfter(instant(attempt.get("completed_at")));
         });
 
-    // Then: the scheduled retry delivers (default backoff for attempt 1: 5-10 s)
+    // Then: the scheduled retry delivers (default step 1: 10 s +/- 50 %, so 5-15 s)
     awaitStatus(accepted.eventId(), endpoint.id(), "DELIVERED");
     assertThat(delivery(deliveryId))
         .containsEntry("attempt_count", 2)

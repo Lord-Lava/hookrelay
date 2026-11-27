@@ -31,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -235,6 +236,113 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
                 project,
                 claimed.id()))
         .isEqualTo("DNS_FAILURE");
+  }
+
+  // ==================== RETRY POLICY TESTS ====================
+
+  @Test
+  void
+      givenReplayedCycleWithLifetimeAttempts_whenRetryableFailure_thenBackoffUsesCycleAttemptNumber()
+          throws Exception {
+    // Given: a replayed delivery, 10 attempts overall, none yet in its cycle 1 (audit M-08)
+    Delivery claimed = createReplayedDeliveryAndClaim(Duration.ofHours(24));
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                503, null, Instant.now(), AttemptOutcome.RETRYABLE_FAILURE, 25L, "HTTP_5XX", null));
+    DeliveryWorker worker = newWorker();
+    Instant before = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: attempt 1 of the cycle waits step 1 (10 s +/- 50 %), not step 11 of the lifetime
+    Instant after = Instant.now();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery scheduled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(scheduled.nextAttemptAt()).isBetween(before.plusSeconds(5), after.plusSeconds(15));
+    assertThat(scheduled.lastErrorCode()).isEqualTo("HTTP_5XX");
+    assertThat(scheduled.attemptCount()).isEqualTo(11);
+    assertThat(scheduled.cycleAttemptCount()).isEqualTo(1);
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(attempt -> {
+          assertThat(attempt.attemptNumber()).isEqualTo(11);
+          assertThat(attempt.cycleNumber()).isEqualTo(1);
+          assertThat(attempt.errorCode()).isEqualTo("HTTP_5XX");
+        });
+  }
+
+  @Test
+  void
+      givenCycleDeadlineThirtySecondsAway_whenRetryableFailure_thenDeadLetteredWithRetryHorizonExpired()
+          throws Exception {
+    // Given: less time left in the cycle than the 60 s deadline margin
+    Delivery claimed = createDeliveryAndClaim();
+    moveCycleDeadline(claimed.id(), "30 seconds");
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                503, null, Instant.now(), AttemptOutcome.RETRYABLE_FAILURE, 25L, "HTTP_5XX", null));
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: no retry fits before the deadline, so the horizon is the reason, not the attempt code
+    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    Delivery dead = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(dead.lastErrorCode()).isEqualTo("RETRY_HORIZON_EXPIRED");
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(dead.terminalAt()).isNotNull();
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(attempt -> {
+          assertThat(attempt.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+          assertThat(attempt.errorCode()).isEqualTo("HTTP_5XX");
+          assertThat(attempt.httpStatus()).isEqualTo(503);
+        });
+    assertThat(deliveries.cycles(project, claimed.id(), 100, 0).getFirst().terminalStatus())
+        .isEqualTo(DeliveryStatus.DEAD_LETTERED);
+  }
+
+  @Test
+  void givenRetryAfter3600OnStep1_whenWorkerFinishes_thenDueInOneHourNotLater() throws Exception {
+    // Given: the receiver asks for one hour, far above step 1's jitter range
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    Instant retryAfter = Instant.now().plusSeconds(3600);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                429,
+                null,
+                Instant.now(),
+                AttemptOutcome.RETRYABLE_FAILURE,
+                25L,
+                "HTTP_429",
+                retryAfter));
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: due when the receiver asked (whole seconds, so up to 1 s earlier), never later
+    Instant after = Instant.now();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery scheduled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(scheduled.nextAttemptAt())
+        .isBetween(retryAfter.minusSeconds(2), retryAfter)
+        .isBeforeOrEqualTo(after.plusSeconds(3600));
+    assertThat(scheduled.lastErrorCode()).isEqualTo("HTTP_429");
   }
 
   // ==================== PREFLIGHT FAILURE TESTS ====================
@@ -451,6 +559,11 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     return counter == null ? 0.0 : counter.count();
   }
 
+  /**
+   * Seeds and claims a fresh cycle-0 delivery. It is due at the database clock, which the claim
+   * compares against: a due time from the JVM clock made the claim miss when PostgreSQL's clock
+   * lagged the JVM's by more than the few milliseconds the seed takes.
+   */
   private Delivery createDeliveryAndClaim() {
     UUID deliveryId = UUID.randomUUID();
     Instant now = Instant.now();
@@ -460,13 +573,12 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
           INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
             attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
             cycle_deadline,policy_version,max_attempts)
-          VALUES (?,?,?,?,'https://8.8.8.8/hook','PENDING',0,?,0,0,?,?,'v1',8)
+          VALUES (?,?,?,?,'https://8.8.8.8/hook','PENDING',0,clock_timestamp(),0,0,?,?,'v1',8)
           """,
           deliveryId,
           project,
           event,
           endpoint,
-          Timestamp.from(now),
           Timestamp.from(now),
           Timestamp.from(now.plus(Duration.ofHours(24))));
       jdbc.update(
@@ -493,6 +605,89 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         deliveries.claim(project, deliveryId, "integration-worker", Duration.ofSeconds(60));
     assertThat(claimed).isPresent();
     return claimed.orElseThrow();
+  }
+
+  /**
+   * Seeds and claims a replayed delivery: cycle 0 dead-lettered after 10 attempts, cycle 1 just
+   * started by a replay with no attempt yet ({@code attempt_count=10, cycle_number=1,
+   * cycle_attempt_count=0}) and its deadline {@code horizon} ahead.
+   */
+  private Delivery createReplayedDeliveryAndClaim(Duration horizon) {
+    UUID deliveryId = UUID.randomUUID();
+    UUID apiKey = UUID.randomUUID();
+    long horizonSeconds = horizon.toSeconds();
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          "INSERT INTO api_keys(id,project_id,name,key_prefix,key_hash) VALUES (?,?,'replay',?,?)",
+          apiKey,
+          project,
+          "r41" + apiKey.toString().substring(0, 8),
+          "b".repeat(64));
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+            cycle_deadline,policy_version,max_attempts)
+          VALUES (?,?,?,?,'https://8.8.8.8/hook','PENDING',10,clock_timestamp(),1,0,
+            clock_timestamp(),clock_timestamp() + ? * interval '1 second','v1',8)
+          """,
+          deliveryId,
+          project,
+          event,
+          endpoint,
+          horizonSeconds);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts,terminal_status,terminal_at)
+          VALUES (?,?,0,clock_timestamp()-interval '30 hours',clock_timestamp()-interval '6 hours',
+            'v1',8,'DEAD_LETTERED',clock_timestamp()-interval '6 hours')
+          """,
+          project,
+          deliveryId);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts,replay_key,replay_fingerprint,actor_api_key_id,reason)
+          VALUES (?,?,1,clock_timestamp(),clock_timestamp() + ? * interval '1 second','v1',8,?,?,?,
+            'manual-replay')
+          """,
+          project,
+          deliveryId,
+          horizonSeconds,
+          "replay-" + deliveryId,
+          "c".repeat(64),
+          apiKey);
+      jdbc.update(
+          """
+          INSERT INTO endpoint_dispatch_controls(project_id,endpoint_id) VALUES (?,?)
+          ON CONFLICT DO NOTHING
+          """,
+          project,
+          endpoint);
+    });
+    return deliveries
+        .claim(project, deliveryId, "integration-worker", Duration.ofSeconds(60))
+        .orElseThrow();
+  }
+
+  /** Moves the cycle deadline of claimed cycle-0 delivery {@code id} to now plus {@code offset}. */
+  private void moveCycleDeadline(UUID id, String offset) {
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          "UPDATE deliveries SET cycle_deadline=clock_timestamp()+?::interval WHERE project_id=? AND id=?",
+          offset,
+          project,
+          id);
+      jdbc.update(
+          """
+          UPDATE delivery_cycles SET deadline=clock_timestamp()+?::interval
+          WHERE project_id=? AND delivery_id=? AND cycle_number=0
+          """,
+          offset,
+          project,
+          id);
+    });
   }
 
   private void whenFanout(UUID eventId) {

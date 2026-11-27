@@ -140,9 +140,29 @@ hookrelay:
       rate-per-project-per-second: 20
       # Per-endpoint concurrency is exactly one attempt in flight fleet-wide, enforced by the claim
       # in PostgreSQL (ADR-017). max-concurrent-per-endpoint and rate-per-endpoint-per-second were
-      # removed; an unknown hookrelay.delivery.dispatcher key fails startup.
-      # retry-base-seconds (10), retry-max-seconds (3600) and cycle-deadline (24h) are bound but
-      # unused; remediation step R4.1 removes them.
+      # removed; an unknown hookrelay.delivery.dispatcher key fails startup. The retry policy is
+      # the hookrelay.delivery.retry block below (retry-base-seconds, retry-max-seconds and
+      # cycle-deadline were removed in remediation step R4.1).
+    retry:
+      # RetryPolicyProperties, retry policy v2 (ADR-018); the values below are the record
+      # defaults. Any rule violated, or an unknown key under hookrelay.delivery.retry, fails
+      # startup. Changes apply to cycles created afterwards; a persisted cycle keeps its
+      # max-attempts and deadline.
+      # Delay before retry n of a cycle, one step per retry: a cycle makes steps + 1 attempts
+      # (here 8). Each delay is drawn from [step/2, step + step/2] (equal jitter +/-50 %).
+      # 1 to 99 steps, each a whole number of seconds from 1s to 24h, summing to at most
+      # cycle-horizon. Nominal time to the last attempt: 63,370 s (about 17.6 h).
+      schedule: 10s,1m,5m,30m,2h,5h,10h
+      # Cycle start to cycle deadline, persisted with every new cycle (1s to 24h, whole seconds).
+      cycle-horizon: 24h
+      # Longest receiver Retry-After honoured (0 to 24h); a longer hint is shortened to it.
+      max-retry-after: 1h
+      # No retry is scheduled later than cycle deadline minus this margin (at least 0, less than
+      # cycle-horizon); a delay that would cross it is clamped to it, and when it has already
+      # passed the delivery is dead-lettered with RETRY_HORIZON_EXPIRED.
+      deadline-margin: 60s
+      # Label persisted with every new cycle ([A-Za-z0-9_-]{1,32}).
+      policy-version: v2
     transport:
       # Outbound webhook HTTP client (WebhookTransportProperties); the values are the record
       # defaults. Use positive durations (zero disables a per-read bound).

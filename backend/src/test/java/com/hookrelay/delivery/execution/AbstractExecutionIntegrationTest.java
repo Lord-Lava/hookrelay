@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.execution;
 
+import com.hookrelay.delivery.application.RetryPolicyProperties;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.application.EndpointService;
@@ -52,11 +53,11 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>Per test: a schema {@code exec_<hex>} migrated to the latest Flyway version, an observer pool
  * for seeding, sampling and assertions that no engine instance uses, a random AES-256 signing key,
- * the receiver, and a {@link RetryScheduler} of one second base and cap, so that a recovered lease
- * is due again within a second (the retry policy itself is tested elsewhere). Instances get their
- * own pools to the same schema. Teardown opens every gate, closes the instances (drain, pools), the
- * receiver and the observer, drops the schema, and fails the test if the captured output shows an
- * integrity violation from any thread (INV-4).
+ * the receiver, and a {@link RetryScheduler} whose only step is one second, so that a recovered
+ * lease is due again within a second (the retry policy itself is tested elsewhere). Instances get
+ * their own pools to the same schema. Teardown opens every gate, closes the instances (drain,
+ * pools), the receiver and the observer, drops the schema, and fails the test if the captured
+ * output shows an integrity violation from any thread (INV-4).
  */
 @ExtendWith(OutputCaptureExtension.class)
 abstract class AbstractExecutionIntegrationTest {
@@ -105,7 +106,8 @@ abstract class AbstractExecutionIntegrationTest {
             addressPolicy,
             webhookTestBundles(),
             SSL_BUNDLE,
-            new RetryScheduler(1, 1, Duration.ofHours(24)));
+            new RetryScheduler(
+                new RetryPolicyProperties(List.of(Duration.ofSeconds(1)), null, null, null, null)));
     AesGcmSigningSecretService secrets =
         new AesGcmSigningSecretService(infrastructure.signingKey(), KEY_VERSION);
     secrets.afterPropertiesSet();

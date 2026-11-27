@@ -1,8 +1,8 @@
 package com.hookrelay.delivery.repository;
 
+import com.hookrelay.delivery.application.RetryPolicyProperties;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.testsupport.containers.SharedContainers;
-import java.time.Duration;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
@@ -17,7 +17,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Shared PostgreSQL test harness for delivery integration tests.
  *
  * <p>Centralises the DataSource/JdbcTemplate/TransactionTemplate/Flyway schema bootstrap, the
- * {@link DeliveryStore} construction, and the organisation/project/event seed data so the migration
+ * {@link DeliveryStore} construction (with the production retry policy, {@link
+ * RetryPolicyProperties#defaults()}), and the organisation/project/event seed data so the migration
  * target and seed schema are defined in one place instead of duplicated across test classes.
  * Subclasses supply endpoint-specific seeding and any mocks or helper services they need.
  *
@@ -33,7 +34,7 @@ public abstract class AbstractDeliveryIntegrationTest {
   protected TransactionTemplate tx;
   protected DeliveryStore deliveries;
   protected final RetryScheduler retryScheduler =
-      new RetryScheduler(10, 3600, Duration.ofHours(24));
+      new RetryScheduler(RetryPolicyProperties.defaults());
   protected String schema;
   protected UUID project;
   protected UUID endpoint;

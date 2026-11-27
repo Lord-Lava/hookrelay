@@ -1,8 +1,6 @@
 package com.hookrelay.delivery.application;
 
-import com.hookrelay.delivery.domain.DeliveryPolicy;
 import com.hookrelay.delivery.repository.FanoutStore;
-import java.time.Duration;
 import java.time.Instant;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -22,6 +20,7 @@ public class EventFanoutService {
   private final ObjectMapper mapper;
   private final FanoutStore fanouts;
   private final FanoutProperties properties;
+  private final DeliveryPolicyProvider policies;
   private final TransactionTemplate transactions;
 
   public EventFanoutService(
@@ -29,11 +28,13 @@ public class EventFanoutService {
       ObjectMapper mapper,
       FanoutStore fanouts,
       PlatformTransactionManager manager,
-      FanoutProperties properties) {
+      FanoutProperties properties,
+      DeliveryPolicyProvider policies) {
     this.jdbc = jdbc;
     this.mapper = mapper;
     this.fanouts = fanouts;
     this.properties = properties;
+    this.policies = policies;
     transactions = new TransactionTemplate(manager);
     // The method must return only after its own commit, even if called with an ambient transaction.
     transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -90,7 +91,7 @@ public class EventFanoutService {
           notification.eventId(),
           event.type(),
           mapper.writeValueAsBytes(body),
-          new DeliveryPolicy("v1", 8, Duration.ofHours(24)));
+          policies.current());
       return Result.CREATED;
     });
   }

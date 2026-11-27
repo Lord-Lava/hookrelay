@@ -106,11 +106,10 @@ class DeliveryDispatcherPropertiesTest {
 
   private static DeliveryDispatcherProperties housekeeping(int batchSize, int maxBatches) {
     return new DeliveryDispatcherProperties(
-        true, null, 0, null, null, 0, 0, 0, 0, null, "node-1", batchSize, maxBatches);
+        true, null, 0, null, null, 0, 0, "node-1", batchSize, maxBatches);
   }
 
   private static DeliveryDispatcherProperties properties(String instanceId) {
-    return new DeliveryDispatcherProperties(
-        true, null, 0, null, null, 0, 0, 0, 0, null, instanceId, 0, 0);
+    return new DeliveryDispatcherProperties(true, null, 0, null, null, 0, 0, instanceId, 0, 0);
   }
 }

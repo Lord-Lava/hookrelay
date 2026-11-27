@@ -1,6 +1,7 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.delivery.domain.Delivery;
+import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import java.time.Duration;
 import java.util.List;
@@ -63,7 +64,7 @@ import org.springframework.stereotype.Component;
 public class DeliveryDispatcher implements SmartLifecycle {
 
   /** Reason code of a claim handed back because no worker could take it. */
-  static final String WORKER_SATURATED = "WORKER_SATURATED";
+  static final String WORKER_SATURATED = DeliveryErrorCodes.WORKER_SATURATED;
 
   private static final String LEASE_RECOVERY = "Lease recovery";
 
