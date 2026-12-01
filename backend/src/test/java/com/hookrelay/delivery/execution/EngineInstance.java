@@ -3,6 +3,7 @@ package com.hookrelay.delivery.execution;
 import com.hookrelay.delivery.application.DeliveryDispatcher;
 import com.hookrelay.delivery.application.DeliveryDispatcherConfiguration;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
+import com.hookrelay.delivery.application.DeliveryStoreEndpointDeliveryHooks;
 import com.hookrelay.delivery.application.DeliveryWorker;
 import com.hookrelay.delivery.application.DispatchControlService;
 import com.hookrelay.delivery.application.RetryScheduler;
@@ -118,7 +119,8 @@ final class EngineInstance implements AutoCloseable {
             jdbc,
             JsonMapper.builder().build(),
             urlValidator,
-            transactions);
+            transactions,
+            new DeliveryStoreEndpointDeliveryHooks(store));
     DeliveryDispatcherConfiguration production = new DeliveryDispatcherConfiguration();
     this.signer = production.webhookSigner();
     this.http =

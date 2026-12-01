@@ -44,11 +44,11 @@ import org.springframework.boot.web.server.context.WebServerApplicationContext;
 /**
  * Pure unit tests for {@link DeliveryDispatcher}: the claim budget, the per-project admission
  * around the batch claim, the hand-off to the worker pool, the {@code WORKER_SATURATED} hand-back,
- * the control-row self-heal on the recovery tick, the bounded housekeeping batches (which take no
- * admission) and the stop flag. The executor is a stub: {@link #held} keeps submitted attempts
- * until a test runs them, {@link Runnable#run} runs them inline. Real threads, PostgreSQL and TLS
- * are covered by {@code DeliveryExecutionIsolationIntegrationTest} and {@code
- * DeliveryDispatcherLifecycleIntegrationTest}; claim fairness and exclusivity by {@code
+ * the control-row self-heal and endpoint reconciliation on the recovery tick, the bounded
+ * housekeeping batches (which take no admission) and the stop flag. The executor is a stub: {@link
+ * #held} keeps submitted attempts until a test runs them, {@link Runnable#run} runs them inline.
+ * Real threads, PostgreSQL and TLS are covered by {@code DeliveryExecutionIsolationIntegrationTest}
+ * and {@code DeliveryDispatcherLifecycleIntegrationTest}; claim fairness and exclusivity by {@code
  * DeliveryStoreIntegrationTest}.
  */
 @ExtendWith(MockitoExtension.class)
@@ -303,12 +303,46 @@ class DeliveryDispatcherTest {
     verifyNoInteractions(dispatchControl);
   }
 
+  @Test
+  void givenRecoveryTick_whenRun_thenEndpointReconciliationRunsAfterLeaseRecovery() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    when(deliveryStore.recoverExpiredLeases(DEFAULT_BATCH)).thenReturn(3);
+    when(deliveryStore.reconcileStaleDestinations(DEFAULT_BATCH)).thenReturn(2);
+
+    // When
+    dispatcher.recoverExpiredLeases();
+
+    // Then: heal, recovery, then reconciliation, on the same tick and without admission
+    InOrder order = inOrder(deliveryStore);
+    order.verify(deliveryStore).ensureControlRows();
+    order.verify(deliveryStore).recoverExpiredLeases(DEFAULT_BATCH);
+    order.verify(deliveryStore).reconcileStaleDestinations(DEFAULT_BATCH);
+    verifyNoInteractions(dispatchControl);
+  }
+
+  @Test
+  void givenLeaseRecoveryBatchFails_whenRecoveryTick_thenEndpointReconciliationStillRuns() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    when(deliveryStore.recoverExpiredLeases(DEFAULT_BATCH))
+        .thenThrow(new IllegalStateException("database unavailable"));
+
+    // When
+    dispatcher.recoverExpiredLeases();
+
+    // Then
+    verify(deliveryStore).reconcileStaleDestinations(DEFAULT_BATCH);
+  }
+
   // ==================== HOUSEKEEPING BATCH TESTS ====================
 
-  /** The two housekeeping jobs: the scheduled tick and the store batch it repeats. */
+  /** The housekeeping jobs: the tick that runs them and the store batch it repeats. */
   enum Housekeeping {
     LEASE_RECOVERY(DeliveryDispatcher::recoverExpiredLeases, DeliveryStore::recoverExpiredLeases),
-    HORIZON_EXPIRY(DeliveryDispatcher::expireHorizon, DeliveryStore::expireHorizons);
+    HORIZON_EXPIRY(DeliveryDispatcher::expireHorizon, DeliveryStore::expireHorizons),
+    ENDPOINT_RECONCILIATION(
+        DeliveryDispatcher::reconcileEndpointChanges, DeliveryStore::reconcileStaleDestinations);
 
     private final Consumer<DeliveryDispatcher> tick;
     private final ToIntBiFunction<DeliveryStore, Integer> batch;
@@ -414,7 +448,10 @@ class DeliveryDispatcherTest {
             "recoverExpiredLeases",
             (Consumer<DeliveryDispatcher>) DeliveryDispatcher::recoverExpiredLeases),
         Arguments.of(
-            "expireHorizon", (Consumer<DeliveryDispatcher>) DeliveryDispatcher::expireHorizon));
+            "expireHorizon", (Consumer<DeliveryDispatcher>) DeliveryDispatcher::expireHorizon),
+        Arguments.of(
+            "reconcileEndpointChanges",
+            (Consumer<DeliveryDispatcher>) DeliveryDispatcher::reconcileEndpointChanges));
   }
 
   @Test

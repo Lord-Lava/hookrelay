@@ -33,11 +33,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     20); approximate and per instance
  * @param instanceId lease owner written to claimed rows, {@code [A-Za-z0-9._:-]{1,80}}; when blank
  *     it defaults to {@code <hostname>-<pid>}, sanitized to that alphabet and length
- * @param housekeepingBatchSize rows one lease-recovery or horizon-expiry statement processes
- *     (default 500, at most 1000); a tick runs batches until one is short
- * @param maxBatchesPerTick most batches one lease-recovery or horizon-expiry tick runs (default 20,
- *     at most 100), so a tick handles at most {@code housekeepingBatchSize x maxBatchesPerTick}
- *     rows and the rest waits for the next tick
+ * @param housekeepingBatchSize rows one lease-recovery, horizon-expiry or endpoint-reconciliation
+ *     statement processes (default 500, at most 1000); a tick runs batches until one is short
+ * @param maxBatchesPerTick most batches one housekeeping job runs per tick (default 20, at most
+ *     100), so a tick handles at most {@code housekeepingBatchSize x maxBatchesPerTick} rows per
+ *     job and the rest waits for the next tick
  */
 @ConfigurationProperties(prefix = "hookrelay.delivery.dispatcher", ignoreUnknownFields = false)
 public record DeliveryDispatcherProperties(

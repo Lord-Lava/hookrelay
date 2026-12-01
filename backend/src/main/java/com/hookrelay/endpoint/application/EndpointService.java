@@ -34,6 +34,7 @@ public class EndpointService {
   private final ObjectMapper objectMapper;
   private final SsrfUrlValidator ssrfUrlValidator;
   private final TransactionTemplate transactions;
+  private final EndpointDeliveryHooks deliveryHooks;
 
   public EndpointService(
       WebhookEndpointRepository endpointRepository,
@@ -41,13 +42,15 @@ public class EndpointService {
       JdbcTemplate jdbcTemplate,
       ObjectMapper objectMapper,
       SsrfUrlValidator ssrfUrlValidator,
-      TransactionTemplate transactions) {
+      TransactionTemplate transactions,
+      EndpointDeliveryHooks deliveryHooks) {
     this.endpointRepository = endpointRepository;
     this.signingSecretService = signingSecretService;
     this.jdbcTemplate = jdbcTemplate;
     this.objectMapper = objectMapper;
     this.ssrfUrlValidator = ssrfUrlValidator;
     this.transactions = transactions;
+    this.deliveryHooks = deliveryHooks;
   }
 
   /**
@@ -116,6 +119,14 @@ public class EndpointService {
         .orElseThrow(() -> new EndpointNotFoundException("Endpoint not found: " + id));
   }
 
+  /**
+   * Updates an endpoint's URL, description or enabled flag; a null argument keeps the current
+   * value. DNS validation of a new URL runs before the transaction (ADR-008).
+   *
+   * <p>A URL that differs from the current one in canonical form retargets the endpoint's
+   * non-terminal deliveries ({@code PENDING}, {@code RETRY_SCHEDULED}, {@code IN_PROGRESS}) in the
+   * same transaction; attempts already made keep their history (ADR-019).
+   */
   public WebhookEndpoint updateEndpoint(
       UUID id, UUID projectId, String url, String description, Boolean enabled) {
     getEndpoint(id, projectId);
@@ -125,8 +136,15 @@ public class EndpointService {
             id, projectId, url == null ? null : EndpointUrls.canonical(url), description, enabled));
   }
 
+  /**
+   * Runs in the update transaction. Lock order (ADR-017): a request with a URL may touch
+   * deliveries, so it first takes the endpoint's dispatch control row, then the {@code endpoints}
+   * row, and retargets delivery rows last; a description- or enabled-only update locks the {@code
+   * endpoints} row alone.
+   */
   private WebhookEndpoint updateValidatedEndpoint(
       UUID id, UUID projectId, String url, String description, Boolean enabled) {
+    if (url != null) deliveryHooks.lockDispatchControl(projectId, id);
     WebhookEndpoint existing = lockEndpoint(id, projectId);
 
     if (Boolean.TRUE.equals(enabled)) requireSecret(existing);
@@ -148,12 +166,16 @@ public class EndpointService {
             .updatedAt(null)
             .deletedAt(existing.deletedAt())
             .build();
+    WebhookEndpoint saved;
     try {
-      return endpointRepository.save(updated);
+      saved = endpointRepository.save(updated);
     } catch (DataIntegrityViolationException exception) {
       throw new EndpointAlreadyExistsException(
           "Endpoint URL already exists for this project", exception);
     }
+    if (!resolvedUrl.equals(existing.url()))
+      deliveryHooks.retargetNonTerminalDeliveries(projectId, id, resolvedUrl);
+    return saved;
   }
 
   private WebhookEndpoint lockEndpoint(UUID id, UUID projectId) {
@@ -162,6 +184,11 @@ public class EndpointService {
         .orElseThrow(() -> new EndpointNotFoundException("Endpoint not found"));
   }
 
+  /**
+   * Resumes claiming the endpoint's queued deliveries. Nothing about them is reset: attempt
+   * budgets, cycle deadlines and due times stay as they were when the endpoint was disabled
+   * (ADR-019).
+   */
   @Transactional
   public void enableEndpoint(UUID id, UUID projectId) {
     WebhookEndpoint existing = lockEndpoint(id, projectId);
@@ -187,6 +214,12 @@ public class EndpointService {
     endpointRepository.save(updated);
   }
 
+  /**
+   * Pauses the endpoint: no new fan-out and no claim of its queued deliveries. The cycle horizon
+   * keeps running, so a queued delivery whose cycle deadline passes while the endpoint is disabled
+   * is dead-lettered with {@code ENDPOINT_DISABLED_HORIZON_EXPIRED}; an attempt that has already
+   * started still records its result (ADR-019).
+   */
   @Transactional
   public void disableEndpoint(UUID id, UUID projectId) {
     WebhookEndpoint existing = lockEndpoint(id, projectId);

@@ -48,7 +48,9 @@ import org.springframework.stereotype.Component;
  * threads in set-based batches ({@link DeliveryStore#recoverExpiredLeases(int)}, {@link
  * DeliveryStore#expireHorizons(int)}): {@code housekeepingBatchSize} rows per statement, repeated
  * while a batch is full, at most {@code maxBatchesPerTick} batches per tick. They take no
- * admission, because they make no network call, and compare times on the database clock only.
+ * admission, because they make no network call, and compare times on the database clock only. The
+ * lease-recovery tick then reconciles endpoint URL changes in the same bounded batches ({@link
+ * #reconcileEndpointChanges()}, ADR-019).
  *
  * <p>Lifecycle (audit L-25). The dispatcher is a {@link SmartLifecycle} in the web server's
  * graceful-shutdown phase. While it is not running, every loop returns at once. Workers are
@@ -69,6 +71,8 @@ public class DeliveryDispatcher implements SmartLifecycle {
   private static final String LEASE_RECOVERY = "Lease recovery";
 
   private static final String HORIZON_EXPIRY = "Horizon expiry";
+
+  private static final String ENDPOINT_RECONCILIATION = "Endpoint reconciliation";
 
   private static final Duration DRAIN_HEADROOM = Duration.ofSeconds(1);
 
@@ -165,9 +169,10 @@ public class DeliveryDispatcher implements SmartLifecycle {
   }
 
   /**
-   * Heals missing endpoint control rows, then recovers expired leases in set-based batches (audit
-   * M-31). A failed heal is logged and does not stop the recovery pass. No admission is involved:
-   * recovery makes no network call.
+   * Heals missing endpoint control rows, recovers expired leases in set-based batches (audit M-31)
+   * and then reconciles endpoint changes ({@link #reconcileEndpointChanges()}). A failed heal or
+   * recovery batch is logged and does not stop the later steps. No admission is involved: none of
+   * them makes a network call.
    */
   @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.recovery-interval:5s}")
   public void recoverExpiredLeases() {
@@ -183,6 +188,22 @@ public class DeliveryDispatcher implements SmartLifecycle {
       log.warn("Endpoint dispatch control self-heal failed: {}", e.getMessage(), e);
     }
     runBatches(LEASE_RECOVERY, deliveryStore::recoverExpiredLeases);
+    reconcileEndpointChanges();
+  }
+
+  /**
+   * Retargets non-terminal deliveries whose destination URL differs from their endpoint's current
+   * URL ({@link DeliveryStore#reconcileStaleDestinations(int)}, ADR-019), in the same bounded
+   * batches as the other housekeeping jobs. It is not a loop of its own: the lease-recovery tick
+   * runs it after lease recovery, on that tick's thread, so {@code
+   * spring.task.scheduling.pool.size} stays one thread per scheduled loop (ruling X-16).
+   * Remediation step R4.4 adds the deleted-endpoint sweep here.
+   */
+  public void reconcileEndpointChanges() {
+    if (!running) {
+      return;
+    }
+    runBatches(ENDPOINT_RECONCILIATION, deliveryStore::reconcileStaleDestinations);
   }
 
   /**
@@ -202,8 +223,9 @@ public class DeliveryDispatcher implements SmartLifecycle {
   /**
    * Runs one housekeeping job in batches of {@code housekeepingBatchSize} rows until a batch is
    * short, {@code maxBatchesPerTick} batches have run, or the dispatcher stops. A failed batch is
-   * logged and ends the tick; the next tick starts again. Each job has its own scheduler thread, so
-   * a failure or a long tick of one job never delays the other.
+   * logged and ends the job's tick; the next tick starts again. Lease recovery and horizon expiry
+   * each have their own scheduler thread, so a failure or a long tick of one never delays the
+   * other; endpoint reconciliation follows lease recovery on its thread.
    *
    * @return the rows processed in this tick
    */

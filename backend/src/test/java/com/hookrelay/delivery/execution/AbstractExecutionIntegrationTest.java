@@ -1,7 +1,9 @@
 package com.hookrelay.delivery.execution;
 
+import com.hookrelay.delivery.application.DeliveryStoreEndpointDeliveryHooks;
 import com.hookrelay.delivery.application.RetryPolicyProperties;
 import com.hookrelay.delivery.application.RetryScheduler;
+import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
@@ -120,7 +122,10 @@ abstract class AbstractExecutionIntegrationTest {
             jdbc,
             JsonMapper.builder().build(),
             new DefaultSsrfUrlValidator(dns, addressPolicy),
-            transactions);
+            transactions,
+            new DeliveryStoreEndpointDeliveryHooks(
+                new DeliveryStore(
+                    jdbc, transactions, new RetryScheduler(RetryPolicyProperties.defaults()))));
     scenario =
         new ExecutionScenario(jdbc, endpoints, new FanoutStore(jdbc, transactions), receiver);
   }

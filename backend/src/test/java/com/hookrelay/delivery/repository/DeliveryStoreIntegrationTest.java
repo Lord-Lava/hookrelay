@@ -1426,7 +1426,9 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     CANCEL,
     EXPIRE_HORIZON,
     RECOVER_EXPIRED_LEASES_BATCH,
-    EXPIRE_HORIZONS_BATCH
+    EXPIRE_HORIZONS_BATCH,
+    RETARGET_NON_TERMINAL_DELIVERIES,
+    RECONCILE_STALE_DESTINATIONS_BATCH
   }
 
   @ParameterizedTest
@@ -2345,6 +2347,266 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(row.attemptCount()).isEqualTo(10);
   }
 
+  // ==================== ENDPOINT LIFECYCLE TESTS ====================
+
+  private static final String MOVED_URL = "https://8.8.8.8/moved";
+
+  @Test
+  void givenStaleRowFromFanoutRace_whenReconcileRuns_thenRetargeted() {
+    // Given: endpoint A's URL changed after fan-outs had captured the old one, as a fan-out whose
+    // snapshot predates a URL change leaves it: a PENDING row, an IN_PROGRESS row with a STARTED
+    // attempt and a DELIVERED row of A; a queued row of a deleted endpoint B; a queued row of
+    // endpoint C whose change is older than the lookback
+    List<UUID> ids = endpoints(project, 3);
+    UUID edited = ids.get(0);
+    UUID deleted = ids.get(1);
+    UUID editedLongAgo = ids.get(2);
+    UUID delivered = fanOut(project, List.of(edited)).getFirst();
+    deliver(claim(delivered));
+    UUID inFlight = fanOut(project, List.of(edited)).getFirst();
+    Delivery claimed = claim(inFlight);
+    deliveries.startAttempt(project, inFlight, claimed.leaseToken()).orElseThrow();
+    UUID pending = fanOut(project, List.of(edited)).getFirst();
+    UUID deletedRow = fanOut(project, List.of(deleted)).getFirst();
+    UUID longAgoRow = fanOut(project, List.of(editedLongAgo)).getFirst();
+    Map<UUID, String> capturedUrls = new HashMap<>();
+    for (UUID id : List.of(delivered, inFlight, pending, deletedRow, longAgoRow)) {
+      capturedUrls.put(id, deliveries.find(project, id).orElseThrow().destinationUrl());
+    }
+    Map<String, Object> inFlightBefore = rowWithoutDestination(inFlight);
+    jdbc.update(
+        """
+        UPDATE endpoints SET url = url || '-moved', updated_at = clock_timestamp()
+        WHERE project_id = ? AND id = ANY(?::uuid[])
+        """,
+        project,
+        new SqlArrayValue("uuid", ids.toArray()));
+    jdbc.update(
+        "UPDATE endpoints SET deleted_at = clock_timestamp() WHERE project_id=? AND id=?",
+        project,
+        deleted);
+    jdbc.update(
+        "UPDATE endpoints SET updated_at = clock_timestamp() - interval '2 days' WHERE project_id=? AND id=?",
+        project,
+        editedLongAgo);
+
+    // When
+    int reconciled = deliveries.reconcileStaleDestinations(500);
+
+    // Then: A's two non-terminal rows carry A's URL, only their destination changed; the terminal
+    // row, the deleted endpoint's row and the row outside the lookback are untouched
+    assertThat(reconciled).isEqualTo(2);
+    String editedUrl = capturedUrls.get(pending) + "-moved";
+    assertThat(deliveries.find(project, pending).orElseThrow().destinationUrl())
+        .isEqualTo(editedUrl);
+    assertThat(deliveries.find(project, inFlight).orElseThrow().destinationUrl())
+        .isEqualTo(editedUrl);
+    assertThat(rowWithoutDestination(inFlight)).isEqualTo(inFlightBefore);
+    for (UUID untouched : List.of(delivered, deletedRow, longAgoRow)) {
+      assertThat(deliveries.find(project, untouched).orElseThrow().destinationUrl())
+          .isEqualTo(capturedUrls.get(untouched));
+    }
+    assertThat(deliveries.reconcileStaleDestinations(500)).isZero();
+  }
+
+  @ParameterizedTest(name = "{0} queued")
+  @CsvSource({"1200, 1200, 3, 0", "10250, 10000, 20, 250"})
+  void
+      givenQueuedDeliveries_whenRetargetInTransaction_thenBoundedStatementsAndReconciliationRetargetsTheRest(
+          int queued, int retargeted, int statements, int left) {
+    // Given: the endpoint's queued deliveries and its row already at the new URL, as the PATCH's
+    // own endpoint update leaves it
+    seedQueuedOnEndpoint(endpoint, queued);
+    jdbc.update(
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        MOVED_URL,
+        project,
+        endpoint);
+
+    // When
+    var result =
+        tx.execute(
+            status -> deliveries.retargetNonTerminalDeliveries(project, endpoint, MOVED_URL));
+
+    // Then: at most 20 statements of at most 500 rows (one command id each); reconciliation
+    // retargets what the request left
+    assertThat(result).isEqualTo(new DeliveryStore.Retargeted(retargeted, statements));
+    assertThat(
+            jdbc.queryForList(
+                """
+                SELECT count(*) FROM deliveries WHERE project_id=? AND destination_url=?
+                GROUP BY cmin::text
+                """,
+                Integer.class,
+                project,
+                MOVED_URL))
+        .as("rows per retarget statement")
+        .hasSize(statements)
+        .allSatisfy(rows -> assertThat(rows).isLessThanOrEqualTo(DeliveryStore.RETARGET_BATCH));
+    assertThat(countWhere("destination_url <> ?", MOVED_URL)).isEqualTo(left);
+    assertThat(deliveries.reconcileStaleDestinations(500)).isEqualTo(left);
+    assertThat(countWhere("destination_url <> ?", MOVED_URL)).isZero();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"lockEndpointDispatchControl", "retargetNonTerminalDeliveries"})
+  void
+      givenNoActiveTransaction_whenEndpointLifecycleMutationCalled_thenIllegalStateAndNothingChanged(
+          String operation) {
+    // Given: a queued delivery and an endpoint that has no control row yet
+    Delivery queued = create();
+    UUID withoutControlRow = endpoints(project, 1).getFirst();
+    Runnable call =
+        switch (operation) {
+          case "lockEndpointDispatchControl" ->
+              () -> deliveries.lockEndpointDispatchControl(project, withoutControlRow);
+          default -> () -> deliveries.retargetNonTerminalDeliveries(project, endpoint, MOVED_URL);
+        };
+
+    // When / Then (audit L-23)
+    assertThatThrownBy(call::run)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(operation);
+    assertThat(deliveries.find(project, queued.id()).orElseThrow().destinationUrl())
+        .isEqualTo("https://8.8.8.8/test");
+    assertThat(controlRows(project, withoutControlRow)).isZero();
+  }
+
+  @Test
+  void givenEndpointWithoutControlRow_whenLockEndpointDispatchControl_thenRowCreatedAndLocked() {
+    // Given: an endpoint that has had no fan-out, so no control row
+    UUID fresh = endpoints(project, 1).getFirst();
+    assertThat(controlRows(project, fresh)).isZero();
+
+    // When
+    Boolean locked = tx.execute(status -> deliveries.lockEndpointDispatchControl(project, fresh));
+
+    // Then
+    assertThat(locked).isTrue();
+    assertThat(controlRows(project, fresh)).isEqualTo(1);
+  }
+
+  @Test
+  void givenControlRowLockedForEndpointMutation_whenAnotherSessionProbes_thenHeldUntilCommit() {
+    // Given: fan-out created the endpoint's control row
+    create();
+
+    // When / Then: while the mutation's transaction is open another session cannot take the row
+    tx.executeWithoutResult(status -> {
+      assertThat(deliveries.lockEndpointDispatchControl(project, endpoint)).isTrue();
+      assertThat(controlRowFreeForAnotherSession(project, endpoint)).isFalse();
+    });
+    assertThat(controlRowFreeForAnotherSession(project, endpoint)).isTrue();
+  }
+
+  @Test
+  void givenForeignProject_whenLockControlRowOrRetarget_thenNothingLockedCreatedOrChanged() {
+    // Given: a queued delivery; the foreign project knows the endpoint id
+    Delivery queued = create();
+
+    // When / Then: both statements are scoped by the foreign project and match nothing
+    tx.executeWithoutResult(status -> {
+      assertThat(deliveries.lockEndpointDispatchControl(foreignProject, endpoint)).isFalse();
+      assertThat(deliveries.retargetNonTerminalDeliveries(foreignProject, endpoint, MOVED_URL))
+          .isEqualTo(new DeliveryStore.Retargeted(0, 1));
+      assertThat(controlRowFreeForAnotherSession(project, endpoint)).isTrue();
+    });
+    assertThat(controlRows(foreignProject, endpoint)).isZero();
+    assertThat(deliveries.find(project, queued.id()).orElseThrow().destinationUrl())
+        .isEqualTo("https://8.8.8.8/test");
+  }
+
+  @Test
+  void
+      givenEndpointUrlBeyondDeliveryLimit_whenReconcile_thenSkippedAndOtherTenantsStillReconciled() {
+    // Given: two stale queued rows of two projects; one endpoint's URL has 2,001 bytes, which a
+    // delivery row cannot store (ck_delivery_destination, V10; endpoint URLs may have 2,048)
+    UUID longEndpoint = endpoints(project, 1).getFirst();
+    UUID foreignEndpoint = endpoints(foreignProject, 1).getFirst();
+    UUID longRow = fanOut(project, List.of(longEndpoint)).getFirst();
+    UUID foreignRow = fanOut(foreignProject, List.of(foreignEndpoint)).getFirst();
+    String prefix = "https://8.8.8.8/";
+    String longUrl =
+        prefix + "a".repeat(DeliveryStore.MAX_DESTINATION_URL_BYTES + 1 - prefix.length());
+    String capturedLongRowUrl = deliveries.find(project, longRow).orElseThrow().destinationUrl();
+    jdbc.update(
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        longUrl,
+        project,
+        longEndpoint);
+    jdbc.update(
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        MOVED_URL,
+        foreignProject,
+        foreignEndpoint);
+    assertThatThrownBy(() ->
+            jdbc.update(
+                "UPDATE deliveries SET destination_url=? WHERE project_id=? AND id=?",
+                longUrl,
+                project,
+                longRow))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    // When
+    int reconciled = deliveries.reconcileStaleDestinations(500);
+
+    // Then: the unstorable URL is skipped instead of failing every batch
+    assertThat(reconciled).isEqualTo(1);
+    assertThat(deliveries.find(foreignProject, foreignRow).orElseThrow().destinationUrl())
+        .isEqualTo(MOVED_URL);
+    assertThat(deliveries.find(project, longRow).orElseThrow().destinationUrl())
+        .isEqualTo(capturedLongRowUrl);
+  }
+
+  @Test
+  void
+      givenUrlBeyondDeliveryLimit_whenRetargetNonTerminalDeliveries_thenNoStatementAndRowUnchanged() {
+    // Given: a queued delivery; a 2,001-byte URL, which the delivery row cannot store
+    Delivery queued = create();
+    Map<String, Object> before = row(queued.id());
+    String prefix = "https://8.8.8.8/";
+    String longUrl =
+        prefix + "a".repeat(DeliveryStore.MAX_DESTINATION_URL_BYTES + 1 - prefix.length());
+
+    // When
+    var result =
+        tx.execute(status -> deliveries.retargetNonTerminalDeliveries(project, endpoint, longUrl));
+
+    // Then: no retarget statement ran (it would violate ck_delivery_destination) and the row is
+    // untouched, so the caller's endpoint update can still commit
+    assertThat(result).isEqualTo(new DeliveryStore.Retargeted(0, 0));
+    assertThat(row(queued.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenStaleDestination_whenLeaseRecoveryTickRuns_thenReconciledInTheSameTick() {
+    // Given: a queued delivery whose endpoint URL changed without retargeting it
+    Delivery queued = create();
+    jdbc.update(
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        MOVED_URL,
+        project,
+        endpoint);
+
+    // When: one lease-recovery tick of a dispatcher with the production defaults
+    try (ThreadPoolExecutor workers = singleWorkerPool()) {
+      DeliveryDispatcher dispatcher =
+          new DeliveryDispatcher(
+              deliveries,
+              mock(DeliveryWorker.class),
+              new DispatchControlService(new MutableClock(Instant.parse("2026-11-27T00:00:00Z"))),
+              defaultDispatcherProperties(),
+              workers,
+              new LifecycleProperties());
+      dispatcher.start();
+      dispatcher.recoverExpiredLeases();
+    }
+
+    // Then
+    assertThat(deliveries.find(project, queued.id()).orElseThrow().destinationUrl())
+        .isEqualTo(MOVED_URL);
+  }
+
   // ==================== HOUSEKEEPING TEST HELPERS ====================
 
   /**
@@ -2621,6 +2883,87 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     appender.stop();
   }
 
+  /**
+   * Seeds {@code count} queued deliveries of {@code endpointId} (project {@link #project}) at the
+   * endpoint's URL in one transaction, half {@code PENDING} and half {@code RETRY_SCHEDULED}, due
+   * in an hour, each with its own event and cycle 0.
+   */
+  private void seedQueuedOnEndpoint(UUID endpointId, int count) {
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          """
+          INSERT INTO events(id,project_id,event_type,payload,request_fingerprint)
+          SELECT gen_random_uuid(), ?, 'bulk.created', '{}', repeat('a', 64)
+          FROM generate_series(1, ?)
+          """,
+          project,
+          count);
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+            cycle_deadline,policy_version,max_attempts)
+          SELECT gen_random_uuid(), ev.project_id, ev.id, en.id, en.url,
+            CASE WHEN random() < 0.5 THEN 'PENDING' ELSE 'RETRY_SCHEDULED' END, 0,
+            clock_timestamp() + interval '1 hour', 0, 0, clock_timestamp(),
+            clock_timestamp() + interval '23 hours', 'v1', 8
+          FROM events ev JOIN endpoints en ON en.project_id = ev.project_id AND en.id = ?
+          WHERE ev.project_id = ? AND ev.event_type = 'bulk.created'
+          """,
+          endpointId,
+          project);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts)
+          SELECT project_id, id, 0, cycle_started_at, cycle_deadline, policy_version, max_attempts
+          FROM deliveries d WHERE project_id = ? AND NOT EXISTS (
+            SELECT 1 FROM delivery_cycles c WHERE c.project_id = d.project_id AND c.delivery_id = d.id)
+          """,
+          project);
+    });
+  }
+
+  /** {@code endpoint_dispatch_controls} rows of {@code (projectId, endpointId)}. */
+  private int controlRows(UUID projectId, UUID endpointId) {
+    return jdbc.queryForObject(
+        "SELECT count(*) FROM endpoint_dispatch_controls WHERE project_id=? AND endpoint_id=?",
+        Integer.class,
+        projectId,
+        endpointId);
+  }
+
+  /**
+   * Whether a separate session could lock the endpoint's control row now ({@code SKIP LOCKED}, so
+   * the probe never waits). The probe's own lock ends with its auto-committed statement.
+   */
+  private boolean controlRowFreeForAnotherSession(UUID projectId, UUID endpointId) {
+    JdbcTemplate otherSession =
+        new JdbcTemplate(
+            new DriverManagerDataSource(
+                source.getUrl(), source.getUsername(), source.getPassword()));
+    return otherSession.queryForObject(
+            """
+            SELECT count(*) FROM (
+              SELECT 1 FROM endpoint_dispatch_controls
+              WHERE project_id=? AND endpoint_id=? FOR UPDATE SKIP LOCKED) probe
+            """,
+            Integer.class,
+            projectId,
+            endpointId)
+        == 1;
+  }
+
+  /**
+   * The delivery row of {@link #project} without {@code destination_url} and {@code updated_at}.
+   */
+  private Map<String, Object> rowWithoutDestination(UUID id) {
+    Map<String, Object> row = new HashMap<>(row(id));
+    row.remove("destination_url");
+    row.remove("updated_at");
+    return row;
+  }
+
   // ==================== CLAIM TEST HELPERS ====================
 
   /** Inserts {@code count} enabled endpoints of {@code projectId}; returns their ids. */
@@ -2735,6 +3078,21 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
       pastDeadline(queued.id());
       return () -> assertThat(deliveries.expireHorizons(500)).isEqualTo(1);
     }
+    if (mutation == Mutation.RETARGET_NON_TERMINAL_DELIVERIES) {
+      create();
+      return () ->
+          assertThat(deliveries.retargetNonTerminalDeliveries(project, endpoint, MOVED_URL))
+              .isEqualTo(new DeliveryStore.Retargeted(1, 1));
+    }
+    if (mutation == Mutation.RECONCILE_STALE_DESTINATIONS_BATCH) {
+      create();
+      jdbc.update(
+          "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+          MOVED_URL,
+          project,
+          endpoint);
+      return () -> assertThat(deliveries.reconcileStaleDestinations(500)).isEqualTo(1);
+    }
     Delivery claimed = claim(create().id());
     UUID id = claimed.id();
     UUID token = claimed.leaseToken();
@@ -2779,7 +3137,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         expireLease(id);
         yield () -> assertThat(deliveries.recoverExpiredLeases(500)).isEqualTo(1);
       }
-      case EXPIRE_HORIZON, EXPIRE_HORIZONS_BATCH ->
+      case EXPIRE_HORIZON,
+          EXPIRE_HORIZONS_BATCH,
+          RETARGET_NON_TERMINAL_DELIVERIES,
+          RECONCILE_STALE_DESTINATIONS_BATCH ->
           throw new IllegalStateException("handled above");
     };
   }

@@ -11,13 +11,15 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * EXPLAIN gate for the horizon-expiry batch (remediation step R3.3, audit M-31).
+ * EXPLAIN gates for the horizon-expiry batch (remediation step R3.3, audit M-31) and the endpoint
+ * reconciliation batch (remediation step R4.2, ADR-019).
  *
  * <p>Seeds 20,000 queued deliveries whose cycle deadline lies in the future, so a tick finds
  * nothing to expire, and runs {@code EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)} of {@link
@@ -25,12 +27,20 @@ import tools.jackson.databind.json.JsonMapper;
  * selection must bound its scan with the deadline as an index condition on {@code
  * idx_deliveries_cycle_deadline}; no node may discard the queued rows one by one. With {@code
  * clock_timestamp()} in the selection (a volatile function, never an index condition) PostgreSQL
- * 18.7 read and filtered every queued row on each idle tick. The plan JSON is written to {@code
- * build/reports/housekeeping-plan/} as review evidence.
+ * 18.7 read and filtered every queued row on each idle tick.
+ *
+ * <p>The reconciliation gate seeds 100,000 deliveries (about half of them non-terminal) on 1,000
+ * endpoints of four projects, ten of which were edited a minute ago, and explains {@link
+ * DeliveryStore#RECONCILE_STALE_DESTINATIONS}: the recently edited endpoints must drive index
+ * lookups on {@code idx_deliveries_endpoint_active}, so the cost follows recent edits and not the
+ * queue depth. The plans (JSON and text) are written to {@code build/reports/housekeeping-plan/} as
+ * review evidence.
  */
 class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private static final int QUEUED_ROWS = 20_000;
+  private static final int RECONCILE_DELIVERIES = 100_000;
+  private static final int RECENTLY_EDITED_ENDPOINTS = 10;
   private static final Path PLAN_DIRECTORY = Path.of("build", "reports", "housekeeping-plan");
 
   // ==================== PLAN SHAPE TESTS ====================
@@ -68,6 +78,59 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
             jdbc.queryForObject(
                 "SELECT count(*) FROM deliveries WHERE status='PENDING'", Integer.class))
         .isEqualTo(QUEUED_ROWS);
+  }
+
+  @ParameterizedTest(name = "plan_cache_mode={0}")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void
+      givenTenRecentlyEditedEndpointsAmongThousand_whenExplainReconcile_thenRecentEndpointsDriveEndpointActiveIndexLookups(
+          String planCacheMode) throws SQLException, IOException {
+    // Given
+    int stale = seedReconcileWorkload();
+
+    // When
+    String planJson =
+        explain(DeliveryStore.RECONCILE_STALE_DESTINATIONS, "reconcile", planCacheMode, "JSON");
+    String planText =
+        explain(DeliveryStore.RECONCILE_STALE_DESTINATIONS, "reconcile", planCacheMode, "TEXT");
+
+    // Then
+    Files.createDirectories(PLAN_DIRECTORY);
+    Files.writeString(PLAN_DIRECTORY.resolve("reconcile-" + planCacheMode + ".json"), planJson);
+    Files.writeString(PLAN_DIRECTORY.resolve("reconcile-" + planCacheMode + ".txt"), planText);
+    JsonNode explain = JsonMapper.builder().build().readTree(planJson).get(0);
+    List<JsonNode> nodes = new ArrayList<>();
+    collect(explain.path("Plan"), nodes);
+
+    assertThat(stale).isPositive();
+    assertThat(nodes)
+        .as("endpoints read with the updated_at filter")
+        .anySatisfy(node -> {
+          assertThat(node.path("Relation Name").asString()).isEqualTo("endpoints");
+          assertThat(node.path("Filter").asString() + node.path("Index Cond").asString())
+              .contains("updated_at");
+          assertThat(node.path("Actual Rows").asDouble() * node.path("Actual Loops").asDouble())
+              .isEqualTo(RECENTLY_EDITED_ENDPOINTS);
+        });
+    assertThat(nodes)
+        .as("deliveries looked up per recently edited endpoint")
+        .anySatisfy(node -> {
+          assertThat(node.path("Index Name").asString())
+              .isEqualTo("idx_deliveries_endpoint_active");
+          assertThat(node.path("Index Cond").asString()).contains("endpoint_id");
+          assertThat(node.path("Actual Loops").asDouble()).isEqualTo(RECENTLY_EDITED_ENDPOINTS);
+        });
+    assertThat(nodes)
+        .as("no node reads the whole deliveries table")
+        .noneSatisfy(node -> {
+          assertThat(node.path("Relation Name").asString()).isEqualTo("deliveries");
+          assertThat(node.path("Node Type").asString()).isEqualTo("Seq Scan");
+        });
+    assertThat(nodes)
+        .allSatisfy(node ->
+            assertThat(node.path("Rows Removed by Filter").asDouble())
+                .as("rows discarded by %s", node.path("Node Type").asString())
+                .isLessThan(RECONCILE_DELIVERIES / 20.0));
   }
 
   // ==================== HELPERS ====================
@@ -111,6 +174,125 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
           """);
     });
     jdbc.execute("ANALYZE deliveries, endpoints, delivery_cycles");
+  }
+
+  /**
+   * 100,000 deliveries on 1,000 endpoints of four projects (250 endpoints and 100 events each):
+   * about half {@code DELIVERED}, the rest {@code PENDING}, {@code RETRY_SCHEDULED} or {@code
+   * IN_PROGRESS}. Every endpoint was last edited three days ago except ten, whose URL changed a
+   * minute ago; about half of those ten endpoints' non-terminal deliveries still carry the old URL.
+   *
+   * @return the number of stale non-terminal deliveries
+   */
+  private int seedReconcileWorkload() {
+    for (int index = 0; index < 3; index++) {
+      UUID other = UUID.randomUUID();
+      seedProject(other, organizationId, other.toString());
+    }
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          """
+          INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+            signing_secret_key_version)
+          SELECT gen_random_uuid(), p.id, 'https://8.8.8.8/reconcile-' || p.id || '-' || g,
+            'synthetic-ciphertext', decode(repeat('00', 12), 'hex'), 'v1'
+          FROM projects p CROSS JOIN generate_series(1, 250) g
+          """);
+      jdbc.update(
+          """
+          INSERT INTO events(id,project_id,event_type,payload,request_fingerprint)
+          SELECT gen_random_uuid(), p.id, 'plan.reconcile', '{}', repeat('a', 64)
+          FROM projects p CROSS JOIN generate_series(1, 100) g
+          """);
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,lease_owner,lease_token,lease_expires_at,cycle_number,
+            cycle_attempt_count,cycle_started_at,cycle_deadline,policy_version,max_attempts,
+            terminal_at)
+          SELECT gen_random_uuid(), x.project_id, x.event_id, x.endpoint_id, x.url, s.status,
+            CASE WHEN s.status IN ('DELIVERED','IN_PROGRESS') THEN 1 ELSE 0 END,
+            CASE WHEN s.status IN ('PENDING','RETRY_SCHEDULED')
+                 THEN clock_timestamp() + interval '1 hour' END,
+            CASE WHEN s.status = 'IN_PROGRESS' THEN 'plan-node' END,
+            CASE WHEN s.status = 'IN_PROGRESS' THEN gen_random_uuid() END,
+            CASE WHEN s.status = 'IN_PROGRESS' THEN clock_timestamp() + interval '1 minute' END,
+            0,
+            CASE WHEN s.status IN ('DELIVERED','IN_PROGRESS') THEN 1 ELSE 0 END,
+            clock_timestamp() - interval '1 hour', clock_timestamp() + interval '23 hours', 'v1', 8,
+            CASE WHEN s.status = 'DELIVERED' THEN clock_timestamp() END
+          FROM (
+            SELECT ev.project_id, ev.id AS event_id, en.id AS endpoint_id, en.url, random() AS r
+            FROM events ev JOIN endpoints en ON en.project_id = ev.project_id
+            WHERE ev.event_type = 'plan.reconcile'
+          ) x
+          CROSS JOIN LATERAL (
+            SELECT CASE WHEN x.r < 0.5 THEN 'DELIVERED' WHEN x.r < 0.8 THEN 'PENDING'
+                        WHEN x.r < 0.95 THEN 'RETRY_SCHEDULED' ELSE 'IN_PROGRESS' END AS status
+          ) s
+          """);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts)
+          SELECT project_id, id, 0, cycle_started_at, cycle_deadline, policy_version, max_attempts
+          FROM deliveries
+          """);
+      jdbc.update("UPDATE endpoints SET updated_at = clock_timestamp() - interval '3 days'");
+      jdbc.update(
+          """
+          UPDATE endpoints SET url = url || '-moved', updated_at = clock_timestamp() - interval '1 minute'
+          WHERE id IN (SELECT id FROM endpoints ORDER BY id LIMIT ?)
+          """,
+          RECENTLY_EDITED_ENDPOINTS);
+      jdbc.update(
+          """
+          UPDATE deliveries d SET destination_url = e.url
+          FROM endpoints e
+          WHERE e.project_id = d.project_id AND e.id = d.endpoint_id AND e.url LIKE '%-moved'
+            AND d.status IN ('PENDING','RETRY_SCHEDULED','IN_PROGRESS') AND random() < 0.5
+          """);
+    });
+    jdbc.execute("ANALYZE deliveries, endpoints, delivery_cycles");
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Integer.class))
+        .isEqualTo(RECONCILE_DELIVERIES);
+    return jdbc.queryForObject(
+        """
+        SELECT count(*) FROM deliveries d JOIN endpoints e
+          ON e.project_id = d.project_id AND e.id = d.endpoint_id
+        WHERE d.status IN ('PENDING','RETRY_SCHEDULED','IN_PROGRESS') AND d.destination_url <> e.url
+        """,
+        Integer.class);
+  }
+
+  /**
+   * Prepares {@code sql} as the store issues it (its one JDBC placeholder, an integer, becomes
+   * {@code $1}) and explains one execution with 500 under {@code planCacheMode} in {@code format},
+   * inside a transaction that is rolled back.
+   */
+  private String explain(String sql, String name, String planCacheMode, String format)
+      throws SQLException {
+    String prepared = sql.replaceFirst("\\?", "\\$1");
+    assertThat(prepared).doesNotContain("?");
+    try (Connection connection = source.getConnection();
+        Statement statement = connection.createStatement()) {
+      connection.setAutoCommit(false);
+      try {
+        statement.execute("PREPARE " + name + "(integer) AS " + prepared);
+        statement.execute("SET LOCAL plan_cache_mode = " + planCacheMode);
+        try (ResultSet plan =
+            statement.executeQuery(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT " + format + ") EXECUTE " + name + "(500)")) {
+          StringBuilder lines = new StringBuilder();
+          while (plan.next()) {
+            lines.append(plan.getString(1)).append('\n');
+          }
+          return lines.toString();
+        }
+      } finally {
+        connection.rollback();
+      }
+    }
   }
 
   /**

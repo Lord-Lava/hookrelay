@@ -7,6 +7,7 @@ import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryCycle;
 import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.domain.DeliveryStatus;
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -28,6 +29,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -61,8 +63,18 @@ import org.springframework.transaction.support.TransactionTemplate;
  * other single-row mutation locks exactly one {@code deliveries} row ({@code FOR UPDATE}), checks
  * its fences in Java against the database clock and then writes that delivery's attempt and cycle
  * rows; endpoint state is read without a lock. Housekeeping batches lock their delivery rows with
- * {@code SKIP LOCKED} and then write those rows' attempts and cycles. No method reads or writes the
- * deprecated {@code project_dispatch_controls} table.
+ * {@code SKIP LOCKED} and then write those rows' attempts and cycles. An endpoint URL change waits
+ * for its endpoint's control row, then for the {@code endpoints} row (its caller's lock), and then
+ * locks delivery rows with {@code SKIP LOCKED}, so it never waits for a worker. No method reads or
+ * writes the deprecated {@code project_dispatch_controls} table.
+ *
+ * <p>Endpoint lifecycle (ADR-019). {@code destination_url} is the URL the delivery's current cycle
+ * is sent to. An endpoint URL change locks the endpoint's control row ({@link
+ * #lockEndpointDispatchControl}) and its {@code endpoints} row, then retargets the endpoint's
+ * non-terminal deliveries in bounded {@code SKIP LOCKED} batches inside the same transaction
+ * ({@link #retargetNonTerminalDeliveries}); {@link #reconcileStaleDestinations(int)} later fixes
+ * rows that a concurrent fan-out or a held row lock left at an earlier URL. Neither touches status,
+ * lease, budget or attempt columns.
  */
 @Slf4j
 @Repository
@@ -82,6 +94,34 @@ public class DeliveryStore {
 
   /** Reason code of a delivery whose lease expired before its attempt reported a result. */
   static final String LEASE_EXPIRED = DeliveryErrorCodes.LEASE_EXPIRED;
+
+  /** Most rows one retarget statement of an endpoint URL change updates (ADR-019). */
+  static final int RETARGET_BATCH = 500;
+
+  /**
+   * Most retarget statements one endpoint URL change runs, so one request updates at most {@code
+   * RETARGET_BATCH x MAX_RETARGET_BATCHES} (10,000) deliveries; reconciliation retargets the rest.
+   */
+  static final int MAX_RETARGET_BATCHES = 20;
+
+  /**
+   * How far back {@link #reconcileStaleDestinations(int)} looks for edited endpoints, by {@code
+   * endpoints.updated_at}. A URL change retargets its endpoint's deliveries in its own transaction;
+   * the rows it skipped, could not reach or that a concurrent fan-out wrote with the earlier URL
+   * are fixed by the next lease-recovery ticks, every 5 s. Twenty-four hours is far beyond that and
+   * keeps the sweep's cost proportional to recently edited endpoints rather than to the queue.
+   */
+  static final Duration RECONCILE_LOOKBACK = Duration.ofHours(24);
+
+  /**
+   * The longest {@code destination_url} the {@code ck_delivery_destination} CHECK (V10) admits, in
+   * UTF-8 bytes. Endpoint URLs may be up to 2,048 bytes in canonical form (remediation step R2.4),
+   * so a URL change does not retarget deliveries to a URL a delivery row cannot hold (the CHECK
+   * would roll back the whole endpoint update), and reconciliation skips such endpoints: one of
+   * them would otherwise fail every reconciliation batch for every tenant. Their deliveries keep
+   * the URL they had.
+   */
+  static final int MAX_DESTINATION_URL_BYTES = 2000;
 
   /**
    * The dead-letter reason of queued work whose cycle deadline passed, from the endpoint row
@@ -327,6 +367,84 @@ public class DeliveryStore {
   /** The single-row expiry's reason: a non-locking read of the delivery's endpoint. */
   private static final String HORIZON_REASON_ROW =
       "SELECT %s FROM endpoints e WHERE e.project_id = ? AND e.id = ?".formatted(HORIZON_REASON);
+
+  /**
+   * Creates the control row of one endpoint of the project when it is missing (an endpoint that has
+   * had no fan-out yet). {@code ON CONFLICT DO NOTHING} locks no existing row.
+   */
+  private static final String INSERT_ENDPOINT_CONTROL =
+      """
+      INSERT INTO endpoint_dispatch_controls(project_id, endpoint_id)
+      SELECT project_id, id FROM endpoints WHERE project_id = ? AND id = ?
+      ON CONFLICT DO NOTHING
+      """;
+
+  /**
+   * Locks one endpoint's control row, waiting for a claim or another endpoint mutation that holds
+   * it. Unlike a claim, an endpoint mutation waits: it is the first lock of its transaction.
+   */
+  private static final String LOCK_ENDPOINT_CONTROL =
+      """
+      SELECT endpoint_id FROM endpoint_dispatch_controls
+      WHERE project_id = ? AND endpoint_id = ?
+      FOR UPDATE
+      """;
+
+  /**
+   * One retarget batch of an endpoint URL change. Parameters: project id, endpoint id, new URL,
+   * batch size, new URL, project id. Locks up to the batch size of the endpoint's non-terminal
+   * deliveries that do not point at the new URL yet, in id order on {@code
+   * idx_deliveries_endpoint_active}, skipping rows another transaction holds (a worker recording a
+   * result), and sets only {@code destination_url} and {@code updated_at}. {@code IN_PROGRESS} rows
+   * are included: the running attempt already holds its URL in memory and its result never reads
+   * the column, and a row that then becomes {@code RETRY_SCHEDULED} must carry the new URL.
+   */
+  static final String RETARGET =
+      """
+      WITH batch AS (
+        SELECT id FROM deliveries
+        WHERE project_id = ? AND endpoint_id = ?
+          AND status IN ('PENDING','RETRY_SCHEDULED','IN_PROGRESS') AND destination_url <> ?
+        ORDER BY id
+        LIMIT ?
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE deliveries d SET destination_url = ?, updated_at = clock_timestamp()
+      FROM batch
+      WHERE d.project_id = ? AND d.id = batch.id
+      """;
+
+  /**
+   * Reconciliation of stale destinations, one batch; its one parameter is the batch size. Driven
+   * from the endpoints edited within {@link #RECONCILE_LOOKBACK} ({@code updated_at}, compared with
+   * the stable {@code statement_timestamp()}), it locks up to the batch size of their non-terminal
+   * deliveries whose {@code destination_url} differs from the endpoint's current URL, skipping rows
+   * another transaction holds, and copies the endpoint's URL. Deleted endpoints and terminal rows
+   * are never touched; the endpoint row is read, not locked, so the lock footprint is delivery rows
+   * only (ADR-017). The lookback and the URL limit are server constants written into the SQL text,
+   * so that a generic plan can still estimate how few endpoints were edited recently.
+   * Package-private for the EXPLAIN plan test.
+   */
+  static final String RECONCILE_STALE_DESTINATIONS =
+      """
+      WITH batch AS (
+        SELECT d.project_id, d.id, e.url
+        FROM endpoints e
+        JOIN deliveries d ON d.project_id = e.project_id AND d.endpoint_id = e.id
+        WHERE e.updated_at >= statement_timestamp() - interval '%d seconds'
+          AND e.deleted_at IS NULL
+          AND octet_length(e.url) <= %d
+          AND d.status IN ('PENDING','RETRY_SCHEDULED','IN_PROGRESS')
+          AND d.destination_url <> e.url
+        ORDER BY d.id
+        LIMIT ?
+        FOR UPDATE OF d SKIP LOCKED
+      )
+      UPDATE deliveries d SET destination_url = batch.url, updated_at = clock_timestamp()
+      FROM batch
+      WHERE d.project_id = batch.project_id AND d.id = batch.id
+      """
+          .formatted(RECONCILE_LOOKBACK.toSeconds(), MAX_DESTINATION_URL_BYTES);
 
   /**
    * Moves one locked delivery to its next state and clears the lease. Package-private for the
@@ -973,6 +1091,96 @@ public class DeliveryStore {
     return expired == null ? 0 : expired;
   }
 
+  // ==================== ENDPOINT LIFECYCLE ====================
+
+  /**
+   * Locks the endpoint's {@code endpoint_dispatch_controls} row {@code FOR UPDATE} for the rest of
+   * the caller's transaction, after creating it when the endpoint has none yet. This is the first
+   * lock of an endpoint mutation that touches deliveries (canonical order: control row, then the
+   * {@code endpoints} row, then delivery rows). While it is held, claims skip the endpoint.
+   *
+   * @return {@code true} when the row is now locked; {@code false} when the endpoint does not exist
+   *     in {@code projectId} (no lock is taken)
+   * @throws IllegalStateException when no transaction is active (audit L-23)
+   */
+  public boolean lockEndpointDispatchControl(UUID projectId, UUID endpointId) {
+    requireActiveTransaction("lockEndpointDispatchControl");
+    jdbc.update(INSERT_ENDPOINT_CONTROL, projectId, endpointId);
+    return !jdbc.query(
+            LOCK_ENDPOINT_CONTROL,
+            (rs, row) -> rs.getObject("endpoint_id", UUID.class),
+            projectId,
+            endpointId)
+        .isEmpty();
+  }
+
+  /**
+   * Points the endpoint's non-terminal deliveries at {@code url}, in the caller's transaction: at
+   * most {@value #RETARGET_BATCH} rows per statement, repeated while a statement is full, at most
+   * {@value #MAX_RETARGET_BATCHES} statements. Rows another transaction holds are skipped without
+   * waiting; they and any rows beyond the bound are retargeted by {@link
+   * #reconcileStaleDestinations(int)}. Only {@code destination_url} and {@code updated_at} change.
+   * The caller holds the endpoint's control row and {@code endpoints} row (ADR-019). A URL longer
+   * than {@value #MAX_DESTINATION_URL_BYTES} UTF-8 bytes, which no delivery row can hold, runs no
+   * statement and is logged at WARN.
+   *
+   * @param url the endpoint's new canonical URL
+   * @return the rows retargeted and the statements run
+   * @throws IllegalStateException when no transaction is active (audit L-23)
+   */
+  public Retargeted retargetNonTerminalDeliveries(UUID projectId, UUID endpointId, String url) {
+    requireActiveTransaction("retargetNonTerminalDeliveries");
+    Objects.requireNonNull(url, "url");
+    if (url.getBytes(StandardCharsets.UTF_8).length > MAX_DESTINATION_URL_BYTES) {
+      // The URL itself is not logged: its query may carry customer credentials.
+      log.warn(
+          "Endpoint URL change not applied to queued deliveries: the URL exceeds the {} bytes a"
+              + " delivery row holds. projectId={} endpointId={}",
+          MAX_DESTINATION_URL_BYTES,
+          projectId,
+          endpointId);
+      return new Retargeted(0, 0);
+    }
+    int rows = 0;
+    int batches = 0;
+    int changed = RETARGET_BATCH;
+    while (changed == RETARGET_BATCH && batches < MAX_RETARGET_BATCHES) {
+      changed = jdbc.update(RETARGET, projectId, endpointId, url, RETARGET_BATCH, url, projectId);
+      batches++;
+      rows += changed;
+    }
+    if (changed == RETARGET_BATCH) {
+      log.info(
+          "Endpoint URL change retargeted {} deliveries in {} statements; reconciliation"
+              + " retargets the rest. projectId={} endpointId={}",
+          rows,
+          batches,
+          projectId,
+          endpointId);
+    }
+    return new Retargeted(rows, batches);
+  }
+
+  /**
+   * Reconciles one batch of stale destinations (ADR-019), fleet-wide, in one statement: at most
+   * {@code batch} {@code PENDING}, {@code RETRY_SCHEDULED} or {@code IN_PROGRESS} deliveries of
+   * nondeleted endpoints edited within the last {@link #RECONCILE_LOOKBACK} whose {@code
+   * destination_url} differs from the endpoint's URL get that URL. Rows another transaction holds
+   * are skipped without waiting. Covers a fan-out whose snapshot predates a committed URL change,
+   * rows a URL change skipped under {@code SKIP LOCKED}, and rows beyond its per-request bound.
+   *
+   * @param batch most rows to retarget, 1 to {@value #MAX_HOUSEKEEPING_BATCH}
+   * @return the number of deliveries retargeted; fewer than {@code batch} means no further unlocked
+   *     stale row was found
+   */
+  public int reconcileStaleDestinations(int batch) {
+    checkHousekeepingBatch(batch);
+    return jdbc.update(RECONCILE_STALE_DESTINATIONS, batch);
+  }
+
+  /** The outcome of one {@link #retargetNonTerminalDeliveries} call. */
+  public record Retargeted(int rows, int batches) {}
+
   // ==================== HELPERS ====================
 
   /**
@@ -1122,6 +1330,15 @@ public class DeliveryStore {
   private static void checkPage(int limit, long offset) {
     if (limit < 1 || limit > 100 || offset < 0)
       throw new IllegalArgumentException("Invalid pagination");
+  }
+
+  /**
+   * Fails unless a real transaction is active: a lock or a multi-statement change that must commit
+   * or roll back with its caller's other writes cannot be left to auto-commit (audit L-23).
+   */
+  private static void requireActiveTransaction(String operation) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive())
+      throw new IllegalStateException(operation + " must run inside the caller's transaction");
   }
 
   private static void checkHousekeepingBatch(int batch) {

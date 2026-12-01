@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.delivery.application.DeliveryStoreEndpointDeliveryHooks;
+import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.endpoint.application.EndpointAlreadyExistsException;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.EndpointService;
@@ -455,7 +457,13 @@ class EndpointControllerIntegrationTest extends AbstractHookRelayIntegrationTest
     unconfigured.afterPropertiesSet();
     var service =
         new EndpointService(
-            endpointRepository, unconfigured, jdbcTemplate, mapper, url -> {}, transactions);
+            endpointRepository,
+            unconfigured,
+            jdbcTemplate,
+            mapper,
+            url -> {},
+            transactions,
+            new DeliveryStoreEndpointDeliveryHooks(deliveryStore));
     assertThatThrownBy(() -> service.createEndpoint(projectId, "https://8.8.8.8/missing", null))
         .isInstanceOf(SigningUnavailableException.class);
     assertThat(endpointService.countEndpoints(projectId)).isZero();
@@ -466,6 +474,7 @@ class EndpointControllerIntegrationTest extends AbstractHookRelayIntegrationTest
   @Autowired private SigningSecretService secrets;
   @Autowired private ObjectMapper mapper;
   @Autowired private TransactionTemplate transactions;
+  @Autowired private DeliveryStore deliveryStore;
 
   @Test
   void resolvesDnsOutsideDatabaseTransactions() {
@@ -480,7 +489,8 @@ class EndpointControllerIntegrationTest extends AbstractHookRelayIntegrationTest
               assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
               calls.incrementAndGet();
             },
-            transactions);
+            transactions,
+            new DeliveryStoreEndpointDeliveryHooks(deliveryStore));
     var endpoint =
         service.createEndpoint(projectId, "https://customer.example/hook", "test").endpoint();
     service.updateEndpoint(endpoint.id(), projectId, "https://customer.example/other", null, null);
