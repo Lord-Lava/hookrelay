@@ -17,24 +17,28 @@ public class ProjectRateLimiter {
     this.policy = policy;
   }
 
-  /** Zero means allowed; positive values are Retry-After seconds. */
+  /**
+   * Zero means allowed; positive values are Retry-After seconds. The admission statement reads the
+   * database clock once and takes every expiry decision from that reading, as {@code
+   * ReplayAdmissionLimiter} does (CodeRabbit PR #26 B1).
+   */
   public int acquire(UUID projectId) {
     var accepted =
         jdbc.query(
             """
-            INSERT INTO project_request_limits(project_id, window_end, requests)
-            VALUES (?, clock_timestamp() + (? * interval '1 second'), 1)
+            WITH clock AS MATERIALIZED (SELECT clock_timestamp() AS now)
+            INSERT INTO project_request_limits AS l (project_id, window_end, requests)
+            SELECT ?, clock.now + (? * interval '1 second'), 1 FROM clock
             ON CONFLICT (project_id) DO UPDATE SET
-              requests = CASE WHEN project_request_limits.window_end <= clock_timestamp()
-                         THEN 1 ELSE project_request_limits.requests + 1 END,
-              window_end = CASE WHEN project_request_limits.window_end <= clock_timestamp()
-                           THEN clock_timestamp() + (? * interval '1 second') ELSE project_request_limits.window_end END
-            WHERE project_request_limits.window_end <= clock_timestamp() OR project_request_limits.requests < ?
+              requests = CASE WHEN l.window_end <= (SELECT now FROM clock)
+                         THEN 1 ELSE l.requests + 1 END,
+              window_end = CASE WHEN l.window_end <= (SELECT now FROM clock)
+                           THEN EXCLUDED.window_end ELSE l.window_end END
+            WHERE l.window_end <= (SELECT now FROM clock) OR l.requests < ?
             RETURNING requests
             """,
             (rs, row) -> rs.getInt(1),
             projectId,
-            policy.windowSeconds(),
             policy.windowSeconds(),
             policy.requests());
     if (!accepted.isEmpty()) return 0;

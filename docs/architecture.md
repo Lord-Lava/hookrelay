@@ -1511,6 +1511,11 @@ tests constructed services by hand, so no transaction applied (M-27).
    It applies in addition to the project request quota. The 11th request answers `429` with
    `Retry-After` and `Cache-Control: no-store`. The statement duplicates `ProjectRateLimiter`'s on
    purpose (remediation step R5.3 owns that class); a shared fixed-window helper is a follow-up.
+   Both statements read `clock_timestamp()` once, in a materialized CTE, and take every expiry
+   decision and the new window's end from that reading; with one call per comparison a window
+   that ended between two calls could reset the count without opening a new window or open a new
+   window with the old count (CodeRabbit PR #26 B1; `FixedWindowLimiterClockIntegrationTest`
+   scripts the clock to prove it).
 8. **Responses.** `202` with `replayed: true` for a new cycle, `200` with `replayed: false` for a
    repeat; the body is `ReplayResponse(deliveryId, cycleNumber, replayed, replayedAt)` with
    `replayedAt` the persisted `delivery_cycles.started_at`. Errors are `Problems.of` documents with
