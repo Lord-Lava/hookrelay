@@ -639,7 +639,16 @@ unbox a missing counter, and shutdown interrupted in-flight attempts.
    `spring.task.scheduling.pool.size >= 4`. `max-connections-per-route` defaults to
    `max-connections`: connections are never reused, so the pool only limits concurrency, and a
    route (one pinned `IP:port`) can be shared by several endpoints that a lower cap would make
-   wait for each other.
+   wait for each other. The startup rule alone did not bound an attempt that started late in its
+   lease: the lease starts at the claim, and the worker's preparation (body and secret reads,
+   decryption, signing, the `startAttempt` transaction, each possibly waiting up to 2 s for a pooled
+   connection) runs before the request (CodeRabbit PR #26 B8). `DeliveryStore.startAttempt`
+   therefore also requires, against the database clock and under the delivery row lock, that at
+   least the same budget (`DeliveryTimingInvariants.attemptBudget`, 21 s by default) of the lease
+   remains; otherwise it hands the claim back in the same transaction (`RETRY_SCHEDULED`, due at
+   once, `LEASE_BUDGET_EXHAUSTED`, no attempt row or counter) and the worker sends nothing. Renewing
+   the lease was rejected: it would need a write per attempt and a fence of its own, while a fresh
+   claim gets a full lease.
 5. **Graceful drain.** `DeliveryDispatcher` is a `SmartLifecycle` in
    `WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE` (`Integer.MAX_VALUE - 1024`, the phase of
    the web server's graceful shutdown; the specification named

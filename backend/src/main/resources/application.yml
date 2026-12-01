@@ -132,7 +132,9 @@ hookrelay:
       # once. The poller claims only as many rows as there are free workers (maximum 1000).
       max-concurrent-claims: 16
       # Lease of a claimed delivery (1 s to 5 min, whole seconds). Must be at least
-      # transport connect-timeout + handshake-timeout + total-timeout + 5 s.
+      # transport connect-timeout + handshake-timeout + total-timeout + 5 s; an attempt starts only
+      # while at least that much of its lease remains (otherwise the claim is handed back with
+      # LEASE_BUDGET_EXHAUSTED, no attempt used).
       lease-duration: 60s
       # Delay between two lease-recovery ticks and between two horizon-expiry ticks.
       recovery-interval: 5s

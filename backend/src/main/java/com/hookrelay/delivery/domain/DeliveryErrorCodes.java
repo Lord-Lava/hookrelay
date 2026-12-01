@@ -33,6 +33,12 @@ public final class DeliveryErrorCodes {
   /** No worker could take a claimed delivery; it was handed back without an attempt (R3.1). */
   public static final String WORKER_SATURATED = "WORKER_SATURATED";
 
+  /**
+   * A claim had less of its lease left than the longest attempt needs when its attempt was about to
+   * start (slow preparation); it was handed back without an attempt (CodeRabbit PR #26 B8).
+   */
+  public static final String LEASE_BUDGET_EXHAUSTED = "LEASE_BUDGET_EXHAUSTED";
+
   /** A connect, TLS handshake, read or connection-pool timeout (R2.2). */
   public static final String TIMEOUT = "TIMEOUT";
 

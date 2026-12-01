@@ -82,6 +82,12 @@ class DeliveryWorkerTest {
   private final UUID attemptId = UUID.randomUUID();
   private final Instant cycleDeadline = Instant.now().plus(Duration.ofHours(24));
 
+  /** The default transport bounds: 3 s connect + 3 s handshake + 10 s total + 5 s margin. */
+  private static final WebhookTransportProperties TRANSPORT_PROPERTIES =
+      new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null);
+
+  private static final Duration ATTEMPT_BUDGET = Duration.ofSeconds(21);
+
   private final DeliveryStore deliveryStore = mock(DeliveryStore.class);
   private final FanoutStore fanoutStore = mock(FanoutStore.class);
   private final WebhookTransport transport = mock(WebhookTransport.class);
@@ -101,7 +107,8 @@ class DeliveryWorkerTest {
           endpointService,
           retryScheduler,
           transactionManager,
-          meters);
+          meters,
+          TRANSPORT_PROPERTIES);
 
   // ==================== TRANSPORT OUTCOME TESTS ====================
 
@@ -325,7 +332,7 @@ class DeliveryWorkerTest {
     when(deliveryStore.find(projectId, deliveryId))
         .thenReturn(Optional.of(pendingDelivery("https://8.8.8.8/hook", 10, 1, 2)));
     stubPreflightAndStart();
-    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
+    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
         .thenReturn(Optional.of(startedAttempt(11, 1)));
     when(deliveryStore.finishAttempt(
             any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
@@ -409,7 +416,7 @@ class DeliveryWorkerTest {
     assertThat(result).isEqualTo(DeliveryStatus.DELIVERED);
     InOrder order = inOrder(deliveryStore);
     order.verify(deliveryStore).find(projectId, deliveryId);
-    order.verify(deliveryStore).startAttempt(projectId, deliveryId, leaseToken);
+    order.verify(deliveryStore).startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET);
     order
         .verify(deliveryStore)
         .finishAttempt(any(), any(), any(), any(), any(), any(), anyLong(), any(), any());
@@ -425,7 +432,7 @@ class DeliveryWorkerTest {
     when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
-    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
+    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
         .thenReturn(Optional.empty());
 
     // When
@@ -507,7 +514,7 @@ class DeliveryWorkerTest {
             eq("SIGNING_UNAVAILABLE"),
             retryAt.capture());
     assertThat(retryAt.getValue()).isBetween(before.plusSeconds(60), after.plusSeconds(60));
-    verify(deliveryStore, never()).startAttempt(any(), any(), any());
+    verify(deliveryStore, never()).startAttempt(any(), any(), any(), any());
     verifyNoInteractions(transport, signer, retryScheduler);
     assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
   }
@@ -525,7 +532,7 @@ class DeliveryWorkerTest {
     verify(deliveryStore)
         .releasePreflightFailure(
             eq(projectId), eq(deliveryId), eq(leaseToken), eq("FANOUT_BODY_MISSING"), isNull());
-    verify(deliveryStore, never()).startAttempt(any(), any(), any());
+    verify(deliveryStore, never()).startAttempt(any(), any(), any(), any());
     verifyNoInteractions(endpointService, signer, transport);
     assertThat(preflightFailures("FANOUT_BODY_MISSING")).isEqualTo(1.0);
   }
@@ -553,7 +560,7 @@ class DeliveryWorkerTest {
     verify(deliveryStore)
         .releasePreflightFailure(
             eq(projectId), eq(deliveryId), eq(leaseToken), eq("SIGNING_UNAVAILABLE"), notNull());
-    verify(deliveryStore, never()).startAttempt(any(), any(), any());
+    verify(deliveryStore, never()).startAttempt(any(), any(), any(), any());
     verifyNoInteractions(transport);
   }
 
@@ -612,7 +619,7 @@ class DeliveryWorkerTest {
 
     // Then
     assertThat(result).isNull();
-    verify(deliveryStore, never()).startAttempt(any(), any(), any());
+    verify(deliveryStore, never()).startAttempt(any(), any(), any(), any());
     verifyNoInteractions(transport);
   }
 
@@ -672,7 +679,7 @@ class DeliveryWorkerTest {
     when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
-    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
+    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
         .thenReturn(Optional.of(startedAttempt()));
   }
 

@@ -20,6 +20,7 @@ import com.hookrelay.delivery.signing.WebhookSigner;
 import com.hookrelay.delivery.transport.TransportException;
 import com.hookrelay.delivery.transport.TransportResult;
 import com.hookrelay.delivery.transport.WebhookTransport;
+import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.SigningUnavailableException;
@@ -31,12 +32,15 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
@@ -343,6 +347,68 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         .isBetween(retryAfter.minusSeconds(2), retryAfter)
         .isBeforeOrEqualTo(after.plusSeconds(3600));
     assertThat(scheduled.lastErrorCode()).isEqualTo("HTTP_429");
+  }
+
+  // ==================== LEASE BUDGET TESTS ====================
+
+  @ParameterizedTest(name = "{0} s of the lease left")
+  @ValueSource(ints = {10, 20})
+  void givenLessLeaseLeftThanTheAttemptBudget_whenProcess_thenNothingSentAndClaimHandedBackUnspent(
+      int secondsLeft) throws Exception {
+    // Given: preparation was slow, so the claim has less of its lease left than the longest
+    // attempt needs (connect 3 s + handshake 3 s + total 10 s + 5 s margin = 21 s by default)
+    Delivery d = createDeliveryAndClaim();
+    whenFanout(d.eventId());
+    whenSecret();
+    whenSigner(d.id());
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()+?*interval '1 second' WHERE project_id=? AND id=?",
+        secondsLeft,
+        project,
+        d.id());
+
+    // When
+    newWorker().process(project, d.id(), d.leaseToken());
+
+    // Then: no request was sent, so it cannot outlive the lease and be sent again by recovery; the
+    // claim is due again at once with LEASE_BUDGET_EXHAUSTED and no attempt was consumed
+    verify(transport, never()).send(any(String.class), any(byte[].class), anyMap());
+    Delivery row = deliveries.find(project, d.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo("LEASE_BUDGET_EXHAUSTED");
+    assertThat(row.attemptCount()).isZero();
+    assertThat(row.cycleAttemptCount()).isZero();
+    assertThat(row.leaseToken()).isNull();
+    assertThat(row.leaseExpiresAt()).isNull();
+    assertThat(row.nextAttemptAt()).isBeforeOrEqualTo(databaseNow());
+    assertThat(deliveries.attempts(project, d.id(), 100, 0)).isEmpty();
+  }
+
+  @Test
+  void givenMoreLeaseLeftThanTheAttemptBudget_whenProcess_thenAttemptSentAndRecorded()
+      throws Exception {
+    // Given: 25 s of the lease are left, more than the 21 s the longest attempt needs
+    Delivery d = createDeliveryAndClaim();
+    whenFanout(d.eventId());
+    whenSecret();
+    whenSigner(d.id());
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()+interval '25 seconds' WHERE project_id=? AND id=?",
+        project,
+        d.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 40L, null, null));
+
+    // When
+    DeliveryStatus status = newWorker().process(project, d.id(), d.leaseToken());
+
+    // Then
+    assertThat(status).isEqualTo(DeliveryStatus.DELIVERED);
+    assertThat(deliveries.attempts(project, d.id(), 100, 0))
+        .singleElement()
+        .satisfies(attempt -> assertThat(attempt.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED));
   }
 
   // ==================== PREFLIGHT FAILURE TESTS ====================
@@ -713,6 +779,10 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         .thenReturn("v1,sig");
   }
 
+  private Instant databaseNow() {
+    return jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
+  }
+
   private DeliveryWorker newWorker() {
     return new DeliveryWorker(
         deliveries,
@@ -722,6 +792,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         endpointService,
         retryScheduler,
         new DataSourceTransactionManager(source),
-        meters);
+        meters,
+        new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null));
   }
 }

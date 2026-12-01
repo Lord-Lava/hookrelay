@@ -903,7 +903,34 @@ public class DeliveryStore {
 
   // ==================== WORKER MUTATIONS ====================
 
+  /**
+   * {@link #startAttempt(UUID, UUID, UUID, Duration)} with no lease budget: the lease only has to
+   * be live. For callers that bound the attempt themselves; the worker passes its attempt budget.
+   */
   public Optional<DeliveryAttempt> startAttempt(UUID projectId, UUID id, UUID token) {
+    return startAttempt(projectId, id, token, Duration.ZERO);
+  }
+
+  /**
+   * Starts the next attempt of a claimed delivery: inserts its {@code STARTED} row and counts it.
+   * Empty, changing nothing, when the claim is not owned under a live lease, the cycle deadline has
+   * passed, the cycle's attempt budget is used, the endpoint is disabled or deleted, or an attempt
+   * is already started.
+   *
+   * <p>Lease budget (CodeRabbit PR #26 B8). When less than {@code leaseBudget} of the lease remains
+   * by the database clock, the attempt could outlive the lease, lease recovery would reschedule the
+   * delivery while the request still runs and the webhook would be sent twice. The claim is then
+   * handed back instead, in this transaction: {@code RETRY_SCHEDULED} due at the database clock
+   * (capped at the cycle deadline) with {@code LEASE_BUDGET_EXHAUSTED}, lease cleared, no attempt
+   * row and no counter written; the result is empty.
+   *
+   * @param leaseBudget lease that must remain for the attempt, at least zero; the worker passes
+   *     {@code DeliveryTimingInvariants.attemptBudget}
+   */
+  public Optional<DeliveryAttempt> startAttempt(
+      UUID projectId, UUID id, UUID token, Duration leaseBudget) {
+    Objects.requireNonNull(leaseBudget, "leaseBudget");
+    if (leaseBudget.isNegative()) throw new IllegalArgumentException("Invalid lease budget");
     return transactions.execute(tx -> {
       var locked = lockDelivery(projectId, id);
       if (locked.isEmpty()) return Optional.empty();
@@ -921,6 +948,24 @@ public class DeliveryStore {
               projectId,
               id)
           != 0) return Optional.empty();
+      if (d.leaseExpiresAt().isBefore(now.plus(leaseBudget))) {
+        log.warn(
+            "Delivery attempt not started: {} ms of the lease left, the attempt needs {} ms;"
+                + " claim handed back. reason={} projectId={} deliveryId={}",
+            Duration.between(now, d.leaseExpiresAt()).toMillis(),
+            leaseBudget.toMillis(),
+            DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED,
+            projectId,
+            id);
+        transition(
+            d,
+            DeliveryStatus.RETRY_SCHEDULED,
+            now,
+            DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED,
+            now,
+            token);
+        return Optional.empty();
+      }
       UUID attemptId = UUID.randomUUID();
       jdbc.update(
           """

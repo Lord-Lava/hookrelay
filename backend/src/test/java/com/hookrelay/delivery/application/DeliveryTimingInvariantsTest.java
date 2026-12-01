@@ -135,6 +135,29 @@ class DeliveryTimingInvariantsTest {
         .hasMessageContaining("spring.task.scheduling.pool.size (2)");
   }
 
+  // ==================== ATTEMPT BUDGET TESTS ====================
+
+  @Test
+  void givenTransportTimeouts_whenAttemptBudget_thenConnectPlusHandshakePlusTotalPlusMargin() {
+    // Given
+    WebhookTransportProperties defaults =
+        new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null);
+    WebhookTransportProperties custom =
+        new WebhookTransportProperties(
+            Duration.ofSeconds(2),
+            Duration.ofSeconds(4),
+            Duration.ofSeconds(7),
+            0,
+            0,
+            0,
+            null,
+            Duration.ofSeconds(1));
+
+    // When / Then: the lease an attempt needs left when it starts (CodeRabbit PR #26 B8)
+    assertThat(DeliveryTimingInvariants.attemptBudget(defaults)).isEqualTo(Duration.ofSeconds(21));
+    assertThat(DeliveryTimingInvariants.attemptBudget(custom)).isEqualTo(Duration.ofSeconds(15));
+  }
+
   // ==================== HELPERS ====================
 
   private static DeliveryDispatcherProperties dispatcher(int maxConcurrentClaims, String lease) {

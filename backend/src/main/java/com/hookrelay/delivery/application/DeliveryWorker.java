@@ -11,6 +11,7 @@ import com.hookrelay.delivery.signing.WebhookSigner;
 import com.hookrelay.delivery.transport.TransportException;
 import com.hookrelay.delivery.transport.TransportResult;
 import com.hookrelay.delivery.transport.WebhookTransport;
+import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.SigningUnavailableException;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -60,6 +61,11 @@ public class DeliveryWorker {
   private final TransactionTemplate transactions;
   private final MeterRegistry metrics;
 
+  /**
+   * Lease an attempt needs left when it starts ({@link DeliveryTimingInvariants#attemptBudget}).
+   */
+  private final Duration attemptBudget;
+
   public DeliveryWorker(
       DeliveryStore deliveryStore,
       FanoutStore fanoutStore,
@@ -68,7 +74,8 @@ public class DeliveryWorker {
       EndpointService endpointService,
       RetryScheduler retryScheduler,
       PlatformTransactionManager transactionManager,
-      MeterRegistry metrics) {
+      MeterRegistry metrics,
+      WebhookTransportProperties transportProperties) {
     this.deliveryStore = deliveryStore;
     this.fanoutStore = fanoutStore;
     this.transport = transport;
@@ -80,6 +87,7 @@ public class DeliveryWorker {
     this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     this.transactions.setTimeout(10);
     this.metrics = metrics;
+    this.attemptBudget = DeliveryTimingInvariants.attemptBudget(transportProperties);
   }
 
   /**
@@ -97,6 +105,12 @@ public class DeliveryWorker {
    * PREFLIGHT_FAILED}. The reschedule is clamped to the cycle deadline (dead-letter with the same
    * code). No attempt is consumed. Exceptions after {@code startAttempt} still propagate, because
    * an HTTP attempt may have been sent and lease recovery is the correct semantics there.
+   *
+   * <p>The attempt starts only while at least the attempt budget ({@code connect-timeout +
+   * handshake-timeout + total-timeout + 5 s}) of the lease remains, judged by the database clock in
+   * {@code startAttempt}. When slow preparation left less, the store hands the claim back due at
+   * once with {@code LEASE_BUDGET_EXHAUSTED}, no request is sent and no attempt is consumed, so an
+   * attempt can never outlive its lease and be sent again by lease recovery.
    *
    * <p>A retryable result is rescheduled by {@link RetryScheduler} for the attempt's number within
    * the delivery's current cycle ({@code cycle_attempt_count + 1} of the preflight read), never its
@@ -158,7 +172,8 @@ public class DeliveryWorker {
 
     DeliveryAttempt attempt =
         transactions
-            .execute(tx -> deliveryStore.startAttempt(projectId, deliveryId, leaseToken))
+            .execute(
+                tx -> deliveryStore.startAttempt(projectId, deliveryId, leaseToken, attemptBudget))
             .orElse(null);
 
     if (attempt == null) {

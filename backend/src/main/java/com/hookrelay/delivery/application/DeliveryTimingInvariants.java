@@ -19,7 +19,10 @@ import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
  *   <li>An attempt ends before its lease: {@code connect-timeout + handshake-timeout +
  *       total-timeout + 5 s <= lease-duration}. Otherwise lease recovery could reschedule a
  *       delivery whose attempt is still running, and the late result would be discarded by the
- *       lease fence while the webhook is sent again.
+ *       lease fence while the webhook is sent again. The same sum, {@link #attemptBudget}, is
+ *       enforced per attempt at run time: the worker starts an attempt only while at least that
+ *       much of its lease remains ({@code DeliveryStore.startAttempt}), so slow preparation after
+ *       the claim cannot make an attempt outlive its lease.
  *   <li>{@code response-timeout <= total-timeout}: the per-read bound must not outlast the attempt
  *       bound.
  *   <li>{@code transport.max-connections >= dispatcher.max-concurrent-claims}: every worker can get
@@ -58,15 +61,23 @@ public class DeliveryTimingInvariants implements InitializingBean {
     }
   }
 
+  /**
+   * The longest an attempt can run, plus the margin for recording its result: {@code
+   * connect-timeout + handshake-timeout + total-timeout + 5 s}. The lease must be at least this
+   * long (rule 1), and an attempt starts only while at least this much of its lease remains.
+   */
+  public static Duration attemptBudget(WebhookTransportProperties transport) {
+    return transport
+        .connectTimeout()
+        .plus(transport.handshakeTimeout())
+        .plus(transport.totalTimeout())
+        .plus(LEASE_SAFETY_MARGIN);
+  }
+
   /** Every violated rule, in rule order; empty when the configuration is consistent. */
   List<String> violations() {
     List<String> violations = new ArrayList<>();
-    Duration attemptBudget =
-        transport
-            .connectTimeout()
-            .plus(transport.handshakeTimeout())
-            .plus(transport.totalTimeout())
-            .plus(LEASE_SAFETY_MARGIN);
+    Duration attemptBudget = attemptBudget(transport);
     if (attemptBudget.compareTo(dispatcher.leaseDuration()) > 0) {
       violations.add(
           ("hookrelay.delivery.transport.connect-timeout (%s) + handshake-timeout (%s)"

@@ -123,12 +123,13 @@ final class EngineInstance implements AutoCloseable {
             new DeliveryStoreEndpointDeliveryHooks(store));
     DeliveryDispatcherConfiguration production = new DeliveryDispatcherConfiguration();
     this.signer = production.webhookSigner();
+    WebhookTransportProperties transportProperties = settings.transport(shared.sslBundle());
     this.http =
         new SsrfSafeWebhookTransport(
             urlValidator,
             shared.dnsResolver(),
             shared.addressPolicy(),
-            settings.transport(shared.sslBundle()),
+            transportProperties,
             shared.sslBundles());
     this.transport = new ThreadRecordingTransport(http);
     RecordingWorker worker =
@@ -139,7 +140,8 @@ final class EngineInstance implements AutoCloseable {
             signer,
             endpointService,
             retryScheduler,
-            transactionManager);
+            transactionManager,
+            transportProperties);
     DeliveryDispatcherProperties properties = settings.dispatcher(instanceId);
     this.workerPool = production.deliveryWorkerExecutor(properties);
     LifecycleProperties lifecycle = new LifecycleProperties();
@@ -554,7 +556,8 @@ final class EngineInstance implements AutoCloseable {
         WebhookSigner signer,
         EndpointService endpointService,
         RetryScheduler retryScheduler,
-        DataSourceTransactionManager transactionManager) {
+        DataSourceTransactionManager transactionManager,
+        WebhookTransportProperties transportProperties) {
       super(
           deliveryStore,
           fanoutStore,
@@ -563,7 +566,8 @@ final class EngineInstance implements AutoCloseable {
           endpointService,
           retryScheduler,
           transactionManager,
-          new SimpleMeterRegistry());
+          new SimpleMeterRegistry(),
+          transportProperties);
     }
 
     @Override
