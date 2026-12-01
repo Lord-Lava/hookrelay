@@ -156,8 +156,12 @@ hookrelay:
     retry:
       # RetryPolicyProperties, retry policy v2 (ADR-018); the values below are the record
       # defaults. Any rule violated, or an unknown key under hookrelay.delivery.retry, fails
-      # startup. Changes apply to cycles created afterwards; a persisted cycle keeps its
-      # max-attempts and deadline.
+      # startup. Persisted per cycle when it starts (fan-out or replay), so a change applies to
+      # cycles started afterwards: cycle-horizon (as the cycle deadline), policy-version and the
+      # attempt budget (schedule steps + 1, as max-attempts). Read at every retry computation, so
+      # a change also applies to cycles already running after a restart: the schedule steps
+      # (retry n of a running cycle waits the new step n, the last step repeating when the cycle's
+      # persisted max-attempts exceeds the new schedule), max-retry-after and deadline-margin.
       # Delay before retry n of a cycle, one step per retry: a cycle makes steps + 1 attempts
       # (here 8). Each delay is drawn from [step/2, step + step/2] (equal jitter +/-50 %).
       # 1 to 99 steps, each a whole number of seconds from 1s to 24h, summing to at most

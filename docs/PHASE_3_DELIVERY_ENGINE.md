@@ -210,10 +210,12 @@ most `total-timeout`, 10 s, each) and claim latency.
 | `hookrelay.delivery.retry.policy-version` | `v2` | Label persisted with each new cycle, `[A-Za-z0-9_-]{1,32}` |
 
 `RetryPolicyProperties` validates every rule when the application starts and refuses to start
-when one is violated; an unknown key under `hookrelay.delivery.retry` also fails startup. The
-values apply to cycles created afterwards: fan-out (and later replay) read the attempts and the
-horizon from `DeliveryPolicyProvider`, and a persisted cycle keeps its `max_attempts` and
-`cycle_deadline`. Cycles created before R4.1 carry `policy_version` `v1` with the same 8 attempts
+when one is violated; an unknown key under `hookrelay.delivery.retry` also fails startup.
+`cycle-horizon`, `policy-version` and the attempt budget (`schedule` length + 1) are persisted per
+cycle when fan-out or replay starts it (through `DeliveryPolicyProvider`), so a change applies to
+cycles started afterwards; a persisted cycle keeps its `max_attempts` and `cycle_deadline`. The
+`schedule` steps, `max-retry-after` and `deadline-margin` are read at every retry computation, so
+after a restart they also apply to running cycles (ADR-018). Cycles created before R4.1 carry `policy_version` `v1` with the same 8 attempts
 and 24 h, and are retried on the new schedule.
 
 Retry schedules are persisted in `deliveries.next_attempt_at`. Workers never sleep while waiting

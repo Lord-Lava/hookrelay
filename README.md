@@ -318,7 +318,7 @@ A retryable failure (connection error, timeout, `408`, `429`, `5xx`) is retried 
 | `hookrelay.delivery.retry.deadline-margin` | `60s` | No retry is scheduled later than the cycle deadline minus this; at least 0, less than `cycle-horizon`. |
 | `hookrelay.delivery.retry.policy-version` | `v2` | Label stored with every new cycle, `[A-Za-z0-9_-]{1,32}`. |
 
-These keys are not secrets. An invalid value, or an unknown key under `hookrelay.delivery.retry`, stops the application at startup. A change applies to cycles created afterwards; existing cycles keep their attempt budget and deadline. Override a key with Spring Boot's relaxed binding, for example `HOOKRELAY_DELIVERY_RETRY_SCHEDULE=10s,20s,40s,80s,160s,320s,640s` (the pre-v2 nominal window of about 21 minutes, kept as the documented rollback form).
+These keys are not secrets. An invalid value, or an unknown key under `hookrelay.delivery.retry`, stops the application at startup. `cycle-horizon`, `policy-version` and the attempt budget (steps + 1) are stored with each cycle when it starts, so a change to them applies to cycles started afterwards and existing cycles keep their attempt budget and deadline; `schedule`, `max-retry-after` and `deadline-margin` are read at every retry, so a change to them also applies to running cycles after a restart. Override a key with Spring Boot's relaxed binding, for example `HOOKRELAY_DELIVERY_RETRY_SCHEDULE=10s,20s,40s,80s,160s,320s,640s` (the pre-v2 nominal window of about 21 minutes, kept as the documented rollback form).
 
 ## Architecture notes
 

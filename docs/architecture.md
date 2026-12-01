@@ -1122,8 +1122,15 @@ policy must be an unconditional bean. Per-error-code attempt caps: ruled out for
   than 1 h 18 min). A dead destination keeps its delivery in `RETRY_SCHEDULED` for that long before
   it is dead-lettered with `RETRY_EXHAUSTED`.
 - Cycles persisted under `v1` keep their 8 attempts and deadline and are retried on the new
-  schedule. A changed configuration affects new cycles only; the persisted `max_attempts` always
-  wins over the schedule length.
+  schedule. Which settings reach running cycles (corrected after the PR #26 review, CodeRabbit B4
+  and B7): `cycle-horizon`, `policy-version` and the attempt budget (`schedule` length + 1) are
+  persisted per cycle when it starts (`cycle_deadline`, `policy_version`, `max_attempts`), so a
+  change applies only to cycles started afterwards, by fan-out or replay. The `schedule` steps,
+  `max-retry-after` and `deadline-margin` are read at every retry computation (by the worker and by
+  both lease-recovery paths), so after a restart they also apply to cycles already running: retry
+  `n` of such a cycle waits the new step `n`, and the persisted `max_attempts` always wins over the
+  schedule length (the last step repeats when it is longer). The persisted deadline still bounds
+  every retry.
 - Near the end of a cycle a receiver's Retry-After can be shortened to `deadline - 60 s`.
 - Retry instances no longer share one jitter sequence.
 
