@@ -45,6 +45,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -167,6 +168,43 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
         },
         project,
         id);
+  }
+
+  /**
+   * The five-field body that producers before remediation step R5.1b wrote (envelope version 1
+   * without {@code schemaVersion}), built from the stored event with the same record shape and
+   * mapper the producer used. Ingestion now writes the version 2 body, which carries no type, time
+   * or data to tamper with; tests of those checks, and backlogs written before Release B, use this.
+   */
+  private String legacyBody(UUID event) {
+    return jdbc.queryForObject(
+        "SELECT event_type,payload::text AS data,created_at FROM events WHERE project_id=? AND id=?",
+        (rs, row) ->
+            mapper.writeValueAsString(
+                new LegacyEnvelope(
+                    event,
+                    project,
+                    rs.getString("event_type"),
+                    mapper.readTree(rs.getString("data")),
+                    rs.getTimestamp("created_at").toInstant())),
+        project,
+        event);
+  }
+
+  private Message legacyNotification(UUID event) {
+    return new Message(
+        legacyBody(event).getBytes(StandardCharsets.UTF_8),
+        notification(event).getMessageProperties());
+  }
+
+  /** The version 2 body Release B writes (ADR-021): identity only. */
+  private String thinBody(UUID outboxId, UUID event) {
+    var thin = mapper.createObjectNode();
+    thin.put("schemaVersion", 2);
+    thin.put("eventId", event.toString());
+    thin.put("projectId", project.toString());
+    thin.put("outboxId", outboxId.toString());
+    return mapper.writeValueAsString(thin);
   }
 
   private void start() {
@@ -293,7 +331,8 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
         project,
         deleted);
     Message message = notification(event);
-    var altered = (ObjectNode) mapper.readTree(message.getBody());
+    // Only a version 1 body carries data a broker message could alter (ingestion writes version 2)
+    var altered = (ObjectNode) mapper.readTree(legacyNotification(event).getBody());
     altered.set("data", mapper.readTree("{\"untrusted\":true}"));
     service.process(
         parser.parse(
@@ -369,6 +408,70 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(Instant.parse(body.path("createdAt").asString()))
         .isEqualTo(((Timestamp) stored.get("created_at")).toInstant());
     assertThat(body.path("data").path("trusted").asBoolean()).isTrue();
+  }
+
+  @Test
+  void givenMixedBacklogOfLegacyAndVersionTwoRows_whenPublisherDrains_thenEveryEventFansOutOnce() {
+    // Given: 40 PENDING outbox rows (more than one 25-row batch) alternating the legacy five-field
+    // body, which rows written before Release B still hold during a rolling deploy, and the
+    // version 2 body Release B writes; one subscribed endpoint
+    UUID subscribed = endpoint(project, "test.created", true, false);
+    List<UUID> events = new ArrayList<>();
+    for (int index = 0; index < 40; index++) {
+      UUID event = event();
+      UUID outboxId =
+          jdbc.queryForObject(
+              "SELECT id FROM outbox_messages WHERE project_id=? AND aggregate_id=?",
+              UUID.class,
+              project,
+              event);
+      jdbc.update(
+          "UPDATE outbox_messages SET payload=?::jsonb WHERE project_id=? AND id=?",
+          index % 2 == 0 ? legacyBody(event) : thinBody(outboxId, event),
+          project,
+          outboxId);
+      events.add(event);
+    }
+    start();
+
+    // When: the outbox publisher drains the backlog through the broker to the fan-out consumer
+    await()
+        .atMost(Duration.ofSeconds(30))
+        .until(() -> {
+          publisher.publishPendingMessages();
+          return jdbc.queryForObject(
+                  "SELECT count(*) FROM outbox_messages WHERE project_id=? AND status<>'PUBLISHED'",
+                  Integer.class,
+                  project)
+              == 0;
+        });
+    processed(40);
+
+    // Then: every event fanned out exactly once; nothing was rejected or dead-lettered
+    assertThat(outcomes("created")).isEqualTo(40);
+    assertThat(outcomes("rejected")).isZero();
+    assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isZero();
+    assertThat(
+            jdbc.queryForList(
+                "SELECT event_id FROM deliveries WHERE project_id=? AND endpoint_id=?",
+                UUID.class,
+                project,
+                subscribed))
+        .containsExactlyInAnyOrderElementsOf(events);
+    // Then: each frozen body comes from PostgreSQL, whichever envelope announced the event
+    for (UUID event : events) {
+      Timestamp created =
+          jdbc.queryForObject(
+              "SELECT created_at FROM events WHERE project_id=? AND id=?",
+              Timestamp.class,
+              project,
+              event);
+      var body = mapper.readTree(fanouts.find(project, event).orElseThrow().body());
+      assertThat(body.path("eventId").asString()).isEqualTo(event.toString());
+      assertThat(body.path("eventType").asString()).isEqualTo("test.created");
+      assertThat(Instant.parse(body.path("createdAt").asString())).isEqualTo(created.toInstant());
+      assertThat(body.path("data").path("trusted").asBoolean()).isTrue();
+    }
   }
 
   @Test
@@ -587,21 +690,37 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
     Message valid = notification(event);
     var foreign = (ObjectNode) mapper.readTree(valid.getBody());
     foreign.put("projectId", foreignProject.toString());
-    var mismatch = (ObjectNode) mapper.readTree(valid.getBody());
+    var foreignLegacy = (ObjectNode) mapper.readTree(legacyNotification(event).getBody());
+    foreignLegacy.put("projectId", foreignProject.toString());
+    // Type and time are compared only for version 1, the only body that carries them
+    var mismatch = (ObjectNode) mapper.readTree(legacyNotification(event).getBody());
     mismatch.put("eventType", "test.wrong");
+    for (var identity : List.of(foreign, foreignLegacy))
+      assertThatThrownBy(() ->
+              service.process(
+                  parser.parse(
+                      new Message(
+                          mapper.writeValueAsBytes(identity), valid.getMessageProperties()))))
+          .hasMessage("UNKNOWN_IDENTITY");
+    assertThatThrownBy(() ->
+            service.process(
+                parser.parse(
+                    new Message(mapper.writeValueAsBytes(mismatch), valid.getMessageProperties()))))
+        .hasMessage("METADATA_MISMATCH");
     start();
     send(new Message("not json".getBytes(StandardCharsets.UTF_8), valid.getMessageProperties()));
     send(new Message(new byte[1024 * 1024 + 1], valid.getMessageProperties()));
     send(new Message(mapper.writeValueAsBytes(foreign), valid.getMessageProperties()));
+    send(new Message(mapper.writeValueAsBytes(foreignLegacy), valid.getMessageProperties()));
     send(new Message(mapper.writeValueAsBytes(mismatch), valid.getMessageProperties()));
     send(
         new Message(
             "{\"endpointId\":\"legacy\"}".getBytes(StandardCharsets.UTF_8),
             valid.getMessageProperties()));
-    processed(5);
+    processed(6);
     await()
         .atMost(Duration.ofSeconds(5))
-        .untilAsserted(() -> assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isEqualTo(5));
+        .untilAsserted(() -> assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isEqualTo(6));
     assertThat(count("event_fanouts")).isZero();
     assertThat(count("deliveries")).isZero();
   }
@@ -652,14 +771,19 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
         "UPDATE events SET created_at='1999-01-01T00:00:00Z' WHERE project_id=? AND id=?",
         project,
         event);
-    var old = (ObjectNode) mapper.readTree(message.getBody());
-    old.put("createdAt", "1999-01-01T00:00:00Z");
-    assertThatThrownBy(() ->
-            service.process(
-                parser.parse(
-                    new Message(mapper.writeValueAsBytes(old), message.getMessageProperties()))))
-        .isInstanceOf(RejectedNotification.class)
-        .hasMessage("HISTORICAL_EVENT");
+    // A version 1 body names the old creation time; the version 2 body is checked against the row
+    var old = (ObjectNode) mapper.readTree(legacyNotification(event).getBody());
+    assertThat(old.path("createdAt").asString()).isEqualTo("1999-01-01T00:00:00Z");
+    for (Message historical :
+        List.of(
+            new Message(mapper.writeValueAsBytes(old), message.getMessageProperties()), message))
+      assertThatThrownBy(() -> service.process(parser.parse(historical)))
+          .isInstanceOf(RejectedNotification.class)
+          .hasMessage("HISTORICAL_EVENT");
     assertThat(count("event_fanouts")).isZero();
   }
+
+  /** Field for field the message record the producer serialized before Release B. */
+  private record LegacyEnvelope(
+      UUID eventId, UUID projectId, String eventType, JsonNode data, Instant createdAt) {}
 }

@@ -8,6 +8,10 @@ import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.time.Poll;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -23,12 +27,20 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
+import org.flywaydb.core.api.MigrationState;
 import org.flywaydb.core.api.output.MigrateResult;
+import org.flywaydb.core.api.output.ValidateResult;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -38,7 +50,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 17;
+  private static final int LATEST_VERSION = 18;
+
+  private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
   @Test
   void upgradesV4WithoutLosingAuditHistoryOrEnablingUnsignedEndpoints() {
@@ -821,15 +835,7 @@ class SchemaUpgradeIntegrationTest {
     Flyway.configure().dataSource(source).load().migrate();
 
     // Then: both batch indexes exist with their partial predicates
-    Map<String, String> indexes = new HashMap<>();
-    jdbc.query(
-        """
-        SELECT indexname, indexdef FROM pg_indexes
-        WHERE schemaname = current_schema() AND tablename = 'outbox_messages'
-        """,
-        rs -> {
-          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
-        });
+    Map<String, String> indexes = outboxIndexes(jdbc);
     assertThat(indexes)
         .hasEntrySatisfying(
             "idx_outbox_pending_due",
@@ -843,11 +849,8 @@ class SchemaUpgradeIntegrationTest {
                 assertThat(def)
                     .contains("(locked_until)")
                     .endsWith("WHERE ((status)::text = 'IN_FLIGHT'::text)"));
-    // Then: Release A keeps the previous claim index for a rollback (dropped by R5.1b)
-    assertThat(indexes)
-        .hasEntrySatisfying(
-            "idx_outbox_claimable",
-            def -> assertThat(def).contains("(status, available_at, created_at)"));
+    // Then: Release B (V18, remediation step R5.1b) dropped the previous claim index
+    assertThat(indexes).doesNotContainKey("idx_outbox_claimable");
     assertThat(
             jdbc.queryForObject(
                 "SELECT count(*) FROM outbox_messages WHERE project_id=?", Integer.class, project))
@@ -856,6 +859,127 @@ class SchemaUpgradeIntegrationTest {
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
         .isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
+  void
+      givenV17DatabaseWithOutboxBacklog_whenMigratedToLatest_thenClaimableIndexDroppedAndRowsKept() {
+    // Given: a Release A (V17) database, which still has idx_outbox_claimable, with a legacy row
+    // PENDING and a version 2 row IN_FLIGHT
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev18");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("17").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    assertThat(outboxIndexes(jdbc))
+        .containsKeys(
+            "idx_outbox_claimable", "idx_outbox_pending_due", "idx_outbox_inflight_expiry");
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID legacy = UUID.randomUUID();
+    UUID thin = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    String legacyBody =
+        """
+        {"eventId":"%s","projectId":"%s","eventType":"upgrade.created",\
+        "createdAt":"2026-12-01T00:00:00Z","data":{"kept":true}}\
+        """
+            .formatted(UUID.randomUUID(), project);
+    String thinBody =
+        """
+        {"schemaVersion":2,"eventId":"%s","projectId":"%s","outboxId":"%s"}\
+        """
+            .formatted(UUID.randomUUID(), project, thin);
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          locked_by,locked_until)
+        VALUES (?,?,gen_random_uuid(),'EVENT_INGESTED',?::jsonb,'PENDING',NULL,NULL),
+               (?,?,gen_random_uuid(),'EVENT_INGESTED',?::jsonb,'IN_FLIGHT','release-a',
+                now() + interval '30 seconds')
+        """,
+        legacy,
+        project,
+        legacyBody,
+        thin,
+        project,
+        thinBody);
+
+    // When
+    MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: only V18 ran; it dropped idx_outbox_claimable and nothing else
+    assertThat(result.migrationsExecuted).isEqualTo(1);
+    assertThat(outboxIndexes(jdbc))
+        .doesNotContainKey("idx_outbox_claimable")
+        .containsOnlyKeys(
+            "outbox_messages_pkey",
+            "idx_outbox_aggregate",
+            "idx_outbox_pending_due",
+            "idx_outbox_inflight_expiry");
+    // Then: the backlog is untouched, payloads and leases included
+    assertThat(
+            jdbc.queryForList(
+                "SELECT id, status, locked_by, payload::text AS payload FROM outbox_messages"
+                    + " WHERE project_id=? ORDER BY status",
+                project))
+        .satisfiesExactly(
+            row ->
+                assertThat(row)
+                    .containsEntry("id", thin)
+                    .containsEntry("status", "IN_FLIGHT")
+                    .containsEntry("locked_by", "release-a")
+                    .containsEntry(
+                        "payload",
+                        jdbc.queryForObject("SELECT ?::jsonb::text", String.class, thinBody)),
+            row ->
+                assertThat(row)
+                    .containsEntry("id", legacy)
+                    .containsEntry("status", "PENDING")
+                    .containsEntry(
+                        "payload",
+                        jdbc.queryForObject("SELECT ?::jsonb::text", String.class, legacyBody)));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
+  void givenReleaseBSchema_whenReleaseAMigrationSetMigrates_thenAppliedV18IgnoredAsFuture(
+      @TempDir Path releaseAMigrations) throws IOException {
+    // Given: a database migrated by this build (V18), and the migrations a Release A binary ships
+    // (V1 to V17; migrations are append-only, so these bytes equal Release A's)
+    IsolatedDatabase database = SharedContainers.newDatabase("rollbackv18");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).load().migrate();
+    assertThat(copyMigrationsUpTo(17, releaseAMigrations)).isEqualTo(17);
+    Flyway releaseA =
+        Flyway.configure()
+            .dataSource(source)
+            .locations("filesystem:" + releaseAMigrations)
+            .validateOnMigrate(true)
+            .load();
+
+    // When: what a Release A instance does at startup after a rollback (spring.flyway keeps
+    // Flyway's default ignore pattern "*:future"; application.yml sets validate-on-migrate)
+    ValidateResult validation = releaseA.validateWithResult();
+    MigrateResult migration = releaseA.migrate();
+
+    // Then: the applied V18 is a future migration, validation passes and nothing runs
+    assertThat(validation.validationSuccessful).isTrue();
+    assertThat(migration.success).isTrue();
+    assertThat(migration.migrationsExecuted).isZero();
+    assertThat(releaseA.info().all())
+        .filteredOn(info -> info.getVersion().getVersion().equals("18"))
+        .singleElement()
+        .extracting(MigrationInfo::getState)
+        .isEqualTo(MigrationState.FUTURE_SUCCESS);
   }
 
   @Test
@@ -912,5 +1036,39 @@ class SchemaUpgradeIntegrationTest {
         .isEqualTo(
             "1 = AES-256-GCM, no AAD (legacy); 2 = AES-256-GCM with AAD bound to (project_id,"
                 + " endpoint_id)");
+  }
+
+  private static Map<String, String> outboxIndexes(JdbcTemplate jdbc) {
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'outbox_messages'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    return indexes;
+  }
+
+  /** Copies the packaged migrations up to {@code maxVersion} into {@code target}. */
+  private static int copyMigrationsUpTo(int maxVersion, Path target) throws IOException {
+    int copied = 0;
+    for (Resource migration :
+        new PathMatchingResourcePatternResolver()
+            .getResources("classpath:db/migration/V*__*.sql")) {
+      String name = migration.getFilename();
+      Matcher version = MIGRATION_VERSION.matcher(name);
+      if (!version.matches()) {
+        throw new IllegalStateException("Unexpected migration file name " + name);
+      }
+      if (Integer.parseInt(version.group(1)) <= maxVersion) {
+        try (InputStream content = migration.getInputStream()) {
+          Files.copy(content, target.resolve(name));
+        }
+        copied++;
+      }
+    }
+    return copied;
   }
 }

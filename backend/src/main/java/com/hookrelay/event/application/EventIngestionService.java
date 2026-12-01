@@ -82,18 +82,18 @@ public class EventIngestionService {
     }
 
     EventRow created = inserted.getFirst();
-    EventIngestedMessage message =
-        new EventIngestedMessage(
-            created.id(), projectId, request.eventType(), canonicalData, created.createdAt());
+    UUID outboxId = UUID.randomUUID();
     jdbcTemplate.update(
         """
         INSERT INTO outbox_messages (id, project_id, aggregate_id, message_type, payload)
         VALUES (?, ?, ?, 'EVENT_INGESTED', ?::jsonb)
         """,
-        UUID.randomUUID(),
+        outboxId,
         projectId,
         created.id(),
-        writeJson(message));
+        writeJson(
+            new EventIngestedEnvelope(
+                EventIngestedEnvelope.SCHEMA_VERSION, created.id(), projectId, outboxId)));
 
     return new AcceptedEvent(created.id(), created.createdAt(), false);
   }
@@ -187,6 +187,16 @@ public class EventIngestionService {
 
   public record AcceptedEvent(UUID eventId, Instant createdAt, boolean replayed) {}
 
-  public record EventIngestedMessage(
-      UUID eventId, UUID projectId, String eventType, JsonNode data, Instant createdAt) {}
+  /**
+   * The AMQP envelope stored in {@code outbox_messages.payload} and published as the message body:
+   * version 2, identity only (ADR-021, remediation step R5.1b). The fan-out consumer matches the
+   * outbox row by {@code (projectId, outboxId, eventId)} and reads type, time and data from {@code
+   * events}, so the event data is stored once. {@code outboxId} equals the AMQP message ID the
+   * publisher sets. A consumer built before remediation step R5.1a rejects this body as malformed,
+   * so R5.1a must run on every instance before this producer is deployed (ADR-021).
+   */
+  private record EventIngestedEnvelope(
+      int schemaVersion, UUID eventId, UUID projectId, UUID outboxId) {
+    static final int SCHEMA_VERSION = 2;
+  }
 }

@@ -139,28 +139,43 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
 
     @Test
-    void givenIngestedEvent_whenOutboxRowWritten_thenPayloadHasNoSchemaVersion() throws Exception {
-      // Given: an accepted event (envelope Release A: the producer still writes the legacy body)
+    void givenIngestedEvent_whenOutboxRowWritten_thenPayloadIsThinVersionTwoEnvelope()
+        throws Exception {
+      // Given: an accepted event whose data carries a recognizable 64 KiB marker
+      String marker = "outbox-data-marker-" + UUID.randomUUID();
       EventIngestionService.AcceptedEvent accepted =
           eventIngestionService.accept(
               projectId,
-              buildRequest("payment.succeeded", new PaymentPayload("pay_456", 1200)),
+              buildRequest("payment.succeeded", new PaddedPayload(marker + "x".repeat(65_536))),
               null);
 
       // When
-      String payload =
-          jdbcTemplate.queryForObject(
-              "SELECT payload::text FROM outbox_messages WHERE project_id = ? AND aggregate_id = ?",
-              String.class,
+      var row =
+          jdbcTemplate.queryForMap(
+              "SELECT id, payload::text AS payload FROM outbox_messages"
+                  + " WHERE project_id = ? AND aggregate_id = ?",
               projectId,
               accepted.eventId());
 
-      // Then: exactly the five legacy fields, no schemaVersion (added by remediation step R5.1b)
+      // Then: exactly the version 2 identity fields (ADR-021, Release B), outboxId = the row's id
+      String payload = (String) row.get("payload");
       JsonNode envelope = objectMapper.readTree(payload);
-      assertThat(envelope.has("schemaVersion")).isFalse();
       assertThat(envelope.propertyNames())
-          .containsExactlyInAnyOrder("eventId", "projectId", "eventType", "createdAt", "data");
+          .containsExactlyInAnyOrder("schemaVersion", "eventId", "projectId", "outboxId");
+      assertThat(envelope.path("schemaVersion").isIntegralNumber()).isTrue();
+      assertThat(envelope.path("schemaVersion").intValue()).isEqualTo(2);
       assertThat(envelope.path("eventId").asString()).isEqualTo(accepted.eventId().toString());
+      assertThat(envelope.path("projectId").asString()).isEqualTo(projectId.toString());
+      assertThat(envelope.path("outboxId").asString()).isEqualTo(row.get("id").toString());
+      // Then: the event data is stored once, in events.payload, not copied into the outbox row
+      assertThat(payload).doesNotContain(marker).hasSizeLessThan(256);
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT payload::text FROM events WHERE project_id = ? AND id = ?",
+                  String.class,
+                  projectId,
+                  accepted.eventId()))
+          .contains(marker);
     }
 
     @Test
