@@ -609,7 +609,7 @@ which run two engine instances against one database with the invariant sampler a
 | The total deadline bounds a whole attempt, whatever phase stalls | S2 `TotalDeadlineIntegrationTest.givenSlowDripReceiver_whenDispatched_thenAttemptSucceededWithTotalDeadlineExceededWithinBudget`, S2b `givenReceiverNeverSendsStatus_whenDispatched_thenRetryScheduledWithTotalDeadlineExceeded`; `SsrfSafeWebhookTransportDeadlineIntegrationTest` |
 | A crash before HTTP consumes no attempt; another instance recovers and delivers | S3 `CrashAndFencingWindowsIntegrationTest.givenClaimWithoutStart_whenLeaseExpiresAndOtherInstanceRecovers_thenNoAttemptConsumedAndDeliveredOnce`; `DeliveryStoreIntegrationTest.abandonedClaimBeforeStartConsumesNoAttempt` |
 | A crash after HTTP is recorded as an `UNKNOWN` attempt and the delivery is sent again (the at-least-once window) | S4 `CrashAndFencingWindowsIntegrationTest.givenCrashAfterHttpBeforeFinish_whenOtherInstanceRecoversAndRedelivers_thenExactlyOneDuplicateAndUnknownAttemptRecorded` |
-| Every duplicate a receiver sees belongs to a delivery with an `UNKNOWN` attempt | INV-6 in S1 to S10 (receiver request log against `delivery_attempts`) |
+| In S1 to S10, which script no retryable failure after the receiver has processed a request, every duplicate a receiver sees belongs to a delivery with an `UNKNOWN` attempt (the other source of duplicates is described below the table) | INV-6 in S1 to S10 (receiver request log against `delivery_attempts`) |
 | Attempt accounting: `attempt_count` equals the attempt rows and `cycle_attempt_count <= max_attempts`; one `STARTED` attempt per delivery | INV-5 and INV-3 in S1 to S10; `uq_attempt_started` (V11) |
 | The V10 shape constraints are never violated by the engine | INV-4 in S1 to S10 (constraints present and validated; no integrity violation raised or logged) |
 | Duplicate terminalization is idempotent | `DeliveryStoreIntegrationTest.concurrentCompletionsFinalizeExactlyOneStoredResult`, `givenRecoveryAndFinishAttemptRacing_whenBoth_thenExactlyOneOutcomePersisted` |
@@ -627,13 +627,29 @@ which run two engine instances against one database with the invariant sampler a
 | Graceful drain: shutdown finishes in-flight attempts within the phase timeout and claims nothing after stop | S8 `DeliveryEngineLifecycleIntegrationTest.givenInFlightAttempts_whenContextCloses_thenDrainedWithoutNewClaimsWithinPhaseTimeout`, `DeliveryDispatcherLifecycleIntegrationTest` |
 | The outbox publisher keeps publishing while every delivery worker is busy | S10 `DeliveryEngineLifecycleIntegrationTest.givenSaturatedWorkers_whenOutboxRowPending_thenPublishedWithinTwoSeconds` |
 
-HookRelay provides at-least-once delivery, not exactly-once. The window in which a delivery may be
-attempted more than once is exactly the one S4 and S5 exercise: a worker sent the request but its
-result was not recorded before its lease expired, because the process crashed or stalled after
-the HTTP exchange (S4) or because the lease expired while the request was still running (S5, or an
-attempt still running when the shutdown drain times out). Lease recovery then records the attempt
-as `UNKNOWN` with `LEASE_EXPIRED` and the delivery is sent again with the same `webhook-id`.
-Consumers should deduplicate by `webhook-id` (the delivery id).
+HookRelay provides at-least-once delivery, not exactly-once. A receiver can be sent a request it
+has already processed in two ways, and both reuse the `webhook-id`:
+
+1. **Lease expiry.** A worker sent the request but its result was not recorded before its lease
+   expired: the process crashed or stalled after the HTTP exchange (S4), the lease expired while
+   the request was still running (S5), or an attempt was still running when the shutdown drain
+   timed out. Lease recovery records the attempt as `UNKNOWN` with `LEASE_EXPIRED` and the
+   delivery is sent again.
+2. **A retryable outcome for a request the receiver had processed.** The receiver committed its
+   work, but HookRelay saw a retryable result: the connection was reset or failed after the
+   request was sent (`TRANSPORT_FAILURE`), a read or the total deadline expired before the status
+   line arrived (`TIMEOUT`, `TOTAL_DEADLINE_EXCEEDED`), or a proxy or load balancer in front of the
+   receiver answered `5xx`, `408` or `429` after the origin had processed the request. The attempt
+   is recorded as `RETRYABLE_FAILURE` with that code, not as `UNKNOWN`, and the delivery is retried
+   on the schedule of section 4 while its cycle can take another attempt. HookRelay cannot tell
+   this case from a request that never reached the receiver; it is inherent to HTTP, and no
+   timeout setting removes it.
+
+S4 and S5 prove the first kind. The second follows from the classification table in section 3:
+every retry of a delivery carries the same `webhook-id` and body. A manual replay of a
+dead-lettered delivery (section 5) is also sent with the same `webhook-id`, because it opens a new
+cycle of the same delivery. Consumers must deduplicate by `webhook-id` (the delivery id); see
+[`receiving-webhooks.md`](receiving-webhooks.md) section 7.
 
 ## 8. Operational configuration
 
@@ -755,12 +771,16 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
 
 ## 9. Known limitations
 
-- At-least-once delivery: a delivery is attempted more than once exactly when a sent request's
-  result is not recorded before its lease expires (a crash or stall after the HTTP exchange, a
-  lease that expires while the request runs, or an attempt still running when the shutdown drain
-  times out). Each such duplicate leaves an `UNKNOWN`/`LEASE_EXPIRED` attempt and reuses the
-  `webhook-id`; scenarios S4 and S5 (section 10) prove both windows and that no other duplicate
-  occurs.
+- At-least-once delivery: a receiver can be sent a request it has already processed, always with
+  the same `webhook-id` (section 7). This happens (1) when a sent request's result is not recorded
+  before its lease expires (a crash or stall after the HTTP exchange, a lease that expires while
+  the request runs, or an attempt still running when the shutdown drain times out), which leaves
+  an `UNKNOWN`/`LEASE_EXPIRED` attempt; and (2) when the receiver processed a request but HookRelay
+  recorded a retryable outcome for it (a transport failure after the request was sent, a read or
+  total-deadline timeout, or a proxy's `5xx`, `408` or `429`), which leaves a `RETRYABLE_FAILURE`
+  attempt with that code. Scenarios S4 and S5 (section 10) prove the lease-expiry windows; the
+  second kind is inherent to HTTP and cannot be ruled out by HookRelay. Receivers deduplicate by
+  `webhook-id`.
 - The total deadline starts when the request is handed to the HTTP client. DNS resolution and URL
   validation run before it and are bounded by the resolver's own timeout.
 - When a response body is longer than the preview cap, the rest of it is still read and discarded

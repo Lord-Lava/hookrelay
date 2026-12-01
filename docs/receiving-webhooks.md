@@ -30,7 +30,7 @@ the signer cannot drift apart silently. The design decision is recorded as ADR-0
 
 | Header | Value |
 |---|---|
-| `webhook-id` | The delivery UUID. It is stable across every attempt of the same delivery (and across replays of that delivery once the replay API ships). Use it as your deduplication key. |
+| `webhook-id` | The delivery UUID. It is stable across every attempt of the same delivery, including manual replays of that delivery. Use it as your deduplication key. |
 | `webhook-timestamp` | Unix time in seconds at which this attempt was signed. |
 | `webhook-signature` | A space-separated list of `<version>,<base64 signature>` items, for example `v1,16nTrJofVUP1fmPZadIRyOyQcdlPgblX/ZCzXSM4BPc=`. |
 
@@ -108,9 +108,22 @@ Given the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers and 
 
 ## 7. Retries and duplicates
 
-- Delivery is **at least once**, never exactly once. The same delivery can arrive more than once,
-  for example when your `2xx` response is lost or arrives after HookRelay's timeout. Deduplicate
-  by `webhook-id`.
+- Delivery is **at least once**, never exactly once. The same delivery can arrive again after you
+  have processed it, for example when:
+  - your `2xx` response is lost (the connection is reset or fails after you received the request)
+    or arrives after HookRelay's timeout, so HookRelay records a retryable failure and retries;
+  - a proxy or load balancer in front of your application answers `5xx`, `408` or `429` although
+    your application processed the request;
+  - HookRelay stopped or stalled after sending the request and before recording your response,
+    and sends it again after recovery;
+  - the sender's HookRelay project manually replays a dead-lettered delivery.
+
+  Every one of these requests carries the same `webhook-id`. Deduplicate by `webhook-id`, and make
+  your processing idempotent: record the `webhook-id` in the same transaction as the work it
+  triggers, so that a repeat is recognised even when your previous response never reached
+  HookRelay. Keep processed ids for at least 24 hours, the longest a delivery cycle's retries run
+  by default (section 6's 300-second tolerance window is only the minimum for replay protection),
+  and longer if you also want to recognise manual replays.
 - Every retry of a delivery carries the same `webhook-id` and the same body bytes. Each attempt is
   re-signed with a fresh `webhook-timestamp`, so an older captured attempt fails the tolerance
   check while a genuine retry passes it.
