@@ -173,9 +173,10 @@ public class DeliveryStore {
   /**
    * How long after its event was accepted a delivery may still run: no cycle deadline, of cycle 0
    * at fan-out ({@link FanoutStore}) or of a replayed cycle, lies later than {@code
-   * events.created_at} plus this.
+   * events.created_at} plus this. The retention job never deletes an event younger than this
+   * ({@code RetentionProperties}).
    */
-  static final Duration EVENT_RETENTION = Duration.ofDays(30);
+  public static final Duration EVENT_RETENTION = Duration.ofDays(30);
 
   /** Replay of a delivery that is not {@code DEAD_LETTERED}. */
   static final String REPLAY_NOT_DEAD_LETTERED = "Only a dead-lettered delivery can be replayed";

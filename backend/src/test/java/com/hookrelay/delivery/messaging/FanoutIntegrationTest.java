@@ -115,7 +115,6 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
             "outbox_messages",
             "events",
             "endpoint_dispatch_controls",
-            "project_dispatch_controls",
             "endpoint_subscriptions",
             "endpoint_audit_events",
             "endpoints",

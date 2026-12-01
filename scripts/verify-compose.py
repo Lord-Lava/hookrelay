@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFINITIONS = ROOT / 'config' / 'rabbitmq' / 'definitions.json'
 
 
 def yaml_str(v, indent=0):
@@ -67,7 +68,8 @@ def main():
                         'SIGNING_ENCRYPTION_KEY': base64.b64encode(secrets.token_bytes(32)).decode(),
                         'SPRING_DATASOURCE_URL': 'jdbc:postgresql://postgres:5432/hookrelay',
                         'SPRING_DATASOURCE_USERNAME': 'hookrelay', 'SPRING_DATASOURCE_PASSWORD': password,
-                        'SPRING_RABBITMQ_HOST': 'rabbitmq', 'SPRING_RABBITMQ_USERNAME': 'hookrelay', 'SPRING_RABBITMQ_PASSWORD': password},
+                        'SPRING_RABBITMQ_HOST': 'rabbitmq', 'SPRING_RABBITMQ_USERNAME': 'hookrelay', 'SPRING_RABBITMQ_PASSWORD': password,
+                        'RETENTION_ENABLED': 'true'},
                     'depends_on': {'postgres': {'condition': 'service_healthy'}, 'rabbitmq': {'condition': 'service_healthy'}}}}}
         if args.fanout:
             compose['services']['backend']['environment'].update({
@@ -106,6 +108,7 @@ def main():
                 if time.monotonic() >= deadline:
                     raise RuntimeError('Backend health deadline exceeded')
                 time.sleep(0.5)
+            apply_and_assert_queue_policies(run)
             sql = f"""
 INSERT INTO projects(id,organization_id,name,environment)
 VALUES ('{project_b}','11111111-1111-4111-8111-111111111111','Verification B','development');
@@ -160,6 +163,41 @@ AND d.endpoint_id='{endpoint_id}' AND f.recipient_count=1 AND d.status='PENDING'
                     subprocess.run([newman, 'run', str(ROOT/'postman'/f'{collection}.postman_collection.json'), '-e', str(env_file), '--bail', '--timeout-request', '15000'], check=True)
         finally:
             run('down', '--volumes', '--remove-orphans', '--timeout', '10')
+
+
+def apply_and_assert_queue_policies(run):
+    """Applies the policies of config/rabbitmq/definitions.json with rabbitmqctl set_policy, as
+    an operator would on the broker, then asserts them with rabbitmqctl list_policies and checks
+    that the queues the backend declared carry them (remediation step R5.2, audit M-15)."""
+    policies = json.loads(DEFINITIONS.read_text())['policies']
+    assert {p['name'] for p in policies} == {'hookrelay-events', 'hookrelay-dlq'}
+    for policy in policies:
+        run('exec', '-T', 'rabbitmq', 'rabbitmqctl', 'set_policy', '-p', policy['vhost'],
+            '--apply-to', policy['apply-to'], '--priority', str(policy['priority']),
+            policy['name'], policy['pattern'], json.dumps(policy['definition']),
+            capture_output=True)
+    listed = json.loads(run('exec', '-T', 'rabbitmq', 'rabbitmqctl', '-q', 'list_policies', '-p', '/',
+                            '--formatter', 'json', capture_output=True).stdout)
+    by_name = {p['name']: p for p in listed}
+    for policy in policies:
+        actual = by_name.get(policy['name'])
+        assert actual is not None, 'policy missing: ' + policy['name']
+        assert actual['pattern'] == policy['pattern'] and actual['apply-to'] == policy['apply-to']
+        assert json.loads(actual['definition']) == policy['definition'], actual
+    assert 'message-ttl' not in by_name['hookrelay-events']['definition'], 'no TTL on the main queue'
+    expected = {'hookrelay.events.ingested.v1': 'hookrelay-events',
+                'hookrelay.events.ingested.dlq': 'hookrelay-dlq'}
+    deadline = time.monotonic() + 30
+    while True:
+        queues = json.loads(run('exec', '-T', 'rabbitmq', 'rabbitmqctl', '-q', 'list_queues', '-p', '/',
+                                'name', 'policy', '--formatter', 'json', capture_output=True).stdout)
+        effective = {q['name']: q.get('policy') for q in queues}
+        if all(effective.get(queue) == name for queue, name in expected.items()):
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Queue policies not effective: ' + json.dumps(effective))
+        time.sleep(0.5)
+    print('Compose broker bounds: hookrelay-events and hookrelay-dlq applied, listed and effective on their queues.', flush=True)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,72 @@
+-- Indexes for the retention job (remediation step R5.2; audit M-14, M-26; decision D-10;
+-- ADR-021 addendum "Retention, idempotency window and broker bounds").
+--
+-- The job (com.hookrelay.retention) deletes in bounded, oldest-first batches. Each rule reads one
+-- of the first four indexes in index order and stops at its LIMIT:
+--   rule R1 PUBLISHED outbox rows by published_at  -> idx_outbox_published_purge
+--   rule R2 events past retention by created_at    -> idx_events_created_at (the V1 indexes lead
+--                                                     with project_id and cannot serve a global
+--                                                     age scan)
+--   rule R3 soft-deleted subscriptions             -> idx_subscriptions_deleted
+--   rule R4 soft-deleted endpoints                 -> idx_endpoints_deleted
+-- The partial predicates keep the indexes small: PUBLISHED rows only, deleted rows only.
+--
+-- The last two indexes serve the foreign keys that an endpoint purge (rule R4) must check. Deleting
+-- an endpoints row fires the referential checks of deliveries (two foreign keys on endpoint_id,
+-- V1 and V10) and the cascade of endpoint_subscriptions (V1); neither table had an index leading
+-- with endpoint_id that covers every row (the existing ones are partial), so every check was a
+-- sequential scan. Measured on scratch PostgreSQL 18.7 with 400,000 deliveries and 55,000
+-- subscriptions: deleting 50 unreferenced endpoints took 1,189 ms without these indexes, nearly
+-- all of it in the foreign-key triggers (deliveries 802 ms and 332 ms, subscriptions 50 ms), and
+-- 5.5 ms with both. The cost grows with the deliveries table, so a 500-row purge batch would soon
+-- hit its 10 s statement timeout.
+--
+-- Locks taken. Each CREATE INDEX is an ordinary transactional build. It holds a SHARE lock on its
+-- table (outbox_messages, events, endpoints, endpoint_subscriptions, deliveries) until this
+-- migration commits: reads continue, but every INSERT, UPDATE and DELETE on those tables waits, so
+-- event ingestion, the outbox publisher, fan-out, claims and endpoint writes stall for the
+-- duration of the builds.
+--
+-- Why a plain build is acceptable now. There is no production deployment; Compose and CI databases
+-- are disposable and small, so the SHARE locks are held for milliseconds. A developer database
+-- whose events table already holds many rows also builds idx_events_created_at under that lock
+-- (audit L-14 lists the same exposure for earlier migrations).
+--
+-- Populated tables (procedure for the R8.6 runbook, ruling X-13). Build each index below out of
+-- band with CREATE INDEX CONCURRENTLY, using exactly the names, columns and predicates below,
+-- while the application runs; check pg_index.indisvalid for every one (a failed concurrent build
+-- leaves an INVALID index that IF NOT EXISTS would keep silently: drop it and build it again);
+-- then run this migration, where IF NOT EXISTS makes each statement a no-op. This migration
+-- contains no CONCURRENTLY statement: Flyway 12.4.0 (community) refuses to mix a non-transactional
+-- statement with transactional ones unless the "mixed" setting is enabled (see V12).
+--
+-- Rollback. Additive. A previous build ignores the indexes; every write maintains them.
+
+-- Rule R1: PUBLISHED outbox rows, oldest publication first.
+CREATE INDEX IF NOT EXISTS idx_outbox_published_purge
+    ON outbox_messages (published_at)
+    WHERE status = 'PUBLISHED';
+
+-- Rule R2: events past the retention period, oldest first, across every project.
+CREATE INDEX IF NOT EXISTS idx_events_created_at
+    ON events (created_at);
+
+-- Rule R4: soft-deleted endpoints, oldest deletion first.
+CREATE INDEX IF NOT EXISTS idx_endpoints_deleted
+    ON endpoints (deleted_at)
+    WHERE deleted_at IS NOT NULL;
+
+-- Rule R3: soft-deleted subscriptions, oldest deletion first.
+CREATE INDEX IF NOT EXISTS idx_subscriptions_deleted
+    ON endpoint_subscriptions (deleted_at)
+    WHERE deleted_at IS NOT NULL;
+
+-- Rule R4: the referential checks of deliveries.endpoint_id when an endpoint row is deleted, and
+-- the rule's own "no delivery references this endpoint" predicate.
+CREATE INDEX IF NOT EXISTS idx_deliveries_endpoint
+    ON deliveries (endpoint_id);
+
+-- Rule R4: the endpoint's subscriptions, deleted explicitly before the endpoint, and the cascade
+-- check of endpoint_subscriptions.endpoint_id.
+CREATE INDEX IF NOT EXISTS idx_subscriptions_endpoint
+    ON endpoint_subscriptions (endpoint_id);

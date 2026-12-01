@@ -1,0 +1,115 @@
+package com.hookrelay.retention;
+
+import com.hookrelay.delivery.repository.DeliveryStore;
+import java.time.Duration;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/**
+ * Retention job settings ({@code hookrelay.retention.*}; ADR-021 addendum, ADR-013 amendment). A
+ * null value takes the default shown; an invalid value or an unknown key under the prefix fails
+ * startup, also when the job is disabled. Every age is PROPOSED and needs product and privacy
+ * approval before the job runs anywhere with customer data.
+ *
+ * @param enabled whether the job runs (default {@code false}); read by the job bean's condition,
+ *     bound here so the key is validated with the others
+ * @param interval pause between the end of one run and the start of the next (default 10 min)
+ * @param initialDelay delay of the first run after startup (default 2 min), at least zero
+ * @param batchSize most rows one selection statement handles (default 500), 1 to {@value
+ *     #MAX_BATCH_SIZE}; the event rule takes at most {@value RetentionStore#MAX_EVENTS_PER_BATCH}
+ *     events of it per transaction
+ * @param maxBatchesPerRun most batches each rule runs per run (default 100), 1 to {@value
+ *     #MAX_BATCHES_PER_RUN}; a rule stops earlier when a batch was not full
+ * @param eventRetention age after which an event and its deliveries, cycles, attempts, fan-out and
+ *     outbox row are deleted (default 30 days); never shorter than {@link
+ *     DeliveryStore#EVENT_RETENTION}, the cap of every cycle deadline, so no event with a deadline
+ *     still ahead is deleted
+ * @param outboxPublishedAge age after publication from which a PUBLISHED outbox row whose event has
+ *     a fan-out is deleted (default 24 h, decision D-10), at least {@value
+ *     #MIN_OUTBOX_PUBLISHED_AGE_HOURS} h
+ * @param deletedRowAge age after soft deletion from which a subscription, or an endpoint that no
+ *     delivery or audit row references, is deleted (default 30 days); at least {@value
+ *     #MIN_DELETED_ROW_AGE_DAYS} days, the window in which the deleted-endpoint sweep reads {@code
+ *     endpoints.deleted_at} (ADR-019)
+ * @param auditAge age from which {@code endpoint_audit_events} and {@code
+ *     delivery_replay_audit_events} rows are deleted (default 90 days), positive; an event whose
+ *     deliveries have a younger replay-audit row is kept (ruling X-14)
+ */
+@ConfigurationProperties(prefix = "hookrelay.retention", ignoreUnknownFields = false)
+public record RetentionProperties(
+    Boolean enabled,
+    Duration interval,
+    Duration initialDelay,
+    Integer batchSize,
+    Integer maxBatchesPerRun,
+    Duration eventRetention,
+    Duration outboxPublishedAge,
+    Duration deletedRowAge,
+    Duration auditAge) {
+
+  /** Largest {@code batch-size}. */
+  public static final int MAX_BATCH_SIZE = 1000;
+
+  /** Largest {@code max-batches-per-run}. */
+  public static final int MAX_BATCHES_PER_RUN = 1000;
+
+  /** Shortest {@code outbox-published-age}, in hours. */
+  public static final int MIN_OUTBOX_PUBLISHED_AGE_HOURS = 1;
+
+  /** Shortest {@code deleted-row-age}, in days. */
+  public static final int MIN_DELETED_ROW_AGE_DAYS = 7;
+
+  public RetentionProperties {
+    enabled = enabled != null && enabled;
+    interval = interval == null ? Duration.ofMinutes(10) : interval;
+    initialDelay = initialDelay == null ? Duration.ofMinutes(2) : initialDelay;
+    batchSize = batchSize == null ? 500 : batchSize;
+    maxBatchesPerRun = maxBatchesPerRun == null ? 100 : maxBatchesPerRun;
+    eventRetention = eventRetention == null ? Duration.ofDays(30) : eventRetention;
+    outboxPublishedAge = outboxPublishedAge == null ? Duration.ofHours(24) : outboxPublishedAge;
+    deletedRowAge = deletedRowAge == null ? Duration.ofDays(30) : deletedRowAge;
+    auditAge = auditAge == null ? Duration.ofDays(90) : auditAge;
+
+    if (!isPositive(interval) || initialDelay.isNegative()) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.interval must be positive and initial-delay not negative");
+    }
+    if (batchSize < 1 || batchSize > MAX_BATCH_SIZE) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.batch-size must be from 1 to " + MAX_BATCH_SIZE);
+    }
+    if (maxBatchesPerRun < 1 || maxBatchesPerRun > MAX_BATCHES_PER_RUN) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.max-batches-per-run must be from 1 to " + MAX_BATCHES_PER_RUN);
+    }
+    if (eventRetention.compareTo(DeliveryStore.EVENT_RETENTION) < 0) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.event-retention must be at least "
+              + DeliveryStore.EVENT_RETENTION.toDays()
+              + " days, the cap of every delivery cycle deadline");
+    }
+    if (outboxPublishedAge.compareTo(Duration.ofHours(MIN_OUTBOX_PUBLISHED_AGE_HOURS)) < 0) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.outbox-published-age must be at least "
+              + MIN_OUTBOX_PUBLISHED_AGE_HOURS
+              + " hour");
+    }
+    if (deletedRowAge.compareTo(Duration.ofDays(MIN_DELETED_ROW_AGE_DAYS)) < 0) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.deleted-row-age must be at least "
+              + MIN_DELETED_ROW_AGE_DAYS
+              + " days, the window of the deleted-endpoint sweep");
+    }
+    if (!isPositive(auditAge)) {
+      throw new IllegalArgumentException("hookrelay.retention.audit-age must be positive");
+    }
+  }
+
+  /** The defaults of every setting (the job disabled). */
+  public static RetentionProperties defaults() {
+    return new RetentionProperties(null, null, null, null, null, null, null, null, null);
+  }
+
+  private static boolean isPositive(Duration duration) {
+    return !duration.isNegative() && !duration.isZero();
+  }
+}

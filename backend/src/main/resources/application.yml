@@ -9,11 +9,11 @@ spring:
       # Connection budget (audit M-32; ConnectionBudgetValidator fails startup when it is not met).
       # Starting values for the private beta, revisited by the R5.4 benchmark; not tuned.
       #   component           threads                                   connections reserved
-      #   scheduler loops     spring.task.scheduling.pool.size (4)      4, one each
+      #   scheduler loops     spring.task.scheduling.pool.size (5)      5, one each
       #   fan-out listeners   hookrelay.fanout.concurrency (2)          2 (0 when fan-out is off)
       #   delivery workers    dispatcher.max-concurrent-claims (16)     min(workers, 8) (0 when off)
       #   HTTP requests       server.tomcat.threads.max (48)            web floor 4, then the rest
-      # maximum-pool-size >= 4 + 2 + 8 + 4 = 18 with every component on; 24 leaves 6 more for HTTP.
+      # maximum-pool-size >= 5 + 2 + 8 + 4 = 19 with every component on; 24 leaves 5 more for HTTP.
       maximum-pool-size: ${DB_POOL_MAX_SIZE:24}
       minimum-idle: ${DB_POOL_MIN_IDLE:2}
       # Longest wait for a pooled connection, in milliseconds (Hikari minimum 250). When it expires
@@ -48,11 +48,16 @@ spring:
   task:
     scheduling:
       pool:
-        # One thread per scheduled loop (outbox publisher, dispatcher poll, lease recovery,
-        # horizon expiry), so a slow loop never delays another. Endpoint reconciliation runs
-        # inside the lease-recovery loop, not on a thread of its own. With the dispatcher enabled,
-        # startup fails below 4.
-        size: 4
+        # One thread per scheduled loop, so a slow loop never delays another. The five loops:
+        #   1. outbox            OutboxPublisher.scheduledPublish
+        #   2. dispatch          DeliveryDispatcher.pollAndDispatch
+        #   3. lease recovery    DeliveryDispatcher.recoverExpiredLeases (endpoint reconciliation
+        #                        and the deleted-endpoint sweep run inside this loop)
+        #   4. horizon expiry    DeliveryDispatcher.expireHorizon
+        #   5. retention         RetentionJob.scheduledRun
+        # Startup fails when the pool is below the loops this instance runs: 4 with the
+        # dispatcher enabled, plus 1 with hookrelay.retention.enabled=true.
+        size: 5
       thread-name-prefix: hookrelay-sched-
       shutdown:
         # Let a loop finish its current statement at shutdown instead of interrupting it.
@@ -96,6 +101,41 @@ hookrelay:
     accept-events-from: ${FANOUT_ACCEPT_EVENTS_FROM:}
     concurrency: ${FANOUT_CONCURRENCY:2}
     prefetch: ${FANOUT_PREFETCH:10}
+  endpoints:
+    # EndpointProperties; the value below is the record default (PROPOSED, audit M-26). Most active
+    # subscriptions one endpoint may have (1 to 1000); one more is refused with 409. Soft-deleted
+    # subscriptions do not count. An unknown key under hookrelay.endpoints fails startup.
+    max-subscriptions-per-endpoint: 100
+  retention:
+    # RetentionProperties (ADR-021 addendum, ADR-013 amendment); the values below are the record
+    # defaults. Every age is PROPOSED and needs product and privacy approval before the job runs
+    # anywhere with customer data; take a backup first, deletion is irreversible. An invalid value
+    # or an unknown key under hookrelay.retention fails startup, also when the job is disabled.
+    # Off by default. When on, several instances may run it at once (FOR UPDATE SKIP LOCKED).
+    enabled: ${RETENTION_ENABLED:false}
+    # Pause between the end of one run and the start of the next, and the first run's delay.
+    interval: 10m
+    initial-delay: 2m
+    # Rows one selection statement handles (1 to 1000); the event rule takes at most 50 events
+    # (and about batch-size deliveries) per transaction. Each batch is its own transaction with
+    # lock_timeout 2s and statement_timeout 10s.
+    batch-size: 500
+    # Most batches each rule runs per run (1 to 1000); a rule stops earlier at a short batch.
+    max-batches-per-run: 100
+    # Events older than this are deleted with their deliveries, cycles, attempts, fan-out body and
+    # outbox row, unless a delivery is still active, the outbox row is unpublished, fan-out is not
+    # proven or a replay-audit row is younger than audit-age. At least 30d (the cycle-deadline
+    # cap). The ingestion Idempotency-Key is honoured for this long.
+    event-retention: 30d
+    # PUBLISHED outbox rows older than this are deleted once their event has a fan-out (D-10). At
+    # least 1h.
+    outbox-published-age: 24h
+    # Soft-deleted subscriptions, and soft-deleted endpoints that no delivery or audit row
+    # references, older than this are deleted (with the endpoint's signing-secret ciphertext). At
+    # least 7d, the deleted-endpoint sweep window.
+    deleted-row-age: 30d
+    # endpoint_audit_events and delivery_replay_audit_events older than this are deleted.
+    audit-age: 90d
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}

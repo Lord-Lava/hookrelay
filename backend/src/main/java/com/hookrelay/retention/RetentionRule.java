@@ -1,0 +1,28 @@
+package com.hookrelay.retention;
+
+/** The retention job's rules, in the order one run applies them (ADR-021 addendum). */
+public enum RetentionRule {
+  /** R1: PUBLISHED outbox rows past {@code outbox-published-age} whose event has a fan-out. */
+  PUBLISHED_OUTBOX("published_outbox"),
+  /** R2: events past {@code event-retention} with every dependent row, unless blocked. */
+  EVENTS("events"),
+  /** R3: subscriptions soft-deleted before {@code deleted-row-age}. */
+  DELETED_SUBSCRIPTIONS("deleted_subscriptions"),
+  /** R4: endpoints soft-deleted before {@code deleted-row-age} that nothing references. */
+  DELETED_ENDPOINTS("deleted_endpoints"),
+  /** R5: {@code endpoint_audit_events} older than {@code audit-age}. */
+  ENDPOINT_AUDIT("endpoint_audit"),
+  /** R6: {@code delivery_replay_audit_events} older than {@code audit-age}. */
+  REPLAY_AUDIT("replay_audit");
+
+  private final String code;
+
+  RetentionRule(String code) {
+    this.code = code;
+  }
+
+  /** The rule's name in logs. */
+  public String code() {
+    return code;
+  }
+}

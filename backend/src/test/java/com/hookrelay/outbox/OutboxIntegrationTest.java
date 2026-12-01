@@ -7,6 +7,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
@@ -51,6 +52,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   private static final String QUEUE = "hookrelay.events.ingested.v1";
   private static final String EXCHANGE = "hookrelay.events";
   private static final String ROUTING_KEY = "events.ingested";
+  private static final String QUEUE_POLICY = "hookrelay-events";
 
   @DynamicPropertySource
   static void configureProperties(DynamicPropertyRegistry registry) {
@@ -434,6 +436,82 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(reclaimed.getFirst().publishAttempts()).isEqualTo(2);
   }
 
+  // ==================== QUEUE BOUND TESTS ====================
+
+  /**
+   * Audit M-15 and remediation step R5.2: the production queue is bounded by a RabbitMQ policy (the
+   * {@code hookrelay-events} policy of {@code config/rabbitmq/definitions.json}, here with {@code
+   * max-length} 1), never by queue arguments. With {@code overflow=reject-publish} the broker nacks
+   * the publishes it cannot hold, and the outbox keeps those rows PENDING with {@code
+   * negative_confirm} until the queue has room again.
+   */
+  @Test
+  void
+      givenMaxLengthOneRejectPublishPolicy_whenPublishingThreeOutboxRows_thenOneIsPublishedAndTwoStayPendingWithNegativeConfirm() {
+    String vhost = connectionFactory.getVirtualHost();
+    RabbitAdmin admin = new RabbitAdmin(connectionFactory);
+
+    // Given: without a policy the queue is unbounded, so the same three rows are all accepted
+    List<UUID> unbounded = insertDueRows(3, "{\"seed\":\"unbounded\"}");
+    assertThat(outboxPublisher.publishPendingMessages()).isEqualTo(3);
+    assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(3);
+    jdbcTemplate.update(
+        "DELETE FROM outbox_messages WHERE id = ANY (?)",
+        new SqlArrayValue("uuid", unbounded.toArray()));
+    admin.purgeQueue(QUEUE);
+
+    // Given: the policy bounds the queue to one message and rejects further publishes
+    SharedContainers.setQueuePolicy(
+        vhost,
+        QUEUE_POLICY,
+        "^hookrelay\\.events\\.ingested\\.v1$",
+        "{\"max-length\":1,\"overflow\":\"reject-publish\"}");
+    try {
+      awaitQueuePolicy(vhost, QUEUE_POLICY);
+      List<UUID> rows = insertDueRows(3, "{\"seed\":\"bounded\"}");
+
+      // When
+      int published = outboxPublisher.publishPendingMessages();
+
+      // Then: the broker took the first row and nacked the two others, which wait in PostgreSQL
+      assertThat(published).isEqualTo(1);
+      assertThat(
+              jdbcTemplate.queryForList(
+                  "SELECT id FROM outbox_messages WHERE status = 'PUBLISHED'", UUID.class))
+          .containsExactly(rows.getFirst());
+      assertReleased(rows.subList(1, 3), "negative_confirm");
+      assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1);
+
+      // When: the policy is cleared, the next polls publish the two rows after their backoff
+      SharedContainers.clearPolicy(vhost, QUEUE_POLICY);
+      awaitQueuePolicy(vhost, "");
+      await()
+          .atMost(Duration.ofSeconds(20))
+          .pollInterval(Duration.ofMillis(250))
+          .untilAsserted(() -> {
+            outboxPublisher.publishPendingMessages();
+            assertThat(
+                    jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED'",
+                        Integer.class))
+                .isEqualTo(3);
+          });
+
+      // Then
+      assertThat(
+              jdbcTemplate.queryForObject(
+                  "SELECT count(*) FROM outbox_messages WHERE status <> 'PUBLISHED'",
+                  Integer.class))
+          .isZero();
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(
+              () -> assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(3));
+    } finally {
+      clearPolicyIfPresent(vhost);
+    }
+  }
+
   // ==================== BROKER TESTS ====================
 
   @Test
@@ -493,6 +571,22 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
         projectId,
         payload,
         count);
+  }
+
+  /** Waits until the broker applies {@code policy} (empty: none) to the production queue. */
+  private static void awaitQueuePolicy(String vhost, String policy) {
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .pollInterval(Duration.ofMillis(100))
+        .untilAsserted(
+            () -> assertThat(SharedContainers.queuePolicy(vhost, QUEUE)).isEqualTo(policy));
+  }
+
+  /** Leaves the class's virtual host without the test policy, also after a failed assertion. */
+  private static void clearPolicyIfPresent(String vhost) {
+    if (!SharedContainers.queuePolicy(vhost, QUEUE).isEmpty()) {
+      SharedContainers.clearPolicy(vhost, QUEUE_POLICY);
+    }
   }
 
   /** Each row is PENDING, unleased, attempted once, due later, with {@code reason}. */

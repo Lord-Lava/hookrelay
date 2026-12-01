@@ -27,29 +27,29 @@ class ConnectionBudgetIntegrationTest {
 
   @Test
   void givenPoolBelowBackgroundDemandPlusWebFloor_whenContextStarts_thenStartupFails() {
-    // Given: 4 scheduler threads + 4 web floor = 8 > 7
+    // Given: 5 scheduler threads + 4 web floor = 9 > 8
     List<String> arguments =
-        arguments("r34pool7", "--spring.datasource.hikari.maximum-pool-size=7");
+        arguments("r34pool8", "--spring.datasource.hikari.maximum-pool-size=8");
 
     // When / Then
     assertStartupFails(
         arguments,
-        "spring.datasource.hikari.maximum-pool-size (DB_POOL_MAX_SIZE) is 7 but must be at least 8");
+        "spring.datasource.hikari.maximum-pool-size (DB_POOL_MAX_SIZE) is 8 but must be at least 9");
   }
 
   @Test
   void givenDispatcherEnabledAndPoolBelowBudget_whenContextStarts_thenStartupFailsNamingWorkers() {
-    // Given: 4 scheduler threads + min(16, 8) workers + 4 web floor = 16 > 15
+    // Given: 5 scheduler threads + min(16, 8) workers + 4 web floor = 17 > 16
     List<String> arguments =
         arguments(
-            "r34pool15",
-            "--spring.datasource.hikari.maximum-pool-size=15",
+            "r34pool16",
+            "--spring.datasource.hikari.maximum-pool-size=16",
             "--hookrelay.delivery.dispatcher.enabled=true");
 
     // When / Then
     assertStartupFails(
         arguments,
-        "is 15 but must be at least 16",
+        "is 16 but must be at least 17",
         "hookrelay.delivery.dispatcher.max-concurrent-claims (16;");
   }
 
@@ -58,8 +58,9 @@ class ConnectionBudgetIntegrationTest {
   @Test
   void givenPoolExactlyAtBudget_whenContextStarts_thenStartsWithValidator() {
     // Given
+    // Given: 5 scheduler threads + 4 web floor = 9
     List<String> arguments =
-        arguments("r34pool8", "--spring.datasource.hikari.maximum-pool-size=8");
+        arguments("r34pool9", "--spring.datasource.hikari.maximum-pool-size=9");
 
     // When
     try (ConfigurableApplicationContext context = start(arguments)) {

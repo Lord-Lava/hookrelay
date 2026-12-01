@@ -40,8 +40,15 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
   private static final int ENDPOINTS_PER_PROJECT = 100;
   private static final int EVENTS_PER_PROJECT = 50;
   private static final int DUE_ROWS = PROJECTS * ENDPOINTS_PER_PROJECT * EVENTS_PER_PROJECT;
-  private static final Set<String> DUE_INDEXES =
-      Set.of("idx_deliveries_endpoint_due", "idx_deliveries_due_global");
+
+  /**
+   * The due index statement 1 reads. Ruling X-12: of the two V12 due indexes the planner used only
+   * this one, so remediation step R5.2 dropped {@code idx_deliveries_due_global} (V21); the
+   * assertion below that no node scans it was green on V18, while it still existed.
+   */
+  private static final Set<String> DUE_INDEXES = Set.of("idx_deliveries_endpoint_due");
+
+  private static final String DROPPED_GLOBAL_DUE_INDEX = "idx_deliveries_due_global";
   private static final Path PLAN_DIRECTORY = Path.of("build", "reports", "claim-plan");
 
   // ==================== PLAN SHAPE TESTS ====================
@@ -80,6 +87,8 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
     assertThat(explain.path("Plan").path("Actual Rows").asDouble()).isEqualTo(16.0);
     assertThat(nodes).anyMatch(this::isDueIndexScan);
+    assertThat(nodes)
+        .noneMatch(n -> n.path("Index Name").asString().equals(DROPPED_GLOBAL_DUE_INDEX));
     assertNoSortReadsTheDueSet(nodes);
   }
 

@@ -8,6 +8,7 @@ import com.hookrelay.HookRelayApplication;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.signing.HmacSha256WebhookSigner;
 import com.hookrelay.delivery.signing.WebhookSigner;
+import com.hookrelay.retention.RetentionJob;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractDispatcherEnabledIntegrationTest;
@@ -24,6 +25,8 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
 
 /**
@@ -34,6 +37,13 @@ import org.testcontainers.rabbitmq.RabbitMQContainer;
  * {@code application-test.yml}.
  */
 class DispatcherEnabledContextIntegrationTest extends AbstractDispatcherEnabledIntegrationTest {
+
+  /** The retention loop is the fifth; its first run lies beyond the class's lifetime. */
+  @DynamicPropertySource
+  static void retentionLoop(DynamicPropertyRegistry registry) {
+    registry.add("hookrelay.retention.enabled", () -> "true");
+    registry.add("hookrelay.retention.initial-delay", () -> "1h");
+  }
 
   @Autowired private ConfigurableApplicationContext context;
 
@@ -73,21 +83,23 @@ class DispatcherEnabledContextIntegrationTest extends AbstractDispatcherEnabledI
   // ==================== EXECUTION MODEL TESTS ====================
 
   @Test
-  void givenDispatcherEnabled_whenContextStarts_thenSchedulerHasFourHookrelaySchedThreads()
+  void givenDispatcherEnabled_whenContextStarts_thenSchedulerHasFiveHookrelaySchedThreads()
       throws Exception {
-    // Given: four scheduled loops (outbox publisher, dispatch poll, lease recovery, horizon)
+    // Given: five scheduled loops (outbox publisher, dispatch poll, lease recovery, horizon
+    // expiry and, enabled for this class, retention; remediation step R5.2, ruling X-16)
     ThreadPoolTaskScheduler scheduler = context.getBean(ThreadPoolTaskScheduler.class);
 
     // When
     String loopThread = scheduler.submit(() -> Thread.currentThread().getName()).get(5, SECONDS);
 
     // Then
-    assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize()).isEqualTo(4);
+    assertThat(context.getBeansOfType(RetentionJob.class)).hasSize(1);
+    assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize()).isEqualTo(5);
     Poll.untilEquals(
         Duration.ofSeconds(5),
         Duration.ofMillis(50),
-        "scheduler threads started for the four loops",
-        4,
+        "scheduler threads started for the five loops",
+        5,
         scheduler::getPoolSize);
     assertThat(scheduler.getThreadNamePrefix()).isEqualTo("hookrelay-sched-");
     assertThat(loopThread).startsWith("hookrelay-sched-");

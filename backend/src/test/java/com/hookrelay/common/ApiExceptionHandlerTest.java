@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import jakarta.validation.Valid;
@@ -97,6 +98,20 @@ class ApiExceptionHandlerTest {
     // Then
     assertProblem(result, 413, "Content Too Large")
         .andExpect(jsonPath("$.detail").value(ThrowingController.PAYLOAD_TOO_LARGE_DETAIL));
+  }
+
+  @Test
+  void givenSubscriptionCapacityException_whenHandled_thenReturns409WithTheLimitOnly()
+      throws Exception {
+    // Given: an endpoint at its subscription limit (audit M-26)
+    String path = "/test/subscription-capacity";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 409, "Conflict")
+        .andExpect(jsonPath("$.detail").value("Endpoint subscription limit of 100 reached"));
   }
 
   @Test
@@ -367,6 +382,11 @@ class ApiExceptionHandlerTest {
     @GetMapping("/test/payload-too-large")
     String payloadTooLarge() {
       throw new PayloadTooLargeException(PAYLOAD_TOO_LARGE_DETAIL);
+    }
+
+    @GetMapping("/test/subscription-capacity")
+    String subscriptionCapacity() {
+      throw new SubscriptionCapacityException(100);
     }
 
     @GetMapping("/test/ssrf")
