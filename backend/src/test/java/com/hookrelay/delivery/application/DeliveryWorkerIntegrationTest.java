@@ -674,9 +674,10 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   /**
-   * Seeds and claims a replayed delivery: cycle 0 dead-lettered after 10 attempts, cycle 1 just
-   * started by a replay with no attempt yet ({@code attempt_count=10, cycle_number=1,
-   * cycle_attempt_count=0}) and its deadline {@code horizon} ahead.
+   * Seeds and claims a replayed delivery: cycle 0 dead-lettered after exhausting its budget of 10
+   * attempts, cycle 1 just started by a replay with a budget of 8 and no attempt yet ({@code
+   * attempt_count=10, cycle_number=1, cycle_attempt_count=0}) and its deadline {@code horizon}
+   * ahead.
    */
   private Delivery createReplayedDeliveryAndClaim(Duration horizon) {
     UUID deliveryId = UUID.randomUUID();
@@ -707,7 +708,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
           INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
             policy_version,max_attempts,terminal_status,terminal_at)
           VALUES (?,?,0,clock_timestamp()-interval '30 hours',clock_timestamp()-interval '6 hours',
-            'v1',8,'DEAD_LETTERED',clock_timestamp()-interval '6 hours')
+            'v1',10,'DEAD_LETTERED',clock_timestamp()-interval '6 hours')
           """,
           project,
           deliveryId);
