@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -11,6 +12,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.zaxxer.hikari.HikariDataSource;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
@@ -312,6 +314,30 @@ class DeliveryTimingInvariantsTest {
               .contains("PT5S floor")
               .contains("spring.datasource.hikari.connection-timeout")
               .contains("hookrelay.delivery.dispatcher.lease-duration");
+        });
+  }
+
+  @Test
+  void givenUnwrapFails_whenConnectionTimeout_thenZeroWithOneWarningNamingTheCause()
+      throws Exception {
+    // Given: a proxy that claims to wrap a Hikari pool but fails to unwrap it (PR #26 review 3)
+    DataSource failing = mock(DataSource.class);
+    when(failing.isWrapperFor(HikariDataSource.class)).thenReturn(true);
+    when(failing.unwrap(HikariDataSource.class)).thenThrow(new SQLException("proxy closed"));
+
+    // When
+    Duration timeout = DeliveryTimingInvariants.connectionTimeout(failing);
+
+    // Then: the floor applies and exactly one WARN explains why
+    assertThat(timeout).isZero();
+    assertThat(logs.list)
+        .singleElement()
+        .satisfies(event -> {
+          assertThat(event.getLevel()).isEqualTo(Level.WARN);
+          assertThat(event.getFormattedMessage())
+              .contains("could not be unwrapped to a HikariDataSource (SQLException)")
+              .contains("PT5S floor")
+              .doesNotContain("proxy closed");
         });
   }
 

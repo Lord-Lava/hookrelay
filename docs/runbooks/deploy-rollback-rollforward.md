@@ -368,9 +368,9 @@ the next one starts.
    COMMIT;
    ```
 
-4. Build the index without blocking writes. `RESET` first: `SET lock_timeout` in step 3 applies to
-   the whole session, and a lock timeout inside `CREATE INDEX CONCURRENTLY` leaves an `INVALID`
-   index behind (2 ms measured).
+4. Build the index without blocking writes (2 ms measured for 1,000 endpoints). `RESET` first:
+   `SET lock_timeout` in step 3 applies to the whole session, and a lock timeout inside
+   `CREATE INDEX CONCURRENTLY` leaves an `INVALID` index behind.
 
    ```sql
    RESET lock_timeout;

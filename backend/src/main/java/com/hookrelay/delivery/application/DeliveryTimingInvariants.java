@@ -97,19 +97,27 @@ public class DeliveryTimingInvariants implements InitializingBean {
    * be shorter than the real pool's wait. Called once, when the dispatcher's context starts.
    */
   static Duration connectionTimeout(DataSource dataSource) {
+    SQLException unwrapFailure = null;
     try {
       if (dataSource.isWrapperFor(HikariDataSource.class)) {
         return Duration.ofMillis(dataSource.unwrap(HikariDataSource.class).getConnectionTimeout());
       }
     } catch (SQLException unwrapFailed) {
-      LOG.warn("Could not unwrap the DataSource to a HikariDataSource", unwrapFailed);
+      unwrapFailure = unwrapFailed;
     }
+    String reason =
+        unwrapFailure == null
+            ? "the DataSource is not a HikariDataSource"
+            : "the DataSource could not be unwrapped to a HikariDataSource ("
+                + unwrapFailure.getClass().getSimpleName()
+                + ")";
     LOG.warn(
-        "Delivery preparation margin uses its {} floor: the DataSource is not a HikariDataSource,"
-            + " so spring.datasource.hikari.connection-timeout is unknown. Check that"
+        "Delivery preparation margin uses its {} floor: {}, so"
+            + " spring.datasource.hikari.connection-timeout is unknown. Check that"
             + " hookrelay.delivery.dispatcher.lease-duration covers the attempt budget plus {} x"
             + " the pool's real connection wait",
         MIN_PREPARATION_MARGIN,
+        reason,
         PREPARATION_CONNECTION_WAITS);
     return Duration.ZERO;
   }

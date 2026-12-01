@@ -530,7 +530,7 @@ class SchemaUpgradeIntegrationTest {
   void
       givenIndexOfTheV16NameWithAnotherDefinition_whenMigratingToLatest_thenV16FailsNamingTheRunbook() {
     // Given: an index named like V16's on the wrong column
-    JdbcTemplate jdbc = v14Database("v15badindex");
+    JdbcTemplate jdbc = v14Database("v16badindex");
     jdbc.execute(
         "CREATE INDEX idx_endpoints_url_changed_at ON endpoints (updated_at) WHERE deleted_at IS NULL");
 
@@ -547,7 +547,7 @@ class SchemaUpgradeIntegrationTest {
   @Test
   void givenUrlChangedAtColumnOfAnotherType_whenMigratingToLatest_thenV16FailsNamingTheRunbook() {
     // Given: a column named like V16's but nullable and without the default
-    JdbcTemplate jdbc = v14Database("v15badcolumn");
+    JdbcTemplate jdbc = v14Database("v16badcolumn");
     jdbc.execute("ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ");
 
     // When / Then
