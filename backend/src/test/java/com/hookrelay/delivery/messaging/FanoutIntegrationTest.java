@@ -324,6 +324,54 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
+  void givenVersionTwoNotification_whenProcess_thenFanoutUsesDatabaseTypeAndCreatedAt() {
+    // Given: an ingested event, one subscribed endpoint, and the thin envelope Release B will
+    // publish ({schemaVersion, eventId, projectId, outboxId}; no type, time or data)
+    UUID event = event();
+    UUID subscribed = endpoint(project, "test.created", true, false);
+    endpoint(project, "test.other", true, false);
+    Map<String, Object> stored =
+        jdbc.queryForMap(
+            """
+            SELECT o.id AS outbox_id, e.event_type, e.created_at
+            FROM outbox_messages o JOIN events e ON e.project_id = o.project_id AND e.id = o.aggregate_id
+            WHERE o.project_id=? AND o.aggregate_id=?
+            """,
+            project,
+            event);
+    UUID outboxId = (UUID) stored.get("outbox_id");
+    var thin = mapper.createObjectNode();
+    thin.put("schemaVersion", 2);
+    thin.put("eventId", event.toString());
+    thin.put("projectId", project.toString());
+    thin.put("outboxId", outboxId.toString());
+    var props = new MessageProperties();
+    props.setContentType("application/json");
+    props.setMessageId(outboxId.toString());
+    start();
+
+    // When: it travels through the broker to the consumer
+    send(new Message(mapper.writeValueAsBytes(thin), props));
+    processed(1);
+
+    // Then: fan-out matched subscriptions and froze the body with the database's type and time
+    assertThat(outcomes("created")).isEqualTo(1);
+    assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isZero();
+    assertThat(
+            jdbc.queryForList(
+                "SELECT endpoint_id FROM deliveries WHERE project_id=? AND event_id=?",
+                UUID.class,
+                project,
+                event))
+        .containsExactly(subscribed);
+    var body = mapper.readTree(fanouts.find(project, event).orElseThrow().body());
+    assertThat(body.path("eventType").asString()).isEqualTo(stored.get("event_type"));
+    assertThat(Instant.parse(body.path("createdAt").asString()))
+        .isEqualTo(((Timestamp) stored.get("created_at")).toInstant());
+    assertThat(body.path("data").path("trusted").asBoolean()).isTrue();
+  }
+
+  @Test
   void givenFanout_whenCyclesInspected_thenPolicyVersionV2AndMaxAttemptsFromProvider() {
     // Given: one subscribed endpoint, fan-out through the broker consumer
     UUID event = event();

@@ -108,14 +108,29 @@ hookrelay:
     requests: 10
     window-seconds: 60
   outbox:
+    # OutboxProperties (ADR-021); the values below are the record defaults. An invalid value or an
+    # unknown key under hookrelay.outbox fails startup, also when the publisher is disabled.
     enabled: true
     # Scheduled publisher polling. Disable only in tests that invoke the publisher directly.
     scheduling-enabled: true
+    # Pause between two polls, in milliseconds. One poll publishes batch after batch without
+    # pausing while every batch comes back full, at most max-batches-per-poll batches.
     poll-interval: 1000
+    # Rows one claim leases and one batch publishes on one channel (1 to 500).
     batch-size: 25
+    # Most batches per poll (1 to 100); a poll handles at most batch-size x max-batches-per-poll
+    # rows (500 here). A poll also stops after a batch that published nothing or failed to send.
+    max-batches-per-poll: 20
+    # Lease of a claimed row (at most 3600); must exceed confirm-timeout-seconds + 5 so a batch
+    # always ends within its lease. Rows of a crashed publisher are reclaimed after it expires.
     lease-seconds: 30
+    # The one deadline a batch waits for all of its publisher confirms (1 to 300 s).
     confirm-timeout-seconds: 5
+    # Cap of the exponential retry delay after a failed publish (1 to 3600 s).
     max-publish-backoff-seconds: 60
+    # Least time between two samples of the hookrelay.outbox.backlog and
+    # hookrelay.outbox.oldest_pending_age_seconds gauges, taken at the end of a poll.
+    metrics-sample-interval: 10s
   delivery:
     dispatcher:
       # DeliveryDispatcherProperties; the values below are the record defaults.

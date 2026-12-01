@@ -73,8 +73,11 @@ public class EventFanoutService {
       if (events.isEmpty())
         throw new RejectedNotification(RejectedNotification.Reason.UNKNOWN_IDENTITY);
       var event = events.getFirst();
-      if (!event.type().equals(notification.eventType())
-          || !event.createdAt().equals(notification.createdAt()))
+      // A version 2 (thin) envelope carries identity only; the matched outbox row above is the
+      // authoritative check, and type and time come from the database below in every case.
+      if (notification.carriesMetadata()
+          && (!event.type().equals(notification.eventType())
+              || !event.createdAt().equals(notification.createdAt())))
         throw new RejectedNotification(RejectedNotification.Reason.METADATA_MISMATCH);
       if (fanouts.find(notification.projectId(), notification.eventId()).isPresent())
         return Result.DUPLICATE;

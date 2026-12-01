@@ -11,12 +11,16 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.jdbc.UncategorizedSQLException;
 import tools.jackson.databind.json.JsonMapper;
 
 class EventNotificationParserTest {
+  private static final String EVENT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  private static final String PROJECT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   private final EventNotificationParser parser =
       new EventNotificationParser(JsonMapper.builder().build());
   private final String body =
@@ -87,6 +91,134 @@ class EventNotificationParserTest {
             parser.parse(
                 new Message(new byte[1024 * 1024 + 1], message(body).getMessageProperties())))
         .hasMessage("TOO_LARGE");
+  }
+
+  // ==================== ENVELOPE VERSION TESTS (ADR-021) ====================
+
+  @Test
+  void givenLegacyFiveFieldEnvelope_whenParse_thenSchemaVersionOne() {
+    // Given: the body the current producer writes, without schemaVersion
+    var input = message(body);
+
+    // When
+    var parsed = parser.parse(input);
+
+    // Then
+    assertThat(parsed.schemaVersion()).isEqualTo(1);
+    assertThat(parsed.carriesMetadata()).isTrue();
+    assertThat(parsed.outboxId().toString()).isEqualTo(input.getMessageProperties().getMessageId());
+    assertThat(parsed.projectId()).isEqualTo(UUID.fromString(PROJECT));
+    assertThat(parsed.eventId()).isEqualTo(UUID.fromString(EVENT));
+    assertThat(parsed.eventType()).isEqualTo("test.created");
+    assertThat(parsed.createdAt()).isEqualTo(Instant.parse("2026-11-20T00:00:00Z"));
+  }
+
+  @Test
+  void givenVersionOneEnvelopeWithSchemaVersion_whenParse_thenAccepted() {
+    // Given
+    var input = message(body.replace("{\"eventId\"", "{\"schemaVersion\":1,\"eventId\""));
+
+    // When
+    var parsed = parser.parse(input);
+
+    // Then
+    assertThat(parsed.schemaVersion()).isEqualTo(1);
+    assertThat(parsed.eventType()).isEqualTo("test.created");
+    assertThat(parsed.createdAt()).isEqualTo(Instant.parse("2026-11-20T00:00:00Z"));
+  }
+
+  @Test
+  void givenVersionTwoThinEnvelope_whenParse_thenAcceptedWithoutTypeAndCreatedAt() {
+    // Given
+    UUID outboxId = UUID.randomUUID();
+    var input = message(thin(outboxId), outboxId);
+
+    // When
+    var parsed = parser.parse(input);
+
+    // Then
+    assertThat(parsed.schemaVersion()).isEqualTo(2);
+    assertThat(parsed.carriesMetadata()).isFalse();
+    assertThat(parsed.outboxId()).isEqualTo(outboxId);
+    assertThat(parsed.projectId()).isEqualTo(UUID.fromString(PROJECT));
+    assertThat(parsed.eventId()).isEqualTo(UUID.fromString(EVENT));
+    assertThat(parsed.eventType()).isNull();
+    assertThat(parsed.createdAt()).isNull();
+  }
+
+  @Test
+  void givenVersionTwoEnvelopeWithForeignOutboxId_whenParse_thenMalformed() {
+    // Given: the body names another outbox row than the AMQP message ID
+    UUID messageId = UUID.randomUUID();
+    var input = message(thin(UUID.randomUUID()), messageId);
+
+    // When / Then
+    assertThatThrownBy(() -> parser.parse(input))
+        .isInstanceOf(RejectedNotification.class)
+        .hasMessage("MALFORMED");
+  }
+
+  @ParameterizedTest(name = "{displayName} [{0}]")
+  @ValueSource(strings = {"0", "3", "-1", "99", "2147483648", "99999999999999999999"})
+  void givenUnknownSchemaVersion_whenParse_thenUnsupportedSchemaVersion(String version) {
+    // Given: an integer version this build does not know, whatever the rest of the body holds
+    var input = message("{\"schemaVersion\":" + version + ",\"anything\":{\"new\":true}}");
+
+    // When / Then
+    assertThatThrownBy(() -> parser.parse(input))
+        .isInstanceOf(RejectedNotification.class)
+        .hasMessage("UNSUPPORTED_SCHEMA_VERSION")
+        .satisfies(rejected ->
+            assertThat(((RejectedNotification) rejected).reason())
+                .isEqualTo(RejectedNotification.Reason.UNSUPPORTED_SCHEMA_VERSION));
+  }
+
+  @ParameterizedTest(name = "{displayName} [{0}]")
+  @ValueSource(strings = {"\"2\"", "2.0", "1.5", "null", "true", "{}"})
+  void givenNonIntegerSchemaVersion_whenParse_thenMalformed(String version) {
+    // Given
+    UUID outboxId = UUID.randomUUID();
+    var input =
+        message(
+            thin(outboxId).replace("\"schemaVersion\":2", "\"schemaVersion\":" + version),
+            outboxId);
+
+    // When / Then
+    assertThatThrownBy(() -> parser.parse(input))
+        .isInstanceOf(RejectedNotification.class)
+        .hasMessage("MALFORMED");
+  }
+
+  @ParameterizedTest(name = "{displayName} [{0}]")
+  @ValueSource(
+      strings = {
+        "{\"schemaVersion\":2,\"eventId\":\"%2$s\",\"projectId\":\"%3$s\"}",
+        "{\"schemaVersion\":2,\"eventId\":\"%2$s\",\"projectId\":\"%3$s\",\"outboxId\":\"%1$s\",\"data\":{}}",
+        "{\"schemaVersion\":2,\"eventId\":\"%2$s\",\"projectId\":\"%3$s\",\"outboxId\":\"%1$s\",\"eventType\":\"test.created\"}",
+        "{\"schemaVersion\":2,\"eventId\":\"%2$s\",\"projectId\":\"%3$s\",\"outboxId\":\"%1$S\"}",
+        "{\"schemaVersion\":1,\"eventId\":\"%2$s\",\"projectId\":\"%3$s\",\"outboxId\":\"%1$s\"}",
+        "{\"schemaVersion\":1,\"eventId\":\"%2$s\",\"projectId\":\"%3$s\",\"eventType\":\"t\",\"createdAt\":\"2026-11-20T00:00:00Z\"}"
+      })
+  void givenEnvelopeNotMatchingItsVersionShape_whenParse_thenMalformed(String template) {
+    // Given
+    UUID outboxId = UUID.randomUUID();
+    var input = message(template.formatted(outboxId, EVENT, PROJECT), outboxId);
+
+    // When / Then
+    assertThatThrownBy(() -> parser.parse(input))
+        .isInstanceOf(RejectedNotification.class)
+        .hasMessage("MALFORMED");
+  }
+
+  private static String thin(UUID outboxId) {
+    return "{\"schemaVersion\":2,\"eventId\":\"%s\",\"projectId\":\"%s\",\"outboxId\":\"%s\"}"
+        .formatted(EVENT, PROJECT, outboxId);
+  }
+
+  private Message message(String json, UUID messageId) {
+    var input = message(json);
+    input.getMessageProperties().setMessageId(messageId.toString());
+    return input;
   }
 
   @Test

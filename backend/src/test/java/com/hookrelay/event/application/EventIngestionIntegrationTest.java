@@ -139,6 +139,31 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
 
     @Test
+    void givenIngestedEvent_whenOutboxRowWritten_thenPayloadHasNoSchemaVersion() throws Exception {
+      // Given: an accepted event (envelope Release A: the producer still writes the legacy body)
+      EventIngestionService.AcceptedEvent accepted =
+          eventIngestionService.accept(
+              projectId,
+              buildRequest("payment.succeeded", new PaymentPayload("pay_456", 1200)),
+              null);
+
+      // When
+      String payload =
+          jdbcTemplate.queryForObject(
+              "SELECT payload::text FROM outbox_messages WHERE project_id = ? AND aggregate_id = ?",
+              String.class,
+              projectId,
+              accepted.eventId());
+
+      // Then: exactly the five legacy fields, no schemaVersion (added by remediation step R5.1b)
+      JsonNode envelope = objectMapper.readTree(payload);
+      assertThat(envelope.has("schemaVersion")).isFalse();
+      assertThat(envelope.propertyNames())
+          .containsExactlyInAnyOrder("eventId", "projectId", "eventType", "createdAt", "data");
+      assertThat(envelope.path("eventId").asString()).isEqualTo(accepted.eventId().toString());
+    }
+
+    @Test
     void rejectsRevokedApiKey() {
       ApiKeyAuthService auth = new ApiKeyAuthService(jdbcTemplate);
       assertThat(auth.authenticate(TEST_API_KEY)).isPresent();

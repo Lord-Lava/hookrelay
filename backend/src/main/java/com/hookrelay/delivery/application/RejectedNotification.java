@@ -9,7 +9,9 @@ public class RejectedNotification extends RuntimeException {
     TOO_LARGE,
     UNKNOWN_IDENTITY,
     METADATA_MISMATCH,
-    HISTORICAL_EVENT
+    HISTORICAL_EVENT,
+    /** A {@code schemaVersion} this build does not know (ADR-021); a newer producer sent it. */
+    UNSUPPORTED_SCHEMA_VERSION
   }
 
   private final Reason reason;

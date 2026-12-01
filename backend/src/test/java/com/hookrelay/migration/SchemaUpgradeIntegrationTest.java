@@ -38,7 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 16;
+  private static final int LATEST_VERSION = 17;
 
   @Test
   void upgradesV4WithoutLosingAuditHistoryOrEnablingUnsignedEndpoints() {
@@ -790,6 +790,73 @@ class SchemaUpgradeIntegrationTest {
 
   /** The ids of a delivery seeded by {@link #seedQueuedDelivery}. */
   private record QueuedDelivery(UUID project, UUID endpoint, UUID delivery) {}
+
+  @Test
+  void givenV4Database_whenMigratedToLatest_thenOutboxBatchIndexesExist() {
+    // Given: a V4 database with a pending and an in-flight outbox row
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev17");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("4").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          locked_by,locked_until)
+        VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PENDING',NULL,NULL),
+               (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','IN_FLIGHT','old-owner',
+                now() + interval '30 seconds')
+        """,
+        project,
+        project);
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: both batch indexes exist with their partial predicates
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'outbox_messages'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "idx_outbox_pending_due",
+            def ->
+                assertThat(def)
+                    .contains("(available_at, created_at)")
+                    .endsWith("WHERE ((status)::text = 'PENDING'::text)"))
+        .hasEntrySatisfying(
+            "idx_outbox_inflight_expiry",
+            def ->
+                assertThat(def)
+                    .contains("(locked_until)")
+                    .endsWith("WHERE ((status)::text = 'IN_FLIGHT'::text)"));
+    // Then: Release A keeps the previous claim index for a rollback (dropped by R5.1b)
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "idx_outbox_claimable",
+            def -> assertThat(def).contains("(status, available_at, created_at)"));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM outbox_messages WHERE project_id=?", Integer.class, project))
+        .isEqualTo(2);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+  }
 
   @Test
   void givenLatestSchema_whenSigningSecretFormatWritten_thenDefaultsToOneAndOnlyAcceptsOneOrTwo() {
