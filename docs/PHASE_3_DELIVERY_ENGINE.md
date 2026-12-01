@@ -721,7 +721,8 @@ unless:
    its attempt within its lease. The attempt budget is `connect-timeout + handshake-timeout +
    total-timeout + 5 s` (3 + 3 + 10 + 5 = 21 s by default). The preparation margin is the larger
    of 5 s and 4 x `spring.datasource.hikari.connection-timeout` (8 s with the default 2 s), read
-   from the running Hikari pool: the worker takes a pooled connection four times between the claim
+   from the running Hikari pool, also behind a JDBC wrapper (another pool gets the 5 s floor and a
+   WARN at startup): the worker takes a pooled connection four times between the claim
    and the start of the attempt, and each wait may last up to that timeout and still succeed. The
    shortest accepted lease is therefore 29 s by default; the default 60 s leaves 31 s. At run time
    an attempt starts only while at least the attempt budget of its lease remains (ADR-017

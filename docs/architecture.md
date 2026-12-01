@@ -678,9 +678,10 @@ unbox a missing counter, and shutdown interrupted in-flight attempts.
    claims with a 21 s lease had 20,951 to 20,986 ms left and no webhook was ever sent. The rule is
    now `attempt budget + preparation margin <= lease-duration`
    (`DeliveryTimingInvariants.minimumLease`). The margin is the larger of 5 s and 4 x
-   `spring.datasource.hikari.connection-timeout`, read from the running Hikari pool (the floor
-   alone for another pool): the worker takes a pooled connection four times between the claim and
-   the check (delivery read, body read, endpoint read, the `startAttempt` transaction), and each
+   `spring.datasource.hikari.connection-timeout`, read from the running Hikari pool, also behind a
+   JDBC wrapper (the floor alone for another pool, logged at WARN at startup): the worker takes a
+   pooled connection four times between the claim and the check (delivery read, body read,
+   endpoint read, the `startAttempt` transaction), and each
    wait can last up to the timeout and still succeed; the 5 s floor covers decryption, signing,
    task hand-off and a JVM pause. The defaults need 21 s + 8 s = 29 s, and the default lease of
    60 s leaves 31 s. A hand-back is now due 5 s later (`DeliveryStore.LEASE_BUDGET_HAND_BACK_DELAY`,
