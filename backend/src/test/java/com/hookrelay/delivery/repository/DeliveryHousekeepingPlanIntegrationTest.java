@@ -53,6 +53,19 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
   private static final int RECENTLY_EDITED_ENDPOINTS = 10;
   private static final int SWEEP_ENDPOINTS_IN_WINDOW = 310;
   private static final int SWEEP_QUEUED_LEFT_ENDPOINTS = 10;
+
+  /**
+   * The reconciliation workload's fixed status mix per endpoint (100 deliveries each, assigned by
+   * event order, not at random): 50 DELIVERED, 30 PENDING, 15 RETRY_SCHEDULED, 5 IN_PROGRESS.
+   */
+  private static final int QUEUED_PER_ENDPOINT = 45;
+
+  private static final int NON_TERMINAL_PER_ENDPOINT = 50;
+
+  /** Half of each recently edited endpoint's non-terminal deliveries keep the old URL. */
+  private static final int STALE_DELIVERIES =
+      RECENTLY_EDITED_ENDPOINTS * NON_TERMINAL_PER_ENDPOINT / 2;
+
   private static final Path PLAN_DIRECTORY = Path.of("build", "reports", "housekeeping-plan");
 
   // ==================== PLAN SHAPE TESTS ====================
@@ -66,7 +79,8 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
     seedQueuedInsideDeadline();
 
     // When
-    String planJson = explainExpireHorizons(planCacheMode);
+    ExplainedExpiry explained = explainExpireHorizons(planCacheMode);
+    String planJson = explained.planJson();
 
     // Then
     JsonNode explain = JsonMapper.builder().build().readTree(planJson).get(0);
@@ -86,9 +100,24 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
             assertThat(node.path("Rows Removed by Filter").asDouble())
                 .as("rows discarded by %s", node.path("Node Type").asString())
                 .isLessThan(QUEUED_ROWS / 10.0));
+    // Then: the executed statement expired nothing. EXPLAIN ANALYZE runs the UPDATE, so this is
+    // read from the plan and inside its transaction, before the rollback restores the fixture.
+    assertThat(nodes)
+        .filteredOn(node ->
+            node.path("Node Type").asString().equals("ModifyTable")
+                && node.path("Relation Name").asString().equals("deliveries"))
+        .singleElement()
+        .satisfies(update -> {
+          assertThat(update.path("Operation").asString()).isEqualTo("Update");
+          assertThat(update.path("Actual Rows").asDouble()).as("deliveries expired").isZero();
+        });
+    assertThat(explained.pendingBeforeRollback())
+        .as("PENDING deliveries inside the explained transaction")
+        .isEqualTo(QUEUED_ROWS);
     assertThat(
             jdbc.queryForObject(
                 "SELECT count(*) FROM deliveries WHERE status='PENDING'", Integer.class))
+        .as("fixture unchanged after the rollback")
         .isEqualTo(QUEUED_ROWS);
   }
 
@@ -114,7 +143,7 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
     List<JsonNode> nodes = new ArrayList<>();
     collect(explain.path("Plan"), nodes);
 
-    assertThat(stale).isPositive();
+    assertThat(stale).isEqualTo(STALE_DELIVERIES);
     assertThat(nodes)
         .as("endpoints read with the updated_at filter")
         .anySatisfy(node -> {
@@ -177,7 +206,10 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
     List<JsonNode> nodes = new ArrayList<>();
     collect(explain.path("Plan"), nodes);
 
-    assertThat(queuedLeft).isPositive().isLessThan(500);
+    // Exactly ten endpoints' queued rows, which fit in one batch of 500
+    assertThat(queuedLeft)
+        .isEqualTo(SWEEP_QUEUED_LEFT_ENDPOINTS * QUEUED_PER_ENDPOINT)
+        .isLessThan(500);
     assertThat(nodes)
         .as("endpoints read with the deleted_at filter")
         .anySatisfy(node -> {
@@ -255,10 +287,12 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
   }
 
   /**
-   * 100,000 deliveries on 1,000 endpoints of four projects (250 endpoints and 100 events each):
-   * about half {@code DELIVERED}, the rest {@code PENDING}, {@code RETRY_SCHEDULED} or {@code
-   * IN_PROGRESS}. Every endpoint was last edited three days ago except ten, whose URL changed a
-   * minute ago; about half of those ten endpoints' non-terminal deliveries still carry the old URL.
+   * 100,000 deliveries on 1,000 endpoints of four projects (250 endpoints and 100 events each).
+   * Each endpoint's deliveries get a fixed status mix by event order: 50 {@code DELIVERED}, 30
+   * {@code PENDING}, 15 {@code RETRY_SCHEDULED} and 5 {@code IN_PROGRESS}. Every endpoint was last
+   * edited three days ago except ten, whose URL changed a minute ago; exactly half of those ten
+   * endpoints' non-terminal deliveries (every second one by event order) still carry the old URL.
+   * The counts are deterministic, so the gates' fixture assertions are exact.
    *
    * @return the number of stale non-terminal deliveries
    */
@@ -300,13 +334,14 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
             clock_timestamp() - interval '1 hour', clock_timestamp() + interval '23 hours', 'v1', 8,
             CASE WHEN s.status = 'DELIVERED' THEN clock_timestamp() END
           FROM (
-            SELECT ev.project_id, ev.id AS event_id, en.id AS endpoint_id, en.url, random() AS r
+            SELECT ev.project_id, ev.id AS event_id, en.id AS endpoint_id, en.url,
+              row_number() OVER (PARTITION BY en.id ORDER BY ev.id) % 20 AS bucket
             FROM events ev JOIN endpoints en ON en.project_id = ev.project_id
             WHERE ev.event_type = 'plan.reconcile'
           ) x
           CROSS JOIN LATERAL (
-            SELECT CASE WHEN x.r < 0.5 THEN 'DELIVERED' WHEN x.r < 0.8 THEN 'PENDING'
-                        WHEN x.r < 0.95 THEN 'RETRY_SCHEDULED' ELSE 'IN_PROGRESS' END AS status
+            SELECT CASE WHEN x.bucket < 10 THEN 'DELIVERED' WHEN x.bucket < 16 THEN 'PENDING'
+                        WHEN x.bucket < 19 THEN 'RETRY_SCHEDULED' ELSE 'IN_PROGRESS' END AS status
           ) s
           """);
       jdbc.update(
@@ -325,10 +360,17 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
           RECENTLY_EDITED_ENDPOINTS);
       jdbc.update(
           """
+          WITH ranked AS (
+            SELECT d.project_id, d.id,
+              row_number() OVER (PARTITION BY d.endpoint_id ORDER BY d.event_id) AS n
+            FROM deliveries d JOIN endpoints e
+              ON e.project_id = d.project_id AND e.id = d.endpoint_id
+            WHERE e.url LIKE '%-moved' AND d.status IN ('PENDING','RETRY_SCHEDULED','IN_PROGRESS')
+          )
           UPDATE deliveries d SET destination_url = e.url
-          FROM endpoints e
-          WHERE e.project_id = d.project_id AND e.id = d.endpoint_id AND e.url LIKE '%-moved'
-            AND d.status IN ('PENDING','RETRY_SCHEDULED','IN_PROGRESS') AND random() < 0.5
+          FROM ranked r, endpoints e
+          WHERE d.project_id = r.project_id AND d.id = r.id AND r.n % 2 = 0
+            AND e.project_id = d.project_id AND e.id = d.endpoint_id
           """);
     });
     jdbc.execute("ANALYZE deliveries, endpoints, delivery_cycles");
@@ -344,10 +386,10 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
   }
 
   /**
-   * 100,000 deliveries on 1,000 endpoints of four projects (250 endpoints and 100 events each),
-   * about half {@code DELIVERED} and the rest {@code PENDING}, {@code RETRY_SCHEDULED} or {@code
-   * IN_PROGRESS}. Then 300 endpoints are deleted three days ago with their queued rows cancelled,
-   * 10 a minute ago with their queued rows left queued, and 100 eight days ago.
+   * The reconciliation workload ({@link #seedReconcileWorkload()}: 100,000 deliveries on 1,000
+   * endpoints, 45 of each endpoint's deliveries queued). Then 300 endpoints are deleted three days
+   * ago with their queued rows cancelled, 10 a minute ago with their queued rows left queued, and
+   * 100 eight days ago.
    *
    * @return the number of queued deliveries of the ten recently deleted endpoints
    */
@@ -429,9 +471,9 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
   /**
    * Prepares the expiry statement as the store issues it (its one JDBC placeholder becomes {@code
    * $1}) and explains one execution with a batch of 500 under {@code planCacheMode}, inside a
-   * transaction that is rolled back.
+   * transaction that is rolled back; the {@code PENDING} count is read in that transaction first.
    */
-  private String explainExpireHorizons(String planCacheMode) throws SQLException {
+  private ExplainedExpiry explainExpireHorizons(String planCacheMode) throws SQLException {
     String prepared = DeliveryStore.EXPIRE_HORIZONS.replaceFirst("\\?", "\\$1");
     assertThat(prepared).doesNotContain("?");
     try (Connection connection = source.getConnection();
@@ -440,17 +482,29 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
       try {
         statement.execute("PREPARE expire_horizons(integer) AS " + prepared);
         statement.execute("SET LOCAL plan_cache_mode = " + planCacheMode);
+        String planJson;
         try (ResultSet plan =
             statement.executeQuery(
                 "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE expire_horizons(500)")) {
           assertThat(plan.next()).isTrue();
-          return plan.getString(1);
+          planJson = plan.getString(1);
+        }
+        try (ResultSet pending =
+            statement.executeQuery("SELECT count(*) FROM deliveries WHERE status='PENDING'")) {
+          assertThat(pending.next()).isTrue();
+          return new ExplainedExpiry(planJson, pending.getInt(1));
         }
       } finally {
         connection.rollback();
       }
     }
   }
+
+  /**
+   * The expiry plan and the {@code PENDING} count read in the explained transaction, after the
+   * statement ran and before the rollback.
+   */
+  private record ExplainedExpiry(String planJson, int pendingBeforeRollback) {}
 
   private static void collect(JsonNode node, List<JsonNode> nodes) {
     nodes.add(node);
