@@ -38,6 +38,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -61,11 +63,18 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>Each scenario seeds its own project and uses its own receiver path with a path script, so the
  * scenarios cannot answer each other's requests. All waiting is bounded polling ({@link Poll}).
+ *
+ * <p>The retry scenario controls when its retry becomes due: this class's retry schedule has one
+ * step of {@value #RETRY_STEP_MINUTES} minutes, so a failed attempt stays {@code RETRY_SCHEDULED}
+ * while the test reads it, and the test then moves {@code next_attempt_at} to the database's now.
+ * The dispatcher claims the retry on its own; only the wait is shortened.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Tag(Tags.E2E)
 class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrationTest {
 
+  private static final long RETRY_STEP_MINUTES = 30;
+  private static final Duration RETRY_STEP = Duration.ofMinutes(RETRY_STEP_MINUTES);
   private static final Duration DELIVERY_TIMEOUT = Duration.ofSeconds(30);
   private static final Duration POLL_INTERVAL = Duration.ofMillis(200);
   private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(15);
@@ -78,6 +87,11 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
   private static final String STANDARD_SECRET_MATERIAL = "^[A-Za-z0-9+/]{43}=$";
   private static final String ORDER_DATA = "{\"amount\":\"10.00\",\"currency\":\"EUR\"}";
   private static final InetAddress IPV4_LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
+
+  @DynamicPropertySource
+  static void retryStepFlavour(DynamicPropertyRegistry registry) {
+    registry.add("hookrelay.delivery.retry.schedule", () -> RETRY_STEP_MINUTES + "m");
+  }
 
   @LocalServerPort private int port;
   @Autowired private JdbcTemplate jdbc;
@@ -273,22 +287,40 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
     // When
     AcceptedEvent accepted = ingest("order.updated");
 
-    // Then: the first attempt is retryable and the retry is persisted, not slept on
+    // Then: the first attempt is retryable and the retry is persisted, not slept on. The delivery
+    // and its attempts are read in one statement, so they describe one committed state.
     UUID deliveryId = awaitStatus(accepted.eventId(), endpoint.id(), "RETRY_SCHEDULED");
-    Map<String, Object> scheduled = delivery(deliveryId);
-    assertThat(scheduled)
-        .containsEntry("attempt_count", 1)
-        .containsEntry("last_error_code", "HTTP_5XX")
-        .containsEntry("lease_owner", null);
-    assertThat(attempts(deliveryId))
+    List<Map<String, Object>> firstFailure = deliveryWithAttempts(deliveryId);
+    assertThat(firstFailure)
         .singleElement()
-        .satisfies(attempt -> {
-          assertAttempt(attempt, 1, "RETRYABLE_FAILURE", 503, "HTTP_5XX");
-          assertThat(instant(scheduled.get("next_attempt_at")))
-              .isAfter(instant(attempt.get("completed_at")));
+        .satisfies(row -> {
+          assertThat(row)
+              .containsEntry("status", "RETRY_SCHEDULED")
+              .containsEntry("attempt_count", 1)
+              .containsEntry("last_error_code", "HTTP_5XX")
+              .containsEntry("lease_owner", null);
+          assertAttempt(row, 1, "RETRYABLE_FAILURE", 503, "HTTP_5XX");
+          // Equal jitter around the one step, measured from the attempt's completion (+/- 5 s)
+          Instant completedAt = instant(row.get("completed_at"));
+          assertThat(instant(row.get("next_attempt_at")))
+              .isBetween(
+                  completedAt.plus(RETRY_STEP.dividedBy(2)).minusSeconds(5),
+                  completedAt.plus(RETRY_STEP.multipliedBy(3).dividedBy(2)).plusSeconds(5));
         });
+    assertThat(requestsTo(path)).as("no retry was sent before it was due").hasSize(1);
 
-    // Then: the scheduled retry delivers (default step 1: 10 s +/- 50 %, so 5-15 s)
+    // When: the scheduled retry is made due now
+    int madeDue =
+        jdbc.update(
+            """
+            UPDATE deliveries SET next_attempt_at = clock_timestamp()
+            WHERE project_id=? AND id=? AND status='RETRY_SCHEDULED'
+            """,
+            projectId,
+            deliveryId);
+    assertThat(madeDue).isEqualTo(1);
+
+    // Then: the dispatcher claims the retry and it delivers
     awaitStatus(accepted.eventId(), endpoint.id(), "DELIVERED");
     assertThat(delivery(deliveryId))
         .containsEntry("attempt_count", 2)
@@ -406,6 +438,24 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
         """
         SELECT attempt_number, outcome, http_status, duration_ms, error_code, completed_at
         FROM delivery_attempts WHERE project_id=? AND delivery_id=? ORDER BY attempt_number
+        """,
+        projectId,
+        deliveryId);
+  }
+
+  /**
+   * The delivery joined with each of its attempts (one row per attempt, in attempt order), read in
+   * one statement and therefore from one snapshot.
+   */
+  private List<Map<String, Object>> deliveryWithAttempts(UUID deliveryId) {
+    return jdbc.queryForList(
+        """
+        SELECT d.status, d.attempt_count, d.last_error_code, d.next_attempt_at, d.lease_owner,
+          a.attempt_number, a.outcome, a.http_status, a.duration_ms, a.error_code, a.completed_at
+        FROM deliveries d
+        LEFT JOIN delivery_attempts a ON a.project_id = d.project_id AND a.delivery_id = d.id
+        WHERE d.project_id=? AND d.id=?
+        ORDER BY a.attempt_number
         """,
         projectId,
         deliveryId);

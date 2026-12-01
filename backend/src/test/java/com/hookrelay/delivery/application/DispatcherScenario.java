@@ -147,6 +147,15 @@ final class DispatcherScenario {
         .toInstant();
   }
 
+  Instant nextAttemptAt(UUID projectId, UUID deliveryId) {
+    return jdbc.queryForObject(
+            "SELECT next_attempt_at FROM deliveries WHERE project_id=? AND id=?",
+            OffsetDateTime.class,
+            projectId,
+            deliveryId)
+        .toInstant();
+  }
+
   /** Attempts of the project that were started and not yet finished. */
   int startedAttempts(UUID projectId) {
     return jdbc.queryForObject(

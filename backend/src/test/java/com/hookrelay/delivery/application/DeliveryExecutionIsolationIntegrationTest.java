@@ -62,9 +62,17 @@ class DeliveryExecutionIsolationIntegrationTest extends AbstractDispatcherEnable
   private static final Duration POLL_INTERVAL = Duration.ofMillis(20);
   private static final String WORKER_THREAD_PREFIX = "delivery-worker-";
 
+  /**
+   * One retry step of two minutes, so a recovered lease stays {@code RETRY_SCHEDULED} for at least
+   * a minute (equal jitter) and the recovery assertion cannot miss it however late it polls; the
+   * default first step (5 to 15 s) let the dispatcher claim and deliver it again first.
+   */
+  private static final String RETRY_SCHEDULE = "2m";
+
   @DynamicPropertySource
   static void isolationFlavour(DynamicPropertyRegistry registry) {
     registry.add("hookrelay.delivery.dispatcher.instance-id", () -> INSTANCE_ID);
+    registry.add("hookrelay.delivery.retry.schedule", () -> RETRY_SCHEDULE);
   }
 
   @Autowired private JdbcTemplate jdbc;
@@ -165,6 +173,9 @@ class DeliveryExecutionIsolationIntegrationTest extends AbstractDispatcherEnable
           "RETRY_SCHEDULED",
           () -> scenario.status(tenantC, abandonedLease));
       assertThat(scenario.lastErrorCode(tenantC, abandonedLease)).isEqualTo("LEASE_EXPIRED");
+      assertThat(scenario.nextAttemptAt(tenantC, abandonedLease))
+          .as("the recovered lease waits for its retry step, so the poll above cannot miss it")
+          .isAfter(scenario.databaseNow().plusSeconds(30));
       Duration recoveredAfter =
           Duration.between(abandonedAt, scenario.updatedAt(tenantC, abandonedLease));
       log.info("abandoned lease recovered {} ms after it was seeded", recoveredAfter.toMillis());
