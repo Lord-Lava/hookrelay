@@ -110,25 +110,6 @@ tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
 }
 
-// Test tasks whose filter was narrowed with --tests on the command line. A deliberate, targeted
-// run is expected to execute fewer tests than the floor, so only the floor is waived for it; the
-// skipped/failed gate below still applies. Read from the public StartParameter API.
-val testTasksFilteredOnCommandLine: Set<String> = buildSet {
-    var lastTask: String? = null
-    var nextIsPattern = false
-    gradle.startParameter.taskRequests.flatMap { it.args }.forEach { arg ->
-        when {
-            nextIsPattern -> nextIsPattern = false
-            arg == "--tests" -> {
-                nextIsPattern = true
-                lastTask?.let { add(it.substringAfterLast(':')) }
-            }
-            arg.startsWith("--tests=") -> lastTask?.let { add(it.substringAfterLast(':')) }
-            !arg.startsWith("-") -> lastTask = arg
-        }
-    }
-}
-
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     failOnNoDiscoveredTests = true
@@ -148,7 +129,16 @@ tasks.withType<Test>().configureEach {
         extra.properties["minimumTestCount"] as Int?
             ?: throw GradleException("Test task '$taskName' must declare extra[\"minimumTestCount\"].")
     }
-    val floorWaived = taskName in testTasksFilteredOnCommandLine
+    // A run narrowed with --tests is expected to execute fewer tests than the floor, so only the
+    // floor is waived for it; the skipped/failed gate below still applies. The patterns are read
+    // from the task itself (its filter declares them as the input filter.commandLineIncludePatterns,
+    // read through the public TaskInputs API), after Gradle has resolved the task name, so a full,
+    // qualified or abbreviated name (e2eT) all count. Parsing the raw command line instead missed
+    // abbreviations. Should Gradle ever rename the property, nothing is waived: the gate fails
+    // closed and the floor applies.
+    val commandLineTestPatterns = provider {
+        (inputs.properties["filter.commandLineIncludePatterns"] as? Collection<*>).orEmpty().map { it.toString() }
+    }
     inputs.property("minimumTestCount", minimumTestCount)
     doLast {
         val resultFiles = junitXmlDirectory.get().asFile
@@ -177,6 +167,7 @@ tasks.withType<Test>().configureEach {
             }
         }
         val floor = minimumTestCount.get()
+        val floorWaived = commandLineTestPatterns.get().isNotEmpty()
         logger.lifecycle(
             "$taskName: ran $testCount tests ($skippedCount skipped, $failedCount failed or errored) " +
                 "from ${resultFiles.size} JUnit XML files; floor $floor" +
