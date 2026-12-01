@@ -15,13 +15,16 @@ import com.hookrelay.testsupport.tls.RecordedRequest;
 import com.hookrelay.testsupport.tls.ScriptedResponse;
 import com.hookrelay.testsupport.tls.TestCertificates;
 import com.hookrelay.testsupport.tls.TlsReceiver;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,7 +35,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLServerSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -249,14 +255,25 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
   void givenPathStartingWithDoubleSlash_whenSend_thenRequestTargetIsSentVerbatim()
       throws Exception {
     // Given: as a relative URI reference "//double/hook" would parse as authority "double".
+    // Since JDK 25.0.5 com.sun.net.httpserver answers such a target with 400 before any handler
+    // runs, so this test reads the raw request line from a plain TLS socket instead.
     String target = "//double/hook";
+    try (RawTlsServer server = RawTlsServer.start()) {
+      SsrfSafeWebhookTransport rawTransport =
+          transport(
+              properties(TEST_SSL_BUNDLE),
+              new AdditionalPortPolicy(addressPolicy, server.port()),
+              registrationDns,
+              connectionDns);
+      String url = "https://" + TlsReceiver.HOSTNAME + ":" + server.port() + target;
 
-    // When
-    TransportResult result = transport.send(receiver.deliveryUrl(target), BODY, SIGNING_HEADERS);
+      // When
+      TransportResult result = rawTransport.send(url, BODY, SIGNING_HEADERS);
 
-    // Then
-    assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
-    assertThat(singleRequest().requestTarget()).isEqualTo(target);
+      // Then
+      assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
+      assertThat(server.requestLines()).containsExactly("POST " + target + " HTTP/1.1");
+    }
   }
 
   // ==================== TIMING TESTS ====================
@@ -582,6 +599,107 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
     @Override
     public boolean isPortAllowed(int port) {
       return port == extraPort || delegate.isPortAllowed(port);
+    }
+  }
+
+  /**
+   * TLS listener on 127.0.0.1 presenting the receiver.test certificate that records each raw
+   * request line and answers 200. Unlike {@link TlsReceiver} it does not parse the request target,
+   * so targets the JDK HTTP server rejects still reach the test.
+   */
+  private static final class RawTlsServer implements AutoCloseable {
+
+    private static final int MAX_HEAD_BYTES = 16 * 1024;
+
+    private final SSLServerSocket serverSocket;
+    private final List<String> requestLines = new CopyOnWriteArrayList<>();
+    private final Thread acceptor;
+
+    private RawTlsServer(SSLServerSocket serverSocket) {
+      this.serverSocket = serverSocket;
+      this.acceptor = Thread.ofVirtual().name("raw-tls-acceptor").start(this::acceptForever);
+    }
+
+    static RawTlsServer start() {
+      try {
+        KeyManagerFactory keyManagers =
+            KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keyManagers.init(TestCertificates.receiverKeyStore(), TestCertificates.keyStorePassword());
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keyManagers.getKeyManagers(), null, null);
+        return new RawTlsServer(
+            (SSLServerSocket)
+                context.getServerSocketFactory().createServerSocket(0, 50, IPV4_LOOPBACK));
+      } catch (IOException | GeneralSecurityException exception) {
+        throw new IllegalStateException("Raw TLS server could not start", exception);
+      }
+    }
+
+    int port() {
+      return serverSocket.getLocalPort();
+    }
+
+    List<String> requestLines() {
+      return List.copyOf(requestLines);
+    }
+
+    private void acceptForever() {
+      while (!serverSocket.isClosed()) {
+        try (Socket socket = serverSocket.accept()) {
+          serve(socket);
+        } catch (IOException closedOrBroken) {
+          // close() ends accept(); a broken client connection only ends that exchange.
+        }
+      }
+    }
+
+    private void serve(Socket socket) throws IOException {
+      InputStream in = socket.getInputStream();
+      String head = readHead(in);
+      String[] lines = head.split("\r\n");
+      requestLines.add(lines[0]);
+      in.readNBytes(contentLength(lines));
+      socket
+          .getOutputStream()
+          .write(
+              "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                  .getBytes(StandardCharsets.US_ASCII));
+      socket.getOutputStream().flush();
+    }
+
+    private static String readHead(InputStream in) throws IOException {
+      ByteArrayOutputStream head = new ByteArrayOutputStream();
+      int matched = 0;
+      byte[] terminator = {'\r', '\n', '\r', '\n'};
+      while (matched < terminator.length && head.size() < MAX_HEAD_BYTES) {
+        int next = in.read();
+        if (next < 0) {
+          throw new IOException("Connection closed before the end of the request head");
+        }
+        head.write(next);
+        matched = next == terminator[matched] ? matched + 1 : (next == '\r' ? 1 : 0);
+      }
+      return head.toString(StandardCharsets.ISO_8859_1);
+    }
+
+    private static int contentLength(String[] headLines) {
+      for (String line : headLines) {
+        int colon = line.indexOf(':');
+        if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase("Content-Length")) {
+          return Integer.parseInt(line.substring(colon + 1).trim());
+        }
+      }
+      return 0;
+    }
+
+    @Override
+    public void close() throws IOException {
+      serverSocket.close();
+      try {
+        acceptor.join(Duration.ofSeconds(5));
+      } catch (InterruptedException exception) {
+        Thread.currentThread().interrupt();
+      }
     }
   }
 
