@@ -1514,6 +1514,18 @@ from that host. Parameterising `ProjectRateLimiter` with a table name: deferred 
 harmless to an older build, which has no replay operation, and replayed cycles stay valid. Never
 recreate the project-wide key index in place.
 
+**Migration locks (V14, corrected after the PR #26 review).** The V14 header understates the locks
+its index statements take; the file itself stays unchanged, because applied migrations are
+append-only. Measured on PostgreSQL 18.7: on the plain path, and whenever step 2 of the header's
+procedure (`DROP INDEX CONCURRENTLY uq_delivery_cycle_replay`) is skipped, the in-migration `DROP
+INDEX IF EXISTS` holds ACCESS EXCLUSIVE on `delivery_cycles` until the migration commits, so for
+the whole transactional build of `uq_delivery_cycle_replay_key` reads of `delivery_cycles` block as
+well as writes (the header says reads continue). With both out-of-band steps done, the remaining
+`CREATE UNIQUE INDEX IF NOT EXISTS` is not lock-free either: it still takes a SHARE lock on
+`delivery_cycles` until commit, so writes (fan-out inserting cycle 0, terminal transitions) wait
+while reads continue. On a populated table step 2 is therefore required, not optional. The
+procedure is `docs/runbooks/deploy-rollback-rollforward.md`, section B.
+
 **Verification.** `DeliveryReplayIntegrationTest` (Spring beans on PostgreSQL: the new cycle's
 policy, URL, deadline and reason with history untouched; the retention cap and expiry; the URL
 limit; repeat versus conflict at service and store level; the same key on two deliveries; eight
