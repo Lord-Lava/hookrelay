@@ -23,8 +23,8 @@ import java.time.Instant;
  *     2xx, otherwise {@code HTTP_408}, {@code HTTP_429}, {@code HTTP_5XX}, {@code HTTP_3XX} or
  *     {@code HTTP_4XX} (every other non-2xx status), and {@code RESPONSE_READ_FAILED} when the body
  *     could not be read. For a transport failure: the {@link TransportException#failureCategory()}
- * @param retryAt retry hint parsed from {@code Retry-After} for retryable responses, or {@code
- *     null}
+ * @param retryAt retry hint parsed from {@code Retry-After} for retryable responses (delay-seconds
+ *     counted from the receipt of the response, RFC 9110 section 10.2.3), or {@code null}
  */
 public record TransportResult(
     int statusCode,

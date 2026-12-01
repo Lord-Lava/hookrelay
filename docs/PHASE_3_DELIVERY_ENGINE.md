@@ -103,7 +103,8 @@ marks a delivery delivered.
 
 `Retry-After` is honoured only on retryable responses (408, 429, 5xx). The transport accepts 1 to
 19 ASCII digits of delta-seconds or an RFC 1123 HTTP date; any other value, and any value at or
-before the send instant, is ignored. A hint beyond 24 hours is clamped to 24 hours (a transport
+before the instant the response was received, is ignored. Delta-seconds count from that receipt
+(RFC 9110 section 10.2.3), so a slow response does not shorten the delay the receiver asked for. A hint beyond 24 hours is clamped to 24 hours (a transport
 sanity bound; `RetryScheduler` then shortens it to `max-retry-after`, 1 h by default, section 4).
 Parsing never throws, so the real HTTP status and its error code are always recorded.
 

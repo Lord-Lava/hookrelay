@@ -358,8 +358,10 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
         }
         throw e;
       }
+      // Retry-After delay-seconds count from the receipt of the response (RFC 9110 10.2.3).
+      Instant receivedAt = Instant.now();
       try {
-        return readResponse(response, httpPost, sentAt, startNanos);
+        return readResponse(response, httpPost, sentAt, receivedAt, startNanos);
       } finally {
         closeResponse(response);
       }
@@ -368,9 +370,17 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     }
   }
 
-  /** Builds the result from a received status line; the bounded body read may still be aborted. */
+  /**
+   * Builds the result from a received status line; the bounded body read may still be aborted.
+   * {@code sentAt} is the attempt's start; {@code receivedAt}, when the status line and headers
+   * arrived, anchors a delay-seconds Retry-After.
+   */
   private TransportResult readResponse(
-      CloseableHttpResponse response, HttpPost httpPost, Instant sentAt, long startNanos) {
+      CloseableHttpResponse response,
+      HttpPost httpPost,
+      Instant sentAt,
+      Instant receivedAt,
+      long startNanos) {
     long durationMs = elapsedMillis(startNanos);
     int statusCode = response.getCode();
     AttemptOutcome outcome = outcomeFor(statusCode);
@@ -400,7 +410,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     }
     Instant retryAt =
         outcome == AttemptOutcome.RETRYABLE_FAILURE
-            ? retryAfter(response.getFirstHeader("Retry-After"), sentAt)
+            ? retryAfter(response.getFirstHeader("Retry-After"), receivedAt)
             : null;
     return new TransportResult(
         statusCode, responseBody, sentAt, outcome, durationMs, httpErrorCode(statusCode), retryAt);
@@ -469,12 +479,16 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     return "HTTP_4XX";
   }
 
-  /** Retry hint for a retryable response, or {@code null} without a usable header. */
-  private static Instant retryAfter(Header retryAfterHeader, Instant sentAt) {
+  /**
+   * Retry hint for a retryable response, or {@code null} without a usable header. Delay-seconds
+   * count from {@code receivedAt}, the receipt of the response (RFC 9110 section 10.2.3), so a slow
+   * response does not shorten the receiver's requested delay.
+   */
+  private static Instant retryAfter(Header retryAfterHeader, Instant receivedAt) {
     if (retryAfterHeader == null) {
       return null;
     }
-    return parseRetryAfter(retryAfterHeader.getValue(), sentAt).orElse(null);
+    return parseRetryAfter(retryAfterHeader.getValue(), receivedAt).orElse(null);
   }
 
   /**

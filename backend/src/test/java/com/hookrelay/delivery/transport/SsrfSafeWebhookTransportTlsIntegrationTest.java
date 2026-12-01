@@ -342,16 +342,23 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
   // ==================== RETRY-AFTER TESTS ====================
 
   @Test
-  void givenRetryAfterSeconds_whenSend_thenRetryAtIsSentAtPlusSeconds() throws Exception {
-    // Given
-    receiver.script().enqueue(ScriptedResponse.retryAfterSeconds(120));
+  void givenRetryAfterSecondsAfterSlowHeaders_whenSend_thenRetryAtCountsFromResponseReceipt()
+      throws Exception {
+    // Given: the receiver answers 503 with Retry-After: 120 only after a 2 s header delay
+    Duration headerDelay = Duration.ofSeconds(2);
+    receiver.script().enqueue(ScriptedResponse.retryAfterSeconds(120).withHeaderDelay(headerDelay));
 
     // When
     TransportResult result = transport.send(receiver.deliveryUrl(HOOK_PATH), BODY, SIGNING_HEADERS);
 
-    // Then
+    // Then: delay-seconds count from when the response was received (RFC 9110 section 10.2.3),
+    // not from when the request was sent, so the hint is not shortened by the request's duration
     assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
-    assertThat(result.retryAt()).isEqualTo(result.sentAt().plusSeconds(120));
+    assertThat(result.durationMs()).isGreaterThanOrEqualTo(headerDelay.toMillis());
+    assertThat(result.retryAt())
+        .isBetween(
+            result.sentAt().plusSeconds(120).plus(headerDelay),
+            result.sentAt().plusSeconds(120).plusMillis(result.durationMs() + 1000));
   }
 
   @Test
@@ -398,7 +405,10 @@ class SsrfSafeWebhookTransportTlsIntegrationTest {
     assertThat(result.statusCode()).isEqualTo(429);
     assertThat(result.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
     assertThat(result.errorCode()).isEqualTo("HTTP_429");
-    assertThat(result.retryAt()).isEqualTo(result.sentAt().plus(Duration.ofHours(24)));
+    assertThat(result.retryAt())
+        .isBetween(
+            result.sentAt().plus(Duration.ofHours(24)),
+            result.sentAt().plus(Duration.ofHours(24)).plusMillis(result.durationMs() + 1000));
   }
 
   @Test
