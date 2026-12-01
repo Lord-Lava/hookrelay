@@ -579,7 +579,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               old.queryForObject(
                   "SELECT max(version::int) FROM flyway_schema_history WHERE success",
                   Integer.class))
-          .isEqualTo(existingHistory ? 7 : 14);
+          .isEqualTo(existingHistory ? 7 : 15);
     } finally {
       jdbc.execute("DROP SCHEMA " + legacy + " CASCADE");
     }
@@ -2531,19 +2531,17 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         .isEqualTo("https://8.8.8.8/test");
   }
 
-  @Test
-  void
-      givenEndpointUrlBeyondDeliveryLimit_whenReconcile_thenSkippedAndOtherTenantsStillReconciled() {
-    // Given: two stale queued rows of two projects; one endpoint's URL has 2,001 bytes, which a
-    // delivery row cannot store (ck_delivery_destination, V10; endpoint URLs may have 2,048)
+  @ParameterizedTest(name = "{0} bytes")
+  @ValueSource(ints = {2000, 2001, 2048})
+  void givenEndpointUrlUpToTheEndpointLimit_whenReconcile_thenRowGetsItAndOtherTenantsToo(
+      int urlBytes) {
+    // Given: two stale queued rows of two projects; one endpoint's URL has up to the 2,048 bytes
+    // an endpoint admits, which ck_delivery_destination admits too since V15
     UUID longEndpoint = endpoints(project, 1).getFirst();
     UUID foreignEndpoint = endpoints(foreignProject, 1).getFirst();
     UUID longRow = fanOut(project, List.of(longEndpoint)).getFirst();
     UUID foreignRow = fanOut(foreignProject, List.of(foreignEndpoint)).getFirst();
-    String prefix = "https://8.8.8.8/";
-    String longUrl =
-        prefix + "a".repeat(DeliveryStore.MAX_DESTINATION_URL_BYTES + 1 - prefix.length());
-    String capturedLongRowUrl = deliveries.find(project, longRow).orElseThrow().destinationUrl();
+    String longUrl = urlOfBytes(urlBytes);
     jdbc.update(
         "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
         longUrl,
@@ -2554,43 +2552,57 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         MOVED_URL,
         foreignProject,
         foreignEndpoint);
-    assertThatThrownBy(() ->
-            jdbc.update(
-                "UPDATE deliveries SET destination_url=? WHERE project_id=? AND id=?",
-                longUrl,
-                project,
-                longRow))
-        .isInstanceOf(DataIntegrityViolationException.class);
 
     // When
     int reconciled = deliveries.reconcileStaleDestinations(500);
 
-    // Then: the unstorable URL is skipped instead of failing every batch
-    assertThat(reconciled).isEqualTo(1);
+    // Then: both rows follow their endpoint
+    assertThat(reconciled).isEqualTo(2);
     assertThat(deliveries.find(foreignProject, foreignRow).orElseThrow().destinationUrl())
         .isEqualTo(MOVED_URL);
-    assertThat(deliveries.find(project, longRow).orElseThrow().destinationUrl())
-        .isEqualTo(capturedLongRowUrl);
+    assertThat(deliveries.find(project, longRow).orElseThrow().destinationUrl()).isEqualTo(longUrl);
+    assertThat(deliveries.reconcileStaleDestinations(500)).isZero();
   }
 
-  @Test
-  void
-      givenUrlBeyondDeliveryLimit_whenRetargetNonTerminalDeliveries_thenNoStatementAndRowUnchanged() {
-    // Given: a queued delivery; a 2,001-byte URL, which the delivery row cannot store
+  @ParameterizedTest(name = "{0} bytes")
+  @ValueSource(ints = {2000, 2001, 2048})
+  void givenUrlUpToTheEndpointLimit_whenRetargetNonTerminalDeliveries_thenRowRetargeted(
+      int urlBytes) {
+    // Given: a queued delivery and a URL of up to the 2,048 bytes an endpoint admits
     Delivery queued = create();
-    Map<String, Object> before = row(queued.id());
-    String prefix = "https://8.8.8.8/";
-    String longUrl =
-        prefix + "a".repeat(DeliveryStore.MAX_DESTINATION_URL_BYTES + 1 - prefix.length());
+    String longUrl = urlOfBytes(urlBytes);
 
     // When
     var result =
         tx.execute(status -> deliveries.retargetNonTerminalDeliveries(project, endpoint, longUrl));
 
-    // Then: no retarget statement ran (it would violate ck_delivery_destination) and the row is
-    // untouched, so the caller's endpoint update can still commit
-    assertThat(result).isEqualTo(new DeliveryStore.Retargeted(0, 0));
-    assertThat(row(queued.id())).isEqualTo(before);
+    // Then: one statement retargeted the row
+    assertThat(result).isEqualTo(new DeliveryStore.Retargeted(1, 1));
+    assertThat(deliveries.find(project, queued.id()).orElseThrow().destinationUrl())
+        .isEqualTo(longUrl);
+  }
+
+  @Test
+  void givenDestinationOneByteOverTheEndpointLimit_whenStored_thenCheckConstraintRejectsIt() {
+    // Given: a queued delivery
+    Delivery queued = create();
+
+    // When / Then: ck_delivery_destination (V15) still bounds the column at 2,048 bytes
+    assertThatThrownBy(() ->
+            jdbc.update(
+                "UPDATE deliveries SET destination_url=? WHERE project_id=? AND id=?",
+                urlOfBytes(2049),
+                project,
+                queued.id()))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_delivery_destination");
+    assertThat(
+            jdbc.update(
+                "UPDATE deliveries SET destination_url=? WHERE project_id=? AND id=?",
+                urlOfBytes(2048),
+                project,
+                queued.id()))
+        .isEqualTo(1);
   }
 
   @Test
@@ -3520,6 +3532,12 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private Instant databaseNow() {
     return jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
+  }
+
+  /** An HTTPS destination of exactly {@code bytes} UTF-8 bytes. */
+  private static String urlOfBytes(int bytes) {
+    String prefix = "https://8.8.8.8/";
+    return prefix + "a".repeat(bytes - prefix.length());
   }
 
   private Map<String, Object> row(UUID id) {

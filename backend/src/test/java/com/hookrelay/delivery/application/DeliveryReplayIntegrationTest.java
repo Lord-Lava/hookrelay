@@ -44,6 +44,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -197,23 +198,29 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertNotReplayed(tenant, dead);
   }
 
-  @Test
-  void givenEndpointUrlLongerThanDeliveryLimit_whenReplay_thenInvalidDeliveryStateAndNoCycle() {
-    // Given: the endpoint now has a 2,001-byte URL, which an endpoint accepts (2,048) but
-    // ck_delivery_destination (2,000) does not; the dead letter keeps its old URL
+  @ParameterizedTest(name = "{0} canonical bytes")
+  @ValueSource(ints = {2000, 2001, 2048})
+  void givenEndpointUrlUpToTheEndpointLimit_whenReplay_thenNewCycleTargetsThatUrl(
+      int canonicalBytes) {
+    // Given: the endpoint now has a URL of up to the 2,048 canonical bytes an endpoint and, since
+    // V15, a delivery row admit; the dead letter keeps its old URL
     Tenant tenant = seedTenant();
     UUID endpoint = createEndpoint(tenant, OLD_URL);
     UUID dead = deadLettered(tenant, endpoint, 1);
     String prefix = "https://8.8.4.43/";
-    endpointService.updateEndpoint(
-        endpoint, tenant.project(), prefix + "a".repeat(2001 - prefix.length()), null, null);
-
-    // When / Then: refused instead of replaying to the stale URL or failing the CHECK with a 500
-    assertThatThrownBy(() -> replay(tenant, dead, KEY, DEFAULT_REASON))
-        .isInstanceOf(InvalidDeliveryStateException.class)
-        .hasMessageContaining("2000 bytes");
-    assertNotReplayed(tenant, dead);
+    String longUrl = prefix + "a".repeat(canonicalBytes - prefix.length());
+    endpointService.updateEndpoint(endpoint, tenant.project(), longUrl, null, null);
     assertThat(column(tenant, dead, "destination_url")).isEqualTo(OLD_URL);
+
+    // When
+    ReplayResult result = replay(tenant, dead, KEY, DEFAULT_REASON);
+
+    // Then: cycle 1 is open and sends to the endpoint's current URL
+    assertThat(result.replayed()).isTrue();
+    assertThat(result.cycleNumber()).isEqualTo(1);
+    Delivery replayed = deliveryStore.find(tenant.project(), dead).orElseThrow();
+    assertThat(replayed.status()).isEqualTo(DeliveryStatus.PENDING);
+    assertThat(replayed.destinationUrl()).isEqualTo(longUrl);
   }
 
   // ==================== IDEMPOTENCY TESTS ====================

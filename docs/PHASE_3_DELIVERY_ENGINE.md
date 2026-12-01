@@ -275,7 +275,7 @@ M-22, M-23, L-13, L-20 and L-23 fixed.
 | `202 Accepted` | This request opened the cycle: `{"deliveryId", "cycleNumber", "replayed": true, "replayedAt"}`. |
 | `200 OK` | Idempotent repeat (same key, same reason): the first request's `cycleNumber` and `replayedAt`, `"replayed": false`; nothing is written. |
 | `404` | Unknown delivery, another project's delivery, or a deleted endpoint. |
-| `409` | Same key with a different reason; delivery not `DEAD_LETTERED`; endpoint disabled (ruling X-14; PR #19 answered `400`); event outside its 30-day retention window; endpoint URL longer than the 2,000 bytes a delivery destination holds. |
+| `409` | Same key with a different reason; delivery not `DEAD_LETTERED`; endpoint disabled (ruling X-14; PR #19 answered `400`); event outside its 30-day retention window. |
 | `429` | The project's replay quota is used for the window: `Retry-After` and `Cache-Control: no-store`. |
 | `503` | Signing service not configured, or the database temporarily unavailable. |
 
@@ -771,7 +771,7 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   cannot be replayed, and there is no API yet to list cycles or audit rows (R7.1). Eligibility is
   checked before the key, so a repeat sent after the endpoint was disabled or deleted gets `409` or
   `404` rather than the earlier result. The quota counts requests that the replay transaction then
-  refuses with `409`. An endpoint URL of 2,001 to 2,048 bytes cannot be replayed to (`409`).
+  refuses with `409`.
 - No customer-facing DLQ API yet (Step 8).
 - `response_body` is not captured by default (NULL); diagnostic capture is opt-in and bounded.
 - Endpoint disable pauses queued work; re-enable resumes without resetting budgets. The cycle
@@ -792,13 +792,10 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   fan-out wrote can still be claimed with the previous URL until the next lease-recovery tick
   reconciles it (5 s by default, on an instance with the dispatcher enabled). Endpoints edited more
   than 24 hours ago are not reconciled.
-- An endpoint URL of 2,001 to 2,048 canonical bytes is accepted by the API but does not fit
-  `deliveries.destination_url` (at most 2,000 bytes, V10): a URL change to such a URL is not
-  applied to queued deliveries (logged at WARN), and fan-out to such an endpoint fails. Aligning
-  the two limits is a follow-up.
-- Endpoint reconciliation reads the `endpoints` table with a sequential scan on every
-  lease-recovery tick (there is no index on `updated_at`); it then looks up only recently edited
-  endpoints' deliveries.
+- Endpoint and delivery URL limits are equal (2,048 canonical bytes; V15 widened
+  `ck_delivery_destination` from 2,000, ADR-019), so every accepted URL is fanned out, retargeted,
+  reconciled and replayed to. Endpoint reconciliation reads the recently edited endpoints through
+  `idx_endpoints_updated_at` and then looks up only their deliveries.
 - Housekeeping handles at most `housekeeping-batch-size x max-batches-per-tick` rows per job and
   tick (10,000 every 5 s by default). A larger backlog of expired leases or deadlines drains over
   several ticks.
@@ -910,6 +907,8 @@ in 28 to 46 s locally, including the container starts.
 - `backend/src/main/resources/db/migration/V14__replay_audit_and_delivery_scoped_replay_keys.sql`
   — per-delivery replay keys, `delivery_replay_audit_events` with composite foreign keys,
   `project_replay_limits` (R4.3)
+- `backend/src/main/resources/db/migration/V15__align_delivery_destination_limit_and_index_endpoint_edits.sql`
+  — `ck_delivery_destination` widened to 2,048 bytes and `idx_endpoints_updated_at` (R4.2b)
 - `backend/src/main/java/com/hookrelay/delivery/api/DeliveryReplayController.java`,
   `ReplayRequest.java`, `ReplayResponse.java` — `POST /v1/deliveries/{deliveryId}/replay`, key and
   body validation, `202`/`200` (R4.3)

@@ -10,7 +10,10 @@ import java.util.Locale;
  *
  * <p>The one URL length rule: the canonical URL must not exceed {@link #MAX_URL_BYTES} UTF-8 bytes.
  * The request DTOs' {@code @Size(max = 2048)} and the OpenAPI {@code maxLength: 2048} are a cheaper
- * character pre-check of the same number; this byte check is authoritative.
+ * character pre-check of the same number; this byte check is authoritative. {@code
+ * ck_delivery_destination} (V15) admits the same number of bytes in {@code
+ * deliveries.destination_url}, so every endpoint URL can be fanned out, retargeted and replayed to;
+ * {@code EndpointLifecycleIntegrationTest} pins the two limits together.
  */
 final class EndpointUrls {
   static final int MAX_URL_BYTES = 2048;

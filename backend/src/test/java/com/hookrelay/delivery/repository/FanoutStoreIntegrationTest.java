@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Fan-out creates the endpoint dispatch control rows the claim locks (remediation step R3.2,
@@ -118,6 +120,54 @@ class FanoutStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Then
     assertThat(snapshot.recipientCount()).isEqualTo(1);
     assertThat(controlRows()).containsExactly(recipient);
+  }
+
+  // ==================== DESTINATION LENGTH TESTS ====================
+
+  @ParameterizedTest(name = "{0} bytes")
+  @ValueSource(ints = {2000, 2001, 2048})
+  void
+      givenSubscriberWithUrlUpToTheEndpointLimit_whenCreateSubscribed_thenEverySubscriberGetsADelivery(
+          int urlBytes) {
+    // Given: two endpoints subscribe to the event type; one has a URL of up to the 2,048 bytes an
+    // endpoint admits. Before V15 a 2,001-byte URL failed ck_delivery_destination and the single
+    // fan-out statement created no delivery for any subscriber (the notification was dead-lettered)
+    List<UUID> subscribers = endpoints(2);
+    String prefix = "https://8.8.8.8/";
+    String longUrl = prefix + "a".repeat(urlBytes - prefix.length());
+    jdbc.update(
+        "UPDATE endpoints SET url=? WHERE project_id=? AND id=?",
+        longUrl,
+        project,
+        subscribers.get(1));
+    subscribers.forEach(subscriber -> subscribe(subscriber, "test.created"));
+
+    // When
+    FanoutSnapshot snapshot =
+        fanouts.createSubscribed(project, event, "test.created", BODY, POLICY);
+
+    // Then: both subscribers have a delivery and cycle 0, each to its own URL
+    assertThat(snapshot.recipientCount()).isEqualTo(2);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT destination_url FROM deliveries WHERE project_id=? AND endpoint_id=?",
+                String.class,
+                project,
+                subscribers.get(1)))
+        .isEqualTo(longUrl);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM deliveries WHERE project_id=? AND event_id=?",
+                Integer.class,
+                project,
+                event))
+        .isEqualTo(2);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM delivery_cycles WHERE project_id=? AND cycle_number=0",
+                Integer.class,
+                project))
+        .isEqualTo(2);
   }
 
   // ==================== HELPERS ====================

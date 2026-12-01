@@ -1136,7 +1136,9 @@ deadline and reasons in the recovery batch) and `FanoutIntegrationTest` (new cyc
 ## ADR-019: Endpoint lifecycle semantics
 
 **Status.** Accepted for URL changes and disabling (remediation step R4.2, 2026-12-01) and for
-deletion (remediation step R4.4, 2026-12-01, section "Deletion" below). Decision D-05 of the
+deletion (remediation step R4.4, 2026-12-01, section "Deletion" below); the delivery destination
+limit was aligned with the endpoint URL limit and reconciliation got its index in remediation step
+R4.2b (V15, 2026-12-01). Decision D-05 of the
 remediation plan, refined by ruling X-14 (in-flight rows are retargeted too, plus a reconciliation
 sweep); ruling X-09 (no `endpoint` → `delivery` dependency) and X-16 (no new scheduled loop).
 
@@ -1225,15 +1227,20 @@ loop for reconciliation: one more scheduler thread for a statement that usually 
   delivery that was locked during the update or created by a racing fan-out can still be claimed
   with the previous URL; that previous URL was validated when it was set, and the transport
   validates every destination again at send time.
-- An endpoint URL of 2,001 to 2,048 canonical bytes is accepted by the API (remediation step R2.4)
-  but cannot be stored in `destination_url` (`ck_delivery_destination`, V10, at most 2,000 bytes).
-  Neither the retarget nor reconciliation applies such a URL; the update succeeds, the deliveries
-  keep their URL and a WARN is logged with the project and endpoint ids. The same mismatch already
-  made fan-out to such an endpoint fail; aligning the two limits is a follow-up.
-- Reconciliation reads `endpoints` with a sequential scan (no index on `updated_at`; this step adds
-  no migration) and looks up only the recently edited endpoints' deliveries. With 1,000 endpoints
-  and 100,000 deliveries it read 50 buffers of `endpoints` and ran in 6.8 to 8.9 ms under both
-  plan modes. An index on `endpoints(updated_at)` is a follow-up if the endpoint count grows.
+- Every URL an endpoint accepts fits `destination_url` (remediation step R4.2b, V15). Until V15,
+  `ck_delivery_destination` (V10) admitted 2,000 bytes while the API accepts 2,048 canonical bytes
+  (R2.4): a URL change or reconciliation to a 2,001 to 2,048-byte URL was skipped with a WARN, a
+  replay to one was refused with `409`, and fan-out of an event type with such a subscriber failed
+  for every subscriber of that event (one fan-out statement; the notification was dead-lettered and
+  no delivery was created). V15 widens the CHECK to 9 to 2,048 bytes (`NOT VALID`, then `VALIDATE
+  CONSTRAINT`; widening cannot fail for an existing row) and the guards are gone;
+  `EndpointLifecycleIntegrationTest` reads the CHECK from the database and pins its bound to
+  `EndpointUrls.MAX_URL_BYTES`, because `endpoint` may not import `delivery` (X-09).
+- Reconciliation reads the recently edited endpoints through `idx_endpoints_updated_at`
+  (`endpoints (updated_at) WHERE deleted_at IS NULL`, V15) and looks up only their deliveries. With
+  1,000 endpoints and 100,000 deliveries the `endpoints` sequential scan of R4.2 read 50 buffers;
+  the index scan reads 4, and the statement runs in about 7 ms under both plan modes (the EXPLAIN
+  gate fails on any sequential scan of `endpoints`).
 - A delivery whose endpoint was last edited more than 24 hours ago is not reconciled. That needs
   reconciliation to have been stopped for a day, for example every instance running without the
   dispatcher.
@@ -1245,7 +1252,7 @@ removing the `reconcileEndpointChanges()` call from the lease-recovery tick.
 **Verification.** `EndpointLifecycleIntegrationTest` (Spring `EndpointService` on PostgreSQL:
 non-terminal rows retargeted and terminal rows, statuses, leases, budgets and attempts untouched;
 the other tenant's rows and a foreign project's id untouched; canonical URL stored; same URL in
-another spelling writes nothing; a URL beyond the delivery limit updates the endpoint only; only a
+another spelling writes nothing; only a
 URL change locks the control row, and while the PATCH waits for the endpoint row a claim skips the
 endpoint; a worker-held row is skipped within 2 s and reconciled afterwards; PATCH and claim racing
 on four threads for 10 rounds without a deadlock; 1,200 rows in three statements of 200, 500 and
@@ -1253,9 +1260,15 @@ on four threads for 10 rounds without a deadlock; 1,200 rows in three statements
 across re-enable; `listDue` excludes the disabled endpoint), `DeliveryStoreIntegrationTest`
 (fan-out race, deleted endpoint, terminal row and lookback; at most 20 statements of at most 500
 rows with the remainder reconciled; the transaction guard; control-row creation and locking;
-tenant scoping; the unstorable URL in both statements; reconciliation in a lease-recovery tick),
-`DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN gate of reconciliation under custom and generic
-plans), `DeliveryDispatcherTest` and `DeliveryStoreEndpointDeliveryHooksTest`.
+tenant scoping; URLs of 2,000, 2,001 and 2,048 bytes in both statements and 2,049 refused by the
+CHECK; reconciliation in a lease-recovery tick), `DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN
+gate of reconciliation under custom and generic plans, no sequential scan of `endpoints` or
+`deliveries`), `FanoutStoreIntegrationTest` (a 2,000, 2,001 or 2,048-byte subscriber and another
+subscriber both get a delivery), `SchemaUpgradeIntegrationTest` (V14 to V15 with a queued delivery;
+V15 after its populated-table procedure ran out of band changes nothing), `DeliveryDispatcherTest`
+and `DeliveryStoreEndpointDeliveryHooksTest`. `EndpointLifecycleIntegrationTest` also retargets to
+2,000, 2,001 and 2,048-byte URLs, refuses 2,049 bytes before taking a lock and pins the two URL
+limits.
 
 ### Deletion (remediation step R4.4)
 
@@ -1425,8 +1438,9 @@ tests constructed services by hand, so no transaction applied (M-27).
    `transactions.execute`: it locks the delivery's `endpoints` row `FOR SHARE` (re-checking deleted
    and disabled, and reading the current URL), then the delivery row `FOR UPDATE`; under that lock it
    looks the key up for this delivery (repeat or conflict, with no write); it refuses a delivery that
-   is not `DEAD_LETTERED`, an endpoint URL longer than the 2,000 bytes `destination_url` holds, and a
-   deadline that would not lie in the future (`409` each); it then inserts cycle `n + 1`, moves the
+   is not `DEAD_LETTERED` and a deadline that would not lie in the future (`409` each; since V15
+   every endpoint URL fits `destination_url`, so the R4.3 `409` for a URL of 2,001 to 2,048 bytes is
+   gone, ADR-019); it then inserts cycle `n + 1`, moves the
    delivery to `PENDING` (fenced on `status = 'DEAD_LETTERED'` and cycle `n`) and inserts exactly one
    audit row. No `SET CONSTRAINTS` is needed: `fk_delivery_current_cycle` is `INITIALLY DEFERRED`
    and the cycle row is inserted before the delivery points at it. Replay never takes a control row,
@@ -1475,8 +1489,8 @@ violation inside the transaction (PR #19): PostgreSQL has aborted it, so every f
 fails. No request body (PR #19's shape): the fingerprint would depend on the delivery alone, so the
 conflict branch could not be reached or tested over HTTP. `400` for a disabled endpoint: the request
 is valid, the endpoint's state is the obstacle. Replaying to the delivery's previous URL when the
-endpoint's URL is too long for `destination_url`: the customer may have moved away from that host.
-Parameterising `ProjectRateLimiter` with a table name: deferred to R5.3.
+endpoint's URL was too long for `destination_url` (before V15): the customer may have moved away
+from that host. Parameterising `ProjectRateLimiter` with a table name: deferred to R5.3.
 
 **Consequences and limits.**
 
@@ -1486,12 +1500,10 @@ Parameterising `ProjectRateLimiter` with a table name: deferred to R5.3.
 - A delivery dead-lettered again after a replay can be replayed again with a new key (cycle
   `n + 2`); a key already used for that delivery keeps returning its own cycle.
 - The quota is charged before the transaction decides, so a request answered `409` by the store
-  (not dead-lettered, conflict, retention, URL length) still counts.
+  (not dead-lettered, conflict, retention) still counts.
 - Within the last day of the 30-day retention window a replayed cycle is shorter than the horizon;
   a cycle shorter than the 60 s deadline margin dead-letters its first retryable failure with
   `RETRY_HORIZON_EXPIRED` (ADR-018).
-- An endpoint URL of 2,001 to 2,048 canonical bytes cannot be replayed to (`409`) until the endpoint
-  and delivery URL limits are aligned (the ADR-019 follow-up).
 - The preflight decrypts the signing secret only to prove it decrypts; the worker decrypts the
   then-current secret at send time, so a rotation between replay and send is signed with the new
   secret.

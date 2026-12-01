@@ -132,16 +132,6 @@ public class DeliveryStore {
    */
   static final Duration RECONCILE_LOOKBACK = Duration.ofHours(24);
 
-  /**
-   * The longest {@code destination_url} the {@code ck_delivery_destination} CHECK (V10) admits, in
-   * UTF-8 bytes. Endpoint URLs may be up to 2,048 bytes in canonical form (remediation step R2.4),
-   * so a URL change does not retarget deliveries to a URL a delivery row cannot hold (the CHECK
-   * would roll back the whole endpoint update), and reconciliation skips such endpoints: one of
-   * them would otherwise fail every reconciliation batch for every tenant. Their deliveries keep
-   * the URL they had.
-   */
-  static final int MAX_DESTINATION_URL_BYTES = 2000;
-
   /** Most rows one cancellation statement of an endpoint deletion cancels (ADR-019). */
   public static final int CANCEL_BATCH = 500;
 
@@ -179,12 +169,6 @@ public class DeliveryStore {
       "The delivery's event is older than the "
           + EVENT_RETENTION.toDays()
           + "-day retention window and cannot be replayed";
-
-  /** Replay to an endpoint URL that {@code destination_url} cannot hold (ADR-019). */
-  static final String REPLAY_DESTINATION_TOO_LONG =
-      "The endpoint URL is longer than the "
-          + MAX_DESTINATION_URL_BYTES
-          + " bytes a delivery destination can hold";
 
   /**
    * The dead-letter reason of queued work whose cycle deadline passed, from the endpoint row
@@ -484,9 +468,9 @@ public class DeliveryStore {
    * deliveries whose {@code destination_url} differs from the endpoint's current URL, skipping rows
    * another transaction holds, and copies the endpoint's URL. Deleted endpoints and terminal rows
    * are never touched; the endpoint row is read, not locked, so the lock footprint is delivery rows
-   * only (ADR-017). The lookback and the URL limit are server constants written into the SQL text,
-   * so that a generic plan can still estimate how few endpoints were edited recently.
-   * Package-private for the EXPLAIN plan test.
+   * only (ADR-017). The lookback is a server constant written into the SQL text, so that a generic
+   * plan can still estimate how few endpoints were edited recently and read them through {@code
+   * idx_endpoints_updated_at} (V15). Package-private for the EXPLAIN plan test.
    */
   static final String RECONCILE_STALE_DESTINATIONS =
       """
@@ -496,7 +480,6 @@ public class DeliveryStore {
         JOIN deliveries d ON d.project_id = e.project_id AND d.endpoint_id = e.id
         WHERE e.updated_at >= statement_timestamp() - interval '%d seconds'
           AND e.deleted_at IS NULL
-          AND octet_length(e.url) <= %d
           AND d.status IN ('PENDING','RETRY_SCHEDULED','IN_PROGRESS')
           AND d.destination_url <> e.url
         ORDER BY d.id
@@ -507,7 +490,7 @@ public class DeliveryStore {
       FROM batch
       WHERE d.project_id = batch.project_id AND d.id = batch.id
       """
-          .formatted(RECONCILE_LOOKBACK.toSeconds(), MAX_DESTINATION_URL_BYTES);
+          .formatted(RECONCILE_LOOKBACK.toSeconds());
 
   /**
    * Cancels the rows that a preceding CTE {@code batch(project_id, id)} locked; its one format
@@ -1342,9 +1325,9 @@ public class DeliveryStore {
    * {@value #MAX_RETARGET_BATCHES} statements. Rows another transaction holds are skipped without
    * waiting; they and any rows beyond the bound are retargeted by {@link
    * #reconcileStaleDestinations(int)}. Only {@code destination_url} and {@code updated_at} change.
-   * The caller holds the endpoint's control row and {@code endpoints} row (ADR-019). A URL longer
-   * than {@value #MAX_DESTINATION_URL_BYTES} UTF-8 bytes, which no delivery row can hold, runs no
-   * statement and is logged at WARN.
+   * The caller holds the endpoint's control row and {@code endpoints} row (ADR-019). Every
+   * canonical endpoint URL fits {@code destination_url}: {@code ck_delivery_destination} (V15)
+   * admits the endpoint limit of 2,048 UTF-8 bytes.
    *
    * @param url the endpoint's new canonical URL
    * @return the rows retargeted and the statements run
@@ -1353,16 +1336,6 @@ public class DeliveryStore {
   public Retargeted retargetNonTerminalDeliveries(UUID projectId, UUID endpointId, String url) {
     requireActiveTransaction("retargetNonTerminalDeliveries");
     Objects.requireNonNull(url, "url");
-    if (url.getBytes(StandardCharsets.UTF_8).length > MAX_DESTINATION_URL_BYTES) {
-      // The URL itself is not logged: its query may carry customer credentials.
-      log.warn(
-          "Endpoint URL change not applied to queued deliveries: the URL exceeds the {} bytes a"
-              + " delivery row holds. projectId={} endpointId={}",
-          MAX_DESTINATION_URL_BYTES,
-          projectId,
-          endpointId);
-      return new Retargeted(0, 0);
-    }
     int rows = 0;
     int batches = 0;
     int changed = RETARGET_BATCH;
@@ -1487,9 +1460,8 @@ public class DeliveryStore {
    *       cycle it opened with {@code replayed = false} and writes nothing; a different fingerprint
    *       throws {@link ReplayKeyConflictException} before any write;
    *   <li>refuse with {@link InvalidDeliveryStateException} a delivery that is not dead-lettered,
-   *       an endpoint URL longer than {@value #MAX_DESTINATION_URL_BYTES} bytes, or a deadline that
-   *       would not lie in the future: the deadline is the database clock plus {@code
-   *       policy.horizon()}, capped at the event's {@code created_at} plus {@link
+   *       or a deadline that would not lie in the future: the deadline is the database clock plus
+   *       {@code policy.horizon()}, capped at the event's {@code created_at} plus {@link
    *       #EVENT_RETENTION};
    *   <li>insert the cycle (policy version, attempt budget, key, fingerprint, actor, reason), move
    *       the delivery to {@code PENDING} due at once with a zero cycle attempt count, and insert
@@ -1535,8 +1507,6 @@ public class DeliveryStore {
       if (repeat.isPresent()) return repeat.get();
       if (d.status() != DeliveryStatus.DEAD_LETTERED)
         throw new InvalidDeliveryStateException(REPLAY_NOT_DEAD_LETTERED);
-      if (target.url().getBytes(StandardCharsets.UTF_8).length > MAX_DESTINATION_URL_BYTES)
-        throw new InvalidDeliveryStateException(REPLAY_DESTINATION_TOO_LONG);
       Instant now = now();
       Instant deadline = replayDeadline(projectId, d.eventId(), now, policy.horizon());
       if (!deadline.isAfter(now)) throw new InvalidDeliveryStateException(REPLAY_RETENTION_EXPIRED);

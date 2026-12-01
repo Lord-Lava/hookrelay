@@ -33,8 +33,9 @@ import tools.jackson.databind.json.JsonMapper;
  * endpoints of four projects, ten of which were edited a minute ago, and explains {@link
  * DeliveryStore#RECONCILE_STALE_DESTINATIONS}: the recently edited endpoints must drive index
  * lookups on {@code idx_deliveries_endpoint_active}, so the cost follows recent edits and not the
- * queue depth. The plans (JSON and text) are written to {@code build/reports/housekeeping-plan/} as
- * review evidence.
+ * queue depth, and {@code endpoints} must be read through {@code idx_endpoints_updated_at} (V15,
+ * remediation step R4.2b), never with a sequential scan. The plans (JSON and text) are written to
+ * {@code build/reports/housekeeping-plan/} as review evidence.
  *
  * <p>The deleted-endpoint sweep gate (remediation step R4.4, ADR-019) seeds 100,000 deliveries on
  * 1,000 endpoints, of which 300 were deleted three days ago (their queued rows already cancelled,
@@ -135,6 +136,12 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
         .as("no node reads the whole deliveries table")
         .noneSatisfy(node -> {
           assertThat(node.path("Relation Name").asString()).isEqualTo("deliveries");
+          assertThat(node.path("Node Type").asString()).isEqualTo("Seq Scan");
+        });
+    assertThat(nodes)
+        .as("no node reads the whole endpoints table (idx_endpoints_updated_at, V15)")
+        .noneSatisfy(node -> {
+          assertThat(node.path("Relation Name").asString()).isEqualTo("endpoints");
           assertThat(node.path("Node Type").asString()).isEqualTo("Seq Scan");
         });
     assertThat(nodes)

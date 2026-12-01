@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.delivery.application.DeliveryPolicyProvider;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
@@ -34,6 +35,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -174,27 +177,76 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
     assertThat(endpointService.getEndpoint(endpoint, project).description()).isEqualTo("renamed");
   }
 
-  @Test
-  void
-      givenUrlLongerThanDeliveryRowAdmits_whenPatchUrl_thenEndpointUpdatedAndDeliveriesKeepTheirUrl() {
-    // Given: a queued delivery; the new URL has 2,001 canonical bytes, which an endpoint accepts
-    // (at most 2,048) but ck_delivery_destination (V10, at most 2,000) does not
+  @ParameterizedTest(name = "{0} canonical bytes")
+  @ValueSource(ints = {2000, 2001, 2048})
+  void givenCanonicalUrlUpToTheEndpointLimit_whenPatchUrl_thenQueuedDeliveriesRetargeted(
+      int canonicalBytes) {
+    // Given: a queued delivery; the new URL has up to the 2,048 canonical bytes an endpoint and,
+    // since V15, a delivery row admit
     UUID project = seedProject();
     UUID endpoint = createEndpoint(project, OLD_URL);
     UUID queued = fanOut(project, endpoint);
-    Map<UUID, Map<String, Object>> before = deliveryRowsWithUrl(project);
-    String prefix = "https://8.8.4.33/";
-    String longUrl = prefix + "a".repeat(2001 - prefix.length());
+    String longUrl = urlWithCanonicalBytes(canonicalBytes);
 
     // When
     WebhookEndpoint updated =
         endpointService.updateEndpoint(endpoint, project, longUrl, null, null);
 
-    // Then: the PATCH succeeds; the delivery row, which cannot hold that URL, is left as it was
+    // Then: the endpoint and its queued delivery both carry the new URL
     assertThat(updated.url()).isEqualTo(longUrl);
     assertThat(endpointService.getEndpoint(endpoint, project).url()).isEqualTo(longUrl);
+    assertThat(destination(project, queued)).isEqualTo(longUrl);
+    assertThat(destination(project, queued).getBytes(StandardCharsets.UTF_8))
+        .hasSize(canonicalBytes);
+  }
+
+  @Test
+  void givenCanonicalUrlOver2048Bytes_whenPatchUrl_thenInvalidRequestAndNothingChanged() {
+    // Given
+    UUID project = seedProject();
+    UUID endpoint = createEndpoint(project, OLD_URL);
+    UUID queued = fanOut(project, endpoint);
+    Map<UUID, Map<String, Object>> before = deliveryRowsWithUrl(project);
+    String overLimit = urlWithCanonicalBytes(EndpointUrls.MAX_URL_BYTES + 1);
+
+    // When / Then: refused before any lock is taken (the controller answers 400)
+    assertThatThrownBy(
+            () -> endpointService.updateEndpoint(endpoint, project, overLimit, null, null))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage("url must not exceed 2048 UTF-8 bytes in canonical form");
+    assertThat(endpointService.getEndpoint(endpoint, project).url()).isEqualTo(OLD_URL);
     assertThat(destination(project, queued)).isEqualTo(OLD_URL);
     assertThat(deliveryRowsWithUrl(project)).isEqualTo(before);
+  }
+
+  @Test
+  void givenDeliveryDestinationCheck_whenReadFromDatabase_thenItsLimitEqualsTheEndpointUrlLimit() {
+    // Given: the definition of ck_delivery_destination as the migrated database holds it
+    String definition =
+        jdbc.queryForObject(
+            """
+            SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c
+            WHERE c.conrelid = 'deliveries'::regclass AND c.conname = 'ck_delivery_destination'
+            """,
+            String.class);
+
+    // When
+    Matcher upperBound =
+        Pattern.compile("octet_length\\(destination_url\\) <= (\\d+)").matcher(definition);
+
+    // Then: every URL an endpoint accepts fits a delivery row, so retargeting, reconciliation,
+    // replay and fan-out can always store it (endpoint must not import delivery, ruling X-09, so
+    // this test pins the two limits together)
+    assertThat(upperBound.find()).as("upper bound in %s", definition).isTrue();
+    assertThat(Integer.parseInt(upperBound.group(1))).isEqualTo(EndpointUrls.MAX_URL_BYTES);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT convalidated FROM pg_constraint
+                WHERE conrelid = 'deliveries'::regclass AND conname = 'ck_delivery_destination'
+                """,
+                Boolean.class))
+        .isTrue();
   }
 
   // ==================== LOCK ORDER AND RACE TESTS ====================
@@ -656,6 +708,12 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
       }
     }
     return total;
+  }
+
+  /** An already-canonical HTTPS URL of exactly {@code bytes} UTF-8 bytes. */
+  private static String urlWithCanonicalBytes(int bytes) {
+    String prefix = "https://8.8.4.33/";
+    return prefix + "a".repeat(bytes - prefix.length());
   }
 
   /** {@code https://8.8.4.40/race-<index>-<round>}; round -1 is the initial URL. */

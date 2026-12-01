@@ -183,7 +183,7 @@ class SchemaUpgradeIntegrationTest {
     assertThat(
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-        .isEqualTo(14);
+        .isEqualTo(15);
   }
 
   @Test
@@ -286,7 +286,7 @@ class SchemaUpgradeIntegrationTest {
     assertThat(
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-        .isEqualTo(14);
+        .isEqualTo(15);
     // Then: one key may open a cycle on each delivery, but only one cycle per delivery
     String replayCycle =
         """
@@ -302,6 +302,157 @@ class SchemaUpgradeIntegrationTest {
             jdbc.update(replayCycle, project, deliveries.getFirst(), 2, "c".repeat(64), apiKey))
         .isInstanceOf(DataIntegrityViolationException.class)
         .hasMessageContaining("uq_delivery_cycle_replay_key");
+  }
+
+  @Test
+  void
+      givenV14SchemaWithQueuedDelivery_whenMigratingToLatest_thenDestinationLimitIs2048AndEndpointEditIndexExists() {
+    // Given: a V14 database with a queued delivery whose destination has the old 2,000-byte maximum
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev15");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("14").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    var transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    UUID event = UUID.randomUUID();
+    UUID delivery = UUID.randomUUID();
+    String prefix = "https://8.8.8.8/";
+    String oldMaximum = prefix + "a".repeat(2000 - prefix.length());
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+          signing_secret_key_version,enabled)
+        VALUES (?,?,?,'synthetic-ciphertext',?,'v1',true)
+        """,
+        endpoint,
+        project,
+        oldMaximum,
+        new byte[12]);
+    jdbc.update(
+        "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint) VALUES (?,?,'upgrade.created','{}',?)",
+        event,
+        project,
+        "a".repeat(64));
+    transactions.executeWithoutResult(status -> {
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+            cycle_deadline,policy_version,max_attempts)
+          VALUES (?,?,?,?,?,'PENDING',0,now(),0,0,now(),now() + interval '1 hour','v2',8)
+          """,
+          delivery,
+          project,
+          event,
+          endpoint,
+          oldMaximum);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts)
+          VALUES (?,?,0,now(),now() + interval '1 hour','v2',8)
+          """,
+          project,
+          delivery);
+    });
+    String update = "UPDATE deliveries SET destination_url=? WHERE project_id=? AND id=?";
+    assertThatThrownBy(() ->
+            jdbc.update(update, prefix + "a".repeat(2001 - prefix.length()), project, delivery))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: the existing row is intact, the CHECK is validated and admits 2,048 bytes but not 2,049
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT destination_url FROM deliveries WHERE project_id=? AND id=?",
+                String.class,
+                project,
+                delivery))
+        .isEqualTo(oldMaximum);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT convalidated FROM pg_constraint
+                WHERE conrelid = 'deliveries'::regclass AND conname = 'ck_delivery_destination'
+                """,
+                Boolean.class))
+        .isTrue();
+    assertThat(jdbc.update(update, prefix + "a".repeat(2048 - prefix.length()), project, delivery))
+        .isEqualTo(1);
+    assertThatThrownBy(() ->
+            jdbc.update(update, prefix + "a".repeat(2049 - prefix.length()), project, delivery))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_delivery_destination");
+    assertThatThrownBy(() -> jdbc.update(update, "http://8.8.8.8/plain", project, delivery))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_delivery_destination");
+    // Then: the reconciliation index exists, is valid and covers nondeleted endpoints only
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT pg_get_indexdef(i.indexrelid) || ' valid=' || i.indisvalid
+                FROM pg_index i WHERE i.indexrelid = 'idx_endpoints_updated_at'::regclass
+                """,
+                String.class))
+        .contains("(updated_at)")
+        .contains("WHERE (deleted_at IS NULL)")
+        .endsWith("valid=true");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(15);
+  }
+
+  @Test
+  void givenV14SchemaWithV15StepsAppliedOutOfBand_whenMigratingToLatest_thenConstraintNotRebuilt() {
+    // Given: a V14 database on which an operator ran the populated-table procedure of V15's header
+    // (concurrent index build, NOT VALID constraint swap, separate VALIDATE)
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev15oob");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("14").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    jdbc.execute(
+        "CREATE INDEX CONCURRENTLY idx_endpoints_updated_at ON endpoints (updated_at)"
+            + " WHERE deleted_at IS NULL");
+    jdbc.execute(
+        """
+        ALTER TABLE deliveries
+            DROP CONSTRAINT ck_delivery_destination,
+            ADD CONSTRAINT ck_delivery_destination CHECK (destination_url LIKE 'https://%'
+                AND octet_length(destination_url) BETWEEN 9 AND 2048) NOT VALID
+        """);
+    jdbc.execute("ALTER TABLE deliveries VALIDATE CONSTRAINT ck_delivery_destination");
+    String constraintOid =
+        """
+        SELECT oid::text FROM pg_constraint
+        WHERE conrelid = 'deliveries'::regclass AND conname = 'ck_delivery_destination'
+        """;
+    String before = jdbc.queryForObject(constraintOid, String.class);
+    String indexOid = "SELECT 'idx_endpoints_updated_at'::regclass::oid::text";
+    String indexBefore = jdbc.queryForObject(indexOid, String.class);
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: the migration recognised the validated 2,048-byte CHECK and the index, and changed
+    // neither
+    assertThat(jdbc.queryForObject(constraintOid, String.class)).isEqualTo(before);
+    assertThat(jdbc.queryForObject(indexOid, String.class)).isEqualTo(indexBefore);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(15);
   }
 
   @Test
