@@ -13,6 +13,7 @@ import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.crypto.LegacyFormatCipher;
+import java.lang.management.ManagementFactory;
 import java.lang.ref.WeakReference;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -36,6 +37,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.management.JMException;
+import javax.management.ObjectName;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -70,6 +73,8 @@ class SigningSecretReencryptionServiceIntegrationTest {
   private static final Instant SEEDED_AT = Instant.parse("2026-01-01T00:00:00Z");
   private static final long LOCK_BOUND_SECONDS = 10;
   private static final int GC_ATTEMPTS = 10;
+  private static final String DIAGNOSTIC_COMMAND_MBEAN =
+      "com.sun.management:type=DiagnosticCommand";
 
   private static IsolatedDatabase database;
   private static DriverManagerDataSource source;
@@ -652,6 +657,8 @@ class SigningSecretReencryptionServiceIntegrationTest {
     AtomicInteger decryptCalls = new AtomicInteger();
     AtomicReference<WeakReference<UUID>> idPastTheCap = new AtomicReference<>();
     AtomicBoolean reclaimedDuringRun = new AtomicBoolean();
+    // The job treats a decrypt exception as an undecryptable row, so a probe failure is kept here
+    AtomicReference<RuntimeException> probeFailure = new AtomicReference<>();
     SigningSecretReencryptionService job =
         jobUsing(
             new ForwardingSigningSecretService(currentService) {
@@ -661,7 +668,11 @@ class SigningSecretReencryptionServiceIntegrationTest {
                 if (call == 131) {
                   idPastTheCap.set(new WeakReference<>(binding.endpointId()));
                 } else if (call == 351) {
-                  reclaimedDuringRun.set(reclaimedAfterGc(idPastTheCap.get()));
+                  try {
+                    reclaimedDuringRun.set(reclaimedAfterGc(idPastTheCap.get()));
+                  } catch (RuntimeException failure) {
+                    probeFailure.set(failure);
+                  }
                 }
                 return super.decrypt(stored, binding);
               }
@@ -675,6 +686,7 @@ class SigningSecretReencryptionServiceIntegrationTest {
     assertThat(report.undecryptable()).isEqualTo(400);
     assertThat(report.undecryptableEndpointIds())
         .hasSize(SigningSecretReencryptionService.MAX_REPORTED_IDS);
+    assertThat(probeFailure).as("garbage-collection probe failure").hasNullValue();
     assertThat(reclaimedDuringRun)
         .as("the id of the 131st undecryptable row is unreachable while later batches run")
         .isTrue();
@@ -900,12 +912,36 @@ class SigningSecretReencryptionServiceIntegrationTest {
         jdbc, new TransactionTemplate(new DataSourceTransactionManager(source)), signingService);
   }
 
-  /** Requests garbage collections (bounded) until {@code reference} is cleared. */
+  /**
+   * Runs full garbage collections (bounded) until {@code reference} is cleared.
+   *
+   * <p>{@code System.gc()} is only a hint, and a no-op under {@code -XX:+DisableExplicitGC}, so a
+   * test gated on it would fail for a reason that has nothing to do with the job. The collection is
+   * requested through the platform's {@code DiagnosticCommand} MBean instead ({@code GC.run}, as
+   * {@code jcmd} issues it), which HotSpot performs regardless of that flag and, under {@code
+   * -XX:+ExplicitGCInvokesConcurrent}, waits for as a concurrent cycle. A JVM without that MBean
+   * fails the test with an explicit cause rather than passing or skipping it.
+   */
   private static boolean reclaimedAfterGc(WeakReference<?> reference) {
     for (int attempt = 0; attempt < GC_ATTEMPTS && !reference.refersTo(null); attempt++) {
-      System.gc();
+      runDiagnosticGc();
     }
     return reference.refersTo(null);
+  }
+
+  private static void runDiagnosticGc() {
+    try {
+      ManagementFactory.getPlatformMBeanServer()
+          .invoke(
+              new ObjectName(DIAGNOSTIC_COMMAND_MBEAN),
+              "gcRun",
+              new Object[] {null},
+              new String[] {String[].class.getName()});
+    } catch (JMException failure) {
+      throw new IllegalStateException(
+          "The GC.run diagnostic command is unavailable; the memory-bound probe cannot run",
+          failure);
+    }
   }
 
   /** The row lock {@code EndpointService.rotateSigningSecret} takes (findForUpdateAndProject). */
