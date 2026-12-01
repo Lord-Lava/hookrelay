@@ -6,21 +6,28 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * One request observed by the {@link TlsReceiver}.
  *
  * @param method HTTP method
- * @param requestTarget request target exactly as it appeared in the request line (path and query,
- *     byte for byte); unlike {@code rawPath} it is not re-parsed, so a leading {@code //} survives
+ * @param requestTarget request target as it appeared in the request line (path and query,
+ *     percent-encoding preserved); unlike {@code rawPath} it is not re-parsed. A target starting
+ *     with {@code //} cannot be relied on here: on JDK 25.0.5 (the CI JDK; 25.0.2 still dispatched
+ *     it) {@code com.sun.net.httpserver} answers it with {@code 400 Bad Request} before any handler
+ *     runs, so such a request is not recorded. The raw TLS socket server of {@code
+ *     SsrfSafeWebhookTransportTlsIntegrationTest} covers that case
  * @param httpVersion protocol version from the request line, for example {@code HTTP/1.1}
  * @param rawPath request path exactly as sent (percent-encoding preserved)
  * @param rawQuery raw query string, or {@code null} when absent
- * @param headers request headers; names are case-insensitive
+ * @param headers request headers under lower-case names ({@link Locale#ROOT}), looked up
+ *     case-insensitively; values of names that differ only in case are merged in map order
  * @param body request body, capped at {@link TlsReceiver#MAX_RECORDED_BODY_BYTES}
  * @param receivedAt when the receiver finished reading the request
  * @param sniNames server names the client requested via SNI in this connection's handshake
@@ -41,11 +48,19 @@ public record RecordedRequest(
     InetSocketAddress remoteAddress) {
 
   public RecordedRequest {
+    // Canonical lower-case keys keep equals (case-insensitive lookups) and hashCode (the stored
+    // key strings) consistent; merging keeps every value of a name sent under two spellings.
     TreeMap<String, List<String>> caseInsensitive = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-    headers.forEach((name, values) -> caseInsensitive.put(name, List.copyOf(values)));
+    headers.forEach((name, values) ->
+        caseInsensitive.merge(
+            name.toLowerCase(Locale.ROOT), List.copyOf(values), RecordedRequest::concatenate));
     headers = Collections.unmodifiableMap(caseInsensitive);
     body = body.clone();
     sniNames = List.copyOf(sniNames);
+  }
+
+  private static List<String> concatenate(List<String> first, List<String> second) {
+    return Stream.concat(first.stream(), second.stream()).toList();
   }
 
   /** First value of a header (case-insensitive name). */

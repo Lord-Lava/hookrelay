@@ -212,8 +212,10 @@ public final class TlsReceiver implements AutoCloseable {
     try (exchange) {
       byte[] body = readCapped(exchange.getRequestBody());
       SSLSession session = ((HttpsExchange) exchange).getSSLSession();
-      // The server builds the URI with new URI(requestTarget); toString() returns that string
-      // unchanged, whereas getRawPath() would treat a leading "//" as an authority.
+      // The server builds the URI with new URI(requestTarget), and toString() returns the target
+      // as received. Do not rely on it for a target starting with "//": on JDK 25.0.5 (the CI JDK;
+      // 25.0.2 still dispatched it) the server answers such a target with 400 before any handler
+      // runs. SsrfSafeWebhookTransportTlsIntegrationTest reads it from a raw TLS socket instead.
       String requestTarget = exchange.getRequestURI().toString();
       requests.add(
           new RecordedRequest(
