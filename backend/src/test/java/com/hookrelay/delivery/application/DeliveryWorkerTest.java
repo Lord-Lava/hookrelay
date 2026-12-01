@@ -153,11 +153,17 @@ class DeliveryWorkerTest {
     assertThat(outcome.getValue()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
     assertThat(errorCode.getValue()).isEqualTo("HTTP_5XX");
     assertThat(savedRetryAt.getValue()).isEqualTo(retryAt);
-    // Then: the Retry-After hint passed to the scheduler is the remaining delay in whole seconds
+    // Then: the Retry-After hint passed to the scheduler is the remaining delay in whole seconds,
+    // measured from the instant the worker hands the scheduler (not from the test's own clock)
     var retryAfterHint = ArgumentCaptor.forClass(Integer.class);
+    var schedulerNow = ArgumentCaptor.forClass(Instant.class);
     verify(retryScheduler)
-        .nextAttemptAt(eq(1), retryAfterHint.capture(), any(Instant.class), eq(cycleDeadline));
-    assertThat(retryAfterHint.getValue()).isBetween(58, 60);
+        .nextAttemptAt(eq(1), retryAfterHint.capture(), schedulerNow.capture(), eq(cycleDeadline));
+    assertThat(schedulerNow.getValue()).isBefore(retryAfter);
+    assertThat(retryAfterHint.getValue())
+        .isEqualTo(
+            Math.toIntExact(Duration.between(schedulerNow.getValue(), retryAfter).getSeconds()))
+        .isBetween(0, 60);
   }
 
   @Test

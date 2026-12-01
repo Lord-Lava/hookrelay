@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 final class InFlightSampler implements AutoCloseable {
 
   private static final long INTERVAL_MILLIS = 20;
+  private static final Duration STOP_BOUND = Duration.ofSeconds(5);
 
   private final JdbcTemplate jdbc;
   private final String leaseOwner;
@@ -44,15 +45,28 @@ final class InFlightSampler implements AutoCloseable {
     return samples.get();
   }
 
+  /**
+   * Stops the sampler and waits up to five seconds for its thread to end.
+   *
+   * @throws IllegalStateException if a sample failed, if the thread is still running after the
+   *     bound, or if the wait was interrupted (the interrupt flag is restored)
+   */
   @Override
   public void close() {
     stopped.countDown();
+    boolean ended;
     try {
-      sampler.join(Duration.ofSeconds(5));
+      ended = sampler.join(STOP_BOUND);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
+      throw new IllegalStateException(
+          "Interrupted while stopping the in-flight sampler", interrupted);
     }
     rethrowFailure();
+    if (!ended) {
+      throw new IllegalStateException(
+          "In-flight sampler still running " + STOP_BOUND.toMillis() + " ms after close()");
+    }
   }
 
   private void sample() {
