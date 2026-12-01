@@ -105,10 +105,15 @@ class TotalDeadlineIntegrationTest extends AbstractExecutionIntegrationTest {
       scenario.awaitStatus(tenant, delivery, "RETRY_SCHEDULED", BOUND);
       Duration rescheduledAfter = Duration.ofNanos(System.nanoTime() - polledAt);
       Poll.until(BOUND, PROBE_INTERVAL, "worker free", () -> instance.activeWorkers() == 0);
+      Duration workerFreeAfter = Duration.ofNanos(System.nanoTime() - polledAt);
       assertThat(rescheduledAfter).isBetween(EARLIEST, BOUND);
+      assertThat(workerFreeAfter)
+          .as("worker released within the budget, measured from the poll")
+          .isLessThanOrEqualTo(BOUND);
       log.info(
-          "R3.5 S2b summary: rescheduledAfterMs={} {}",
+          "R3.5 S2b summary: rescheduledAfterMs={} workerFreeAfterMs={} {}",
           rescheduledAfter.toMillis(),
+          workerFreeAfter.toMillis(),
           sampler.summary());
     }
     assertThat(scenario.attempts(tenant, delivery))

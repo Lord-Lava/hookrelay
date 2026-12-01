@@ -146,6 +146,14 @@ class SlowTenantIsolationIntegrationTest extends AbstractExecutionIntegrationTes
             assertThat(claim.claimed()).hasSize(2);
           });
 
+      // Then: the sampler has seen both held deliveries before they are released; the held phase
+      // can be shorter than one sampling period, so the maximum below would otherwise be luck
+      Poll.until(
+          FAST_TENANT_BOUND,
+          PROBE_INTERVAL,
+          "sampler observing both held deliveries in flight",
+          () -> sampler.maxInFlight(instance.instanceId()) >= 2);
+
       // When: the receiver answers
       release.countDown();
 

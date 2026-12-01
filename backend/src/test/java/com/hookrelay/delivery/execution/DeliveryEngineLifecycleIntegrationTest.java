@@ -3,6 +3,7 @@ package com.hookrelay.delivery.execution;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.HookRelayApplication;
+import com.hookrelay.delivery.application.DeliveryDispatcher;
 import com.hookrelay.delivery.application.DeliveryDispatcherConfiguration;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.delivery.transport.SsrfSafeWebhookTransport;
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -78,10 +80,10 @@ class DeliveryEngineLifecycleIntegrationTest extends AbstractDispatcherEnabledIn
   private static final String INSTANCE_ID = "lifecycle-r35";
   private static final String DRAIN_INSTANCE_ID = "drain-r35";
   private static final int WORKERS = 4;
-  private static final Duration RECEIVER_LATENCY = Duration.ofSeconds(2);
   private static final Duration OUTBOX_BOUND = Duration.ofSeconds(2);
   private static final Duration STATE_BOUND = Duration.ofSeconds(15);
   private static final Duration PROBE_INTERVAL = Duration.ofMillis(20);
+  private static final Duration CLOSE_JOIN_MARGIN = Duration.ofSeconds(10);
 
   @DynamicPropertySource
   static void lifecycleFlavour(DynamicPropertyRegistry registry) {
@@ -191,9 +193,11 @@ class DeliveryEngineLifecycleIntegrationTest extends AbstractDispatcherEnabledIn
   // ==================== GRACEFUL DRAIN ====================
 
   /**
-   * Four heads answering after 2 s are in flight; behind each, a second delivery of the same
-   * endpoint becomes claimable only when its head finishes, which is after the drain began. The
-   * drain must finish the heads and claim nothing more.
+   * Four heads are in flight, held by the receiver; behind each, a second delivery of the same
+   * endpoint becomes claimable only when its head finishes. The application closes on a helper
+   * thread, and the test releases the heads only once the dispatcher has stopped claiming, so the
+   * queued deliveries become claimable strictly after the drain began, however slowly the test
+   * thread runs. The drain must finish the heads and claim nothing more.
    *
    * <p>The scenario closes the application, so it starts one of its own with the same flavour (its
    * own database and virtual host, the R0.2 seams and the thread recorder); the class's managed
@@ -202,7 +206,7 @@ class DeliveryEngineLifecycleIntegrationTest extends AbstractDispatcherEnabledIn
    */
   @Test
   void givenInFlightAttempts_whenContextCloses_thenDrainedWithoutNewClaimsWithinPhaseTimeout(
-      CapturedOutput output) {
+      CapturedOutput output) throws InterruptedException {
     // Given
     IsolatedDatabase database = SharedContainers.newDatabase("r35drain");
     ConfigurableApplicationContext application = startDrainApplication(database);
@@ -210,12 +214,14 @@ class DeliveryEngineLifecycleIntegrationTest extends AbstractDispatcherEnabledIn
         new JdbcTemplate(
             new DriverManagerDataSource(
                 database.jdbcUrl(), database.username(), database.password()));
+    CountDownLatch release = new CountDownLatch(1);
     try {
       Duration phaseTimeout =
           application
               .getEnvironment()
               .getRequiredProperty("spring.lifecycle.timeout-per-shutdown-phase", Duration.class);
       ThreadRecordingTransport drainTransport = application.getBean(ThreadRecordingTransport.class);
+      DeliveryDispatcher dispatcher = application.getBean(DeliveryDispatcher.class);
       ExecutionScenario drain =
           new ExecutionScenario(
               application.getBean(JdbcTemplate.class),
@@ -227,9 +233,7 @@ class DeliveryEngineLifecycleIntegrationTest extends AbstractDispatcherEnabledIn
           IntStream.rangeClosed(1, WORKERS)
               .mapToObj(index ->
                   drain.endpoint(
-                      tenant,
-                      "/s8/slow-" + index,
-                      ScriptedResponse.status(200).withHeaderDelay(RECEIVER_LATENCY)))
+                      tenant, "/s8/slow-" + index, ScriptedResponse.status(200).heldUntil(release)))
               .toList();
       List<UUID> heads;
       List<UUID> queued;
@@ -251,11 +255,35 @@ class DeliveryEngineLifecycleIntegrationTest extends AbstractDispatcherEnabledIn
                         tenant)
                     == WORKERS);
 
-        // When: the application closes on the test thread
+        // When: the application closes on a helper thread; the heads are answered only after the
+        // dispatcher has stopped claiming
         stopRequestedAt = databaseNow(drainDatabase);
         long closingAt = System.nanoTime();
-        application.close();
+        AtomicReference<RuntimeException> closeFailure = new AtomicReference<>();
+        Thread closer =
+            Thread.ofPlatform()
+                .name("drain-close")
+                .start(() -> {
+                  try {
+                    application.close();
+                  } catch (RuntimeException failure) {
+                    closeFailure.set(failure);
+                  }
+                });
+        try {
+          Poll.until(
+              phaseTimeout,
+              PROBE_INTERVAL,
+              "dispatcher stopped claiming",
+              () -> !dispatcher.isRunning());
+        } finally {
+          release.countDown();
+        }
+        assertThat(closer.join(phaseTimeout.plus(CLOSE_JOIN_MARGIN)))
+            .as("application.close() returned")
+            .isTrue();
         closeTook = Duration.ofNanos(System.nanoTime() - closingAt);
+        assertThat(closeFailure).hasNullValue();
         log.info(
             "R3.5 S8 summary: closeTookMs={} phaseTimeoutMs={} {}",
             closeTook.toMillis(),
@@ -310,6 +338,7 @@ class DeliveryEngineLifecycleIntegrationTest extends AbstractDispatcherEnabledIn
       ExecutionInvariants.assertSendsOnWorkerThreads(drainTransport.threadNames());
       ExecutionInvariants.assertNoIntegrityViolationLogged(output.getAll());
     } finally {
+      release.countDown();
       application.close();
     }
   }
