@@ -33,6 +33,7 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - Project-scoped API key authentication (`X-Api-Key`)
 - `POST /v1/events` with payload validation and idempotency
 - Endpoint management: create/list/get/update/enable/disable, event-type subscriptions, and one-time signing-secret creation/rotation (`POST /v1/endpoints`, `GET /v1/endpoints`, `GET|PATCH|DELETE /v1/endpoints/{id}`, `POST /v1/endpoints/{id}/{enable|disable|rotate-secret}`, `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}`)
+- Manual replay of a dead-lettered delivery in a new audited cycle (`POST /v1/deliveries/{id}/replay`, ADR-020)
 - Transactional outbox with PostgreSQL row locking, one-at-a-time leases, persistent JSON AMQP messages, publisher confirms, and retry scheduling
 - Phase 3 Steps 1–2: delivery persistence and opt-in RabbitMQ fan-out with transactional subscription snapshots, duplicate handling and acknowledgement after commit (no dispatcher or outbound HTTP yet)
 - Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY` and timing settings in which an attempt ends before its lease, otherwise startup fails. Attempts run on a bounded worker pool (16 threads by default) with a total deadline of 10 s per attempt, each scheduled loop has its own thread, and shutdown drains in-flight attempts (ADR-017, [delivery engine section 7](docs/PHASE_3_DELIVERY_ENGINE.md))
@@ -233,6 +234,41 @@ Response (`202 Accepted`):
 }
 ```
 
+### `POST /v1/deliveries/{deliveryId}/replay`
+
+Replays a `DEAD_LETTERED` delivery of the authenticated project in a new delivery cycle (ADR-020 in [`docs/architecture.md`](docs/architecture.md), section 5 of [docs/PHASE_3_DELIVERY_ENGINE.md](docs/PHASE_3_DELIVERY_ENGINE.md)). The new cycle gets the current retry policy (8 attempts, a deadline 24 h ahead but never later than 30 days after the event was accepted) and the endpoint's current URL; earlier cycles and attempts are kept. The delivery is due at once and the dispatcher sends it.
+
+Headers:
+
+- `X-Api-Key` (required): project-scoped API key
+- `Idempotency-Key` (required): 1–128 characters, `[A-Za-z0-9._:-]`, scoped to the delivery
+- `Content-Type: application/json` when a body is sent
+
+Optional request body (no body means the reason `manual-replay`):
+
+```json
+{ "reason": "ops-ticket-4711" }
+```
+
+Rules:
+
+- `reason` is trimmed and must then be 1–160 characters without control characters; the body may contain no other member. Violations, malformed JSON and an invalid or missing `Idempotency-Key` return `400`.
+- The same `Idempotency-Key` and reason again returns `200` with `"replayed": false` and the first request's `cycleNumber` and `replayedAt`; the same key with a different reason returns `409`.
+- `404` for an unknown delivery, another project's delivery or a deleted endpoint; `409` when the delivery is not dead-lettered, its endpoint is disabled, its event is older than 30 days or the endpoint URL is longer than 2,000 bytes.
+- Each project may send 10 replay requests per 60 seconds (`hookrelay.replay.requests`, `hookrelay.replay.window-seconds`), repeats included; the next returns `429` with `Retry-After`.
+- Every replay writes one row to `delivery_replay_audit_events` (actor API key, cycle numbers, request fingerprint; no secrets or payload).
+
+Response (`202 Accepted` for a new cycle, `200 OK` for a repeat):
+
+```json
+{
+  "deliveryId": "0b6f3a52-6a0e-4f0e-9a39-2b2f0c1d7e44",
+  "cycleNumber": 1,
+  "replayed": true,
+  "replayedAt": "2026-12-01T10:15:30.123456Z"
+}
+```
+
 ### Authentication failures
 
 Missing, malformed, revoked, or unknown API keys return `401 Unauthorized`. Each request is scoped to the project associated with its key. There is no client-supplied tenant/project ID.
@@ -300,7 +336,7 @@ Before onboarding real customers, implement and review:
 
 1. Outbound destination registration and strict SSRF defenses (private/reserved IP ranges, DNS rebinding, redirect policy, metadata endpoints, port allowlists, response-size and timeout limits).
 2. Delivery creation for matching endpoint subscriptions, signed HTTP dispatch, concurrency and per-endpoint rate limits.
-3. Customer-visible delivery history/DLQ APIs, manual/batch replay, and replay audit trail (Step 1 persistence is implemented).
+3. Customer-visible delivery history/DLQ read APIs and batch replay (single-delivery manual replay with its audit trail is implemented, ADR-020).
 4. API-key creation/rotation/revocation management, organization membership, dashboard authentication, authorization, and audit logs.
 5. Secret encryption with KMS/envelope encryption (the migration reserves a ciphertext column for endpoint signing secrets).
 6. Payload retention/deletion policies, data export, privacy controls, backup/restore and disaster-recovery procedures.

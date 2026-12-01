@@ -326,6 +326,11 @@ endpoint's non-terminal deliveries, and endpoint reconciliation fixes rows that 
 wrote with the previous URL. Terminal deliveries, stored bodies and attempt rows are still never
 rewritten.
 
+**Amendment (remediation step R4.3, see ADR-020).** The replay operation exists. Replay keys are
+unique per delivery, `(project_id, delivery_id, replay_key)` (V14 replaces V9's project-wide
+`uq_delivery_cycle_replay`), and every replay writes one row to `delivery_replay_audit_events`,
+whose foreign keys are composite like V10's.
+
 
 ## ADR-013: Transactional fan-out and manual broker acknowledgement (Phase 3 Step 2)
 
@@ -797,7 +802,7 @@ the order `endpoint_dispatch_controls` (ascending `endpoint_id`) → `endpoints`
 | Housekeeping batches (R3.3) | delivery rows through a `FOR UPDATE SKIP LOCKED` subselect → attempts → cycles | skips rows that workers hold; never waits |
 | Fan-out (`FanoutStore.create*`) | event row (`FOR UPDATE`) → inserts only: control rows (`ON CONFLICT DO NOTHING`, `endpoint_id` order), deliveries, cycles, `event_fanouts` | locks no existing delivery or control row |
 | Control-row self-heal (`ensureControlRows`) | inserts only, `endpoint_id` order | same order as fan-out, so two first-time inserts of the same rows cannot deadlock |
-| Replay (R4.3) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) | never claims a delivery |
+| Replay (R4.3, ADR-020) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) → inserts: the new cycle, the audit row | never claims a delivery and never locks a control row; endpoint mutations that lock the `endpoints` row `FOR UPDATE` (disable, URL change, R4.4 delete) wait for it, and it waits for them |
 | Endpoint mutations that touch deliveries (R4.2 retarget, R4.4 delete and cancel) | control row (`FOR UPDATE`, waits) → `endpoints` row (`FOR UPDATE`) → delivery rows in bounded batches | specified here, implemented in Phase 4; replaces the reverse order of PR #19 (audit H-07) |
 | Endpoint mutations that do not touch deliveries (create, enable, disable, rotate secret) | `endpoints` row | unchanged; claims never lock `endpoints` |
 
@@ -1242,3 +1247,143 @@ rows with the remainder reconciled; the transaction guard; control-row creation 
 tenant scoping; the unstorable URL in both statements; reconciliation in a lease-recovery tick),
 `DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN gate of reconciliation under custom and generic
 plans), `DeliveryDispatcherTest` and `DeliveryStoreEndpointDeliveryHooksTest`.
+
+## ADR-020: Replay semantics — per-delivery idempotency keys, reason fingerprint, quota, audit
+
+**Status.** Accepted (remediation step R4.3, 2026-12-01). Decision D-06 of the remediation plan
+(re-land PR #19's replay on the remediated store instead of merging it), refined by ruling X-14
+(optional `reason` body, `409` for a disabled endpoint, a quota table of its own, `202`/`200`,
+field `cycleNumber`). Audit findings M-22, M-23, L-13, L-20, L-23 and the replay parts of M-04,
+M-09 and M-27.
+
+**Context.** PR #19 (`9630e1d`, not merged) added `POST /v1/deliveries/{deliveryId}/replay`. Its
+`Idempotency-Key` was checked only by the database `CHECK` (an invalid key was a 500); V9 made keys
+unique per project although the API is per delivery; its unique-violation handler ran SQL in the
+aborted transaction (`25P02`, a 500); it had no quota. Its fingerprint was `sha256(key)`, so "same
+key, different request" could not happen. Its service checked the fingerprint and inserted the
+audit row on state read before the store's lock, so concurrent requests wrote duplicate audit rows
+(M-23). `replayed` was always `true` and `replayedAt` was the response time (L-20). The store method
+ran outside `transactions.execute` with `SET CONSTRAINTS` and the lock order that ADR-017 replaced
+(L-23, H-07), copied the old cycle's policy, URL and a hard-coded 24 h deadline without the 30-day
+retention cap (M-04, M-09, L-13), and its audit table used single-column foreign keys (L-13). Its
+tests constructed services by hand, so no transaction applied (M-27).
+
+**Decision.**
+
+1. **Request.** `Idempotency-Key` is required and validated by the controller against
+   `[A-Za-z0-9._:-]{1,128}` (`400`, `InvalidRequestException`, before any database access). The
+   optional JSON body `{"reason": "..."}` is read strictly: it must be an object whose only member
+   is `reason`, a string or null. The effective reason is `manual-replay` when the body or the field
+   is absent or null; otherwise the reason with surrounding whitespace stripped, 1 to 160 Unicode
+   code points (`delivery_cycles.reason` is `VARCHAR(160)`, counted in characters), without control
+   characters or unpaired surrogates. The project and the acting API key come from the
+   authenticated request (`ProjectIdentity.apiKeyId`, filled by `ApiKeyAuthService`).
+2. **Key scope and fingerprint.** A key is unique per delivery: `uq_delivery_cycle_replay_key
+   (project_id, delivery_id, replay_key)` (V14). The request fingerprint is the SHA-256 hex of
+   `"replay\n" + projectId + "\n" + deliveryId + "\n" + effectiveReason`, stored in
+   `delivery_cycles.replay_fingerprint`. The same key with the same fingerprint is an idempotent
+   repeat: `200`, `replayed: false`, and the `cycleNumber` and `replayedAt` the first request
+   returned. The same key with a different fingerprint (another reason) is `409`.
+3. **One transaction, one lock order.** `DeliveryReplayService` first runs a read-only preflight
+   outside the write transaction: the delivery exists in the project (`404`), its endpoint is not
+   deleted (`404`) and enabled (`409`), and its signing secret decrypts (`503` when signing is not
+   configured, `500` for an undecryptable secret), so the decryption never runs inside a database
+   transaction. It then charges the quota (decision 7). `DeliveryStore.replay` then runs inside
+   `transactions.execute`: it locks the delivery's `endpoints` row `FOR SHARE` (re-checking deleted
+   and disabled, and reading the current URL), then the delivery row `FOR UPDATE`; under that lock it
+   looks the key up for this delivery (repeat or conflict, with no write); it refuses a delivery that
+   is not `DEAD_LETTERED`, an endpoint URL longer than the 2,000 bytes `destination_url` holds, and a
+   deadline that would not lie in the future (`409` each); it then inserts cycle `n + 1`, moves the
+   delivery to `PENDING` (fenced on `status = 'DEAD_LETTERED'` and cycle `n`) and inserts exactly one
+   audit row. No `SET CONSTRAINTS` is needed: `fk_delivery_current_cycle` is `INITIALLY DEFERRED`
+   and the cycle row is inserted before the delivery points at it. Replay never takes a control row,
+   so it never blocks claims of other endpoints; it follows the ADR-017 order (`endpoints` before
+   `deliveries`), so an endpoint mutation that locks the `endpoints` row waits for a replay to
+   commit, and a replay waits for it and then sees its result.
+4. **Residual unique violation.** Concurrent replays of one delivery serialize on its row lock, and
+   the key lookup runs after the lock, so the unique index cannot be violated on a normal path. A
+   `DataIntegrityViolationException` is nevertheless caught in the service outside
+   `transactions.execute`, after the rollback, and resolved with a fresh read: the same fingerprint
+   is a repeat, another one a conflict, no cycle rethrows the original exception (a 500).
+5. **The new cycle.** Policy version, attempt budget and horizon come from
+   `DeliveryPolicyProvider.current()` (ADR-018); `cycle_attempt_count` is 0 and the delivery is due
+   at once; the deadline is the database clock plus the horizon, capped at the event's `created_at`
+   plus 30 days as fan-out caps cycle 0; `destination_url` is the endpoint's current URL (ADR-019,
+   decision 1); `last_error_code` and `terminal_at` are cleared. The lifetime `attempt_count` and
+   attempt numbers continue; earlier cycles and attempts are never written.
+6. **Audit.** `delivery_replay_audit_events` (V14) holds one append-only row per replay: id,
+   project, delivery, `previous_cycle_number`, `new_cycle_number` (`= previous + 1`), the acting API
+   key, the request fingerprint, `action = 'REPLAYED'` and `created_at`, which equals the new cycle's
+   start. Its foreign keys are composite and tenant-scoped: the delivery (`ON DELETE CASCADE`), the
+   cycle it opened (`ON DELETE CASCADE`) and the API key, all of the row's project.
+   `uq_replay_audit_cycle (project_id, delivery_id, new_cycle_number)` allows one row per cycle, so
+   duplicate audit rows are impossible in the schema itself. The row holds no secret, header,
+   payload, raw key or reason; the cycle row holds the key and the reason. The cascade stays (ruling
+   X-14): remediation step R5.2's purge must keep deliveries whose audit rows are younger than the
+   90-day audit retention.
+7. **Quota.** `ReplayAdmissionLimiter` is a fixed window per project in `project_replay_limits`
+   (V14, the V7 shape), shared by every instance: `hookrelay.replay.requests` (10) per
+   `hookrelay.replay.window-seconds` (60). It counts every request that passed preflight, idempotent
+   repeats included, before the replay transaction; requests refused in preflight are not counted.
+   It applies in addition to the project request quota. The 11th request answers `429` with
+   `Retry-After` and `Cache-Control: no-store`. The statement duplicates `ProjectRateLimiter`'s on
+   purpose (remediation step R5.3 owns that class); a shared fixed-window helper is a follow-up.
+8. **Responses.** `202` with `replayed: true` for a new cycle, `200` with `replayed: false` for a
+   repeat; the body is `ReplayResponse(deliveryId, cycleNumber, replayed, replayedAt)` with
+   `replayedAt` the persisted `delivery_cycles.started_at`. Errors are `Problems.of` documents with
+   fixed details: `404` for `DeliveryNotFoundException`; `409` for `InvalidDeliveryStateException`,
+   `EndpointDisabledException` and `ReplayKeyConflictException`; `429` for
+   `ReplayRateLimitedException`. `409` for a disabled endpoint is a pre-release change from PR #19's
+   `400`, which remediation step R7.2 records in its status-code contract tests.
+
+**Alternatives rejected.** Merging PR #19 and fixing forward (D-06). Keeping project-wide keys:
+contradicts the per-delivery API and turns ordinary key reuse into errors. Catching the unique
+violation inside the transaction (PR #19): PostgreSQL has aborted it, so every further statement
+fails. No request body (PR #19's shape): the fingerprint would depend on the delivery alone, so the
+conflict branch could not be reached or tested over HTTP. `400` for a disabled endpoint: the request
+is valid, the endpoint's state is the obstacle. Replaying to the delivery's previous URL when the
+endpoint's URL is too long for `destination_url`: the customer may have moved away from that host.
+Parameterising `ProjectRateLimiter` with a table name: deferred to R5.3.
+
+**Consequences and limits.**
+
+- Eligibility is checked before the key: a repeat sent after the endpoint was disabled or deleted
+  gets `409` or `404`, not the earlier result. A repeat sent after the delivery moved on (claimed,
+  delivered, dead-lettered again) still returns the earlier cycle with `200`.
+- A delivery dead-lettered again after a replay can be replayed again with a new key (cycle
+  `n + 2`); a key already used for that delivery keeps returning its own cycle.
+- The quota is charged before the transaction decides, so a request answered `409` by the store
+  (not dead-lettered, conflict, retention, URL length) still counts.
+- Within the last day of the 30-day retention window a replayed cycle is shorter than the horizon;
+  a cycle shorter than the 60 s deadline margin dead-letters its first retryable failure with
+  `RETRY_HORIZON_EXPIRED` (ADR-018).
+- An endpoint URL of 2,001 to 2,048 canonical bytes cannot be replayed to (`409`) until the endpoint
+  and delivery URL limits are aligned (the ADR-019 follow-up).
+- The preflight decrypts the signing secret only to prove it decrypts; the worker decrypts the
+  then-current secret at send time, so a rotation between replay and send is signed with the new
+  secret.
+- Out of scope: read APIs for cycles and audit rows and the dead-letter listing (R7.1), batch
+  replay, replay of `CANCELLED` deliveries, cancellation on endpoint deletion (R4.4).
+
+**Rollback.** Remove the controller mapping. V14 stays (forward-only); its index and tables are
+harmless to an older build, which has no replay operation, and replayed cycles stay valid. Never
+recreate the project-wide key index in place.
+
+**Verification.** `DeliveryReplayIntegrationTest` (Spring beans on PostgreSQL: the new cycle's
+policy, URL, deadline and reason with history untouched; the retention cap and expiry; the URL
+limit; repeat versus conflict at service and store level; the same key on two deliveries; eight
+concurrent same-key requests giving one cycle, one audit row and one `replayed: true` with no
+exception; eight concurrent distinct keys giving one success and seven `409`s; every non-dead-letter
+state, deleted and disabled endpoints and another tenant's delivery refused at service and store
+level; the lock order, probed from a second session while a concurrent disable holds the endpoint
+row and inside an open replay transaction; the claim of a replayed delivery at the new URL; the
+audit row's content and composite constraints; the quota and its per-project independence),
+`DeliveryReplaySigningUnavailableIntegrationTest`, `DeliveryReplayHttpIntegrationTest` (the real
+filter chain on a random port: `202`/`200`, the optional body, every `400`, `401`, `404`, `409`,
+`415` and `429` case as `application/problem+json` without class names or SQL),
+`SchemaUpgradeIntegrationTest` (V13 with delivery history to V14), `OpenApiContractTest` and
+`ApiKeyAuthServiceTest`. Regression evidence for the step: the per-delivery key test failed against
+V9's index (`duplicate key value violates unique constraint "uq_delivery_cycle_replay"`), and the
+eight-thread test failed against a scratch variant with PR #19's order (6, 8 and 7 audit rows in
+three runs); with `uq_replay_audit_cycle` in place that same variant raised six unique violations
+that the outside catch resolved to repeats.

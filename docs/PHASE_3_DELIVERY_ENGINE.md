@@ -34,9 +34,15 @@ IN_PROGRESS
    +-- Exhausted -----> DEAD_LETTERED    (terminal)
    |
    +-- Horizon expiry --> DEAD_LETTERED  (terminal)
+
+DEAD_LETTERED
+   |
+   +-- Manual replay ---> PENDING        (new cycle n+1; section 5, ADR-020)
 ```
 
 `CANCELLED` is used for endpoint deletion/lifecycle reconciliation (Step 7) and is also terminal.
+`DEAD_LETTERED` is terminal for the engine: only a manual replay, which opens a new audited cycle,
+moves a delivery out of it.
 
 Legal transitions are enforced by `DeliveryStatus.canTransitionTo()` and by database constraints
 (V10–V11). Terminal states (`DELIVERED`, `DEAD_LETTERED`, `CANCELLED`) cannot be overwritten by a
@@ -249,6 +255,83 @@ attempt (if any) and its current cycle (`terminal_status`, `terminal_at` equal t
 
 No sensitive response headers, plaintext secrets, or unbounded response bodies are persisted.
 `response_body` is written as NULL for the MVP.
+
+### Manual replay (ADR-020, remediation step R4.3)
+
+`POST /v1/deliveries/{deliveryId}/replay` moves a `DEAD_LETTERED` delivery of the authenticated
+project back to `PENDING` in a new cycle `n + 1`. PR #19 is not merged; its controller, service,
+audit table and tests were re-landed on the remediated store with the defects of audit findings
+M-22, M-23, L-13, L-20 and L-23 fixed.
+
+#### Request and responses
+
+| Part | Rule |
+|---|---|
+| `Idempotency-Key` header | Required, `[A-Za-z0-9._:-]{1,128}`; otherwise `400` before any database access. Scoped to the delivery: one key may be used for different deliveries. |
+| Body (optional) | `{"reason": "..."}`. No body, `{}` or `"reason": null` means `manual-replay`. Otherwise the reason is stripped of surrounding whitespace and must be 1 to 160 characters without control characters. Any other member, a non-string reason, a non-object body or malformed JSON is `400`; a non-JSON content type is `415`. |
+| `202 Accepted` | This request opened the cycle: `{"deliveryId", "cycleNumber", "replayed": true, "replayedAt"}`. |
+| `200 OK` | Idempotent repeat (same key, same reason): the first request's `cycleNumber` and `replayedAt`, `"replayed": false`; nothing is written. |
+| `404` | Unknown delivery, another project's delivery, or a deleted endpoint. |
+| `409` | Same key with a different reason; delivery not `DEAD_LETTERED`; endpoint disabled (ruling X-14; PR #19 answered `400`); event outside its 30-day retention window; endpoint URL longer than the 2,000 bytes a delivery destination holds. |
+| `429` | The project's replay quota is used for the window: `Retry-After` and `Cache-Control: no-store`. |
+| `503` | Signing service not configured, or the database temporarily unavailable. |
+
+`replayedAt` is the persisted start of the cycle (`delivery_cycles.started_at`), so a repeat
+returns the same value; PR #19 returned the response time and always `replayed: true` (L-20).
+
+#### Idempotency and the request fingerprint
+
+The fingerprint is the SHA-256 (hex) of `replay`, the project id, the delivery id and the
+effective reason, joined by newlines, and is stored with the cycle (`replay_fingerprint`). The key
+is unique per delivery (`uq_delivery_cycle_replay_key (project_id, delivery_id, replay_key)`, V14;
+V9's index was unique per project). Repeat versus conflict is decided under the delivery's row
+lock, so eight concurrent requests with one key open one cycle and write one audit row: one
+answer is `202`, the others are `200` repeats of it.
+
+#### Order of a replay
+
+1. Preflight, read-only and outside the write transaction: the delivery exists in the project,
+   its endpoint is not deleted and is enabled, and its signing secret decrypts (the decryption
+   never runs inside a database transaction).
+2. The replay quota: `hookrelay.replay.requests` (default 10) per `hookrelay.replay.window-seconds`
+   (default 60) per project, a fixed window in `project_replay_limits` shared by every instance, in
+   addition to the project request quota. Repeats count; requests refused in preflight do not.
+3. One transaction in `DeliveryStore.replay`: lock the endpoint row `FOR SHARE` (deleted and
+   disabled are re-checked, the current URL is read), lock the delivery row `FOR UPDATE`, look the
+   key up for this delivery, check the state, the URL length and the deadline, insert the cycle,
+   move the delivery to `PENDING` and insert the audit row. Replay takes no control row and never
+   claims; an endpoint mutation holding the endpoint row (disable, URL change, deletion) and a
+   replay wait for each other in the ADR-017 order.
+
+#### The new cycle
+
+| Column | Value |
+|---|---|
+| `cycle_number` | `n + 1`; cycle `n` keeps `terminal_status = 'DEAD_LETTERED'` and its attempts |
+| `policy_version`, `max_attempts` | `DeliveryPolicyProvider.current()` (policy v2, 8 attempts; ADR-018), not the old cycle's |
+| `cycle_deadline` | database clock plus the cycle horizon (24 h), capped at the event's `created_at` plus 30 days |
+| `destination_url` | the endpoint's current URL (ADR-019), not the URL of the dead-lettered cycle |
+| `cycle_attempt_count`, `next_attempt_at` | 0, due at once (backoff is cycle-relative, so its first retry waits the first step) |
+| `last_error_code`, `terminal_at` | cleared |
+| `attempt_count`, attempt numbers | continue across cycles |
+| `delivery_cycles.reason`, `replay_key`, `actor_api_key_id` | the effective reason, the key and the authenticated API key |
+
+#### Signing-secret rotation and replay
+
+Preflight decrypts the endpoint's current secret only to prove that it decrypts; the worker
+decrypts the then-current secret when it sends, so a replay after a rotation is signed with the
+new secret and no historical ciphertext is restored. A missing signing configuration refuses the
+replay with `503` and an undecryptable secret with `500`, before any write. Plaintext secrets are
+never stored, logged or returned.
+
+#### Replay audit trail
+
+Each replay writes exactly one row to `delivery_replay_audit_events` (V14) in its own transaction:
+`id`, `project_id`, `delivery_id`, `previous_cycle_number`, `new_cycle_number` (always previous
+plus 1), `actor_api_key_id`, `replay_fingerprint`, `action = 'REPLAYED'` and `created_at` (the new
+cycle's start). The foreign keys are composite: the delivery and the cycle (both `ON DELETE
+CASCADE`) and the API key of the same project; `uq_replay_audit_cycle` allows one row per cycle.
+No secret, header, payload, raw key or reason is recorded in the audit row.
 
 ## 6. Crash and lease recovery
 
@@ -623,7 +706,11 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   endpoints even when nothing is due.
 - A delivery whose endpoint lacks a control row is not claimable until the next lease-recovery
   tick creates the row.
-- Replay of dead-lettered deliveries is Step 7 work and is not implemented in this step.
+- Replay (section 5, ADR-020) is per delivery: there is no batch replay, `CANCELLED` deliveries
+  cannot be replayed, and there is no API yet to list cycles or audit rows (R7.1). Eligibility is
+  checked before the key, so a repeat sent after the endpoint was disabled or deleted gets `409` or
+  `404` rather than the earlier result. The quota counts requests that the replay transaction then
+  refuses with `409`. An endpoint URL of 2,001 to 2,048 bytes cannot be replayed to (`409`).
 - No customer-facing DLQ API yet (Step 8).
 - `response_body` is not captured by default (NULL); diagnostic capture is opt-in and bounded.
 - Endpoint disable pauses queued work; re-enable resumes without resetting budgets. The cycle
@@ -728,6 +815,29 @@ its durations; the lines are in the JUnit XML `system-out` of the `e2eTest` task
 in 28 to 46 s locally, including the container starts.
 
 ## 11. Files affected
+
+- `backend/src/main/resources/db/migration/V14__replay_audit_and_delivery_scoped_replay_keys.sql`
+  — per-delivery replay keys, `delivery_replay_audit_events` with composite foreign keys,
+  `project_replay_limits` (R4.3)
+- `backend/src/main/java/com/hookrelay/delivery/api/DeliveryReplayController.java`,
+  `ReplayRequest.java`, `ReplayResponse.java` — `POST /v1/deliveries/{deliveryId}/replay`, key and
+  body validation, `202`/`200` (R4.3)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryReplayService.java`,
+  `ReplayAdmissionLimiter.java`, `ReplayAdmissionProperties.java` and the exceptions
+  `DeliveryNotFoundException`, `EndpointDisabledException`, `InvalidDeliveryStateException`,
+  `ReplayKeyConflictException`, `ReplayRateLimitedException` — preflight, quota, fingerprint and the
+  outside-the-transaction residual catch (R4.3)
+- `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` — `replay` and
+  `findReplay`; `EVENT_RETENTION`, also used by `FanoutStore` (R4.3)
+- `backend/src/main/java/com/hookrelay/delivery/domain/ReplayResult.java`,
+  `backend/src/main/java/com/hookrelay/auth/ProjectIdentity.java` (`apiKeyId`) and
+  `ApiKeyAuthService.java`, `backend/src/main/java/com/hookrelay/common/ApiExceptionHandler.java`
+  (`404`/`409`/`429` mappings) (R4.3)
+- `backend/src/test/java/com/hookrelay/delivery/application/DeliveryReplayIntegrationTest.java`,
+  `DeliveryReplaySigningUnavailableIntegrationTest.java`,
+  `backend/src/test/java/com/hookrelay/delivery/api/DeliveryReplayHttpIntegrationTest.java` and the
+  replay cases of `SchemaUpgradeIntegrationTest`, `OpenApiContractTest` and `ApiKeyAuthServiceTest`
+  (R4.3)
 
 - `backend/src/main/java/com/hookrelay/endpoint/application/EndpointDeliveryHooks.java` and
   `backend/src/main/java/com/hookrelay/delivery/application/DeliveryStoreEndpointDeliveryHooks.java`
