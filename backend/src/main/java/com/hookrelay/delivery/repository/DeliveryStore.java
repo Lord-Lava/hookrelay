@@ -70,12 +70,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * other single-row mutation locks exactly one {@code deliveries} row ({@code FOR UPDATE}), checks
  * its fences in Java against the database clock and then writes that delivery's attempt and cycle
  * rows; endpoint state is read without a lock. Housekeeping batches lock their delivery rows with
- * {@code SKIP LOCKED} and then write those rows' attempts and cycles. An endpoint URL change waits
- * for its endpoint's control row, then for the {@code endpoints} row (its caller's lock), and then
- * locks delivery rows with {@code SKIP LOCKED}, so it never waits for a worker. A replay locks the
- * delivery's {@code endpoints} row {@code FOR SHARE}, then the delivery row {@code FOR UPDATE}, and
- * then inserts the new cycle and the audit row; it never takes a control row. No method reads or
- * writes the deprecated {@code project_dispatch_controls} table.
+ * {@code SKIP LOCKED} and then write those rows' attempts and cycles. An endpoint URL change or
+ * deletion waits for its endpoint's control row, then for the {@code endpoints} row (its caller's
+ * lock), and then locks delivery rows with {@code SKIP LOCKED}, so it never waits for a worker. A
+ * replay locks the delivery's {@code endpoints} row {@code FOR SHARE}, then the delivery row {@code
+ * FOR UPDATE}, and then inserts the new cycle and the audit row; it never takes a control row. No
+ * method reads or writes the deprecated {@code project_dispatch_controls} table.
  *
  * <p>Endpoint lifecycle (ADR-019). {@code destination_url} is the URL the delivery's current cycle
  * is sent to. An endpoint URL change locks the endpoint's control row ({@link
@@ -83,7 +83,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * non-terminal deliveries in bounded {@code SKIP LOCKED} batches inside the same transaction
  * ({@link #retargetNonTerminalDeliveries}); {@link #reconcileStaleDestinations(int)} later fixes
  * rows that a concurrent fan-out or a held row lock left at an earlier URL. Neither touches status,
- * lease, budget or attempt columns.
+ * lease, budget or attempt columns. An endpoint deletion takes the same two locks, soft-deletes the
+ * endpoint and cancels its queued deliveries in bounded {@code SKIP LOCKED} batches ({@link
+ * #cancelQueuedDeliveriesForEndpoint}). It leaves {@code IN_PROGRESS} rows alone: {@link
+ * #finishAttempt} records the attempt's real result and then cancels the delivery unless the
+ * attempt succeeded. {@link #cancelQueuedDeliveriesOfDeletedEndpoints(int)} later cancels the
+ * queued rows of recently deleted endpoints that the deletion did not reach.
  *
  * <p>Replay (ADR-020). {@link #replay} opens cycle {@code n + 1} of a {@code DEAD_LETTERED}
  * delivery: the idempotency decision, the new cycle, the delivery's transition and the single audit
@@ -136,6 +141,28 @@ public class DeliveryStore {
    * the URL they had.
    */
   static final int MAX_DESTINATION_URL_BYTES = 2000;
+
+  /** Most rows one cancellation statement of an endpoint deletion cancels (ADR-019). */
+  public static final int CANCEL_BATCH = 500;
+
+  /**
+   * Most cancellation statements one endpoint deletion runs, so one request cancels at most {@code
+   * CANCEL_BATCH x MAX_CANCEL_BATCHES} (10,000) deliveries; the deleted-endpoint sweep cancels the
+   * rest.
+   */
+  public static final int MAX_CANCEL_BATCHES = 20;
+
+  /**
+   * How far back {@link #cancelQueuedDeliveriesOfDeletedEndpoints(int)} looks for deleted
+   * endpoints, by {@code endpoints.deleted_at}. A deletion cancels its endpoint's queued deliveries
+   * in its own transaction; the rows it skipped or could not reach, and the rows of a fan-out whose
+   * snapshot predates the deletion (audit L-21), are cancelled by the next lease-recovery ticks,
+   * every 5 s. Seven days is far beyond that and keeps the sweep's cost proportional to recent
+   * deletions rather than to the queue. A queued row of an endpoint deleted longer ago, which needs
+   * the sweep to have been stopped for that long, is dead-lettered by horizon expiry at its cycle
+   * deadline with the same reason ({@code DEAD_LETTERED}, {@code ENDPOINT_DELETED}).
+   */
+  static final Duration DELETED_ENDPOINT_SWEEP_WINDOW = Duration.ofDays(7);
 
   /**
    * How long after its event was accepted a delivery may still run: no cycle deadline, of cycle 0
@@ -481,6 +508,95 @@ public class DeliveryStore {
       WHERE d.project_id = batch.project_id AND d.id = batch.id
       """
           .formatted(RECONCILE_LOOKBACK.toSeconds(), MAX_DESTINATION_URL_BYTES);
+
+  /**
+   * Cancels the rows that a preceding CTE {@code batch(project_id, id)} locked; its one format
+   * argument is the reason, a JDBC placeholder or a SQL literal. {@code cancelled} moves each row
+   * that is still queued to {@code CANCELLED}, clearing its due time (and the lease columns, which
+   * a queued row never holds); {@code closed} closes its current cycle with the delivery's terminal
+   * time. That time is the statement's database timestamp, or the cycle's start if a cycle
+   * committed by a racing fan-out started after this statement did (the cycle CHECK requires {@code
+   * terminal_at >= started_at}); no JVM time is written. Returns the number of rows cancelled.
+   */
+  private static final String CANCEL_LOCKED_BATCH =
+      """
+      cancelled AS (
+        UPDATE deliveries d
+        SET status = 'CANCELLED', next_attempt_at = NULL,
+            terminal_at = GREATEST(statement_timestamp(), d.cycle_started_at),
+            last_error_code = %s, lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL,
+            updated_at = statement_timestamp()
+        FROM batch
+        WHERE d.project_id = batch.project_id AND d.id = batch.id
+          AND d.status IN ('PENDING','RETRY_SCHEDULED')
+        RETURNING d.project_id, d.id, d.cycle_number, d.terminal_at
+      ), closed AS (
+        UPDATE delivery_cycles c
+        SET terminal_status = 'CANCELLED', terminal_at = cancelled.terminal_at
+        FROM cancelled
+        WHERE c.project_id = cancelled.project_id AND c.delivery_id = cancelled.id
+          AND c.cycle_number = cancelled.cycle_number AND c.terminal_status IS NULL
+      )
+      SELECT count(*) FROM cancelled
+      """;
+
+  /**
+   * One cancellation batch of an endpoint deletion. Parameters: project id, endpoint id, batch
+   * size, reason. Locks up to the batch size of the endpoint's queued deliveries in id order on
+   * {@code idx_deliveries_endpoint_active}, skipping rows another transaction holds (a housekeeping
+   * or reconciliation batch), and cancels them ({@link #CANCEL_LOCKED_BATCH}). {@code IN_PROGRESS}
+   * rows are never selected, so a running attempt and its {@code STARTED} row are not touched.
+   */
+  private static final String CANCEL_ENDPOINT_QUEUED =
+      """
+      WITH batch AS (
+        SELECT project_id, id FROM deliveries
+        WHERE project_id = ? AND endpoint_id = ? AND status IN ('PENDING','RETRY_SCHEDULED')
+        ORDER BY id
+        LIMIT ?
+        FOR UPDATE SKIP LOCKED
+      ), \
+      """
+          + CANCEL_LOCKED_BATCH.formatted("?");
+
+  /**
+   * The deleted-endpoint sweep, one batch; both parameters are the batch size. Driven from the
+   * endpoints deleted within {@link #DELETED_ENDPOINT_SWEEP_WINDOW} ({@code deleted_at}, compared
+   * with the stable {@code statement_timestamp()}), it locks up to the batch size of their queued
+   * deliveries, skipping rows another transaction holds, and cancels them with {@code
+   * ENDPOINT_DELETED} ({@link #CANCEL_LOCKED_BATCH}). The endpoint row is read, not locked, so the
+   * lock footprint is delivery rows only (ADR-017). The window is a server constant written into
+   * the SQL text, so that a generic plan can still estimate how few endpoints were deleted
+   * recently. Package-private for the EXPLAIN plan test.
+   *
+   * <p>The deliveries are probed per deleted endpoint in a {@code LATERAL} subquery (id order on
+   * {@code idx_deliveries_endpoint_active}, its own limit and row locks), which the planner cannot
+   * flatten. A plain join ordered by {@code d.id} lets the planner walk {@code deliveries_pkey}
+   * instead whenever it expects many queued rows of deleted endpoints: with 30% of 2,000 endpoints
+   * deleted in the window and nothing left to cancel, PostgreSQL 18.7 read all 500,000 deliveries
+   * on every tick (230 ms), while this form probed the 610 deleted endpoints (7 to 11 ms).
+   */
+  static final String CANCEL_DELETED_ENDPOINTS_QUEUED =
+      """
+      WITH batch AS (
+        SELECT q.project_id, q.id
+        FROM endpoints e
+        CROSS JOIN LATERAL (
+          SELECT d.project_id, d.id
+          FROM deliveries d
+          WHERE d.project_id = e.project_id AND d.endpoint_id = e.id
+            AND d.status IN ('PENDING','RETRY_SCHEDULED')
+          ORDER BY d.id
+          LIMIT ?
+          FOR UPDATE OF d SKIP LOCKED
+        ) q
+        WHERE e.deleted_at IS NOT NULL
+          AND e.deleted_at >= statement_timestamp() - interval '%d seconds'
+        LIMIT ?
+      ), \
+      """
+              .formatted(DELETED_ENDPOINT_SWEEP_WINDOW.toSeconds())
+          + CANCEL_LOCKED_BATCH.formatted("'" + DeliveryErrorCodes.ENDPOINT_DELETED + "'");
 
   /**
    * Moves one locked delivery to its next state and clears the lease. Package-private for the
@@ -845,12 +961,16 @@ public class DeliveryStore {
   /**
    * Stores a caller-classified result and due time; deliberately does not calculate retries.
    *
-   * <p>A success delivers. A permanent failure dead-letters with the attempt's own {@code
-   * errorCode} as the delivery's reason (the receiver or the destination caused it). A retryable or
-   * unknown result is dead-lettered with {@code RETRY_EXHAUSTED} when the cycle's attempt budget is
-   * used, else with {@code RETRY_HORIZON_EXPIRED} when {@code retryAt} is null or after the cycle
-   * deadline or the deadline has passed, else rescheduled at {@code retryAt} with {@code errorCode}
-   * as the reason (ADR-018). The attempt row always keeps {@code errorCode}. {@code retryAt} is
+   * <p>A success delivers, even when the endpoint was deleted while the attempt ran. Any other
+   * result of an attempt whose endpoint is deleted by then cancels the delivery with {@code
+   * ENDPOINT_DELETED} (ADR-019): the deletion left the in-flight delivery and its {@code STARTED}
+   * attempt alone so that this call records the real outcome. Otherwise a permanent failure
+   * dead-letters with the attempt's own {@code errorCode} as the delivery's reason (the receiver or
+   * the destination caused it). A retryable or unknown result is dead-lettered with {@code
+   * RETRY_EXHAUSTED} when the cycle's attempt budget is used, else with {@code
+   * RETRY_HORIZON_EXPIRED} when {@code retryAt} is null or after the cycle deadline or the deadline
+   * has passed, else rescheduled at {@code retryAt} with {@code errorCode} as the reason (ADR-018).
+   * The attempt row always keeps its outcome, HTTP status and {@code errorCode}. {@code retryAt} is
    * computed from the worker's JVM clock: when it lies before the database clock it is clamped to
    * the database clock (due at once) instead of being refused, and a skew of more than five seconds
    * is logged at WARN ({@code delivery.clock_skew}, audit L-10).
@@ -879,12 +999,6 @@ public class DeliveryStore {
       Delivery d = locked.get();
       Instant now = now();
       if (!owns(d, token, now)) return false;
-      Schedule next =
-          switch (outcome) {
-            case SUCCEEDED -> new Schedule(DeliveryStatus.DELIVERED, null, errorCode);
-            case PERMANENT_FAILURE -> new Schedule(DeliveryStatus.DEAD_LETTERED, null, errorCode);
-            default -> schedule(d, retryAt, now, errorCode);
-          };
       int changed =
           jdbc.update(
               """
@@ -901,9 +1015,29 @@ public class DeliveryStore {
               attemptId,
               token);
       if (changed == 0) return false;
+      Schedule next = afterResult(d, outcome, errorCode, retryAt, now);
       transition(d, next.status(), next.dueAt(), next.reasonCode(), now, token);
       return true;
     });
+  }
+
+  /**
+   * Where {@code d} goes after its attempt recorded {@code outcome}: a success delivers, whatever
+   * the endpoint's state; otherwise a deleted endpoint cancels the delivery with {@code
+   * ENDPOINT_DELETED}, read without a lock so that a worker still locks only its delivery row
+   * (ADR-017); otherwise a permanent failure dead-letters with the attempt's code and a retryable
+   * or unknown one is scheduled by {@link #schedule}. A deletion that commits after this read
+   * leaves a queued row, which the deleted-endpoint sweep cancels.
+   */
+  private Schedule afterResult(
+      Delivery d, AttemptOutcome outcome, String errorCode, Instant retryAt, Instant now) {
+    if (outcome == AttemptOutcome.SUCCEEDED)
+      return new Schedule(DeliveryStatus.DELIVERED, null, errorCode);
+    if (endpointDeleted(d))
+      return new Schedule(DeliveryStatus.CANCELLED, null, DeliveryErrorCodes.ENDPOINT_DELETED);
+    if (outcome == AttemptOutcome.PERMANENT_FAILURE)
+      return new Schedule(DeliveryStatus.DEAD_LETTERED, null, errorCode);
+    return schedule(d, retryAt, now, errorCode);
   }
 
   /**
@@ -950,7 +1084,9 @@ public class DeliveryStore {
    * delivery. Preflight runs before {@link #startAttempt(UUID, UUID, UUID)}, so a started attempt
    * means misuse; such calls, stale tokens and expired leases are refused without changing the row.
    * Endpoint state is not checked: a preflight failure caused by a disabled or deleted endpoint
-   * must still release the claim instead of waiting for lease recovery.
+   * must still release the claim instead of waiting for lease recovery. A released row of a deleted
+   * endpoint is then cancelled with {@code ENDPOINT_DELETED} by the deleted-endpoint sweep ({@link
+   * #cancelQueuedDeliveriesOfDeletedEndpoints(int)}) on the next lease-recovery tick.
    *
    * <p>The delivery moves to {@code RETRY_SCHEDULED} at {@code retryAt}, or to {@code
    * DEAD_LETTERED} when {@code retryAt} is null, lies after the cycle deadline, or the cycle is
@@ -1267,6 +1403,74 @@ public class DeliveryStore {
   /** The outcome of one {@link #retargetNonTerminalDeliveries} call. */
   public record Retargeted(int rows, int batches) {}
 
+  /**
+   * Cancels the queued deliveries ({@code PENDING}, {@code RETRY_SCHEDULED}) of an endpoint that
+   * the caller's transaction has soft-deleted, in that transaction (ADR-019): at most {@value
+   * #CANCEL_BATCH} rows per statement, repeated while a statement is full, at most {@code
+   * maxBatches} statements. Each row becomes {@code CANCELLED} with {@code reasonCode} and its
+   * current cycle is closed. Rows another transaction holds are skipped without waiting; they and
+   * the rows beyond the bound are cancelled by {@link #cancelQueuedDeliveriesOfDeletedEndpoints}.
+   * {@code IN_PROGRESS} deliveries and their {@code STARTED} attempts are never touched: {@link
+   * #finishAttempt} records the attempt's real result and then cancels the delivery unless it
+   * succeeded. The caller holds the endpoint's control row and {@code endpoints} row, in that order
+   * (ADR-017).
+   *
+   * @param maxBatches most statements to run, 1 to {@value #MAX_CANCEL_BATCHES}
+   * @return the rows cancelled and the statements run
+   * @throws IllegalStateException when no transaction is active (audit L-23)
+   */
+  public Cancelled cancelQueuedDeliveriesForEndpoint(
+      UUID projectId, UUID endpointId, String reasonCode, int maxBatches) {
+    requireActiveTransaction("cancelQueuedDeliveriesForEndpoint");
+    Objects.requireNonNull(reasonCode, "reasonCode");
+    checkError(reasonCode);
+    if (maxBatches < 1 || maxBatches > MAX_CANCEL_BATCHES)
+      throw new IllegalArgumentException("Invalid cancellation bound");
+    requireQueuedRowsCancellable();
+    int rows = 0;
+    int batches = 0;
+    int cancelled = CANCEL_BATCH;
+    while (cancelled == CANCEL_BATCH && batches < maxBatches) {
+      cancelled = rowCount(CANCEL_ENDPOINT_QUEUED, projectId, endpointId, CANCEL_BATCH, reasonCode);
+      batches++;
+      rows += cancelled;
+    }
+    if (cancelled == CANCEL_BATCH) {
+      log.info(
+          "Endpoint deletion cancelled {} deliveries in {} statements; the deleted-endpoint sweep"
+              + " cancels the rest. projectId={} endpointId={}",
+          rows,
+          batches,
+          projectId,
+          endpointId);
+    }
+    return new Cancelled(rows, batches);
+  }
+
+  /**
+   * The deleted-endpoint sweep (ADR-019), one batch, fleet-wide, in one statement: at most {@code
+   * batch} queued deliveries ({@code PENDING}, {@code RETRY_SCHEDULED}) of endpoints deleted within
+   * the last {@link #DELETED_ENDPOINT_SWEEP_WINDOW} become {@code CANCELLED} with {@code
+   * ENDPOINT_DELETED}, with their current cycles closed. Rows another transaction holds are skipped
+   * without waiting. Covers the rows a deletion skipped or left beyond its bound, a fan-out whose
+   * snapshot predates the deletion (audit L-21), a retry that an attempt in flight scheduled after
+   * reading the endpoint as not deleted, and claims released by preflight or lease recovery after
+   * the deletion. Older deletions are left to horizon expiry, which dead-letters their queued rows
+   * at the cycle deadline with the same reason.
+   *
+   * @param batch most rows to cancel, 1 to {@value #MAX_HOUSEKEEPING_BATCH}
+   * @return the number of deliveries cancelled; fewer than {@code batch} means no further unlocked
+   *     queued row of a recently deleted endpoint was found
+   */
+  public int cancelQueuedDeliveriesOfDeletedEndpoints(int batch) {
+    checkHousekeepingBatch(batch);
+    requireQueuedRowsCancellable();
+    return rowCount(CANCEL_DELETED_ENDPOINTS_QUEUED, batch, batch);
+  }
+
+  /** The outcome of one {@link #cancelQueuedDeliveriesForEndpoint} call. */
+  public record Cancelled(int rows, int batches) {}
+
   // ==================== REPLAY ====================
 
   /**
@@ -1541,6 +1745,16 @@ public class DeliveryStore {
         .findFirst();
   }
 
+  /** Non-locking read: whether the delivery's endpoint is soft-deleted. */
+  private boolean endpointDeleted(Delivery d) {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            "SELECT deleted_at IS NOT NULL FROM endpoints WHERE project_id=? AND id=?",
+            Boolean.class,
+            d.projectId(),
+            d.endpointId()));
+  }
+
   /** Non-locking read of the delivery's endpoint state (no {@code FOR UPDATE} on endpoints). */
   private boolean endpointActive(Delivery d) {
     return Boolean.TRUE.equals(
@@ -1586,6 +1800,17 @@ public class DeliveryStore {
   private static void requireActiveTransaction(String operation) {
     if (!TransactionSynchronizationManager.isActualTransactionActive())
       throw new IllegalStateException(operation + " must run inside the caller's transaction");
+  }
+
+  /** Runs a data-modifying statement that ends in {@code SELECT count(*)}; returns the count. */
+  private int rowCount(String sql, Object... parameters) {
+    Integer rows = jdbc.queryForObject(sql, Integer.class, parameters);
+    return rows == null ? 0 : rows;
+  }
+
+  private static void requireQueuedRowsCancellable() {
+    DeliveryStatus.PENDING.requireTransitionTo(DeliveryStatus.CANCELLED);
+    DeliveryStatus.RETRY_SCHEDULED.requireTransitionTo(DeliveryStatus.CANCELLED);
   }
 
   private static void checkHousekeepingBatch(int batch) {

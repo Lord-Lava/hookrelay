@@ -20,7 +20,9 @@ import org.springframework.transaction.CannotCreateTransactionException;
  *       opens its transaction ({@code DataSourceTransactionManager} does not translate it into a
  *       {@code DataAccessException});
  *   <li>{@link TransientDataAccessException}: query timeouts, lock-acquisition failures and
- *       deadlocks.
+ *       deadlocks. A PostgreSQL {@code lock_timeout} (SQLSTATE {@code 55P03}) is one only because
+ *       {@code config.LockNotAvailableExceptionTranslator} translates it into a {@code
+ *       CannotAcquireLockException}; Spring's default translation leaves it uncategorized.
  * </ul>
  *
  * <p>Integrity violations, bad SQL and every other non-transient failure are server or client

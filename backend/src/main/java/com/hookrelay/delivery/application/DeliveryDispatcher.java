@@ -49,8 +49,8 @@ import org.springframework.stereotype.Component;
  * DeliveryStore#expireHorizons(int)}): {@code housekeepingBatchSize} rows per statement, repeated
  * while a batch is full, at most {@code maxBatchesPerTick} batches per tick. They take no
  * admission, because they make no network call, and compare times on the database clock only. The
- * lease-recovery tick then reconciles endpoint URL changes in the same bounded batches ({@link
- * #reconcileEndpointChanges()}, ADR-019).
+ * lease-recovery tick then reconciles endpoint URL changes and cancels the queued work of deleted
+ * endpoints in the same bounded batches ({@link #reconcileEndpointChanges()}, ADR-019).
  *
  * <p>Lifecycle (audit L-25). The dispatcher is a {@link SmartLifecycle} in the web server's
  * graceful-shutdown phase. While it is not running, every loop returns at once. Workers are
@@ -73,6 +73,8 @@ public class DeliveryDispatcher implements SmartLifecycle {
   private static final String HORIZON_EXPIRY = "Horizon expiry";
 
   private static final String ENDPOINT_RECONCILIATION = "Endpoint reconciliation";
+
+  private static final String DELETED_ENDPOINT_SWEEP = "Deleted-endpoint sweep";
 
   private static final Duration DRAIN_HEADROOM = Duration.ofSeconds(1);
 
@@ -192,18 +194,23 @@ public class DeliveryDispatcher implements SmartLifecycle {
   }
 
   /**
-   * Retargets non-terminal deliveries whose destination URL differs from their endpoint's current
-   * URL ({@link DeliveryStore#reconcileStaleDestinations(int)}, ADR-019), in the same bounded
-   * batches as the other housekeeping jobs. It is not a loop of its own: the lease-recovery tick
-   * runs it after lease recovery, on that tick's thread, so {@code
-   * spring.task.scheduling.pool.size} stays one thread per scheduled loop (ruling X-16).
-   * Remediation step R4.4 adds the deleted-endpoint sweep here.
+   * Reconciles deliveries with endpoint changes (ADR-019), in the same bounded batches as the other
+   * housekeeping jobs: first retargets non-terminal deliveries whose destination URL differs from
+   * their endpoint's current URL ({@link DeliveryStore#reconcileStaleDestinations(int)}), then
+   * cancels the queued deliveries of endpoints deleted in the last seven days with {@code
+   * ENDPOINT_DELETED} ({@link DeliveryStore#cancelQueuedDeliveriesOfDeletedEndpoints(int)}): rows a
+   * deletion skipped or left beyond its bound, and rows of a fan-out that raced it. A failed batch
+   * of the first job does not stop the second. Queued rows of endpoints deleted longer ago are
+   * dead-lettered by horizon expiry at their cycle deadline with the same reason. It is not a loop
+   * of its own: the lease-recovery tick runs it after lease recovery, on that tick's thread, so
+   * {@code spring.task.scheduling.pool.size} stays one thread per scheduled loop (ruling X-16).
    */
   public void reconcileEndpointChanges() {
     if (!running) {
       return;
     }
     runBatches(ENDPOINT_RECONCILIATION, deliveryStore::reconcileStaleDestinations);
+    runBatches(DELETED_ENDPOINT_SWEEP, deliveryStore::cancelQueuedDeliveriesOfDeletedEndpoints);
   }
 
   /**

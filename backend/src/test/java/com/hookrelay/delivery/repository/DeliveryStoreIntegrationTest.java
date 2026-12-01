@@ -1428,7 +1428,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     RECOVER_EXPIRED_LEASES_BATCH,
     EXPIRE_HORIZONS_BATCH,
     RETARGET_NON_TERMINAL_DELIVERIES,
-    RECONCILE_STALE_DESTINATIONS_BATCH
+    RECONCILE_STALE_DESTINATIONS_BATCH,
+    FINISH_ATTEMPT_OF_DELETED_ENDPOINT,
+    CANCEL_QUEUED_DELIVERIES_FOR_ENDPOINT,
+    CANCEL_QUEUED_DELIVERIES_OF_DELETED_ENDPOINTS_BATCH
   }
 
   @ParameterizedTest
@@ -2449,7 +2452,12 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"lockEndpointDispatchControl", "retargetNonTerminalDeliveries"})
+  @ValueSource(
+      strings = {
+        "lockEndpointDispatchControl",
+        "retargetNonTerminalDeliveries",
+        "cancelQueuedDeliveriesForEndpoint"
+      })
   void
       givenNoActiveTransaction_whenEndpointLifecycleMutationCalled_thenIllegalStateAndNothingChanged(
           String operation) {
@@ -2460,7 +2468,12 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         switch (operation) {
           case "lockEndpointDispatchControl" ->
               () -> deliveries.lockEndpointDispatchControl(project, withoutControlRow);
-          default -> () -> deliveries.retargetNonTerminalDeliveries(project, endpoint, MOVED_URL);
+          case "retargetNonTerminalDeliveries" ->
+              () -> deliveries.retargetNonTerminalDeliveries(project, endpoint, MOVED_URL);
+          default ->
+              () ->
+                  deliveries.cancelQueuedDeliveriesForEndpoint(
+                      project, endpoint, "ENDPOINT_DELETED", DeliveryStore.MAX_CANCEL_BATCHES);
         };
 
     // When / Then (audit L-23)
@@ -2469,6 +2482,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         .hasMessageContaining(operation);
     assertThat(deliveries.find(project, queued.id()).orElseThrow().destinationUrl())
         .isEqualTo("https://8.8.8.8/test");
+    assertThat(deliveries.find(project, queued.id()).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.PENDING);
     assertThat(controlRows(project, withoutControlRow)).isZero();
   }
 
@@ -2605,6 +2620,293 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Then
     assertThat(deliveries.find(project, queued.id()).orElseThrow().destinationUrl())
         .isEqualTo(MOVED_URL);
+  }
+
+  // ==================== ENDPOINT DELETION TESTS ====================
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+    "SUCCEEDED, 204, , DELIVERED, ",
+    "RETRYABLE_FAILURE, 503, HTTP_5XX, CANCELLED, ENDPOINT_DELETED",
+    "PERMANENT_FAILURE, 404, HTTP_4XX, CANCELLED, ENDPOINT_DELETED",
+    "UNKNOWN, , TIMEOUT, CANCELLED, ENDPOINT_DELETED"
+  })
+  void
+      givenDeletedEndpoint_whenFinishAttempt_thenAttemptKeepsResultAndDeliveryCancelledUnlessSucceeded(
+          AttemptOutcome outcome,
+          Integer httpStatus,
+          String errorCode,
+          DeliveryStatus expectedStatus,
+          String expectedReason) {
+    // Given: an attempt in flight whose endpoint is deleted before its result arrives
+    Delivery claimed = claim(create().id());
+    UUID attemptId =
+        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow().id();
+    softDeleteEndpoint(project, endpoint);
+    Instant retryAt =
+        outcome == AttemptOutcome.RETRYABLE_FAILURE || outcome == AttemptOutcome.UNKNOWN
+            ? Instant.now().plusSeconds(60)
+            : null;
+
+    // When
+    boolean finished =
+        deliveries.finishAttempt(
+            project,
+            claimed.id(),
+            claimed.leaseToken(),
+            attemptId,
+            outcome,
+            httpStatus,
+            7,
+            errorCode,
+            retryAt);
+
+    // Then: the attempt row records the real result; the delivery is delivered on success and
+    // cancelled with ENDPOINT_DELETED otherwise, never rescheduled or dead-lettered
+    assertThat(finished).isTrue();
+    Map<String, Object> attempt = attemptRow(claimed.id(), 1);
+    assertThat(attempt.get("outcome")).isEqualTo(outcome.name());
+    assertThat(attempt.get("http_status")).isEqualTo(httpStatus);
+    assertThat(attempt.get("error_code")).isEqualTo(errorCode);
+    Delivery after = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(after.status()).isEqualTo(expectedStatus);
+    assertThat(after.lastErrorCode()).isEqualTo(expectedReason);
+    assertThat(after.nextAttemptAt()).isNull();
+    assertThat(after.leaseToken()).isNull();
+    assertThat(after.terminalAt()).isNotNull();
+    assertThat(deliveries.cycles(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(cycle -> {
+          assertThat(cycle.terminalStatus()).isEqualTo(expectedStatus);
+          assertThat(cycle.terminalAt()).isEqualTo(after.terminalAt());
+        });
+  }
+
+  @ParameterizedTest(name = "{0} queued, at most {1} statements")
+  @CsvSource({"1250, 20, 1250, 3, 0", "1250, 2, 1000, 2, 250"})
+  void
+      givenQueuedDeliveriesOfDeletedEndpoint_whenCancelInTransaction_thenBoundedStatementsAndSweepCancelsTheRest(
+          int queued, int maxBatches, int cancelled, int statements, int left) {
+    // Given: the endpoint's queued deliveries; its row already soft-deleted, as the deletion's own
+    // update leaves it
+    seedQueuedOnEndpoint(endpoint, queued);
+    softDeleteEndpoint(project, endpoint);
+
+    // When
+    var result =
+        tx.execute(status ->
+            deliveries.cancelQueuedDeliveriesForEndpoint(
+                project, endpoint, "ENDPOINT_DELETED", maxBatches));
+
+    // Then: at most maxBatches statements of at most 500 rows (one command id and one database
+    // statement timestamp each), every cancelled row's cycle closed at the row's terminal time
+    assertThat(result).isEqualTo(new DeliveryStore.Cancelled(cancelled, statements));
+    assertThat(
+            jdbc.queryForList(
+                """
+                SELECT count(*) FROM deliveries WHERE project_id=? AND status='CANCELLED'
+                GROUP BY cmin::text HAVING count(DISTINCT terminal_at) = 1
+                """,
+                Integer.class,
+                project))
+        .as("rows per cancellation statement")
+        .hasSize(statements)
+        .allSatisfy(rows -> assertThat(rows).isLessThanOrEqualTo(DeliveryStore.CANCEL_BATCH));
+    assertThat(countWhere("status IN ('PENDING','RETRY_SCHEDULED')")).isEqualTo(left);
+    assertThat(deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(500)).isEqualTo(left);
+    assertThat(countWhere("status='CANCELLED' AND last_error_code='ENDPOINT_DELETED'"))
+        .isEqualTo(queued);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM deliveries d JOIN delivery_cycles c
+                  ON c.project_id = d.project_id AND c.delivery_id = d.id
+                 AND c.cycle_number = d.cycle_number
+                WHERE d.status='CANCELLED' AND c.terminal_status='CANCELLED'
+                  AND c.terminal_at = d.terminal_at AND d.terminal_at >= d.cycle_started_at
+                  AND d.next_attempt_at IS NULL
+                """,
+                Integer.class))
+        .isEqualTo(queued);
+  }
+
+  @Test
+  void
+      givenRowsInEveryStateAndEndpointState_whenSweep_thenOnlyQueuedRowsOfRecentlyDeletedEndpointsCancelled() {
+    // Given: endpoint D, deleted now, with a delivery in every state; an active endpoint and one
+    // deleted eight days ago with a PENDING row each; another project's endpoint deleted now with a
+    // PENDING row
+    List<UUID> ids = endpoints(project, 3);
+    UUID deleted = ids.get(0);
+    UUID active = ids.get(1);
+    UUID deletedLongAgo = ids.get(2);
+    UUID foreignDeleted = endpoints(foreignProject, 1).getFirst();
+    UUID delivered = fanOut(project, List.of(deleted)).getFirst();
+    deliver(claim(delivered));
+    UUID deadLettered = fanOut(project, List.of(deleted)).getFirst();
+    finishClaimed(claim(deadLettered), AttemptOutcome.PERMANENT_FAILURE, 404, "HTTP_4XX", null);
+    UUID retrying = fanOut(project, List.of(deleted)).getFirst();
+    finishClaimed(
+        claim(retrying),
+        AttemptOutcome.RETRYABLE_FAILURE,
+        503,
+        "HTTP_5XX",
+        Instant.now().plus(Duration.ofMinutes(10)));
+    UUID inFlight = fanOut(project, List.of(deleted)).getFirst();
+    Delivery claimedInFlight = claim(inFlight);
+    deliveries.startAttempt(project, inFlight, claimedInFlight.leaseToken()).orElseThrow();
+    UUID pending = fanOut(project, List.of(deleted)).getFirst();
+    UUID activeRow = fanOut(project, List.of(active)).getFirst();
+    UUID longAgoRow = fanOut(project, List.of(deletedLongAgo)).getFirst();
+    UUID foreignRow = fanOut(foreignProject, List.of(foreignDeleted)).getFirst();
+    softDeleteEndpoint(project, deleted);
+    softDeleteEndpoint(foreignProject, foreignDeleted);
+    jdbc.update(
+        "UPDATE endpoints SET deleted_at = clock_timestamp() - interval '8 days' WHERE project_id=? AND id=?",
+        project,
+        deletedLongAgo);
+    Map<UUID, Map<String, Object>> untouched = new HashMap<>();
+    for (UUID id : List.of(delivered, deadLettered, inFlight, activeRow, longAgoRow)) {
+      untouched.put(id, row(id));
+    }
+
+    // When
+    int swept = deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(500);
+
+    // Then: the two queued rows of D and the other project's row are cancelled
+    assertThat(swept).isEqualTo(3);
+    for (UUID id : List.of(pending, retrying)) {
+      Delivery cancelled = deliveries.find(project, id).orElseThrow();
+      assertThat(cancelled.status()).isEqualTo(DeliveryStatus.CANCELLED);
+      assertThat(cancelled.lastErrorCode()).isEqualTo("ENDPOINT_DELETED");
+    }
+    assertThat(deliveries.find(foreignProject, foreignRow).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.CANCELLED);
+    // the in-flight, terminal, active and out-of-window rows are untouched
+    untouched.forEach((id, before) -> assertThat(row(id)).as("row %s", id).isEqualTo(before));
+    assertThat(deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(500)).isZero();
+  }
+
+  @Test
+  void givenForeignProject_whenCancelQueuedDeliveriesForEndpoint_thenNothingCancelled() {
+    // Given: a queued delivery of a deleted endpoint; the foreign project knows the endpoint id
+    Delivery queued = create();
+    softDeleteEndpoint(project, endpoint);
+    Map<String, Object> before = row(queued.id());
+
+    // When
+    var result =
+        tx.execute(status ->
+            deliveries.cancelQueuedDeliveriesForEndpoint(
+                foreignProject, endpoint, "ENDPOINT_DELETED", DeliveryStore.MAX_CANCEL_BATCHES));
+
+    // Then: the statement is scoped by the foreign project and matches nothing
+    assertThat(result).isEqualTo(new DeliveryStore.Cancelled(0, 1));
+    assertThat(row(queued.id())).isEqualTo(before);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+    "no statement, 0, 500, ENDPOINT_DELETED",
+    "too many statements, 21, 500, ENDPOINT_DELETED",
+    "unsafe reason, 20, 500, endpoint deleted",
+    "empty sweep batch, 20, 0, ENDPOINT_DELETED",
+    "oversized sweep batch, 20, 1001, ENDPOINT_DELETED"
+  })
+  void givenInvalidArgument_whenCancelOrSweep_thenIllegalArgumentAndNothingChanged(
+      String scenario, int maxBatches, int sweepBatch, String reason) {
+    // Given
+    Delivery queued = create();
+    softDeleteEndpoint(project, endpoint);
+    Map<String, Object> before = row(queued.id());
+
+    // When / Then
+    assertThatThrownBy(() ->
+            tx.executeWithoutResult(status -> {
+              deliveries.cancelQueuedDeliveriesForEndpoint(project, endpoint, reason, maxBatches);
+              deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(sweepBatch);
+            }))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(row(queued.id())).isEqualTo(before);
+  }
+
+  @Test
+  void givenDeletedEndpointQueuedRow_whenLeaseRecoveryTickRuns_thenCancelledInTheSameTick() {
+    // Given: a queued delivery of an endpoint deleted without cancelling it (a racing fan-out)
+    Delivery queued = create();
+    softDeleteEndpoint(project, endpoint);
+
+    // When: one lease-recovery tick of a dispatcher with the production defaults
+    try (ThreadPoolExecutor workers = singleWorkerPool()) {
+      DeliveryDispatcher dispatcher =
+          new DeliveryDispatcher(
+              deliveries,
+              mock(DeliveryWorker.class),
+              new DispatchControlService(new MutableClock(Instant.parse("2026-12-01T00:00:00Z"))),
+              defaultDispatcherProperties(),
+              workers,
+              new LifecycleProperties());
+      dispatcher.start();
+      dispatcher.recoverExpiredLeases();
+    }
+
+    // Then
+    Delivery cancelled = deliveries.find(project, queued.id()).orElseThrow();
+    assertThat(cancelled.status()).isEqualTo(DeliveryStatus.CANCELLED);
+    assertThat(cancelled.lastErrorCode()).isEqualTo("ENDPOINT_DELETED");
+  }
+
+  @Test
+  void givenDeletedEndpointClaimReleasedByPreflight_whenSweepRuns_thenCancelledWithoutAttempt() {
+    // Given: a claim of a just-deleted endpoint, released by the worker's preflight (the signing
+    // secret lookup no longer finds the endpoint, so PREFLIGHT_FAILED reschedules it in 60 s)
+    Delivery claimed = claim(create().id());
+    softDeleteEndpoint(project, endpoint);
+    assertThat(
+            deliveries.releasePreflightFailure(
+                project,
+                claimed.id(),
+                claimed.leaseToken(),
+                "PREFLIGHT_FAILED",
+                Instant.now().plusSeconds(60)))
+        .isTrue();
+    assertThat(deliveries.find(project, claimed.id()).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+
+    // When
+    int swept = deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(500);
+
+    // Then: cancelled by the next sweep instead of waiting for its horizon; no attempt consumed
+    assertThat(swept).isEqualTo(1);
+    Delivery cancelled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(cancelled.status()).isEqualTo(DeliveryStatus.CANCELLED);
+    assertThat(cancelled.lastErrorCode()).isEqualTo("ENDPOINT_DELETED");
+    assertThat(cancelled.attemptCount()).isZero();
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0)).isEmpty();
+  }
+
+  @Test
+  void
+      givenExpiredLeaseOfDeletedEndpoint_whenRecoveryThenSweep_thenAttemptUnknownAndDeliveryCancelled() {
+    // Given: a worker crashed mid-attempt and the endpoint was deleted meanwhile
+    Delivery claimed = claim(create().id());
+    deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    softDeleteEndpoint(project, endpoint);
+    expireLease(claimed.id());
+
+    // When
+    int recovered = deliveries.recoverExpiredLeases(500);
+    int swept = deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(500);
+
+    // Then: recovery records the attempt as UNKNOWN (R3.3, unchanged) and the sweep cancels the
+    // rescheduled delivery
+    assertThat(recovered).isEqualTo(1);
+    assertThat(swept).isEqualTo(1);
+    assertThat(attemptRow(claimed.id(), 1).get("outcome")).isEqualTo("UNKNOWN");
+    assertThat(attemptRow(claimed.id(), 1).get("error_code")).isEqualTo("LEASE_EXPIRED");
+    Delivery cancelled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(cancelled.status()).isEqualTo(DeliveryStatus.CANCELLED);
+    assertThat(cancelled.lastErrorCode()).isEqualTo("ENDPOINT_DELETED");
   }
 
   // ==================== HOUSEKEEPING TEST HELPERS ====================
@@ -2924,6 +3226,40 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     });
   }
 
+  /** Soft-deletes an endpoint the way {@code WebhookEndpointRepository.softDelete} does. */
+  private void softDeleteEndpoint(UUID projectId, UUID endpointId) {
+    jdbc.update(
+        "UPDATE endpoints SET deleted_at = clock_timestamp(), updated_at = clock_timestamp() WHERE project_id=? AND id=?",
+        projectId,
+        endpointId);
+  }
+
+  /** Starts and finishes a claimed delivery with the given result. */
+  private void finishClaimed(
+      Delivery claimed,
+      AttemptOutcome outcome,
+      Integer httpStatus,
+      String errorCode,
+      Instant retryAt) {
+    UUID attemptId =
+        deliveries
+            .startAttempt(claimed.projectId(), claimed.id(), claimed.leaseToken())
+            .orElseThrow()
+            .id();
+    assertThat(
+            deliveries.finishAttempt(
+                claimed.projectId(),
+                claimed.id(),
+                claimed.leaseToken(),
+                attemptId,
+                outcome,
+                httpStatus,
+                1,
+                errorCode,
+                retryAt))
+        .isTrue();
+  }
+
   /** {@code endpoint_dispatch_controls} rows of {@code (projectId, endpointId)}. */
   private int controlRows(UUID projectId, UUID endpointId) {
     return jdbc.queryForObject(
@@ -3093,6 +3429,21 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
           endpoint);
       return () -> assertThat(deliveries.reconcileStaleDestinations(500)).isEqualTo(1);
     }
+    if (mutation == Mutation.CANCEL_QUEUED_DELIVERIES_FOR_ENDPOINT) {
+      create();
+      softDeleteEndpoint(project, endpoint);
+      return () ->
+          assertThat(
+                  deliveries.cancelQueuedDeliveriesForEndpoint(
+                      project, endpoint, "ENDPOINT_DELETED", DeliveryStore.MAX_CANCEL_BATCHES))
+              .isEqualTo(new DeliveryStore.Cancelled(1, 1));
+    }
+    if (mutation == Mutation.CANCEL_QUEUED_DELIVERIES_OF_DELETED_ENDPOINTS_BATCH) {
+      create();
+      softDeleteEndpoint(project, endpoint);
+      return () ->
+          assertThat(deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(500)).isEqualTo(1);
+    }
     Delivery claimed = claim(create().id());
     UUID id = claimed.id();
     UUID token = claimed.leaseToken();
@@ -3137,10 +3488,32 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         expireLease(id);
         yield () -> assertThat(deliveries.recoverExpiredLeases(500)).isEqualTo(1);
       }
+      case FINISH_ATTEMPT_OF_DELETED_ENDPOINT -> {
+        UUID attemptId = deliveries.startAttempt(project, id, token).orElseThrow().id();
+        softDeleteEndpoint(project, endpoint);
+        yield () -> {
+          assertThat(
+                  deliveries.finishAttempt(
+                      project,
+                      id,
+                      token,
+                      attemptId,
+                      AttemptOutcome.RETRYABLE_FAILURE,
+                      503,
+                      1,
+                      "HTTP_5XX",
+                      Instant.now().plusSeconds(60)))
+              .isTrue();
+          assertThat(deliveries.find(project, id).orElseThrow().status())
+              .isEqualTo(DeliveryStatus.CANCELLED);
+        };
+      }
       case EXPIRE_HORIZON,
           EXPIRE_HORIZONS_BATCH,
           RETARGET_NON_TERMINAL_DELIVERIES,
-          RECONCILE_STALE_DESTINATIONS_BATCH ->
+          RECONCILE_STALE_DESTINATIONS_BATCH,
+          CANCEL_QUEUED_DELIVERIES_FOR_ENDPOINT,
+          CANCEL_QUEUED_DELIVERIES_OF_DELETED_ENDPOINTS_BATCH ->
           throw new IllegalStateException("handled above");
     };
   }

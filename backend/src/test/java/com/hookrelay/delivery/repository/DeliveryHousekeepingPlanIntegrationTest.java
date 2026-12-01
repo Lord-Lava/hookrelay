@@ -35,12 +35,23 @@ import tools.jackson.databind.json.JsonMapper;
  * lookups on {@code idx_deliveries_endpoint_active}, so the cost follows recent edits and not the
  * queue depth. The plans (JSON and text) are written to {@code build/reports/housekeeping-plan/} as
  * review evidence.
+ *
+ * <p>The deleted-endpoint sweep gate (remediation step R4.4, ADR-019) seeds 100,000 deliveries on
+ * 1,000 endpoints, of which 300 were deleted three days ago (their queued rows already cancelled,
+ * the steady state after a deletion), 10 a minute ago (with queued rows left, as a racing fan-out
+ * leaves them) and 100 eight days ago (outside the window), and explains {@link
+ * DeliveryStore#CANCEL_DELETED_ENDPOINTS_QUEUED}: the 310 endpoints deleted within the window must
+ * drive one index probe each on {@code idx_deliveries_endpoint_active}, and no node may read the
+ * deliveries table or its primary key in full. With that many recent deletions a plain join ordered
+ * by {@code d.id} walked {@code deliveries_pkey} through every delivery.
  */
 class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private static final int QUEUED_ROWS = 20_000;
   private static final int RECONCILE_DELIVERIES = 100_000;
   private static final int RECENTLY_EDITED_ENDPOINTS = 10;
+  private static final int SWEEP_ENDPOINTS_IN_WINDOW = 310;
+  private static final int SWEEP_QUEUED_LEFT_ENDPOINTS = 10;
   private static final Path PLAN_DIRECTORY = Path.of("build", "reports", "housekeeping-plan");
 
   // ==================== PLAN SHAPE TESTS ====================
@@ -125,6 +136,66 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
         .noneSatisfy(node -> {
           assertThat(node.path("Relation Name").asString()).isEqualTo("deliveries");
           assertThat(node.path("Node Type").asString()).isEqualTo("Seq Scan");
+        });
+    assertThat(nodes)
+        .allSatisfy(node ->
+            assertThat(node.path("Rows Removed by Filter").asDouble())
+                .as("rows discarded by %s", node.path("Node Type").asString())
+                .isLessThan(RECONCILE_DELIVERIES / 20.0));
+  }
+
+  @ParameterizedTest(name = "plan_cache_mode={0}")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void
+      givenThirtyPercentOfEndpointsDeletedRecently_whenExplainDeletedEndpointSweep_thenDeletedEndpointsDriveEndpointActiveIndexProbes(
+          String planCacheMode) throws SQLException, IOException {
+    // Given
+    int queuedLeft = seedDeletedEndpointWorkload();
+
+    // When
+    String planJson =
+        explain(
+            DeliveryStore.CANCEL_DELETED_ENDPOINTS_QUEUED, "sweep_deleted", planCacheMode, "JSON");
+    String planText =
+        explain(
+            DeliveryStore.CANCEL_DELETED_ENDPOINTS_QUEUED, "sweep_deleted", planCacheMode, "TEXT");
+
+    // Then
+    Files.createDirectories(PLAN_DIRECTORY);
+    Files.writeString(
+        PLAN_DIRECTORY.resolve("deleted-endpoint-sweep-" + planCacheMode + ".json"), planJson);
+    Files.writeString(
+        PLAN_DIRECTORY.resolve("deleted-endpoint-sweep-" + planCacheMode + ".txt"), planText);
+    JsonNode explain = JsonMapper.builder().build().readTree(planJson).get(0);
+    List<JsonNode> nodes = new ArrayList<>();
+    collect(explain.path("Plan"), nodes);
+
+    assertThat(queuedLeft).isPositive().isLessThan(500);
+    assertThat(nodes)
+        .as("endpoints read with the deleted_at filter")
+        .anySatisfy(node -> {
+          assertThat(node.path("Relation Name").asString()).isEqualTo("endpoints");
+          assertThat(node.path("Filter").asString() + node.path("Index Cond").asString())
+              .contains("deleted_at");
+          assertThat(node.path("Actual Rows").asDouble() * node.path("Actual Loops").asDouble())
+              .isEqualTo(SWEEP_ENDPOINTS_IN_WINDOW);
+        });
+    assertThat(nodes)
+        .as("deliveries probed once per endpoint deleted within the window")
+        .anySatisfy(node -> {
+          assertThat(node.path("Index Name").asString())
+              .isEqualTo("idx_deliveries_endpoint_active");
+          assertThat(node.path("Index Cond").asString()).contains("endpoint_id");
+          assertThat(node.path("Actual Loops").asDouble()).isEqualTo(SWEEP_ENDPOINTS_IN_WINDOW);
+        });
+    assertThat(nodes)
+        .as("no scan reads the deliveries table, or one of its indexes, without an index condition")
+        .noneSatisfy(node -> {
+          assertThat(node.path("Relation Name").asString()).isEqualTo("deliveries");
+          assertThat(node.path("Node Type").asString())
+              .isIn("Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Heap Scan");
+          assertThat(node.path("Index Cond").isMissingNode()).isTrue();
+          assertThat(node.path("Recheck Cond").isMissingNode()).isTrue();
         });
     assertThat(nodes)
         .allSatisfy(node ->
@@ -266,13 +337,66 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
   }
 
   /**
-   * Prepares {@code sql} as the store issues it (its one JDBC placeholder, an integer, becomes
+   * 100,000 deliveries on 1,000 endpoints of four projects (250 endpoints and 100 events each),
+   * about half {@code DELIVERED} and the rest {@code PENDING}, {@code RETRY_SCHEDULED} or {@code
+   * IN_PROGRESS}. Then 300 endpoints are deleted three days ago with their queued rows cancelled,
+   * 10 a minute ago with their queued rows left queued, and 100 eight days ago.
+   *
+   * @return the number of queued deliveries of the ten recently deleted endpoints
+   */
+  private int seedDeletedEndpointWorkload() {
+    seedReconcileWorkload();
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          """
+          WITH ranked AS (SELECT id, row_number() OVER (ORDER BY id) AS n FROM endpoints)
+          UPDATE endpoints e SET deleted_at = CASE
+              WHEN r.n <= ? THEN clock_timestamp() - interval '1 minute'
+              WHEN r.n <= ? THEN clock_timestamp() - interval '3 days'
+              ELSE clock_timestamp() - interval '8 days' END
+          FROM ranked r WHERE e.id = r.id AND r.n <= ?
+          """,
+          SWEEP_QUEUED_LEFT_ENDPOINTS,
+          SWEEP_ENDPOINTS_IN_WINDOW,
+          SWEEP_ENDPOINTS_IN_WINDOW + 100);
+      jdbc.update(
+          """
+          UPDATE deliveries d
+          SET status = 'CANCELLED', next_attempt_at = NULL, terminal_at = clock_timestamp(),
+              last_error_code = 'ENDPOINT_DELETED'
+          FROM endpoints e
+          WHERE e.project_id = d.project_id AND e.id = d.endpoint_id
+            AND e.deleted_at < clock_timestamp() - interval '1 day'
+            AND e.deleted_at > clock_timestamp() - interval '7 days'
+            AND d.status IN ('PENDING','RETRY_SCHEDULED')
+          """);
+      jdbc.update(
+          """
+          UPDATE delivery_cycles c SET terminal_status = 'CANCELLED', terminal_at = d.terminal_at
+          FROM deliveries d
+          WHERE d.project_id = c.project_id AND d.id = c.delivery_id
+            AND d.cycle_number = c.cycle_number AND d.status = 'CANCELLED'
+          """);
+    });
+    jdbc.execute("ANALYZE deliveries, endpoints, delivery_cycles");
+    return jdbc.queryForObject(
+        """
+        SELECT count(*) FROM deliveries d JOIN endpoints e
+          ON e.project_id = d.project_id AND e.id = d.endpoint_id
+        WHERE e.deleted_at > clock_timestamp() - interval '1 hour'
+          AND d.status IN ('PENDING','RETRY_SCHEDULED')
+        """,
+        Integer.class);
+  }
+
+  /**
+   * Prepares {@code sql} as the store issues it (its JDBC placeholders, each the batch size, become
    * {@code $1}) and explains one execution with 500 under {@code planCacheMode} in {@code format},
    * inside a transaction that is rolled back.
    */
   private String explain(String sql, String name, String planCacheMode, String format)
       throws SQLException {
-    String prepared = sql.replaceFirst("\\?", "\\$1");
+    String prepared = sql.replace("?", "$1");
     assertThat(prepared).doesNotContain("?");
     try (Connection connection = source.getConnection();
         Statement statement = connection.createStatement()) {

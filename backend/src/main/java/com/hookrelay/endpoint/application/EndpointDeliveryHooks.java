@@ -5,14 +5,13 @@ import java.util.UUID;
 /**
  * What an endpoint mutation needs from the delivery engine, declared here so that the {@code
  * endpoint} package does not depend on {@code delivery} (AGENTS.md section 6, ruling X-09). The
- * delivery package implements it; remediation step R4.4 adds the cancellation of a deleted
- * endpoint's queued work.
+ * delivery package implements it.
  *
- * <p>Both methods join the caller's transaction and throw {@link IllegalStateException} when none
+ * <p>Every method joins the caller's transaction and throws {@link IllegalStateException} when none
  * is active (audit L-23): the lock and the rows they change must commit or roll back together with
  * the endpoint update. Callers keep the canonical lock order (ADR-017): {@link
  * #lockDispatchControl} before the {@code endpoints} row, {@link #retargetNonTerminalDeliveries}
- * after it.
+ * and {@link #cancelQueuedDeliveries} after it.
  */
 public interface EndpointDeliveryHooks {
 
@@ -34,4 +33,17 @@ public interface EndpointDeliveryHooks {
    * @return the number of deliveries retargeted by this call
    */
   int retargetNonTerminalDeliveries(UUID projectId, UUID endpointId, String canonicalUrl);
+
+  /**
+   * Cancels the queued deliveries ({@code PENDING} and {@code RETRY_SCHEDULED}) of an endpoint that
+   * the caller's transaction has soft-deleted, with the reason {@code ENDPOINT_DELETED} and their
+   * current cycles closed, in bounded batches that skip rows another transaction holds. An {@code
+   * IN_PROGRESS} delivery and its {@code STARTED} attempt are never touched: the attempt records
+   * its real result, after which the delivery ends {@code DELIVERED} or {@code CANCELLED}. Rows
+   * skipped or beyond the per-call bound are cancelled later by the delivery engine's
+   * deleted-endpoint sweep (ADR-019).
+   *
+   * @return the number of deliveries cancelled by this call
+   */
+  int cancelQueuedDeliveries(UUID projectId, UUID endpointId);
 }

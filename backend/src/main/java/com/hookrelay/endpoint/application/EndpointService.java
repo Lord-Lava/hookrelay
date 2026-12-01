@@ -28,6 +28,12 @@ public class EndpointService {
    */
   public static final int MAX_ENDPOINTS_PER_PROJECT = 1000;
 
+  /** Longest wait of a deletion for its control row or endpoint row (PostgreSQL interval). */
+  static final String DELETE_LOCK_TIMEOUT = "5s";
+
+  /** Longest statement of a deletion (PostgreSQL interval). */
+  static final String DELETE_STATEMENT_TIMEOUT = "10s";
+
   private final WebhookEndpointRepository endpointRepository;
   private final SigningSecretService signingSecretService;
   private final JdbcTemplate jdbcTemplate;
@@ -244,12 +250,47 @@ public class EndpointService {
     endpointRepository.save(updated);
   }
 
-  @Transactional
+  /**
+   * Soft-deletes the endpoint and cancels its queued deliveries ({@code PENDING}, {@code
+   * RETRY_SCHEDULED}) with {@code ENDPOINT_DELETED}, in one transaction (ADR-019). A delivery whose
+   * attempt is in flight is left alone: the attempt records its real result, and the delivery then
+   * ends {@code DELIVERED} or {@code CANCELLED}. The request cancels at most 10,000 deliveries and
+   * skips rows another transaction holds; the delivery engine's deleted-endpoint sweep cancels the
+   * rest within seconds.
+   *
+   * <p>Lock order (ADR-017), the same as a URL change: the endpoint's dispatch control row, then
+   * the {@code endpoints} row, then delivery rows ({@code SKIP LOCKED}). No path takes two of these
+   * in the opposite order: claims skip a held control row and never lock {@code endpoints}, workers
+   * lock only their delivery row, and a replay locks the {@code endpoints} row before its delivery
+   * row. Waiting for a lock is bounded by {@value #DELETE_LOCK_TIMEOUT}, which surfaces as {@code
+   * CannotAcquireLockException} (a 503 with {@code Retry-After}); every statement is bounded by
+   * {@value #DELETE_STATEMENT_TIMEOUT}.
+   *
+   * @throws EndpointNotFoundException when the endpoint does not exist in {@code projectId} or is
+   *     already deleted
+   */
   public void deleteEndpoint(UUID id, UUID projectId) {
-    int deleted = endpointRepository.softDelete(id, projectId);
-    if (deleted == 0) {
-      throw new EndpointNotFoundException("Endpoint not found: " + id);
-    }
+    deleteEndpoint(id, projectId, () -> {});
+  }
+
+  /**
+   * {@link #deleteEndpoint(UUID, UUID)} with a test hook that runs inside the deletion's
+   * transaction once the control row and the {@code endpoints} row are locked, before the soft
+   * delete. Tests only; production code calls the public overload.
+   */
+  void deleteEndpoint(UUID id, UUID projectId, Runnable afterLocks) {
+    transactions.executeWithoutResult(status -> {
+      jdbcTemplate.execute("SET LOCAL lock_timeout = '" + DELETE_LOCK_TIMEOUT + "'");
+      jdbcTemplate.execute("SET LOCAL statement_timeout = '" + DELETE_STATEMENT_TIMEOUT + "'");
+      deliveryHooks.lockDispatchControl(projectId, id);
+      endpointRepository
+          .findForUpdateAndProject(id, projectId)
+          .orElseThrow(() -> new EndpointNotFoundException("Endpoint not found: " + id));
+      afterLocks.run();
+      if (endpointRepository.softDelete(id, projectId) != 1)
+        throw new IllegalStateException("Locked endpoint was not soft-deleted");
+      deliveryHooks.cancelQueuedDeliveries(projectId, id);
+    });
   }
 
   /**

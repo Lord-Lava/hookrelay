@@ -318,6 +318,23 @@ class DeliveryDispatcherTest {
     order.verify(deliveryStore).ensureControlRows();
     order.verify(deliveryStore).recoverExpiredLeases(DEFAULT_BATCH);
     order.verify(deliveryStore).reconcileStaleDestinations(DEFAULT_BATCH);
+    order.verify(deliveryStore).cancelQueuedDeliveriesOfDeletedEndpoints(DEFAULT_BATCH);
+    verifyNoInteractions(dispatchControl);
+  }
+
+  @Test
+  void
+      givenReconciliationBatchFails_whenReconcileEndpointChanges_thenDeletedEndpointSweepStillRuns() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    when(deliveryStore.reconcileStaleDestinations(DEFAULT_BATCH))
+        .thenThrow(new IllegalStateException("database unavailable"));
+
+    // When
+    dispatcher.reconcileEndpointChanges();
+
+    // Then
+    verify(deliveryStore).cancelQueuedDeliveriesOfDeletedEndpoints(DEFAULT_BATCH);
     verifyNoInteractions(dispatchControl);
   }
 
@@ -342,7 +359,10 @@ class DeliveryDispatcherTest {
     LEASE_RECOVERY(DeliveryDispatcher::recoverExpiredLeases, DeliveryStore::recoverExpiredLeases),
     HORIZON_EXPIRY(DeliveryDispatcher::expireHorizon, DeliveryStore::expireHorizons),
     ENDPOINT_RECONCILIATION(
-        DeliveryDispatcher::reconcileEndpointChanges, DeliveryStore::reconcileStaleDestinations);
+        DeliveryDispatcher::reconcileEndpointChanges, DeliveryStore::reconcileStaleDestinations),
+    DELETED_ENDPOINT_SWEEP(
+        DeliveryDispatcher::reconcileEndpointChanges,
+        DeliveryStore::cancelQueuedDeliveriesOfDeletedEndpoints);
 
     private final Consumer<DeliveryDispatcher> tick;
     private final ToIntBiFunction<DeliveryStore, Integer> batch;
