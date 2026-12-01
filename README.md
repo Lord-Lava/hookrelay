@@ -196,6 +196,14 @@ docker compose down
 docker compose down -v
 ```
 
+## Capacity benchmarks
+
+`./gradlew bench` (from `backend/`, Docker required, never part of `check`) measures outbox
+drain, the outbox claim plan at 300,000 rows and dispatch throughput and isolation;
+`scripts/bench/ingest_load.py` measures HTTP ingest against a disposable Compose stack. The
+procedure, the first non-reference results and the targets, all of them PROPOSED until the
+maintainer approves them, are in [docs/capacity/README.md](docs/capacity/README.md).
+
 ## API contract
 
 ### `POST /v1/events`
