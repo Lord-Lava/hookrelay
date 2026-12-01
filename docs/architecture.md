@@ -201,7 +201,9 @@ intent.
 **Operator procedure** (mechanism only; remediation step R8.4 writes the rotation runbook):
 
 1. Deploy this build on every instance and verify it. Endpoints created or rotated from now on are
-   format 2.
+   format 2. Cut over with a stop-start, never a rolling overlap: stop every pre-V13 instance (API
+   and dispatcher) before any instance of this build receives API traffic or runs the job
+   (deployment rule below).
 2. To rotate the master key, set the new key as `SIGNING_ENCRYPTION_KEY` with a new
    `SIGNING_KEY_VERSION` (for example `v2`) and keep the old key under
    `hookrelay.signing.decryption-keys.v1`. To migrate format-1 rows without a key change, keep
@@ -223,6 +225,26 @@ long as no format-2 row exists. Once any format-2 row exists (an endpoint create
 this build, or a job run), the previous build cannot decrypt it, because it passes no AAD, and
 signing fails for that endpoint. From that point roll forward with a fix instead of rolling back:
 deploy, verify, run the job, and stay forward-only.
+
+**Mixed-version overlap (deployment rule).** The same incompatibility applies while old and new
+instances run at the same time, for example during a rolling deployment. Format-2 rows are written
+as soon as an instance of this build serves an endpoint creation or rotation, or runs the
+re-encryption job. From then on a pre-V13 instance running alongside it:
+
+- cannot decrypt format-2 rows. Its worker fails before it starts an attempt, so no attempt is
+  consumed, but deliveries to endpoints created or rotated during the overlap are delayed until an
+  instance of this build claims them (the pre-remediation worker holds the claim until its lease
+  expires; lease recovery then reschedules it with `LEASE_EXPIRED`);
+- writes a format-1 ciphertext when it rotates a format-2 row but leaves
+  `signing_secret_format = 2`, because it does not know the column. This build then cannot
+  decrypt that row (`SIGNING_UNAVAILABLE` on every try until the cycle deadline; the re-encryption
+  job reports it as undecryptable), and only another rotation through this build repairs it.
+
+The rule is therefore: no old/new overlap once format-2 writes can happen. Stop every pre-V13
+instance, API and dispatcher, before an instance of this build receives API traffic or runs the
+job, and stay forward-only afterwards. The step-by-step cut-over, the recovery after an accidental
+overlap and the diagnosis queries are in
+[`runbooks/deploy-rollback-rollforward.md`](runbooks/deploy-rollback-rollforward.md) (section A).
 
 ## ADR-011: HTTP limits and management exposure
 

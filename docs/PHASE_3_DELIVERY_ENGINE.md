@@ -299,6 +299,11 @@ V9's index was unique per project). Repeat versus conflict is decided under the 
 lock, so eight concurrent requests with one key open one cycle and write one audit row: one
 answer is `202`, the others are `200` repeats of it.
 
+On a populated `delivery_cycles`, V14 must not be applied as it stands: its `DROP INDEX` would hold
+`ACCESS EXCLUSIVE` on the table until the migration commits. The operator procedure, in which the
+concurrent build of the new index and the concurrent drop of V9's index are both mandatory, is in
+[`runbooks/deploy-rollback-rollforward.md`](runbooks/deploy-rollback-rollforward.md) (section B).
+
 #### Order of a replay
 
 1. Preflight, read-only and outside the write transaction: the delivery exists in the project,
