@@ -252,7 +252,7 @@ Optional request body (no body means the reason `manual-replay`):
 
 Rules:
 
-- `reason` is trimmed and must then be 1–160 characters without control characters; the body may contain no other member. Violations, malformed JSON and an invalid or missing `Idempotency-Key` return `400`.
+- `reason` may have at most 160 characters as sent; it is trimmed and must then be non-empty and without control characters; the body may contain no other member. Violations, malformed JSON and an invalid or missing `Idempotency-Key` return `400`.
 - The same `Idempotency-Key` and reason again returns `200` with `"replayed": false` and the first request's `cycleNumber` and `replayedAt`; the same key with a different reason returns `409`.
 - `404` for an unknown delivery, another project's delivery or a deleted endpoint; `409` when the delivery is not dead-lettered, its endpoint is disabled, or its event is older than 30 days.
 - Each project may send 10 replay requests per 60 seconds (`hookrelay.replay.requests`, `hookrelay.replay.window-seconds`), repeats included; the next returns `429` with `Retry-After`.

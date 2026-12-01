@@ -279,7 +279,7 @@ M-22, M-23, L-13, L-20 and L-23 fixed.
 | Part | Rule |
 |---|---|
 | `Idempotency-Key` header | Required, `[A-Za-z0-9._:-]{1,128}`; otherwise `400` before any database access. Scoped to the delivery: one key may be used for different deliveries. |
-| Body (optional) | `{"reason": "..."}`. No body, `{}` or `"reason": null` means `manual-replay`. Otherwise the reason is stripped of surrounding whitespace and must be 1 to 160 characters without control characters. Any other member, a non-string reason, a non-object body or malformed JSON is `400`; a non-JSON content type is `415`. |
+| Body (optional) | `{"reason": "..."}`. No body, `{}` or `"reason": null` means `manual-replay`. Otherwise the reason must be at most 160 characters as sent (the schema's `maxLength`), is stripped of surrounding whitespace and must then be non-empty and without control characters. Any other member, a non-string reason, a non-object body or malformed JSON is `400`; a non-JSON content type is `415`. |
 | `202 Accepted` | This request opened the cycle: `{"deliveryId", "cycleNumber", "replayed": true, "replayedAt"}`. |
 | `200 OK` | Idempotent repeat (same key, same reason): the first request's `cycleNumber` and `replayedAt`, `"replayed": false`; nothing is written. |
 | `404` | Unknown delivery, another project's delivery, or a deleted endpoint. |

@@ -1471,9 +1471,12 @@ tests constructed services by hand, so no transaction applied (M-27).
    `[A-Za-z0-9._:-]{1,128}` (`400`, `InvalidRequestException`, before any database access). The
    optional JSON body `{"reason": "..."}` is read strictly: it must be an object whose only member
    is `reason`, a string or null. The effective reason is `manual-replay` when the body or the field
-   is absent or null; otherwise the reason with surrounding whitespace stripped, 1 to 160 Unicode
-   code points (`delivery_cycles.reason` is `VARCHAR(160)`, counted in characters), without control
-   characters or unpaired surrogates. The project and the acting API key come from the
+   is absent or null; otherwise the reason with surrounding whitespace stripped, non-empty and
+   without control characters or unpaired surrogates. The reason as sent may have at most 160
+   Unicode code points (`delivery_cycles.reason` is `VARCHAR(160)`, counted in characters); the
+   bound applies before stripping, so that it is exactly the OpenAPI `maxLength`, which JSON Schema
+   applies to the value as sent (corrected after the PR #26 review, CodeRabbit B23: a reason of 160
+   characters plus surrounding spaces was accepted although the schema rejects it). The project and the acting API key come from the
    authenticated request (`ProjectIdentity.apiKeyId`, filled by `ApiKeyAuthService`).
 2. **Key scope and fingerprint.** A key is unique per delivery: `uq_delivery_cycle_replay_key
    (project_id, delivery_id, replay_key)` (V14). The request fingerprint is the SHA-256 hex of

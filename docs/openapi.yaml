@@ -498,7 +498,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReplayResponse'
-        '400': { description: 'Missing or invalid Idempotency-Key; invalid deliveryId; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is blank after trimming, is longer than 160 characters or contains control characters' }
+        '400': { description: 'Missing or invalid Idempotency-Key; invalid deliveryId; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is longer than 160 characters as sent, is blank after trimming or contains control characters' }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404': { description: 'Unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted' }
@@ -646,7 +646,7 @@ components:
           minLength: 1
           maxLength: 160
           example: ops-ticket-4711
-          description: Why the delivery is replayed, stored with the new cycle. Leading and trailing whitespace is removed; the rest must be 1 to 160 characters without control characters. Part of the request fingerprint behind the Idempotency-Key.
+          description: Why the delivery is replayed, stored with the new cycle. At most 160 characters as sent (the maxLength above, which the server applies before trimming). Leading and trailing whitespace is then removed; the rest must not be empty and must not contain control characters. Part of the request fingerprint behind the Idempotency-Key.
     ReplayResponse:
       type: object
       required: [deliveryId, cycleNumber, replayed, replayedAt]

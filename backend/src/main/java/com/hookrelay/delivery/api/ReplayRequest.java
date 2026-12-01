@@ -48,20 +48,23 @@ public record ReplayRequest(String reason) {
 
   /**
    * The reason to persist: {@link #DEFAULT_REASON} when none was sent, otherwise the trimmed
-   * reason, which must be non-blank, at most {@value #MAX_REASON_LENGTH} characters and free of
-   * control characters and unpaired surrogates.
+   * reason. The reason as sent must be at most {@value #MAX_REASON_LENGTH} characters, the bound
+   * the OpenAPI schema's {@code maxLength} states (JSON Schema counts the value as sent), so a
+   * schema-valid request and an accepted one have the same upper bound (CodeRabbit PR #26 B23).
+   * After trimming it must be non-blank and free of control characters and unpaired surrogates,
+   * rules the schema can only describe, so the server is stricter there.
    *
    * @throws InvalidRequestException when the reason violates a rule
    */
   String effectiveReason() {
     if (reason == null) return DEFAULT_REASON;
+    if (reason.codePointCount(0, reason.length()) > MAX_REASON_LENGTH) {
+      throw new InvalidRequestException(
+          "Field 'reason' must be at most " + MAX_REASON_LENGTH + " characters");
+    }
     String trimmed = reason.strip();
     if (trimmed.isEmpty()) {
       throw new InvalidRequestException("Field 'reason' must not be blank");
-    }
-    if (trimmed.codePointCount(0, trimmed.length()) > MAX_REASON_LENGTH) {
-      throw new InvalidRequestException(
-          "Field 'reason' must be at most " + MAX_REASON_LENGTH + " characters");
     }
     if (trimmed.codePoints().anyMatch(ReplayRequest::forbidden)) {
       throw new InvalidRequestException(

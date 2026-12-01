@@ -281,6 +281,40 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     assertThat(cycleCount(tenant, dead)).isEqualTo(1);
   }
 
+  @Test
+  void givenReasonOf160CharactersOnlyAfterTrimming_whenPostReplay_then400LikeTheSchemaSays()
+      throws Exception {
+    // Given: 160 characters between two spaces, 162 as sent; the OpenAPI schema's maxLength (160)
+    // counts the value as sent, so a schema-validating client refuses it too
+    Tenant tenant = seedTenant();
+    UUID dead = deadLettered(tenant);
+
+    // When
+    HttpResponse<String> response =
+        post(tenant, dead, KEY, JSON, "{\"reason\":\" " + "a".repeat(160) + " \"}");
+
+    // Then
+    assertProblem(response, 400);
+    assertThat(detail(response)).isEqualTo("Field 'reason' must be at most 160 characters");
+    assertThat(cycleCount(tenant, dead)).isEqualTo(1);
+  }
+
+  @Test
+  void givenPaddedReasonOf160CharactersAsSent_whenPostReplay_then202AndTrimmedReasonStored()
+      throws Exception {
+    // Given: 158 characters between two spaces, 160 as sent, within the schema's maxLength
+    Tenant tenant = seedTenant();
+    UUID dead = deadLettered(tenant);
+
+    // When
+    HttpResponse<String> response =
+        post(tenant, dead, KEY, JSON, "{\"reason\":\" " + "a".repeat(158) + " \"}");
+
+    // Then
+    assertThat(response.statusCode()).isEqualTo(202);
+    assertThat(cycleReason(tenant, dead, 1)).isEqualTo("a".repeat(158));
+  }
+
   @ParameterizedTest(name = "body {0}")
   @ValueSource(
       strings = {
