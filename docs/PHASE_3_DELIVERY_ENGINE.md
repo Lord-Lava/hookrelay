@@ -751,7 +751,7 @@ delivery workers. Each component reserves connections as follows:
 
 | Component | Threads | Connection use | Connections reserved |
 |---|---|---|---|
-| HTTP requests (Tomcat) | `server.tomcat.threads.max`, `${HTTP_MAX_THREADS:48}` | Up to 3 short statements in the admission filter (key lookup, `last_used_at` write, rate-limit UPSERT), then the handler's transaction | Web floor of 4, plus whatever the background components leave |
+| HTTP requests (Tomcat) | `server.tomcat.threads.max`, `${HTTP_MAX_THREADS:48}` | Up to 3 short statements in the admission filter (key lookup, `last_used_at` write at most once per key per sampling window (R5.3), rate-limit UPSERT), then the handler's transaction | Web floor of 4, plus whatever the background components leave |
 | Scheduler loops | `spring.task.scheduling.pool.size` (5) | One connection at a time per loop (outbox claim and mark, dispatcher claim, housekeeping batches, retention batches) | 5 |
 | Fan-out listeners | `hookrelay.fanout.concurrency` (2) | One transaction per listener | 2 (0 when `hookrelay.fanout.enabled=false`) |
 | Delivery workers | `hookrelay.delivery.dispatcher.max-concurrent-claims` (16) | Short transactions before and after the HTTP exchange, never during it | `min(max-concurrent-claims, 8)` (0 when the dispatcher is disabled); HTTP time dominates an attempt |

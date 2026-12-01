@@ -274,6 +274,10 @@ Response (`202 Accepted` for a new cycle, `200 OK` for a repeat):
 
 Missing, malformed, revoked, or unknown API keys return `401 Unauthorized`. Each request is scoped to the project associated with its key. There is no client-supplied tenant/project ID.
 
+Revocation is checked on every request: a key with `revoked_at` set is rejected by the key lookup itself. `api_keys.last_used_at` is sampled rather than written per request: it is set on a key's first use and rewritten only when it is older than `hookrelay.auth.last-used-sampling-seconds` (default 60, 1 to 3600), so it reads as "last seen, to within one sampling window" and each key's row is rewritten at most once per window. The write is best-effort: if it fails, the request still authenticates, the failure is counted in `hookrelay.auth.last_used_write_failures` and a WARN log names the key id (never key material).
+
+A project over its request allowance gets `429 Too Many Requests` with `Retry-After` (seconds, 1 to `hookrelay.rate-limit.window-seconds`), `Cache-Control: no-store` and an `application/problem+json` body of the shape described under Error responses.
+
 ### Error responses
 
 Errors are RFC 9457 `application/problem+json` documents with `type` (`about:blank`), `title`, `status`, `detail` and `timestamp`; bean-validation failures add an `errors` object keyed by field. Client-error details are fixed sentences that do not reflect free-form request content; a `404` may name the endpoint ID or event type it could not find, both validated first. For an authenticated request, unknown routes return `404`, unsupported methods `405` (with `Allow`), unsupported content types `415` and path or query values of the wrong type (for example a non-UUID endpoint ID) `400`. An unexpected server error returns `500` with the generic detail `An unexpected error occurred`; the cause is logged, never returned.

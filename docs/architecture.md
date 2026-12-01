@@ -320,6 +320,27 @@ health probe paths. The streaming body cap applies to every request. Every 401 c
 requests to other Actuator paths, including metrics, info and Prometheus, now return 401 instead
 of 404; with a valid key they still return 404 because those endpoints are not exposed.
 
+**Amendment (remediation step R5.3, 2026-12-01; audit M-13).** Authentication no longer rewrites
+`api_keys.last_used_at` on every request. The write is conditional (`last_used_at IS NULL OR
+last_used_at < now() - hookrelay.auth.last-used-sampling-seconds`, default 60 s, PROPOSED, 1 to
+3600) and keeps the `project_id` predicate, so a key's row gets at most one new version per
+sampling window; concurrent requests serialise on the row lock and every waiter re-checks the
+predicate against the committed version and writes nothing. `last_used_at` therefore means "last
+seen, to within one sampling window". Revocation stays per request: the key lookup's `revoked_at
+IS NULL` predicate runs on every request, and the write no longer doubles as a second revocation
+check, so a key revoked between one request's lookup and its write still completes that single
+request. The write is best-effort telemetry: a `DataAccessException` from it is counted in
+`hookrelay.auth.last_used_write_failures` and logged at WARN with the key id and exception class
+only, and the request proceeds. An in-memory identity cache (breaks per-request revocation across
+instances), an asynchronous batched writer (a thread, a queue and a loss window for an
+informational value) and `UPDATE ... RETURNING` (a same-value UPDATE still writes a new row
+version) were rejected. The project rate-limit UPSERT is unchanged: it is the correctness
+mechanism of the fixed window and costs one bounded row per project. The filter's 429 was
+reviewed against `ApiExceptionHandler`: both build the body with `Problems.of` (`type`, `title`,
+`status`, `detail`, `timestamp`) and send `Retry-After` (1 to the window length) and
+`Cache-Control: no-store` with `application/problem+json`; no change was needed, and
+`HttpSecurityIntegrationTest` now pins that contract.
+
 
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
 
