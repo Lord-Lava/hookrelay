@@ -1,6 +1,7 @@
 package com.hookrelay.delivery.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -12,6 +13,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
@@ -24,9 +26,11 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>Seeds 50,000 due deliveries on 1,000 endpoints of 10 projects, runs {@code EXPLAIN (ANALYZE,
  * BUFFERS, FORMAT JSON)} of {@link DeliveryStore#CLAIM_CANDIDATES} as a prepared statement with
- * both a custom and a generic plan, and asserts that a due index is scanned and that no sort
- * processes the whole due set. The plan JSON is written to {@code build/reports/claim-plan/} as
- * review evidence; execution time is logged, never asserted.
+ * both a custom and a generic plan, and asserts that a due index is scanned and that no sort takes
+ * in the whole due set (measured as the rows its children emit, not its own output). A second test
+ * proves that this gate rejects the plan the statement gets without its indexes. The plan JSON is
+ * written to {@code build/reports/claim-plan/} as review evidence; execution time is logged, never
+ * asserted.
  */
 class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
@@ -65,23 +69,53 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     Files.createDirectories(PLAN_DIRECTORY);
     Files.writeString(PLAN_DIRECTORY.resolve(planCacheMode + ".json"), planJson);
     log.info(
-        "claim candidates plan ({}): execution {} ms, due index scans {}, sorts {}",
+        "claim candidates plan ({}): execution {} ms, due index scans {}, sorts (input/output) {}",
         planCacheMode,
         explain.path("Execution Time").asDouble(),
         nodes.stream()
             .filter(this::isDueIndexScan)
             .map(n -> n.path("Index Name").asString())
             .toList(),
-        nodes.stream()
-            .filter(n -> n.path("Node Type").asString().equals("Sort"))
-            .map(n -> processedRows(n))
-            .toList());
+        sortRows(nodes));
 
     assertThat(explain.path("Plan").path("Actual Rows").asDouble()).isEqualTo(16.0);
     assertThat(nodes).anyMatch(this::isDueIndexScan);
+    assertNoSortReadsTheDueSet(nodes);
+  }
+
+  // ==================== GATE SENSITIVITY TESTS ====================
+
+  /**
+   * The sort gate must reject a plan that sorts the whole due set. With index scans disabled for
+   * the one statement, each endpoint's head probe becomes a top-N sort over a sequential scan:
+   * across its 1,000 loops it takes in all 50,000 due rows but emits only 1,000, so a gate on the
+   * sort's own {@code Actual Rows} would pass it. The gate measures what flows into each sort.
+   */
+  @Test
+  void givenIndexScansDisabled_whenSortGateChecksTheClaimPlan_thenWholeDueSetSortRejected()
+      throws SQLException {
+    // Given: statement 1 planned without its due indexes
+    seedDueBacklog();
+    JsonNode explain =
+        JsonMapper.builder().build().readTree(explainCandidates("force_custom_plan", false)).get(0);
+    List<JsonNode> nodes = new ArrayList<>();
+    collect(explain.path("Plan"), nodes);
+    log.info(
+        "claim candidates plan without index scans: execution {} ms, sorts (input/output) {}",
+        explain.path("Execution Time").asDouble(),
+        sortRows(nodes));
     assertThat(nodes)
-        .filteredOn(n -> n.path("Node Type").asString().equals("Sort"))
-        .allSatisfy(sort -> assertThat(processedRows(sort)).isLessThan(DUE_ROWS));
+        .filteredOn(DeliveryClaimPlanIntegrationTest::isSort)
+        .as("a sort that takes in every due row but reports fewer as its own output")
+        .anySatisfy(sort -> {
+          assertThat(sortInputRows(sort)).isEqualTo(DUE_ROWS);
+          assertThat(processedRows(sort)).isLessThan(DUE_ROWS);
+        });
+
+    // When / Then
+    assertThatThrownBy(() -> assertNoSortReadsTheDueSet(nodes))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("rows into");
   }
 
   // ==================== HELPERS ====================
@@ -154,6 +188,15 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
    * {@code $3}) and explains one execution under {@code planCacheMode}.
    */
   private String explainCandidates(String planCacheMode) throws SQLException {
+    return explainCandidates(planCacheMode, true);
+  }
+
+  /**
+   * As {@link #explainCandidates(String)}; with {@code indexScans} false, index, index-only and
+   * bitmap scans and parallel workers are disabled for this session only (the test data source
+   * opens a fresh connection per call, closed afterwards).
+   */
+  private String explainCandidates(String planCacheMode, boolean indexScans) throws SQLException {
     String prepared = DeliveryStore.CLAIM_CANDIDATES;
     for (int parameter = 1; parameter <= 3; parameter++) {
       prepared = prepared.replaceFirst("\\?", "\\$" + parameter);
@@ -163,6 +206,12 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
         Statement statement = connection.createStatement()) {
       statement.execute("PREPARE claim_candidates(uuid[], integer, integer) AS " + prepared);
       statement.execute("SET plan_cache_mode = " + planCacheMode);
+      if (!indexScans) {
+        statement.execute("SET enable_indexscan = off");
+        statement.execute("SET enable_indexonlyscan = off");
+        statement.execute("SET enable_bitmapscan = off");
+        statement.execute("SET max_parallel_workers_per_gather = 0");
+      }
       try (ResultSet plan =
           statement.executeQuery(
               "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE claim_candidates('{}', 4, 16)")) {
@@ -176,6 +225,43 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     String type = node.path("Node Type").asString();
     return (type.equals("Index Scan") || type.equals("Index Only Scan"))
         && DUE_INDEXES.contains(node.path("Index Name").asString());
+  }
+
+  /**
+   * The H5 sort gate: no sort node, plain or incremental, may take in the whole due set. A sort's
+   * input is what its children emit over all their loops; its own {@code Actual Rows} counts only
+   * its output, which a {@code LIMIT} above a top-N sort keeps small however much it read.
+   */
+  private static void assertNoSortReadsTheDueSet(List<JsonNode> nodes) {
+    assertThat(nodes)
+        .filteredOn(DeliveryClaimPlanIntegrationTest::isSort)
+        .allSatisfy(sort ->
+            assertThat(sortInputRows(sort))
+                .as(
+                    "rows into %s (output %s)",
+                    sort.path("Node Type").asString(), processedRows(sort))
+                .isLessThan(DUE_ROWS));
+  }
+
+  private static boolean isSort(JsonNode node) {
+    String type = node.path("Node Type").asString();
+    return type.equals("Sort") || type.equals("Incremental Sort");
+  }
+
+  /** Rows flowing into {@code node}: the sum of its children's rows over all their loops. */
+  private static double sortInputRows(JsonNode node) {
+    double rows = 0;
+    for (JsonNode child : node.path("Plans")) {
+      rows += processedRows(child);
+    }
+    return rows;
+  }
+
+  private static List<String> sortRows(List<JsonNode> nodes) {
+    return nodes.stream()
+        .filter(DeliveryClaimPlanIntegrationTest::isSort)
+        .map(sort -> sortInputRows(sort) + "/" + processedRows(sort))
+        .toList();
   }
 
   /** Rows a node handled over all its loops. */
