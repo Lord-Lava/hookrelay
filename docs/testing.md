@@ -131,9 +131,13 @@ skipping the test. It offers TLS 1.3 and 1.2 only, records SNI per handshake, ru
 virtual threads, and records every request as a `RecordedRequest`: method, the request target
 exactly as it appeared in the request line, the HTTP version from the request line (for example
 `HTTP/1.1`), raw path and raw query (percent-encoding preserved),
-case-insensitive headers, body (capped at 1 MiB), receive time, SNI names, TLS protocol and the
+case-insensitive headers (stored with lower-case names, so `equals` and `hashCode` agree), body (capped at 1 MiB), receive time, SNI names, TLS protocol and the
 client's remote address. Assert on `requestTarget` when the exact bytes matter: `rawPath` comes
-from re-parsing the target, which reads a leading `//` as an authority. Responses come from a
+from re-parsing the target, which reads a leading `//` as an authority. Since JDK 25.0.5 the
+server answers a target that starts with `//` with `400 Bad Request` before any handler runs, so
+such targets never reach `TlsReceiver`; the double-slash transport test in
+`SsrfSafeWebhookTransportTlsIntegrationTest` reads the raw request line from a plain TLS socket
+instead. Responses come from a
 `ReceiverScript` (first in, first out, then a default `204`). `script()` answers every path;
 `script(path)` gives one path its own script, matched against the request target without its
 query, so several endpoints can get different replies at the same time. `ScriptedResponse`
@@ -194,7 +198,9 @@ PostgreSQL schema and the receiver; `docs/PHASE_3_DELIVERY_ENGINE.md` section 10
 - `Races.race(n, operation)` starts `n` threads behind a `CyclicBarrier`, so all of them are ready
   before any of them runs. It returns every result, and the first failure propagates (bounded at
   20 s). `Races.raceOutcomes(n, operation)` returns a `Success` or `Failure` per racer instead of
-  throwing, for "exactly one wins" assertions.
+  throwing, for "exactly one wins" assertions. Teardown is bounded in both: after a timeout the
+  unfinished racers are cancelled, the pool is shut down with `shutdownNow()` and termination is
+  awaited for at most 5 s, so a stuck racer fails the test instead of hanging the build.
 - `Poll.until`, `Poll.untilPresent` and `Poll.untilEquals` wait for a condition with a bound and
   fail with `"<what> not satisfied after <elapsed>"`. The pause between probes inside `Poll` is the
   only `Thread.sleep` allowed in test code. Awaitility 4.3.0 is also on the test classpath
@@ -230,7 +236,8 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
   `./gradlew test --tests 'com.hookrelay.delivery.*'`) waives only the floor for that task; the
-  skipped-test gate still applies.
+  skipped-test gate still applies. The waiver reads the task's own `--tests` filter after Gradle has
+  resolved the task name, so abbreviated names (`./gradlew e2eT --tests '…'`) are waived too.
 - **No tests discovered.** `failOnNoDiscoveredTests` is set on every test task.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template

@@ -841,8 +841,10 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   endpoint; there are no per-error-code attempt caps, so a dead destination uses all 8 attempts over
   about 17.6 h. A receiver's `Retry-After` is honoured only up to 1 h and never past the cycle
   deadline minus 60 s, so near the end of a cycle a retry can come earlier than the receiver asked.
-  The cycle horizon cannot exceed 24 h (the `DeliveryPolicy` limit). A changed policy applies to
-  new cycles only.
+  The cycle horizon cannot exceed 24 h (the `DeliveryPolicy` limit). A cycle keeps the horizon,
+  policy version and attempt budget it started with; the schedule steps, `max-retry-after` and
+  `deadline-margin` are read at every retry, so changing them also affects cycles already in
+  progress (ADR-018).
 
 ## 10. Executed end-to-end verification
 
