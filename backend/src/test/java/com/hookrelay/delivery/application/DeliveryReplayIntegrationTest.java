@@ -553,7 +553,10 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
     // When: the dispatcher's single-row claim path takes it
     Delivery claimed = deliveryStore.claim(tenant.project(), dead, WORKER, LEASE).orElseThrow();
     DeliveryAttempt attempt =
-        deliveryStore.startAttempt(tenant.project(), dead, claimed.leaseToken()).orElseThrow();
+        deliveryStore
+            .startAttempt(tenant.project(), dead, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
 
     // Then: it runs in cycle 1 against the new URL; lifetime attempt numbers continue
     assertThat(claimed.status()).isEqualTo(DeliveryStatus.IN_PROGRESS);
@@ -818,7 +821,11 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
       Instant retryAt) {
     Delivery claimed = deliveryStore.claim(tenant.project(), id, WORKER, LEASE).orElseThrow();
     UUID attempt =
-        deliveryStore.startAttempt(tenant.project(), id, claimed.leaseToken()).orElseThrow().id();
+        deliveryStore
+            .startAttempt(tenant.project(), id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow()
+            .id();
     assertThat(
             deliveryStore.finishAttempt(
                 tenant.project(),

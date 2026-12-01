@@ -1,6 +1,7 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.delivery.domain.AttemptOutcome;
+import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryStatus;
@@ -170,13 +171,10 @@ public class DeliveryWorker {
             "webhook-timestamp", Long.toString(timestampSeconds),
             "webhook-signature", signature);
 
-    DeliveryAttempt attempt =
-        transactions
-            .execute(
-                tx -> deliveryStore.startAttempt(projectId, deliveryId, leaseToken, attemptBudget))
-            .orElse(null);
-
-    if (attempt == null) {
+    AttemptStart start =
+        transactions.execute(
+            tx -> deliveryStore.startAttempt(projectId, deliveryId, leaseToken, attemptBudget));
+    if (!(start instanceof AttemptStart.Started(DeliveryAttempt attempt))) {
       return null;
     }
 

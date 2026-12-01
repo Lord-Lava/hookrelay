@@ -112,7 +112,11 @@ class CrashAndFencingWindowsIntegrationTest extends AbstractExecutionIntegration
 
     try (InvariantSampler sampler = sampler(crashed, healthy)) {
       Delivery claimed = claimByCrashedInstance(delivery);
-      crashed.store().startAttempt(tenant, delivery, claimed.leaseToken()).orElseThrow();
+      crashed
+          .store()
+          .startAttempt(tenant, delivery, claimed.leaseToken(), Duration.ZERO)
+          .attempt()
+          .orElseThrow();
       TransportResult sent =
           crashed.sendAsWorker(claimed).get(SEND_BOUND.toMillis(), TimeUnit.MILLISECONDS);
       assertThat(sent.statusCode()).isEqualTo(200);
@@ -166,7 +170,11 @@ class CrashAndFencingWindowsIntegrationTest extends AbstractExecutionIntegration
     try (InvariantSampler sampler = sampler(crashed, healthy)) {
       Delivery claimed = claimByCrashedInstance(delivery);
       DeliveryAttempt started =
-          crashed.store().startAttempt(tenant, delivery, claimed.leaseToken()).orElseThrow();
+          crashed
+              .store()
+              .startAttempt(tenant, delivery, claimed.leaseToken(), Duration.ZERO)
+              .attempt()
+              .orElseThrow();
       CompletableFuture<TransportResult> staleSend = crashed.sendAsWorker(claimed);
       List<RecordedRequest> held = receiver.awaitRequests(1, SEND_BOUND);
       assertThat(staleSend).isNotDone();

@@ -16,6 +16,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.hookrelay.delivery.domain.AttemptOutcome;
+import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryStatus;
@@ -339,7 +340,7 @@ class DeliveryWorkerTest {
         .thenReturn(Optional.of(pendingDelivery("https://8.8.8.8/hook", 10, 1, 2)));
     stubPreflightAndStart();
     when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
-        .thenReturn(Optional.of(startedAttempt(11, 1)));
+        .thenReturn(new AttemptStart.Started(startedAttempt(11, 1)));
     when(deliveryStore.finishAttempt(
             any(), any(), any(), any(), any(), any(), anyLong(), any(), any()))
         .thenReturn(true);
@@ -439,7 +440,7 @@ class DeliveryWorkerTest {
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
     when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
-        .thenReturn(Optional.empty());
+        .thenReturn(AttemptStart.NOT_STARTED);
 
     // When
     DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
@@ -686,7 +687,7 @@ class DeliveryWorkerTest {
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
     when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
-        .thenReturn(Optional.of(startedAttempt()));
+        .thenReturn(new AttemptStart.Started(startedAttempt()));
   }
 
   private void stubTransportFailure(Throwable cause) throws TransportException {

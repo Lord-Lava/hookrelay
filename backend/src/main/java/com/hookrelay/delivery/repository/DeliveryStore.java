@@ -6,6 +6,7 @@ import com.hookrelay.delivery.application.InvalidDeliveryStateException;
 import com.hookrelay.delivery.application.ReplayKeyConflictException;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.delivery.domain.AttemptOutcome;
+import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryCycle;
@@ -904,42 +905,36 @@ public class DeliveryStore {
   // ==================== WORKER MUTATIONS ====================
 
   /**
-   * {@link #startAttempt(UUID, UUID, UUID, Duration)} with no lease budget: the lease only has to
-   * be live. For callers that bound the attempt themselves; the worker passes its attempt budget.
-   */
-  public Optional<DeliveryAttempt> startAttempt(UUID projectId, UUID id, UUID token) {
-    return startAttempt(projectId, id, token, Duration.ZERO);
-  }
-
-  /**
-   * Starts the next attempt of a claimed delivery: inserts its {@code STARTED} row and counts it.
-   * Empty, changing nothing, when the claim is not owned under a live lease, the cycle deadline has
-   * passed, the cycle's attempt budget is used, the endpoint is disabled or deleted, or an attempt
-   * is already started.
+   * Starts the next attempt of a claimed delivery: inserts its {@code STARTED} row and counts it
+   * ({@link AttemptStart.Started}). {@link AttemptStart#NOT_STARTED}, changing nothing, when the
+   * claim is not owned under a live lease, the cycle deadline has passed, the cycle's attempt
+   * budget is used, the endpoint is disabled or deleted, or an attempt is already started.
    *
    * <p>Lease budget (CodeRabbit PR #26 B8). When less than {@code leaseBudget} of the lease remains
    * by the database clock, the attempt could outlive the lease, lease recovery would reschedule the
    * delivery while the request still runs and the webhook would be sent twice. The claim is then
    * handed back instead, in this transaction: {@code RETRY_SCHEDULED} due at the database clock
    * (capped at the cycle deadline) with {@code LEASE_BUDGET_EXHAUSTED}, lease cleared, no attempt
-   * row and no counter written; the result is empty.
+   * row and no counter written ({@link AttemptStart.LeaseBudgetExhausted}).
    *
-   * @param leaseBudget lease that must remain for the attempt, at least zero; the worker passes
-   *     {@code DeliveryTimingInvariants.attemptBudget}
+   * <p>There is deliberately no overload without a budget: every caller states the lease its
+   * attempt needs. The worker passes {@code DeliveryTimingInvariants.attemptBudget}; {@link
+   * Duration#ZERO} (the lease only has to be live) is for tests that drive the store directly.
+   *
+   * @param leaseBudget lease that must remain for the attempt, at least zero
    */
-  public Optional<DeliveryAttempt> startAttempt(
-      UUID projectId, UUID id, UUID token, Duration leaseBudget) {
+  public AttemptStart startAttempt(UUID projectId, UUID id, UUID token, Duration leaseBudget) {
     Objects.requireNonNull(leaseBudget, "leaseBudget");
     if (leaseBudget.isNegative()) throw new IllegalArgumentException("Invalid lease budget");
     return transactions.execute(tx -> {
       var locked = lockDelivery(projectId, id);
-      if (locked.isEmpty()) return Optional.empty();
+      if (locked.isEmpty()) return AttemptStart.NOT_STARTED;
       Delivery d = locked.get();
       Instant now = now();
       if (!owns(d, token, now)
           || !d.cycleDeadline().isAfter(now)
           || d.cycleAttemptCount() >= d.maxAttempts()
-          || !endpointActive(d)) return Optional.empty();
+          || !endpointActive(d)) return AttemptStart.NOT_STARTED;
       if (jdbc.queryForObject(
               """
               SELECT count(*) FROM delivery_attempts WHERE project_id=? AND delivery_id=? AND outcome='STARTED'
@@ -947,12 +942,13 @@ public class DeliveryStore {
               Integer.class,
               projectId,
               id)
-          != 0) return Optional.empty();
+          != 0) return AttemptStart.NOT_STARTED;
       if (d.leaseExpiresAt().isBefore(now.plus(leaseBudget))) {
+        Duration leaseLeft = Duration.between(now, d.leaseExpiresAt());
         log.warn(
             "Delivery attempt not started: {} ms of the lease left, the attempt needs {} ms;"
                 + " claim handed back. reason={} projectId={} deliveryId={}",
-            Duration.between(now, d.leaseExpiresAt()).toMillis(),
+            leaseLeft.toMillis(),
             leaseBudget.toMillis(),
             DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED,
             projectId,
@@ -964,7 +960,7 @@ public class DeliveryStore {
             DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED,
             now,
             token);
-        return Optional.empty();
+        return new AttemptStart.LeaseBudgetExhausted(leaseLeft, leaseBudget, now);
       }
       UUID attemptId = UUID.randomUUID();
       jdbc.update(
@@ -997,7 +993,9 @@ public class DeliveryStore {
               id,
               attemptId)
           .stream()
-          .findFirst();
+          .findFirst()
+          .<AttemptStart>map(AttemptStart.Started::new)
+          .orElseThrow(() -> new IllegalStateException("Started attempt row not found"));
     });
   }
 

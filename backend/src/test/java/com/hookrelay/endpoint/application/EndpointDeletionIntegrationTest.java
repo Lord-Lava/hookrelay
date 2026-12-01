@@ -193,7 +193,10 @@ class EndpointDeletionIntegrationTest extends AbstractHookRelayIntegrationTest {
     UUID id = fanOut(project, endpoint);
     Delivery claimed = deliveryStore.claim(project, id, WORKER, LEASE).orElseThrow();
     DeliveryAttempt attempt =
-        deliveryStore.startAttempt(project, id, claimed.leaseToken()).orElseThrow();
+        deliveryStore
+            .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
 
     // When: the endpoint is deleted (without waiting for the worker), then the receiver's 503 is
     // recorded
@@ -238,7 +241,10 @@ class EndpointDeletionIntegrationTest extends AbstractHookRelayIntegrationTest {
     UUID id = fanOut(project, endpoint);
     Delivery claimed = deliveryStore.claim(project, id, WORKER, LEASE).orElseThrow();
     DeliveryAttempt attempt =
-        deliveryStore.startAttempt(project, id, claimed.leaseToken()).orElseThrow();
+        deliveryStore
+            .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     endpointService.deleteEndpoint(endpoint, project);
 
     // When: the receiver answered 200 before the deletion could stop it
@@ -279,7 +285,10 @@ class EndpointDeletionIntegrationTest extends AbstractHookRelayIntegrationTest {
     UUID id = fanOut(project, endpoint);
     Delivery claimed = deliveryStore.claim(project, id, WORKER, LEASE).orElseThrow();
     DeliveryAttempt attempt =
-        deliveryStore.startAttempt(project, id, claimed.leaseToken()).orElseThrow();
+        deliveryStore
+            .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Map<String, Object> deliveryBefore = deliveryRow(project, id);
     Map<String, Object> attemptBefore = attemptRow(project, attempt.id());
 
@@ -325,7 +334,10 @@ class EndpointDeletionIntegrationTest extends AbstractHookRelayIntegrationTest {
     UUID id = fanOut(project, endpoint);
     Delivery claimed = deliveryStore.claim(project, id, WORKER, LEASE).orElseThrow();
     DeliveryAttempt attempt =
-        deliveryStore.startAttempt(project, id, claimed.leaseToken()).orElseThrow();
+        deliveryStore
+            .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     endpointService.deleteEndpoint(endpoint, project);
     UUID token = claimed.leaseToken();
     if (staleness.equals("expired lease")) {
@@ -691,7 +703,12 @@ class EndpointDeletionIntegrationTest extends AbstractHookRelayIntegrationTest {
       String errorCode,
       Instant retryAt) {
     Delivery claimed = deliveryStore.claim(project, id, WORKER, LEASE).orElseThrow();
-    UUID attempt = deliveryStore.startAttempt(project, id, claimed.leaseToken()).orElseThrow().id();
+    UUID attempt =
+        deliveryStore
+            .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow()
+            .id();
     assertThat(
             deliveryStore.finishAttempt(
                 project,

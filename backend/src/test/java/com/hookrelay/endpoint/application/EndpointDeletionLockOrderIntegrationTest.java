@@ -286,7 +286,10 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     UUID queued = fanOut(tenant, endpoint);
     Delivery claimed = deliveryStore.claim(tenant.project(), inFlight, WORKER, LEASE).orElseThrow();
     DeliveryAttempt attempt =
-        deliveryStore.startAttempt(tenant.project(), inFlight, claimed.leaseToken()).orElseThrow();
+        deliveryStore
+            .startAttempt(tenant.project(), inFlight, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
 
     // When: the deletion joins an outer transaction, so its locks are still held while probed
     transactions.executeWithoutResult(status -> {
@@ -558,7 +561,8 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
           deliveryStore.claim(tenant.project(), ids.getFirst(), WORKER, LEASE).orElseThrow();
       DeliveryAttempt attempt =
           deliveryStore
-              .startAttempt(tenant.project(), inFlight.id(), inFlight.leaseToken())
+              .startAttempt(tenant.project(), inFlight.id(), inFlight.leaseToken(), Duration.ZERO)
+              .attempt()
               .orElseThrow();
 
       // When: the worker records the in-flight result (retryable, due again at once) and keeps
@@ -660,7 +664,11 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     UUID id = fanOut(tenant, endpoint);
     Delivery claimed = deliveryStore.claim(tenant.project(), id, WORKER, LEASE).orElseThrow();
     UUID attempt =
-        deliveryStore.startAttempt(tenant.project(), id, claimed.leaseToken()).orElseThrow().id();
+        deliveryStore
+            .startAttempt(tenant.project(), id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow()
+            .id();
     assertThat(
             deliveryStore.finishAttempt(
                 tenant.project(),
@@ -691,7 +699,9 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
       claims += claimed.size();
       for (Delivery delivery : claimed) {
         Optional<DeliveryAttempt> attempt =
-            deliveryStore.startAttempt(tenant.project(), delivery.id(), delivery.leaseToken());
+            deliveryStore
+                .startAttempt(tenant.project(), delivery.id(), delivery.leaseToken(), Duration.ZERO)
+                .attempt();
         if (attempt.isEmpty()) {
           if (deliveryStore.releasePreflightFailure(
               tenant.project(),

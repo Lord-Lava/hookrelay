@@ -565,7 +565,11 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     Delivery claimed =
         deliveryStore.claim(tenant.project(), id, "http-worker", LEASE).orElseThrow();
     UUID attempt =
-        deliveryStore.startAttempt(tenant.project(), id, claimed.leaseToken()).orElseThrow().id();
+        deliveryStore
+            .startAttempt(tenant.project(), id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow()
+            .id();
     assertThat(
             deliveryStore.finishAttempt(
                 tenant.project(),

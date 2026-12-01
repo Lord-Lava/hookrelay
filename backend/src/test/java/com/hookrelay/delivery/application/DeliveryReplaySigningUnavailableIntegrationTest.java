@@ -88,7 +88,11 @@ class DeliveryReplaySigningUnavailableIntegrationTest extends AbstractHookRelayI
             event);
     Delivery claimed = deliveryStore.claim(project, dead, "nokey-worker", LEASE).orElseThrow();
     UUID attempt =
-        deliveryStore.startAttempt(project, dead, claimed.leaseToken()).orElseThrow().id();
+        deliveryStore
+            .startAttempt(project, dead, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow()
+            .id();
     deliveryStore.finishAttempt(
         project,
         dead,

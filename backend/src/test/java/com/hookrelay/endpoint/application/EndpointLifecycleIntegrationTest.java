@@ -723,7 +723,10 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
             null));
     UUID inFlight = fanOut(project, endpoint);
     Delivery claimed = deliveryStore.claim(project, inFlight, WORKER, LEASE).orElseThrow();
-    deliveryStore.startAttempt(project, inFlight, claimed.leaseToken()).orElseThrow();
+    deliveryStore
+        .startAttempt(project, inFlight, claimed.leaseToken(), Duration.ZERO)
+        .attempt()
+        .orElseThrow();
     rows.put(DeliveryStatus.IN_PROGRESS, inFlight);
     rows.forEach((status, id) ->
         assertThat(deliveryStore.find(project, id).orElseThrow().status()).isEqualTo(status));
@@ -739,7 +742,12 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
       String errorCode,
       Instant retryAt) {
     Delivery claimed = deliveryStore.claim(project, id, WORKER, LEASE).orElseThrow();
-    UUID attempt = deliveryStore.startAttempt(project, id, claimed.leaseToken()).orElseThrow().id();
+    UUID attempt =
+        deliveryStore
+            .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow()
+            .id();
     assertThat(
             deliveryStore.finishAttempt(
                 project,

@@ -160,14 +160,22 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @Test
   void crossTenantReadsAndMutationsAreDenied() {
     Delivery d = claim(create().id());
-    var a = deliveries.startAttempt(project, d.id(), d.leaseToken()).orElseThrow();
+    var a =
+        deliveries
+            .startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     assertThat(deliveries.find(foreignProject, d.id())).isEmpty();
     assertThat(deliveries.list(foreignProject, 100, 0)).isEmpty();
     assertThat(deliveries.attempts(foreignProject, d.id(), 100, 0)).isEmpty();
     assertThat(deliveries.cycles(foreignProject, d.id(), 100, 0)).isEmpty();
     assertThat(fanouts.find(foreignProject, event)).isEmpty();
     assertThat(deliveries.claim(foreignProject, d.id(), "other", Duration.ofSeconds(60))).isEmpty();
-    assertThat(deliveries.startAttempt(foreignProject, d.id(), d.leaseToken())).isEmpty();
+    assertThat(
+            deliveries
+                .startAttempt(foreignProject, d.id(), d.leaseToken(), Duration.ZERO)
+                .attempt())
+        .isEmpty();
     assertThat(
             deliveries.finishAttempt(
                 foreignProject,
@@ -193,7 +201,9 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     var claims = Races.race(4, () -> deliveries.claim(project, id, "test", Duration.ofSeconds(60)));
     assertThat(claims.stream().filter(Optional::isPresent).count()).isEqualTo(1);
     var d = deliveries.find(project, id).orElseThrow();
-    var starts = Races.race(4, () -> deliveries.startAttempt(project, id, d.leaseToken()));
+    var starts =
+        Races.race(
+            4, () -> deliveries.startAttempt(project, id, d.leaseToken(), Duration.ZERO).attempt());
     assertThat(starts.stream().filter(Optional::isPresent).count()).isEqualTo(1);
     assertThat(deliveries.find(project, id).orElseThrow().attemptCount()).isEqualTo(1);
   }
@@ -201,7 +211,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @Test
   void concurrentCompletionsFinalizeExactlyOneStoredResult() throws Exception {
     Delivery d = claim(create().id());
-    var a = deliveries.startAttempt(project, d.id(), d.leaseToken()).orElseThrow();
+    var a =
+        deliveries
+            .startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     var results =
         Races.race(
             4,
@@ -226,7 +240,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   void successFinalizesAttemptDeliveryAndCycleWithoutAllowingAnotherClaim() {
     Delivery d = claim(create().id());
     assertThat(d.attemptCount()).isZero();
-    var a = deliveries.startAttempt(project, d.id(), d.leaseToken()).orElseThrow();
+    var a =
+        deliveries
+            .startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     assertThat(
             deliveries.finishAttempt(
                 project,
@@ -265,12 +283,17 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @Test
   void expiredWorkerCannotStartOrCompleteAndRecoveryFencesItsToken() {
     Delivery d = claim(create().id());
-    var a = deliveries.startAttempt(project, d.id(), d.leaseToken()).orElseThrow();
+    var a =
+        deliveries
+            .startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     jdbc.update(
         "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
         project,
         d.id());
-    assertThat(deliveries.startAttempt(project, d.id(), d.leaseToken())).isEmpty();
+    assertThat(deliveries.startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO).attempt())
+        .isEmpty();
     assertThat(
             deliveries.finishAttempt(
                 project,
@@ -292,10 +315,12 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         d.id());
     Delivery next = claim(d.id());
     assertThat(next.leaseToken()).isNotEqualTo(d.leaseToken());
-    assertThat(deliveries.startAttempt(project, d.id(), d.leaseToken())).isEmpty();
+    assertThat(deliveries.startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO).attempt())
+        .isEmpty();
     assertThat(
             deliveries
-                .startAttempt(project, d.id(), next.leaseToken())
+                .startAttempt(project, d.id(), next.leaseToken(), Duration.ZERO)
+                .attempt()
                 .orElseThrow()
                 .attemptNumber())
         .isEqualTo(2);
@@ -304,7 +329,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @Test
   void cancellationWinsOverLateCompletionAndRetainsDeletedEndpointHistory() {
     Delivery d = claim(create().id());
-    var a = deliveries.startAttempt(project, d.id(), d.leaseToken()).orElseThrow();
+    var a =
+        deliveries
+            .startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     jdbc.update(
         "UPDATE endpoints SET deleted_at=clock_timestamp() WHERE project_id=? AND id=?",
         project,
@@ -337,7 +366,9 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     Delivery claimed = claim(d.id());
     jdbc.update(
         "UPDATE endpoints SET enabled=false WHERE project_id=? AND id=?", project, endpoint);
-    assertThat(deliveries.startAttempt(project, d.id(), claimed.leaseToken())).isEmpty();
+    assertThat(
+            deliveries.startAttempt(project, d.id(), claimed.leaseToken(), Duration.ZERO).attempt())
+        .isEmpty();
   }
 
   @Test
@@ -352,7 +383,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
             () -> jdbc.update("UPDATE deliveries SET status='IN_PROGRESS' WHERE id=?", d.id()))
         .isInstanceOf(DataIntegrityViolationException.class);
     Delivery claimed = claim(d.id());
-    var a = deliveries.startAttempt(project, d.id(), claimed.leaseToken()).orElseThrow();
+    var a =
+        deliveries
+            .startAttempt(project, d.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     assertThatThrownBy(() ->
             jdbc.update(
                 "UPDATE delivery_attempts SET response_body='private data' WHERE id=?", a.id()))
@@ -366,7 +401,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @Test
   void failedResultTransactionRollsBackAttemptAndStatusTogether() {
     Delivery d = claim(create().id());
-    var a = deliveries.startAttempt(project, d.id(), d.leaseToken()).orElseThrow();
+    var a =
+        deliveries
+            .startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     tx.executeWithoutResult(status -> {
       assertThat(
               deliveries.finishAttempt(
@@ -394,7 +433,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     fanouts.create(
         project, event, List.of(endpoint), body, new DeliveryPolicy("v1", 2, Duration.ofHours(1)));
     Delivery d = claim(deliveries.list(project, 100, 0).getFirst().id());
-    var first = deliveries.startAttempt(project, d.id(), d.leaseToken()).orElseThrow();
+    var first =
+        deliveries
+            .startAttempt(project, d.id(), d.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Instant due = Instant.now().plusSeconds(60).truncatedTo(ChronoUnit.MICROS);
     assertThat(
             deliveries.finishAttempt(
@@ -417,7 +460,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         project,
         d.id());
     Delivery next = claim(d.id());
-    var second = deliveries.startAttempt(project, d.id(), next.leaseToken()).orElseThrow();
+    var second =
+        deliveries
+            .startAttempt(project, d.id(), next.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     assertThat(
             deliveries.finishAttempt(
                 project,
@@ -625,7 +672,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   void deadLetteredStatePreservesDiagnosticInfoAndAttemptHistory() {
     Delivery d = create();
     Delivery claimed = claim(d.id());
-    var first = deliveries.startAttempt(project, d.id(), claimed.leaseToken()).orElseThrow();
+    var first =
+        deliveries
+            .startAttempt(project, d.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Instant due = Instant.now().plusSeconds(60);
     assertThat(
             deliveries.finishAttempt(
@@ -674,7 +725,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   void retryableFailureReschedulesAndRestartRecoveryResumes() {
     Delivery d = create();
     Delivery claimed = claim(d.id());
-    var first = deliveries.startAttempt(project, d.id(), claimed.leaseToken()).orElseThrow();
+    var first =
+        deliveries
+            .startAttempt(project, d.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Instant due = Instant.now().plusSeconds(60);
     assertThat(
             deliveries.finishAttempt(
@@ -720,7 +775,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         deliveries.claim(project, d.id(), "test-worker", Duration.ofSeconds(60));
     assertThat(claimed).isPresent();
     Delivery claim1 = claimed.orElseThrow();
-    var a1 = deliveries.startAttempt(project, d.id(), claim1.leaseToken()).orElseThrow();
+    var a1 =
+        deliveries
+            .startAttempt(project, d.id(), claim1.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Instant t1 = Instant.now();
     deliveries.finishAttempt(
         project,
@@ -741,7 +800,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         deliveries.claim(project, d.id(), "test-worker", Duration.ofSeconds(60));
     assertThat(claimed2).isPresent();
     Delivery claim2 = claimed2.orElseThrow();
-    var a2 = deliveries.startAttempt(project, d.id(), claim2.leaseToken()).orElseThrow();
+    var a2 =
+        deliveries
+            .startAttempt(project, d.id(), claim2.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     deliveries.finishAttempt(
         project,
         d.id(),
@@ -761,7 +824,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         deliveries.claim(project, d.id(), "test-worker", Duration.ofSeconds(60));
     assertThat(claimed3).isPresent();
     Delivery claim3 = claimed3.orElseThrow();
-    var a3 = deliveries.startAttempt(project, d.id(), claim3.leaseToken()).orElseThrow();
+    var a3 =
+        deliveries
+            .startAttempt(project, d.id(), claim3.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     deliveries.finishAttempt(
         project,
         d.id(),
@@ -876,7 +943,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Given
     Delivery claimed = claim(create().id());
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Map<String, Object> before = row(claimed.id());
 
     // When
@@ -1046,7 +1116,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Given
     Delivery claimed = claim(create().id());
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Map<String, Object> before = row(claimed.id());
 
     // When
@@ -1549,7 +1622,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     Map<String, Object> before = row(claimed.id());
 
     // When
-    Optional<?> attempt = deliveries.startAttempt(project, claimed.id(), claimed.leaseToken());
+    Optional<?> attempt =
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt();
 
     // Then
     assertThat(attempt).isEmpty();
@@ -1561,7 +1637,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   void givenStaleTokenTransition_whenFinishAttempt_thenDeliveryRowUnchanged() {
     // Given: the first worker's lease was recovered and the delivery claimed again
     Delivery first = claim(create().id());
-    var attempt = deliveries.startAttempt(project, first.id(), first.leaseToken()).orElseThrow();
+    var attempt =
+        deliveries
+            .startAttempt(project, first.id(), first.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     jdbc.update(
         "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
         project,
@@ -1780,7 +1860,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         project, event, List.of(endpoint), body, new DeliveryPolicy("v1", 1, Duration.ofHours(24)));
     Delivery claimed = claim(deliveries.list(project, 100, 0).getFirst().id());
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     expireLease(claimed.id());
 
     // When
@@ -1821,7 +1904,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     List<Delivery> claimed = new ArrayList<>();
     for (UUID id : ids) {
       Delivery delivery = claim(id);
-      deliveries.startAttempt(project, id, delivery.leaseToken()).orElseThrow();
+      deliveries
+          .startAttempt(project, id, delivery.leaseToken(), Duration.ZERO)
+          .attempt()
+          .orElseThrow();
       expireLease(id);
       claimed.add(delivery);
     }
@@ -1866,7 +1952,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   void givenUnexpiredLease_whenRecoverBatch_thenRowAndAttemptUntouched() {
     // Given: a worker inside its lease, attempt started
     Delivery claimed = claim(create().id());
-    deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    deliveries
+        .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+        .attempt()
+        .orElseThrow();
     Map<String, Object> before = row(claimed.id());
 
     // When
@@ -1887,7 +1976,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
       // Given: a started attempt whose lease expires 0 to 9 ms after now
       UUID id = fanOut(project, endpoints(project, 1)).getFirst();
       Delivery claimed = claim(id);
-      var attempt = deliveries.startAttempt(project, id, claimed.leaseToken()).orElseThrow();
+      var attempt =
+          deliveries
+              .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+              .attempt()
+              .orElseThrow();
       jdbc.update(
           """
           UPDATE deliveries SET lease_expires_at=clock_timestamp() + ? * interval '1 millisecond'
@@ -2072,7 +2165,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   void givenInProgressRowPastDeadline_whenExpireHorizons_thenUntouched() {
     // Given: a claimed delivery whose cycle deadline passed while its lease is still valid
     Delivery claimed = claim(create().id());
-    deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    deliveries
+        .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+        .attempt()
+        .orElseThrow();
     jdbc.update(
         """
         UPDATE deliveries SET cycle_started_at=clock_timestamp()-interval '2 hours',
@@ -2100,7 +2196,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Given: a started attempt and a retry time from a JVM clock 8 s behind PostgreSQL
     Delivery claimed = claim(create().id());
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Instant before = databaseNow();
     Instant retryAt = before.minusSeconds(8);
     ListAppender<ILoggingEvent> logs = captureStoreLogs();
@@ -2157,7 +2256,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Given: a retry time one second behind the database clock
     Delivery claimed = claim(create().id());
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Instant before = databaseNow();
     ListAppender<ILoggingEvent> logs = captureStoreLogs();
 
@@ -2217,7 +2319,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         project, event, List.of(endpoint), body, new DeliveryPolicy("v1", 8, Duration.ofHours(1)));
     Delivery claimed = claim(deliveries.list(project, 100, 0).getFirst().id());
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
 
     // When
     boolean finished =
@@ -2260,7 +2365,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     Delivery claimed = claim(queued.id());
     assertThat(claimed.cycleAttemptCount()).isEqualTo(claimed.maxAttempts() - 1);
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
     Instant retryAt = Instant.now().plusSeconds(60);
 
     // When
@@ -2319,7 +2427,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
           claimed.id());
     });
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
 
     // When
     boolean finished =
@@ -2358,7 +2469,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         queued.id());
     Delivery claimed = claim(queued.id());
     var attempt =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
 
     // When: the receiver rejects it permanently
     boolean finished =
@@ -2440,7 +2554,12 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     UUID id = create().id();
     for (int attempt = 0; attempt < earlierAttempts; attempt++) {
       Delivery claimed = claim(id);
-      UUID started = deliveries.startAttempt(project, id, claimed.leaseToken()).orElseThrow().id();
+      UUID started =
+          deliveries
+              .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+              .attempt()
+              .orElseThrow()
+              .id();
       assertThat(
               deliveries.finishAttempt(
                   project,
@@ -2456,7 +2575,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     }
     Delivery crashed = claim(id);
     if (attemptStarted) {
-      deliveries.startAttempt(project, id, crashed.leaseToken()).orElseThrow();
+      deliveries
+          .startAttempt(project, id, crashed.leaseToken(), Duration.ZERO)
+          .attempt()
+          .orElseThrow();
     }
     jdbc.update(
         "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
@@ -2502,7 +2624,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     deliver(claim(delivered));
     UUID inFlight = fanOut(project, List.of(edited)).getFirst();
     Delivery claimed = claim(inFlight);
-    deliveries.startAttempt(project, inFlight, claimed.leaseToken()).orElseThrow();
+    deliveries
+        .startAttempt(project, inFlight, claimed.leaseToken(), Duration.ZERO)
+        .attempt()
+        .orElseThrow();
     UUID pending = fanOut(project, List.of(edited)).getFirst();
     UUID deletedRow = fanOut(project, List.of(deleted)).getFirst();
     UUID longAgoRow = fanOut(project, List.of(editedLongAgo)).getFirst();
@@ -2787,7 +2912,11 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Given: an attempt in flight whose endpoint is deleted before its result arrives
     Delivery claimed = claim(create().id());
     UUID attemptId =
-        deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow().id();
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow()
+            .id();
     softDeleteEndpoint(project, endpoint);
     Instant retryAt =
         outcome == AttemptOutcome.RETRYABLE_FAILURE || outcome == AttemptOutcome.UNKNOWN
@@ -2900,7 +3029,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         Instant.now().plus(Duration.ofMinutes(10)));
     UUID inFlight = fanOut(project, List.of(deleted)).getFirst();
     Delivery claimedInFlight = claim(inFlight);
-    deliveries.startAttempt(project, inFlight, claimedInFlight.leaseToken()).orElseThrow();
+    deliveries
+        .startAttempt(project, inFlight, claimedInFlight.leaseToken(), Duration.ZERO)
+        .attempt()
+        .orElseThrow();
     UUID pending = fanOut(project, List.of(deleted)).getFirst();
     UUID activeRow = fanOut(project, List.of(active)).getFirst();
     UUID longAgoRow = fanOut(project, List.of(deletedLongAgo)).getFirst();
@@ -3036,7 +3168,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
       givenExpiredLeaseOfDeletedEndpoint_whenRecoveryThenSweep_thenAttemptUnknownAndDeliveryCancelled() {
     // Given: a worker crashed mid-attempt and the endpoint was deleted meanwhile
     Delivery claimed = claim(create().id());
-    deliveries.startAttempt(project, claimed.id(), claimed.leaseToken()).orElseThrow();
+    deliveries
+        .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+        .attempt()
+        .orElseThrow();
     softDeleteEndpoint(project, endpoint);
     expireLease(claimed.id());
 
@@ -3389,7 +3524,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
       Instant retryAt) {
     UUID attemptId =
         deliveries
-            .startAttempt(claimed.projectId(), claimed.id(), claimed.leaseToken())
+            .startAttempt(claimed.projectId(), claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
             .orElseThrow()
             .id();
     assertThat(
@@ -3507,7 +3643,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   private void deliver(Delivery claimed) {
     var attempt =
         deliveries
-            .startAttempt(claimed.projectId(), claimed.id(), claimed.leaseToken())
+            .startAttempt(claimed.projectId(), claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
             .orElseThrow();
     assertThat(
             deliveries.finishAttempt(
@@ -3615,9 +3752,12 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     UUID token = claimed.leaseToken();
     return switch (mutation) {
       case START_ATTEMPT ->
-          () -> assertThat(deliveries.startAttempt(project, id, token)).isPresent();
+          () ->
+              assertThat(deliveries.startAttempt(project, id, token, Duration.ZERO).attempt())
+                  .isPresent();
       case FINISH_ATTEMPT -> {
-        UUID attemptId = deliveries.startAttempt(project, id, token).orElseThrow().id();
+        UUID attemptId =
+            deliveries.startAttempt(project, id, token, Duration.ZERO).attempt().orElseThrow().id();
         yield () ->
             assertThat(
                     deliveries.finishAttempt(
@@ -3650,12 +3790,13 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               assertThat(deliveries.releaseClaim(project, id, token, "WORKER_SATURATED")).isTrue();
       case CANCEL -> () -> assertThat(deliveries.cancel(project, id, "CANCELLED")).isTrue();
       case RECOVER_EXPIRED_LEASES_BATCH -> {
-        deliveries.startAttempt(project, id, token).orElseThrow();
+        deliveries.startAttempt(project, id, token, Duration.ZERO).attempt().orElseThrow();
         expireLease(id);
         yield () -> assertThat(deliveries.recoverExpiredLeases(500)).isEqualTo(1);
       }
       case FINISH_ATTEMPT_OF_DELETED_ENDPOINT -> {
-        UUID attemptId = deliveries.startAttempt(project, id, token).orElseThrow().id();
+        UUID attemptId =
+            deliveries.startAttempt(project, id, token, Duration.ZERO).attempt().orElseThrow().id();
         softDeleteEndpoint(project, endpoint);
         yield () -> {
           assertThat(
