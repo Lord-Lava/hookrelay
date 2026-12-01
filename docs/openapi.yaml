@@ -6,7 +6,11 @@ info:
     Project-scoped event ingestion and webhook endpoint management. All /v1 requests
     require X-Api-Key. The default body cap is 270336 bytes (264 KiB), enforced while
     reading even without Content-Length; event data is separately limited to 262144
-    serialized UTF-8 bytes; exceeding either limit returns 413. Request headers are capped
+    serialized UTF-8 bytes; exceeding either limit returns 413. The delivered webhook body built
+    from the stored data is limited to 270336 bytes; because numbers are stored as PostgreSQL
+    numeric and rendered in plain notation (1e300 becomes 301 digits), an event whose body would
+    exceed that limit is also refused with 413 at ingestion. Numbers keep every digit (they are
+    parsed with arbitrary precision). Request headers are capped
     at 8 KiB. Authenticated requests
     share a project quota (default 1000 per 60 seconds); 429 includes Retry-After.
     Acceptance is durable and asynchronous, with at-least-once publishing. Idempotency
@@ -43,6 +47,8 @@ paths:
             Project-scoped key that makes the request idempotent. Honoured for 30 days after the
             first acceptance: within that window a repeat with the same event type and data returns
             the original event with Idempotent-Replayed true, and different content returns 409.
+            Data is compared in canonical form (keys sorted, each float as its arbitrary-precision
+            decimal), so 1.10 and 1.1 are different content: resend the same numeric literals.
             After the retention job has deleted the event (event-retention, 30 days by default)
             the key is free and the same request is accepted as a new event.
           schema:
@@ -79,7 +85,7 @@ paths:
                   eventId: { type: string, format: uuid }
                   createdAt: { type: string, format: date-time }
                   status: { type: string, const: ACCEPTED }
-        '400': { description: 'Invalid JSON, invalid request fields, an invalid Idempotency-Key, or a NUL character in a data string or object key' }
+        '400': { description: 'Invalid JSON, invalid request fields, an invalid Idempotency-Key, a NUL character in a data string or object key, or a number with more than 1000 digits in plain notation' }
         '415': { description: Unsupported content type; use application/json }
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -546,7 +552,10 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     PayloadTooLarge:
-      description: Request body or serialized event data exceeds its configured byte limit.
+      description: >-
+        Request body or serialized event data exceeds its configured byte limit, or (POST
+        /v1/events) the delivery body built from the stored data would exceed 270336 bytes after
+        canonical numeric expansion.
       content:
         application/problem+json:
           schema:

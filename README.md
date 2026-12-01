@@ -228,8 +228,10 @@ Rules:
 - `eventType` must be lowercase and match `[a-z0-9]+([._-][a-z0-9]+)*` (maximum 128 characters).
 - `data` must be a JSON object (not an array or scalar).
 - The serialized `data` object is limited to 256 KiB (262,144 UTF-8 bytes); the HTTP request body is independently capped at 264 KiB (270,336 bytes) while it is read, before JSON parsing. Exceeding either limit returns `413` with a problem body.
+- The delivered body (`eventId`, `eventType`, `createdAt`, `data`) is limited to 270,336 bytes. It is built from the stored `data`, and PostgreSQL renders numbers in plain notation (`1e300` becomes 301 digits), so a small request can produce a large body. Ingestion builds that body exactly as fan-out will and refuses the event with `413` (`Event data would exceed the 270336-byte delivery body limit after canonical numeric expansion.`) when it is too large; nothing is stored. See [Numbers in event data](#numbers-in-event-data).
+- A number whose plain notation has more than 1,000 digits (for example `1e1000`, `1e-1001`) returns `400`: fan-out could not read it back, and beyond 131,072 integer or 16,383 fraction digits PostgreSQL could not store it.
 - Strings and object keys anywhere in `data` must not contain a NUL character (`\u0000`); such a request returns `400`.
-- Idempotency is scoped to a project. Replaying a key with a different request fingerprint returns `409`.
+- Idempotency is scoped to a project. Replaying a key with a different request fingerprint returns `409`. The fingerprint covers the event type and the canonical form of `data` (keys sorted, numbers as described under [Numbers in event data](#numbers-in-event-data)), so a retry must resend the same numeric literals.
 - An `Idempotency-Key` is honoured for 30 days after the event was first accepted, the event retention period (`hookrelay.retention.event-retention`). Once the retention job has deleted the event, the key is free: the same request is accepted as a new event with `Idempotent-Replayed: false`. See [Data retention](#data-retention-and-broker-bounds).
 - The endpoint persists the event and an outbox message in one database transaction.
 
@@ -242,6 +244,24 @@ Response (`202 Accepted`):
   "status": "ACCEPTED"
 }
 ```
+
+#### Numbers in event data
+
+Numbers keep every digit the client sent, end to end. The request is parsed with arbitrary precision (`spring.jackson.deserialization.use-big-decimal-for-floats: true`; remediation step R5.5), so a float is a `BigDecimal`, never a `double`; PostgreSQL stores it as `numeric`, and the delivered body is written from that value. `1234567890.123456789012345` arrives as `1234567890.123456789012345` (a double would keep `1234567890.1234567`).
+
+The idempotency fingerprint is `sha256(eventType + "\n" + canonicalData)`, where `canonicalData` is the JSON of `data` with keys sorted and each float written as `BigDecimal.toString()` of the parsed literal. Trailing zeros are kept and exponent forms are normalized:
+
+| Literal in the request | Fingerprinted as | Stored by PostgreSQL | Delivered as |
+|---|---|---|---|
+| `1.10` | `1.10` | `1.10` | `1.10` |
+| `1e2` | `1E+2` | `100` | `100` |
+| `0.0000001` | `1E-7` | `0.0000001` | `1E-7` |
+| `-0.0` | `0.0` | `0.0` | `0.0` |
+| `100` | `100` | `100` | `100` |
+
+So `1.10` and `1.1`, or `1e2` and `100`, are different content: reusing an `Idempotency-Key` with the other spelling returns `409`. Spellings with the same `BigDecimal` (`1e2` and `1E+2`, `0.0000001` and `1e-7`) are the same content. Integer-only payloads are fingerprinted exactly as before.
+
+One-time change (approved before beta, ruling X-16 of the remediation plan): builds before R5.5 parsed floats as doubles and fingerprinted, for example, `1.10` as `1.1`, `1e2` as `100.0` and numbers with more than 17 significant digits rounded. An idempotent retry that straddles the deployment and carries such a float literal returns `409` once instead of `202` with `Idempotent-Replayed: true`. Payloads whose `BigDecimal` and `double` forms agree (`0.1`, `2.5`) and integer-only payloads are unaffected. Reverting the setting flips the fingerprints back and opens the same window again.
 
 ### `POST /v1/deliveries/{deliveryId}/replay`
 
@@ -376,6 +396,7 @@ A retention job (ADR-021 addendum in [`docs/architecture.md`](docs/architecture.
 | Subscriptions | soft-deleted subscriptions | `deleted-row-age` 30 days after deletion | active subscriptions |
 | Endpoints | soft-deleted endpoints with their signing-secret ciphertext, subscriptions and dispatch control row | `deleted-row-age` 30 days after deletion | an endpoint that a delivery or a security audit row still references |
 | Audits | `endpoint_audit_events`, `delivery_replay_audit_events` | `audit-age` 90 days | younger rows |
+| Fan-out rejections | `fanout_rejections` records (see [Fan-out operations](#fan-out-operations)) | `fanout-rejection-age` 30 days | younger rows |
 
 Each batch is one transaction of at most `batch-size` (500) rows, or 50 events with about `batch-size` deliveries, with a 2 s lock timeout and a 10 s statement timeout; each rule runs at most `max-batches-per-run` (100) batches per run. Rows another instance holds are skipped. Rows kept past their age are counted in `hookrelay.retention.blocked{reason}` (`active_deliveries`, `unpublished_outbox`, `missing_fanout`, `young_replay_audit`); they need an operator, not more time. Deletions are counted in `hookrelay.retention.deleted{table}`, and each run logs one INFO summary. A rule that fails with a database error is logged with its SQLSTATE and the other rules still run.
 
@@ -390,10 +411,44 @@ Each batch is one transaction of at most `batch-size` (500) rows, or 50 events w
 | `hookrelay.retention.outbox-published-age` | `24h` | at least 1 hour |
 | `hookrelay.retention.deleted-row-age` | `30d` | at least 7 days (the deleted-endpoint sweep window) |
 | `hookrelay.retention.audit-age` | `90d` | positive |
+| `hookrelay.retention.fanout-rejection-age` | `30d` | positive |
 
 An invalid value, or an unknown key under `hookrelay.retention`, stops the application at startup, also when the job is disabled.
 
 The RabbitMQ queue and DLQ are bounded by policies in [`config/rabbitmq/definitions.json`](config/rabbitmq/definitions.json), never by queue arguments (an existing queue's arguments cannot change): `hookrelay-events` holds at most 100,000 messages on `hookrelay.events.ingested.v1` with `overflow=reject-publish`, so the broker nacks further publishes and the outbox keeps those rows `PENDING` with `last_error = 'negative_confirm'` until there is room; there is no TTL on that queue. `hookrelay-dlq` holds at most 10,000 messages on the DLQ, drops the oldest first and expires them after 7 days. The limits are proposed. Docker Compose imports the file through the one-shot `rabbitmq-definitions` service before the backend starts; on any other broker apply the same policies (`rabbitmqctl set_policy`, as `scripts/verify-compose.py` does) and remove one with `rabbitmqctl clear_policy <name>`. An instance with the outbox enabled and fan-out disabled logs a WARN at startup: unless another instance consumes the queue, it fills up to its bound.
+
+### Fan-out operations
+
+The fan-out consumer (ADR-013 in [`docs/architecture.md`](docs/architecture.md)) turns each broker notification into deliveries in one PostgreSQL transaction and acknowledges the message only after that commit. A failure is handled by its class (remediation step R5.5):
+
+- **Infrastructure** (PostgreSQL unreachable, shutting down or out of resources: SQLSTATE `08*`, `53*`, `57P01`-`57P03`; a transaction that cannot start or commit; a failed acknowledgement): the whole consumer pauses, leaving the message unacknowledged, and restarts after 1 to 60 s with jitter. Counted as `hookrelay.fanout.messages{outcome=transient_failure}`.
+- **Contention** (a 2 s lock timeout, a statement or transaction timeout, a deadlock: `55P03`, `57014`, `40P01`, `40001`): only that message is requeued (`outcome=contention_requeued`); the other consumers and tenants keep flowing, and each retry first waits out the timeout again. After `hookrelay.fanout.contention-max-redeliveries` (default 10, 1 to 100, proposed) requeues on one instance, the next contention failure rejects the message as `CONTENTION_EXHAUSTED`.
+- **Anything else** is rejected as `INVARIANT_FAILURE`; retrying cannot change it.
+
+Every rejected notification (also `MALFORMED`, `TOO_LARGE`, `UNKNOWN_IDENTITY`, `METADATA_MISMATCH`, `HISTORICAL_EVENT`, `UNSUPPORTED_SCHEMA_VERSION`) goes to the broker DLQ, which is bounded and drops its oldest messages, and leaves a durable row in `fanout_rejections` that is written and committed before the reject. If that row cannot be written, the message stays unacknowledged and the consumer pauses (`outcome=rejection_record_failure`), so no reject goes unrecorded. Rejections are counted in `hookrelay.fanout.rejections{reason}`. A row holds the IDs the notification named (`project_id`, `event_id` and `outbox_id` are empty when its body could not be read, and are the claimed, unverified values for `UNKNOWN_IDENTITY`), the AMQP message ID, the reason, an exception class name in `detail` (never a message, SQL or payload), the broker body size, the redelivery flag, the consumer instance and `rejected_at`. The table is operator data: no API exposes it, and every query must name the project when one is known:
+
+```sql
+-- Recent rejections, newest first
+SELECT rejected_at, reason, project_id, event_id, outbox_id, message_id, detail, redelivered
+FROM fanout_rejections WHERE rejected_at > now() - interval '1 day' ORDER BY rejected_at DESC LIMIT 100;
+
+-- One project's events whose notification was rejected
+SELECT event_id, reason, detail, rejected_at FROM fanout_rejections
+WHERE project_id = '<project id>' ORDER BY rejected_at DESC LIMIT 100;
+```
+
+Reconciliation: `FanoutStore.findPublishedWithoutSnapshot(projectId, limit)` lists a project's events whose outbox row was published more than 60 seconds ago but that have no fan-out (at most 100 IDs, a 5 s query limit); it never republishes. Until an operator API exists, run the same query in `psql`:
+
+```sql
+SELECT e.id FROM events e WHERE e.project_id = '<project id>'
+  AND EXISTS (SELECT 1 FROM outbox_messages o WHERE o.project_id = e.project_id
+    AND o.aggregate_id = e.id AND o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED'
+    AND o.published_at < clock_timestamp() - interval '60 seconds')
+  AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = e.project_id AND f.event_id = e.id)
+ORDER BY e.created_at, e.id LIMIT 100;
+```
+
+An event found there whose rejection was `CONTENTION_EXHAUSTED`, or an `INVARIANT_FAILURE` whose cause is fixed, can be fanned out again by returning its outbox row to the publisher (`UPDATE outbox_messages SET status = 'PENDING', available_at = now(), published_at = NULL WHERE project_id = '<project id>' AND aggregate_id = '<event id>' AND status = 'PUBLISHED'`); fan-out is idempotent, so an event that already has a fan-out is acknowledged as a duplicate. There is no automatic re-fan-out; remediation step R8.6 owns the runbook.
 
 ### Tenant isolation
 
