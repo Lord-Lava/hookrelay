@@ -1650,13 +1650,14 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(countWhere("status='DEAD_LETTERED' AND last_error_code='RETRY_EXHAUSTED'"))
         .isEqualTo(200);
     assertThat(countWhere("lease_owner IS NOT NULL OR lease_token IS NOT NULL")).isZero();
-    // attempt 2 of the cycle: step 2 (1 min) +/- 50 % = [30 s, 90 s], never after the deadline
+    // the crashed attempt 1 of the cycle: step 1 (10 s) +/- 50 % = [5 s, 15 s], never after the
+    // deadline (ADR-018 decision 3)
     assertThat(
             countWhere(
                 "status='RETRY_SCHEDULED' AND next_attempt_at BETWEEN ? AND ?"
                     + " AND next_attempt_at <= cycle_deadline",
-                Timestamp.from(tickStart.plusSeconds(30)),
-                Timestamp.from(tickEnd.plusSeconds(90))))
+                Timestamp.from(tickStart.plusSeconds(5)),
+                Timestamp.from(tickEnd.plusSeconds(15))))
         .isEqualTo(800);
     assertThat(
             countWhere(
@@ -1716,14 +1717,15 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     int recovered = deliveries.recoverExpiredLeases(500);
     Instant after = databaseNow();
 
-    // Then: rescheduled for attempt 3 of the cycle, step 3 (5 min) +/- 50 % = [150 s, 450 s], not
-    // for attempt 11 overall
+    // Then: the crashed attempt 2 of the cycle is retried after step 2 (1 min) +/- 50 % = [30 s,
+    // 90 s], the step the scheduler gives the attempt that just failed (ADR-018), not after step 3
+    // and not for attempt 10 overall
     assertThat(recovered).isEqualTo(1);
     Delivery row = deliveries.find(project, d.id()).orElseThrow();
     assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     assertThat(row.lastErrorCode()).isEqualTo("LEASE_EXPIRED");
     assertThat(row.nextAttemptAt())
-        .isBetween(before.plusSeconds(150), after.plusSeconds(450))
+        .isBetween(before.plusSeconds(30), after.plusSeconds(90))
         .isBefore(row.cycleDeadline());
     assertThat(row.leaseOwner()).isNull();
     assertThat(row.leaseToken()).isNull();
@@ -2350,19 +2352,19 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @Test
   void givenExpiredLease_whenRecovered_thenRescheduleUsesCycleAttemptNumberAndDeadline() {
     // Given: a replayed delivery crashed during attempt 2 of cycle 1 (attempt 10 overall) whose
-    // deadline is 3 minutes away
+    // deadline is 80 seconds away
     UUID oldToken = UUID.randomUUID();
     UUID token = UUID.randomUUID();
     Delivery d = create();
     seedReplayCycleInProgress(d.id(), oldToken, token);
     tx.executeWithoutResult(status -> {
       jdbc.update(
-          "UPDATE deliveries SET cycle_deadline=clock_timestamp()+interval '3 minutes' WHERE project_id=? AND id=?",
+          "UPDATE deliveries SET cycle_deadline=clock_timestamp()+interval '80 seconds' WHERE project_id=? AND id=?",
           project,
           d.id());
       jdbc.update(
           """
-          UPDATE delivery_cycles SET deadline=clock_timestamp()+interval '3 minutes'
+          UPDATE delivery_cycles SET deadline=clock_timestamp()+interval '80 seconds'
           WHERE project_id=? AND delivery_id=? AND cycle_number=1
           """,
           project,
@@ -2372,8 +2374,9 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // When
     int recovered = deliveries.recoverExpiredLeases(500);
 
-    // Then: attempt 3 of the cycle is step 3 (5 min +/- 50 %, at least 150 s), which no longer
-    // fits, so it is clamped to the row's own deadline minus the 60 s margin
+    // Then: the crashed attempt 2 of the cycle gets step 2 (1 min +/- 50 %, at least 30 s), which
+    // no
+    // longer fits, so it is clamped to the row's own deadline minus the 60 s margin
     assertThat(recovered).isEqualTo(1);
     Delivery row = deliveries.find(project, d.id()).orElseThrow();
     assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
@@ -2381,6 +2384,72 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(row.nextAttemptAt()).isEqualTo(row.cycleDeadline().minusSeconds(60));
     assertThat(row.cycleAttemptCount()).isEqualTo(2);
     assertThat(row.attemptCount()).isEqualTo(10);
+  }
+
+  @ParameterizedTest(name = "{0}: {1} earlier attempt(s), attempt started in the lease: {2}")
+  @CsvSource({
+    "batch, 0, true, 5, 15",
+    "batch, 0, false, 5, 15",
+    "batch, 1, true, 30, 90",
+    "batch, 1, false, 5, 15",
+    "single-row, 0, true, 5, 15",
+    "single-row, 0, false, 5, 15",
+    "single-row, 1, true, 30, 90",
+    "single-row, 1, false, 5, 15"
+  })
+  void givenExpiredClaim_whenLeaseRecovered_thenRetryUsesTheStepOfTheLastAttemptMade(
+      String path,
+      int earlierAttempts,
+      boolean attemptStarted,
+      long minimumSeconds,
+      long maximumSeconds) {
+    // Given: a delivery whose cycle already made earlierAttempts retryable attempts; it is claimed
+    // again, optionally starts its attempt, and the lease expires (a crashed worker)
+    UUID id = create().id();
+    for (int attempt = 0; attempt < earlierAttempts; attempt++) {
+      Delivery claimed = claim(id);
+      UUID started = deliveries.startAttempt(project, id, claimed.leaseToken()).orElseThrow().id();
+      assertThat(
+              deliveries.finishAttempt(
+                  project,
+                  id,
+                  claimed.leaseToken(),
+                  started,
+                  AttemptOutcome.RETRYABLE_FAILURE,
+                  503,
+                  5,
+                  "HTTP_5XX",
+                  databaseNow()))
+          .isTrue();
+    }
+    Delivery crashed = claim(id);
+    if (attemptStarted) {
+      deliveries.startAttempt(project, id, crashed.leaseToken()).orElseThrow();
+    }
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
+        project,
+        id);
+    Instant before = databaseNow();
+
+    // When
+    boolean recovered =
+        path.equals("batch")
+            ? deliveries.recoverExpiredLeases(500) == 1
+            : deliveries.recoverExpired(project, id, crashed.leaseToken());
+    Instant after = databaseNow();
+
+    // Then: the retry index is the number of the last attempt the cycle made (at least 1), the
+    // RetryScheduler contract the worker also follows: the first started attempt that expired is
+    // retried after step 1 (10 s +/- 50 %), a claim that expired before its attempt started repeats
+    // the step of the cycle's last attempt (step 1 when it had none)
+    assertThat(recovered).isTrue();
+    Delivery row = deliveries.find(project, id).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo("LEASE_EXPIRED");
+    assertThat(row.cycleAttemptCount()).isEqualTo(earlierAttempts + (attemptStarted ? 1 : 0));
+    assertThat(row.nextAttemptAt())
+        .isBetween(before.plusSeconds(minimumSeconds), after.plusSeconds(maximumSeconds));
   }
 
   // ==================== ENDPOINT LIFECYCLE TESTS ====================

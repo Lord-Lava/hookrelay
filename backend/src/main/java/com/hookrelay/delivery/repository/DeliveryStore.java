@@ -1041,10 +1041,10 @@ public class DeliveryStore {
   /**
    * Recovers one expired claim, fenced on its exact lease token: its {@code STARTED} attempt
    * becomes {@code UNKNOWN}/{@code LEASE_EXPIRED} and the delivery is rescheduled relative to its
-   * cycle ({@code LEASE_EXPIRED}), or dead-lettered with {@code RETRY_EXHAUSTED} or {@code
-   * RETRY_HORIZON_EXPIRED} when the cycle cannot take another attempt. The single-row form of
-   * {@link #recoverExpiredLeases(int)}, compared against the database clock; the dispatcher uses
-   * the batch.
+   * cycle with the retry index of {@link #recoveryRetryIndex} ({@code LEASE_EXPIRED}), or
+   * dead-lettered with {@code RETRY_EXHAUSTED} or {@code RETRY_HORIZON_EXPIRED} when the cycle
+   * cannot take another attempt. The single-row form of {@link #recoverExpiredLeases(int)},
+   * compared against the database clock; the dispatcher uses the batch.
    */
   public boolean recoverExpired(UUID projectId, UUID id, UUID token) {
     return transactions.execute(tx -> {
@@ -1066,11 +1066,25 @@ public class DeliveryStore {
           id,
           token);
       Instant retryAt =
-          retryScheduler.nextAttemptAt(d.cycleAttemptCount() + 1, null, now, d.cycleDeadline());
+          retryScheduler.nextAttemptAt(
+              recoveryRetryIndex(d.cycleAttemptCount()), null, now, d.cycleDeadline());
       Schedule next = schedule(d, retryAt, now, LEASE_EXPIRED);
       transition(d, next.status(), next.dueAt(), next.reasonCode(), now, token);
       return true;
     });
+  }
+
+  /**
+   * The retry index lease recovery passes to {@link RetryScheduler#nextAttemptAt}: the number,
+   * within the cycle, of the last attempt the cycle made, at least 1 (ADR-018). {@code
+   * cycle_attempt_count} already counts an attempt this lease started, so after a started attempt
+   * the index is that attempt's number, exactly what the worker passes after a retryable result,
+   * and the first started attempt of a cycle is retried after the first schedule step. A claim that
+   * expired before its attempt started consumed no attempt; it repeats the step of the cycle's last
+   * attempt, or the first step when the cycle has made none.
+   */
+  static int recoveryRetryIndex(int cycleAttemptCount) {
+    return Math.max(cycleAttemptCount, 1);
   }
 
   /**
@@ -1212,9 +1226,9 @@ public class DeliveryStore {
    * expired.
    *
    * <p>For each row, the {@code STARTED} attempt of that lease becomes {@code UNKNOWN} with {@code
-   * LEASE_EXPIRED}, and the delivery is rescheduled at {@code
-   * RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow, cycle_deadline)} (relative
-   * to its cycle, from the database clock), capped at the cycle deadline, with {@code
+   * LEASE_EXPIRED}, and the delivery is rescheduled at {@code RetryScheduler.nextAttemptAt(
+   * max(cycle_attempt_count, 1), null, dbNow, cycle_deadline)} ({@link #recoveryRetryIndex},
+   * relative to its cycle, from the database clock), capped at the cycle deadline, with {@code
    * last_error_code = LEASE_EXPIRED}. It is dead-lettered, with its cycle closed, when the cycle's
    * attempt budget is used ({@code RETRY_EXHAUSTED}) or when the scheduler returns no time or the
    * retry time lies after the deadline ({@code RETRY_HORIZON_EXPIRED}). The transition is fenced
@@ -1245,7 +1259,7 @@ public class DeliveryStore {
         ExpiredLease lease = expired.get(index);
         Instant retryAt =
             retryScheduler.nextAttemptAt(
-                lease.cycleAttemptCount() + 1, null, now, lease.cycleDeadline());
+                recoveryRetryIndex(lease.cycleAttemptCount()), null, now, lease.cycleDeadline());
         TerminalDecision decision =
             decide(
                 lease.cycleDeadline(),

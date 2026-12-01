@@ -958,7 +958,8 @@ or removed endpoint (store part of M-06 and M-10).
    (a 9.5 h shift was reproduced with a JVM in America/New_York and a session in Asia/Kolkata).
 
 **Amendment (remediation step R4.1, see ADR-018).** Lease recovery now calls
-`RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow, cycle_deadline)`, and
+`RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow, cycle_deadline)` (corrected to
+`max(cycle_attempt_count, 1)` after the PR #26 review, ADR-018 decision 3), and
 statement (C) takes a sixth array with each row's reason instead of the literal
 `last_error_code='LEASE_EXPIRED'`: `LEASE_EXPIRED` for a retry, `RETRY_EXHAUSTED` when the cycle's
 attempt budget is used, `RETRY_HORIZON_EXPIRED` when no retry fits before the deadline. The
@@ -1067,10 +1068,19 @@ finding).
    deadlineMargin)`, or `null` when `cycleDeadline - deadlineMargin` is not after `now`. Each
    computation draws from `ThreadLocalRandom.current()` of the calling thread; tests inject a
    fixed `Random`.
-3. **Cycle-relative everywhere.** The worker passes `cycle_attempt_count + 1` from its preflight
-   read (stable while it holds the lease) and the delivery's `cycle_deadline`; lease recovery and
-   the single-row `recoverExpired` pass the row's `cycle_attempt_count + 1` and `cycle_deadline`.
-   No caller passes the lifetime attempt number.
+3. **Cycle-relative everywhere.** The index is always the number, within the cycle, of the attempt
+   that just failed (the scheduler's contract). The worker passes `cycle_attempt_count + 1` from
+   its preflight read (stable while it holds the lease), which is the number of the attempt it
+   made, and the delivery's `cycle_deadline`. Lease recovery and the single-row `recoverExpired`
+   read the row after `startAttempt` has counted the attempt, so they pass
+   `max(cycle_attempt_count, 1)` (`DeliveryStore.recoveryRetryIndex`) and `cycle_deadline`: after a
+   started attempt whose lease expired, that attempt's own number, so the first attempt of a cycle
+   is retried after the first step (5 to 15 s by default); a claim that expired before its attempt
+   started consumed no attempt and repeats the step of the cycle's last attempt, or the first step
+   when the cycle has made none. Until the PR #26 review (CodeRabbit B2) recovery passed
+   `cycle_attempt_count + 1`, one step ahead after every started attempt (30 to 90 s instead of 5 to
+   15 s for the first retry); no persisted value depended on it, so the correction needs no
+   migration. No caller passes the lifetime attempt number.
 4. **One policy source.** `DeliveryPolicyProvider` (an unconditional bean, like the scheduler) turns
    the properties into `DeliveryPolicy(policyVersion, steps + 1, cycleHorizon)`. Fan-out persists
    it with cycle 0; replay (R4.3) reads the same provider. It is the only `new DeliveryPolicy(` in
@@ -1133,8 +1143,9 @@ against PostgreSQL, `DeliveryWorkerIntegrationTest` (a replayed cycle's first re
 15 s, not 30 to 60 min; no room before the deadline gives `RETRY_HORIZON_EXPIRED`; a one-hour
 Retry-After lands at one hour), `DeliveryStoreIntegrationTest` (`RETRY_EXHAUSTED`,
 `RETRY_HORIZON_EXPIRED`, a permanent code on the last attempt, recovery clamped to the row's
-deadline and reasons in the recovery batch) and `FanoutIntegrationTest` (new cycles carry `v2` and
-8 attempts through RabbitMQ).
+deadline and reasons in the recovery batch; the recovery retry index after a started or an
+unstarted expired claim, with and without an earlier attempt, in both recovery paths) and
+`FanoutIntegrationTest` (new cycles carry `v2` and 8 attempts through RabbitMQ).
 
 ## ADR-019: Endpoint lifecycle semantics
 

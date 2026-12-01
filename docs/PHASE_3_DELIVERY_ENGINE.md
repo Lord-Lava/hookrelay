@@ -151,10 +151,13 @@ documented 24 h retry window was never reached (audit M-05).
   `schedule[min(n, steps) - 1]`. A cycle makes `steps + 1` attempts (8 with the default 7 steps);
   `max_attempts` is persisted with the cycle, and a cycle whose `max_attempts` exceeds the current
   schedule repeats the last step.
-- **Cycle-relative.** `n` counts attempts in the current cycle (`cycle_attempt_count + 1`), never
-  the delivery's lifetime `attempt_count` (audit M-08). The worker, lease recovery and the
-  single-row `recoverExpired` all pass the cycle's number and the cycle's persisted
-  `cycle_deadline`, so a replayed cycle starts again at step 1.
+- **Cycle-relative.** `n` is the number, within the current cycle, of the attempt that just
+  failed, never the delivery's lifetime `attempt_count` (audit M-08). The worker passes
+  `cycle_attempt_count + 1` from its preflight read; lease recovery and the single-row
+  `recoverExpired` read the row after the attempt was counted and pass `max(cycle_attempt_count,
+  1)`, so a started attempt whose lease expired is retried after its own step (the first attempt
+  after step 1). All pass the cycle's persisted `cycle_deadline`, so a replayed cycle starts again
+  at step 1.
 - **Equal jitter.** The delay is drawn uniformly from `[step/2, step + step/2]` whole seconds
   (+/-50 %). Each draw uses `ThreadLocalRandom.current()` of the thread that computes it. Until
   R4.1 the scheduler held a `ThreadLocalRandom` obtained on the thread that built the bean, so
@@ -374,7 +377,7 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
   1. lock up to the batch size of `IN_PROGRESS` rows whose `lease_expires_at` has passed, oldest
      lease first;
   2. read the database clock once, and for each row compute the retry time with
-     `RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow, cycle_deadline)`:
+     `RetryScheduler.nextAttemptAt(max(cycle_attempt_count, 1), null, dbNow, cycle_deadline)`:
      relative to the delivery's cycle, so a replayed delivery's earlier cycles do not lengthen its
      backoff, and clamped to the row's own deadline minus 60 s (section 4);
   3. mark the `STARTED` attempt of that lease `UNKNOWN` with error code `LEASE_EXPIRED` (an
