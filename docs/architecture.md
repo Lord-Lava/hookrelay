@@ -767,7 +767,12 @@ the project-leading V11 indexes (M-11).
    releases it when its attempt ends. N instances can together run up to N times the limit for
    one project, a project just below its limit can exceed it on one instance by up to one claim's
    batch, and the counters reset on restart. Housekeeping still used `tryAcquire` until R3.3
-   removed admission from it (addendum below).
+   removed admission from it (addendum below). With the dispatcher's per-claim project batch equal
+   to `max-concurrent-per-project`, that one-instance overshoot is at most `2 x
+   max-concurrent-per-project - 1` attempts. `DispatchControlServiceTest` drives the real
+   dispatcher's path (`saturatedProjects`, claim, `acquire`) to reach that bound exactly, and races
+   it against 32 worker threads releasing admission without exceeding it. `tryAcquire`, which had no
+   production caller after R3.3, was removed after the PR #26 review (CodeRabbit B14).
 4. **Control rows exist for every endpoint.** Statement 2 can lock only rows that exist. V12
    backfills one row per endpoint. `FanoutStore.create` and `createSubscribed` insert the rows of
    their recipients in the fan-out statement: the same snapshot as recipient selection, the same
@@ -919,7 +924,8 @@ or removed endpoint (store part of M-06 and M-10).
    500, at most 1,000) per call. The dispatcher's recovery and expiry ticks repeat the call while
    a batch is full, at most `max-batches-per-tick` times (default 20, at most 100), and stop when
    the dispatcher stops; a failed batch is logged and ends that job's tick. Neither tick touches
-   `DispatchControlService`; `tryAcquire` has no production caller any more. The recovery tick
+   `DispatchControlService`; `tryAcquire` has no production caller any more (removed after the PR
+   #26 review). The recovery tick
    still heals missing control rows once, before its batches.
 2. **Lease recovery** is one READ COMMITTED transaction per batch:
    (A) `SELECT ... WHERE status='IN_PROGRESS' AND lease_expires_at <= statement_timestamp()

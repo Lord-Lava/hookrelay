@@ -28,7 +28,12 @@ import org.springframework.stereotype.Service;
  * <p>The dispatcher asks for {@link #saturatedProjects} before a claim, passes them to the claim as
  * projects to skip, then calls {@link #acquire} for every claimed delivery and {@link #release}
  * when its attempt ends. Housekeeping (lease recovery, horizon expiry) takes no admission: it makes
- * no network call (remediation step R3.3). {@link #tryAcquire} has no production caller since then.
+ * no network call (remediation step R3.3). The poller is a single scheduled thread, so {@code
+ * saturatedProjects}, the claim and {@code acquire} never race each other; only {@link #release}
+ * from worker threads does. A project one below its limit when {@code saturatedProjects} is read
+ * can therefore be claimed one whole per-project batch more, so at most {@code 2 x
+ * maxConcurrentPerProject - 1} of its attempts run on one instance (ADR-017). The former {@code
+ * tryAcquire}, which had no production caller since R3.3, was removed after the PR #26 review.
  *
  * <p>Thread safety (audit L-11): the dispatcher's poller acquires while delivery workers release
  * from their own threads, so every read-modify-write runs under one {@link ReentrantLock}. The
@@ -107,28 +112,6 @@ public class DispatchControlService {
   }
 
   /**
-   * Admits one unit of work for {@code projectId} if the project is below both limits, and counts
-   * it like {@link #acquire}.
-   *
-   * @return true if admitted and counted; false if the project is at its concurrency or rate limit
-   */
-  public boolean tryAcquire(
-      UUID projectId, int maxConcurrentPerProject, int ratePerProjectPerSecond) {
-    lock.lock();
-    try {
-      Instant now = clock.instant();
-      if (projectActiveClaims.getOrDefault(projectId, 0) >= maxConcurrentPerProject
-          || !withinRate(projectId, now, ratePerProjectPerSecond)) {
-        return false;
-      }
-      record(projectId, now);
-      return true;
-    } finally {
-      lock.unlock();
-    }
-  }
-
-  /**
    * Releases one unit of capacity of {@code projectId}. Releasing without a matching acquisition is
    * a no-op: counters never become negative.
    */
@@ -155,22 +138,6 @@ public class DispatchControlService {
   /** Returning {@code null} from a remapping function removes the entry. */
   private static Integer decrement(int count) {
     return count <= 1 ? null : count - 1;
-  }
-
-  /**
-   * Drops starts older than the window and reports whether another start fits. An emptied history
-   * is removed, so idle projects do not accumulate entries. Caller holds the lock.
-   */
-  private boolean withinRate(UUID projectId, Instant now, int maxPerSecond) {
-    Deque<Instant> times = projectStartTimes.get(projectId);
-    if (times == null) {
-      return true;
-    }
-    if (prune(times, now.minus(RATE_WINDOW)).isEmpty()) {
-      projectStartTimes.remove(projectId);
-      return true;
-    }
-    return times.size() < maxPerSecond;
   }
 
   private static Deque<Instant> prune(Deque<Instant> times, Instant cutoff) {
