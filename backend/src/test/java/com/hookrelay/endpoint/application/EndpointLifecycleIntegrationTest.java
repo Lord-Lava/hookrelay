@@ -303,7 +303,7 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
     }
 
     // Then: every write moves updated_at; only a URL change moves url_changed_at, the column
-    // endpoint reconciliation selects by (V15; PR #26 review, issue 9)
+    // endpoint reconciliation selects by (V16; PR #26 review, issue 9)
     Map<String, Object> times =
         jdbc.queryForMap(
             "SELECT updated_at, url_changed_at FROM endpoints WHERE project_id = ? AND id = ?",

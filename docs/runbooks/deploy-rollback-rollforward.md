@@ -10,9 +10,11 @@ release introduced:
   once format-2 writes can happen, and the cut-over is forward-only.
 - **V14 on a populated `delivery_cycles`:** both manual index steps run before the migration. The
   concurrent `DROP INDEX` step is mandatory.
-- **V15 on a populated `deliveries`:** the column, index and constraint steps of section C run
-  before the migration; otherwise V15 holds `ACCESS EXCLUSIVE` on `endpoints` and `deliveries`
-  for as long as it takes to scan `deliveries`.
+- **V15 and V16 on a populated database:** the constraint, column and index steps of section C
+  run before the migrations. Otherwise V15 holds `ACCESS EXCLUSIVE` on `deliveries` for as long as
+  it takes to scan `deliveries`, and V16 holds `ACCESS EXCLUSIVE` on `endpoints`.
+- **V15 and V16 never run in one transaction.** Together they would deadlock with the previous
+  build during a rolling deployment (section C).
 
 All SQL below uses literal values and runs as written in `psql`, connected to the HookRelay
 database with the schema owner's role. Statements marked `CONCURRENTLY` cannot run inside a
@@ -22,8 +24,8 @@ transaction block: run them in autocommit mode, one at a time.
 
 - A planned deployment of a build that adds Flyway migrations, in particular the first deployment
   of a build that contains `V13__add_signing_secret_format.sql`,
-  `V14__replay_audit_and_delivery_scoped_replay_keys.sql` or
-  `V15__align_delivery_destination_limit_and_index_endpoint_edits.sql`.
+  `V14__replay_audit_and_delivery_scoped_replay_keys.sql`,
+  `V15__align_delivery_destination_limit.sql` or `V16__add_endpoint_url_change_time.sql`.
 - A failed or degraded deployment for which a rollback is being considered.
 - Deliveries delayed with `SIGNING_UNAVAILABLE`, or repeated `LEASE_EXPIRED` releases without
   attempts, during or after a cut-over (see Diagnosis).
@@ -97,7 +99,7 @@ WHERE c.relname IN ('delivery_cycles', 'endpoints', 'deliveries')
 ORDER BY c.relname, l.granted, running_for DESC;
 ```
 
-Size of `deliveries` (decides whether the V15 procedure is needed):
+Size of `deliveries` (decides whether the procedure of section C is needed):
 
 ```sql
 SELECT reltuples::bigint AS estimated_rows, pg_size_pretty(pg_total_relation_size(oid))
@@ -105,8 +107,8 @@ FROM pg_class
 WHERE relname = 'deliveries';
 ```
 
-State of the three V15 objects (section C): the column, the index (`indisvalid` must be true) and
-the destination CHECK (`convalidated` must be true):
+State of the V15 and V16 objects (section C): the column and the index of V16 (`indisvalid` must
+be true), and the destination CHECK of V15 (`convalidated` must be true):
 
 ```sql
 SELECT format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull,
@@ -243,77 +245,95 @@ With the application running (the build before V14 neither writes `replay_key` n
 
 V14 contains no `CONCURRENTLY` statement on purpose; the Flyway reason is recorded in V12.
 
-### C. V15 on a populated `deliveries`: column, index and constraint before the migration
+### C. V15 and V16 on a populated database: constraint, column and index before the migrations
 
-V15 adds `endpoints.url_changed_at` (the time the endpoint's URL last took its current value; only
-a URL change moves it, ADR-019 decision 5a), builds `idx_endpoints_url_changed_at` for endpoint
-reconciliation and widens `ck_delivery_destination` to 2,048 bytes (`NOT VALID`, then `VALIDATE
-CONSTRAINT`). Each step first looks for its object in its final form and leaves it alone when it
-is there:
+Two migrations implement remediation step R4.2b, one table each:
 
-- the column must be `TIMESTAMPTZ NOT NULL DEFAULT now()`;
-- the index must be a valid btree index on `endpoints (url_changed_at) WHERE deleted_at IS NULL`;
-- the constraint is compared by its full definition (`pg_get_constraintdef`, PostgreSQL 18's
-  text). A constraint with exactly that definition but still `NOT VALID` is only validated. Any
-  other definition, V10's or a hand-made one, is replaced.
+- **V15** (`V15__align_delivery_destination_limit.sql`) widens `ck_delivery_destination` on
+  `deliveries` to 2,048 bytes (`NOT VALID`, then `VALIDATE CONSTRAINT`). The constraint is
+  compared by its full definition (`pg_get_constraintdef`, PostgreSQL 18's text). A constraint
+  with exactly that definition is left alone, and one that is still `NOT VALID` is only
+  validated. Any other definition, V10's or a hand-made one, is replaced.
+- **V16** (`V16__add_endpoint_url_change_time.sql`) adds `endpoints.url_changed_at` (the time the
+  endpoint's URL last took its current value; only a URL change moves it, ADR-019 decision 5a)
+  and builds `idx_endpoints_url_changed_at` for endpoint reconciliation. Each object is left alone
+  when it exists in its final form:
+  - the column must be `TIMESTAMPTZ NOT NULL DEFAULT now()`;
+  - the index must be a valid btree index on `endpoints (url_changed_at) WHERE deleted_at IS
+    NULL`.
 
-A column or index of that name with another shape stops the migration with an error that names
-this section, because rebuilding it inside the migration could block a populated table. Fix it as
-step 1 or step 2 below describes, then deploy again; Flyway rolls the failed migration back.
+  A column or index of that name with another shape stops V16 with an error that names this
+  section, because rebuilding it inside the migration could block the table. V15 has already
+  committed by then. Fix the object as step 3 or step 4 below describes, then deploy again; Flyway
+  rolls back only the failed V16.
 
-PostgreSQL holds every lock until the transaction commits, and Flyway runs V15 in one
-transaction, so what V15 blocks depends on which steps ran before it. Measured on PostgreSQL 18.7
-with 1,000,000 queued deliveries (775 MB, warm cache) and 1,000 endpoints:
+**One transaction per migration (rolling-deployment rule).** Flyway runs V15 and then V16, each in
+its own transaction (`spring.flyway.group` is false, pinned by `HarnessContextIntegrationTest`).
+Neither migration locks the other's table, so neither holds a lock while it waits for a lock on
+the other table.
 
-| Before V15 | Locks V15 holds until it commits | Effect | Measured |
+The previous build, which keeps serving during a rolling deployment, takes the two tables in both
+orders:
+
+- a worker starting an attempt locks its delivery row and then reads `endpoints`;
+- a replay share-locks an `endpoints` row and then locks the delivery row.
+
+A transaction that held one table while it waited for `ACCESS EXCLUSIVE` on the other would
+therefore deadlock with one of them, whichever table it locked first. PostgreSQL would abort one
+side: either the previous build's transaction, or the migration, which fails the deployment. This
+was reproduced on PostgreSQL 18.7 by `SchemaUpgradeIntegrationTest` for both orders and is the
+reason for the split (PR #26 review 2, issue 1).
+
+With one table per transaction, a previous-build transaction and a migration can wait for each
+other in turn, but cannot deadlock. A probe on the 1,000,000-row database confirmed this: a
+transaction held a delivery row `FOR UPDATE` while V15 and V16 ran, then read `endpoints`; both
+sides committed and `pg_stat_database.deadlocks` stayed 0.
+
+- Never run V15 and V16 in one transaction: no `spring.flyway.group=true`, no `psql -1` over both
+  files, and no combining step 1 or 2 with step 3 in one transaction.
+- Without the procedure, each migration's `ACCESS EXCLUSIVE` request first queues behind every
+  running transaction on its table, and every later statement on that table queues behind it. On
+  a database with traffic during the deployment, run steps 1 to 4 first, so that neither migration
+  takes `ACCESS EXCLUSIVE`.
+
+PostgreSQL holds every lock until the transaction commits, so what each migration blocks depends
+on which steps ran before it. Measured on PostgreSQL 18.7 (`postgres:18.7-alpine`) with 1,000,000
+queued deliveries (773 MB, warm cache) and 1,000 endpoints, each migration run in one transaction
+as Flyway runs it:
+
+| Migration, and the steps run before it | Locks it holds until it commits | Effect | Measured |
 |---|---|---|---|
-| No manual step | `endpoints`: `ACCESS EXCLUSIVE` (the column), `SHARE` (the index build), `SHARE UPDATE EXCLUSIVE` (the comment); then `deliveries`: `ACCESS EXCLUSIVE` (the constraint swap) and `SHARE UPDATE EXCLUSIVE` (`VALIDATE CONSTRAINT`) | Every read and write of `endpoints` and `deliveries` waits for the whole migration: endpoint API requests, fan-out, claims, attempt start and finish, housekeeping. The `ACCESS EXCLUSIVE` requests first queue behind every running transaction on those tables, and every later statement queues behind them. | 78 ms in total, 72 ms of it the `VALIDATE` scan, which grows with `deliveries` |
-| Steps 1 to 4 | None on `endpoints` or `deliveries` | Nothing waits. The constraint and index keep their identity (same OIDs). | 4 ms |
-| Steps 1 to 3 (no `VALIDATE`) | `deliveries`: `SHARE UPDATE EXCLUSIVE` while V15 validates | Reads and writes continue; only DDL, `VACUUM` and `ANALYZE` on `deliveries` wait. | 70 ms, 66 ms of it the `VALIDATE` scan |
+| V15, no manual step | `deliveries`: `ACCESS EXCLUSIVE` (the constraint swap) and `SHARE UPDATE EXCLUSIVE` (`VALIDATE CONSTRAINT`). Nothing on `endpoints`. | Every read and write of `deliveries` waits for the whole migration: fan-out, claims, attempt start and finish, housekeeping, delivery API reads. Endpoint reads and writes continue. | 80 ms in total, 77 ms of it the `VALIDATE` scan, which grows with `deliveries` |
+| V15, steps 1 and 2 | None on either table | Nothing waits. The constraint keeps its identity (same OID). | 5 ms |
+| V15, step 1 only (no `VALIDATE`) | `deliveries`: `SHARE UPDATE EXCLUSIVE` while V15 validates | Reads and writes continue; only DDL, `VACUUM` and `ANALYZE` on `deliveries` wait. | 89 ms, 86 ms of it the `VALIDATE` scan |
+| V16, no manual step | `endpoints`: `ACCESS EXCLUSIVE` (the column), `SHARE` (the index build), `SHARE UPDATE EXCLUSIVE` (the comment). Nothing on `deliveries`. | Every read and write of `endpoints` waits for the whole migration: endpoint API requests, fan-out, claims, attempt start and replay (they read `endpoints`). Statements that touch only `deliveries` continue. | 7.5 ms in total, for 1,000 endpoints |
+| V16, steps 3 and 4 | None on either table | Nothing waits. The column and the index keep their identity. | 5 ms |
 
-A probe of the first two paths, with a read and a write of each table running with
-`lock_timeout = '1s'` while V15's transaction was held open, confirmed the table: all four
-statements timed out in the first path and all four succeeded in the second. In the first path a
-small database (V8 kept `deliveries` empty until Phase 3) takes milliseconds, which is why V15 may
-run unaided there.
+A probe held each unaided migration's transaction open and ran a read and a write of each table
+with `lock_timeout = '1s'`. It confirmed the table:
 
-With the application running (the build before V15 ignores the new column and index, its endpoint
-inserts get the column default and it reads rows by column name, and it already writes only
-destinations of at most 2,000 bytes, so every step is safe under live traffic). Run each step in
-its own transaction, as shown:
+- while V15 was open, both `deliveries` statements timed out and both `endpoints` statements
+  succeeded;
+- while V16 was open, both `endpoints` statements timed out and both `deliveries` statements
+  succeeded.
 
-1. Add the column. It has a constant default, so this is a catalog change without a table
-   rewrite (1.4 ms measured), but it needs a brief `ACCESS EXCLUSIVE` lock on `endpoints`; the
-   lock timeout makes it give up instead of queueing endpoint traffic behind a long transaction.
-   Run it again if it times out.
+On a small database (V8 kept `deliveries` empty until Phase 3), either migration takes
+milliseconds plus the wait for the longest running transaction on its table. That is why V15 and
+V16 may run unaided there.
 
-   ```sql
-   SET lock_timeout = '2s';
-   BEGIN;
-   ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ NOT NULL DEFAULT now();
-   COMMENT ON COLUMN endpoints.url_changed_at IS
-       'When url last took its current value (insert or URL change); drives reconciliation';
-   COMMIT;
-   ```
+Run the steps with the application running. Every step is safe under live traffic:
 
-2. Build the index without blocking writes:
+- the build before V15 already writes only destinations of at most 2,000 bytes;
+- the build before V16 ignores the new column and index, reads rows by column name, and its
+  endpoint inserts get the column default.
 
-   ```sql
-   CREATE INDEX CONCURRENTLY idx_endpoints_url_changed_at
-       ON endpoints (url_changed_at)
-       WHERE deleted_at IS NULL;
-   ```
+Run each step in its own transaction, as shown. Steps 1 and 2 belong to V15, steps 3 and 4 to V16.
+Each pair may run on its own, and their order does not matter, because every step commits before
+the next one starts.
 
-   Check it with the V15 state query from Diagnosis: `indisvalid` must be true and the definition
-   must match the column and predicate above. If the build failed or was cancelled, the index is
-   `INVALID` and V15 stops with an error. Drop it and build it again:
-
-   ```sql
-   DROP INDEX CONCURRENTLY IF EXISTS idx_endpoints_url_changed_at;
-   ```
-
-3. Swap the constraint without checking existing rows (a catalog change under a brief `ACCESS
-   EXCLUSIVE` lock on `deliveries`; run it again if the lock timeout hits):
+1. Swap the constraint without checking existing rows. This is a catalog change under a brief
+   `ACCESS EXCLUSIVE` lock on `deliveries` (4 ms measured). The lock timeout makes it give up
+   instead of queueing delivery traffic behind a long transaction; run it again if it times out.
 
    ```sql
    SET lock_timeout = '2s';
@@ -325,30 +345,67 @@ its own transaction, as shown:
    COMMIT;
    ```
 
-4. Validate it. This scans `deliveries` under `SHARE UPDATE EXCLUSIVE`, so reads and writes
-   continue (69 ms measured for 1,000,000 rows). It cannot fail: every row satisfied the old
-   2,000-byte bound.
+2. Validate it. This scans `deliveries` under `SHARE UPDATE EXCLUSIVE`, so reads and writes
+   continue (71 ms measured for 1,000,000 rows). It cannot fail, because every row satisfied the
+   old 2,000-byte bound. `RESET` ends step 1's session lock timeout, so a long-running
+   transaction makes the validation wait instead of failing.
 
    ```sql
    RESET lock_timeout;
    ALTER TABLE deliveries VALIDATE CONSTRAINT ck_delivery_destination;
    ```
 
-5. Confirm with the V15 state query from Diagnosis that the column is `timestamp with time zone`,
-   not null, default `now()`; the index is valid; and the constraint is validated and reads
-   `CHECK (((destination_url ~~ 'https://%'::text) AND ((octet_length(destination_url) >= 9) AND
-   (octet_length(destination_url) <= 2048))))`. Then deploy the build that contains V15.
+3. Add the column. It has a constant default, so this is a catalog change without a table rewrite
+   (1.6 ms measured). It still needs a brief `ACCESS EXCLUSIVE` lock on `endpoints`, so it runs
+   under the same lock timeout as step 1; run it again if it times out.
 
-V15 contains no `CONCURRENTLY` statement on purpose; the Flyway reason is recorded in V12.
+   ```sql
+   SET lock_timeout = '2s';
+   BEGIN;
+   ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ NOT NULL DEFAULT now();
+   COMMENT ON COLUMN endpoints.url_changed_at IS
+       'When url last took its current value (insert or URL change); drives reconciliation';
+   COMMIT;
+   ```
+
+4. Build the index without blocking writes. `RESET` first: `SET lock_timeout` in step 3 applies to
+   the whole session, and a lock timeout inside `CREATE INDEX CONCURRENTLY` leaves an `INVALID`
+   index behind (2 ms measured).
+
+   ```sql
+   RESET lock_timeout;
+   CREATE INDEX CONCURRENTLY idx_endpoints_url_changed_at
+       ON endpoints (url_changed_at)
+       WHERE deleted_at IS NULL;
+   ```
+
+   Check the index with the V15/V16 state query from Diagnosis. `indisvalid` must be true, and the
+   definition must match the column and predicate above. If the build failed or was cancelled, the
+   index is `INVALID` and V16 stops with an error. Drop it and build it again:
+
+   ```sql
+   DROP INDEX CONCURRENTLY IF EXISTS idx_endpoints_url_changed_at;
+   ```
+
+5. Confirm with the V15/V16 state query from Diagnosis:
+   - the constraint is validated and reads `CHECK (((destination_url ~~ 'https://%'::text) AND
+     ((octet_length(destination_url) >= 9) AND (octet_length(destination_url) <= 2048))))`;
+   - the column is `timestamp with time zone`, not null, default `now()`;
+   - the index is valid.
+
+   Then deploy the build that contains V15 and V16.
+
+V15 and V16 contain no `CONCURRENTLY` statement on purpose; the Flyway reason is recorded in V12.
 
 **Rolling deployment and the URL-change time.** Existing endpoints get the time the column was
-added, so for 24 hours after step 1 (or after V15, without the procedure) every endpoint is
-inside the reconciliation lookback once. That also covers URL changes that instances of the
-previous build make during a rolling deployment, because the previous build does not set
-`url_changed_at`. If the previous build kept serving API traffic for more than a day after the
-column was added (for example step 1 ran well before the deployment, or after a rollback and a
-second roll forward), mark the endpoints it may have changed once the last old instance has
-stopped. The statement touches only rows written in the last 24 hours, and its only effect is one
+added. For 24 hours after step 3 (or after V16, without the procedure), every endpoint is inside
+the reconciliation lookback once. That also covers URL changes that instances of the previous
+build make during a rolling deployment, because the previous build does not set `url_changed_at`.
+
+The previous build may keep serving API traffic for more than a day after the column was added,
+for example when step 3 ran well before the deployment, or after a rollback and a second roll
+forward. In that case, once the last old instance has stopped, mark the endpoints it may have
+changed. The statement touches only rows written in the last 24 hours, and its only effect is one
 more reconciliation check of those endpoints:
 
 ```sql
@@ -364,8 +421,8 @@ WHERE deleted_at IS NULL
 - `flyway_schema_history` lists the versions of the deployed build with `success = true`
   (Diagnosis query).
 - The index query returns only `uq_delivery_cycle_replay_key`, with `indisvalid = true`.
-- The V15 state query returns the column, a valid `idx_endpoints_url_changed_at` and a validated
-  2,048-byte `ck_delivery_destination` (section C, step 5).
+- The V15/V16 state query returns a validated 2,048-byte `ck_delivery_destination`, the column
+  and a valid `idx_endpoints_url_changed_at` (section C, step 5).
 - No queued delivery waits with `SIGNING_UNAVAILABLE`:
 
   ```sql
@@ -389,12 +446,14 @@ WHERE deleted_at IS NULL
   this build (section A). ADR-010 records the same rule.
 - **V14 is forward-only.** An older build ignores the new tables and index. Never re-create
   `uq_delivery_cycle_replay` in place; a later forward migration would do that.
-- **V15 is forward-only.** The previous build runs against it: it ignores `url_changed_at` and
-  `idx_endpoints_url_changed_at`, `destination_url` is `TEXT`, and it re-applies its own
-  2,000-byte guards (it skips retargeting and reconciliation to a longer URL and refuses such a
-  replay with `409`). Do not drop the column or the index, and never narrow `ck_delivery_destination`
-  again in place: rows of 2,001 to 2,048 bytes may exist by then. When rolling forward again after
-  more than a day on the previous build, run the URL-change statement at the end of section C.
+- **V15 is forward-only.** The previous build runs against it: `destination_url` is `TEXT`, and
+  it re-applies its own 2,000-byte guards (it skips retargeting and reconciliation to a longer URL
+  and refuses such a replay with `409`). Never narrow `ck_delivery_destination` again in place:
+  rows of 2,001 to 2,048 bytes may exist by then.
+- **V16 is forward-only.** The previous build runs against it: it ignores `url_changed_at` and
+  `idx_endpoints_url_changed_at`. Do not drop the column or the index. When rolling forward again
+  after more than a day on the previous build, run the URL-change statement at the end of section
+  C.
 - Never edit `flyway_schema_history` or an applied migration file to undo a deployment.
 - An image rollback (redeploying the previous digest) is allowed only when both rules above allow
   it. The image procedure is completed by R8.6.

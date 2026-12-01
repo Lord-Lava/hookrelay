@@ -20,6 +20,7 @@ import com.hookrelay.testsupport.dns.StaticDnsResolver;
 import com.hookrelay.testsupport.ssrf.LoopbackReceiverAddressPolicy;
 import java.util.UUID;
 import javax.net.ssl.SSLContext;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -147,5 +148,19 @@ class HarnessContextIntegrationTest extends AbstractHookRelayIntegrationTest {
         .isEmpty();
     assertThat(applicationContext.getBeanNamesForType(DeliveryStore.class))
         .containsExactly("deliveryStore");
+  }
+
+  // ==================== MIGRATION TESTS ====================
+
+  @Test
+  void givenApplicationConfiguration_whenFlywayConfigured_thenEachMigrationCommitsOnItsOwn() {
+    // Given: the packaged application.yml with the test overrides
+
+    // When
+    Flyway flyway = applicationContext.getBean(Flyway.class);
+
+    // Then: no group transaction, so V15 (deliveries) commits before V16 (endpoints) takes its
+    // lock and no migration transaction holds both tables (PR #26 review 2, issue 1)
+    assertThat(flyway.getConfiguration().isGroup()).isFalse();
   }
 }

@@ -1227,8 +1227,9 @@ unstarted expired claim, with and without an earlier attempt, in both recovery p
 **Status.** Accepted for URL changes and disabling (remediation step R4.2, 2026-12-01) and for
 deletion (remediation step R4.4, 2026-12-01, section "Deletion" below); the delivery destination
 limit was aligned with the endpoint URL limit and reconciliation got its index in remediation step
-R4.2b (V15, 2026-12-01), selected by the URL-change time since the PR #26 review (decision 5a,
-2026-12-02). Decision D-05 of the
+R4.2b (2026-12-01), selected by the URL-change time since the PR #26 review (decision 5a,
+2026-12-02); V15 widens the CHECK on `deliveries` and V16 changes `endpoints`, one table per
+migration since PR #26 review 2 (2026-12-02). Decision D-05 of the
 remediation plan, refined by ruling X-14 (in-flight rows are retargeted too, plus a reconciliation
 sweep); ruling X-09 (no `endpoint` → `delivery` dependency) and X-16 (no new scheduled loop).
 
@@ -1294,18 +1295,18 @@ check that they ran inside a transaction (L-23).
    deliveries are claimed. The lookback is far longer than the 5 s tick and keeps the cost
    proportional to recent URL changes rather than to the queue.
 
-   **5a. Selected by the URL-change time, not by `updated_at` (PR #26 review, issue 9; V15).** Every
+   **5a. Selected by the URL-change time, not by `updated_at` (PR #26 review, issue 9; V16).** Every
    endpoint write sets `updated_at`, including a secret rotation and the re-encryption job
    (`SigningSecretReencryptionService`). Selecting by it made a fleet re-encryption put every
    endpoint inside the lookback for a day, so the index gave no selectivity exactly when the
-   fleet was large. A stale destination can only come from a URL change, so V15 adds
+   fleet was large. A stale destination can only come from a URL change, so V16 adds
    `endpoints.url_changed_at` (`TIMESTAMPTZ NOT NULL DEFAULT now()`), set on insert by the default
    and by `WebhookEndpointRepository` to `now()` only when an update changes the stored canonical
    URL (`CASE WHEN url IS DISTINCT FROM ? ...`), and indexes it (`idx_endpoints_url_changed_at`,
    `endpoints (url_changed_at) WHERE deleted_at IS NULL`). `updated_at` keeps its meaning (last
-   write of any kind). Existing rows get the time V15 runs, a constant default that rewrites no
+   write of any kind). Existing rows get the time V16 runs, a constant default that rewrites no
    row: for the first 24 hours every endpoint is inside the lookback once, which also covers URL
-   changes made before V15 and URL changes that an instance of the previous build (which does not
+   changes made before V16 and URL changes that an instance of the previous build (which does not
    set the column) makes during a rolling deployment. Alternatives rejected: leaving rotation and
    re-encryption without an `updated_at` write (changes the API's `updatedAt` meaning and keeps a
    column with two jobs); backfilling from `updated_at` (rewrites every endpoint row inside the
@@ -1372,18 +1373,30 @@ loop for reconciliation: one more scheduler thread for a statement that usually 
 - A delivery whose endpoint's URL changed more than 24 hours ago is not reconciled. That needs
   reconciliation to have been stopped for a day, for example every instance running without the
   dispatcher.
-- Deploying V15 on a populated database follows the deploy runbook
-  (`docs/runbooks/deploy-rollback-rollforward.md`, section C), which records the measured locks:
-  from V14 the migration holds `ACCESS EXCLUSIVE` on `endpoints` and then on `deliveries` until it
-  commits, about 80 ms with 1,000,000 deliveries; after the runbook's out-of-band procedure it takes
-  no lock on either table.
+- One table per migration (PR #26 review 2, issue 1). V15 locks only `deliveries`, V16 only
+  `endpoints`, and Flyway commits each on its own (`spring.flyway.group` is false). The previous
+  build takes the two tables in both orders: a worker starting an attempt locks its delivery row
+  and then reads `endpoints`, and a replay share-locks the `endpoints` row and then the delivery
+  row. A single migration transaction that held one table while waiting for `ACCESS EXCLUSIVE` on
+  the other therefore deadlocks with one of them during a rolling deployment, aborting either the
+  worker's transaction or the migration. `SchemaUpgradeIntegrationTest` reproduced this on
+  PostgreSQL 18.7 for both orders before the split. V15 runs first, so that V16's column default,
+  which starts the 24-hour window covering the previous build's URL changes, is stamped as late as
+  possible.
+- Deploying V15 and V16 on a populated database follows the deploy runbook
+  (`docs/runbooks/deploy-rollback-rollforward.md`, section C), which records the measured locks
+  with 1,000,000 deliveries and 1,000 endpoints:
+  - unaided, V15 holds `ACCESS EXCLUSIVE` on `deliveries` until it commits (about 80 ms, nearly
+    all of it the `VALIDATE` scan);
+  - unaided, V16 holds `ACCESS EXCLUSIVE` on `endpoints` (about 8 ms);
+  - after the runbook's out-of-band procedure, neither takes a lock on either table.
 
 **Rollback.** R4.2 itself needed no migration. Reverting restores frozen URLs; deliveries already
 retargeted keep the customer's current URL, which is safe. Reconciliation is idempotent and can be
 switched off by removing the `reconcileEndpointChanges()` call from the lease-recovery tick. V15
-(R4.2b) is forward-only: the previous build runs against it (it ignores `url_changed_at` and the
-index, and re-applies its own 2,000-byte guards), and the CHECK must not be narrowed again in place;
-the deploy runbook, section C, has the rollback and roll-forward rules.
+and V16 (R4.2b) are forward-only. The previous build runs against both: it re-applies its own
+2,000-byte guards and ignores `url_changed_at` and the index. The CHECK must not be narrowed again
+in place. The deploy runbook, section C, has the rollback and roll-forward rules.
 
 **Verification.** `EndpointLifecycleIntegrationTest` (Spring `EndpointService` on PostgreSQL:
 non-terminal rows retargeted and terminal rows, statuses, leases, budgets and attempts untouched;
@@ -1404,10 +1417,13 @@ gate of reconciliation under custom and generic plans, short and long URLs, afte
 re-encryption: an index scan of `idx_endpoints_url_changed_at` returning only the endpoints whose
 URL changed, no sequential scan of `endpoints` or `deliveries`), `FanoutStoreIntegrationTest` (a
 2,000, 2,001 or 2,048-byte subscriber and another subscriber both get a delivery),
-`SchemaUpgradeIntegrationTest` (V14 to V15 with a queued delivery, the CHECK's exact definition and
-the column added without a rewrite; V15 after the out-of-band procedure rebuilds nothing; a NOT
-VALID swap is only validated; a hand-made CHECK without the `https://` rule is replaced; a column or
-index of V15's name with another shape stops the migration), `EndpointLifecycleIntegrationTest`
+`SchemaUpgradeIntegrationTest` (V14 to V16 with a queued delivery, the CHECK's exact definition and
+the column added without a rewrite; V15 and V16 after the out-of-band procedure rebuild nothing; a
+NOT VALID swap is only validated; a hand-made CHECK without the `https://` rule is replaced; a
+column or index of V16's name with another shape stops V16 after V15 committed; a previous-build
+transaction holding a delivery row, or an endpoint row, while the migrations run commits without a
+deadlock, and so do the migrations), `HarnessContextIntegrationTest` (Flyway runs without a group
+transaction), `EndpointLifecycleIntegrationTest`
 (only a URL change moves `url_changed_at`; a same-URL respelling, a description or enabled change and
 a secret rotation do not), `SigningSecretReencryptionServiceIntegrationTest` (re-encryption moves
 `updated_at` but not `url_changed_at`), `DeliveryDispatcherTest` and

@@ -1,18 +1,34 @@
 package com.hookrelay.migration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
+import com.hookrelay.testsupport.time.Poll;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -20,6 +36,9 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class SchemaUpgradeIntegrationTest {
+
+  /** The highest migration version in db/migration. */
+  private static final int LATEST_VERSION = 16;
 
   @Test
   void upgradesV4WithoutLosingAuditHistoryOrEnablingUnsignedEndpoints() {
@@ -183,7 +202,7 @@ class SchemaUpgradeIntegrationTest {
     assertThat(
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-        .isEqualTo(15);
+        .isEqualTo(LATEST_VERSION);
   }
 
   @Test
@@ -286,7 +305,7 @@ class SchemaUpgradeIntegrationTest {
     assertThat(
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-        .isEqualTo(15);
+        .isEqualTo(LATEST_VERSION);
     // Then: one key may open a cycle on each delivery, but only one cycle per delivery
     String replayCycle =
         """
@@ -440,25 +459,25 @@ class SchemaUpgradeIntegrationTest {
     assertThat(
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-        .isEqualTo(15);
+        .isEqualTo(LATEST_VERSION);
   }
 
   @Test
-  void givenV14SchemaWithV15ProcedureAppliedOutOfBand_whenMigratingToLatest_thenNothingRebuilt() {
+  void givenV14SchemaWithProcedureAppliedOutOfBand_whenMigratingToLatest_thenNothingRebuilt() {
     // Given: a V14 database on which an operator ran the populated-table procedure of the deploy
     // runbook, section C (column, concurrent index build, NOT VALID constraint swap, VALIDATE)
     JdbcTemplate jdbc = v14Database("upgradev15oob");
     runOutOfBandProcedure(jdbc, true);
-    V15Objects before = v15Objects(jdbc);
+    MigratedObjects before = migratedObjects(jdbc);
 
     // When
     Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
 
-    // Then: the migration recognised the column, the index and the validated CHECK by their full
-    // definitions and rebuilt none of them
-    assertThat(v15Objects(jdbc)).isEqualTo(before);
+    // Then: V15 recognised the validated CHECK and V16 the column and the index by their full
+    // definitions, and they rebuilt none of them
+    assertThat(migratedObjects(jdbc)).isEqualTo(before);
     assertThat(before.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
-    assertThat(latestVersion(jdbc)).isEqualTo(15);
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
   }
 
   @Test
@@ -466,14 +485,14 @@ class SchemaUpgradeIntegrationTest {
     // Given: the operator stopped after the NOT VALID swap (procedure step 3 not run)
     JdbcTemplate jdbc = v14Database("v15notvalid");
     runOutOfBandProcedure(jdbc, false);
-    V15Objects before = v15Objects(jdbc);
+    MigratedObjects before = migratedObjects(jdbc);
     assertThat(before.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK + " NOT VALID");
 
     // When
     Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
 
     // Then: the same constraint, now validated
-    V15Objects after = v15Objects(jdbc);
+    MigratedObjects after = migratedObjects(jdbc);
     assertThat(after.constraintOid()).isEqualTo(before.constraintOid());
     assertThat(after.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
   }
@@ -496,21 +515,21 @@ class SchemaUpgradeIntegrationTest {
     Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
 
     // Then: the full V15 definition is in place, so a non-https destination is refused again
-    assertThat(v15Objects(jdbc).constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
-    UUID[] delivery = seedQueuedDelivery(jdbc, "https://8.8.8.8/hook");
+    assertThat(migratedObjects(jdbc).constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/hook");
     assertThatThrownBy(() ->
             jdbc.update(
                 "UPDATE deliveries SET destination_url='http://8.8.8.8/plain' WHERE project_id=? AND id=?",
-                delivery[0],
-                delivery[1]))
+                queued.project(),
+                queued.delivery()))
         .isInstanceOf(DataIntegrityViolationException.class)
         .hasMessageContaining("ck_delivery_destination");
   }
 
   @Test
   void
-      givenIndexOfTheV15NameWithAnotherDefinition_whenMigratingToLatest_thenFailsNamingTheRunbook() {
-    // Given: an index named like V15's on the wrong column
+      givenIndexOfTheV16NameWithAnotherDefinition_whenMigratingToLatest_thenV16FailsNamingTheRunbook() {
+    // Given: an index named like V16's on the wrong column
     JdbcTemplate jdbc = v14Database("v15badindex");
     jdbc.execute(
         "CREATE INDEX idx_endpoints_url_changed_at ON endpoints (updated_at) WHERE deleted_at IS NULL");
@@ -518,14 +537,16 @@ class SchemaUpgradeIntegrationTest {
     // When / Then: the migration stops instead of keeping or silently rebuilding it
     assertThatThrownBy(() -> Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate())
         .hasMessageContaining(
-            "idx_endpoints_url_changed_at exists but is invalid or not the V15 index")
+            "idx_endpoints_url_changed_at exists but is invalid or not the V16 index")
         .hasMessageContaining("deploy-rollback-rollforward.md, section C");
-    assertThat(latestVersion(jdbc)).isEqualTo(14);
+    // Then: V15 committed on its own; only V16 was rolled back
+    assertThat(latestVersion(jdbc)).isEqualTo(15);
+    assertThat(migratedObjects(jdbc).constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
   }
 
   @Test
-  void givenUrlChangedAtColumnOfAnotherType_whenMigratingToLatest_thenFailsNamingTheRunbook() {
-    // Given: a column named like V15's but nullable and without the default
+  void givenUrlChangedAtColumnOfAnotherType_whenMigratingToLatest_thenV16FailsNamingTheRunbook() {
+    // Given: a column named like V16's but nullable and without the default
     JdbcTemplate jdbc = v14Database("v15badcolumn");
     jdbc.execute("ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ");
 
@@ -533,7 +554,113 @@ class SchemaUpgradeIntegrationTest {
     assertThatThrownBy(() -> Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate())
         .hasMessageContaining("endpoints.url_changed_at exists but is not TIMESTAMPTZ NOT NULL")
         .hasMessageContaining("deploy-rollback-rollforward.md, section C");
-    assertThat(latestVersion(jdbc)).isEqualTo(14);
+    // Then: V15 committed on its own; only V16 was rolled back
+    assertThat(latestVersion(jdbc)).isEqualTo(15);
+    assertThat(migratedObjects(jdbc).constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+  }
+
+  // ==================== ROLLING DEPLOYMENT LOCK TESTS ====================
+
+  /**
+   * The two ways a transaction of the previous build touches both tables that the V14 to latest
+   * migrations lock. A worker starting an attempt locks its delivery row and then reads the
+   * endpoint ({@code DeliveryStore.startAttempt}: {@code lockDelivery}, then {@code
+   * endpointActive}); a replay share-locks the endpoint row and then locks the delivery row. The
+   * orders are opposite, so no single migration transaction may lock both tables (PR #26 review 2,
+   * issue 1).
+   */
+  private enum PreviousBuildTransaction {
+    START_ATTEMPT(
+        new TableAccess("SELECT id FROM deliveries WHERE project_id=? AND id=? FOR UPDATE", false),
+        new TableAccess(
+            "SELECT 1 FROM endpoints WHERE project_id=? AND id=? AND enabled AND deleted_at IS NULL",
+            true)),
+    REPLAY(
+        new TableAccess("SELECT id FROM endpoints WHERE project_id=? AND id=? FOR SHARE", true),
+        new TableAccess("SELECT id FROM deliveries WHERE project_id=? AND id=? FOR UPDATE", false));
+
+    private final TableAccess first;
+    private final TableAccess second;
+
+    PreviousBuildTransaction(TableAccess first, TableAccess second) {
+      this.first = first;
+      this.second = second;
+    }
+  }
+
+  /** One statement of {@link PreviousBuildTransaction}, keyed by project and row id. */
+  private record TableAccess(String sql, boolean endpointRow) {
+
+    /** Runs the statement on {@code connection}; returns whether it found the row. */
+    boolean run(Connection connection, QueuedDelivery queued) throws SQLException {
+      try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        statement.setObject(1, queued.project());
+        statement.setObject(2, endpointRow ? queued.endpoint() : queued.delivery());
+        try (ResultSet rows = statement.executeQuery()) {
+          return rows.next();
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(PreviousBuildTransaction.class)
+  void
+      givenPreviousBuildTransactionHoldingItsFirstTable_whenMigratingFromV14_thenBothCommitWithoutDeadlock(
+          PreviousBuildTransaction previous) throws Exception {
+    // Given: a V14 database with a queued delivery, and an open transaction of the previous build
+    // that holds the first of its two tables
+    JdbcTemplate jdbc = v14Database("rolling" + previous.ordinal());
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/rolling");
+    DataSource source = jdbc.getDataSource();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    try (Connection worker = source.getConnection()) {
+      worker.setAutoCommit(false);
+      int workerPid = backendPid(worker);
+      assertThat(previous.first.run(worker, queued)).isTrue();
+
+      // When: the migrations start and wait for that transaction, which then touches its second
+      // table and commits
+      migration = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      Poll.until(
+          Duration.ofSeconds(30),
+          "a migration waiting for the previous build's transaction",
+          () -> blockedBy(jdbc, workerPid));
+      Future<MigrateResult> running = migration;
+
+      // Then: neither side is chosen as a deadlock victim; both commit
+      assertThatCode(
+              () -> {
+                assertThat(previous.second.run(worker, queued)).isTrue();
+                worker.commit();
+              })
+          .as("the previous build's transaction commits")
+          .doesNotThrowAnyException();
+      assertThatCode(() -> running.get(60, TimeUnit.SECONDS))
+          .as("the migrations commit")
+          .doesNotThrowAnyException();
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+  }
+
+  private static int backendPid(Connection connection) throws SQLException {
+    try (PreparedStatement statement = connection.prepareStatement("SELECT pg_backend_pid()");
+        ResultSet rows = statement.executeQuery()) {
+      rows.next();
+      return rows.getInt(1);
+    }
+  }
+
+  /** Whether any backend waits for a lock that the backend {@code pid} holds. */
+  private static boolean blockedBy(JdbcTemplate jdbc, int pid) {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY (pg_blocking_pids(pid)))",
+            Boolean.class,
+            pid));
   }
 
   /**
@@ -544,11 +671,14 @@ class SchemaUpgradeIntegrationTest {
       "CHECK (((destination_url ~~ 'https://%'::text) AND ((octet_length(destination_url) >= 9)"
           + " AND (octet_length(destination_url) <= 2048))))";
 
-  /** The catalog identity of V15's three objects, to prove that a run rebuilt none of them. */
-  private record V15Objects(
+  /**
+   * The catalog identity of the objects V15 (the CHECK) and V16 (the column and the index) create,
+   * to prove that a run rebuilt none of them.
+   */
+  private record MigratedObjects(
       String constraintOid, String constraintDefinition, String indexOid, int columnNumber) {}
 
-  private static V15Objects v15Objects(JdbcTemplate jdbc) {
+  private static MigratedObjects migratedObjects(JdbcTemplate jdbc) {
     return jdbc.queryForObject(
         """
         SELECT c.oid::text AS constraint_oid, pg_get_constraintdef(c.oid) AS definition,
@@ -559,7 +689,7 @@ class SchemaUpgradeIntegrationTest {
         WHERE c.conrelid = 'deliveries'::regclass AND c.conname = 'ck_delivery_destination'
         """,
         (rs, row) ->
-            new V15Objects(
+            new MigratedObjects(
                 rs.getString("constraint_oid"),
                 rs.getString("definition"),
                 rs.getString("index_oid"),
@@ -604,9 +734,9 @@ class SchemaUpgradeIntegrationTest {
 
   /**
    * Seeds an organization, project, endpoint, event and one queued delivery (with its cycle) to
-   * {@code destination}; returns the project and delivery ids.
+   * {@code destination}.
    */
-  private static UUID[] seedQueuedDelivery(JdbcTemplate jdbc, String destination) {
+  private static QueuedDelivery seedQueuedDelivery(JdbcTemplate jdbc, String destination) {
     UUID org = UUID.randomUUID();
     UUID project = UUID.randomUUID();
     UUID endpoint = UUID.randomUUID();
@@ -655,8 +785,11 @@ class SchemaUpgradeIntegrationTest {
               project,
               delivery);
         });
-    return new UUID[] {project, delivery};
+    return new QueuedDelivery(project, endpoint, delivery);
   }
+
+  /** The ids of a delivery seeded by {@link #seedQueuedDelivery}. */
+  private record QueuedDelivery(UUID project, UUID endpoint, UUID delivery) {}
 
   @Test
   void givenLatestSchema_whenSigningSecretFormatWritten_thenDefaultsToOneAndOnlyAcceptsOneOrTwo() {

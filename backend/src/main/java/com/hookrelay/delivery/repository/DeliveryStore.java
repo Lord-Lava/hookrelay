@@ -129,7 +129,7 @@ public class DeliveryStore {
 
   /**
    * How far back {@link #reconcileStaleDestinations(int)} looks for endpoints whose URL changed, by
-   * {@code endpoints.url_changed_at} (V15). A URL change retargets its endpoint's deliveries in its
+   * {@code endpoints.url_changed_at} (V16). A URL change retargets its endpoint's deliveries in its
    * own transaction; the rows it skipped, could not reach or that a concurrent fan-out wrote with
    * the earlier URL are fixed by the next lease-recovery ticks, every 5 s. Twenty-four hours is far
    * beyond that and keeps the sweep's cost proportional to recent URL changes rather than to the
@@ -498,7 +498,7 @@ public class DeliveryStore {
    *
    * <p>The lookback is a server constant written into the SQL text, so that a generic plan can
    * still estimate how few endpoint URLs changed recently and read them through {@code
-   * idx_endpoints_url_changed_at} (V15). Package-private for the EXPLAIN plan test.
+   * idx_endpoints_url_changed_at} (V16). Package-private for the EXPLAIN plan test.
    */
   static final String RECONCILE_STALE_DESTINATIONS =
       """

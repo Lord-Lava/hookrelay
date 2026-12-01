@@ -155,7 +155,7 @@ public class WebhookEndpointRepository {
 
   /**
    * Updates the URL, description and enabled flag. {@code url_changed_at} moves to {@code now()}
-   * only when the stored URL changes (V15): endpoint reconciliation selects endpoints by it
+   * only when the stored URL changes (V16): endpoint reconciliation selects endpoints by it
    * (ADR-019), so an update that keeps the URL, like a secret rotation or re-encryption, must not
    * bring the endpoint back into its lookback.
    */

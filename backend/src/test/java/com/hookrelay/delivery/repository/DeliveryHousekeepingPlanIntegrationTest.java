@@ -36,7 +36,7 @@ import tools.jackson.databind.json.JsonMapper;
  * endpoints in all. Every endpoint was re-encrypted a minute ago (its {@code updated_at} is recent,
  * as after a fleet re-encryption or rotation) and the URL of ten of them changed a minute ago. The
  * gate explains {@link DeliveryStore#RECONCILE_STALE_DESTINATIONS}: exactly the ten endpoints whose
- * URL changed must be read, through {@code idx_endpoints_url_changed_at} (V15, remediation step
+ * URL changed must be read, through {@code idx_endpoints_url_changed_at} (V16, remediation step
  * R4.2b and the PR #26 review, issues 6 and 9), never with a sequential scan, and they must drive
  * index lookups on {@code idx_deliveries_endpoint_active}, so the cost follows recent URL changes
  * and neither the queue depth nor other endpoint writes. The fixture runs with realistic short URLs

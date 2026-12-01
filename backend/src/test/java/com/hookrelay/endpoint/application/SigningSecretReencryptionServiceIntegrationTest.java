@@ -165,7 +165,7 @@ class SigningSecretReencryptionServiceIntegrationTest {
     Report report = reencryption.reencryptPending(100);
 
     // Then: re-encryption is an endpoint write (updated_at), not a URL change, so endpoint
-    // reconciliation keeps ignoring the row (url_changed_at, V15; PR #26 review, issue 9)
+    // reconciliation keeps ignoring the row (url_changed_at, V16; PR #26 review, issue 9)
     assertThat(report).isEqualTo(new Report(1, 1, 0, List.of()));
     assertThat(row(endpointId).updatedAt()).isAfter(SEEDED_AT);
     assertThat(

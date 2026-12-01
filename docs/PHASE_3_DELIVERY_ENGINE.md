@@ -533,7 +533,7 @@ used.
 - **Reconciliation.** Rows the update skipped, rows beyond its bound and rows a racing fan-out wrote
   with the previous URL (its statement read the URL before the update committed) are retargeted by
   endpoint reconciliation on the next lease-recovery tick (section 6). It is driven by
-  `endpoints.url_changed_at` (V15; 24-hour lookback), which only a URL change moves, so its cost
+  `endpoints.url_changed_at` (V16; 24-hour lookback), which only a URL change moves, so its cost
   follows recent URL changes, not the queue depth and not secret rotations or re-encryptions:
   `DeliveryHousekeepingPlanIntegrationTest` requires `idx_endpoints_url_changed_at` to return
   exactly the endpoints whose URL changed (10 of 10,000 just after a fleet re-encryption) and those
@@ -961,9 +961,12 @@ in 28 to 46 s locally, including the container starts.
 - `backend/src/main/resources/db/migration/V14__replay_audit_and_delivery_scoped_replay_keys.sql`
   — per-delivery replay keys, `delivery_replay_audit_events` with composite foreign keys,
   `project_replay_limits` (R4.3)
-- `backend/src/main/resources/db/migration/V15__align_delivery_destination_limit_and_index_endpoint_edits.sql`
-  — `endpoints.url_changed_at` with `idx_endpoints_url_changed_at`, and `ck_delivery_destination`
-  widened to 2,048 bytes (R4.2b; deploy runbook section C)
+- `backend/src/main/resources/db/migration/V15__align_delivery_destination_limit.sql` —
+  `ck_delivery_destination` widened to 2,048 bytes (R4.2b; deploy runbook section C)
+- `backend/src/main/resources/db/migration/V16__add_endpoint_url_change_time.sql` —
+  `endpoints.url_changed_at` with `idx_endpoints_url_changed_at` (R4.2b; deploy runbook section C).
+  It is a separate migration from V15 so that no migration transaction locks both `endpoints` and
+  `deliveries`, which would deadlock with the previous build during a rolling deployment.
 - `backend/src/main/java/com/hookrelay/delivery/api/DeliveryReplayController.java`,
   `ReplayRequest.java`, `ReplayResponse.java` — `POST /v1/deliveries/{deliveryId}/replay`, key and
   body validation, `202`/`200` (R4.3)
