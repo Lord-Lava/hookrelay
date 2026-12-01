@@ -6,7 +6,9 @@ engineering contract is [`AGENTS.md`](../AGENTS.md) section 12; workstation setu
 [`docs/development/local-environment.md`](development/local-environment.md). Design decisions are
 recorded as ADR-014 in [`docs/architecture.md`](architecture.md).
 
-All commands run from `backend/`. `./gradlew check` needs Docker (Testcontainers).
+Gradle commands (`./gradlew ...`) run from `backend/`, where the Wrapper lives. The repository
+checks under `scripts/` (`python3 scripts/...` and `python3 -m unittest discover -s scripts ...`)
+run from the repository root, as in CI. `./gradlew check` needs Docker (Testcontainers).
 
 ## Test layers
 
@@ -244,7 +246,7 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   fails on any difference, on disagreeing copies of one pin (for example two image tags), and on a
   pin that has no `docs/stack-versions.md` row.
 
-CI runs both scripts before Gradle and their unit tests with
+CI runs both scripts from the repository root before Gradle, and their unit tests with
 `python3 -m unittest discover -s scripts -p 'test_*.py'`. Every run uploads the JUnit XML of both
 test tasks as the `junit-xml` artifact (kept 14 days), so test totals in a verification record can
 be checked against the artifact.
