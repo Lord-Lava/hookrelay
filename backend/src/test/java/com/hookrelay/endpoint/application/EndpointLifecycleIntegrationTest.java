@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -56,6 +57,7 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
 
   private static final String OLD_URL = "https://8.8.4.30/lifecycle-old";
   private static final String NEW_URL = "https://8.8.4.31/lifecycle-new";
+  private static final String THIRD_URL = "https://8.8.4.32/lifecycle-third";
   private static final Duration LEASE = Duration.ofSeconds(60);
   private static final String WORKER = "lifecycle-worker";
   private static final String DESCRIPTION = "lifecycle endpoint";
@@ -363,6 +365,97 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
     assertThat(reconciled).isEqualTo(1);
     assertThat(destination(project, held)).isEqualTo(NEW_URL);
     assertThat(deliveryStore.reconcileStaleDestinations(500)).isZero();
+  }
+
+  @Test
+  void
+      givenReconciliationReadTheEndpointUrl_whenPatchCommitsANewerUrlMeanwhile_thenDeliveryEndsAtTheNewestUrl()
+          throws Exception {
+    // Given: a delivery stale at the old URL; its endpoint was edited to NEW_URL without
+    // retargeting it (as a racing fan-out leaves a row)
+    UUID project = seedProject();
+    UUID endpoint = createEndpoint(project, OLD_URL);
+    UUID stale = fanOut(project, endpoint);
+    jdbc.update(
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        NEW_URL,
+        project,
+        endpoint);
+    CountDownLatch reconciled = new CountDownLatch(1);
+    CountDownLatch commitReconciliation = new CountDownLatch(1);
+    ExecutorService sessions =
+        Executors.newFixedThreadPool(2, Thread.ofPlatform().daemon().factory());
+    Future<Integer> reconciliation = null;
+    Future<WebhookEndpoint> patch = null;
+    try {
+      // When: a reconciliation statement has read NEW_URL and holds its row locks, uncommitted ...
+      reconciliation =
+          sessions.submit(() ->
+              transactions.execute(status -> {
+                int rows = deliveryStore.reconcileStaleDestinations(500);
+                reconciled.countDown();
+                awaitLatch(commitReconciliation);
+                return rows;
+              }));
+      assertThat(reconciled.await(5, TimeUnit.SECONDS)).as("reconciliation ran").isTrue();
+      // ... a PATCH to a third URL runs, and reconciliation commits only once the PATCH has either
+      // finished or is waiting for a lock that reconciliation holds
+      patch =
+          sessions.submit(
+              () -> endpointService.updateEndpoint(endpoint, project, THIRD_URL, null, null));
+      Future<WebhookEndpoint> runningPatch = patch;
+      Poll.until(
+          Duration.ofSeconds(5),
+          "PATCH finished or waits for a lock",
+          () -> runningPatch.isDone() || lockWaiters() > 0);
+      commitReconciliation.countDown();
+
+      // Then: reconciliation committed its batch and the PATCH completed; the delivery carries the
+      // newest URL, never the superseded NEW_URL that reconciliation had read
+      assertThat(reconciliation.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+      assertThat(patch.get(5, TimeUnit.SECONDS).url()).isEqualTo(THIRD_URL);
+    } finally {
+      commitReconciliation.countDown();
+      shutdownBounded(sessions, reconciliation, patch);
+    }
+    assertThat(endpointService.getEndpoint(endpoint, project).url()).isEqualTo(THIRD_URL);
+    assertThat(destination(project, stale)).isEqualTo(THIRD_URL);
+    assertThat(deliveryStore.reconcileStaleDestinations(500)).isZero();
+  }
+
+  @Test
+  void givenEndpointRowHeldByAnEndpointMutation_whenReconcile_thenItsRowsSkippedWithoutWaiting()
+      throws Exception {
+    // Given: a stale delivery; another session holds the endpoint row FOR UPDATE, as a PATCH,
+    // disable, deletion or secret rotation does until it commits
+    UUID project = seedProject();
+    UUID endpoint = createEndpoint(project, OLD_URL);
+    UUID stale = fanOut(project, endpoint);
+    jdbc.update(
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        NEW_URL,
+        project,
+        endpoint);
+    try (Connection holder = dataSource.getConnection()) {
+      holder.setAutoCommit(false);
+      lockRow(
+          holder,
+          "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR UPDATE",
+          project,
+          endpoint);
+
+      // When: reconciliation must not wait for the mutation, nor write a URL it may supersede
+      int whileHeld =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(2), () -> deliveryStore.reconcileStaleDestinations(500));
+
+      // Then: the endpoint's rows were skipped; the next tick after the commit reconciles them
+      assertThat(whileHeld).isZero();
+      assertThat(destination(project, stale)).isEqualTo(OLD_URL);
+      holder.commit();
+    }
+    assertThat(deliveryStore.reconcileStaleDestinations(500)).isEqualTo(1);
+    assertThat(destination(project, stale)).isEqualTo(NEW_URL);
   }
 
   @Test
@@ -826,6 +919,43 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
           AND c.relname IN ('endpoint_dispatch_controls','endpoints','deliveries')
         """,
         String.class);
+  }
+
+  /** Backends of this test's database that wait for a lock (heavyweight or row lock). */
+  private int lockWaiters() {
+    return jdbc.queryForObject(
+        """
+        SELECT count(*) FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'
+        """,
+        Integer.class);
+  }
+
+  /** Waits at most 10 s for {@code latch}; a session thread never blocks forever. */
+  private static void awaitLatch(CountDownLatch latch) {
+    try {
+      if (!latch.await(10, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("latch not released within 10 s");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while waiting", e);
+    }
+  }
+
+  /**
+   * Cancels unfinished session tasks and stops the executor within 5 s, so a failed assertion
+   * cannot leave the test waiting on a blocked session (ExecutorService.close() would wait).
+   */
+  private static void shutdownBounded(ExecutorService executor, Future<?>... tasks)
+      throws InterruptedException {
+    for (Future<?> task : tasks) {
+      if (task != null) task.cancel(true);
+    }
+    executor.shutdownNow();
+    assertThat(executor.awaitTermination(5, TimeUnit.SECONDS))
+        .as("session threads stopped")
+        .isTrue();
   }
 
   /** Runs a {@code FOR UPDATE} of one row in {@code session}'s open transaction. */

@@ -70,12 +70,15 @@ import org.springframework.transaction.support.TransactionTemplate;
  * other single-row mutation locks exactly one {@code deliveries} row ({@code FOR UPDATE}), checks
  * its fences in Java against the database clock and then writes that delivery's attempt and cycle
  * rows; endpoint state is read without a lock. Housekeeping batches lock their delivery rows with
- * {@code SKIP LOCKED} and then write those rows' attempts and cycles. An endpoint URL change or
- * deletion waits for its endpoint's control row, then for the {@code endpoints} row (its caller's
- * lock), and then locks delivery rows with {@code SKIP LOCKED}, so it never waits for a worker. A
- * replay locks the delivery's {@code endpoints} row {@code FOR SHARE}, then the delivery row {@code
- * FOR UPDATE}, and then inserts the new cycle and the audit row; it never takes a control row. No
- * method reads or writes the deprecated {@code project_dispatch_controls} table.
+ * {@code SKIP LOCKED} and then write those rows' attempts and cycles; endpoint reconciliation also
+ * share-locks each selected row's {@code endpoints} row with {@code SKIP LOCKED} in the same
+ * statement, so it never waits and never writes a URL that a concurrent edit superseded. An
+ * endpoint URL change or deletion waits for its endpoint's control row, then for the {@code
+ * endpoints} row (its caller's lock), and then locks delivery rows with {@code SKIP LOCKED}, so it
+ * never waits for a worker. A replay locks the delivery's {@code endpoints} row {@code FOR SHARE},
+ * then the delivery row {@code FOR UPDATE}, and then inserts the new cycle and the audit row; it
+ * never takes a control row. No method reads or writes the deprecated {@code
+ * project_dispatch_controls} table.
  *
  * <p>Endpoint lifecycle (ADR-019). {@code destination_url} is the URL the delivery's current cycle
  * is sent to. An endpoint URL change locks the endpoint's control row ({@link
@@ -465,11 +468,22 @@ public class DeliveryStore {
    * Reconciliation of stale destinations, one batch; its one parameter is the batch size. Driven
    * from the endpoints edited within {@link #RECONCILE_LOOKBACK} ({@code updated_at}, compared with
    * the stable {@code statement_timestamp()}), it locks up to the batch size of their non-terminal
-   * deliveries whose {@code destination_url} differs from the endpoint's current URL, skipping rows
-   * another transaction holds, and copies the endpoint's URL. Deleted endpoints and terminal rows
-   * are never touched; the endpoint row is read, not locked, so the lock footprint is delivery rows
-   * only (ADR-017). The lookback is a server constant written into the SQL text, so that a generic
-   * plan can still estimate how few endpoints were edited recently and read them through {@code
+   * deliveries whose {@code destination_url} differs from the endpoint's current URL and copies the
+   * endpoint's URL. Deleted endpoints and terminal rows are never touched.
+   *
+   * <p>Never a superseded URL (ADR-019, CodeRabbit PR #26 M1). Each selected row also locks its
+   * endpoint row {@code FOR SHARE}; both locks are {@code SKIP LOCKED}. An endpoint mutation holds
+   * its {@code endpoints} row {@code FOR UPDATE} until it commits, so while a URL change is in
+   * flight its endpoint's rows are skipped (the change retargets them, or the next tick does). A
+   * URL change that commits after this statement's snapshot is seen through PostgreSQL's re-check
+   * of the locked row's newest version, so the newer URL is written. A URL change that arrives
+   * while the statement holds the share lock waits for it (milliseconds), then retargets the row
+   * this statement wrote. The statement itself never waits, so it cannot take part in a deadlock
+   * even though it locks {@code deliveries} and {@code endpoints} rows in one step; replay's {@code
+   * FOR SHARE} and fan-out's foreign-key {@code FOR KEY SHARE} on the endpoint row do not conflict.
+   *
+   * <p>The lookback is a server constant written into the SQL text, so that a generic plan can
+   * still estimate how few endpoints were edited recently and read them through {@code
    * idx_endpoints_updated_at} (V15). Package-private for the EXPLAIN plan test.
    */
   static final String RECONCILE_STALE_DESTINATIONS =
@@ -485,6 +499,7 @@ public class DeliveryStore {
         ORDER BY d.id
         LIMIT ?
         FOR UPDATE OF d SKIP LOCKED
+        FOR SHARE OF e SKIP LOCKED
       )
       UPDATE deliveries d SET destination_url = batch.url, updated_at = clock_timestamp()
       FROM batch
@@ -1360,9 +1375,11 @@ public class DeliveryStore {
    * Reconciles one batch of stale destinations (ADR-019), fleet-wide, in one statement: at most
    * {@code batch} {@code PENDING}, {@code RETRY_SCHEDULED} or {@code IN_PROGRESS} deliveries of
    * nondeleted endpoints edited within the last {@link #RECONCILE_LOOKBACK} whose {@code
-   * destination_url} differs from the endpoint's URL get that URL. Rows another transaction holds
-   * are skipped without waiting. Covers a fan-out whose snapshot predates a committed URL change,
-   * rows a URL change skipped under {@code SKIP LOCKED}, and rows beyond its per-request bound.
+   * destination_url} differs from the endpoint's URL get that URL. Delivery rows another
+   * transaction holds, and every row of an endpoint whose {@code endpoints} row an endpoint
+   * mutation holds, are skipped without waiting, so a URL is never written after a newer one
+   * committed. Covers a fan-out whose snapshot predates a committed URL change, rows a URL change
+   * skipped under {@code SKIP LOCKED}, and rows beyond its per-request bound.
    *
    * @param batch most rows to retarget, 1 to {@value #MAX_HOUSEKEEPING_BATCH}
    * @return the number of deliveries retargeted; fewer than {@code batch} means no further unlocked

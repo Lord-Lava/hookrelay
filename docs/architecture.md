@@ -800,6 +800,7 @@ the order `endpoint_dispatch_controls` (ascending `endpoint_id`) → `endpoints`
 | Claim (dispatcher, R3.2) | control rows by `endpoint_id` (`SKIP LOCKED`) → delivery rows (UPDATE) | never waits on a control row; never locks an `endpoints` row; may wait briefly on a delivery row held by a worker or housekeeping transaction, which never waits on a control row |
 | Worker mutations (`startAttempt`, `finishAttempt`, `releasePreflightFailure`, `releaseClaim`, `recoverExpired`) and `expireHorizon`, `cancel` | one delivery row → its attempts → its cycle | one delivery subtree, so two such transactions cannot form a cycle |
 | Housekeeping batches (R3.3) | delivery rows through a `FOR UPDATE SKIP LOCKED` subselect → attempts → cycles | skips rows that workers hold; never waits |
+| Endpoint reconciliation (R4.2, amended after the PR #26 review) | in one statement: delivery rows `FOR UPDATE SKIP LOCKED` and their `endpoints` rows `FOR SHARE SKIP LOCKED` | never waits, so it cannot close a cycle; skips every row of an endpoint that an endpoint mutation holds; replay and fan-out's foreign-key checks share the endpoint row with it |
 | Fan-out (`FanoutStore.create*`) | event row (`FOR UPDATE`) → inserts only: control rows (`ON CONFLICT DO NOTHING`, `endpoint_id` order), deliveries, cycles, `event_fanouts` | locks no existing delivery or control row |
 | Control-row self-heal (`ensureControlRows`) | inserts only, `endpoint_id` order | same order as fan-out, so two first-time inserts of the same rows cannot deadlock |
 | Replay (R4.3, ADR-020) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) → inserts: the new cycle, the audit row | never claims a delivery and never locks a control row; endpoint mutations that lock the `endpoints` row `FOR UPDATE` (disable, URL change, R4.4 delete) wait for it, and it waits for them |
@@ -819,8 +820,10 @@ CONFLICT DO NOTHING` when the endpoint has none), the `endpoints` row `FOR UPDAT
 rows in batches of at most 500 with `SKIP LOCKED`, so it waits only for a claim or another
 endpoint mutation and never for a worker. `EndpointLifecycleIntegrationTest` races it against
 claims without a deadlock. Endpoint reconciliation runs in the lease-recovery tick and locks
-delivery rows with `SKIP LOCKED` only, reading `endpoints` without a lock, like the other
-housekeeping batches.
+delivery rows with `SKIP LOCKED`. As first implemented it read `endpoints` without a lock, like the
+other housekeeping batches, and could then commit a URL that a concurrent edit had superseded
+(CodeRabbit PR #26 M1); it now also share-locks the endpoint rows it reads, with `SKIP LOCKED` (see
+ADR-019, decision 5, and the table row above).
 
 **Amendment (remediation step R4.4, see ADR-019).** Endpoint deletion implements the same row: the
 control row, the `endpoints` row, the soft delete, then the queued delivery rows in batches of at
@@ -1182,9 +1185,21 @@ check that they ran inside a transaction (L-23).
    worker holds at that moment is skipped, never waited for.
 5. **Reconciliation.** `DeliveryStore.reconcileStaleDestinations` gives every non-terminal delivery
    of a nondeleted endpoint edited in the last 24 hours (`endpoints.updated_at`) its endpoint's
-   current URL when the two differ, skipping locked rows; it locks delivery rows only. It covers a
-   fan-out whose statement read the old URL before the update committed (its rows were invisible
-   to the update), rows the update skipped, and rows beyond its bound. The non-scheduled
+   current URL when the two differ, skipping locked rows. It covers a fan-out whose statement read
+   the old URL before the update committed (its rows were invisible to the update), rows the
+   update skipped, and rows beyond its bound. It never writes a URL that a concurrent edit has
+   superseded (CodeRabbit PR #26 M1, reproduced on PostgreSQL 18.7 before the fix: a statement
+   that had read URL B locked the delivery row, a URL change to C skipped that row and committed,
+   and the statement then committed B). The statement therefore locks each selected delivery row
+   `FOR UPDATE` and its `endpoints` row `FOR SHARE`, both `SKIP LOCKED`: while an endpoint mutation
+   holds the endpoint row `FOR UPDATE`, the endpoint's rows are skipped for this tick; a URL change
+   that committed after the statement's snapshot is seen through PostgreSQL's re-check of the newest
+   row version, so the newer URL is written; a URL change that arrives while the statement holds
+   the share lock waits for it (milliseconds) and then retargets the row. Because the statement
+   never waits it cannot be part of a deadlock, even though it locks `deliveries` and `endpoints`
+   rows in one step. Replay (`FOR SHARE`) and fan-out's foreign-key check (`FOR KEY SHARE`) do not
+   conflict with it; a description-only PATCH, a disable or a secret rotation makes it skip that
+   endpoint for one tick. The non-scheduled
    `DeliveryDispatcher.reconcileEndpointChanges()` runs it at the end of every lease-recovery tick
    (every `recovery-interval`, 5 s) in the housekeeping batches (`housekeeping-batch-size` x
    `max-batches-per-tick`, 500 x 20 by default); no fifth scheduled loop is added and
@@ -1226,7 +1241,8 @@ loop for reconciliation: one more scheduler thread for a statement that usually 
   (at most one lease-recovery tick, 5 s by default, on an instance with the dispatcher enabled), a
   delivery that was locked during the update or created by a racing fan-out can still be claimed
   with the previous URL; that previous URL was validated when it was set, and the transport
-  validates every destination again at send time.
+  validates every destination again at send time. Reconciliation itself never writes a superseded
+  URL (decision 5).
 - Every URL an endpoint accepts fits `destination_url` (remediation step R4.2b, V15). Until V15,
   `ck_delivery_destination` (V10) admitted 2,000 bytes while the API accepts 2,048 canonical bytes
   (R2.4): a URL change or reconciliation to a 2,001 to 2,048-byte URL was skipped with a WARN, a
@@ -1254,7 +1270,9 @@ non-terminal rows retargeted and terminal rows, statuses, leases, budgets and at
 the other tenant's rows and a foreign project's id untouched; canonical URL stored; same URL in
 another spelling writes nothing; only a
 URL change locks the control row, and while the PATCH waits for the endpoint row a claim skips the
-endpoint; a worker-held row is skipped within 2 s and reconciled afterwards; PATCH and claim racing
+endpoint; a worker-held row is skipped within 2 s and reconciled afterwards; a PATCH that commits
+a newer URL while a reconciliation statement holds its locks ends with the newest URL, and an
+endpoint row held by a mutation makes reconciliation skip it within 2 s; PATCH and claim racing
 on four threads for 10 rounds without a deadlock; 1,200 rows in three statements of 200, 500 and
 500 rows; disabled expiry through `disableEndpoint` and `PATCH enabled=false`; budgets unchanged
 across re-enable; `listDue` excludes the disabled endpoint), `DeliveryStoreIntegrationTest`

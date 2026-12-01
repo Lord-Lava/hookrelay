@@ -1435,7 +1435,10 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   @ParameterizedTest
-  @EnumSource(Mutation.class)
+  @EnumSource(
+      value = Mutation.class,
+      mode = EnumSource.Mode.EXCLUDE,
+      names = "RECONCILE_STALE_DESTINATIONS_BATCH")
   void givenWorkerMutationInTransaction_whenInspectingPgLocks_thenNoControlOrEndpointRelationLocked(
       Mutation mutation) {
     // Given
@@ -1455,6 +1458,36 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
           assertThat(lock.get("relname")).isEqualTo("endpoints");
           assertThat(lock.get("mode")).isEqualTo("AccessShareLock");
         });
+  }
+
+  @Test
+  void
+      givenReconcileBatchInTransaction_whenInspectingPgLocks_thenEndpointRowsShareLockedAndNoControlTableTouched() {
+    // Given
+    Runnable call = prepare(Mutation.RECONCILE_STALE_DESTINATIONS_BATCH);
+
+    // When: the batch joins an outer transaction, so its locks are still held when read and probed
+    Map<String, Boolean> probes = new HashMap<>();
+    List<Map<String, Object>> locks =
+        tx.execute(status -> {
+          call.run();
+          for (String strength : List.of("FOR KEY SHARE", "FOR SHARE", "FOR NO KEY UPDATE")) {
+            probes.put(strength, endpointRowLockableByAnotherSession(strength));
+          }
+          return heldLocks();
+        });
+
+    // Then: the endpoint row is share-locked (FOR SHARE ... SKIP LOCKED, CodeRabbit PR #26 M1): an
+    // endpoint mutation cannot commit a newer URL under it, while replay (FOR SHARE) and fan-out's
+    // foreign-key check (FOR KEY SHARE) proceed; no control table is touched
+    assertThat(locks)
+        .extracting(lock -> lock.get("relname") + ":" + lock.get("mode"))
+        .containsExactly("endpoints:RowShareLock");
+    assertThat(probes)
+        .containsEntry("FOR KEY SHARE", true)
+        .containsEntry("FOR SHARE", true)
+        .containsEntry("FOR NO KEY UPDATE", false);
+    assertThat(endpointRowLockableByAnotherSession("FOR UPDATE")).isTrue();
   }
 
   @Test
@@ -3299,6 +3332,26 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
             Integer.class,
             projectId,
             endpointId)
+        == 1;
+  }
+
+  /**
+   * Whether a separate session could take {@code strength} on the endpoint row of {@link #project}
+   * now ({@code SKIP LOCKED}, so the probe never waits); its lock ends with its auto-committed
+   * statement. {@code strength} is one of the four PostgreSQL row-lock clauses, never input.
+   */
+  private boolean endpointRowLockableByAnotherSession(String strength) {
+    JdbcTemplate otherSession =
+        new JdbcTemplate(
+            new DriverManagerDataSource(
+                source.getUrl(), source.getUsername(), source.getPassword()));
+    return otherSession.queryForObject(
+            "SELECT count(*) FROM (SELECT 1 FROM endpoints WHERE project_id=? AND id=? "
+                + strength
+                + " SKIP LOCKED) probe",
+            Integer.class,
+            project,
+            endpoint)
         == 1;
   }
 
