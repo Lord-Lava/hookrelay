@@ -38,6 +38,12 @@ WORKFLOW = """jobs:
       - with:
           key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}
 """
+NIGHTLY_WORKFLOW = """jobs:
+  bench:
+    steps:
+      - with:
+          java-version: '25.0.5+8'
+"""
 STACK_ROWS = {
     'Java': 'Eclipse Temurin 25.0.5+8 (LTS)',
     'Spring Boot': '4.1.2',
@@ -82,6 +88,7 @@ class CheckStackVersionsTest(unittest.TestCase):
             'backend/Dockerfile': 'FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n'
                                   'FROM eclipse-temurin:25.0.5_8-jre-noble\n',
             '.github/workflows/verify.yml': WORKFLOW,
+            '.github/workflows/nightly.yml': NIGHTLY_WORKFLOW,
             'scripts/scan-containers.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
                                   '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
@@ -189,6 +196,18 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(failures))
         self.assertIn('Java: machine sources disagree', failures[0])
+
+    def test_given_nightly_workflow_java_differs_when_compared_then_fails(self):
+        # Given: the benchmark workflow (remediation step R5.4) pins an older JDK than the build
+        self.write({'.github/workflows/nightly.yml': ("'25.0.5+8'", "'25.0.4+7'")})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('Java: machine sources disagree', failures[0])
+        self.assertIn('.github/workflows/nightly.yml', failures[0])
 
     # ==================== COMPLETENESS TESTS ====================
 

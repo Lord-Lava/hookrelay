@@ -12,8 +12,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * Checks the execution invariants against PostgreSQL every {@value #INTERVAL_MILLIS} ms on its own
- * thread while a scenario runs, and once more when it is closed (remediation step R3.5).
+ * Checks the execution invariants against PostgreSQL every {@value #INTERVAL_MILLIS} ms (or a
+ * caller-chosen interval) on its own thread while a scenario runs, and once more when it is closed
+ * (remediation step R3.5).
  *
  * <ul>
  *   <li>INV-1 per-endpoint exclusion: no endpoint has more than one {@code IN_PROGRESS} delivery.
@@ -85,6 +86,7 @@ final class InvariantSampler implements AutoCloseable {
 
   private final JdbcTemplate jdbc;
   private final Map<String, Integer> poolByOwner;
+  private final long intervalMillis;
   private final Map<String, Integer> maxInFlightByOwner = new ConcurrentHashMap<>();
   private final AtomicInteger samples = new AtomicInteger();
   private final AtomicInteger maxWorkerSaturatedRows = new AtomicInteger();
@@ -92,9 +94,13 @@ final class InvariantSampler implements AutoCloseable {
   private final CountDownLatch stopped = new CountDownLatch(1);
   private final Thread thread;
 
-  private InvariantSampler(JdbcTemplate jdbc, Map<String, Integer> poolByOwner) {
+  private InvariantSampler(JdbcTemplate jdbc, Map<String, Integer> poolByOwner, Duration interval) {
+    if (interval.isNegative() || interval.isZero()) {
+      throw new IllegalArgumentException("Sampling interval must be positive");
+    }
     this.jdbc = jdbc;
     this.poolByOwner = Map.copyOf(poolByOwner);
+    this.intervalMillis = interval.toMillis();
     Integer present = jdbc.queryForObject(INV4_CONSTRAINTS_PRESENT, Integer.class);
     if (present == null || present != 4) {
       throw new AssertionError(
@@ -112,7 +118,18 @@ final class InvariantSampler implements AutoCloseable {
    * @param poolByOwner each registered lease owner (instance id) and its worker pool size
    */
   static InvariantSampler start(JdbcTemplate jdbc, Map<String, Integer> poolByOwner) {
-    return new InvariantSampler(jdbc, poolByOwner);
+    return start(jdbc, poolByOwner, Duration.ofMillis(INTERVAL_MILLIS));
+  }
+
+  /**
+   * Starts sampling every {@code interval} instead of every {@value #INTERVAL_MILLIS} ms. The R5.4
+   * capacity benchmarks use a coarser interval so the sampler's own queries do not load the
+   * database they measure; the invariants checked are the same, and {@link #close()} still checks
+   * the end state.
+   */
+  static InvariantSampler start(
+      JdbcTemplate jdbc, Map<String, Integer> poolByOwner, Duration interval) {
+    return new InvariantSampler(jdbc, poolByOwner, interval);
   }
 
   /** Largest {@code IN_PROGRESS} count observed for {@code owner}, 0 if never seen. */
@@ -163,7 +180,7 @@ final class InvariantSampler implements AutoCloseable {
     try {
       do {
         sample();
-      } while (violation.get() == null && !stopped.await(INTERVAL_MILLIS, TimeUnit.MILLISECONDS));
+      } while (violation.get() == null && !stopped.await(intervalMillis, TimeUnit.MILLISECONDS));
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
     }

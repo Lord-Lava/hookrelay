@@ -192,10 +192,10 @@ tasks.withType<Test>().configureEach {
 }
 
 tasks.test {
-    description = "Runs the unit and integration tests, excluding the e2e-tagged tests."
+    description = "Runs the unit and integration tests, excluding the e2e- and bench-tagged tests."
     extra["minimumTestCount"] = 250
     useJUnitPlatform {
-        excludeTags("e2e")
+        excludeTags("e2e", "bench")
     }
 }
 
@@ -209,6 +209,33 @@ val e2eTest = tasks.register<Test>("e2eTest") {
         includeTags("e2e")
     }
     shouldRunAfter(tasks.test)
+}
+
+// Capacity benchmarks (remediation step R5.4, docs/capacity/README.md). Never part of check: the
+// timings depend on the machine, so only the nightly workflow and manual runs execute them. Each
+// benchmark writes one JSON result into build/reports/bench; the floors they assert are lenient by
+// design and every target is PROPOSED until the maintainer approves it.
+val benchReportDirectory = layout.buildDirectory.dir("reports/bench")
+tasks.register<Test>("bench") {
+    description = "Runs the bench-tagged capacity benchmarks (Docker required; never part of check)."
+    group = "verification"
+    extra["minimumTestCount"] = 9
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform {
+        includeTags("bench")
+    }
+    // A fixed heap instead of Gradle's 512 MiB test default, so collection pressure in the
+    // benchmark JVM (engine, TLS receiver and recorded requests) does not shape the numbers.
+    maxHeapSize = "2g"
+    // The benchmarks seed with the same SQL files as the manual procedure.
+    inputs.dir(rootProject.file("../scripts/bench/sql"))
+    systemProperty("hookrelay.bench.report-dir", benchReportDirectory.get().asFile.absolutePath)
+    reports.html.outputLocation = benchReportDirectory.map { it.dir("junit-html") }
+    outputs.dir(benchReportDirectory)
+    // A measurement is never up to date: rerun it even when no input changed.
+    outputs.upToDateWhen { false }
+    shouldRunAfter(tasks.test, e2eTest)
 }
 
 val verifyImportHygiene = tasks.register("verifyImportHygiene") {

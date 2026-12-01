@@ -1,0 +1,47 @@
+name: Nightly
+# Scheduled and manually dispatched jobs only; never on push or pull_request. Remediation step R8.5
+# adds its backup-restore drill here (ruling X-16 placed the benchmark job in this file).
+on:
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nightly-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  bench:
+    # Capacity benchmarks (remediation step R5.4, docs/capacity/README.md): outbox drain, claim plan
+    # at 300,000 rows, dispatch throughput and slow-tenant isolation against Testcontainers. Shared
+    # runners make the timings noisy, so only lenient floors fail the job; every target in the
+    # result files is PROPOSED until the maintainer approves it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.1-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Run the capacity benchmarks
+        working-directory: backend
+        run: |
+          ./gradlew --no-daemon --version
+          ./gradlew --no-daemon bench
+      - name: Upload benchmark results and JUnit XML
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-reports
+          path: |
+            backend/build/reports/bench/
+            backend/build/test-results/bench/
+          retention-days: 30

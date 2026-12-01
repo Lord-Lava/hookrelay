@@ -226,12 +226,21 @@ Gradle task runs them:
 
 | Task | Runs | Floor |
 |---|---|---|
-| `./gradlew test` | every test except `@Tag(Tags.E2E)` (the fast loop) | at least 250 tests |
+| `./gradlew test` | every test except `@Tag(Tags.E2E)` and `@Tag(Tags.BENCH)` (the fast loop) | at least 250 tests |
 | `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 19 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
+| `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 9 tests |
 
 `./gradlew test` alone does not run the end-to-end suite. Run `./gradlew check` before you report
 a change as verified.
+
+`Tags.BENCH` (`"bench"`) marks the capacity benchmarks of remediation step R5.4
+(`com.hookrelay.bench.*Benchmark` and `DispatchThroughputBenchmark`, which reuses the execution
+suite's `EngineInstance`). Their timings depend on the machine, so `check` excludes them; the
+`bench` task runs them on demand and in the nightly workflow, writes one JSON result per benchmark
+to `backend/build/reports/bench/` and is never up to date. The procedure and the PROPOSED targets
+are in [`docs/capacity/README.md`](capacity/README.md). The harness's own unit tests
+(`BenchmarkSupportTest`, `BenchSqlTest`, `ExplainClaimScriptTest`) are untagged and run in `test`.
 
 ## CI gates
 
@@ -241,8 +250,9 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 19). A task that ran fewer tests fails with
-  `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not exact counts.
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 19, `bench` 9). A task that ran fewer tests
+  fails with `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not
+  exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
   `./gradlew test --tests 'com.hookrelay.delivery.*'`) waives only the floor for that task; the
   skipped-test gate still applies. The waiver reads the task's own `--tests` filter after Gradle has
