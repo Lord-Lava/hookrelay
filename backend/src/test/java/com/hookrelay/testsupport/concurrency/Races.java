@@ -18,12 +18,24 @@ import java.util.concurrent.TimeoutException;
  * <p>A {@link CyclicBarrier} sized to the thread count holds every racer until all of them are
  * ready, so no racer starts before the others are at the gate. Each racer's result is collected
  * with a {@value #TIMEOUT_SECONDS}-second bound.
+ *
+ * <p>Teardown is bounded as well: whatever the outcome, unfinished racers are cancelled with an
+ * interrupt, the pool is shut down with {@link ExecutorService#shutdownNow()} and its termination
+ * awaited for at most {@value #TERMINATION_SECONDS} seconds. A racer that survives that (for
+ * example one blocked in a socket read, which an interrupt does not wake) is reported, never waited
+ * for: as an {@link IllegalStateException} suppressed by the race's own failure, or thrown when the
+ * race itself succeeded. The racer threads are daemon threads, so such a racer cannot keep the test
+ * JVM alive either. {@link ExecutorService#close()} would instead wait for every racer without a
+ * bound, so a hung racer would turn a 20-second failure into a hung build.
  */
 public final class Races {
 
   public static final long TIMEOUT_SECONDS = 20;
 
+  static final long TERMINATION_SECONDS = 5;
+
   private static final Duration TIMEOUT = Duration.ofSeconds(TIMEOUT_SECONDS);
+  private static final Duration TERMINATION_BOUND = Duration.ofSeconds(TERMINATION_SECONDS);
 
   private Races() {}
 
@@ -33,12 +45,33 @@ public final class Races {
    */
   public static <T> List<T> race(int threads, Callable<T> operation)
       throws InterruptedException, ExecutionException, TimeoutException {
+    return race(threads, operation, TIMEOUT, TERMINATION_BOUND);
+  }
+
+  /**
+   * {@link #race(int, Callable)} with explicit bounds, for the tests of this class: {@code timeout}
+   * bounds the start gate and each result, {@code terminationBound} the teardown.
+   */
+  static <T> List<T> race(
+      int threads, Callable<T> operation, Duration timeout, Duration terminationBound)
+      throws InterruptedException, ExecutionException, TimeoutException {
     requireRacers(threads);
+    ExecutorService executor = newRacerPool(threads);
+    List<Future<T>> futures = submit(executor, threads, operation, timeout);
     List<T> results = new ArrayList<>(threads);
-    try (ExecutorService executor = Executors.newFixedThreadPool(threads)) {
-      for (Future<T> future : submit(executor, threads, operation)) {
-        results.add(future.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+    try {
+      for (Future<T> future : futures) {
+        results.add(future.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
       }
+    } catch (Throwable failure) {
+      // Rethrown unchanged once the racers are stopped; only the teardown outcome is added.
+      if (!stop(executor, futures, terminationBound)) {
+        failure.addSuppressed(stillRunning(terminationBound));
+      }
+      throw failure;
+    }
+    if (!stop(executor, futures, terminationBound)) {
+      throw stillRunning(terminationBound);
     }
     return results;
   }
@@ -50,33 +83,82 @@ public final class Races {
    */
   public static <T> List<Outcome<T>> raceOutcomes(int threads, Callable<T> operation)
       throws InterruptedException, TimeoutException {
+    return raceOutcomes(threads, operation, TIMEOUT, TERMINATION_BOUND);
+  }
+
+  /**
+   * {@link #raceOutcomes(int, Callable)} with explicit bounds, for the tests of this class: {@code
+   * timeout} bounds the start gate and each result, {@code terminationBound} the teardown.
+   */
+  static <T> List<Outcome<T>> raceOutcomes(
+      int threads, Callable<T> operation, Duration timeout, Duration terminationBound)
+      throws InterruptedException, TimeoutException {
     requireRacers(threads);
+    ExecutorService executor = newRacerPool(threads);
+    List<Future<T>> futures = submit(executor, threads, operation, timeout);
     List<Outcome<T>> outcomes = new ArrayList<>(threads);
-    try (ExecutorService executor = Executors.newFixedThreadPool(threads)) {
-      for (Future<T> future : submit(executor, threads, operation)) {
+    try {
+      for (Future<T> future : futures) {
         try {
           outcomes.add(
-              new Outcome.Success<>(future.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)));
+              new Outcome.Success<>(future.get(timeout.toMillis(), TimeUnit.MILLISECONDS)));
         } catch (ExecutionException exception) {
           outcomes.add(new Outcome.Failure<>(exception.getCause()));
         }
       }
+    } catch (Throwable failure) {
+      // Rethrown unchanged once the racers are stopped; only the teardown outcome is added.
+      if (!stop(executor, futures, terminationBound)) {
+        failure.addSuppressed(stillRunning(terminationBound));
+      }
+      throw failure;
+    }
+    if (!stop(executor, futures, terminationBound)) {
+      throw stillRunning(terminationBound);
     }
     return outcomes;
   }
 
+  private static ExecutorService newRacerPool(int threads) {
+    return Executors.newFixedThreadPool(
+        threads, Thread.ofPlatform().daemon().name("racer-", 0).factory());
+  }
+
   private static <T> List<Future<T>> submit(
-      ExecutorService executor, int threads, Callable<T> operation) {
+      ExecutorService executor, int threads, Callable<T> operation, Duration timeout) {
     CyclicBarrier gate = new CyclicBarrier(threads);
     List<Future<T>> futures = new ArrayList<>(threads);
     for (int i = 0; i < threads; i++) {
       futures.add(
           executor.submit(() -> {
-            gate.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            gate.await(timeout.toMillis(), TimeUnit.MILLISECONDS);
             return operation.call();
           }));
     }
     return futures;
+  }
+
+  /**
+   * Cancels every unfinished racer with an interrupt, shuts the pool down and waits at most {@code
+   * terminationBound} for it to terminate.
+   *
+   * @return whether every racer thread has ended
+   */
+  private static boolean stop(
+      ExecutorService executor, List<? extends Future<?>> futures, Duration terminationBound) {
+    futures.forEach(future -> future.cancel(true));
+    executor.shutdownNow();
+    try {
+      return executor.awaitTermination(terminationBound.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  private static IllegalStateException stillRunning(Duration terminationBound) {
+    return new IllegalStateException(
+        "Racers still running " + terminationBound.toMillis() + " ms after cancellation");
   }
 
   private static void requireRacers(int threads) {
