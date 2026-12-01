@@ -1020,10 +1020,6 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
     }
   }
 
-  /**
-   * Cancels unfinished session tasks and stops the executor within 5 s, so a failed assertion
-   * cannot leave the test waiting on a blocked session (ExecutorService.close() would wait).
-   */
   /** Runs a {@code FOR UPDATE} of one row in {@code session}'s open transaction. */
   private static void lockRow(Connection session, String sql, UUID project, UUID id)
       throws SQLException {

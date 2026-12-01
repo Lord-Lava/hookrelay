@@ -361,10 +361,6 @@ class DispatchControlServiceTest {
   }
 
   /**
-   * Cancels unfinished tasks, interrupts the threads and waits at most {@link #BOUND}: a stuck
-   * racer fails the test instead of hanging it (ExecutorService.close() would wait forever).
-   */
-  /**
    * Releases {@value #RACERS} racers together and waits for them; their futures are added to {@code
    * pending} first, so the caller's bounded shutdown can cancel any that hang.
    */
