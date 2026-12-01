@@ -5,11 +5,17 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Duration;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,7 +23,9 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 
 /**
  * Pure unit tests for {@link DeliveryTimingInvariants}. The Spring wiring (present only with the
@@ -29,6 +37,20 @@ class DeliveryTimingInvariantsTest {
 
   /** {@code spring.datasource.hikari.connection-timeout} of application.yml. */
   private static final Duration POOL_WAIT = Duration.ofSeconds(2);
+
+  private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+
+  @BeforeEach
+  void captureLogs() {
+    logs.start();
+    ((Logger) LoggerFactory.getLogger(DeliveryTimingInvariants.class)).addAppender(logs);
+  }
+
+  @AfterEach
+  void releaseLogs() {
+    ((Logger) LoggerFactory.getLogger(DeliveryTimingInvariants.class)).detachAppender(logs);
+    logs.stop();
+  }
 
   // ==================== VALIDATION TESTS ====================
 
@@ -250,18 +272,47 @@ class DeliveryTimingInvariantsTest {
       // When / Then
       assertThat(DeliveryTimingInvariants.connectionTimeout(hikari))
           .isEqualTo(Duration.ofMillis(2_500));
+      assertThat(logs.list).isEmpty();
     }
   }
 
   @Test
-  void givenOtherDataSource_whenConnectionTimeout_thenZeroSoTheFloorApplies() {
+  void givenHikariDataSourceBehindAWrapper_whenConnectionTimeout_thenUnwrapsThePoolTimeout() {
+    // Given: a delegating proxy, as a transaction-aware or lazy-connection proxy would add (PR #26
+    // review 2, nit 4: the wrapped pool's wait was ignored)
+    try (HikariDataSource hikari = new HikariDataSource()) {
+      hikari.setConnectionTimeout(3_000);
+      DataSource wrapped = new DelegatingDataSource(hikari);
+
+      // When / Then
+      assertThat(DeliveryTimingInvariants.connectionTimeout(wrapped))
+          .isEqualTo(Duration.ofSeconds(3));
+      assertThat(logs.list).isEmpty();
+    }
+  }
+
+  @Test
+  void givenOtherDataSource_whenConnectionTimeout_thenZeroSoTheFloorAppliesWithAWarning() {
     // Given
     DataSource other = mock(DataSource.class);
 
-    // When / Then
-    assertThat(DeliveryTimingInvariants.connectionTimeout(other)).isZero();
+    // When
+    Duration timeout = DeliveryTimingInvariants.connectionTimeout(other);
+
+    // Then: the 5 s floor applies, and the startup log says so instead of falling back silently
+    assertThat(timeout).isZero();
     assertThat(DeliveryTimingInvariants.preparationMargin(Duration.ZERO))
         .isEqualTo(Duration.ofSeconds(5));
+    assertThat(logs.list)
+        .singleElement()
+        .satisfies(event -> {
+          assertThat(event.getLevel()).isEqualTo(Level.WARN);
+          assertThat(event.getFormattedMessage())
+              .contains("not a HikariDataSource")
+              .contains("PT5S floor")
+              .contains("spring.datasource.hikari.connection-timeout")
+              .contains("hookrelay.delivery.dispatcher.lease-duration");
+        });
   }
 
   // ==================== HELPERS ====================

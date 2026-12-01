@@ -2,10 +2,13 @@ package com.hookrelay.delivery.application;
 
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.zaxxer.hikari.HikariDataSource;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 
@@ -44,6 +47,8 @@ import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
  * </ol>
  */
 public class DeliveryTimingInvariants implements InitializingBean {
+
+  private static final Logger LOG = LoggerFactory.getLogger(DeliveryTimingInvariants.class);
 
   /** Slack between the longest possible attempt and the lease expiry. */
   static final Duration LEASE_SAFETY_MARGIN = Duration.ofSeconds(5);
@@ -85,14 +90,28 @@ public class DeliveryTimingInvariants implements InitializingBean {
   }
 
   /**
-   * The pool's {@code connection-timeout} when the {@link DataSource} is a {@link HikariDataSource}
-   * (as bound from {@code spring.datasource.hikari.connection-timeout}), otherwise {@link
-   * Duration#ZERO}, which leaves the preparation margin at its 5 s floor.
+   * The pool's {@code connection-timeout} when the {@link DataSource} is, or wraps (JDBC {@link
+   * DataSource#unwrap}), a {@link HikariDataSource} (as bound from {@code
+   * spring.datasource.hikari.connection-timeout}). Otherwise {@link Duration#ZERO}, which leaves
+   * the preparation margin at its 5 s floor; that fallback is logged at WARN, because the floor may
+   * be shorter than the real pool's wait. Called once, when the dispatcher's context starts.
    */
   static Duration connectionTimeout(DataSource dataSource) {
-    return dataSource instanceof HikariDataSource hikari
-        ? Duration.ofMillis(hikari.getConnectionTimeout())
-        : Duration.ZERO;
+    try {
+      if (dataSource.isWrapperFor(HikariDataSource.class)) {
+        return Duration.ofMillis(dataSource.unwrap(HikariDataSource.class).getConnectionTimeout());
+      }
+    } catch (SQLException unwrapFailed) {
+      LOG.warn("Could not unwrap the DataSource to a HikariDataSource", unwrapFailed);
+    }
+    LOG.warn(
+        "Delivery preparation margin uses its {} floor: the DataSource is not a HikariDataSource,"
+            + " so spring.datasource.hikari.connection-timeout is unknown. Check that"
+            + " hookrelay.delivery.dispatcher.lease-duration covers the attempt budget plus {} x"
+            + " the pool's real connection wait",
+        MIN_PREPARATION_MARGIN,
+        PREPARATION_CONNECTION_WAITS);
+    return Duration.ZERO;
   }
 
   @Override
