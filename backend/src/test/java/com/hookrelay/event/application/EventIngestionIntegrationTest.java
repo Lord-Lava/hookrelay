@@ -8,6 +8,7 @@ import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -180,7 +181,7 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
 
     @Test
     void rejectsRevokedApiKey() {
-      ApiKeyAuthService auth = new ApiKeyAuthService(jdbcTemplate);
+      ApiKeyAuthService auth = new ApiKeyAuthService(jdbcTemplate, new SimpleMeterRegistry(), 60);
       assertThat(auth.authenticate(TEST_API_KEY)).isPresent();
       jdbcTemplate.update("UPDATE api_keys SET revoked_at = now() WHERE project_id = ?", projectId);
       assertThat(auth.authenticate(TEST_API_KEY)).isEmpty();

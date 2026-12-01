@@ -136,6 +136,13 @@ hookrelay:
     deleted-row-age: 30d
     # endpoint_audit_events and delivery_replay_audit_events older than this are deleted.
     audit-age: 90d
+  auth:
+    # ApiKeyAuthService (remediation step R5.3, audit M-13); 60 is also the in-code default
+    # (PROPOSED, benchmarked by R5.4). api_keys.last_used_at is rewritten only when it is unset or
+    # older than this many seconds, so it means "last seen, to within this window" and each key's
+    # row gets at most one new version per window. Revocation is still checked on every request.
+    # 1 to 3600; another value fails startup. Set 1 to approximate the old per-request write.
+    last-used-sampling-seconds: 60
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}
