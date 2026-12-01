@@ -7,6 +7,7 @@ import com.hookrelay.security.SigningSecretService;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -49,12 +50,18 @@ public class DeliveryDispatcherConfiguration {
     return new DeliveryDispatcherStartupValidator(signingSecretService);
   }
 
+  /**
+   * The timing invariants, with the pool's {@code connection-timeout} read from the {@link
+   * DataSource} (the preparation margin of rule 1).
+   */
   @Bean
   public DeliveryTimingInvariants deliveryTimingInvariants(
       DeliveryDispatcherProperties dispatcher,
       WebhookTransportProperties transport,
-      TaskSchedulingProperties scheduling) {
-    return new DeliveryTimingInvariants(dispatcher, transport, scheduling);
+      TaskSchedulingProperties scheduling,
+      DataSource dataSource) {
+    return new DeliveryTimingInvariants(
+        dispatcher, transport, scheduling, DeliveryTimingInvariants.connectionTimeout(dataSource));
   }
 
   /**

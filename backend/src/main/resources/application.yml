@@ -131,10 +131,14 @@ hookrelay:
       # Delivery worker threads (delivery-worker-N): the most attempts this instance runs at
       # once. The poller claims only as many rows as there are free workers (maximum 1000).
       max-concurrent-claims: 16
-      # Lease of a claimed delivery (1 s to 5 min, whole seconds). Must be at least
-      # transport connect-timeout + handshake-timeout + total-timeout + 5 s; an attempt starts only
-      # while at least that much of its lease remains (otherwise the claim is handed back with
-      # LEASE_BUDGET_EXHAUSTED, no attempt used).
+      # Lease of a claimed delivery (1 s to 5 min, whole seconds). Startup fails unless it is at
+      # least the attempt budget (transport connect-timeout + handshake-timeout + total-timeout
+      # + 5 s = 21 s) plus the preparation margin (the larger of 5 s and 4 x
+      # spring.datasource.hikari.connection-timeout = 8 s), so 29 s with the defaults: the lease
+      # starts at the claim and the worker's preparation (four pooled-connection waits, decryption,
+      # signing) runs before the attempt. An attempt starts only while at least the attempt budget
+      # of its lease remains; otherwise the claim is handed back with LEASE_BUDGET_EXHAUSTED, due
+      # again 5 s later, no attempt used, counted by hookrelay.delivery.lease_budget_exhausted.
       lease-duration: 60s
       # Delay between two lease-recovery ticks and between two horizon-expiry ticks.
       recovery-interval: 5s

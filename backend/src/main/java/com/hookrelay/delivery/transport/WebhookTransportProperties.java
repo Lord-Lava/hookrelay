@@ -15,8 +15,9 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
  * totalTimeout} (default 10 s, must be positive) bounds the whole attempt from the moment the
  * request is handed to the client: a watchdog aborts the request when it expires, whatever phase it
  * is in, because a receiver that drips bytes never trips a per-read timeout. The dispatcher refuses
- * to start unless {@code connectTimeout + handshakeTimeout + totalTimeout + 5 s} fits into the
- * delivery lease and {@code responseTimeout <= totalTimeout} ({@code DeliveryTimingInvariants}).
+ * to start unless {@code connectTimeout + handshakeTimeout + totalTimeout + 5 s} (the attempt
+ * budget) plus a preparation margin fits into the delivery lease and {@code responseTimeout <=
+ * totalTimeout} ({@code DeliveryTimingInvariants}).
  *
  * <p>Connections. The transport never reuses a connection, so the pool only limits concurrency:
  * {@code maxConnections} (default 16) must be at least the dispatcher's {@code

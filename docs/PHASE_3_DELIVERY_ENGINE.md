@@ -88,7 +88,7 @@ apply the following policy:
 | Frozen fan-out body missing (preflight) | Claim released; dead-letter at once (`FANOUT_BODY_MISSING`); no attempt consumed |
 | Any other preflight exception (for example endpoint deleted after the claim) | Claim released; retry in 60 s (`PREFLIGHT_FAILED`); no attempt consumed. A released claim of a deleted endpoint is then cancelled (`ENDPOINT_DELETED`) by the deleted-endpoint sweep on the next lease-recovery tick (section 6) |
 | Worker pool rejected a claimed delivery (defensive; impossible by construction) | Claim released; due again at once (`WORKER_SATURATED`); no attempt consumed |
-| Less of the lease left than the longest attempt needs when the attempt would start (slow preparation) | Claim released without sending; due again at once (`LEASE_BUDGET_EXHAUSTED`); no attempt consumed |
+| Less of the lease left than the longest attempt needs when the attempt would start (slow preparation) | Claim released without sending; due again 5 s later, capped at the cycle deadline (`LEASE_BUDGET_EXHAUSTED`); no attempt consumed; counted by `hookrelay.delivery.lease_budget_exhausted` |
 | Retryable result on the cycle's last attempt (attempt budget used) | Dead-letter (`RETRY_EXHAUSTED`); the attempt keeps its own code |
 | Retryable result when no retry fits before the cycle deadline minus 60 s | Dead-letter (`RETRY_HORIZON_EXPIRED`); the attempt keeps its own code |
 | Retry horizon exceeded while queued | Dead-letter by horizon expiry (`RETRY_HORIZON_EXPIRED`, `ENDPOINT_DISABLED_HORIZON_EXPIRED` or `ENDPOINT_DELETED`; section 5) |
@@ -252,7 +252,7 @@ attempt stays visible. The reason codes written by the delivery engine itself ar
 | `LEASE_EXPIRED` | `RETRY_SCHEDULED` | lease recovery | The worker's lease expired before its attempt reported a result (crash, stall or lost connection); the attempt is `UNKNOWN`/`LEASE_EXPIRED` and the delivery is retried. |
 | `SIGNING_UNAVAILABLE`, `PREFLIGHT_FAILED`, `FANOUT_BODY_MISSING` | `RETRY_SCHEDULED` or `DEAD_LETTERED` | preflight release | Preflight failed and no attempt was made (section 3); a preflight release that reaches the deadline keeps its own code. |
 | `WORKER_SATURATED` | `RETRY_SCHEDULED` | claim hand-back (`releaseClaim`) | No worker could take a claimed delivery; it is due again at once (not a dead-letter reason, shown while it waits). |
-| `LEASE_BUDGET_EXHAUSTED` | `RETRY_SCHEDULED` | `startAttempt` | Preparation left less of the lease than `connect-timeout + handshake-timeout + total-timeout + 5 s`, so the attempt was not started and nothing was sent; due again at once (not a dead-letter reason). |
+| `LEASE_BUDGET_EXHAUSTED` | `RETRY_SCHEDULED` | `startAttempt` | Preparation left less of the lease than `connect-timeout + handshake-timeout + total-timeout + 5 s`, so the attempt was not started and nothing was sent; due again 5 s later, capped at the cycle deadline (not a dead-letter reason). |
 
 Terminal transitions are persisted atomically in one database transaction: the delivery row, its
 attempt (if any) and its current cycle (`terminal_status`, `terminal_at` equal to the delivery's
@@ -357,11 +357,19 @@ No secret, header, payload, raw key or reason is recorded in the audit row.
 - Preflight failures do not wait for lease expiry: `releasePreflightFailure` clears the lease at
   once (see "Preflight failures" in section 3). A claim the worker pool could not take is handed
   back the same way by `releaseClaim` (`WORKER_SATURATED`, due at once, no attempt).
-- An attempt cannot outlive its lease by construction: startup fails unless `connect-timeout +
-  handshake-timeout + total-timeout + 5 s <= lease-duration` (section 8), `startAttempt` starts an
-  attempt only while at least that budget of the lease remains (a claim whose preparation took
-  longer is handed back due at once with `LEASE_BUDGET_EXHAUSTED`, without sending and without
-  consuming an attempt), and the total deadline aborts the HTTP request when it expires. A late completion after a lease expiry can therefore
+- An attempt cannot outlive its lease by construction: startup fails unless the attempt budget
+  (`connect-timeout + handshake-timeout + total-timeout + 5 s`) plus a preparation margin fits into
+  `lease-duration` (section 8), `startAttempt` starts an attempt only while at least the attempt
+  budget of the lease remains, and the total deadline aborts the HTTP request when it expires. A
+  claim whose preparation took longer than the margin is handed back with
+  `LEASE_BUDGET_EXHAUSTED`, due again 5 s later (capped at the cycle deadline), without sending and
+  without consuming an attempt. The delay keeps a slow database from being hit again at every
+  poll; the counter `hookrelay.delivery.lease_budget_exhausted` (no tags) counts every hand-back,
+  and the WARN line is written at most once per minute per instance (DEBUG otherwise), with the
+  number of hand-backs since the previous one. A hand-back that keeps recurring means preparation
+  is persistently slower than the margin (database or pool saturation); the delivery keeps its
+  attempt budget and is dead-lettered with `RETRY_HORIZON_EXPIRED` only if that lasts until its
+  cycle deadline. A late completion after a lease expiry can therefore
   only follow a process stall (for example a long GC pause), and is still fenced by the lease
   token.
 - Retry schedules survive application restarts because `next_attempt_at` is persisted in
@@ -707,9 +715,15 @@ unless:
    `IllegalStateException` that names the key; the message never contains key material. Without
    this rule the process would report healthy while every delivery failed for lack of a signing
    key.
-2. `connect-timeout + handshake-timeout + total-timeout + 5 s <= lease-duration` (defaults:
-   3 + 3 + 10 + 5 = 21 s, lease 60 s), so an attempt always ends before its lease. At run time an
-   attempt starts only while at least this budget of its lease remains (ADR-017 decision 4).
+2. `attempt budget + preparation margin <= lease-duration`, so a claim can prepare and then run
+   its attempt within its lease. The attempt budget is `connect-timeout + handshake-timeout +
+   total-timeout + 5 s` (3 + 3 + 10 + 5 = 21 s by default). The preparation margin is the larger
+   of 5 s and 4 x `spring.datasource.hikari.connection-timeout` (8 s with the default 2 s), read
+   from the running Hikari pool: the worker takes a pooled connection four times between the claim
+   and the start of the attempt, and each wait may last up to that timeout and still succeed. The
+   shortest accepted lease is therefore 29 s by default; the default 60 s leaves 31 s. At run time
+   an attempt starts only while at least the attempt budget of its lease remains (ADR-017
+   decision 4); a lease equal to the attempt budget alone would hand back every claim.
 3. `response-timeout <= total-timeout`.
 4. `max-connections >= max-concurrent-claims`, so no worker waits for a connection.
 5. `spring.task.scheduling.pool.size >= 4`, one scheduler thread per loop.

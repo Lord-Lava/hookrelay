@@ -4,6 +4,7 @@ import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
+import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
 import com.hookrelay.delivery.repository.DeliveryStore;
@@ -53,6 +54,16 @@ public class DeliveryWorker {
   /** Delay before a claim released for a retryable preflight failure becomes due again. */
   private static final Duration PREFLIGHT_RETRY_DELAY = Duration.ofSeconds(60);
 
+  /**
+   * Counter of claims handed back with {@code LEASE_BUDGET_EXHAUSTED} (no tags): preparation left
+   * less of the lease than the attempt budget. A rate above zero means preparation is slower than
+   * the preparation margin of {@link DeliveryTimingInvariants}, usually a slow database or pool.
+   */
+  static final String LEASE_BUDGET_EXHAUSTED_METRIC = "hookrelay.delivery.lease_budget_exhausted";
+
+  /** At most one WARN per interval for lease-budget hand-backs; the others are logged at DEBUG. */
+  static final Duration HAND_BACK_WARN_INTERVAL = Duration.ofMinutes(1);
+
   private final DeliveryStore deliveryStore;
   private final FanoutStore fanoutStore;
   private final WebhookTransport transport;
@@ -66,6 +77,9 @@ public class DeliveryWorker {
    * Lease an attempt needs left when it starts ({@link DeliveryTimingInvariants#attemptBudget}).
    */
   private final Duration attemptBudget;
+
+  private final LogThrottle handBackWarnings =
+      new LogThrottle(HAND_BACK_WARN_INTERVAL, System::nanoTime);
 
   public DeliveryWorker(
       DeliveryStore deliveryStore,
@@ -109,9 +123,13 @@ public class DeliveryWorker {
    *
    * <p>The attempt starts only while at least the attempt budget ({@code connect-timeout +
    * handshake-timeout + total-timeout + 5 s}) of the lease remains, judged by the database clock in
-   * {@code startAttempt}. When slow preparation left less, the store hands the claim back due at
-   * once with {@code LEASE_BUDGET_EXHAUSTED}, no request is sent and no attempt is consumed, so an
-   * attempt can never outlive its lease and be sent again by lease recovery.
+   * {@code startAttempt}. When slow preparation left less, the store hands the claim back with
+   * {@code LEASE_BUDGET_EXHAUSTED}, due again {@code DeliveryStore.LEASE_BUDGET_HAND_BACK_DELAY} (5
+   * s) later; no request is sent and no attempt is consumed, so an attempt can never outlive its
+   * lease and be sent again by lease recovery. The startup rule {@code attempt budget + preparation
+   * margin <= lease-duration} makes this rare; each hand-back increments {@value
+   * #LEASE_BUDGET_EXHAUSTED_METRIC} and is logged at WARN at most once per minute (DEBUG
+   * otherwise), and {@code process} returns {@code RETRY_SCHEDULED}.
    *
    * <p>A retryable result is rescheduled by {@link RetryScheduler} for the attempt's number within
    * the delivery's current cycle ({@code cycle_attempt_count + 1} of the preflight read), never its
@@ -174,6 +192,10 @@ public class DeliveryWorker {
     AttemptStart start =
         transactions.execute(
             tx -> deliveryStore.startAttempt(projectId, deliveryId, leaseToken, attemptBudget));
+    if (start instanceof AttemptStart.LeaseBudgetExhausted handedBack) {
+      recordHandBack(delivery, handedBack);
+      return DeliveryStatus.RETRY_SCHEDULED;
+    }
     if (!(start instanceof AttemptStart.Started(DeliveryAttempt attempt))) {
       return null;
     }
@@ -212,6 +234,34 @@ public class DeliveryWorker {
               finalRetryAt);
       return finalized ? deliveryStore.find(projectId, deliveryId).orElse(null).status() : null;
     });
+  }
+
+  /**
+   * Counts a lease-budget hand-back and logs it: at WARN for the first one in each {@link
+   * #HAND_BACK_WARN_INTERVAL}, with the number held back since the previous WARN, and at DEBUG
+   * otherwise, so a slow database cannot flood the log with one line per delivery.
+   */
+  private void recordHandBack(Delivery delivery, AttemptStart.LeaseBudgetExhausted handedBack) {
+    metrics.counter(LEASE_BUDGET_EXHAUSTED_METRIC).increment();
+    long heldBack = handBackWarnings.tryPass();
+    String message =
+        "Delivery attempt not started: {} ms of the lease left, the attempt needs {} ms; claim"
+            + " handed back, due again at {}. reason={} projectId={} deliveryId={}"
+            + " handBacksNotLoggedAtWarn={}";
+    Object[] arguments = {
+      handedBack.leaseLeft().toMillis(),
+      handedBack.leaseBudget().toMillis(),
+      handedBack.dueAt(),
+      DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED,
+      delivery.projectId(),
+      delivery.id(),
+      Math.max(heldBack, 0)
+    };
+    if (heldBack == LogThrottle.HELD_BACK) {
+      log.debug(message, arguments);
+    } else {
+      log.warn(message, arguments);
+    }
   }
 
   /**

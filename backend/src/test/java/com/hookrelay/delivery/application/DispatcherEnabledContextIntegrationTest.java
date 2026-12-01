@@ -16,6 +16,8 @@ import java.time.Duration;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.boot.WebApplicationType;
@@ -159,9 +161,16 @@ class DispatcherEnabledContextIntegrationTest extends AbstractDispatcherEnabledI
     }
   }
 
-  @Test
-  void givenInvalidTiming_whenContextStarts_thenFailsFast() {
-    // Given: 3 s connect + 3 s handshake + 10 s total + 5 s margin = 21 s, lease only 20 s
+  @ParameterizedTest(name = "lease {0} with a {1} ms pool wait")
+  @CsvSource({
+    // the attempt budget alone (3 s + 3 s + 10 s + 5 s = 21 s): every claim would be handed back
+    "21s, 2000, PT2S, PT29S",
+    // a longer pool wait from spring.datasource.hikari.connection-timeout widens the margin
+    "32s, 3000, PT3S, PT33S"
+  })
+  void givenLeaseBelowAttemptBudgetPlusPreparationMargin_whenContextStarts_thenFailsFast(
+      String lease, int connectionTimeoutMs, String poolWait, String minimumLease) {
+    // Given: the default transport bounds and the pool wait of the running Hikari pool
     IsolatedDatabase database = SharedContainers.newDatabase("r31timing");
     String virtualHost = SharedContainers.newVhost("r31timing");
     RabbitMQContainer broker = SharedContainers.rabbitmq();
@@ -178,7 +187,8 @@ class DispatcherEnabledContextIntegrationTest extends AbstractDispatcherEnabledI
       "--hookrelay.outbox.enabled=false",
       "--hookrelay.fanout.enabled=false",
       "--hookrelay.delivery.dispatcher.enabled=true",
-      "--hookrelay.delivery.dispatcher.lease-duration=20s"
+      "--spring.datasource.hikari.connection-timeout=" + connectionTimeoutMs,
+      "--hookrelay.delivery.dispatcher.lease-duration=" + lease
     };
     SpringApplicationBuilder application =
         new SpringApplicationBuilder(HookRelayApplication.class).web(WebApplicationType.NONE);
@@ -189,8 +199,13 @@ class DispatcherEnabledContextIntegrationTest extends AbstractDispatcherEnabledI
       assertThatThrownBy(() -> started.set(application.run(arguments)))
           .rootCause()
           .isInstanceOf(IllegalStateException.class)
-          .hasMessageContaining("hookrelay.delivery.dispatcher.lease-duration (PT20S)")
-          .hasMessageContaining("hookrelay.delivery.transport.connect-timeout (PT3S)");
+          .hasMessageContaining("hookrelay.delivery.transport.connect-timeout (PT3S)")
+          .hasMessageContaining(
+              "spring.datasource.hikari.connection-timeout (" + poolWait + ")) = " + minimumLease)
+          .hasMessageContaining(
+              "hookrelay.delivery.dispatcher.lease-duration ("
+                  + Duration.parse("PT" + lease.toUpperCase())
+                  + ")");
       assertThat(started.get()).isNull();
     } finally {
       ConfigurableApplicationContext unexpected = started.get();

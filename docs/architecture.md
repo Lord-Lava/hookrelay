@@ -656,7 +656,7 @@ unbox a missing counter, and shutdown interrupted in-flight attempts.
    interruptible; `Future.get(timeout)` around `send` was rejected because the blocked thread and
    its connection would leak.
 4. **Deadline shorter than the lease by construction.** `DeliveryTimingInvariants` aborts startup
-   unless `connect-timeout + handshake-timeout + total-timeout + 5 s <= lease-duration`,
+   unless the attempt budget plus a preparation margin fits into the lease (below),
    `response-timeout <= total-timeout`, `max-connections >= max-concurrent-claims` and
    `spring.task.scheduling.pool.size >= 4`. `max-connections-per-route` defaults to
    `max-connections`: connections are never reused, so the pool only limits concurrency, and a
@@ -666,11 +666,38 @@ unbox a missing counter, and shutdown interrupted in-flight attempts.
    decryption, signing, the `startAttempt` transaction, each possibly waiting up to 2 s for a pooled
    connection) runs before the request (CodeRabbit PR #26 B8). `DeliveryStore.startAttempt`
    therefore also requires, against the database clock and under the delivery row lock, that at
-   least the same budget (`DeliveryTimingInvariants.attemptBudget`, 21 s by default) of the lease
-   remains; otherwise it hands the claim back in the same transaction (`RETRY_SCHEDULED`, due at
-   once, `LEASE_BUDGET_EXHAUSTED`, no attempt row or counter) and the worker sends nothing. Renewing
-   the lease was rejected: it would need a write per attempt and a fence of its own, while a fresh
-   claim gets a full lease.
+   least the attempt budget (`DeliveryTimingInvariants.attemptBudget`, `connect-timeout +
+   handshake-timeout + total-timeout + 5 s`, 21 s by default) of the lease remains; otherwise it
+   hands the claim back in the same transaction (`RETRY_SCHEDULED`, `LEASE_BUDGET_EXHAUSTED`, no
+   attempt row or counter) and the worker sends nothing. Renewing the lease was rejected: it would
+   need a write per attempt and a fence of its own, while a fresh claim gets a full lease.
+
+   **Amendment (PR #26 review, issue 1).** The first form of the startup rule accepted
+   `lease-duration` equal to the attempt budget, and the run-time check then handed back every
+   claim, because some of the lease is always spent before the check: on PostgreSQL 18.7 three
+   claims with a 21 s lease had 20,951 to 20,986 ms left and no webhook was ever sent. The rule is
+   now `attempt budget + preparation margin <= lease-duration`
+   (`DeliveryTimingInvariants.minimumLease`). The margin is the larger of 5 s and 4 x
+   `spring.datasource.hikari.connection-timeout`, read from the running Hikari pool (the floor
+   alone for another pool): the worker takes a pooled connection four times between the claim and
+   the check (delivery read, body read, endpoint read, the `startAttempt` transaction), and each
+   wait can last up to the timeout and still succeed; the 5 s floor covers decryption, signing,
+   task hand-off and a JVM pause. The defaults need 21 s + 8 s = 29 s, and the default lease of
+   60 s leaves 31 s. A hand-back is now due 5 s later (`DeliveryStore.LEASE_BUDGET_HAND_BACK_DELAY`,
+   capped at the cycle deadline) instead of at once: it means preparation was slower than the
+   margin, usually a slow database or pool, and an immediate re-claim at the next 250 ms poll
+   would add load to it; 5 s is no longer than the shortest first retry the default schedule
+   draws. Each hand-back increments `hookrelay.delivery.lease_budget_exhausted` (no tags) and is
+   logged at WARN at most once per minute per instance (DEBUG otherwise, with the number not
+   logged at WARN), so a recurring hand-back is visible without flooding the log. The loop stays
+   bounded by the cycle deadline and spends no attempt; consuming an attempt for it was rejected,
+   because the cause is the platform's, not the receiver's (the preflight-release rule).
+   Verification: `DeliveryTimingInvariantsTest` (a lease equal to the budget and one second below
+   budget + margin are rejected, budget + margin accepted, the margin formula, the pool wait read
+   from Hikari), `DispatcherEnabledContextIntegrationTest` (startup fails with the pool wait in the
+   message), `DeliveryWorkerIntegrationTest` (three claims at the smallest accepted lease all send
+   their webhook; a hand-back is due 5 s later, capped at the deadline, and counted) and
+   `DeliveryWorkerTest` (one WARN line for three hand-backs, each counted).
 5. **Graceful drain.** `DeliveryDispatcher` is a `SmartLifecycle` in
    `WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE` (`Integer.MAX_VALUE - 1024`, the phase of
    the web server's graceful shutdown; the specification named
@@ -697,7 +724,11 @@ unbox a missing counter, and shutdown interrupted in-flight attempts.
   `max-concurrent-per-project` of them. A worker and a scheduler thread are platform threads; the
   default footprint is 16 workers, 4 scheduler threads and one watchdog thread.
 - New reason codes (ruling X-04): `TOTAL_DEADLINE_EXCEEDED` (attempt) and `WORKER_SATURATED`
-  (claim hand-back, no attempt). `last_error_code` has no CHECK constraint, so both are additive.
+  (claim hand-back, no attempt); the decision 4 amendment adds `LEASE_BUDGET_EXHAUSTED` (claim
+  hand-back, no attempt; CodeRabbit PR #26 B8). `last_error_code` has no CHECK constraint, so all
+  three are additive. The X-04 list in the remediation plan predates `LEASE_BUDGET_EXHAUSTED` and
+  is a frozen record: R6.1's bounded `error_code` tag catalogue must include it (the full set is
+  `DeliveryErrorCodes` plus the transport categories).
 - Shutdown takes up to the receiver latency of in-flight attempts, at most the phase budget.
 - At-least-once stays the contract: an attempt that outlives the drain is recovered and sent again.
 - R3.1 itself needed no migration and left the claim SQL, lock order and housekeeping SQL

@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -15,6 +16,7 @@ import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
 import com.hookrelay.delivery.repository.AbstractDeliveryIntegrationTest;
+import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.delivery.signing.WebhookSigner;
 import com.hookrelay.delivery.transport.TransportException;
@@ -34,6 +36,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -41,6 +45,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
@@ -366,13 +371,17 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         secondsLeft,
         project,
         d.id());
+    Instant before = databaseNow();
 
     // When
-    newWorker().process(project, d.id(), d.leaseToken());
+    DeliveryStatus status = newWorker().process(project, d.id(), d.leaseToken());
 
     // Then: no request was sent, so it cannot outlive the lease and be sent again by recovery; the
-    // claim is due again at once with LEASE_BUDGET_EXHAUSTED and no attempt was consumed
+    // claim is due again after the 5 s hand-back delay with LEASE_BUDGET_EXHAUSTED, no attempt was
+    // consumed, and the hand-back was counted
+    Instant after = databaseNow();
     verify(transport, never()).send(any(String.class), any(byte[].class), anyMap());
+    assertThat(status).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     Delivery row = deliveries.find(project, d.id()).orElseThrow();
     assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     assertThat(row.lastErrorCode()).isEqualTo("LEASE_BUDGET_EXHAUSTED");
@@ -380,8 +389,40 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(row.cycleAttemptCount()).isZero();
     assertThat(row.leaseToken()).isNull();
     assertThat(row.leaseExpiresAt()).isNull();
-    assertThat(row.nextAttemptAt()).isBeforeOrEqualTo(databaseNow());
+    assertThat(row.nextAttemptAt())
+        .isBetween(
+            before.plus(DeliveryStore.LEASE_BUDGET_HAND_BACK_DELAY),
+            after.plus(DeliveryStore.LEASE_BUDGET_HAND_BACK_DELAY));
     assertThat(deliveries.attempts(project, d.id(), 100, 0)).isEmpty();
+    assertThat(leaseBudgetHandBacks()).isEqualTo(1.0);
+    assertThat(deliveries.claim(project, d.id(), "integration-worker", Duration.ofSeconds(60)))
+        .as("not claimable again before the hand-back delay")
+        .isEmpty();
+  }
+
+  @Test
+  void givenCycleDeadlineSoonerThanTheHandBackDelay_whenLeaseBudgetExhausted_thenDueAtTheDeadline()
+      throws Exception {
+    // Given: 10 s of the lease left (less than the 21 s budget) and the cycle deadline 2 s away
+    Delivery d = createDeliveryAndClaim();
+    whenFanout(d.eventId());
+    whenSecret();
+    whenSigner(d.id());
+    moveCycleDeadline(d.id(), "2 seconds");
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()+interval '10 seconds' WHERE project_id=? AND id=?",
+        project,
+        d.id());
+
+    // When
+    newWorker().process(project, d.id(), d.leaseToken());
+
+    // Then: the hand-back never schedules past the cycle deadline
+    Delivery row = deliveries.find(project, d.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo("LEASE_BUDGET_EXHAUSTED");
+    assertThat(row.nextAttemptAt()).isEqualTo(row.cycleDeadline());
+    verify(transport, never()).send(any(String.class), any(byte[].class), anyMap());
   }
 
   @Test
@@ -409,6 +450,67 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(deliveries.attempts(project, d.id(), 100, 0))
         .singleElement()
         .satisfies(attempt -> assertThat(attempt.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED));
+  }
+
+  @Test
+  void
+      givenSmallestLeaseTheStartupInvariantsAccept_whenThreeClaimsProcessed_thenEveryWebhookIsSent()
+          throws Exception {
+    // Given: the default transport and pool settings with the smallest whole-second lease that
+    // DeliveryTimingInvariants lets the dispatcher start with (CodeRabbit PR #26 review, issue 1:
+    // at lease == attempt budget every claim was handed back and no webhook was ever sent)
+    Duration lease = smallestAcceptedLease();
+    assertThat(lease).as("21 s attempt budget + 8 s preparation margin").hasSeconds(29);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 40L, null, null));
+    whenSecret();
+    DeliveryWorker worker = newWorker();
+
+    // When: three consecutive deliveries are claimed with that lease and processed
+    List<DeliveryStatus> statuses = new ArrayList<>();
+    List<Integer> attempts = new ArrayList<>();
+    for (int claim = 0; claim < 3; claim++) {
+      if (claim > 0) {
+        event = UUID.randomUUID();
+        seedEvent(event, project);
+      }
+      Delivery d = createDeliveryAndClaim(lease);
+      whenFanout(d.eventId());
+      whenSigner(d.id());
+      statuses.add(worker.process(project, d.id(), d.leaseToken()));
+      attempts.add(deliveries.attempts(project, d.id(), 100, 0).size());
+    }
+
+    // Then: every attempt started and its webhook was sent
+    assertThat(statuses)
+        .as("statuses of three claims with a %s lease", lease)
+        .containsExactly(
+            DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED);
+    assertThat(attempts).containsExactly(1, 1, 1);
+    verify(transport, times(3)).send(any(String.class), any(byte[].class), anyMap());
+  }
+
+  /**
+   * The smallest whole-second {@code lease-duration} {@link DeliveryTimingInvariants} accepts with
+   * the default transport settings, the application.yml pool wait of 2 s, 16 workers and four
+   * scheduler threads.
+   */
+  private static Duration smallestAcceptedLease() {
+    TaskSchedulingProperties scheduling = new TaskSchedulingProperties();
+    scheduling.getPool().setSize(4);
+    for (int seconds = 1; seconds <= 300; seconds++) {
+      Duration lease = Duration.ofSeconds(seconds);
+      DeliveryTimingInvariants invariants =
+          new DeliveryTimingInvariants(
+              new DeliveryDispatcherProperties(true, null, 16, lease, null, 0, 0, "node-1", 0, 0),
+              new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null),
+              scheduling,
+              Duration.ofSeconds(2));
+      if (invariants.violations().isEmpty()) return lease;
+    }
+    throw new AssertionError("no lease up to 300 s is accepted");
   }
 
   // ==================== PREFLIGHT FAILURE TESTS ====================
@@ -619,6 +721,11 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
   }
 
+  private double leaseBudgetHandBacks() {
+    Counter counter = meters.find("hookrelay.delivery.lease_budget_exhausted").counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
   private double preflightFailures(String reason) {
     Counter counter =
         meters.find("hookrelay.delivery.preflight_failures").tag("reason", reason).counter();
@@ -631,6 +738,11 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
    * lagged the JVM's by more than the few milliseconds the seed takes.
    */
   private Delivery createDeliveryAndClaim() {
+    return createDeliveryAndClaim(Duration.ofSeconds(60));
+  }
+
+  /** {@link #createDeliveryAndClaim()} with a claim lease of {@code lease}. */
+  private Delivery createDeliveryAndClaim(Duration lease) {
     UUID deliveryId = UUID.randomUUID();
     Instant now = Instant.now();
     tx.executeWithoutResult(status -> {
@@ -667,8 +779,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
           endpoint);
     });
 
-    var claimed =
-        deliveries.claim(project, deliveryId, "integration-worker", Duration.ofSeconds(60));
+    var claimed = deliveries.claim(project, deliveryId, "integration-worker", lease);
     assertThat(claimed).isPresent();
     return claimed.orElseThrow();
   }

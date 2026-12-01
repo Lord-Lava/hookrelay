@@ -1,9 +1,11 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
+import com.zaxxer.hikari.HikariDataSource;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import javax.sql.DataSource;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 
@@ -16,13 +18,23 @@ import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
  * their values only.
  *
  * <ol>
- *   <li>An attempt ends before its lease: {@code connect-timeout + handshake-timeout +
- *       total-timeout + 5 s <= lease-duration}. Otherwise lease recovery could reschedule a
- *       delivery whose attempt is still running, and the late result would be discarded by the
- *       lease fence while the webhook is sent again. The same sum, {@link #attemptBudget}, is
- *       enforced per attempt at run time: the worker starts an attempt only while at least that
- *       much of its lease remains ({@code DeliveryStore.startAttempt}), so slow preparation after
- *       the claim cannot make an attempt outlive its lease.
+ *   <li>A claim can prepare and then run its attempt within its lease: {@code attempt budget +
+ *       preparation margin <= lease-duration} ({@link #minimumLease}). The attempt budget ({@link
+ *       #attemptBudget}, {@code connect-timeout + handshake-timeout + total-timeout + 5 s}) is the
+ *       longest an attempt can run plus the slack for recording its result; an attempt that
+ *       outlived its lease would be rescheduled by lease recovery while still running, its late
+ *       result discarded by the lease fence and the webhook sent again. The budget is also enforced
+ *       per attempt at run time: the worker starts an attempt only while at least the budget of its
+ *       lease remains ({@code DeliveryStore.startAttempt}) and otherwise hands the claim back with
+ *       {@code LEASE_BUDGET_EXHAUSTED}. The lease starts at the claim, before the worker's
+ *       preparation (delivery, body and endpoint reads, decryption, signing and the {@code
+ *       startAttempt} transaction), so a lease of exactly the budget would hand back every claim
+ *       (CodeRabbit PR #26 review, issue 1). The preparation margin ({@link #preparationMargin}) is
+ *       the larger of 5 s and {@value #PREPARATION_CONNECTION_WAITS} x {@code
+ *       spring.datasource.hikari.connection-timeout}: preparation takes a pooled connection {@value
+ *       #PREPARATION_CONNECTION_WAITS} times, and each may wait up to that timeout and still
+ *       succeed. With the defaults (2 s pool wait) the lease must be at least 21 s + 8 s = 29 s;
+ *       the default 60 s leaves 31 s.
  *   <li>{@code response-timeout <= total-timeout}: the per-read bound must not outlast the attempt
  *       bound.
  *   <li>{@code transport.max-connections >= dispatcher.max-concurrent-claims}: every worker can get
@@ -36,20 +48,51 @@ public class DeliveryTimingInvariants implements InitializingBean {
   /** Slack between the longest possible attempt and the lease expiry. */
   static final Duration LEASE_SAFETY_MARGIN = Duration.ofSeconds(5);
 
+  /**
+   * Pooled-connection acquisitions between the claim and the run-time lease check: the delivery
+   * read, the frozen body read, the endpoint (signing secret) read and the {@code startAttempt}
+   * transaction.
+   */
+  static final int PREPARATION_CONNECTION_WAITS = 4;
+
+  /**
+   * Smallest preparation margin: covers decryption, signing, scheduling of the worker task and a
+   * JVM pause when pool waits are short (or unknown, for a non-Hikari pool).
+   */
+  static final Duration MIN_PREPARATION_MARGIN = Duration.ofSeconds(5);
+
   /** Outbox publish, dispatch poll, lease recovery, horizon expiry. */
   static final int SCHEDULED_LOOPS = 4;
 
   private final DeliveryDispatcherProperties dispatcher;
   private final WebhookTransportProperties transport;
   private final TaskSchedulingProperties scheduling;
+  private final Duration connectionTimeout;
 
+  /**
+   * @param connectionTimeout longest wait for a pooled database connection ({@link
+   *     #connectionTimeout(DataSource)}), {@link Duration#ZERO} when unknown
+   */
   public DeliveryTimingInvariants(
       DeliveryDispatcherProperties dispatcher,
       WebhookTransportProperties transport,
-      TaskSchedulingProperties scheduling) {
+      TaskSchedulingProperties scheduling,
+      Duration connectionTimeout) {
     this.dispatcher = dispatcher;
     this.transport = transport;
     this.scheduling = scheduling;
+    this.connectionTimeout = connectionTimeout;
+  }
+
+  /**
+   * The pool's {@code connection-timeout} when the {@link DataSource} is a {@link HikariDataSource}
+   * (as bound from {@code spring.datasource.hikari.connection-timeout}), otherwise {@link
+   * Duration#ZERO}, which leaves the preparation margin at its 5 s floor.
+   */
+  static Duration connectionTimeout(DataSource dataSource) {
+    return dataSource instanceof HikariDataSource hikari
+        ? Duration.ofMillis(hikari.getConnectionTimeout())
+        : Duration.ZERO;
   }
 
   @Override
@@ -63,8 +106,9 @@ public class DeliveryTimingInvariants implements InitializingBean {
 
   /**
    * The longest an attempt can run, plus the margin for recording its result: {@code
-   * connect-timeout + handshake-timeout + total-timeout + 5 s}. The lease must be at least this
-   * long (rule 1), and an attempt starts only while at least this much of its lease remains.
+   * connect-timeout + handshake-timeout + total-timeout + 5 s}. An attempt starts only while at
+   * least this much of its lease remains; the lease must be longer by the preparation margin (rule
+   * 1).
    */
   public static Duration attemptBudget(WebhookTransportProperties transport) {
     return transport
@@ -74,14 +118,33 @@ public class DeliveryTimingInvariants implements InitializingBean {
         .plus(LEASE_SAFETY_MARGIN);
   }
 
+  /**
+   * Lease a claim may spend before its attempt starts: the larger of {@value
+   * #PREPARATION_CONNECTION_WAITS} x {@code connectionTimeout} and 5 s.
+   */
+  public static Duration preparationMargin(Duration connectionTimeout) {
+    Duration waits = connectionTimeout.multipliedBy(PREPARATION_CONNECTION_WAITS);
+    return waits.compareTo(MIN_PREPARATION_MARGIN) > 0 ? waits : MIN_PREPARATION_MARGIN;
+  }
+
+  /** The shortest lease rule 1 accepts: {@link #attemptBudget} plus {@link #preparationMargin}. */
+  public static Duration minimumLease(
+      WebhookTransportProperties transport, Duration connectionTimeout) {
+    return attemptBudget(transport).plus(preparationMargin(connectionTimeout));
+  }
+
   /** Every violated rule, in rule order; empty when the configuration is consistent. */
   List<String> violations() {
     List<String> violations = new ArrayList<>();
     Duration attemptBudget = attemptBudget(transport);
-    if (attemptBudget.compareTo(dispatcher.leaseDuration()) > 0) {
+    Duration preparationMargin = preparationMargin(connectionTimeout);
+    Duration minimumLease = attemptBudget.plus(preparationMargin);
+    if (minimumLease.compareTo(dispatcher.leaseDuration()) > 0) {
       violations.add(
           ("hookrelay.delivery.transport.connect-timeout (%s) + handshake-timeout (%s)"
-                  + " + total-timeout (%s) + %s margin = %s exceeds"
+                  + " + total-timeout (%s) + %s margin = attempt budget %s, plus preparation"
+                  + " margin %s (the larger of %s and %d x"
+                  + " spring.datasource.hikari.connection-timeout (%s)) = %s exceeds"
                   + " hookrelay.delivery.dispatcher.lease-duration (%s)")
               .formatted(
                   transport.connectTimeout(),
@@ -89,6 +152,11 @@ public class DeliveryTimingInvariants implements InitializingBean {
                   transport.totalTimeout(),
                   LEASE_SAFETY_MARGIN,
                   attemptBudget,
+                  preparationMargin,
+                  MIN_PREPARATION_MARGIN,
+                  PREPARATION_CONNECTION_WAITS,
+                  connectionTimeout,
+                  minimumLease,
                   dispatcher.leaseDuration()));
     }
     if (transport.responseTimeout().compareTo(transport.totalTimeout()) > 0) {

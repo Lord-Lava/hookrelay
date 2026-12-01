@@ -22,8 +22,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param pollingInterval delay between two polls for due deliveries (default 250 ms)
  * @param maxConcurrentClaims size of the delivery worker pool and the most attempts this instance
  *     runs at once (default 16, at most 1000)
- * @param leaseDuration lease of a claimed delivery (default 60 s); an attempt must end well within
- *     it ({@code DeliveryTimingInvariants})
+ * @param leaseDuration lease of a claimed delivery (default 60 s). Startup fails unless it is at
+ *     least the attempt budget ({@code transport connect-timeout + handshake-timeout +
+ *     total-timeout + 5 s}, 21 s by default) plus the preparation margin (the larger of 5 s and 4 x
+ *     {@code spring.datasource.hikari.connection-timeout}, 8 s by default), 29 s with the defaults
+ *     ({@code DeliveryTimingInvariants}). An attempt starts only while at least the attempt budget
+ *     of its lease remains; otherwise the claim is handed back with {@code
+ *     LEASE_BUDGET_EXHAUSTED}, due again 5 s later, without an attempt
  * @param recoveryInterval delay between two lease-recovery ticks and between two horizon-expiry
  *     ticks (default 5 s)
  * @param maxConcurrentPerProject attempts one project may have in flight on this instance, and the

@@ -453,6 +453,57 @@ class DeliveryWorkerTest {
     verify(deliveryStore, never()).releasePreflightFailure(any(), any(), any(), any(), any());
   }
 
+  // ==================== LEASE BUDGET HAND-BACK TESTS ====================
+
+  @Test
+  void givenLeaseBudgetExhausted_whenProcess_thenCountedNothingSentAndRetryScheduledReturned()
+      throws Exception {
+    // Given: the store handed the claim back because 9 s of the lease were left
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.of(pendingDelivery()));
+    stubPreflight();
+    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
+        .thenReturn(handBack());
+
+    // When
+    DeliveryStatus result = worker.process(projectId, deliveryId, leaseToken);
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(leaseBudgetHandBacks()).isEqualTo(1.0);
+    verifyNoInteractions(transport, retryScheduler);
+    verify(deliveryStore, never())
+        .finishAttempt(any(), any(), any(), any(), any(), any(), anyLong(), any(), any());
+    verify(deliveryStore, never()).releasePreflightFailure(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void givenRepeatedLeaseBudgetHandBacks_whenProcess_thenEachCountedButOnlyTheFirstLoggedAtWarn(
+      CapturedOutput output) throws Exception {
+    // Given: three hand-backs within the one-minute WARN interval
+    when(deliveryStore.find(projectId, deliveryId)).thenReturn(Optional.of(pendingDelivery()));
+    stubPreflight();
+    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
+        .thenReturn(handBack());
+
+    // When
+    for (int round = 0; round < 3; round++) {
+      worker.process(projectId, deliveryId, leaseToken);
+    }
+
+    // Then: the counter sees every hand-back, the log only one WARN line for them
+    assertThat(leaseBudgetHandBacks()).isEqualTo(3.0);
+    assertThat(
+            output
+                .getAll()
+                .lines()
+                .filter(line -> line.contains(" WARN ") && line.contains("LEASE_BUDGET_EXHAUSTED")))
+        .singleElement()
+        .asString()
+        .contains("9000 ms of the lease left, the attempt needs 21000 ms")
+        .contains("deliveryId=" + deliveryId)
+        .contains("handBacksNotLoggedAtWarn=0");
+  }
+
   @Test
   void givenFinishAttemptFenced_whenProcess_thenReturnsNullWithoutRereadingStatus()
       throws Exception {
@@ -656,6 +707,16 @@ class DeliveryWorkerTest {
     when(deliveryStore.releasePreflightFailure(any(), any(), any(), any(), any())).thenReturn(true);
   }
 
+  private double leaseBudgetHandBacks() {
+    var counter = meters.find(DeliveryWorker.LEASE_BUDGET_EXHAUSTED_METRIC).counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  private AttemptStart handBack() {
+    return new AttemptStart.LeaseBudgetExhausted(
+        Duration.ofSeconds(9), ATTEMPT_BUDGET, Instant.now().plusSeconds(5));
+  }
+
   private double preflightFailures(String reason) {
     var counter =
         meters.find(DeliveryWorker.PREFLIGHT_FAILURES_METRIC).tag("reason", reason).counter();
@@ -682,12 +743,17 @@ class DeliveryWorkerTest {
 
   /** Body, secret and signature are available and the attempt starts. */
   private void stubPreflightAndStart() {
+    stubPreflight();
+    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
+        .thenReturn(new AttemptStart.Started(startedAttempt()));
+  }
+
+  /** The frozen body, the signing secret and the signature, everything before the start. */
+  private void stubPreflight() {
     when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.of(snapshot()));
     when(endpointService.getSigningSecret(endpointId, projectId)).thenReturn(SECRET);
     when(signer.sign(any(UUID.class), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
-    when(deliveryStore.startAttempt(projectId, deliveryId, leaseToken, ATTEMPT_BUDGET))
-        .thenReturn(new AttemptStart.Started(startedAttempt()));
   }
 
   private void stubTransportFailure(Throwable cause) throws TransportException {

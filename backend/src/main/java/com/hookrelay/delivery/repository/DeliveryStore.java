@@ -136,6 +136,17 @@ public class DeliveryStore {
    */
   static final Duration RECONCILE_LOOKBACK = Duration.ofHours(24);
 
+  /**
+   * How long a claim handed back with {@code LEASE_BUDGET_EXHAUSTED} waits before it is due again
+   * (capped at the cycle deadline). A hand-back means the worker's preparation took longer than the
+   * preparation margin of {@code DeliveryTimingInvariants}, which in practice means the database or
+   * its connection pool is slow. Due at once, the next poll (every 250 ms) would claim and prepare
+   * the delivery again and add load exactly when the database is short of it; five seconds is 20
+   * poll intervals, no longer than the shortest first retry the default schedule draws (a 10 s step
+   * jittered to 5 to 15 s), and no attempt is spent while it waits.
+   */
+  public static final Duration LEASE_BUDGET_HAND_BACK_DELAY = Duration.ofSeconds(5);
+
   /** Most rows one cancellation statement of an endpoint deletion cancels (ADR-019). */
   public static final int CANCEL_BATCH = 500;
 
@@ -913,9 +924,10 @@ public class DeliveryStore {
    * <p>Lease budget (CodeRabbit PR #26 B8). When less than {@code leaseBudget} of the lease remains
    * by the database clock, the attempt could outlive the lease, lease recovery would reschedule the
    * delivery while the request still runs and the webhook would be sent twice. The claim is then
-   * handed back instead, in this transaction: {@code RETRY_SCHEDULED} due at the database clock
-   * (capped at the cycle deadline) with {@code LEASE_BUDGET_EXHAUSTED}, lease cleared, no attempt
-   * row and no counter written ({@link AttemptStart.LeaseBudgetExhausted}).
+   * handed back instead, in this transaction: {@code RETRY_SCHEDULED} due {@link
+   * #LEASE_BUDGET_HAND_BACK_DELAY} after the database clock (capped at the cycle deadline) with
+   * {@code LEASE_BUDGET_EXHAUSTED}, lease cleared, no attempt row and no counter written ({@link
+   * AttemptStart.LeaseBudgetExhausted}). The caller counts and logs the hand-back.
    *
    * <p>There is deliberately no overload without a budget: every caller states the lease its
    * attempt needs. The worker passes {@code DeliveryTimingInvariants.attemptBudget}; {@link
@@ -944,23 +956,17 @@ public class DeliveryStore {
               id)
           != 0) return AttemptStart.NOT_STARTED;
       if (d.leaseExpiresAt().isBefore(now.plus(leaseBudget))) {
-        Duration leaseLeft = Duration.between(now, d.leaseExpiresAt());
-        log.warn(
-            "Delivery attempt not started: {} ms of the lease left, the attempt needs {} ms;"
-                + " claim handed back. reason={} projectId={} deliveryId={}",
-            leaseLeft.toMillis(),
-            leaseBudget.toMillis(),
-            DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED,
-            projectId,
-            id);
+        Instant dueAt = now.plus(LEASE_BUDGET_HAND_BACK_DELAY);
+        if (dueAt.isAfter(d.cycleDeadline())) dueAt = d.cycleDeadline();
         transition(
             d,
             DeliveryStatus.RETRY_SCHEDULED,
-            now,
+            dueAt,
             DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED,
             now,
             token);
-        return new AttemptStart.LeaseBudgetExhausted(leaseLeft, leaseBudget, now);
+        return new AttemptStart.LeaseBudgetExhausted(
+            Duration.between(now, d.leaseExpiresAt()), leaseBudget, dueAt);
       }
       UUID attemptId = UUID.randomUUID();
       jdbc.update(
