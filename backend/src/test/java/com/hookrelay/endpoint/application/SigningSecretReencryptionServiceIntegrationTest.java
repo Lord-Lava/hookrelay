@@ -148,6 +148,34 @@ class SigningSecretReencryptionServiceIntegrationTest {
   }
 
   @Test
+  void
+      givenRowWhoseUrlChangedLongAgo_whenReencryptPending_thenUpdatedAtMovesButUrlChangeTimeStays() {
+    // Given: a legacy row whose URL last changed on SEEDED_AT, months ago
+    UUID endpointId = UUID.randomUUID();
+    insertEndpoint(
+        projectId, endpointId, LegacyFormatCipher.encrypt(KEY_V1, "v1", PLAINTEXT), null);
+    jdbc.update(
+        "UPDATE endpoints SET url_changed_at = ? WHERE id = ?",
+        Timestamp.from(SEEDED_AT),
+        endpointId);
+
+    // When
+    Report report = reencryption.reencryptPending(100);
+
+    // Then: re-encryption is an endpoint write (updated_at), not a URL change, so endpoint
+    // reconciliation keeps ignoring the row (url_changed_at, V15; PR #26 review, issue 9)
+    assertThat(report).isEqualTo(new Report(1, 1, 0, List.of()));
+    assertThat(row(endpointId).updatedAt()).isAfter(SEEDED_AT);
+    assertThat(
+            jdbc.queryForObject(
+                    "SELECT url_changed_at FROM endpoints WHERE id = ?",
+                    Timestamp.class,
+                    endpointId)
+                .toInstant())
+        .isEqualTo(SEEDED_AT);
+  }
+
+  @Test
   void givenFormatTwoRowUnderOldKey_whenReencryptPending_thenCurrentKeyAndSamePlaintext() {
     // Given
     UUID endpointId = UUID.randomUUID();

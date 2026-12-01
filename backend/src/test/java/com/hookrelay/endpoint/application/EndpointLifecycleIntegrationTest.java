@@ -21,6 +21,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -43,6 +44,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -251,6 +253,70 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
         .isTrue();
   }
 
+  // ==================== URL CHANGE TIME TESTS ====================
+
+  /** An endpoint write, and whether it changes the endpoint's URL. */
+  enum EndpointWrite {
+    NEW_URL(true),
+    SAME_URL_IN_ANOTHER_SPELLING(false),
+    DESCRIPTION_ONLY(false),
+    DISABLE_THROUGH_PATCH(false),
+    SECRET_ROTATION(false);
+
+    private final boolean changesUrl;
+
+    EndpointWrite(boolean changesUrl) {
+      this.changesUrl = changesUrl;
+    }
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(EndpointWrite.class)
+  void givenEndpointWrite_whenCommitted_thenUrlChangeTimeMovesOnlyWhenTheUrlChanged(
+      EndpointWrite write) {
+    // Given: an endpoint written and last re-targeted two days ago, outside the reconciliation
+    // lookback
+    UUID project = seedProject();
+    UUID endpoint = createEndpoint(project, OLD_URL);
+    jdbc.update(
+        """
+        UPDATE endpoints SET updated_at = clock_timestamp() - interval '2 days',
+          url_changed_at = clock_timestamp() - interval '2 days'
+        WHERE project_id = ? AND id = ?
+        """,
+        project,
+        endpoint);
+    Instant twoDaysAgoPlusMargin = Instant.now().minus(Duration.ofDays(2)).plusSeconds(60);
+
+    // When
+    switch (write) {
+      case NEW_URL -> endpointService.updateEndpoint(endpoint, project, NEW_URL, null, null);
+      case SAME_URL_IN_ANOTHER_SPELLING ->
+          endpointService.updateEndpoint(
+              endpoint, project, "HTTPS://8.8.4.30/lifecycle-old", null, null);
+      case DESCRIPTION_ONLY ->
+          endpointService.updateEndpoint(endpoint, project, null, "renamed", null);
+      case DISABLE_THROUGH_PATCH ->
+          endpointService.updateEndpoint(endpoint, project, null, null, false);
+      case SECRET_ROTATION -> endpointService.rotateSigningSecret(endpoint, project);
+    }
+
+    // Then: every write moves updated_at; only a URL change moves url_changed_at, the column
+    // endpoint reconciliation selects by (V15; PR #26 review, issue 9)
+    Map<String, Object> times =
+        jdbc.queryForMap(
+            "SELECT updated_at, url_changed_at FROM endpoints WHERE project_id = ? AND id = ?",
+            project,
+            endpoint);
+    assertThat(((Timestamp) times.get("updated_at")).toInstant()).isAfter(twoDaysAgoPlusMargin);
+    Instant urlChangedAt = ((Timestamp) times.get("url_changed_at")).toInstant();
+    if (write.changesUrl) {
+      assertThat(urlChangedAt).isAfter(twoDaysAgoPlusMargin);
+    } else {
+      assertThat(urlChangedAt).isBefore(twoDaysAgoPlusMargin);
+    }
+  }
+
   // ==================== LOCK ORDER AND RACE TESTS ====================
 
   @ParameterizedTest(name = "{0}")
@@ -377,7 +443,8 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
     UUID endpoint = createEndpoint(project, OLD_URL);
     UUID stale = fanOut(project, endpoint);
     jdbc.update(
-        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp(), url_changed_at=clock_timestamp()"
+            + " WHERE project_id=? AND id=?",
         NEW_URL,
         project,
         endpoint);
@@ -432,7 +499,8 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
     UUID endpoint = createEndpoint(project, OLD_URL);
     UUID stale = fanOut(project, endpoint);
     jdbc.update(
-        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp(), url_changed_at=clock_timestamp()"
+            + " WHERE project_id=? AND id=?",
         NEW_URL,
         project,
         endpoint);

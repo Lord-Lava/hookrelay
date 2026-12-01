@@ -13,7 +13,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.jdbc.support.SqlArrayValue;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -30,12 +32,17 @@ import tools.jackson.databind.json.JsonMapper;
  * 18.7 read and filtered every queued row on each idle tick.
  *
  * <p>The reconciliation gate seeds 100,000 deliveries (about half of them non-terminal) on 1,000
- * endpoints of four projects, ten of which were edited a minute ago, and explains {@link
- * DeliveryStore#RECONCILE_STALE_DESTINATIONS}: the recently edited endpoints must drive index
- * lookups on {@code idx_deliveries_endpoint_active}, so the cost follows recent edits and not the
- * queue depth, and {@code endpoints} must be read through {@code idx_endpoints_updated_at} (V15,
- * remediation step R4.2b), never with a sequential scan. The plans (JSON and text) are written to
- * {@code build/reports/housekeeping-plan/} as review evidence.
+ * endpoints of four projects, plus 9,000 endpoints of nine more projects with no delivery, 10,000
+ * endpoints in all. Every endpoint was re-encrypted a minute ago (its {@code updated_at} is recent,
+ * as after a fleet re-encryption or rotation) and the URL of ten of them changed a minute ago. The
+ * gate explains {@link DeliveryStore#RECONCILE_STALE_DESTINATIONS}: exactly the ten endpoints whose
+ * URL changed must be read, through {@code idx_endpoints_url_changed_at} (V15, remediation step
+ * R4.2b and the PR #26 review, issues 6 and 9), never with a sequential scan, and they must drive
+ * index lookups on {@code idx_deliveries_endpoint_active}, so the cost follows recent URL changes
+ * and neither the queue depth nor other endpoint writes. The fixture runs with realistic short URLs
+ * and with long ones, because the row width decides how many pages a sequential scan would read.
+ * The plans (JSON and text) are written to {@code build/reports/housekeeping-plan/} as review
+ * evidence.
  *
  * <p>The deleted-endpoint sweep gate (remediation step R4.4, ADR-019) seeds 100,000 deliveries on
  * 1,000 endpoints, of which 300 were deleted three days ago (their queued rows already cancelled,
@@ -50,6 +57,7 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
 
   private static final int QUEUED_ROWS = 20_000;
   private static final int RECONCILE_DELIVERIES = 100_000;
+  private static final int RECONCILE_ENDPOINTS = 10_000;
   private static final int RECENTLY_EDITED_ENDPOINTS = 10;
   private static final int SWEEP_ENDPOINTS_IN_WINDOW = 310;
   private static final int SWEEP_QUEUED_LEFT_ENDPOINTS = 10;
@@ -121,13 +129,18 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
         .isEqualTo(QUEUED_ROWS);
   }
 
-  @ParameterizedTest(name = "plan_cache_mode={0}")
-  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  @ParameterizedTest(name = "plan_cache_mode={0}, {1} URLs")
+  @CsvSource({
+    "force_custom_plan, SHORT",
+    "force_generic_plan, SHORT",
+    "force_custom_plan, LONG",
+    "force_generic_plan, LONG"
+  })
   void
-      givenTenRecentlyEditedEndpointsAmongThousand_whenExplainReconcile_thenRecentEndpointsDriveEndpointActiveIndexLookups(
-          String planCacheMode) throws SQLException, IOException {
+      givenTenUrlChangesAfterFleetReencryption_whenExplainReconcile_thenOnlyThoseEndpointsReadThroughUrlChangeIndex(
+          String planCacheMode, UrlWidth urlWidth) throws SQLException, IOException {
     // Given
-    int stale = seedReconcileWorkload();
+    int stale = seedReconcileWorkload(urlWidth, true);
 
     // When
     String planJson =
@@ -136,25 +149,34 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
         explain(DeliveryStore.RECONCILE_STALE_DESTINATIONS, "reconcile", planCacheMode, "TEXT");
 
     // Then
+    String report = "reconcile-" + planCacheMode + "-" + urlWidth.name().toLowerCase();
     Files.createDirectories(PLAN_DIRECTORY);
-    Files.writeString(PLAN_DIRECTORY.resolve("reconcile-" + planCacheMode + ".json"), planJson);
-    Files.writeString(PLAN_DIRECTORY.resolve("reconcile-" + planCacheMode + ".txt"), planText);
+    Files.writeString(PLAN_DIRECTORY.resolve(report + ".json"), planJson);
+    Files.writeString(PLAN_DIRECTORY.resolve(report + ".txt"), planText);
     JsonNode explain = JsonMapper.builder().build().readTree(planJson).get(0);
     List<JsonNode> nodes = new ArrayList<>();
     collect(explain.path("Plan"), nodes);
 
     assertThat(stale).isEqualTo(STALE_DELIVERIES);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM endpoints WHERE updated_at > clock_timestamp() - interval '1 hour'",
+                Integer.class))
+        .as("every endpoint written recently (fleet re-encryption)")
+        .isEqualTo(RECONCILE_ENDPOINTS);
     assertThat(nodes)
-        .as("endpoints read with the updated_at filter")
-        .anySatisfy(node -> {
-          assertThat(node.path("Relation Name").asString()).isEqualTo("endpoints");
-          assertThat(node.path("Filter").asString() + node.path("Index Cond").asString())
-              .contains("updated_at");
+        .as("endpoints read through idx_endpoints_url_changed_at, only the ten whose URL changed")
+        .filteredOn(node -> node.path("Relation Name").asString().equals("endpoints"))
+        .singleElement()
+        .satisfies(node -> {
+          assertThat(node.path("Node Type").asString()).isEqualTo("Index Scan");
+          assertThat(node.path("Index Name").asString()).isEqualTo("idx_endpoints_url_changed_at");
+          assertThat(node.path("Index Cond").asString()).contains("url_changed_at");
           assertThat(node.path("Actual Rows").asDouble() * node.path("Actual Loops").asDouble())
               .isEqualTo(RECENTLY_EDITED_ENDPOINTS);
         });
     assertThat(nodes)
-        .as("deliveries looked up per recently edited endpoint")
+        .as("deliveries looked up per endpoint whose URL changed")
         .anySatisfy(node -> {
           assertThat(node.path("Index Name").asString())
               .isEqualTo("idx_deliveries_endpoint_active");
@@ -162,15 +184,9 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
           assertThat(node.path("Actual Loops").asDouble()).isEqualTo(RECENTLY_EDITED_ENDPOINTS);
         });
     assertThat(nodes)
-        .as("no node reads the whole deliveries table")
+        .as("no node reads the whole deliveries or endpoints table")
         .noneSatisfy(node -> {
-          assertThat(node.path("Relation Name").asString()).isEqualTo("deliveries");
-          assertThat(node.path("Node Type").asString()).isEqualTo("Seq Scan");
-        });
-    assertThat(nodes)
-        .as("no node reads the whole endpoints table (idx_endpoints_updated_at, V15)")
-        .noneSatisfy(node -> {
-          assertThat(node.path("Relation Name").asString()).isEqualTo("endpoints");
+          assertThat(node.path("Relation Name").asString()).isIn("deliveries", "endpoints");
           assertThat(node.path("Node Type").asString()).isEqualTo("Seq Scan");
         });
     assertThat(nodes)
@@ -287,35 +303,62 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
   }
 
   /**
-   * 100,000 deliveries on 1,000 endpoints of four projects (250 endpoints and 100 events each).
-   * Each endpoint's deliveries get a fixed status mix by event order: 50 {@code DELIVERED}, 30
-   * {@code PENDING}, 15 {@code RETRY_SCHEDULED} and 5 {@code IN_PROGRESS}. Every endpoint was last
-   * edited three days ago except ten, whose URL changed a minute ago; exactly half of those ten
-   * endpoints' non-terminal deliveries (every second one by event order) still carry the old URL.
-   * The counts are deterministic, so the gates' fixture assertions are exact.
+   * 100,000 deliveries on 1,000 endpoints of four projects (250 endpoints and 100 events each), and
+   * optionally 9,000 endpoints of nine more projects (1,000 each, the endpoint cap) with no
+   * delivery. Each delivering endpoint's deliveries get a fixed status mix by event order: 50
+   * {@code DELIVERED}, 30 {@code PENDING}, 15 {@code RETRY_SCHEDULED} and 5 {@code IN_PROGRESS}.
+   * Every endpoint's URL last changed three days ago except ten (among the delivering ones), whose
+   * URL changed a minute ago; exactly half of those ten endpoints' non-terminal deliveries (every
+   * second one by event order) still carry the old URL. Then every endpoint is re-encrypted as
+   * {@code SigningSecretReencryptionService} does it (new ciphertext, format 2, {@code updated_at}
+   * a minute ago). The counts are deterministic, so the gates' fixture assertions are exact.
    *
+   * @param urlWidth realistic short URLs or long ones
+   * @param quietEndpoints whether to add the 9,000 endpoints without deliveries
    * @return the number of stale non-terminal deliveries
    */
-  private int seedReconcileWorkload() {
+  private int seedReconcileWorkload(UrlWidth urlWidth, boolean quietEndpoints) {
     for (int index = 0; index < 3; index++) {
       UUID other = UUID.randomUUID();
       seedProject(other, organizationId, other.toString());
+    }
+    List<UUID> quietProjects = new ArrayList<>();
+    for (int index = 0; index < (quietEndpoints ? 9 : 0); index++) {
+      UUID quiet = UUID.randomUUID();
+      seedProject(quiet, organizationId, quiet.toString());
+      quietProjects.add(quiet);
     }
     tx.executeWithoutResult(status -> {
       jdbc.update(
           """
           INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
             signing_secret_key_version)
-          SELECT gen_random_uuid(), p.id, 'https://8.8.8.8/reconcile-' || p.id || '-' || g,
+          SELECT gen_random_uuid(), p.id, %s,
             'synthetic-ciphertext', decode(repeat('00', 12), 'hex'), 'v1'
           FROM projects p CROSS JOIN generate_series(1, 250) g
-          """);
+          WHERE p.id <> ALL (?)
+          """
+              .formatted(urlWidth.urlExpression),
+          new SqlArrayValue("uuid", quietProjects.toArray()));
+      jdbc.update(
+          """
+          INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+            signing_secret_key_version)
+          SELECT gen_random_uuid(), p.id, %s,
+            'synthetic-ciphertext', decode(repeat('00', 12), 'hex'), 'v1'
+          FROM projects p CROSS JOIN generate_series(1, 1000) g
+          WHERE p.id = ANY (?)
+          """
+              .formatted(urlWidth.urlExpression),
+          new SqlArrayValue("uuid", quietProjects.toArray()));
       jdbc.update(
           """
           INSERT INTO events(id,project_id,event_type,payload,request_fingerprint)
           SELECT gen_random_uuid(), p.id, 'plan.reconcile', '{}', repeat('a', 64)
           FROM projects p CROSS JOIN generate_series(1, 100) g
-          """);
+          WHERE p.id <> ALL (?)
+          """,
+          new SqlArrayValue("uuid", quietProjects.toArray()));
       jdbc.update(
           """
           INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
@@ -351,12 +394,18 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
           SELECT project_id, id, 0, cycle_started_at, cycle_deadline, policy_version, max_attempts
           FROM deliveries
           """);
-      jdbc.update("UPDATE endpoints SET updated_at = clock_timestamp() - interval '3 days'");
       jdbc.update(
           """
-          UPDATE endpoints SET url = url || '-moved', updated_at = clock_timestamp() - interval '1 minute'
-          WHERE id IN (SELECT id FROM endpoints ORDER BY id LIMIT ?)
+          UPDATE endpoints SET url_changed_at = clock_timestamp() - interval '3 days',
+            updated_at = clock_timestamp() - interval '3 days'
+          """);
+      jdbc.update(
+          """
+          UPDATE endpoints SET url = url || '-moved', url_changed_at = clock_timestamp() - interval '1 minute',
+            updated_at = clock_timestamp() - interval '1 minute'
+          WHERE id IN (SELECT id FROM endpoints WHERE project_id <> ALL (?) ORDER BY id LIMIT ?)
           """,
+          new SqlArrayValue("uuid", quietProjects.toArray()),
           RECENTLY_EDITED_ENDPOINTS);
       jdbc.update(
           """
@@ -373,9 +422,17 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
             AND e.project_id = d.project_id AND e.id = d.endpoint_id
           """);
     });
+    // A fleet re-encryption: SigningSecretReencryptionService's write, applied to every endpoint
+    jdbc.update(
+        """
+        UPDATE endpoints SET signing_secret_ciphertext = repeat('c', 64), signing_secret_format = 2,
+          updated_at = clock_timestamp() - interval '1 minute'
+        """);
     jdbc.execute("ANALYZE deliveries, endpoints, delivery_cycles");
     assertThat(jdbc.queryForObject("SELECT count(*) FROM deliveries", Integer.class))
         .isEqualTo(RECONCILE_DELIVERIES);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM endpoints", Integer.class))
+        .isEqualTo(quietEndpoints ? RECONCILE_ENDPOINTS : RECONCILE_ENDPOINTS - 9_000);
     return jdbc.queryForObject(
         """
         SELECT count(*) FROM deliveries d JOIN endpoints e
@@ -386,15 +443,15 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
   }
 
   /**
-   * The reconciliation workload ({@link #seedReconcileWorkload()}: 100,000 deliveries on 1,000
-   * endpoints, 45 of each endpoint's deliveries queued). Then 300 endpoints are deleted three days
-   * ago with their queued rows cancelled, 10 a minute ago with their queued rows left queued, and
-   * 100 eight days ago.
+   * The reconciliation workload without quiet endpoints ({@link #seedReconcileWorkload}: 100,000
+   * deliveries on 1,000 endpoints, 45 of each endpoint's deliveries queued). Then 300 endpoints are
+   * deleted three days ago with their queued rows cancelled, 10 a minute ago with their queued rows
+   * left queued, and 100 eight days ago.
    *
    * @return the number of queued deliveries of the ten recently deleted endpoints
    */
   private int seedDeletedEndpointWorkload() {
-    seedReconcileWorkload();
+    seedReconcileWorkload(UrlWidth.LONG, false);
     tx.executeWithoutResult(status -> {
       jdbc.update(
           """
@@ -505,6 +562,23 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
    * statement ran and before the rollback.
    */
   private record ExplainedExpiry(String planJson, int pendingBeforeRollback) {}
+
+  /**
+   * Endpoint URL shapes of the reconciliation fixture, as SQL over project {@code p} and row {@code
+   * g}.
+   */
+  enum UrlWidth {
+    /** About 30 bytes, like {@code https://h12.example.com/hook}: the narrowest realistic rows. */
+    SHORT("'https://h' || g || '.' || left(p.id::text, 8) || '.example.com/hook'"),
+    /** About 80 bytes, with the project id in the path. */
+    LONG("'https://8.8.8.8/reconcile-' || p.id || '-' || g");
+
+    private final String urlExpression;
+
+    UrlWidth(String urlExpression) {
+      this.urlExpression = urlExpression;
+    }
+  }
 
   private static void collect(JsonNode node, List<JsonNode> nodes) {
     nodes.add(node);

@@ -128,11 +128,12 @@ public class DeliveryStore {
   static final int MAX_RETARGET_BATCHES = 20;
 
   /**
-   * How far back {@link #reconcileStaleDestinations(int)} looks for edited endpoints, by {@code
-   * endpoints.updated_at}. A URL change retargets its endpoint's deliveries in its own transaction;
-   * the rows it skipped, could not reach or that a concurrent fan-out wrote with the earlier URL
-   * are fixed by the next lease-recovery ticks, every 5 s. Twenty-four hours is far beyond that and
-   * keeps the sweep's cost proportional to recently edited endpoints rather than to the queue.
+   * How far back {@link #reconcileStaleDestinations(int)} looks for endpoints whose URL changed, by
+   * {@code endpoints.url_changed_at} (V15). A URL change retargets its endpoint's deliveries in its
+   * own transaction; the rows it skipped, could not reach or that a concurrent fan-out wrote with
+   * the earlier URL are fixed by the next lease-recovery ticks, every 5 s. Twenty-four hours is far
+   * beyond that and keeps the sweep's cost proportional to recent URL changes rather than to the
+   * queue or to other endpoint writes (secret rotation and re-encryption leave the column alone).
    */
   static final Duration RECONCILE_LOOKBACK = Duration.ofHours(24);
 
@@ -478,10 +479,11 @@ public class DeliveryStore {
 
   /**
    * Reconciliation of stale destinations, one batch; its one parameter is the batch size. Driven
-   * from the endpoints edited within {@link #RECONCILE_LOOKBACK} ({@code updated_at}, compared with
-   * the stable {@code statement_timestamp()}), it locks up to the batch size of their non-terminal
-   * deliveries whose {@code destination_url} differs from the endpoint's current URL and copies the
-   * endpoint's URL. Deleted endpoints and terminal rows are never touched.
+   * from the endpoints whose URL changed within {@link #RECONCILE_LOOKBACK} ({@code
+   * url_changed_at}, compared with the stable {@code statement_timestamp()}), it locks up to the
+   * batch size of their non-terminal deliveries whose {@code destination_url} differs from the
+   * endpoint's current URL and copies the endpoint's URL. Deleted endpoints and terminal rows are
+   * never touched.
    *
    * <p>Never a superseded URL (ADR-019, CodeRabbit PR #26 M1). Each selected row also locks its
    * endpoint row {@code FOR SHARE}; both locks are {@code SKIP LOCKED}. An endpoint mutation holds
@@ -495,8 +497,8 @@ public class DeliveryStore {
    * FOR SHARE} and fan-out's foreign-key {@code FOR KEY SHARE} on the endpoint row do not conflict.
    *
    * <p>The lookback is a server constant written into the SQL text, so that a generic plan can
-   * still estimate how few endpoints were edited recently and read them through {@code
-   * idx_endpoints_updated_at} (V15). Package-private for the EXPLAIN plan test.
+   * still estimate how few endpoint URLs changed recently and read them through {@code
+   * idx_endpoints_url_changed_at} (V15). Package-private for the EXPLAIN plan test.
    */
   static final String RECONCILE_STALE_DESTINATIONS =
       """
@@ -504,7 +506,7 @@ public class DeliveryStore {
         SELECT d.project_id, d.id, e.url
         FROM endpoints e
         JOIN deliveries d ON d.project_id = e.project_id AND d.endpoint_id = e.id
-        WHERE e.updated_at >= statement_timestamp() - interval '%d seconds'
+        WHERE e.url_changed_at >= statement_timestamp() - interval '%d seconds'
           AND e.deleted_at IS NULL
           AND d.status IN ('PENDING','RETRY_SCHEDULED','IN_PROGRESS')
           AND d.destination_url <> e.url
@@ -1437,12 +1439,12 @@ public class DeliveryStore {
   /**
    * Reconciles one batch of stale destinations (ADR-019), fleet-wide, in one statement: at most
    * {@code batch} {@code PENDING}, {@code RETRY_SCHEDULED} or {@code IN_PROGRESS} deliveries of
-   * nondeleted endpoints edited within the last {@link #RECONCILE_LOOKBACK} whose {@code
-   * destination_url} differs from the endpoint's URL get that URL. Delivery rows another
-   * transaction holds, and every row of an endpoint whose {@code endpoints} row an endpoint
-   * mutation holds, are skipped without waiting, so a URL is never written after a newer one
-   * committed. Covers a fan-out whose snapshot predates a committed URL change, rows a URL change
-   * skipped under {@code SKIP LOCKED}, and rows beyond its per-request bound.
+   * nondeleted endpoints whose URL changed within the last {@link #RECONCILE_LOOKBACK} ({@code
+   * url_changed_at}) whose {@code destination_url} differs from the endpoint's URL get that URL.
+   * Delivery rows another transaction holds, and every row of an endpoint whose {@code endpoints}
+   * row an endpoint mutation holds, are skipped without waiting, so a URL is never written after a
+   * newer one committed. Covers a fan-out whose snapshot predates a committed URL change, rows a
+   * URL change skipped under {@code SKIP LOCKED}, and rows beyond its per-request bound.
    *
    * @param batch most rows to retarget, 1 to {@value #MAX_HOUSEKEEPING_BATCH}
    * @return the number of deliveries retargeted; fewer than {@code batch} means no further unlocked

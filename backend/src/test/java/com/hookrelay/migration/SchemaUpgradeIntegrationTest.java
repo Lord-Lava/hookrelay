@@ -368,6 +368,9 @@ class SchemaUpgradeIntegrationTest {
             jdbc.update(update, prefix + "a".repeat(2001 - prefix.length()), project, delivery))
         .isInstanceOf(DataIntegrityViolationException.class);
 
+    Instant beforeMigration =
+        jdbc.queryForObject("SELECT clock_timestamp()", Timestamp.class).toInstant();
+
     // When
     Flyway.configure().dataSource(source).load().migrate();
 
@@ -396,15 +399,42 @@ class SchemaUpgradeIntegrationTest {
     assertThatThrownBy(() -> jdbc.update(update, "http://8.8.8.8/plain", project, delivery))
         .isInstanceOf(DataIntegrityViolationException.class)
         .hasMessageContaining("ck_delivery_destination");
+    // Then: the CHECK has exactly the definition the migration's guard compares against
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                WHERE conrelid = 'deliveries'::regclass AND conname = 'ck_delivery_destination'
+                """,
+                String.class))
+        .isEqualTo(V15_DESTINATION_CHECK);
+    // Then: the existing endpoint got the migration's time as its URL-change time, without a
+    // rewrite
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT url_changed_at >= ? FROM endpoints WHERE id = ?",
+                Boolean.class,
+                Timestamp.from(beforeMigration),
+                endpoint))
+        .isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT format_type(atttypid, atttypmod) || ' notnull=' || attnotnull
+                  || ' missing=' || atthasmissing
+                FROM pg_attribute WHERE attrelid = 'endpoints'::regclass AND attname = 'url_changed_at'
+                """,
+                String.class))
+        .isEqualTo("timestamp with time zone notnull=true missing=true");
     // Then: the reconciliation index exists, is valid and covers nondeleted endpoints only
     assertThat(
             jdbc.queryForObject(
                 """
                 SELECT pg_get_indexdef(i.indexrelid) || ' valid=' || i.indisvalid
-                FROM pg_index i WHERE i.indexrelid = 'idx_endpoints_updated_at'::regclass
+                FROM pg_index i WHERE i.indexrelid = 'idx_endpoints_url_changed_at'::regclass
                 """,
                 String.class))
-        .contains("(updated_at)")
+        .contains("USING btree (url_changed_at)")
         .contains("WHERE (deleted_at IS NULL)")
         .endsWith("valid=true");
     assertThat(
@@ -414,16 +444,137 @@ class SchemaUpgradeIntegrationTest {
   }
 
   @Test
-  void givenV14SchemaWithV15StepsAppliedOutOfBand_whenMigratingToLatest_thenConstraintNotRebuilt() {
-    // Given: a V14 database on which an operator ran the populated-table procedure of V15's header
-    // (concurrent index build, NOT VALID constraint swap, separate VALIDATE)
-    IsolatedDatabase database = SharedContainers.newDatabase("upgradev15oob");
-    var source =
-        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
-    Flyway.configure().dataSource(source).target("14").load().migrate();
-    var jdbc = new JdbcTemplate(source);
+  void givenV14SchemaWithV15ProcedureAppliedOutOfBand_whenMigratingToLatest_thenNothingRebuilt() {
+    // Given: a V14 database on which an operator ran the populated-table procedure of the deploy
+    // runbook, section C (column, concurrent index build, NOT VALID constraint swap, VALIDATE)
+    JdbcTemplate jdbc = v14Database("upgradev15oob");
+    runOutOfBandProcedure(jdbc, true);
+    V15Objects before = v15Objects(jdbc);
+
+    // When
+    Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
+
+    // Then: the migration recognised the column, the index and the validated CHECK by their full
+    // definitions and rebuilt none of them
+    assertThat(v15Objects(jdbc)).isEqualTo(before);
+    assertThat(before.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+    assertThat(latestVersion(jdbc)).isEqualTo(15);
+  }
+
+  @Test
+  void givenV15ConstraintSwappedButNotValidated_whenMigratingToLatest_thenOnlyValidated() {
+    // Given: the operator stopped after the NOT VALID swap (procedure step 3 not run)
+    JdbcTemplate jdbc = v14Database("v15notvalid");
+    runOutOfBandProcedure(jdbc, false);
+    V15Objects before = v15Objects(jdbc);
+    assertThat(before.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK + " NOT VALID");
+
+    // When
+    Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
+
+    // Then: the same constraint, now validated
+    V15Objects after = v15Objects(jdbc);
+    assertThat(after.constraintOid()).isEqualTo(before.constraintOid());
+    assertThat(after.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+  }
+
+  @Test
+  void
+      givenHandMadeDestinationCheckWithoutHttpsRule_whenMigratingToLatest_thenReplacedByFullCheck() {
+    // Given: a validated 2,048-byte CHECK that lacks the https:// prefix rule (PR #26 review,
+    // issue 4: a substring match on the length predicate accepted it)
+    JdbcTemplate jdbc = v14Database("v15handmade");
     jdbc.execute(
-        "CREATE INDEX CONCURRENTLY idx_endpoints_updated_at ON endpoints (updated_at)"
+        """
+        ALTER TABLE deliveries
+            DROP CONSTRAINT ck_delivery_destination,
+            ADD CONSTRAINT ck_delivery_destination
+                CHECK (octet_length(destination_url) BETWEEN 9 AND 2048)
+        """);
+
+    // When
+    Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
+
+    // Then: the full V15 definition is in place, so a non-https destination is refused again
+    assertThat(v15Objects(jdbc).constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+    UUID[] delivery = seedQueuedDelivery(jdbc, "https://8.8.8.8/hook");
+    assertThatThrownBy(() ->
+            jdbc.update(
+                "UPDATE deliveries SET destination_url='http://8.8.8.8/plain' WHERE project_id=? AND id=?",
+                delivery[0],
+                delivery[1]))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_delivery_destination");
+  }
+
+  @Test
+  void
+      givenIndexOfTheV15NameWithAnotherDefinition_whenMigratingToLatest_thenFailsNamingTheRunbook() {
+    // Given: an index named like V15's on the wrong column
+    JdbcTemplate jdbc = v14Database("v15badindex");
+    jdbc.execute(
+        "CREATE INDEX idx_endpoints_url_changed_at ON endpoints (updated_at) WHERE deleted_at IS NULL");
+
+    // When / Then: the migration stops instead of keeping or silently rebuilding it
+    assertThatThrownBy(() -> Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate())
+        .hasMessageContaining(
+            "idx_endpoints_url_changed_at exists but is invalid or not the V15 index")
+        .hasMessageContaining("deploy-rollback-rollforward.md, section C");
+    assertThat(latestVersion(jdbc)).isEqualTo(14);
+  }
+
+  @Test
+  void givenUrlChangedAtColumnOfAnotherType_whenMigratingToLatest_thenFailsNamingTheRunbook() {
+    // Given: a column named like V15's but nullable and without the default
+    JdbcTemplate jdbc = v14Database("v15badcolumn");
+    jdbc.execute("ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ");
+
+    // When / Then
+    assertThatThrownBy(() -> Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate())
+        .hasMessageContaining("endpoints.url_changed_at exists but is not TIMESTAMPTZ NOT NULL")
+        .hasMessageContaining("deploy-rollback-rollforward.md, section C");
+    assertThat(latestVersion(jdbc)).isEqualTo(14);
+  }
+
+  /**
+   * The definition of {@code ck_delivery_destination} after V15, as PostgreSQL 18 renders it; V15
+   * compares the existing constraint against exactly this text.
+   */
+  private static final String V15_DESTINATION_CHECK =
+      "CHECK (((destination_url ~~ 'https://%'::text) AND ((octet_length(destination_url) >= 9)"
+          + " AND (octet_length(destination_url) <= 2048))))";
+
+  /** The catalog identity of V15's three objects, to prove that a run rebuilt none of them. */
+  private record V15Objects(
+      String constraintOid, String constraintDefinition, String indexOid, int columnNumber) {}
+
+  private static V15Objects v15Objects(JdbcTemplate jdbc) {
+    return jdbc.queryForObject(
+        """
+        SELECT c.oid::text AS constraint_oid, pg_get_constraintdef(c.oid) AS definition,
+          to_regclass('idx_endpoints_url_changed_at')::oid::text AS index_oid,
+          (SELECT attnum FROM pg_attribute
+           WHERE attrelid = 'endpoints'::regclass AND attname = 'url_changed_at') AS column_number
+        FROM pg_constraint c
+        WHERE c.conrelid = 'deliveries'::regclass AND c.conname = 'ck_delivery_destination'
+        """,
+        (rs, row) ->
+            new V15Objects(
+                rs.getString("constraint_oid"),
+                rs.getString("definition"),
+                rs.getString("index_oid"),
+                rs.getInt("column_number")));
+  }
+
+  /**
+   * The populated-table procedure of docs/runbooks/deploy-rollback-rollforward.md, section C, as an
+   * operator runs it before the migration; {@code validate} runs its last step.
+   */
+  private static void runOutOfBandProcedure(JdbcTemplate jdbc, boolean validate) {
+    jdbc.execute(
+        "ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ NOT NULL DEFAULT now()");
+    jdbc.execute(
+        "CREATE INDEX CONCURRENTLY idx_endpoints_url_changed_at ON endpoints (url_changed_at)"
             + " WHERE deleted_at IS NULL");
     jdbc.execute(
         """
@@ -432,27 +583,79 @@ class SchemaUpgradeIntegrationTest {
             ADD CONSTRAINT ck_delivery_destination CHECK (destination_url LIKE 'https://%'
                 AND octet_length(destination_url) BETWEEN 9 AND 2048) NOT VALID
         """);
-    jdbc.execute("ALTER TABLE deliveries VALIDATE CONSTRAINT ck_delivery_destination");
-    String constraintOid =
+    if (validate) {
+      jdbc.execute("ALTER TABLE deliveries VALIDATE CONSTRAINT ck_delivery_destination");
+    }
+  }
+
+  /** A fresh database migrated to V14. */
+  private static JdbcTemplate v14Database(String name) {
+    IsolatedDatabase database = SharedContainers.newDatabase(name);
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("14").load().migrate();
+    return new JdbcTemplate(source);
+  }
+
+  private static int latestVersion(JdbcTemplate jdbc) {
+    return jdbc.queryForObject(
+        "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class);
+  }
+
+  /**
+   * Seeds an organization, project, endpoint, event and one queued delivery (with its cycle) to
+   * {@code destination}; returns the project and delivery ids.
+   */
+  private static UUID[] seedQueuedDelivery(JdbcTemplate jdbc, String destination) {
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    UUID event = UUID.randomUUID();
+    UUID delivery = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
         """
-        SELECT oid::text FROM pg_constraint
-        WHERE conrelid = 'deliveries'::regclass AND conname = 'ck_delivery_destination'
-        """;
-    String before = jdbc.queryForObject(constraintOid, String.class);
-    String indexOid = "SELECT 'idx_endpoints_updated_at'::regclass::oid::text";
-    String indexBefore = jdbc.queryForObject(indexOid, String.class);
-
-    // When
-    Flyway.configure().dataSource(source).load().migrate();
-
-    // Then: the migration recognised the validated 2,048-byte CHECK and the index, and changed
-    // neither
-    assertThat(jdbc.queryForObject(constraintOid, String.class)).isEqualTo(before);
-    assertThat(jdbc.queryForObject(indexOid, String.class)).isEqualTo(indexBefore);
-    assertThat(
-            jdbc.queryForObject(
-                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-        .isEqualTo(15);
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+          signing_secret_key_version,enabled)
+        VALUES (?,?,?,'synthetic-ciphertext',?,'v1',true)
+        """,
+        endpoint,
+        project,
+        destination,
+        new byte[12]);
+    jdbc.update(
+        "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint) VALUES (?,?,'upgrade.created','{}',?)",
+        event,
+        project,
+        "a".repeat(64));
+    new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+        .executeWithoutResult(status -> {
+          jdbc.update(
+              """
+              INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+                attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+                cycle_deadline,policy_version,max_attempts)
+              VALUES (?,?,?,?,?,'PENDING',0,now(),0,0,now(),now() + interval '1 hour','v2',8)
+              """,
+              delivery,
+              project,
+              event,
+              endpoint,
+              destination);
+          jdbc.update(
+              """
+              INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+                policy_version,max_attempts)
+              VALUES (?,?,0,now(),now() + interval '1 hour','v2',8)
+              """,
+              project,
+              delivery);
+        });
+    return new UUID[] {project, delivery};
   }
 
   @Test

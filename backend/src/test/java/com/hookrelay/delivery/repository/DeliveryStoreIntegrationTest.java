@@ -2638,7 +2638,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     Map<String, Object> inFlightBefore = rowWithoutDestination(inFlight);
     jdbc.update(
         """
-        UPDATE endpoints SET url = url || '-moved', updated_at = clock_timestamp()
+        UPDATE endpoints SET url = url || '-moved', updated_at = clock_timestamp(),
+          url_changed_at = clock_timestamp()
         WHERE project_id = ? AND id = ANY(?::uuid[])
         """,
         project,
@@ -2647,8 +2648,14 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         "UPDATE endpoints SET deleted_at = clock_timestamp() WHERE project_id=? AND id=?",
         project,
         deleted);
+    // URL changed two days ago, outside the lookback; its secret was re-encrypted just now, which
+    // must not bring it back into reconciliation (PR #26 review, issue 9)
     jdbc.update(
-        "UPDATE endpoints SET updated_at = clock_timestamp() - interval '2 days' WHERE project_id=? AND id=?",
+        """
+        UPDATE endpoints SET url_changed_at = clock_timestamp() - interval '2 days',
+          updated_at = clock_timestamp()
+        WHERE project_id=? AND id=?
+        """,
         project,
         editedLongAgo);
 
@@ -2680,7 +2687,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // own endpoint update leaves it
     seedQueuedOnEndpoint(endpoint, queued);
     jdbc.update(
-        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp(), url_changed_at=clock_timestamp()"
+            + " WHERE project_id=? AND id=?",
         MOVED_URL,
         project,
         endpoint);
@@ -2802,12 +2810,14 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     UUID foreignRow = fanOut(foreignProject, List.of(foreignEndpoint)).getFirst();
     String longUrl = urlOfBytes(urlBytes);
     jdbc.update(
-        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp(), url_changed_at=clock_timestamp()"
+            + " WHERE project_id=? AND id=?",
         longUrl,
         project,
         longEndpoint);
     jdbc.update(
-        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp(), url_changed_at=clock_timestamp()"
+            + " WHERE project_id=? AND id=?",
         MOVED_URL,
         foreignProject,
         foreignEndpoint);
@@ -2869,7 +2879,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // Given: a queued delivery whose endpoint URL changed without retargeting it
     Delivery queued = create();
     jdbc.update(
-        "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+        "UPDATE endpoints SET url=?, updated_at=clock_timestamp(), url_changed_at=clock_timestamp()"
+            + " WHERE project_id=? AND id=?",
         MOVED_URL,
         project,
         endpoint);
@@ -3726,7 +3737,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     if (mutation == Mutation.RECONCILE_STALE_DESTINATIONS_BATCH) {
       create();
       jdbc.update(
-          "UPDATE endpoints SET url=?, updated_at=clock_timestamp() WHERE project_id=? AND id=?",
+          "UPDATE endpoints SET url=?, updated_at=clock_timestamp(), url_changed_at=clock_timestamp()"
+              + " WHERE project_id=? AND id=?",
           MOVED_URL,
           project,
           endpoint);

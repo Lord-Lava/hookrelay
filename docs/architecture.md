@@ -1227,7 +1227,8 @@ unstarted expired claim, with and without an earlier attempt, in both recovery p
 **Status.** Accepted for URL changes and disabling (remediation step R4.2, 2026-12-01) and for
 deletion (remediation step R4.4, 2026-12-01, section "Deletion" below); the delivery destination
 limit was aligned with the endpoint URL limit and reconciliation got its index in remediation step
-R4.2b (V15, 2026-12-01). Decision D-05 of the
+R4.2b (V15, 2026-12-01), selected by the URL-change time since the PR #26 review (decision 5a,
+2026-12-02). Decision D-05 of the
 remediation plan, refined by ruling X-14 (in-flight rows are retargeted too, plus a reconciliation
 sweep); ruling X-09 (no `endpoint` → `delivery` dependency) and X-16 (no new scheduled loop).
 
@@ -1270,8 +1271,8 @@ check that they ran inside a transaction (L-23).
    statement is full, at most 20 times, so one request updates at most 10,000 deliveries. A row a
    worker holds at that moment is skipped, never waited for.
 5. **Reconciliation.** `DeliveryStore.reconcileStaleDestinations` gives every non-terminal delivery
-   of a nondeleted endpoint edited in the last 24 hours (`endpoints.updated_at`) its endpoint's
-   current URL when the two differ, skipping locked rows. It covers a fan-out whose statement read
+   of a nondeleted endpoint whose URL changed in the last 24 hours (`endpoints.url_changed_at`,
+   decision 5a) its endpoint's current URL when the two differ, skipping locked rows. It covers a fan-out whose statement read
    the old URL before the update committed (its rows were invisible to the update), rows the
    update skipped, and rows beyond its bound. It never writes a URL that a concurrent edit has
    superseded (CodeRabbit PR #26 M1, reproduced on PostgreSQL 18.7 before the fix: a statement
@@ -1291,7 +1292,25 @@ check that they ran inside a transaction (L-23).
    `max-batches-per-tick`, 500 x 20 by default); no fifth scheduled loop is added and
    `spring.task.scheduling.pool.size` stays 4. It runs where the dispatcher runs, which is where
    deliveries are claimed. The lookback is far longer than the 5 s tick and keeps the cost
-   proportional to recent edits rather than to the queue.
+   proportional to recent URL changes rather than to the queue.
+
+   **5a. Selected by the URL-change time, not by `updated_at` (PR #26 review, issue 9; V15).** Every
+   endpoint write sets `updated_at`, including a secret rotation and the re-encryption job
+   (`SigningSecretReencryptionService`). Selecting by it made a fleet re-encryption put every
+   endpoint inside the lookback for a day, so the index gave no selectivity exactly when the
+   fleet was large. A stale destination can only come from a URL change, so V15 adds
+   `endpoints.url_changed_at` (`TIMESTAMPTZ NOT NULL DEFAULT now()`), set on insert by the default
+   and by `WebhookEndpointRepository` to `now()` only when an update changes the stored canonical
+   URL (`CASE WHEN url IS DISTINCT FROM ? ...`), and indexes it (`idx_endpoints_url_changed_at`,
+   `endpoints (url_changed_at) WHERE deleted_at IS NULL`). `updated_at` keeps its meaning (last
+   write of any kind). Existing rows get the time V15 runs, a constant default that rewrites no
+   row: for the first 24 hours every endpoint is inside the lookback once, which also covers URL
+   changes made before V15 and URL changes that an instance of the previous build (which does not
+   set the column) makes during a rolling deployment. Alternatives rejected: leaving rotation and
+   re-encryption without an `updated_at` write (changes the API's `updatedAt` meaning and keeps a
+   column with two jobs); backfilling from `updated_at` (rewrites every endpoint row inside the
+   migration, keeps the rotation noise, and loses the overlap coverage); a trigger (hidden
+   behaviour; the application already owns `updated_at` the same way).
 6. **Package boundary and transactions.** `endpoint.application.EndpointDeliveryHooks` declares
    what an endpoint mutation needs from the engine (`lockDispatchControl`,
    `retargetNonTerminalDeliveries`; R4.4 adds cancellation) and
@@ -1338,18 +1357,33 @@ loop for reconciliation: one more scheduler thread for a statement that usually 
   CONSTRAINT`; widening cannot fail for an existing row) and the guards are gone;
   `EndpointLifecycleIntegrationTest` reads the CHECK from the database and pins its bound to
   `EndpointUrls.MAX_URL_BYTES`, because `endpoint` may not import `delivery` (X-09).
-- Reconciliation reads the recently edited endpoints through `idx_endpoints_updated_at`
-  (`endpoints (updated_at) WHERE deleted_at IS NULL`, V15) and looks up only their deliveries. With
-  1,000 endpoints and 100,000 deliveries the `endpoints` sequential scan of R4.2 read 50 buffers;
-  the index scan reads 4, and the statement runs in about 7 ms under both plan modes (the EXPLAIN
-  gate fails on any sequential scan of `endpoints`).
-- A delivery whose endpoint was last edited more than 24 hours ago is not reconciled. That needs
+- Reconciliation reads the endpoints whose URL changed recently through
+  `idx_endpoints_url_changed_at` and looks up only their deliveries. With 10,000 endpoints, all
+  re-encrypted a minute earlier, and 100,000 deliveries, PostgreSQL 18.7 returns exactly the 10
+  endpoints whose URL changed (11 buffers for the index scan) and the statement runs in about 4 ms
+  under both plan modes; selected by `updated_at`, the same fixture read all 10,000 endpoints with
+  a sequential scan (custom plan) or probed `endpoints_pkey` 1,010 times from the deliveries side
+  (generic plan). The EXPLAIN gate requires an index scan of `idx_endpoints_url_changed_at`
+  returning exactly those 10 rows, with short (about 30-byte) and long URLs, and forbids any
+  sequential scan of `endpoints` or `deliveries`. A very small `endpoints` table (a few hundred
+  narrow rows, about 10 pages) may legitimately be read with a sequential scan, which is cheaper
+  there than the index; the gate's fixture is far above that size (measured on PostgreSQL 18.7:
+  sequential scans up to 500 endpoints, the index from 1,000).
+- A delivery whose endpoint's URL changed more than 24 hours ago is not reconciled. That needs
   reconciliation to have been stopped for a day, for example every instance running without the
   dispatcher.
+- Deploying V15 on a populated database follows the deploy runbook
+  (`docs/runbooks/deploy-rollback-rollforward.md`, section C), which records the measured locks:
+  from V14 the migration holds `ACCESS EXCLUSIVE` on `endpoints` and then on `deliveries` until it
+  commits, about 80 ms with 1,000,000 deliveries; after the runbook's out-of-band procedure it takes
+  no lock on either table.
 
-**Rollback.** No migration. Reverting restores frozen URLs; deliveries already retargeted keep the
-customer's current URL, which is safe. Reconciliation is idempotent and can be switched off by
-removing the `reconcileEndpointChanges()` call from the lease-recovery tick.
+**Rollback.** R4.2 itself needed no migration. Reverting restores frozen URLs; deliveries already
+retargeted keep the customer's current URL, which is safe. Reconciliation is idempotent and can be
+switched off by removing the `reconcileEndpointChanges()` call from the lease-recovery tick. V15
+(R4.2b) is forward-only: the previous build runs against it (it ignores `url_changed_at` and the
+index, and re-applies its own 2,000-byte guards), and the CHECK must not be narrowed again in place;
+the deploy runbook, section C, has the rollback and roll-forward rules.
 
 **Verification.** `EndpointLifecycleIntegrationTest` (Spring `EndpointService` on PostgreSQL:
 non-terminal rows retargeted and terminal rows, statuses, leases, budgets and attempts untouched;
@@ -1366,11 +1400,18 @@ across re-enable; `listDue` excludes the disabled endpoint), `DeliveryStoreInteg
 rows with the remainder reconciled; the transaction guard; control-row creation and locking;
 tenant scoping; URLs of 2,000, 2,001 and 2,048 bytes in both statements and 2,049 refused by the
 CHECK; reconciliation in a lease-recovery tick), `DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN
-gate of reconciliation under custom and generic plans, no sequential scan of `endpoints` or
-`deliveries`), `FanoutStoreIntegrationTest` (a 2,000, 2,001 or 2,048-byte subscriber and another
-subscriber both get a delivery), `SchemaUpgradeIntegrationTest` (V14 to V15 with a queued delivery;
-V15 after its populated-table procedure ran out of band changes nothing), `DeliveryDispatcherTest`
-and `DeliveryStoreEndpointDeliveryHooksTest`. `EndpointLifecycleIntegrationTest` also retargets to
+gate of reconciliation under custom and generic plans, short and long URLs, after a fleet
+re-encryption: an index scan of `idx_endpoints_url_changed_at` returning only the endpoints whose
+URL changed, no sequential scan of `endpoints` or `deliveries`), `FanoutStoreIntegrationTest` (a
+2,000, 2,001 or 2,048-byte subscriber and another subscriber both get a delivery),
+`SchemaUpgradeIntegrationTest` (V14 to V15 with a queued delivery, the CHECK's exact definition and
+the column added without a rewrite; V15 after the out-of-band procedure rebuilds nothing; a NOT
+VALID swap is only validated; a hand-made CHECK without the `https://` rule is replaced; a column or
+index of V15's name with another shape stops the migration), `EndpointLifecycleIntegrationTest`
+(only a URL change moves `url_changed_at`; a same-URL respelling, a description or enabled change and
+a secret rotation do not), `SigningSecretReencryptionServiceIntegrationTest` (re-encryption moves
+`updated_at` but not `url_changed_at`), `DeliveryDispatcherTest` and
+`DeliveryStoreEndpointDeliveryHooksTest`. `EndpointLifecycleIntegrationTest` also retargets to
 2,000, 2,001 and 2,048-byte URLs, refuses 2,049 bytes before taking a lock and pins the two URL
 limits.
 

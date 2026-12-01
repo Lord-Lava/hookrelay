@@ -153,17 +153,25 @@ public class WebhookEndpointRepository {
         endpoint.enabled());
   }
 
+  /**
+   * Updates the URL, description and enabled flag. {@code url_changed_at} moves to {@code now()}
+   * only when the stored URL changes (V15): endpoint reconciliation selects endpoints by it
+   * (ADR-019), so an update that keeps the URL, like a secret rotation or re-encryption, must not
+   * bring the endpoint back into its lookback.
+   */
   private WebhookEndpoint update(WebhookEndpoint endpoint) {
     int updated =
         jdbcTemplate.update(
             """
             UPDATE endpoints
-            SET url = ?, description = ?, enabled = ?, updated_at = now()
+            SET url = ?, description = ?, enabled = ?, updated_at = now(),
+                url_changed_at = CASE WHEN url IS DISTINCT FROM ? THEN now() ELSE url_changed_at END
             WHERE id = ? AND project_id = ? AND deleted_at IS NULL
             """,
             endpoint.url(),
             endpoint.description(),
             endpoint.enabled(),
+            endpoint.url(),
             endpoint.id(),
             endpoint.projectId());
     if (updated == 0) {

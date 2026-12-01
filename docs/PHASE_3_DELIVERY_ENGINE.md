@@ -419,8 +419,8 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
 - **Endpoint reconciliation** (remediation step R4.2, ADR-019) runs at the end of every
   lease-recovery tick, on that tick's thread, in the same bounded batches; it is not a loop of its
   own, so `spring.task.scheduling.pool.size` stays 4. `DeliveryStore.reconcileStaleDestinations`
-  gives non-terminal deliveries of endpoints edited in the last 24 hours their endpoint's current
-  URL where the two differ, skipping locked rows (see "Endpoint lifecycle" in section 7). A failed
+  gives non-terminal deliveries of endpoints whose URL changed in the last 24 hours
+  (`endpoints.url_changed_at`) their endpoint's current URL where the two differ, skipping locked rows (see "Endpoint lifecycle" in section 7). A failed
   lease-recovery batch does not stop it.
 - **Deleted-endpoint sweep** (remediation step R4.4, ADR-019) follows reconciliation on the same
   tick, in the same bounded batches. `DeliveryStore.cancelQueuedDeliveriesOfDeletedEndpoints`
@@ -533,9 +533,11 @@ used.
 - **Reconciliation.** Rows the update skipped, rows beyond its bound and rows a racing fan-out wrote
   with the previous URL (its statement read the URL before the update committed) are retargeted by
   endpoint reconciliation on the next lease-recovery tick (section 6). It is driven by
-  `endpoints.updated_at` (24-hour lookback), so its cost follows recent edits, not the queue depth:
-  `DeliveryHousekeepingPlanIntegrationTest` records a sequential scan of `endpoints` with the
-  `updated_at` filter driving index lookups on `idx_deliveries_endpoint_active`.
+  `endpoints.url_changed_at` (V15; 24-hour lookback), which only a URL change moves, so its cost
+  follows recent URL changes, not the queue depth and not secret rotations or re-encryptions:
+  `DeliveryHousekeepingPlanIntegrationTest` requires `idx_endpoints_url_changed_at` to return
+  exactly the endpoints whose URL changed (10 of 10,000 just after a fleet re-encryption) and those
+  to drive index lookups on `idx_deliveries_endpoint_active`.
 - **Disable.** `POST .../disable` (or `PATCH` with `enabled: false`) pauses the endpoint: claims
   and new fan-out exclude it, and events fanned out while it is disabled create no delivery for
   it. Queued deliveries stay `PENDING` or `RETRY_SCHEDULED`, consume no attempt and keep their
@@ -840,12 +842,12 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   `503` with `Retry-After: 2`; the client repeats the request.
 - After an endpoint URL change, a delivery that a worker held during the update or that a racing
   fan-out wrote can still be claimed with the previous URL until the next lease-recovery tick
-  reconciles it (5 s by default, on an instance with the dispatcher enabled). Endpoints edited more
-  than 24 hours ago are not reconciled.
+  reconciles it (5 s by default, on an instance with the dispatcher enabled). Endpoints whose URL
+  changed more than 24 hours ago are not reconciled.
 - Endpoint and delivery URL limits are equal (2,048 canonical bytes; V15 widened
   `ck_delivery_destination` from 2,000, ADR-019), so every accepted URL is fanned out, retargeted,
-  reconciled and replayed to. Endpoint reconciliation reads the recently edited endpoints through
-  `idx_endpoints_updated_at` and then looks up only their deliveries.
+  reconciled and replayed to. Endpoint reconciliation reads the endpoints whose URL changed recently
+  through `idx_endpoints_url_changed_at` and then looks up only their deliveries.
 - Housekeeping handles at most `housekeeping-batch-size x max-batches-per-tick` rows per job and
   tick (10,000 every 5 s by default). A larger backlog of expired leases or deadlines drains over
   several ticks.
@@ -960,7 +962,8 @@ in 28 to 46 s locally, including the container starts.
   — per-delivery replay keys, `delivery_replay_audit_events` with composite foreign keys,
   `project_replay_limits` (R4.3)
 - `backend/src/main/resources/db/migration/V15__align_delivery_destination_limit_and_index_endpoint_edits.sql`
-  — `ck_delivery_destination` widened to 2,048 bytes and `idx_endpoints_updated_at` (R4.2b)
+  — `endpoints.url_changed_at` with `idx_endpoints_url_changed_at`, and `ck_delivery_destination`
+  widened to 2,048 bytes (R4.2b; deploy runbook section C)
 - `backend/src/main/java/com/hookrelay/delivery/api/DeliveryReplayController.java`,
   `ReplayRequest.java`, `ReplayResponse.java` — `POST /v1/deliveries/{deliveryId}/replay`, key and
   body validation, `202`/`200` (R4.3)
