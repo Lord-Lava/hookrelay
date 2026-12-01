@@ -57,6 +57,11 @@ whole-URL case-insensitive index. Before a large deployment, inspect equivalent 
 migration's table/index locks; a normalization collision aborts migration without deleting data.
 Pagination uses 64-bit offsets and a UUID tie-breaker for equal creation timestamps.
 
+**Amendment (remediation step R4.2, see ADR-019).** A URL update now locks the endpoint's
+`endpoint_dispatch_controls` row before the endpoint row and retargets the endpoint's non-terminal
+deliveries in the same transaction. Description and enabled-flag updates, enable/disable, rotation
+and subscription mutations still serialize on the endpoint row alone.
+
 ## ADR-010: Signing configuration and security audits
 
 Endpoint creation/rotation returns 503 when signing encryption is unavailable; ingestion remains
@@ -314,6 +319,12 @@ locks before deployment. Details and actual test outcomes are in
 [Step 1 verification](PHASE_3_STEP_1_VERIFICATION.md); the
 [Phase 3 prompts and architecture reference](PHASE_3_WEBHOOK_DELIVERY_ENGINE.md) remain
 intact for subsequent implementation.
+
+**Amendment (remediation step R4.2, see ADR-019).** `destination_url` is no longer frozen at
+fan-out: it is the URL of the delivery's current cycle. An endpoint URL change retargets the
+endpoint's non-terminal deliveries, and endpoint reconciliation fixes rows that a racing fan-out
+wrote with the previous URL. Terminal deliveries, stored bodies and attempt rows are still never
+rewritten.
 
 
 ## ADR-013: Transactional fan-out and manual broker acknowledgement (Phase 3 Step 2)
@@ -797,6 +808,15 @@ while the claim waits. Worker paths hold one delivery subtree and never wait on 
 endpoint row. No cycle is therefore possible; the R3.5 two-session test and the R4.4 deadlock
 test prove it empirically.
 
+**Amendment (remediation step R4.2, see ADR-019).** The endpoint URL update implements the row
+"endpoint mutations that touch deliveries": the control row `FOR UPDATE` (inserted first with `ON
+CONFLICT DO NOTHING` when the endpoint has none), the `endpoints` row `FOR UPDATE`, then delivery
+rows in batches of at most 500 with `SKIP LOCKED`, so it waits only for a claim or another
+endpoint mutation and never for a worker. `EndpointLifecycleIntegrationTest` races it against
+claims without a deadlock. Endpoint reconciliation runs in the lease-recovery tick and locks
+delivery rows with `SKIP LOCKED` only, reading `endpoints` without a lock, like the other
+housekeeping batches.
+
 **Indexes (V12).** `idx_deliveries_endpoint_due (endpoint_id, next_attempt_at, created_at, id)`
 and `idx_deliveries_due_global (next_attempt_at, created_at, id)`, both `WHERE status IN
 ('PENDING','RETRY_SCHEDULED')`; `idx_deliveries_lease_expiry (lease_expires_at) WHERE
@@ -1098,3 +1118,127 @@ Retry-After lands at one hour), `DeliveryStoreIntegrationTest` (`RETRY_EXHAUSTED
 `RETRY_HORIZON_EXPIRED`, a permanent code on the last attempt, recovery clamped to the row's
 deadline and reasons in the recovery batch) and `FanoutIntegrationTest` (new cycles carry `v2` and
 8 attempts through RabbitMQ).
+
+## ADR-019: Endpoint lifecycle semantics
+
+**Status.** Accepted for URL changes and disabling (remediation step R4.2, 2026-12-01). Decision
+D-05 of the remediation plan, refined by ruling X-14 (in-flight rows are retargeted too, plus a
+reconciliation sweep); ruling X-09 (no `endpoint` → `delivery` dependency) and X-16 (no new
+scheduled loop). Remediation step R4.4 appends the deletion section.
+
+**Context.** Fan-out copies the endpoint's URL into `deliveries.destination_url`, and the worker
+sends to that column. `PATCH /v1/endpoints/{id}` changed only the `endpoints` row, so correcting a
+wrong URL, the most common reason for dead letters, never reached queued or retrying work, and
+PR #19's replay re-sent to the stale URL (audit M-09). Disabled endpoints were excluded from
+claims, but their expiry carried the generic `RETRY_HORIZON_EXPIRED` code and the semantics were
+not written down (M-10, disabled half; R3.3 added `ENDPOINT_DISABLED_HORIZON_EXPIRED`). PR #19
+also imported `delivery.repository` from `endpoint`, a package cycle (AGENTS.md section 6), and
+locked rows in the reverse of the claim's order (H-07). Multi-statement store mutations did not
+check that they ran inside a transaction (L-23).
+
+**Decision.**
+
+1. **Meaning of `destination_url`.** It is the URL the delivery's current cycle is sent to. Fan-out
+   sets it from the endpoint; it follows the endpoint's URL while the delivery is `PENDING`,
+   `RETRY_SCHEDULED` or `IN_PROGRESS`; a terminal delivery (`DELIVERED`, `DEAD_LETTERED`,
+   `CANCELLED`) keeps the URL its last cycle used, which replay (R4.3, ADR-020) snapshots for a new
+   cycle. Attempt rows record no URL; a per-attempt URL history is a follow-up for the read API
+   (R7.1).
+2. **Retarget in the update transaction.** When `EndpointService.updateEndpoint` receives a `url`
+   whose canonical form differs from the stored one, the same transaction that updates the
+   endpoint sets `destination_url` of the endpoint's non-terminal deliveries (project-scoped) to
+   the new URL. `IN_PROGRESS` rows are included: the running attempt already holds the old URL in
+   memory and its result never reads the column, while a row that then becomes `RETRY_SCHEDULED`
+   must carry the new URL. Only `destination_url` and `updated_at` change; status, lease, attempt
+   budget and cycle columns and the attempt and cycle rows are never written. An update of the
+   description or the enabled flag alone, or the same URL in another spelling, writes no delivery
+   row. DNS validation still runs before the transaction (ADR-008).
+3. **Lock order (the ADR-017 table).** A URL update locks the endpoint's
+   `endpoint_dispatch_controls` row `FOR UPDATE` first, waiting if a claim holds it (the row is
+   created with `INSERT ... ON CONFLICT DO NOTHING` when the endpoint has never been fanned out);
+   then the `endpoints` row `FOR UPDATE`; then delivery rows. While the control row is held, claims
+   skip the endpoint, so a claim made after the update commits reads the new URL. An unknown
+   endpoint takes no lock and returns 404. Description- and enabled-only updates lock the
+   `endpoints` row alone, as before.
+4. **Bounded and never waiting on a worker.** The retarget statement takes at most 500 rows
+   (`FOR UPDATE SKIP LOCKED`, in id order on `idx_deliveries_endpoint_active`) and repeats while a
+   statement is full, at most 20 times, so one request updates at most 10,000 deliveries. A row a
+   worker holds at that moment is skipped, never waited for.
+5. **Reconciliation.** `DeliveryStore.reconcileStaleDestinations` gives every non-terminal delivery
+   of a nondeleted endpoint edited in the last 24 hours (`endpoints.updated_at`) its endpoint's
+   current URL when the two differ, skipping locked rows; it locks delivery rows only. It covers a
+   fan-out whose statement read the old URL before the update committed (its rows were invisible
+   to the update), rows the update skipped, and rows beyond its bound. The non-scheduled
+   `DeliveryDispatcher.reconcileEndpointChanges()` runs it at the end of every lease-recovery tick
+   (every `recovery-interval`, 5 s) in the housekeeping batches (`housekeeping-batch-size` x
+   `max-batches-per-tick`, 500 x 20 by default); no fifth scheduled loop is added and
+   `spring.task.scheduling.pool.size` stays 4. It runs where the dispatcher runs, which is where
+   deliveries are claimed. The lookback is far longer than the 5 s tick and keeps the cost
+   proportional to recent edits rather than to the queue.
+6. **Package boundary and transactions.** `endpoint.application.EndpointDeliveryHooks` declares
+   what an endpoint mutation needs from the engine (`lockDispatchControl`,
+   `retargetNonTerminalDeliveries`; R4.4 adds cancellation) and
+   `delivery.application.DeliveryStoreEndpointDeliveryHooks` implements it over `DeliveryStore`.
+   `endpoint` imports nothing from `delivery`. The hooks and the store methods behind them throw
+   `IllegalStateException` unless a transaction is active, so the lock and the retargeted rows
+   commit or roll back with the endpoint update.
+7. **Disabled endpoints pause; the horizon keeps running.** Disabling (`POST .../disable` or
+   `PATCH` with `enabled: false`) excludes the endpoint from claims and from new fan-out; events
+   fanned out while it is disabled create no delivery for it. Queued deliveries stay `PENDING` or
+   `RETRY_SCHEDULED` and consume no attempt. An attempt already in flight completes and records its
+   result; a retry it schedules waits like the others. Horizon expiry (R3.3) dead-letters a queued
+   delivery whose cycle deadline passes while its endpoint is disabled with
+   `ENDPOINT_DISABLED_HORIZON_EXPIRED`, a reason read from the endpoint at expiry time. Enabling
+   resumes claiming and resets nothing: `attempt_count`, `cycle_attempt_count`, `max_attempts`,
+   `next_attempt_at` and the cycle deadline stay as they were, and deliveries dead-lettered while
+   disabled stay dead-lettered. Disable and enable write no delivery row and lock only the
+   `endpoints` row.
+
+**Alternatives rejected.** Resolving the endpoint's current URL at send time: loses the per-cycle
+target that replay and the audit trail rely on, and races with deletion. Retargeting only
+`PENDING` and `RETRY_SCHEDULED` (D-05 read literally): an in-flight row that then becomes
+`RETRY_SCHEDULED` would keep the old URL. Pausing the horizon while disabled: deliveries would
+never terminalize, which breaks the dead-letter semantics and the 30-day retention bound. Waiting
+for locked delivery rows instead of skipping them: a PATCH would wait for workers and could hold
+the endpoint's control row for the length of a slow attempt's bookkeeping. A dedicated scheduled
+loop for reconciliation: one more scheduler thread for a statement that usually finds nothing
+(X-16). A direct `endpoint` → `delivery` import (PR #19): a package cycle.
+
+**Consequences and limits.**
+
+- A URL change is visible to the next claim after the update commits. Until reconciliation runs
+  (at most one lease-recovery tick, 5 s by default, on an instance with the dispatcher enabled), a
+  delivery that was locked during the update or created by a racing fan-out can still be claimed
+  with the previous URL; that previous URL was validated when it was set, and the transport
+  validates every destination again at send time.
+- An endpoint URL of 2,001 to 2,048 canonical bytes is accepted by the API (remediation step R2.4)
+  but cannot be stored in `destination_url` (`ck_delivery_destination`, V10, at most 2,000 bytes).
+  Neither the retarget nor reconciliation applies such a URL; the update succeeds, the deliveries
+  keep their URL and a WARN is logged with the project and endpoint ids. The same mismatch already
+  made fan-out to such an endpoint fail; aligning the two limits is a follow-up.
+- Reconciliation reads `endpoints` with a sequential scan (no index on `updated_at`; this step adds
+  no migration) and looks up only the recently edited endpoints' deliveries. With 1,000 endpoints
+  and 100,000 deliveries it read 50 buffers of `endpoints` and ran in 6.8 to 8.9 ms under both
+  plan modes. An index on `endpoints(updated_at)` is a follow-up if the endpoint count grows.
+- A delivery whose endpoint was last edited more than 24 hours ago is not reconciled. That needs
+  reconciliation to have been stopped for a day, for example every instance running without the
+  dispatcher.
+
+**Rollback.** No migration. Reverting restores frozen URLs; deliveries already retargeted keep the
+customer's current URL, which is safe. Reconciliation is idempotent and can be switched off by
+removing the `reconcileEndpointChanges()` call from the lease-recovery tick.
+
+**Verification.** `EndpointLifecycleIntegrationTest` (Spring `EndpointService` on PostgreSQL:
+non-terminal rows retargeted and terminal rows, statuses, leases, budgets and attempts untouched;
+the other tenant's rows and a foreign project's id untouched; canonical URL stored; same URL in
+another spelling writes nothing; a URL beyond the delivery limit updates the endpoint only; only a
+URL change locks the control row, and while the PATCH waits for the endpoint row a claim skips the
+endpoint; a worker-held row is skipped within 2 s and reconciled afterwards; PATCH and claim racing
+on four threads for 10 rounds without a deadlock; 1,200 rows in three statements of 200, 500 and
+500 rows; disabled expiry through `disableEndpoint` and `PATCH enabled=false`; budgets unchanged
+across re-enable; `listDue` excludes the disabled endpoint), `DeliveryStoreIntegrationTest`
+(fan-out race, deleted endpoint, terminal row and lookback; at most 20 statements of at most 500
+rows with the remainder reconciled; the transaction guard; control-row creation and locking;
+tenant scoping; the unstorable URL in both statements; reconciliation in a lease-recovery tick),
+`DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN gate of reconciliation under custom and generic
+plans), `DeliveryDispatcherTest` and `DeliveryStoreEndpointDeliveryHooksTest`.

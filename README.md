@@ -247,8 +247,8 @@ Endpoints are destination webhook URLs owned by the authenticated project. All w
 
 - `POST /v1/endpoints` — `{"url":"https://8.8.8.8/hook","description":"..."}`. Creates an endpoint and returns a fresh `signingSecret` once (`Cache-Control: no-store`). Requires `SIGNING_ENCRYPTION_KEY`; returns 503 when signing is unconfigured.
 - `GET /v1/endpoints` — paginated list of the project's endpoints (bounded page size).
-- `GET|PATCH|DELETE /v1/endpoints/{id}` — tenant-scoped; returns 404 for unknown or other-project endpoints (never leaks existence).
-- `POST /v1/endpoints/{id}/enable|disable` — toggles delivery; requires a configured signing secret.
+- `GET|PATCH|DELETE /v1/endpoints/{id}` — tenant-scoped; returns 404 for unknown or other-project endpoints (never leaks existence). A `PATCH` that changes `url` also retargets the endpoint's pending, scheduled and in-flight deliveries to the new URL; attempts already sent keep their history (ADR-019).
+- `POST /v1/endpoints/{id}/enable|disable` — toggles delivery; enabling requires a configured signing secret. Disabling pauses the endpoint's queued deliveries without stopping their retry horizon, so one that reaches it while disabled is dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`; enabling resumes them without resetting attempt budgets (ADR-019).
 - `POST /v1/endpoints/{id}/rotate-secret` — immediately replaces the webhook signing secret, returns it once, and appends an immutable `SECRET_ROTATED` audit row. Prior ciphertext remains decryptable via the retained key version.
 - `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}` — subscribe/unsubscribe the endpoint to an event type; concurrent identical creates collapse to one subscription.
 

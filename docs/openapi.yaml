@@ -183,6 +183,16 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
     patch:
       summary: Update an endpoint's URL, description, or enabled state
+      description: >-
+        Omitted or null fields keep their current values. Changing `url` (compared in canonical
+        form) retargets this endpoint's non-terminal deliveries (pending, scheduled and in-flight)
+        to the new URL in the same transaction; attempts already sent are unaffected and keep their
+        history, an attempt in flight completes against the URL it started with, and terminal
+        deliveries keep their URL. A delivery whose row is locked at that moment (for example while
+        an attempt records its result), or beyond the first 10,000, is retargeted by background
+        reconciliation within seconds. A URL longer than 2000 UTF-8 bytes is stored on the endpoint
+        but is not applied to its queued deliveries. Setting `enabled` has the effect of the enable
+        and disable operations.
       security:
         - ProjectApiKey: []
       parameters:
@@ -240,6 +250,12 @@ paths:
   /v1/endpoints/{endpointId}/enable:
     post:
       summary: Enable delivery to an endpoint (requires a configured signing secret)
+      description: >-
+        Resumes claiming of this endpoint's queued deliveries and includes it in new fan-out again.
+        Attempt budgets, due times and retry horizons are not reset: a delivery that became due
+        while the endpoint was disabled is attempted on the next dispatch cycle, and deliveries
+        dead-lettered while it was disabled stay dead-lettered. Enabling an enabled endpoint
+        changes nothing.
       security:
         - ProjectApiKey: []
       parameters:
@@ -263,6 +279,13 @@ paths:
   /v1/endpoints/{endpointId}/disable:
     post:
       summary: Disable delivery to an endpoint
+      description: >-
+        Pauses claiming of this endpoint's queued deliveries and excludes it from new fan-out;
+        events fanned out while it is disabled create no delivery for it. An attempt already in
+        flight completes and records its result. Queued deliveries keep their retry horizon: one
+        whose horizon passes while the endpoint is disabled is dead-lettered with
+        `ENDPOINT_DISABLED_HORIZON_EXPIRED`. Enabling resumes delivery without resetting budgets.
+        Disabling a disabled endpoint changes nothing.
       security:
         - ProjectApiKey: []
       parameters:

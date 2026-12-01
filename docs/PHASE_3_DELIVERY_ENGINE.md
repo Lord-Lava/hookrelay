@@ -307,6 +307,12 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
   deadline first, derives each row's reason from its endpoint (section 5), dead-letters them
   without inventing an attempt and closes their cycles. `IN_PROGRESS` rows are left to lease
   recovery.
+- **Endpoint reconciliation** (remediation step R4.2, ADR-019) runs at the end of every
+  lease-recovery tick, on that tick's thread, in the same bounded batches; it is not a loop of its
+  own, so `spring.task.scheduling.pool.size` stays 4. `DeliveryStore.reconcileStaleDestinations`
+  gives non-terminal deliveries of endpoints edited in the last 24 hours their endpoint's current
+  URL where the two differ, skipping locked rows (see "Endpoint lifecycle" in section 7). A failed
+  lease-recovery batch does not stop it.
 - **Database clock only** (audit L-10). Housekeeping and every worker mutation compare
   `lease_expires_at`, `cycle_deadline` and `next_attempt_at` with PostgreSQL's clock, never the
   JVM's. The selections use `statement_timestamp()`, which the partial indexes
@@ -384,6 +390,47 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
 - **Lease owner.** Claimed rows carry `hookrelay.delivery.dispatcher.instance-id` (default
   `<hostname>-<pid>`) in `lease_owner`, so an operator can see which instance holds a lease.
 
+### Endpoint lifecycle: URL changes and disabling (ADR-019, remediation step R4.2)
+
+`deliveries.destination_url` is the URL the delivery's current cycle is sent to. It follows the
+endpoint's URL while the delivery is not terminal; a terminal delivery keeps the URL its last cycle
+used.
+
+- **URL change.** `PATCH /v1/endpoints/{id}` with a `url` whose canonical form differs from the
+  stored one retargets the endpoint's `PENDING`, `RETRY_SCHEDULED` and `IN_PROGRESS` deliveries in
+  the same transaction that updates the endpoint. Only `destination_url` and `updated_at` change:
+  status, lease, budgets, cycles and attempt rows are untouched, and an attempt already in flight
+  completes against the URL it started with. A description- or enabled-only update, or the same URL
+  in another spelling, writes no delivery row.
+- **Lock order.** The update locks the endpoint's `endpoint_dispatch_controls` row `FOR UPDATE`
+  (creating it when the endpoint has never been fanned out), then the `endpoints` row, then delivery
+  rows with `FOR UPDATE SKIP LOCKED`; this is the canonical order of ADR-017. While it holds the
+  control row, claims skip the endpoint, so the first claim after the update commits reads the new
+  URL. The update never waits for a worker: a delivery row a worker holds is skipped.
+- **Bounded.** One retarget statement updates at most 500 rows and the update runs at most 20 of
+  them, so one request retargets at most 10,000 deliveries.
+- **Reconciliation.** Rows the update skipped, rows beyond its bound and rows a racing fan-out wrote
+  with the previous URL (its statement read the URL before the update committed) are retargeted by
+  endpoint reconciliation on the next lease-recovery tick (section 6). It is driven by
+  `endpoints.updated_at` (24-hour lookback), so its cost follows recent edits, not the queue depth:
+  `DeliveryHousekeepingPlanIntegrationTest` records a sequential scan of `endpoints` with the
+  `updated_at` filter driving index lookups on `idx_deliveries_endpoint_active`.
+- **Disable.** `POST .../disable` (or `PATCH` with `enabled: false`) pauses the endpoint: claims
+  and new fan-out exclude it, and events fanned out while it is disabled create no delivery for
+  it. Queued deliveries stay `PENDING` or `RETRY_SCHEDULED`, consume no attempt and keep their
+  cycle deadline: horizon expiry (section 6) dead-letters one whose deadline passes while the
+  endpoint is disabled with `ENDPOINT_DISABLED_HORIZON_EXPIRED`. An attempt in flight when the
+  endpoint is disabled completes and records its result.
+- **Enable.** `POST .../enable` resumes claiming without resetting anything: attempt counts,
+  `max_attempts`, `next_attempt_at` and the cycle deadline stay as they were, so a delivery that
+  became due while the endpoint was disabled is claimed on the next poll, and deliveries
+  dead-lettered while it was disabled stay dead-lettered.
+- **Package boundary.** `EndpointService` reaches the engine through
+  `endpoint.application.EndpointDeliveryHooks`, implemented by
+  `delivery.application.DeliveryStoreEndpointDeliveryHooks`; the `endpoint` package imports nothing
+  from `delivery`. The hooks and the store methods behind them refuse to run without an active
+  transaction (audit L-23).
+
 ### Guarantees and their tests
 
 Each guarantee below is proven by the named tests against real PostgreSQL (and, where HTTP is
@@ -412,6 +459,10 @@ which run two engine instances against one database with the invariant sampler a
 | The V10 shape constraints are never violated by the engine | INV-4 in S1 to S10 (constraints present and validated; no integrity violation raised or logged) |
 | Duplicate terminalization is idempotent | `DeliveryStoreIntegrationTest.concurrentCompletionsFinalizeExactlyOneStoredResult`, `givenRecoveryAndFinishAttemptRacing_whenBoth_thenExactlyOneOutcomePersisted` |
 | Endpoint disable or delete excludes deliveries from claims and keeps their history | `DeliveryStoreIntegrationTest.disabledEndpointCannotBeClaimedOrStarted`, `givenDisabledOrDeletedEndpoint_whenClaimBatch_thenExcluded`, `cancellationWinsOverLateCompletionAndRetainsDeletedEndpointHistory` |
+| A URL change retargets the endpoint's non-terminal deliveries only, touching nothing but `destination_url`, and never another tenant's rows | `EndpointLifecycleIntegrationTest.givenQueuedAndInFlightDeliveries_whenPatchUrl_thenNonTerminalRowsRetargetedAndTerminalRowsUntouched`, `givenEndpointOfOtherProject_whenPatchUrl_thenOtherTenantsDeliveriesUntouched`, `givenOtherProjectsEndpointId_whenPatchUrl_thenNotFoundAndNothingRetargeted`; `DeliveryStoreIntegrationTest.givenForeignProject_whenLockControlRowOrRetarget_thenNothingLockedCreatedOrChanged` |
+| A URL change takes the control row before the endpoint row, never waits for a worker and does not deadlock with claims | `EndpointLifecycleIntegrationTest.givenPatchedField_whenUpdatedInsideTransaction_thenControlRowLockedOnlyForUrlChange`, `givenEndpointRowHeldByAnotherSession_whenPatchUrl_thenControlRowAlreadyHeldAndClaimsSkipTheEndpoint`, `givenWorkerHoldsDeliveryRowLock_whenPatchUrl_thenPatchSkipsThatRowAndSweepRetargetsItLater`, `givenPatchUrlAndClaimRace_whenRepeated_thenNoDeadlockAndEveryClaimedRowHasOldOrNewUrlOnly` |
+| Retargeting is bounded (statements of at most 500 rows, at most 20 per request) and reconciliation retargets the rest, rows skipped and rows of a racing fan-out | `EndpointLifecycleIntegrationTest.givenTwelveHundredQueuedDeliveries_whenPatchUrl_thenAllRetargetedInThreeBatches`; `DeliveryStoreIntegrationTest.givenQueuedDeliveries_whenRetargetInTransaction_thenBoundedStatementsAndReconciliationRetargetsTheRest`, `givenStaleRowFromFanoutRace_whenReconcileRuns_thenRetargeted`, `givenStaleDestination_whenLeaseRecoveryTickRuns_thenReconciledInTheSameTick`; `DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN gate) |
+| A disabled endpoint's queued work expires with `ENDPOINT_DISABLED_HORIZON_EXPIRED`; re-enabling resets no budget | `EndpointLifecycleIntegrationTest.givenDisabledEndpointWithQueuedDelivery_whenHorizonPasses_thenDeadLetteredWithEndpointDisabledHorizonExpired`, `givenDisabledEndpoint_whenReenabled_thenDeliveryClaimableAndBudgetsUnchanged`, `givenDisabledEndpoint_whenListDue_thenExcluded` |
 | Tenant isolation of every store read and mutation | `DeliveryStoreIntegrationTest.crossTenantReadsAndMutationsAreDenied`, `databaseRejectsCrossProjectReferencesInvalidStateAndRawResponseStorage` |
 | Housekeeping is set-based, needs no admission and compares on the database clock | `DeliveryStoreIntegrationTest.givenThousandExpiredLeases_whenRecoverExpiredLeasesLoop_thenAllRecoveredWithinThreeBatchesAndNoAdmission`, `givenTwelveHundredExpiredQueuedRows_whenExpireHorizonsLoop_thenThreeBatchesAndAllDeadLettered`, `givenJvmClockBehindDatabase_whenFinishAttemptRetryable_thenDueTimeClampedNotThrown` |
 | Graceful drain: shutdown finishes in-flight attempts within the phase timeout and claims nothing after stop | S8 `DeliveryEngineLifecycleIntegrationTest.givenInFlightAttempts_whenContextCloses_thenDrainedWithoutNewClaimsWithinPhaseTimeout`, `DeliveryDispatcherLifecycleIntegrationTest` |
@@ -439,8 +490,8 @@ Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.deliver
 | `hookrelay.delivery.dispatcher.polling-interval` | `250ms` | Delay between two polls for due deliveries |
 | `hookrelay.delivery.dispatcher.max-concurrent-claims` | `16` | Delivery worker threads and the most attempts in flight per instance |
 | `hookrelay.delivery.dispatcher.lease-duration` | `60s` | Lease of a claimed delivery (1 s to 5 min) |
-| `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Delay between lease-recovery ticks and between horizon-expiry ticks |
-| `hookrelay.delivery.dispatcher.housekeeping-batch-size` | `500` | Rows one lease-recovery or horizon-expiry statement handles (1 to 1,000) |
+| `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Delay between lease-recovery ticks (each followed by endpoint reconciliation) and between horizon-expiry ticks |
+| `hookrelay.delivery.dispatcher.housekeeping-batch-size` | `500` | Rows one lease-recovery, horizon-expiry or endpoint-reconciliation statement handles (1 to 1,000) |
 | `hookrelay.delivery.dispatcher.max-batches-per-tick` | `20` | Most batches per housekeeping tick (1 to 100); a tick handles at most batch size x this many rows per job |
 | `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `4` | Attempts one project may have in flight on this instance, and the most rows of one project per claim; per instance, approximate |
 | `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `20` | Attempt starts per project per second on this instance; per instance, approximate |
@@ -577,9 +628,20 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
 - `response_body` is not captured by default (NULL); diagnostic capture is opt-in and bounded.
 - Endpoint disable pauses queued work; re-enable resumes without resetting budgets. The cycle
   deadline still applies while an endpoint is disabled: queued work that reaches it is
-  dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`. Remediation step R4.2 decides the
-  disabled-endpoint semantics; R4.4 adds the deleted-endpoint sweep, until which queued work of a
-  deleted endpoint is dead-lettered at its deadline with `ENDPOINT_DELETED`.
+  dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`, and events fanned out while it is disabled
+  create no delivery for it (ADR-019). Remediation step R4.4 adds the deleted-endpoint sweep, until
+  which queued work of a deleted endpoint is dead-lettered at its deadline with `ENDPOINT_DELETED`.
+- After an endpoint URL change, a delivery that a worker held during the update or that a racing
+  fan-out wrote can still be claimed with the previous URL until the next lease-recovery tick
+  reconciles it (5 s by default, on an instance with the dispatcher enabled). Endpoints edited more
+  than 24 hours ago are not reconciled.
+- An endpoint URL of 2,001 to 2,048 canonical bytes is accepted by the API but does not fit
+  `deliveries.destination_url` (at most 2,000 bytes, V10): a URL change to such a URL is not
+  applied to queued deliveries (logged at WARN), and fan-out to such an endpoint fails. Aligning
+  the two limits is a follow-up.
+- Endpoint reconciliation reads the `endpoints` table with a sequential scan on every
+  lease-recovery tick (there is no index on `updated_at`); it then looks up only recently edited
+  endpoints' deliveries.
 - Housekeeping handles at most `housekeeping-batch-size x max-batches-per-tick` rows per job and
   tick (10,000 every 5 s by default). A larger backlog of expired leases or deadlines drains over
   several ticks.
@@ -666,6 +728,22 @@ its durations; the lines are in the JUnit XML `system-out` of the `e2eTest` task
 in 28 to 46 s locally, including the container starts.
 
 ## 11. Files affected
+
+- `backend/src/main/java/com/hookrelay/endpoint/application/EndpointDeliveryHooks.java` and
+  `backend/src/main/java/com/hookrelay/delivery/application/DeliveryStoreEndpointDeliveryHooks.java`
+  — what an endpoint mutation needs from the engine, without an `endpoint` → `delivery` import
+  (R4.2)
+- `backend/src/main/java/com/hookrelay/endpoint/application/EndpointService.java` — URL updates take
+  the control row, then the endpoint row, and retarget non-terminal deliveries (R4.2)
+- `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` —
+  `lockEndpointDispatchControl`, bounded `retargetNonTerminalDeliveries`,
+  `reconcileStaleDestinations` and the active-transaction guard (R4.2)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcher.java` —
+  `reconcileEndpointChanges()` at the end of the lease-recovery tick (R4.2)
+- `backend/src/test/java/com/hookrelay/endpoint/application/EndpointLifecycleIntegrationTest.java`,
+  `backend/src/test/java/com/hookrelay/delivery/application/DeliveryStoreEndpointDeliveryHooksTest.java`
+  and the endpoint-lifecycle cases of `DeliveryStoreIntegrationTest`,
+  `DeliveryHousekeepingPlanIntegrationTest` and `DeliveryDispatcherTest` (R4.2)
 
 - `backend/src/main/java/com/hookrelay/delivery/application/RetryPolicyProperties.java`,
   `DeliveryPolicyProvider.java`, `RetrySchedulerConfiguration.java` and `RetryScheduler.java` —
