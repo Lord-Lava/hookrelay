@@ -26,6 +26,8 @@ The ingestion API resolves project and organization from the API key. The caller
 
 The RabbitMQ dead-letter queue is for broker-level consumer rejection/expiry. The customer-visible delivery DLQ will be a PostgreSQL-backed domain feature that records final delivery failures, response metadata, replay state, and audit history.
 
+**Amendment (remediation step R5.2, 2026-12-01).** The broker DLQ is bounded by the RabbitMQ policy `hookrelay-dlq` (10,000 messages, oldest dropped first, 7-day message TTL; proposed values), so it is not a durable record: fan-out rejections become durable PostgreSQL records in remediation step R5.5. ADR-021's addendum records the policy.
+
 ## ADR-007: Runtime and framework baseline
 
 Use Java 25 LTS, Spring Boot 4.1.2, Gradle 9.9.3, PostgreSQL 18.7, and RabbitMQ 4.4.1 (initial baseline verified 2026-11-13). Compile and run with the same Java major version. Spring Boot's BOM owns the versions of Spring Framework, Jackson, Micrometer, Flyway, pgJDBC, and other managed dependencies. See `docs/stack-versions.md` for current patch-level evidence, build plugins, checksums, and official references. Update deliberately after compatibility review and all checks.
@@ -417,6 +419,8 @@ URL or event labels; diagnostics omit payloads and SQL exception messages.
 **Amendment (remediation step R5.1a, 2026-12-01).** The parser accepts versioned envelopes: the five-field body above (version 1, with or without `"schemaVersion": 1`) and the thin version 2 body `{schemaVersion, eventId, projectId, outboxId}`, whose `outboxId` must equal the AMQP message ID. For version 2 the type/time comparison is skipped; the scoped outbox-row match stays the identity check and type and time come from PostgreSQL as before. An unknown version is rejected as `UNSUPPORTED_SCHEMA_VERSION`. ADR-021 records the rollout rule.
 
 **Amendment (remediation step R5.1b, 2026-12-01).** Ingestion now writes the version 2 body, so the broker message carries identity only and the type/time comparison above applies only to five-field messages written before R5.1b (or after a rollback to R5.1a), which stay accepted. ADR-021 records the deployment gate and the rollback rules.
+
+**Amendment (remediation step R5.2, 2026-12-01): retention, idempotency window and broker bounds.** The last paragraph below no longer holds in two points. (1) A retention job now exists (`com.hookrelay.retention`, disabled by default): it deletes PUBLISHED outbox rows once their event has a fan-out, events past 30 days with their fan-out body, deliveries, cycles, attempts and outbox row, soft-deleted subscriptions and endpoints, and old audit rows. Its predicates keep everything this ADR relies on: the outbox row of an event without a fan-out stays (the scoped outbox-row match and `findPublishedWithoutSnapshot` need it), and an event whose outbox row is unpublished, whose fan-out is missing or whose deliveries are active is never deleted. A broker message that arrives after its outbox row was purged (a redelivery more than 24 hours after its fan-out committed) is rejected as `UNKNOWN_IDENTITY`; its event already has its fan-out. Deleting an event frees its ingestion `Idempotency-Key`, so the published contract is: a key is honoured for 30 days after first acceptance. (2) The broker byte/overflow gate is met by RabbitMQ policies rather than queue arguments: `hookrelay-events` bounds `hookrelay.events.ingested.v1` with `max-length` 100,000 and `overflow=reject-publish`, so excess publishes are nacked and wait in the PostgreSQL outbox; `hookrelay-dlq` bounds the DLQ. The queue stays a classic queue (decision D-13, one node; a quorum queue needs a new queue name and a migration path, a pre-production decision). Legacy-message review and backlog decisions remain deployment gates. ADR-021's addendum records the rules, predicates, indexes and policies.
 
 Fan-out is disabled by default and uses its own validated `hookrelay.fanout` properties.
 Activation requires both a reviewed-rollout flag and an explicit acceptance cutoff.
@@ -1129,6 +1133,27 @@ fenced), two-instance claim exclusivity and fairness over 400 deliveries, a cont
 the graceful drain and outbox progress while every worker is busy. Receiver duplicates are
 exactly the deliveries with an `UNKNOWN` attempt. Two separate JVMs are left to R7.3 and R9.2.
 
+### Amendment: fifth scheduler loop and dropped claim artifacts (remediation step R5.2, 2026-12-01)
+
+- **Scheduler pool.** `spring.task.scheduling.pool.size` is 5: the retention job (ADR-021
+  addendum) is the fifth `@Scheduled` loop, next to the outbox publisher, the dispatch poll, lease
+  recovery (which also runs endpoint reconciliation and the deleted-endpoint sweep) and horizon
+  expiry (ruling X-16). The rule stays one thread per loop: with `hookrelay.retention.enabled=true`
+  startup fails when the pool is smaller than the loops the instance runs
+  (`RetentionConfiguration`); `DeliveryTimingInvariants` keeps requiring 4 with the dispatcher. The
+  connection budget reserves one connection per scheduler thread, so its minimum with every
+  component on is 5 + 2 + 8 + 4 = 19 (the test profile's Hikari maximum is 19).
+- **`project_dispatch_controls` dropped** (V20, ruling X-12). It had no reader or writer since
+  R3.2. The builds that used it are older than R5.1a, so no supported rollback target needs it
+  (ADR-021, "Release B"). `DROP TABLE` takes ACCESS EXCLUSIVE on `projects` too (measured on
+  PostgreSQL 18.7), so V20 stands alone and sets a 5 s `lock_timeout`: rather than queue every
+  authenticated request behind a long transaction, the migration fails and the deploy is retried.
+- **`idx_deliveries_due_global` dropped** (V21, ruling X-12). The claim EXPLAIN gate, tightened to
+  require `idx_deliveries_endpoint_due` and to fail on any node that scans the global index, passed
+  on V18 while both indexes existed (custom and generic plans, 50,000 due rows); no other
+  statement used it except the read-only `listDue` diagnostic. V21 uses `DROP INDEX CONCURRENTLY`
+  like V18.
+
 ## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
 
 **Status.** Accepted (remediation step R4.1, 2026-11-27). Decision D-04 of the remediation plan;
@@ -1749,7 +1774,8 @@ that the outside catch resolved to repeats.
 step R5.1b, 2026-12-01). Decision D-10 of the remediation plan; ruling X-16 (two releases). Audit
 findings H-12, L-07, L-08 and the producer part of M-14. Release B switches the producer to the
 version 2 envelope and drops `idx_outbox_claimable`; its deployment gate and rollback rules are in
-the section "Release B" at the end of this ADR.
+the section "Release B". The addendum "Retention, idempotency window and broker bounds"
+(remediation step R5.2) records the PUBLISHED purge of D-10 and the queue bounds.
 
 **Context.** The publisher claimed one row per statement, waited for one confirm per message and
 then slept for the 1 s poll interval, so one instance published fewer than 25 messages per second.
@@ -1972,3 +1998,191 @@ validates and migrates nothing against a V18 database and reports V18 as `FUTURE
 tests in `OutboxStoreIntegrationTest` pass without the dropped index. Run against earlier builds,
 the new mixed-backlog and version 2 tests pass on Release A and fail on the build before it (20 of
 40 events fanned out, 21 `MALFORMED` rejections).
+
+### Addendum: retention, idempotency window and broker bounds (remediation step R5.2, 2026-12-01)
+
+**Status.** Accepted; the job ships disabled. Decision D-10 (purge PUBLISHED rows), rulings X-14
+and X-16; audit findings M-14, M-15 and M-26. Every numeric default below is PROPOSED until the
+maintainer approves it in the R5.4 pull request, and the ages need product and privacy approval
+before the job runs anywhere with customer data; a backup (R8.5) must exist first, because a
+deletion cannot be undone. ADR-013's amendment records what this changes for fan-out.
+
+**Context.** Nothing was ever deleted: PUBLISHED outbox rows, events, fan-out bodies, deliveries,
+cycles and attempts grew without bound, so did soft-deleted endpoints (with their signing-secret
+ciphertext) and subscriptions; an endpoint could have any number of subscriptions; the classic
+queue and its DLQ had no bound, while the default deployment publishes and does not consume. The
+Phase 3 plan had decided a 30-day retention without implementing it.
+
+**Decision.**
+
+1. **One job, six rules, in this order** (`RetentionJob`, `RetentionStore`, package
+   `com.hookrelay.retention`):
+
+   | Rule | Deletes | Selection (all ages against `statement_timestamp()`) | Index (V19) |
+   |---|---|---|---|
+   | R1 | PUBLISHED outbox rows | `status = 'PUBLISHED' AND published_at < now - outbox-published-age (24 h) AND EXISTS event_fanouts(project_id, aggregate_id)` | `idx_outbox_published_purge (published_at) WHERE status = 'PUBLISHED'` |
+   | R2 | events with replay-audit rows, attempts, cycles, deliveries, fan-out, outbox row | `created_at < now - event-retention (30 d)` and no block reason (below) | `idx_events_created_at (created_at)` |
+   | R3 | soft-deleted subscriptions | `deleted_at < now - deleted-row-age (30 d)` | `idx_subscriptions_deleted (deleted_at) WHERE deleted_at IS NOT NULL` |
+   | R4 | soft-deleted endpoints with their subscriptions and control row | `deleted_at < now - deleted-row-age` and no delivery and no `endpoint_audit_events` row references the endpoint | `idx_endpoints_deleted (deleted_at) WHERE deleted_at IS NOT NULL` |
+   | R5 | `endpoint_audit_events` | `created_at < now - audit-age (90 d)` | none (small table) |
+   | R6 | `delivery_replay_audit_events` | `created_at < now - audit-age` | none (small table) |
+
+   An event is kept, and its reason counted, when a delivery is `PENDING`, `RETRY_SCHEDULED` or
+   `IN_PROGRESS` (`active_deliveries`); when its outbox row is not PUBLISHED
+   (`unpublished_outbox`); when it has an outbox row but no fan-out (`missing_fanout`; an event
+   without an outbox row needs no proof); or when one of its deliveries has a replay-audit row
+   younger than `audit-age` (`young_replay_audit`). The last rule follows ruling X-14: the audit
+   foreign keys cascade from deliveries and cycles, so deleting such a delivery would delete audit
+   rows the plan keeps for 90 days. R1's fan-out predicate (ruling X-16) keeps the outbox row that
+   the consumer's identity check and `FanoutStore.findPublishedWithoutSnapshot` need until fan-out
+   is proven. R4 also respects the deleted-endpoint sweep (ADR-019), which reads `deleted_at` for 7
+   days: an endpoint with any delivery is kept, and `deleted-row-age` is at least 7 days.
+2. **Bounded, multi-instance batches.** Every batch is its own `REQUIRES_NEW`, READ COMMITTED
+   transaction with `SET LOCAL lock_timeout = '2s'` and `statement_timeout = '10s'` (and a 30 s
+   transaction timeout as backstop). The selection is `ORDER BY <age column> LIMIT :batch FOR
+   UPDATE SKIP LOCKED` through the rule's index, so two instances take disjoint batches and never
+   wait for each other's selections. A rule repeats while a batch came back full, at most
+   `max-batches-per-run` (100) batches per rule and run, and stops when the thread is interrupted
+   (shutdown). R2 takes at most 50 events per transaction and only as many as keep the batch at
+   about `batch-size` deliveries (one event at least; an event has at most 1,000 deliveries).
+   Ages are compared with `statement_timestamp()`: like `clock_timestamp()` it is the database
+   clock, but it is stable within a statement and so can be an index condition (the rule of the
+   R3.3 addendum of ADR-017).
+3. **Explicit deletes in foreign-key order; cascades are a backstop.** R2 locks the deliveries of
+   the selected events in id order (`FOR UPDATE`, bounded by the lock timeout) before touching their
+   attempts and cycles, the canonical order of ADR-017, and re-checks their status under the lock;
+   then it deletes `delivery_replay_audit_events`, `delivery_attempts`, `delivery_cycles`,
+   `deliveries` (each restricted to terminal deliveries), `event_fanouts`, the PUBLISHED
+   `outbox_messages` row and `events`, all keyed by the selected `(project_id, event_id)` pairs. If
+   a delivery were still present, the events delete would fail on its foreign key and the whole
+   batch would roll back: the guards can only make a batch fail, never delete part of an event that
+   must stay. Concurrent writers cannot reopen such an event: fan-out needs the event row lock the
+   batch holds, replay refuses an event past the 30-day retention (ADR-020), and housekeeping,
+   cancellation and retargeting touch non-terminal deliveries only. R4 deletes the endpoint's
+   subscriptions (soft-deleted or not; an endpoint's deletion does not soft-delete them), its
+   control row and the row with its ciphertext. Each table's count goes to
+   `hookrelay.retention.deleted{table}`.
+4. **Planner fences, measured.** Written as plain `NOT EXISTS`, PostgreSQL 18.7 turned R2's tests
+   into anti-joins or hashed subplans that read every active delivery, every unpublished outbox row
+   or, with 40,000 replay-audit rows, every delivery (400,000 rows, 60 ms per batch, growing with
+   the table): it assumes every old event is probed, not the 50 the `LIMIT` reaches. The tests are
+   therefore one `CASE WHEN EXISTS (... OFFSET 0)` expression: `CASE` keeps them out of the join
+   tree, `OFFSET 0` keeps them from being hashed, and each is an index probe per candidate. The
+   same expression returns the block reason for the blocked sample. R4's two tests use the same
+   form. `RetentionPlanIntegrationTest` checks the R1, R2 and R4 plans in custom and generic mode
+   against 20,000 old events (5,000 blocked by young audits), a 5,000-row outbox backlog and
+   5,000 active deliveries: retention index in order, index probes only, no sequential scan or
+   hash over a large table.
+5. **Two foreign-key indexes (V19), measured.** Deleting an endpoints row fires the referential
+   checks of `deliveries.endpoint_id` (two foreign keys) and the cascade of
+   `endpoint_subscriptions.endpoint_id`; no index covered either column for all rows, so each was a
+   sequential scan. On scratch PostgreSQL 18.7 with 400,000 deliveries and 55,000 subscriptions,
+   deleting 50 unreferenced endpoints took 1,117 to 1,189 ms without indexes and 5.5 to 6.6 ms with
+   `idx_deliveries_endpoint (endpoint_id)` and `idx_subscriptions_endpoint (endpoint_id)`. They
+   also serve R4's "no delivery references the endpoint" probe. Every delivery insert maintains one
+   more index; R5.4 benchmarks the cost.
+6. **Blocked rows are counted, never deleted.** After the rules, two bounded samples look at the
+   oldest `batch-size` rows past their age: PUBLISHED outbox rows without a fan-out, and events
+   with their block reason. After a complete purge those rows are exactly the ones kept. The
+   counts go to `hookrelay.retention.blocked{reason}` once per run, so a persistent blocked row is
+   counted every run; R6.3 alerts on any increase and R8.6's runbook resolves it (republish,
+   reconcile, or drain the deliveries). A scan that must step over many blocked rows costs one
+   index probe per test and row and is bounded by the statement timeout.
+7. **Failures.** A rule that fails with a database error (`DataAccessException` or
+   `TransactionException`) is logged at WARN with the exception class and SQLSTATE only, never the
+   message (a PostgreSQL detail can contain row data), and the remaining rules and the samples
+   still run. Nothing else is caught. One INFO line per run lists the counts per table, reason and
+   rule and the failed rules; the timer `hookrelay.retention.run` measures the run. Meter names are
+   provisional (R6.1 owns the catalogue); every tag value is a closed set registered at startup.
+8. **Configuration and defaults.** `RetentionProperties` (`hookrelay.retention.*`, unknown keys
+   rejected) is bound and validated in every context by `RetentionConfiguration`, also when the job
+   is off; the job bean exists only with `enabled=true` (`RETENTION_ENABLED`, false in
+   `application.yml`, true in the local Compose stack). Invariants: `event-retention >= 30 d` (never
+   shorter than `DeliveryStore.EVENT_RETENTION`, the cap of every cycle deadline, so no event with
+   a deadline still ahead is deleted), `outbox-published-age >= 1 h`, `deleted-row-age >= 7 d`,
+   `audit-age > 0`, `1 <= batch-size <= 1000`, `1 <= max-batches-per-run <= 1000`, positive
+   `interval`. `spring.task.scheduling.pool.size` is 5 (ADR-017 amendment); with the job enabled,
+   startup fails when the pool is below the loops the instance runs.
+9. **Idempotency window.** Deleting an event frees `uq_events_project_idempotency`. The published
+   contract (README, OpenAPI `Idempotency-Key`): an ingestion key is honoured for 30 days after
+   first acceptance; afterwards the same request is a new event (`202`, `Idempotent-Replayed:
+   false`). Protection beyond the retention period would need a tombstone ledger (not built).
+10. **Subscription cap.** `hookrelay.endpoints.max-subscriptions-per-endpoint` (default 100,
+    1 to 1000) is checked in `EndpointSubscriptionService.createOrUpdateSubscription` after the
+    endpoint row lock (`FOR UPDATE`, which every subscription create and delete of the endpoint
+    takes first) and after the idempotent-existing check; one more active subscription is
+    `SubscriptionCapacityException`, a `409` problem whose detail names only the limit.
+    Soft-deleted subscriptions do not count.
+11. **Broker bounds through policies, not queue arguments.** Queue arguments are immutable: adding
+    `x-max-length` to the declared `hookrelay.events.ingested.v1` would fail every existing broker's
+    declaration with `PRECONDITION_FAILED`. `config/rabbitmq/definitions.json` holds two policies:
+    `hookrelay-events` (`^hookrelay\.events\.ingested\.v1$`, `max-length` 100,000,
+    `overflow=reject-publish`) and `hookrelay-dlq` (`^hookrelay\.events\.ingested\.dlq$`,
+    `max-length` 10,000, `overflow=drop-head`, `message-ttl` 7 days). With publisher confirms the
+    publisher receives `basic.nack` for a rejected publish, records `negative_confirm` and backs off
+    (ADR-021 decision 3), so excess load stays in PostgreSQL, durable and visible in
+    `hookrelay.outbox.backlog`. There is no TTL on the main queue: expiring an accepted event is
+    data loss. The queue stays classic (D-13, one node; a quorum queue needs a new queue name and a
+    migration path, a pre-production decision). Delivery of the policies: Docker Compose runs the
+    one-shot `rabbitmq-definitions` service (the pinned RabbitMQ image's `rabbitmqadmin definitions
+    import` over the management API) and starts the backend only after it succeeded;
+    `scripts/verify-compose.py` applies the same policies with `rabbitmqctl set_policy`, asserts
+    them with `rabbitmqctl list_policies` and checks that both queues carry them; the beta host
+    applies the same file (R8.3); rollback is `rabbitmqctl clear_policy <name>`. Boot-time
+    `load_definitions` (the planned `config/rabbitmq/10-load-definitions.conf`) was tried and
+    rejected: with definitions configured RabbitMQ 4.4.0 logs "Will not seed default virtual host
+    and user: have definitions to load" and then refuses to boot ("Please create virtual host "/"
+    prior to importing definitions"); declaring the vhost would leave `RABBITMQ_DEFAULT_USER`
+    uncreated, and the user's password hash cannot be committed.
+12. **Publish-only instances are visible.** `PublishOnlyInstanceWarning` logs one WARN at startup
+    when `hookrelay.outbox.enabled=true` and `hookrelay.fanout.enabled=false`: unless another
+    instance consumes, the queue fills to its bound and accepted events wait in the outbox.
+    Refusing such an instance in production is R8.1.
+
+**Alternatives rejected.** Queue arguments (immutable, above). A quorum queue now (new queue and
+migration path; no benefit on one node). A TTL on the main queue (data loss). The planning
+document's 7-day outbox age instead of D-10's 24 hours: D-10 governs, the age is configurable, and
+the fan-out predicate makes 24 hours safe for both consumers of PUBLISHED rows. Cascade-driven
+deletion (`DELETE FROM events` alone): forbidden as authorization by the plan, and per-table
+counts are needed. An external scheduler (pg_cron, a Kubernetes CronJob): new infrastructure for a
+bounded in-process job. Cancelling active deliveries of old events: cycle deadlines are already
+capped at 30 days, so an event still active then is an incident (housekeeping is not running), not
+work for the purge.
+
+**Consequences and limits.**
+
+- With the job enabled, data past its age is gone for good, including from replay and the API;
+  backups must not outlive the published window (R8.5).
+- A deployment that publishes without any consumer never proves fan-out: R1 and R2 keep all its
+  rows and count them as `missing_fanout`, and the scans step over them (index probes, bounded by
+  the statement timeout). The WARN and the blocked counter make this visible.
+- A redelivered broker message whose outbox row was purged (more than 24 hours after its fan-out
+  committed) is rejected as `UNKNOWN_IDENTITY`; its event already fanned out.
+- `fanout_rejections` retention is added to this job by R5.5; metric exposure is R6.1, alerts R6.3,
+  the "purge blocked" runbook R8.6.
+
+**Rollback.** Disable with `RETENTION_ENABLED=false` (no redeploy needed where the variable is
+mapped). V19 is additive; V20 and V21 drop artifacts no supported build uses. A previous build
+(R5.1b) validates against this schema: its Flyway reports V19 to V21 as future migrations
+(`SchemaUpgradeIntegrationTest`). Policies are removed with `rabbitmqctl clear_policy`; the
+subscription cap is raised with its property.
+
+**Verification.** `RetentionStoreIntegrationTest` (PostgreSQL): each rule's deletes and the rows it
+keeps, the four block reasons and their counters, PENDING and IN_FLIGHT outbox rows never deleted,
+the young replay audit kept and later purged, unreferenced endpoints gone with their ciphertext,
+2,800 eligible rows with batches of 100 stopping at 5 batches per rule (50 events per event batch),
+two jobs racing over 3,400 outbox rows, 400 events and 600 subscriptions with no error and every
+row deleted once, and a delivery row held
+by another session failing the event rule within its lock timeout (SQLSTATE `55P03` logged) while
+the later rules still run. `RetentionPlanIntegrationTest`: the plans above. `RetentionJobTest`
+(unit): stop rules, failure isolation, meters, SQLSTATE extraction. `RetentionPropertiesBindingTest`:
+every invariant, the packaged defaults (job off, scheduler pool 5 with the five loops listed) and
+the scheduler-thread rule. `RetentionHttpIntegrationTest`: a key reused after its event was purged
+is a new event over HTTP. `EndpointSubscriptionCapIntegrationTest`: the 409 problem with no row,
+one winner among four concurrent creates at 99, soft-deleted subscriptions not counted.
+`OutboxIntegrationTest`: without a policy three rows are all accepted (the red form of the test
+failed with "expected: 1 but was: 3"); with `max-length` 1 and `reject-publish` applied through
+`rabbitmqctl set_policy`, one row is PUBLISHED and two stay PENDING with `negative_confirm`; after
+`clear_policy` all three publish. `PublishOnlyInstanceWarningIntegrationTest`: the WARN.
+`SchemaUpgradeIntegrationTest`: V4 to V21 has the six indexes, V18 to V21 drops the table and the
+index and keeps the queue, and the R5.1b migration set accepts the V21 schema.

@@ -12,6 +12,9 @@ info:
     Acceptance is durable and asynchronous, with at-least-once publishing. Idempotency
     keys are project-scoped; identical logical requests replay the original event and
     conflicting reuse returns 409; replay idempotency keys are scoped to the delivery instead.
+    An event Idempotency-Key is honoured for 30 days after the event was first accepted (the
+    event retention period); once the retention job has deleted the event, the same key is
+    accepted as a new event.
     Replays have their own quota (default 10 per 60 seconds per project) on top of the
     request quota. Limits can be changed by deployment configuration.
     Admission is default-deny: every path except GET and HEAD on /actuator/health,
@@ -36,6 +39,12 @@ paths:
         - in: header
           name: Idempotency-Key
           required: false
+          description: >-
+            Project-scoped key that makes the request idempotent. Honoured for 30 days after the
+            first acceptance: within that window a repeat with the same event type and data returns
+            the original event with Idempotent-Replayed true, and different content returns 409.
+            After the retention job has deleted the event (event-retention, 30 days by default)
+            the key is free and the same request is accepted as a new event.
           schema:
             type: string
             minLength: 1
@@ -382,6 +391,7 @@ paths:
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '404': { description: Unknown endpoint or endpoint owned by another project }
+        '409': { description: 'The endpoint already has the maximum number of active subscriptions (hookrelay.endpoints.max-subscriptions-per-endpoint, default 100); soft-deleted subscriptions do not count, and an existing subscription is still returned with 200' }
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':

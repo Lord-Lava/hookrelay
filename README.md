@@ -222,6 +222,7 @@ Rules:
 - The serialized `data` object is limited to 256 KiB (262,144 UTF-8 bytes); the HTTP request body is independently capped at 264 KiB (270,336 bytes) while it is read, before JSON parsing. Exceeding either limit returns `413` with a problem body.
 - Strings and object keys anywhere in `data` must not contain a NUL character (`\u0000`); such a request returns `400`.
 - Idempotency is scoped to a project. Replaying a key with a different request fingerprint returns `409`.
+- An `Idempotency-Key` is honoured for 30 days after the event was first accepted, the event retention period (`hookrelay.retention.event-retention`). Once the retention job has deleted the event, the key is free: the same request is accepted as a new event with `Idempotent-Replayed: false`. See [Data retention](#data-retention-and-broker-bounds).
 - The endpoint persists the event and an outbox message in one database transaction.
 
 Response (`202 Accepted`):
@@ -286,7 +287,7 @@ Endpoints are destination webhook URLs owned by the authenticated project. All w
 - `GET|PATCH|DELETE /v1/endpoints/{id}` — tenant-scoped; returns 404 for unknown or other-project endpoints (never leaks existence). A `PATCH` that changes `url` also retargets the endpoint's pending, scheduled and in-flight deliveries to the new URL; attempts already sent keep their history (ADR-019). A `DELETE` soft-deletes the endpoint and cancels its pending and scheduled deliveries (`ENDPOINT_DELETED`); an attempt already in flight completes and is recorded as delivered or cancelled. It answers 503 with `Retry-After` when it cannot get its locks within 5 seconds (ADR-019).
 - `POST /v1/endpoints/{id}/enable|disable` — toggles delivery; enabling requires a configured signing secret. Disabling pauses the endpoint's queued deliveries without stopping their retry horizon, so one that reaches it while disabled is dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`; enabling resumes them without resetting attempt budgets (ADR-019).
 - `POST /v1/endpoints/{id}/rotate-secret` — immediately replaces the webhook signing secret, returns it once, and appends an immutable `SECRET_ROTATED` audit row. Prior ciphertext remains decryptable via the retained key version.
-- `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}` — subscribe/unsubscribe the endpoint to an event type; concurrent identical creates collapse to one subscription.
+- `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}` — subscribe/unsubscribe the endpoint to an event type; concurrent identical creates collapse to one subscription. An endpoint may have at most 100 active subscriptions (`hookrelay.endpoints.max-subscriptions-per-endpoint`, 1 to 1000); one more returns `409`, while an existing one is still returned with `200`. Unsubscribed (soft-deleted) subscriptions do not count.
 
 Concurrent requests sharing an idempotency key or subscription are resolved to a single durable record at the database level.
 
@@ -352,6 +353,36 @@ Upgrade and rollback: a build older than remediation step R5.1a rejects the vers
 
 These keys are not secrets. An invalid value, or an unknown key under `hookrelay.outbox`, stops the application at startup, also when the publisher is disabled.
 
+### Data retention and broker bounds
+
+A retention job (ADR-021 addendum in [`docs/architecture.md`](docs/architecture.md)) deletes data past its age in bounded batches. It is **disabled by default** (`hookrelay.retention.enabled`, `RETENTION_ENABLED`; the local Compose stack enables it). Every age below is **proposed** and needs product and privacy approval before the job runs anywhere with customer data; deletion is irreversible, so take a backup first. When enabled it runs every `interval` on its own scheduler thread (`spring.task.scheduling.pool.size` is 5: outbox, dispatch, lease recovery, horizon expiry, retention), on any number of instances at once.
+
+| Rule | Deletes | Default age | Never deletes |
+|---|---|---|---|
+| Published outbox | `PUBLISHED` outbox rows | `outbox-published-age` 24 h after publication | `PENDING` or `IN_FLIGHT` rows; a row whose event has no fan-out yet |
+| Events | the event with its deliveries, cycles, attempts, replay-audit rows, fan-out body and outbox row | `event-retention` 30 days after acceptance | an event with a pending, scheduled or in-progress delivery, an unpublished outbox row, a published row without fan-out, or a replay-audit row younger than `audit-age` |
+| Subscriptions | soft-deleted subscriptions | `deleted-row-age` 30 days after deletion | active subscriptions |
+| Endpoints | soft-deleted endpoints with their signing-secret ciphertext, subscriptions and dispatch control row | `deleted-row-age` 30 days after deletion | an endpoint that a delivery or a security audit row still references |
+| Audits | `endpoint_audit_events`, `delivery_replay_audit_events` | `audit-age` 90 days | younger rows |
+
+Each batch is one transaction of at most `batch-size` (500) rows, or 50 events with about `batch-size` deliveries, with a 2 s lock timeout and a 10 s statement timeout; each rule runs at most `max-batches-per-run` (100) batches per run. Rows another instance holds are skipped. Rows kept past their age are counted in `hookrelay.retention.blocked{reason}` (`active_deliveries`, `unpublished_outbox`, `missing_fanout`, `young_replay_audit`); they need an operator, not more time. Deletions are counted in `hookrelay.retention.deleted{table}`, and each run logs one INFO summary. A rule that fails with a database error is logged with its SQLSTATE and the other rules still run.
+
+| Key | Default | Bounds |
+|---|---|---|
+| `hookrelay.retention.enabled` | `false` (`RETENTION_ENABLED`) | |
+| `hookrelay.retention.interval` | `10m` | positive |
+| `hookrelay.retention.initial-delay` | `2m` | not negative |
+| `hookrelay.retention.batch-size` | `500` | 1 to 1000 |
+| `hookrelay.retention.max-batches-per-run` | `100` | 1 to 1000, per rule |
+| `hookrelay.retention.event-retention` | `30d` | at least 30 days (the cap of every delivery cycle deadline) |
+| `hookrelay.retention.outbox-published-age` | `24h` | at least 1 hour |
+| `hookrelay.retention.deleted-row-age` | `30d` | at least 7 days (the deleted-endpoint sweep window) |
+| `hookrelay.retention.audit-age` | `90d` | positive |
+
+An invalid value, or an unknown key under `hookrelay.retention`, stops the application at startup, also when the job is disabled.
+
+The RabbitMQ queue and DLQ are bounded by policies in [`config/rabbitmq/definitions.json`](config/rabbitmq/definitions.json), never by queue arguments (an existing queue's arguments cannot change): `hookrelay-events` holds at most 100,000 messages on `hookrelay.events.ingested.v1` with `overflow=reject-publish`, so the broker nacks further publishes and the outbox keeps those rows `PENDING` with `last_error = 'negative_confirm'` until there is room; there is no TTL on that queue. `hookrelay-dlq` holds at most 10,000 messages on the DLQ, drops the oldest first and expires them after 7 days. The limits are proposed. Docker Compose imports the file through the one-shot `rabbitmq-definitions` service before the backend starts; on any other broker apply the same policies (`rabbitmqctl set_policy`, as `scripts/verify-compose.py` does) and remove one with `rabbitmqctl clear_policy <name>`. An instance with the outbox enabled and fan-out disabled logs a WARN at startup: unless another instance consumes the queue, it fills up to its bound.
+
 ### Tenant isolation
 
 The API key determines the project and organization in a request-scoped `TenantContext`. Application code must use that context; do not accept a project or organization ID from an untrusted request body. Every tenant-owned query added later must include the authenticated project/organization predicate.
@@ -365,7 +396,7 @@ Before onboarding real customers, implement and review:
 3. Customer-visible delivery history/DLQ read APIs and batch replay (single-delivery manual replay with its audit trail is implemented, ADR-020).
 4. API-key creation/rotation/revocation management, organization membership, dashboard authentication, authorization, and audit logs.
 5. Secret encryption with KMS/envelope encryption (the migration reserves a ciphertext column for endpoint signing secrets).
-6. Payload retention/deletion policies, data export, privacy controls, backup/restore and disaster-recovery procedures.
+6. Product and privacy approval of the proposed retention periods (the retention job exists and is disabled by default), data export, privacy controls, backup/restore and disaster-recovery procedures.
 7. Distributed rate limiting, quotas, abuse protection, observability alerts, and load/chaos testing.
 8. TLS termination, private networking, managed database/broker, non-default credentials, secret manager, and container image scanning.
 

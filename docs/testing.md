@@ -88,10 +88,12 @@ other's requests.
 
 The profile holds static, infrastructure-independent defaults: the synthetic all-zero signing key,
 `hookrelay.signing.key-version=v1`, outbox, fan-out and dispatcher disabled, fan-out cutoff
-2000-01-01, and a Hikari pool of at most 18 with 1 idle connection. The maximum is the largest
-connection budget a test context needs (dispatcher, fan-out and outbox enabled: 4 + 2 + 8 + 4, see
-`ConnectionBudgetValidator`); ruling X-22 approved 6, and remediation step R3.4 raised it when the
-startup budget check was added. Hikari opens connections beyond the idle one only on demand, and
+2000-01-01, and a Hikari pool of at most 19 with 1 idle connection. The maximum is the largest
+connection budget a test context needs (dispatcher, fan-out and outbox enabled: 5 + 2 + 8 + 4, see
+`ConnectionBudgetValidator`); ruling X-22 approved 6, remediation step R3.4 raised it to 18 when the
+startup budget check was added, and remediation step R5.2 to 19 for the fifth scheduler thread (the
+retention loop). The retention job stays disabled in the profile; tests that need it enable it or
+construct it. Hikari opens connections beyond the idle one only on demand, and
 contexts close after each class, so the shared server stays within its connection limit. Values that come from containers or the run stay in
 `@DynamicPropertySource`. The file is in the test source set and is never packaged in the boot jar.
 No production YAML file has a test profile.
