@@ -15,7 +15,7 @@ run from the repository root, as in CI. `./gradlew check` needs Docker (Testcont
 | Layer | How | Example |
 |---|---|---|
 | Unit | JUnit 5 + Mockito (`@ExtendWith(MockitoExtension.class)`), no Spring, no I/O | `PublicInternetAddressPolicyTest`, `RetrySchedulerTest` |
-| Store/SQL | real PostgreSQL through `SharedContainers`, no Spring | `DeliveryStoreIntegrationTest`, `SchemaUpgradeIntegrationTest` |
+| Store/SQL | real PostgreSQL through `SharedContainers`, no Spring | `DeliveryStoreIntegrationTest`, `OutboxStoreIntegrationTest`, `SchemaUpgradeIntegrationTest` |
 | Spring integration | `extends AbstractHookRelayIntegrationTest` | `EndpointControllerIntegrationTest`, `FanoutIntegrationTest` |
 | HTTP | the Spring base plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` on the class | `HttpSecurityIntegrationTest` |
 | Delivery engine end to end | `extends AbstractDispatcherEnabledIntegrationTest`, `@Tag(Tags.E2E)`, plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` to ingest over HTTP | `EndToEndDeliveryIntegrationTest` |

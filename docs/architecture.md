@@ -12,6 +12,8 @@ Events, idempotency fingerprints, outbox state, endpoint configuration, delivery
 
 The event row and outbox row are committed atomically. An outbox publisher claims one row at a time with `FOR UPDATE SKIP LOCKED`, sets an expiring lease, commits, publishes a persistent JSON AMQP message outside the transaction, waits for correlated publisher confirms, and marks the row published. A process crash after broker acceptance but before marking the row published can produce a duplicate. Consumers must deduplicate by stable event ID.
 
+**Amendment (remediation step R5.1a, 2026-12-01).** The publisher no longer claims one row at a time. It claims a batch of up to 25 due rows in `(available_at, created_at)` order with `FOR UPDATE SKIP LOCKED` through a matching partial index, commits, sends the batch on one channel with a correlated confirm per message, waits for all confirms against one deadline, and marks the confirmed rows in one statement under the same owner fence; expired leases are recovered by a separate statement. The guarantees above are unchanged: atomic event and outbox commit, no broker I/O inside a database transaction, at-least-once publication. ADR-021 records the design.
+
 ## ADR-004: At-least-once, not exactly-once
 
 The product contract will be at-least-once webhook delivery. Exactly-once delivery across an external HTTP receiver cannot be guaranteed. HookRelay exposes stable event IDs and recommends idempotent receiver handling.
@@ -411,6 +413,8 @@ or listener thread sleeps for backoff. Successful ACK resets recovery backoff. A
 between commit and ACK can redeliver, but the committed marker prevents new recipients.
 Bounded `hookrelay.fanout.messages{outcome=...}` counters report results without tenant,
 URL or event labels; diagnostics omit payloads and SQL exception messages.
+
+**Amendment (remediation step R5.1a, 2026-12-01).** The parser accepts versioned envelopes: the five-field body above (version 1, with or without `"schemaVersion": 1`) and the thin version 2 body `{schemaVersion, eventId, projectId, outboxId}`, whose `outboxId` must equal the AMQP message ID. For version 2 the type/time comparison is skipped; the scoped outbox-row match stays the identity check and type and time come from PostgreSQL as before. An unknown version is rejected as `UNSUPPORTED_SCHEMA_VERSION`. ADR-021 records the rollout rule.
 
 Fan-out is disabled by default and uses its own validated `hookrelay.fanout` properties.
 Activation requires both a reviewed-rollout flag and an explicit acceptance cutoff.
@@ -1736,3 +1740,152 @@ V9's index (`duplicate key value violates unique constraint "uq_delivery_cycle_r
 eight-thread test failed against a scratch variant with PR #19's order (6, 8 and 7 audit rows in
 three runs); with `uq_replay_audit_cycle` in place that same variant raised six unique violations
 that the outside catch resolved to repeats.
+
+## ADR-021: Outbox batching and envelope versioning
+
+**Status.** Accepted for Release A (remediation step R5.1a, 2026-12-01). Decision D-10 of the
+remediation plan; ruling X-16 (two releases). Audit findings H-12, L-07, L-08 and the producer part
+of M-14. Release B (remediation step R5.1b) switches the producer and drops `idx_outbox_claimable`.
+
+**Context.** The publisher claimed one row per statement, waited for one confirm per message and
+then slept for the 1 s poll interval, so one instance published fewer than 25 messages per second.
+The claim (`(PENDING and due) OR (IN_FLIGHT and expired) ORDER BY created_at LIMIT 1`) could not
+be served in index order by `idx_outbox_claimable`, so PostgreSQL sorted the whole due set for every
+claimed row: at 300,000 due rows a Seq Scan and an external merge sort of 11.7 MB, 43 ms per row
+(audit Appendix B); at 50,000 rows a Sort over a Seq Scan of all 50,000 rows (red run of
+`OutboxStoreIntegrationTest`). Nack, unroutable return and lease loss all ended as
+`publisher_IllegalStateException` with the cause unlogged. The AMQP body had no version, and the
+consumer rejects any other shape, so changing the body in a rolling deploy dead-letters messages.
+The one-row claim itself had replaced an earlier batch publisher that waited for confirms message by
+message, so the last rows of a batch could outlive their lease (code and stack audit of
+2026-11-13); this design waits once per batch and validates that the wait ends within the lease.
+
+**Decision.**
+
+1. **Two statements, each one index-ordered scan.** Lease recovery
+   (`OutboxStore.recoverExpiredLeases`) returns at most one batch of IN_FLIGHT rows with
+   `locked_until <= now()` to PENDING, in `locked_until` order through `idx_outbox_inflight_expiry
+   (locked_until) WHERE status = 'IN_FLIGHT'`, with `last_error = 'lease_expired'` and the old
+   `available_at`, so the rows are claimable at once. The claim (`OutboxStore.claimBatch`) selects
+   due PENDING rows `ORDER BY available_at, created_at LIMIT :batch FOR UPDATE SKIP LOCKED` through
+   `idx_outbox_pending_due (available_at, created_at) WHERE status = 'PENDING'` (V17). Ordering by
+   `available_at` first serves a retried row at its retry time. Both statements select inside a
+   `MATERIALIZED` CTE, so the locking scan runs exactly once before the UPDATE, and the UPDATE finds
+   the rows with `id = ANY (ARRAY(SELECT id FROM cte))` through the primary key. A join with the CTE
+   would be estimated at 10 % of the table in a generic plan (a `LIMIT` parameter) and hash-joined
+   over a sequential scan; the array form keeps the primary-key path in custom and generic plans
+   alike. The claim runs in a `REQUIRES_NEW` transaction and commits before any message is sent.
+2. **One channel, one deadline per batch.** The batch is sent inside
+   `RabbitTemplate.invoke`, which binds one channel for the callback: every row goes out with its
+   own `CorrelationData` (id = outbox id), then the publisher waits, still inside the callback, for
+   each confirm until one deadline `confirm-timeout-seconds` after the last send. The broker
+   confirms asynchronously, usually several messages per `basic.ack`, so a batch costs about one
+   confirm round trip instead of one per message. With publisher confirms Spring AMQP 4.1.2 closes
+   the dedicated channel physically and asynchronously after the callback (it waits up to the
+   connection factory's close timeout for any outstanding confirm); waiting inside the callback
+   keeps the channel open for the whole deadline. Channel churn is one channel per batch. Plain
+   `RabbitTemplate.send` calls were rejected for this loop: a cached channel with outstanding
+   confirms is held out of the cache until its acks arrive, so consecutive sends of one batch would
+   spread over several channels and could each wait for a `channel.open` round trip.
+3. **Classification and bounded reasons.** Each sent row is classified
+   (`OutboxPublisher.classify`): a returned message is `unroutable_return` (it names the cause even
+   if a confirm also arrived); no confirm by the deadline is `confirm_timeout`; a nack (or a channel
+   closed with confirms outstanding, which Spring reports as a nack) is `negative_confirm`. A send
+   that throws is `send_failed`, and the rows after it are not attempted (the broker is unreachable
+   or the channel is gone). An exception while obtaining the channel makes the whole batch
+   `send_failed`. These codes (`PublishFailure`) are stored in `last_error` (bounded, at most 100
+   characters by construction) and are the `reason` tag of `hookrelay.outbox.publish_failures`.
+   Each failed row logs one WARN line with the outbox id, the reason, the cause class and the
+   broker's diagnostics only: the nack reason, or the reply code, reply text, exchange and routing
+   key of a return, or the root cause class and message of a send failure. The message body,
+   headers and `ReturnedMessage.toString()` (which contains the body) are never logged. Database
+   exceptions are logged by class name only: a PostgreSQL error detail can contain the failing row,
+   payload included. The `Confirm` accessors `ack()` and `reason()` are used: `isAck()` and
+   `getReason()` are `@Deprecated(forRemoval = true, since = "4.0")` in spring-rabbit 4.1.2
+   (verified with `javap -v`).
+4. **Fenced batched mark.** `markPublished(ids, owner)` updates `WHERE id = ANY (?) AND status =
+   'IN_FLIGHT' AND locked_by = ?` and returns the ids it marked; the fence is the one the per-row
+   statement had. A confirmed id missing from the result lost its lease (lease recovery or another
+   owner took it); it is logged and counted as `lease_lost`, not released, and will be published
+   again. Failed rows are released one by one (`releaseForRetry`, fenced the same way) with the
+   existing exponential backoff (1 s doubling to `max-publish-backoff-seconds`, 20 % jitter). If a
+   release fails, the remaining rows are left to lease recovery. If the mark itself fails, the
+   exception ends the poll and the confirmed rows are published again after their lease expires.
+5. **Poll loop.** A poll recovers expired leases once, then claims and publishes batches while the
+   previous batch was full and published at least one row, at most `max-batches-per-poll` (20)
+   batches, then samples the backlog when due. A send failure ends the poll after one batch, so an
+   unreachable broker costs one connection attempt and one batch of claims per poll; a batch that
+   published nothing (every row nacked, returned or timed out) ends it as well instead of cycling
+   the backlog through failures. `poll-interval` (1 s) is the pause between polls; one poll drains
+   up to 500 rows without pausing. The publisher refuses to run inside a database transaction.
+6. **Configuration.** `OutboxProperties` (`hookrelay.outbox.*`, unknown keys rejected) replaces
+   the `@Value` parameters and is bound and validated in every context by `OutboxConfiguration`,
+   also when the publisher is disabled: `1 <= batch-size <= 500`, `1 <= max-batches-per-poll <=
+   100`, `1 <= confirm-timeout-seconds <= 300`, `lease-seconds <= 3600` and `confirm-timeout-seconds
+   + 5 < lease-seconds`, so a batch always ends within its lease. The exchange and routing key stay
+   `hookrelay.rabbitmq.*` values shared with `RabbitMqConfiguration`.
+7. **Meters (provisional names; remediation step R6.1 owns the catalogue).**
+   `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` and
+   `hookrelay.outbox.oldest_pending_age_seconds` are gauges over the last sample (NaN before the
+   first). The sample is one statement on the outbox thread at the end of a poll, at most every
+   `metrics-sample-interval` (10 s): saturating counts (`LIMIT 100001` through the partial indexes,
+   so 100,001 means "more than 100,000") and `clock_timestamp() - min(available_at)` over PENDING
+   rows, floored at 0 (the first entry of `idx_outbox_pending_due`). `hookrelay.outbox.published`
+   counts marked rows, `hookrelay.outbox.publish_failures{reason}` the five reasons (registered at
+   startup), and the timer `hookrelay.outbox.batch` one send, confirm wait and mark. No tag carries
+   a tenant, event or outbox id. No fifth scheduled loop is added; the scheduler pool stays at four.
+8. **Envelope versioning, consumer first.** `EventNotificationParser` accepts three exact shapes:
+   the legacy five-field body (`eventId, projectId, eventType, createdAt, data`, read as version 1),
+   the same body with `"schemaVersion": 1`, and the thin version 2 body `{schemaVersion, eventId,
+   projectId, outboxId}` whose `outboxId` must equal the AMQP message id (`MALFORMED` otherwise).
+   The version is read first: any other integer is rejected as `UNSUPPORTED_SCHEMA_VERSION` whatever
+   the body holds, so a future shape is never mistaken for a malformed old one; a non-integer
+   version is `MALFORMED`. `EventNotification` carries `schemaVersion`; type and time are present
+   exactly for version 1. `EventFanoutService` compares them with the stored event only when
+   present; the scoped outbox-row match remains the identity check, and the frozen body is built
+   from PostgreSQL in every case. **Rollout rule:** a consumer that understands a new version is
+   deployed to every instance before any producer writes it. Release A (this step) ships the
+   tolerant consumer; the producer still writes the legacy body (`EventIngestionIntegrationTest`
+   pins it). Release B (R5.1b) writes version 2 into `outbox_messages.payload` and drops
+   `idx_outbox_claimable`, and may be deployed only after Release A runs on every instance.
+
+**Alternatives rejected.** Keeping the OR-ed statement with a pair of indexes: the union must still
+be sorted to honour `ORDER BY ... LIMIT`. A larger default batch: deferred to the R5.4 benchmark.
+Worker threads or several channels per batch: ordering and fencing complexity without a measured
+need. A header-based version: D-10 fixes the body field, which stays self-describing in the DLQ.
+Dropping `idx_outbox_claimable` now: a rollback to the previous build would lose its index.
+`COALESCE(last_error, 'lease_expired')` on recovery: during IN_FLIGHT `last_error` holds the
+previous attempt's reason, so the expiry is recorded unconditionally as the latest failure.
+
+**Consequences and limits.**
+
+- Publication stays at least once. A confirm lost after the broker accepted a message, a mark that
+  failed, or a lease recovered under a slow owner publishes a row twice; consumers deduplicate.
+- Rows of one batch are sent in due order on one channel; HookRelay still promises no ordering.
+- A broker that blocks publishers (resource alarm) can block a send beyond the lease; the owner
+  fence keeps the mark correct and the row is published again.
+- During an outage every poll claims, fails and releases one batch (at most `batch-size` WARN lines
+  per poll), and those rows' `publish_attempts` grow; attempts are not capped.
+- The backlog counts saturate at 100,001 and the gauges are at most one sample interval old.
+
+**Rollback and rollout.** Release A: redeploy the previous build. V17 only adds indexes and
+`idx_outbox_claimable` is kept, so the old claim keeps its plan; rows left IN_FLIGHT by this build
+expire and are reclaimed by the old statement's second branch. Mixed fleets are safe: both builds
+use `FOR UPDATE SKIP LOCKED` and the same owner fence. Release B may be rolled back to Release A
+(which consumes version 2) but not to a build older than Release A.
+
+**Verification.** `OutboxStoreIntegrationTest` (PostgreSQL): the claim and recovery plans at
+50,000 rows have no Sort or Seq Scan in custom and generic plans (red on the previous statement:
+`Sort [outbox_messages.created_at]` over `Seq Scan on outbox_messages (50000.0 rows)`), batch
+semantics and due order, four concurrent owners with disjoint and complete batches, future rows,
+the fenced mark with a stolen lease, recovery and the backlog gauges with their exact names and
+tags. `OutboxIntegrationTest` (PostgreSQL and the RabbitMQ container): 200 rows published in one
+poll in eight batches with queue depth 200, `unroutable_return` from a real return,
+`negative_confirm` from a real nack (a `reject-publish` queue), `send_failed` with no second batch
+within the bound when the broker refuses connections, the WARN lines without payload, and the
+renamed store tests. `OutboxPublisherTest` (unit): the confirm deadline, classification, loop stop
+rules, lease loss and the transaction guard. `OutboxPropertiesBindingTest`: startup fails for
+every invalid value and for `confirm-timeout-seconds + 5 >= lease-seconds`.
+`EventNotificationParserTest`, `FanoutIntegrationTest` (a version 2 notification through the
+broker), `EventIngestionIntegrationTest` (no `schemaVersion` in the produced payload) and
+`SchemaUpgradeIntegrationTest` (V4 to V17: both indexes exist, `idx_outbox_claimable` retained).

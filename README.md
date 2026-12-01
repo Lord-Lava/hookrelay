@@ -34,7 +34,7 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - `POST /v1/events` with payload validation and idempotency
 - Endpoint management: create/list/get/update/enable/disable, event-type subscriptions, and one-time signing-secret creation/rotation (`POST /v1/endpoints`, `GET /v1/endpoints`, `GET|PATCH|DELETE /v1/endpoints/{id}`, `POST /v1/endpoints/{id}/{enable|disable|rotate-secret}`, `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}`)
 - Manual replay of a dead-lettered delivery in a new audited cycle (`POST /v1/deliveries/{id}/replay`, ADR-020)
-- Transactional outbox with PostgreSQL row locking, one-at-a-time leases, persistent JSON AMQP messages, publisher confirms, and retry scheduling
+- Transactional outbox with index-ordered batch claims (`FOR UPDATE SKIP LOCKED`), expiring leases, persistent JSON AMQP messages, one confirm deadline per batch, fenced batched marking, bounded failure reasons, retry scheduling and backlog gauges (ADR-021)
 - Phase 3 Steps 1–2: delivery persistence and opt-in RabbitMQ fan-out with transactional subscription snapshots, duplicate handling and acknowledgement after commit (no dispatcher or outbound HTTP yet)
 - Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY` and timing settings in which an attempt ends before its lease, otherwise startup fails. Attempts run on a bounded worker pool (16 threads by default) with a total deadline of 10 s per attempt, each scheduled loop has its own thread, and shutdown drains in-flight attempts (ADR-017, [delivery engine section 7](docs/PHASE_3_DELIVERY_ENGINE.md))
 - HTTP admission controls: default-deny API-key authentication on every path except the three health probes, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
@@ -325,7 +325,30 @@ These keys are not secrets. An invalid value, or an unknown key under `hookrelay
 
 ### Ingestion and transactional outbox
 
-The request transaction writes `events` and `outbox_messages`. The publisher claims one row at a time in a short transaction using `FOR UPDATE SKIP LOCKED`, sets an expiring lease, commits, publishes a persistent JSON message outside the transaction, waits for RabbitMQ publisher confirmation, and marks the row published. This avoids claiming a large batch whose early leases could expire while later messages wait for confirms. A process crash after broker acceptance but before the database marks the row published can still produce a duplicate. Consumers must be idempotent using the stable `eventId`.
+The request transaction writes `events` and `outbox_messages`. The publisher (ADR-021 in [`docs/architecture.md`](docs/architecture.md)) polls every `hookrelay.outbox.poll-interval` (1 s). A poll first returns rows whose lease expired (a crashed publisher's rows) to `PENDING` with `last_error = 'lease_expired'`, then publishes batch after batch:
+
+1. Claim up to `batch-size` (25) due `PENDING` rows in `(available_at, created_at)` order with `FOR UPDATE SKIP LOCKED`, lease them to this instance for `lease-seconds` (30) and commit. The claim reads the partial index `idx_outbox_pending_due` in index order, so its cost does not grow with the backlog.
+2. Outside any database transaction, send every row of the batch as a persistent JSON message on one channel, each with a correlated publisher confirm, then wait for all confirms against one deadline of `confirm-timeout-seconds` (5).
+3. Mark the confirmed rows `PUBLISHED` in one statement fenced on `status = 'IN_FLIGHT' AND locked_by = <this instance>`. A row another owner took in the meantime is not marked, is logged as `lease_lost` and is published again.
+4. Release every other row to `PENDING` with exponential backoff (at most `max-publish-backoff-seconds`) and one of the bounded reasons in `last_error`: `negative_confirm` (broker nack), `unroutable_return` (no queue bound to the routing key), `confirm_timeout`, `send_failed` (no connection or channel; the rest of the batch is not attempted). Each such row logs one WARN line with the outbox ID, the reason, the cause class and the broker's reply; never the payload.
+
+The poll repeats while a batch came back full and published at least one row, at most `max-batches-per-poll` (20) times, so one poll publishes up to 500 rows; a send failure ends the poll after one batch. `confirm-timeout-seconds + 5` must stay below `lease-seconds`, so a batch always ends within its lease; startup fails otherwise. A crash after the broker accepted a message but before the row was marked produces a duplicate. Consumers must be idempotent using the stable `eventId`.
+
+The publisher registers `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` (counts saturate above 100,000), `hookrelay.outbox.oldest_pending_age_seconds`, `hookrelay.outbox.published`, `hookrelay.outbox.publish_failures{reason}` and the timer `hookrelay.outbox.batch`. The two gauges are sampled at the end of a poll at most every `metrics-sample-interval` (10 s). They are not exposed on the public listener (remediation step R6.1 adds a private metrics endpoint).
+
+The AMQP envelope is versioned (ADR-021). The consumer accepts the current five-field body (`eventId`, `projectId`, `eventType`, `createdAt`, `data`, read as version 1), the same body with `"schemaVersion": 1`, and the thin version 2 body (`schemaVersion`, `eventId`, `projectId`, `outboxId`); it rejects an unknown `schemaVersion` to the broker DLQ as `UNSUPPORTED_SCHEMA_VERSION`. The producer still writes the five-field body; the switch to version 2 is a later release that may roll out only once every instance runs this consumer.
+
+| Key | Default | Unit and bounds |
+|---|---|---|
+| `hookrelay.outbox.poll-interval` | `1000` | Milliseconds between two polls; positive. |
+| `hookrelay.outbox.batch-size` | `25` | Rows per claim and per batch; 1 to 500. |
+| `hookrelay.outbox.max-batches-per-poll` | `20` | Batches per poll; 1 to 100. |
+| `hookrelay.outbox.lease-seconds` | `30` | Lease of a claimed row; at most 3600 and greater than `confirm-timeout-seconds + 5`. |
+| `hookrelay.outbox.confirm-timeout-seconds` | `5` | One confirm deadline per batch; 1 to 300. |
+| `hookrelay.outbox.max-publish-backoff-seconds` | `60` | Cap of the retry delay after a failed publish; 1 to 3600. |
+| `hookrelay.outbox.metrics-sample-interval` | `10s` | Least time between two backlog samples; positive. |
+
+These keys are not secrets. An invalid value, or an unknown key under `hookrelay.outbox`, stops the application at startup, also when the publisher is disabled.
 
 ### Tenant isolation
 
