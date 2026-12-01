@@ -27,6 +27,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -456,10 +457,13 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
     Tenant tenant = seedTenant();
     UUID endpoint = createEndpoint(tenant, OLD_URL);
     UUID dead = deadLettered(tenant, endpoint, 1);
-    // The session is the last resource, so it closes first and releases its lock before the
-    // executor waits for the replay, even when an assertion fails
-    try (ExecutorService replayer = Executors.newSingleThreadExecutor();
-        Connection holder = dataSource.getConnection()) {
+    // The session closes (rolling back and releasing its lock) before the finally block stops the
+    // replayer with a bounded wait, so a failed assertion can neither hang the test on a replay
+    // blocked behind the lock nor on an unbounded ExecutorService.close()
+    ExecutorService replayer =
+        Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().factory());
+    List<Future<?>> started = new ArrayList<>();
+    try (Connection holder = dataSource.getConnection()) {
       holder.setAutoCommit(false);
       execute(
           holder,
@@ -470,6 +474,7 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
       // When: the replay passes its unlocked preflight and waits for the endpoint row
       Future<ReplayResult> replay =
           replayer.submit(() -> replay(tenant, dead, KEY, DEFAULT_REASON));
+      started.add(replay);
       Poll.until(
           Duration.ofSeconds(5),
           "replay waits for the endpoint row lock",
@@ -491,6 +496,12 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
       assertThatThrownBy(() -> replay.get(5, TimeUnit.SECONDS))
           .isInstanceOf(ExecutionException.class)
           .hasCauseInstanceOf(EndpointDisabledException.class);
+    } finally {
+      started.forEach(task -> task.cancel(true));
+      replayer.shutdownNow();
+      assertThat(replayer.awaitTermination(5, TimeUnit.SECONDS))
+          .as("replay thread stopped within 5 s")
+          .isTrue();
     }
     assertNotReplayed(tenant, dead);
   }
@@ -507,10 +518,14 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
     transactions.executeWithoutResult(status -> {
       storeReplay(tenant, dead, KEY);
 
-      // Then: the endpoint row is share-locked (another share lock is granted, an exclusive one
-      // is not), the delivery row is locked, and the endpoint's control row is free
+      // Then: the endpoint row is share-locked: another share lock is granted, an exclusive one is
+      // not, and neither is FOR NO KEY UPDATE (the lock a bare UPDATE of the row takes), which a
+      // weaker FOR KEY SHARE would admit; the delivery row is locked, and the endpoint's control
+      // row is free
       assertThat(lockable("endpoints", "id", "FOR SHARE", tenant.project(), endpoint)).isTrue();
       assertThat(lockable("endpoints", "id", "FOR UPDATE", tenant.project(), endpoint)).isFalse();
+      assertThat(lockable("endpoints", "id", "FOR NO KEY UPDATE", tenant.project(), endpoint))
+          .isFalse();
       assertThat(lockable("deliveries", "id", "FOR KEY SHARE", tenant.project(), dead)).isFalse();
       assertThat(
               lockable(
