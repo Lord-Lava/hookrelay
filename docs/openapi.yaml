@@ -229,6 +229,15 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
     delete:
       summary: Soft-delete an endpoint owned by the authenticated project
+      description: >-
+        Soft-deletes the endpoint; queued deliveries (PENDING, RETRY_SCHEDULED) are cancelled with
+        lastErrorCode ENDPOINT_DELETED, and large backlogs finish asynchronously within seconds
+        (one request cancels at most 10,000; the engine cancels the rest on its next housekeeping
+        tick). In-flight attempts complete and are recorded as delivered (a success) or cancelled
+        (any other result); a webhook already being sent may still arrive. Delivery, cycle and
+        attempt history is kept. A deleted endpoint is excluded from new fan-out and from replay.
+        The request waits at most 5 seconds for a concurrent dispatch or endpoint change and is
+        then answered 503 with Retry-After, without deleting anything.
       security:
         - ProjectApiKey: []
       parameters:
@@ -237,13 +246,13 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '204': { description: Endpoint soft-deleted }
+        '204': { description: Endpoint soft-deleted and its queued deliveries cancelled }
         '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint or endpoint owned by another project }
+        '404': { description: Unknown endpoint, endpoint already deleted, or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -541,8 +550,9 @@ components:
     ServiceUnavailable:
       description: >-
         The database is temporarily unavailable (no pooled connection within the configured
-        connection timeout, or a transient database failure); retry after Retry-After seconds.
-        The detail is fixed and carries no internal information.
+        connection timeout, or a transient database failure such as a lock that could not be
+        acquired in time); retry after Retry-After seconds. The detail is fixed and carries no
+        internal information.
       headers:
         Retry-After:
           required: true

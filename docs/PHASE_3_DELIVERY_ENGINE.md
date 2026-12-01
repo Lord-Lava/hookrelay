@@ -40,7 +40,10 @@ DEAD_LETTERED
    +-- Manual replay ---> PENDING        (new cycle n+1; section 5, ADR-020)
 ```
 
-`CANCELLED` is used for endpoint deletion/lifecycle reconciliation (Step 7) and is also terminal.
+`CANCELLED` is terminal too. Endpoint deletion (section 7, ADR-019) moves queued deliveries
+(`PENDING`, `RETRY_SCHEDULED`) to `CANCELLED` with `last_error_code` `ENDPOINT_DELETED`; an
+`IN_PROGRESS` delivery of a deleted endpoint becomes `CANCELLED` only when its attempt reports a
+result other than success (a success is `DELIVERED`).
 `DEAD_LETTERED` is terminal for the engine: only a manual replay, which opens a new audited cycle,
 moves a delivery out of it.
 
@@ -83,7 +86,7 @@ apply the following policy:
 | HTTP 3xx                           | Not followed; permanent failure (`HTTP_3XX`) |
 | Signing secret undecryptable, signing unconfigured, or signer rejects the secret (preflight) | Claim released; retry in 60 s (`SIGNING_UNAVAILABLE`); no attempt consumed |
 | Frozen fan-out body missing (preflight) | Claim released; dead-letter at once (`FANOUT_BODY_MISSING`); no attempt consumed |
-| Any other preflight exception (for example endpoint deleted after the claim) | Claim released; retry in 60 s (`PREFLIGHT_FAILED`); no attempt consumed |
+| Any other preflight exception (for example endpoint deleted after the claim) | Claim released; retry in 60 s (`PREFLIGHT_FAILED`); no attempt consumed. A released claim of a deleted endpoint is then cancelled (`ENDPOINT_DELETED`) by the deleted-endpoint sweep on the next lease-recovery tick (section 6) |
 | Worker pool rejected a claimed delivery (defensive; impossible by construction) | Claim released; due again at once (`WORKER_SATURATED`); no attempt consumed |
 | Retryable result on the cycle's last attempt (attempt budget used) | Dead-letter (`RETRY_EXHAUSTED`); the attempt keeps its own code |
 | Retryable result when no retry fits before the cycle deadline minus 60 s | Dead-letter (`RETRY_HORIZON_EXPIRED`); the attempt keeps its own code |
@@ -238,7 +241,7 @@ attempt stays visible. The reason codes written by the delivery engine itself ar
 | attempt code (`HTTP_4XX`, `HTTP_3XX`, `TLS_FAILURE`, `SSRF_REJECTED`, ...) | `DEAD_LETTERED` | `finishAttempt` | A permanent failure: the receiver or the destination caused it. It wins over exhaustion on the last attempt. |
 | attempt code (`HTTP_5XX`, `HTTP_429`, `TIMEOUT`, `DNS_FAILURE`, ...) | `RETRY_SCHEDULED` | `finishAttempt` | The last attempt failed retryably; the next one is scheduled (section 4). |
 | `ENDPOINT_DISABLED_HORIZON_EXPIRED` | `DEAD_LETTERED` | horizon expiry | The cycle deadline passed while the endpoint was disabled, so the work could not be attempted. Whether disabled endpoints keep queuing is decided by remediation step R4.2; R3.3 only made the reason honest. |
-| `ENDPOINT_DELETED` | `DEAD_LETTERED` or `CANCELLED` | horizon expiry; endpoint deletion through `cancel` | The endpoint was deleted. Horizon expiry writes it for queued work that the deleted-endpoint sweep (remediation step R4.4) has not cancelled yet; a deleted endpoint wins over a disabled one. |
+| `ENDPOINT_DELETED` | `CANCELLED` or `DEAD_LETTERED` | endpoint deletion, the deleted-endpoint sweep and `finishAttempt` (`CANCELLED`); horizon expiry (`DEAD_LETTERED`) | The endpoint was deleted (remediation step R4.4, section 7). Queued work is normally `CANCELLED` by the deletion or, within one lease-recovery tick, by the deleted-endpoint sweep; an attempt in flight ends `CANCELLED` unless it succeeded. Horizon expiry writes it, as `DEAD_LETTERED`, only for queued work the sweep has not reached by the cycle deadline (an endpoint deleted more than seven days earlier, or no dispatcher running); a deleted endpoint wins over a disabled one. |
 | `LEASE_EXPIRED` | `RETRY_SCHEDULED` | lease recovery | The worker's lease expired before its attempt reported a result (crash, stall or lost connection); the attempt is `UNKNOWN`/`LEASE_EXPIRED` and the delivery is retried. |
 | `SIGNING_UNAVAILABLE`, `PREFLIGHT_FAILED`, `FANOUT_BODY_MISSING` | `RETRY_SCHEDULED` or `DEAD_LETTERED` | preflight release | Preflight failed and no attempt was made (section 3); a preflight release that reaches the deadline keeps its own code. |
 | `WORKER_SATURATED` | `RETRY_SCHEDULED` | claim hand-back (`releaseClaim`) | No worker could take a claimed delivery; it is due again at once (not a dead-letter reason, shown while it waits). |
@@ -396,6 +399,18 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
   gives non-terminal deliveries of endpoints edited in the last 24 hours their endpoint's current
   URL where the two differ, skipping locked rows (see "Endpoint lifecycle" in section 7). A failed
   lease-recovery batch does not stop it.
+- **Deleted-endpoint sweep** (remediation step R4.4, ADR-019) follows reconciliation on the same
+  tick, in the same bounded batches. `DeliveryStore.cancelQueuedDeliveriesOfDeletedEndpoints`
+  cancels, with `ENDPOINT_DELETED`, the queued deliveries of endpoints deleted in the last seven
+  days that the deletion did not reach: rows it skipped because another transaction held them,
+  rows beyond its 10,000-row bound, rows of a fan-out that raced it, a retry an in-flight attempt
+  scheduled just before the deletion committed, and claims released by preflight or lease recovery
+  afterwards. It reads `endpoints`, locks delivery rows with `SKIP LOCKED` only, and probes the
+  deliveries of each recently deleted endpoint separately, so its cost follows recent deletions,
+  not the queue (`DeliveryHousekeepingPlanIntegrationTest`). A failed reconciliation batch does not
+  stop it. A queued row of an endpoint deleted longer ago (the sweep would have to have been
+  stopped for a week) is dead-lettered by horizon expiry at its cycle deadline with the same
+  reason, `ENDPOINT_DELETED`.
 - **Database clock only** (audit L-10). Housekeeping and every worker mutation compare
   `lease_expires_at`, `cycle_deadline` and `next_attempt_at` with PostgreSQL's clock, never the
   JVM's. The selections use `statement_timestamp()`, which the partial indexes
@@ -514,6 +529,48 @@ used.
   from `delivery`. The hooks and the store methods behind them refuse to run without an active
   transaction (audit L-23).
 
+### Endpoint deletion (ADR-019, remediation step R4.4)
+
+`DELETE /v1/endpoints/{id}` soft-deletes the endpoint and cancels its queued work in one
+transaction; it returns `204` once that transaction commits.
+
+- **Lock order.** The same as a URL change and the ADR-017 canonical order: the endpoint's
+  `endpoint_dispatch_controls` row `FOR UPDATE` (created first when the endpoint has never been
+  fanned out), then the `endpoints` row `FOR UPDATE` (`404` when it is missing or already deleted),
+  then delivery rows with `FOR UPDATE SKIP LOCKED`. A claim that holds the control row finishes
+  first (milliseconds); claims that start while the deletion holds it skip the endpoint. A URL
+  change and a deletion of one endpoint serialise on the control row. A replay holds the
+  `endpoints` row `FOR SHARE`, so the deletion waits for it (and then cancels the replayed cycle)
+  or the replay waits for the deletion (and then answers `404`). No path takes `deliveries` before
+  `endpoints` or `endpoints` before the control row, so no lock cycle exists. PR #19 locked the
+  `endpoints` row first and deadlocked (`40P01`) with the store's lock order of the time (audit
+  H-07); its description of the order "to avoid deadlocks" was wrong and is superseded by this
+  section.
+- **Queued deliveries are cancelled, in bounded batches.** `PENDING` and `RETRY_SCHEDULED`
+  deliveries become `CANCELLED` with `last_error_code` `ENDPOINT_DELETED`, `next_attempt_at` and
+  the lease columns cleared and `terminal_at` set from the database's `statement_timestamp()`;
+  their current cycle is closed `CANCELLED` at the same time. One statement takes at most 500 rows
+  and the request runs at most 20 statements, so it cancels at most 10,000 deliveries; rows another
+  transaction holds are skipped, never waited for. The deleted-endpoint sweep (section 6) cancels
+  the rest within one lease-recovery tick on an instance that runs the dispatcher.
+- **In-flight attempts are not touched.** An `IN_PROGRESS` delivery keeps its lease and its
+  `STARTED` attempt; nothing about it is written or locked. When the attempt reports, the attempt
+  row records the real outcome, HTTP status and error code, and the delivery becomes `DELIVERED`
+  on success, or `CANCELLED` with `ENDPOINT_DELETED` otherwise (retryable, permanent or unknown),
+  instead of being rescheduled. `finishAttempt` reads the endpoint's `deleted_at` without a lock,
+  so workers still lock only their delivery row. A stale worker is still fenced. PR #19 marked such
+  attempts `ABORTED` while leaving the delivery `IN_PROGRESS`, so the real result of a delivered
+  webhook was refused and the delivery dead-lettered up to 24 hours later (audit H-08); its claim
+  that in-flight deliveries "complete normally" was wrong and is superseded by this section.
+- **Bounded waiting.** The deletion sets `lock_timeout` 5 s and `statement_timeout` 10 s for its
+  transaction. A deletion that cannot get its locks in time is answered `503` with `Retry-After: 2`
+  (PostgreSQL's `lock_not_available`, SQLSTATE `55P03`, is translated to
+  `CannotAcquireLockException` by `config.LockNotAvailableExceptionTranslator`); nothing is
+  deleted or cancelled, and the request can be repeated.
+- **History is kept.** Delivery, cycle and attempt rows stay; the soft-deleted endpoint row keeps
+  their foreign keys valid. A deleted endpoint is excluded from claims, fan-out, `listDue` and
+  replay (`404`).
+
 ### Guarantees and their tests
 
 Each guarantee below is proven by the named tests against real PostgreSQL (and, where HTTP is
@@ -545,6 +602,10 @@ which run two engine instances against one database with the invariant sampler a
 | A URL change retargets the endpoint's non-terminal deliveries only, touching nothing but `destination_url`, and never another tenant's rows | `EndpointLifecycleIntegrationTest.givenQueuedAndInFlightDeliveries_whenPatchUrl_thenNonTerminalRowsRetargetedAndTerminalRowsUntouched`, `givenEndpointOfOtherProject_whenPatchUrl_thenOtherTenantsDeliveriesUntouched`, `givenOtherProjectsEndpointId_whenPatchUrl_thenNotFoundAndNothingRetargeted`; `DeliveryStoreIntegrationTest.givenForeignProject_whenLockControlRowOrRetarget_thenNothingLockedCreatedOrChanged` |
 | A URL change takes the control row before the endpoint row, never waits for a worker and does not deadlock with claims | `EndpointLifecycleIntegrationTest.givenPatchedField_whenUpdatedInsideTransaction_thenControlRowLockedOnlyForUrlChange`, `givenEndpointRowHeldByAnotherSession_whenPatchUrl_thenControlRowAlreadyHeldAndClaimsSkipTheEndpoint`, `givenWorkerHoldsDeliveryRowLock_whenPatchUrl_thenPatchSkipsThatRowAndSweepRetargetsItLater`, `givenPatchUrlAndClaimRace_whenRepeated_thenNoDeadlockAndEveryClaimedRowHasOldOrNewUrlOnly` |
 | Retargeting is bounded (statements of at most 500 rows, at most 20 per request) and reconciliation retargets the rest, rows skipped and rows of a racing fan-out | `EndpointLifecycleIntegrationTest.givenTwelveHundredQueuedDeliveries_whenPatchUrl_thenAllRetargetedInThreeBatches`; `DeliveryStoreIntegrationTest.givenQueuedDeliveries_whenRetargetInTransaction_thenBoundedStatementsAndReconciliationRetargetsTheRest`, `givenStaleRowFromFanoutRace_whenReconcileRuns_thenRetargeted`, `givenStaleDestination_whenLeaseRecoveryTickRuns_thenReconciledInTheSameTick`; `DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN gate) |
+| Endpoint deletion cancels the endpoint's queued deliveries with `ENDPOINT_DELETED` and closes their cycles, leaving other endpoints' and other tenants' rows untouched; an unknown, foreign or already deleted endpoint is `404` and changes nothing | `EndpointDeletionIntegrationTest.givenQueuedDeliveries_whenDeleteEndpoint_thenPendingAndRetryScheduledCancelledWithEndpointDeletedAndCyclesClosed`, `givenEndpointNotDeletableInProject_whenDeleteEndpoint_thenNotFoundAndNothingCancelled`; `DeliveryStoreIntegrationTest.givenForeignProject_whenCancelQueuedDeliveriesForEndpoint_thenNothingCancelled`; `EndpointDeletionHttpIntegrationTest.givenQueuedDelivery_whenDeleteOverHttp_then204AndDeliveryCancelledWithEndpointDeleted` |
+| An attempt in flight when its endpoint is deleted records its real result: `DELIVERED` on success, `CANCELLED`/`ENDPOINT_DELETED` otherwise; its `STARTED` attempt is never aborted and stale workers stay fenced | `EndpointDeletionIntegrationTest.givenEndpointDeletedWhileAttemptInFlight_whenFinishAttemptRetryable_thenDeliveryCancelledAndRealOutcomeRecorded`, `givenEndpointDeletedWhileAttemptInFlight_whenFinishAttemptSucceeds_thenDelivered`, `givenInProgressDelivery_whenEndpointDeleted_thenAttemptOutcomeIsNotAborted`, `givenStaleWorker_whenFinishAttemptAfterDeletion_thenFencingStillRejects`; `DeliveryStoreIntegrationTest.givenDeletedEndpoint_whenFinishAttempt_thenAttemptKeepsResultAndDeliveryCancelledUnlessSucceeded` |
+| A deletion takes the control row, then the `endpoints` row, then delivery rows with `SKIP LOCKED`; it never deadlocks with claims, workers, housekeeping, URL changes or replays | `EndpointDeletionLockOrderIntegrationTest` (ten two-session and race tests, including `givenClaimTransactionHoldsEndpointControlRow_whenDeleteEndpoint_thenDeleteWaitsThenCompletesWithoutDeadlock`, `givenDeleteHoldsControlAndEndpointRows_whenClaimRunsWithSkipLocked_thenClaimReturnsNoRowsImmediately` and 20-round races against PATCH, replay and workers with housekeeping) |
+| Deletion is bounded (statements of at most 500 rows, at most 20 per request), times out with `503` and `Retry-After`, and the deleted-endpoint sweep cancels what it left | `EndpointDeletionIntegrationTest.givenTwelveHundredFiftyQueuedDeliveries_whenDeleteWithMaxTwoBatches_thenOneThousandCancelledInRequestAndSweepCancelsTheRest`, `givenLockTimeoutWaitingForControlRow_whenDeleteEndpoint_thenServiceUnavailableWithRetryAfter`, `givenPendingDeliveryInsertedAfterEndpointSoftDelete_whenSweepRuns_thenCancelledWithEndpointDeleted`, `givenDeletedEndpointOlderThanSevenDays_whenSweepRuns_thenRowLeftForHorizonSweep`; `DeliveryStoreIntegrationTest.givenQueuedDeliveriesOfDeletedEndpoint_whenCancelInTransaction_thenBoundedStatementsAndSweepCancelsTheRest`, `givenDeletedEndpointQueuedRow_whenLeaseRecoveryTickRuns_thenCancelledInTheSameTick`; `EndpointDeletionHttpIntegrationTest.givenLockTimeoutWaitingForControlRow_whenDeleteOverHttp_then503WithRetryAfterAndNoInternals`; `DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN gate of the sweep) |
 | A disabled endpoint's queued work expires with `ENDPOINT_DISABLED_HORIZON_EXPIRED`; re-enabling resets no budget | `EndpointLifecycleIntegrationTest.givenDisabledEndpointWithQueuedDelivery_whenHorizonPasses_thenDeadLetteredWithEndpointDisabledHorizonExpired`, `givenDisabledEndpoint_whenReenabled_thenDeliveryClaimableAndBudgetsUnchanged`, `givenDisabledEndpoint_whenListDue_thenExcluded` |
 | Tenant isolation of every store read and mutation | `DeliveryStoreIntegrationTest.crossTenantReadsAndMutationsAreDenied`, `databaseRejectsCrossProjectReferencesInvalidStateAndRawResponseStorage` |
 | Housekeeping is set-based, needs no admission and compares on the database clock | `DeliveryStoreIntegrationTest.givenThousandExpiredLeases_whenRecoverExpiredLeasesLoop_thenAllRecoveredWithinThreeBatchesAndNoAdmission`, `givenTwelveHundredExpiredQueuedRows_whenExpireHorizonsLoop_thenThreeBatchesAndAllDeadLettered`, `givenJvmClockBehindDatabase_whenFinishAttemptRetryable_thenDueTimeClampedNotThrown` |
@@ -716,8 +777,17 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
 - Endpoint disable pauses queued work; re-enable resumes without resetting budgets. The cycle
   deadline still applies while an endpoint is disabled: queued work that reaches it is
   dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`, and events fanned out while it is disabled
-  create no delivery for it (ADR-019). Remediation step R4.4 adds the deleted-endpoint sweep, until
-  which queued work of a deleted endpoint is dead-lettered at its deadline with `ENDPOINT_DELETED`.
+  create no delivery for it (ADR-019).
+- Endpoint deletion cancels at most 10,000 queued deliveries in its own transaction; the rest, and
+  rows another transaction held at that moment, are cancelled by the deleted-endpoint sweep on the
+  next lease-recovery tick, which runs only where the dispatcher is enabled. Until then they stay
+  `PENDING` or `RETRY_SCHEDULED` but are never claimed. The sweep looks back seven days; queued work
+  of an endpoint deleted longer ago is dead-lettered at its deadline with `ENDPOINT_DELETED`.
+  Deleting an endpoint does not cancel an attempt in flight: a webhook already being sent may still
+  arrive, and is recorded as `DELIVERED`. Soft-deleted endpoints are never purged yet (R5.2).
+- The deletion's 5 s `lock_timeout` turns a long wait for the endpoint's control row (held by a
+  claim or a URL change) or for its `endpoints` row (held by a disable, rotation or replay) into a
+  `503` with `Retry-After: 2`; the client repeats the request.
 - After an endpoint URL change, a delivery that a worker held during the update or that a racing
   fan-out wrote can still be claimed with the previous URL until the next lease-recovery tick
   reconciles it (5 s by default, on an instance with the dispatcher enabled). Endpoints edited more
@@ -815,6 +885,27 @@ its durations; the lines are in the JUnit XML `system-out` of the `e2eTest` task
 in 28 to 46 s locally, including the container starts.
 
 ## 11. Files affected
+
+- `backend/src/main/java/com/hookrelay/endpoint/application/EndpointService.java` — deletion in one
+  transaction with `lock_timeout`/`statement_timeout`: control row, endpoint row, soft delete,
+  bounded cancellation (R4.4)
+- `backend/src/main/java/com/hookrelay/endpoint/application/EndpointDeliveryHooks.java` and
+  `backend/src/main/java/com/hookrelay/delivery/application/DeliveryStoreEndpointDeliveryHooks.java`
+  — `cancelQueuedDeliveries` (R4.4)
+- `backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java` — bounded
+  `cancelQueuedDeliveriesForEndpoint`, the deleted-endpoint sweep
+  `cancelQueuedDeliveriesOfDeletedEndpoints`, and `finishAttempt` cancelling the delivery of a
+  deleted endpoint unless the attempt succeeded (R4.4)
+- `backend/src/main/java/com/hookrelay/delivery/application/DeliveryDispatcher.java` — the sweep
+  after endpoint reconciliation in the lease-recovery tick (R4.4)
+- `backend/src/main/java/com/hookrelay/config/LockNotAvailableExceptionTranslator.java` — SQLSTATE
+  `55P03` as `CannotAcquireLockException`, answered `503` (R4.4)
+- `backend/src/test/java/com/hookrelay/endpoint/application/EndpointDeletionIntegrationTest.java`,
+  `EndpointDeletionLockOrderIntegrationTest.java`,
+  `backend/src/test/java/com/hookrelay/endpoint/api/EndpointDeletionHttpIntegrationTest.java`,
+  `backend/src/test/java/com/hookrelay/config/LockNotAvailableExceptionTranslatorTest.java` and the
+  deletion cases of `DeliveryStoreIntegrationTest`, `DeliveryHousekeepingPlanIntegrationTest`,
+  `DeliveryDispatcherTest` and `DeliveryStoreEndpointDeliveryHooksTest` (R4.4)
 
 - `backend/src/main/resources/db/migration/V14__replay_audit_and_delivery_scoped_replay_keys.sql`
   — per-delivery replay keys, `delivery_replay_audit_events` with composite foreign keys,
