@@ -20,6 +20,7 @@ import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.AesGcmSigningSecretService;
 import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -299,10 +300,9 @@ final class EngineInstance implements AutoCloseable {
   public void close() {
     stopPolling();
     dispatcher.stop();
-    workerPool.shutdownNow();
     scheduler.shutdownNow();
-    awaitTermination(workerPool);
-    awaitTermination(scheduler);
+    BoundedShutdown.stopOrFail(workerPool, CALL_BOUND);
+    BoundedShutdown.stopOrFail(scheduler, CALL_BOUND);
     http.destroy();
     dataSource.close();
   }
@@ -323,16 +323,6 @@ final class EngineInstance implements AutoCloseable {
       throw new AssertionError(what + " failed", failure.getCause());
     } catch (TimeoutException timeout) {
       throw new AssertionError(what + " did not finish within " + CALL_BOUND, timeout);
-    }
-  }
-
-  private static void awaitTermination(ExecutorService executor) {
-    try {
-      if (!executor.awaitTermination(CALL_BOUND.toMillis(), TimeUnit.MILLISECONDS)) {
-        throw new AssertionError("Executor did not terminate within " + CALL_BOUND);
-      }
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
     }
   }
 

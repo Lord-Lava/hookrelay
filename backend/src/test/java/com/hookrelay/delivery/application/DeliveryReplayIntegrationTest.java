@@ -14,6 +14,7 @@ import com.hookrelay.delivery.domain.ReplayResult;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.concurrency.Races;
 import com.hookrelay.testsupport.concurrency.Races.Outcome;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -497,11 +498,7 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
           .isInstanceOf(ExecutionException.class)
           .hasCauseInstanceOf(EndpointDisabledException.class);
     } finally {
-      started.forEach(task -> task.cancel(true));
-      replayer.shutdownNow();
-      assertThat(replayer.awaitTermination(5, TimeUnit.SECONDS))
-          .as("replay thread stopped within 5 s")
-          .isTrue();
+      BoundedShutdown.stopOrFail(replayer, Duration.ofSeconds(5), started);
     }
     assertNotReplayed(tenant, dead);
   }

@@ -12,6 +12,7 @@ import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.concurrency.Races;
 import com.hookrelay.testsupport.concurrency.Races.Outcome;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -483,7 +484,7 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
       assertThat(patch.get(5, TimeUnit.SECONDS).url()).isEqualTo(THIRD_URL);
     } finally {
       commitReconciliation.countDown();
-      shutdownBounded(sessions, reconciliation, patch);
+      BoundedShutdown.stopOrFail(sessions, Duration.ofSeconds(5), reconciliation, patch);
     }
     assertThat(endpointService.getEndpoint(endpoint, project).url()).isEqualTo(THIRD_URL);
     assertThat(destination(project, stale)).isEqualTo(THIRD_URL);
@@ -1023,17 +1024,6 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
    * Cancels unfinished session tasks and stops the executor within 5 s, so a failed assertion
    * cannot leave the test waiting on a blocked session (ExecutorService.close() would wait).
    */
-  private static void shutdownBounded(ExecutorService executor, Future<?>... tasks)
-      throws InterruptedException {
-    for (Future<?> task : tasks) {
-      if (task != null) task.cancel(true);
-    }
-    executor.shutdownNow();
-    assertThat(executor.awaitTermination(5, TimeUnit.SECONDS))
-        .as("session threads stopped")
-        .isTrue();
-  }
-
   /** Runs a {@code FOR UPDATE} of one row in {@code session}'s open transaction. */
   private static void lockRow(Connection session, String sql, UUID project, UUID id)
       throws SQLException {

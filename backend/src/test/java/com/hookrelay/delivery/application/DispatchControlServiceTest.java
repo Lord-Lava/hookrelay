@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.time.MutableClock;
 import java.time.Duration;
 import java.time.Instant;
@@ -245,7 +246,7 @@ class DispatchControlServiceTest {
       assertThat(admission.projectActiveClaims(project)).isZero();
       assertThat(admission.failures()).as("exceptions in acquire or release").isEmpty();
     } finally {
-      shutdownBounded(workers, List.of());
+      BoundedShutdown.stopOrFail(workers, BOUND, List.of());
     }
   }
 
@@ -276,7 +277,7 @@ class DispatchControlServiceTest {
             });
       }
     } finally {
-      shutdownBounded(racers, pending);
+      BoundedShutdown.stopOrFail(racers, BOUND, pending);
     }
 
     // Then
@@ -363,15 +364,6 @@ class DispatchControlServiceTest {
    * Cancels unfinished tasks, interrupts the threads and waits at most {@link #BOUND}: a stuck
    * racer fails the test instead of hanging it (ExecutorService.close() would wait forever).
    */
-  private static void shutdownBounded(ExecutorService executor, List<? extends Future<?>> tasks)
-      throws InterruptedException {
-    tasks.forEach(task -> task.cancel(true));
-    executor.shutdownNow();
-    assertThat(executor.awaitTermination(BOUND.toSeconds(), TimeUnit.SECONDS))
-        .as("test threads stopped within %s", BOUND)
-        .isTrue();
-  }
-
   /**
    * Releases {@value #RACERS} racers together and waits for them; their futures are added to {@code
    * pending} first, so the caller's bounded shutdown can cancel any that hang.

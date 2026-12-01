@@ -1,5 +1,6 @@
 package com.hookrelay.testsupport.tls;
 
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.time.Poll;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
@@ -198,13 +199,8 @@ public final class TlsReceiver implements AutoCloseable {
     RUNNING_PORTS.remove(port);
     closed.countDown();
     server.stop(0);
-    executor.shutdownNow();
-    try {
-      if (!executor.awaitTermination(10, TimeUnit.SECONDS)) {
-        throw new IllegalStateException("TLS receiver handlers did not stop within 10 s");
-      }
-    } catch (InterruptedException exception) {
-      Thread.currentThread().interrupt();
+    if (!BoundedShutdown.stop(executor, Duration.ofSeconds(10))) {
+      throw new IllegalStateException("TLS receiver handlers did not stop within 10 s");
     }
   }
 

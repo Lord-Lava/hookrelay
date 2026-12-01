@@ -146,14 +146,7 @@ public final class Races {
    */
   private static boolean stop(
       ExecutorService executor, List<? extends Future<?>> futures, Duration terminationBound) {
-    futures.forEach(future -> future.cancel(true));
-    executor.shutdownNow();
-    try {
-      return executor.awaitTermination(terminationBound.toMillis(), TimeUnit.MILLISECONDS);
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-      return false;
-    }
+    return BoundedShutdown.stop(executor, terminationBound, futures);
   }
 
   private static IllegalStateException stillRunning(Duration terminationBound) {

@@ -201,6 +201,12 @@ PostgreSQL schema and the receiver; `docs/PHASE_3_DELIVERY_ENGINE.md` section 10
   throwing, for "exactly one wins" assertions. Teardown is bounded in both: after a timeout the
   unfinished racers are cancelled, the pool is shut down with `shutdownNow()` and termination is
   awaited for at most 5 s, so a stuck racer fails the test instead of hanging the build.
+- `BoundedShutdown.stopOrFail(executor, bound, tasks...)` is the teardown for any other executor a
+  test starts (use it in `finally`): it cancels the tasks with an interrupt, calls `shutdownNow()`
+  and waits at most `bound`, failing the test when a thread is still running. `stop` returns the
+  result instead, for fixtures that report it themselves (`TlsReceiver`, `EngineInstance`,
+  `Races`). Never use `ExecutorService.close()` or an unbounded `awaitTermination` in tests: they
+  wait without a bound for a thread blocked where an interrupt does not reach.
 - `Poll.until`, `Poll.untilPresent` and `Poll.untilEquals` wait for a condition with a bound and
   fail with `"<what> not satisfied after <elapsed>"`. The pause between probes inside `Poll` is the
   only `Thread.sleep` allowed in test code. Awaitility 4.3.0 is also on the test classpath

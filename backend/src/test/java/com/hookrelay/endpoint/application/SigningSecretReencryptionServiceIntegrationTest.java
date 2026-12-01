@@ -10,6 +10,7 @@ import com.hookrelay.security.SigningSecretService;
 import com.hookrelay.security.SigningSecretService.EncryptedSecret;
 import com.hookrelay.security.SigningSecretService.SecretBinding;
 import com.hookrelay.security.SigningUnavailableException;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.crypto.LegacyFormatCipher;
@@ -21,6 +22,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -350,7 +352,7 @@ class SigningSecretReencryptionServiceIntegrationTest {
       assertThat(row(locked)).usingRecursiveComparison().isEqualTo(lockedBefore);
       rotation.rollback();
     } finally {
-      executor.shutdownNow();
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(LOCK_BOUND_SECONDS));
     }
     assertThat(firstRun).isEqualTo(new Report(1, 1, 0, List.of()));
     assertThat(row(free).secret().format()).isEqualTo(2);
