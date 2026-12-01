@@ -336,7 +336,9 @@ The poll repeats while a batch came back full and published at least one row, at
 
 The publisher registers `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` (counts saturate above 100,000), `hookrelay.outbox.oldest_pending_age_seconds`, `hookrelay.outbox.published`, `hookrelay.outbox.publish_failures{reason}` and the timer `hookrelay.outbox.batch`. The two gauges are sampled at the end of a poll at most every `metrics-sample-interval` (10 s). They are not exposed on the public listener (remediation step R6.1 adds a private metrics endpoint).
 
-The AMQP envelope is versioned (ADR-021). The consumer accepts the current five-field body (`eventId`, `projectId`, `eventType`, `createdAt`, `data`, read as version 1), the same body with `"schemaVersion": 1`, and the thin version 2 body (`schemaVersion`, `eventId`, `projectId`, `outboxId`); it rejects an unknown `schemaVersion` to the broker DLQ as `UNSUPPORTED_SCHEMA_VERSION`. The producer still writes the five-field body; the switch to version 2 is a later release that may roll out only once every instance runs this consumer.
+The AMQP envelope is versioned (ADR-021). Ingestion writes the version 2 body `{"schemaVersion": 2, "eventId", "projectId", "outboxId"}` into the outbox row, and the publisher sends it with the outbox ID as the AMQP message ID; the event data is stored once, in `events`, and fan-out reads type, time and data from there. The consumer also accepts the five-field body (`eventId`, `projectId`, `eventType`, `createdAt`, `data`, read as version 1) that earlier builds wrote, with or without `"schemaVersion": 1`, and rejects an unknown `schemaVersion` to the broker DLQ as `UNSUPPORTED_SCHEMA_VERSION`.
+
+Upgrade and rollback: a build older than remediation step R5.1a rejects the version 2 body as malformed. Deploy R5.1a to every instance before deploying this build (R5.1b), whose migration V18 drops the old claim index `idx_outbox_claimable` with `DROP INDEX CONCURRENTLY`. Rolling back from R5.1b to R5.1a is safe; rolling back to anything older is not. ADR-021 lists the deployment procedure and the recovery steps.
 
 | Key | Default | Unit and bounds |
 |---|---|---|

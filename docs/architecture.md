@@ -416,6 +416,8 @@ URL or event labels; diagnostics omit payloads and SQL exception messages.
 
 **Amendment (remediation step R5.1a, 2026-12-01).** The parser accepts versioned envelopes: the five-field body above (version 1, with or without `"schemaVersion": 1`) and the thin version 2 body `{schemaVersion, eventId, projectId, outboxId}`, whose `outboxId` must equal the AMQP message ID. For version 2 the type/time comparison is skipped; the scoped outbox-row match stays the identity check and type and time come from PostgreSQL as before. An unknown version is rejected as `UNSUPPORTED_SCHEMA_VERSION`. ADR-021 records the rollout rule.
 
+**Amendment (remediation step R5.1b, 2026-12-01).** Ingestion now writes the version 2 body, so the broker message carries identity only and the type/time comparison above applies only to five-field messages written before R5.1b (or after a rollback to R5.1a), which stay accepted. ADR-021 records the deployment gate and the rollback rules.
+
 Fan-out is disabled by default and uses its own validated `hookrelay.fanout` properties.
 Activation requires both a reviewed-rollout flag and an explicit acceptance cutoff.
 Unprocessed older events are quarantined, not silently suppressed with zero-recipient
@@ -1743,9 +1745,11 @@ that the outside catch resolved to repeats.
 
 ## ADR-021: Outbox batching and envelope versioning
 
-**Status.** Accepted for Release A (remediation step R5.1a, 2026-12-01). Decision D-10 of the
-remediation plan; ruling X-16 (two releases). Audit findings H-12, L-07, L-08 and the producer part
-of M-14. Release B (remediation step R5.1b) switches the producer and drops `idx_outbox_claimable`.
+**Status.** Accepted. Release A (remediation step R5.1a, 2026-12-01) and Release B (remediation
+step R5.1b, 2026-12-01). Decision D-10 of the remediation plan; ruling X-16 (two releases). Audit
+findings H-12, L-07, L-08 and the producer part of M-14. Release B switches the producer to the
+version 2 envelope and drops `idx_outbox_claimable`; its deployment gate and rollback rules are in
+the section "Release B" at the end of this ADR.
 
 **Context.** The publisher claimed one row per statement, waited for one confirm per message and
 then slept for the 1 s poll interval, so one instance published fewer than 25 messages per second.
@@ -1844,16 +1848,16 @@ message, so the last rows of a batch could outlive their lease (code and stack a
    exactly for version 1. `EventFanoutService` compares them with the stored event only when
    present; the scoped outbox-row match remains the identity check, and the frozen body is built
    from PostgreSQL in every case. **Rollout rule:** a consumer that understands a new version is
-   deployed to every instance before any producer writes it. Release A (this step) ships the
-   tolerant consumer; the producer still writes the legacy body (`EventIngestionIntegrationTest`
-   pins it). Release B (R5.1b) writes version 2 into `outbox_messages.payload` and drops
-   `idx_outbox_claimable`, and may be deployed only after Release A runs on every instance.
+   deployed to every instance before any producer writes it. Release A shipped the tolerant
+   consumer with the producer unchanged (legacy body). Release B writes version 2 into
+   `outbox_messages.payload` and drops `idx_outbox_claimable`, and may be deployed only after
+   Release A runs on every instance (section "Release B").
 
 **Alternatives rejected.** Keeping the OR-ed statement with a pair of indexes: the union must still
 be sorted to honour `ORDER BY ... LIMIT`. A larger default batch: deferred to the R5.4 benchmark.
 Worker threads or several channels per batch: ordering and fencing complexity without a measured
 need. A header-based version: D-10 fixes the body field, which stays self-describing in the DLQ.
-Dropping `idx_outbox_claimable` now: a rollback to the previous build would lose its index.
+Dropping `idx_outbox_claimable` in Release A: a rollback to the previous build would lose its index.
 `COALESCE(last_error, 'lease_expired')` on recovery: during IN_FLIGHT `last_error` holds the
 previous attempt's reason, so the expiry is recorded unconditionally as the latest failure.
 
@@ -1872,7 +1876,7 @@ previous attempt's reason, so the expiry is recorded unconditionally as the late
 `idx_outbox_claimable` is kept, so the old claim keeps its plan; rows left IN_FLIGHT by this build
 expire and are reclaimed by the old statement's second branch. Mixed fleets are safe: both builds
 use `FOR UPDATE SKIP LOCKED` and the same owner fence. Release B may be rolled back to Release A
-(which consumes version 2) but not to a build older than Release A.
+(which consumes version 2) but not to a build older than Release A (section "Release B").
 
 **Verification.** `OutboxStoreIntegrationTest` (PostgreSQL): the claim and recovery plans at
 50,000 rows have no Sort or Seq Scan in custom and generic plans (red on the previous statement:
@@ -1887,5 +1891,84 @@ renamed store tests. `OutboxPublisherTest` (unit): the confirm deadline, classif
 rules, lease loss and the transaction guard. `OutboxPropertiesBindingTest`: startup fails for
 every invalid value and for `confirm-timeout-seconds + 5 >= lease-seconds`.
 `EventNotificationParserTest`, `FanoutIntegrationTest` (a version 2 notification through the
-broker), `EventIngestionIntegrationTest` (no `schemaVersion` in the produced payload) and
-`SchemaUpgradeIntegrationTest` (V4 to V17: both indexes exist, `idx_outbox_claimable` retained).
+broker), `EventIngestionIntegrationTest` (Release A: no `schemaVersion` in the produced payload;
+Release B inverted it) and `SchemaUpgradeIntegrationTest` (V4 to V17: both indexes exist,
+`idx_outbox_claimable` retained; Release B checks the V17 state before V18).
+
+### Release B: version 2 producer and index drop (remediation step R5.1b, 2026-12-01)
+
+**Decision.**
+
+1. **Producer.** `EventIngestionService.accept` generates the outbox id before the insert and
+   writes `{"schemaVersion": 2, "eventId", "projectId", "outboxId"}` into
+   `outbox_messages.payload` in the request transaction. The publisher sends the stored payload
+   unchanged with the outbox id as the AMQP message id, so `outboxId` equals the message id the
+   parser checks. The event data is stored once, in `events.payload` (the frozen delivery body in
+   `event_fanouts` is a separate copy; retention is R5.2); the outbox row and the broker message
+   carry identity only, which is the producer part of M-14. Fan-out reads type, time and data from
+   PostgreSQL, as it always did (ADR-013).
+2. **Index drop.** `V18__drop_outbox_claimable_index.sql` runs `DROP INDEX CONCURRENTLY IF EXISTS
+   idx_outbox_claimable`. No statement of Release A or later uses the index: on scratch PostgreSQL
+   18.7 with 100,000 rows the plans of the claim, the lease recovery and the backlog sample were
+   identical with and without it, and every outbox write had to maintain it. The concurrent form
+   takes SHARE UPDATE EXCLUSIVE on `outbox_messages`, waits for the transactions that hold a lock
+   on it and blocks no new read or write; only the final catalog change locks the index itself.
+   Measured on the same scratch database with an open writer transaction: a new ingestion insert
+   completed in 1.8 ms while the concurrent drop waited, whereas a plain `DROP INDEX` queued an
+   ACCESS EXCLUSIVE lock and the same insert hit its 2 s statement timeout. Flyway 12.4.0's
+   PostgreSQL parser classifies `DROP INDEX CONCURRENTLY` as non-transactional, so this
+   single-statement migration runs outside a transaction without the "mixed" setting (V12).
+3. **Deployment gate (ruling X-16).** Release B may be deployed only when Release A or later runs
+   on every instance, in particular on every instance that consumes
+   `hookrelay.events.ingested.v1`. A consumer older than Release A rejects every version 2 message
+   as `MALFORMED` to the broker DLQ without requeue, so that event never fans out. Procedure:
+   1. Deploy Release A everywhere. Make sure no older image can start again: restart policies,
+      scaling and rollback targets must all point at Release A or later.
+   2. Confirm that every consumer on `hookrelay.events.ingested.v1` belongs to a Release A instance
+      (RabbitMQ management UI or `rabbitmqctl list_consumers`, matched to the running instances)
+      and that the DLQ receives no new rejections.
+   3. Deploy Release B. Its first instance runs V18.
+   4. Verify that rows written after the deploy carry version 2 (`SELECT payload->>'schemaVersion'
+      AS version, count(*) FROM outbox_messages WHERE created_at > :deployed_at GROUP BY 1`), that
+      `hookrelay.fanout.messages{outcome=rejected}` and the DLQ depth stay flat, and that
+      `hookrelay.outbox.backlog` drains.
+
+   Release A and Release B instances may run side by side during the rollout: both publishers send
+   the stored payload unchanged, both consumers accept both shapes, and outbox rows or queued
+   messages of either shape drain in any order.
+4. **Rollback asymmetry.**
+   - *Release B to Release A: safe.* Release A's consumer accepts version 2 and the legacy body, its
+     publisher sends the payload without interpreting it, it does not use `idx_outbox_claimable`,
+     and its Flyway accepts the applied V18 as a future migration (the default ignore pattern
+     `*:future`, which is also Spring Boot's `spring.flyway` default; both checked with `javap`).
+     After the rollback the producer writes the legacy body again, and the mixed backlog drains.
+   - *Release B to a build older than Release A: unsafe and not supported.* That build accepts only
+     the five-field body, so every version 2 row still in the outbox or in the queue is
+     dead-lettered as `MALFORMED` and its event never fans out. Roll back to Release A instead. If
+     it happens anyway, redeploy Release A or later on every instance, then move the dead-lettered
+     messages from `hookrelay.events.ingested.dlq` back to `hookrelay.events.ingested.v1` (fan-out
+     is idempotent per event; `FanoutStore.findPublishedWithoutSnapshot` lists, per project,
+     published events without a fan-out). The R8.6 runbook owns the exact procedure.
+
+**Consequences.**
+
+- Broker messages and DLQ entries no longer show the event type or data; an operator resolves them
+  from `events` by `projectId` and `eventId`. Payload data no longer passes through the broker.
+- An outbox payload is about 180 bytes whatever the event size, and outbox writes maintain one
+  index fewer.
+- The parser keeps accepting the five-field body (messages written before Release B, or after a
+  rollback to Release A). Removing it needs a later release, once neither the outbox, the queue nor
+  the DLQ holds a version 1 message.
+
+**Verification (Release B).** `EventIngestionIntegrationTest`: the stored payload has exactly the
+four version 2 fields, `outboxId` is the row id and the event data is not copied.
+`FanoutIntegrationTest`: a backlog of 40 rows alternating the legacy and the version 2 body drains
+through the real publisher, RabbitMQ and the consumer into 40 fan-outs with no rejection and an
+empty DLQ; the tests that tamper with type, time or data build an explicit legacy body, and every
+other test consumes the producer's version 2 body, including the publisher-through-broker test.
+`SchemaUpgradeIntegrationTest`: V17 to V18 drops only `idx_outbox_claimable` and keeps the backlog;
+V4 to V18 has both batch indexes and no claim index; the Release A migration set (V1 to V17)
+validates and migrates nothing against a V18 database and reports V18 as `FUTURE_SUCCESS`. The plan
+tests in `OutboxStoreIntegrationTest` pass without the dropped index. Run against earlier builds,
+the new mixed-backlog and version 2 tests pass on Release A and fail on the build before it (20 of
+40 events fanned out, 21 `MALFORMED` rejections).

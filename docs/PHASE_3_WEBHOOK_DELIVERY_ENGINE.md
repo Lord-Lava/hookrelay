@@ -1061,6 +1061,12 @@ and endpoint belong to the same project. Do not recreate the V1 delivery tables.
 
 ### 2.4 Event notification and RabbitMQ topology
 
+> Superseded by envelope versioning (remediation steps R5.1a and R5.1b, ADR-021): ingestion now
+> writes the version 2 body `{"schemaVersion":2,"eventId","projectId","outboxId"}`, and the
+> consumer still accepts the five-field body below (version 1) for messages written before
+> R5.1b. `EventIngestedMessage` no longer exists. The current contract is ADR-021 in
+> [`architecture.md`](architecture.md).
+
 Current persisted/published JSON has no explicit schema-version or message-type field:
 
 ```json
