@@ -110,9 +110,10 @@ public record DeliveryDispatcherProperties(
   /**
    * {@code <hostname>-<pid>}: the host name from {@code HOSTNAME} (set in containers) or the local
    * host lookup, with every character outside {@code [A-Za-z0-9._:-]} replaced by {@code -} and
-   * shortened so that the result fits 80 characters.
+   * shortened so that the result fits 80 characters. The fan-out consumer names itself with it in
+   * {@code fanout_rejections.consumer_instance}.
    */
-  static String defaultInstanceId() {
+  public static String defaultInstanceId() {
     String pidSuffix = "-" + ProcessHandle.current().pid();
     String host = sanitize(hostName());
     int room = MAX_INSTANCE_ID_LENGTH - pidSuffix.length();

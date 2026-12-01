@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.delivery.repository.FanoutStore;
 import java.time.Instant;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -84,17 +85,12 @@ public class EventFanoutService {
       if (properties.acceptEventsFrom() == null
           || event.createdAt().isBefore(properties.acceptEventsFrom()))
         throw new RejectedNotification(RejectedNotification.Reason.HISTORICAL_EVENT);
-      var body = mapper.createObjectNode();
-      body.put("eventId", notification.eventId().toString());
-      body.put("eventType", event.type());
-      body.put("createdAt", event.createdAt().toString());
-      body.set("data", mapper.readTree(event.payload()));
+      // The same codec ingestion used to refuse bodies over the cap (remediation step R5.5)
+      byte[] body =
+          FanoutBodyCodec.encode(
+              mapper, notification.eventId(), event.type(), event.createdAt(), event.payload());
       fanouts.createSubscribed(
-          notification.projectId(),
-          notification.eventId(),
-          event.type(),
-          mapper.writeValueAsBytes(body),
-          policies.current());
+          notification.projectId(), notification.eventId(), event.type(), body, policies.current());
       return Result.CREATED;
     });
   }

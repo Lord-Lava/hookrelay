@@ -50,7 +50,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 21;
+  private static final int LATEST_VERSION = 22;
 
   private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
@@ -114,6 +114,83 @@ class SchemaUpgradeIntegrationTest {
                 endpoint,
                 project))
         .isEqualTo(1);
+  }
+
+  @Test
+  void givenV4Database_whenMigratedToLatest_thenFanoutRejectionsTableExists() {
+    // Given: a V4 database (before fan-out existed)
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev22");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("4").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: V22 created fanout_rejections with its two indexes (remediation step R5.5)
+    assertThat(
+            jdbc.queryForList(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'fanout_rejections'
+                ORDER BY ordinal_position
+                """,
+                String.class))
+        .containsExactly(
+            "id",
+            "project_id",
+            "outbox_id",
+            "event_id",
+            "message_id",
+            "reason",
+            "detail",
+            "body_bytes",
+            "redelivered",
+            "consumer_instance",
+            "rejected_at");
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'fanout_rejections'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "idx_fanout_rejections_time", def -> assertThat(def).contains("(rejected_at)"))
+        .hasEntrySatisfying(
+            "idx_fanout_rejections_event",
+            def ->
+                assertThat(def)
+                    .contains("(project_id, event_id)")
+                    .contains("WHERE (project_id IS NOT NULL)"));
+    // Then: a record without ids is accepted; a reason outside the closed set, or a detail that
+    // is not a class name (a message, SQL), is refused
+    String insert =
+        """
+        INSERT INTO fanout_rejections(id,message_id,reason,detail,body_bytes,redelivered,
+          consumer_instance) VALUES (?,?,?,?,?,false,'host-1')
+        """;
+    assertThat(jdbc.update(insert, UUID.randomUUID(), "m-1", "MALFORMED", null, 8)).isEqualTo(1);
+    assertThatThrownBy(() -> jdbc.update(insert, UUID.randomUUID(), "m-1", "OTHER", null, 8))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_fanout_rejection_reason");
+    assertThatThrownBy(() ->
+            jdbc.update(
+                insert, UUID.randomUUID(), "m-1", "INVARIANT_FAILURE", "SELECT * FROM events", 8))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_fanout_rejection_detail");
+    assertThatThrownBy(
+            () -> jdbc.update(insert, UUID.randomUUID(), "{\"data\":1}", "MALFORMED", null, 8))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_fanout_rejection_message_id");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
   }
 
   @Test
@@ -907,7 +984,7 @@ class SchemaUpgradeIntegrationTest {
     // When
     MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
 
-    // Then: V18 to V21 ran; on outbox_messages V18 dropped idx_outbox_claimable and V19 added the
+    // Then: V18 to V22 ran; on outbox_messages V18 dropped idx_outbox_claimable and V19 added the
     // purge index of remediation step R5.2, and nothing else changed
     assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - 17);
     assertThat(outboxIndexes(jdbc))
@@ -1154,7 +1231,7 @@ class SchemaUpgradeIntegrationTest {
     // When
     MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
 
-    // Then: V19 to V21 ran; the deprecated table and the unused index are gone, the queue stays
+    // Then: V19 to V22 ran; the deprecated table and the unused index are gone, the queue stays
     assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - 18);
     assertThat(
             jdbc.queryForObject(
@@ -1179,7 +1256,7 @@ class SchemaUpgradeIntegrationTest {
   @Test
   void givenLatestSchema_whenR51bMigrationSetMigrates_thenRetentionMigrationsIgnoredAsFuture(
       @TempDir Path previousRelease) throws IOException {
-    // Given: a database migrated by this build (V21), and the migrations the previous build ships
+    // Given: a database migrated by this build (V22), and the migrations the previous build ships
     // (V1 to V18, remediation step R5.1b)
     IsolatedDatabase database = SharedContainers.newDatabase("rollbackv21");
     var source =
@@ -1197,7 +1274,7 @@ class SchemaUpgradeIntegrationTest {
     ValidateResult validation = previous.validateWithResult();
     MigrateResult migration = previous.migrate();
 
-    // Then: V19 to V21 are future migrations; validation passes and nothing runs
+    // Then: V19 to V22 are future migrations; validation passes and nothing runs
     assertThat(validation.validationSuccessful).isTrue();
     assertThat(migration.migrationsExecuted).isZero();
     assertThat(previous.info().all())

@@ -85,7 +85,12 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
   private static final String HMAC_ALGORITHM = "HmacSHA256";
   private static final String SIGNATURE_FORMAT = "^v1,[A-Za-z0-9+/]{43}=$";
   private static final String STANDARD_SECRET_MATERIAL = "^[A-Za-z0-9+/]{43}=$";
-  private static final String ORDER_DATA = "{\"amount\":\"10.00\",\"currency\":\"EUR\"}";
+
+  /** 25 significant digits, beyond a double's precision (remediation step R5.5, audit M-19). */
+  private static final String PRECISE_RATE = "1234567890.123456789012345";
+
+  private static final String ORDER_DATA =
+      "{\"amount\":\"10.00\",\"currency\":\"EUR\",\"rate\":" + PRECISE_RATE + "}";
   private static final InetAddress IPV4_LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
 
   @DynamicPropertySource
@@ -189,6 +194,9 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
         .hasValueSatisfying(value -> assertThat(value).matches(SIGNATURE_FORMAT));
     assertThat(request.body()).isEqualTo(fanout.body());
     assertEnvelope(request.body(), accepted, "order.created");
+    assertThat(new String(request.body(), StandardCharsets.UTF_8))
+        .as("the delivered body keeps every digit of the posted number")
+        .contains("\"rate\":" + PRECISE_RATE);
 
     // Then: the signature verifies with the endpoint's one-time secret, computed independently
     assertThat(signatureMatches(endpoint.signingSecret(), request))

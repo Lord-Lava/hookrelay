@@ -13,7 +13,9 @@ public enum RetentionRule {
   /** R5: {@code endpoint_audit_events} older than {@code audit-age}. */
   ENDPOINT_AUDIT("endpoint_audit"),
   /** R6: {@code delivery_replay_audit_events} older than {@code audit-age}. */
-  REPLAY_AUDIT("replay_audit");
+  REPLAY_AUDIT("replay_audit"),
+  /** R7: {@code fanout_rejections} older than {@code fanout-rejection-age} (remediation R5.5). */
+  FANOUT_REJECTIONS("fanout_rejections");
 
   private final String code;
 

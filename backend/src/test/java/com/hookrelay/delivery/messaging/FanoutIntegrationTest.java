@@ -4,10 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.delivery.application.DeliveryPolicyProvider;
 import com.hookrelay.delivery.application.EventFanoutService;
 import com.hookrelay.delivery.application.FanoutProperties;
 import com.hookrelay.delivery.application.RejectedNotification;
+import com.hookrelay.delivery.domain.FanoutRejection;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.event.application.EventIngestionService;
@@ -16,12 +21,15 @@ import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.rabbitmq.client.Channel;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -34,17 +42,25 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.core.QueueInformation;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -77,6 +93,7 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   private RabbitAdmin admin;
   private FanoutConsumer consumer;
   private SimpleMeterRegistry metrics;
+  private ListAppender<ILoggingEvent> consumerLogs;
   private UUID project;
   private UUID foreignProject;
 
@@ -87,6 +104,9 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
     admin.purgeQueue(QUEUE);
     admin.purgeQueue(DLQ);
     metrics = new SimpleMeterRegistry();
+    consumerLogs = new ListAppender<>();
+    consumerLogs.start();
+    ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).addAppender(consumerLogs);
     UUID org = UUID.randomUUID();
     project = UUID.randomUUID();
     foreignProject = UUID.randomUUID();
@@ -101,15 +121,27 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   @AfterEach
   void cleanup() {
-    if (consumer != null) {
-      consumer.stop();
-      consumer.destroy();
+    try {
+      if (consumer != null) {
+        consumer.stop();
+        consumer.destroy();
+      }
+      // Criterion of remediation step R5.5: every body this class froze is the codec's output
+      assertEveryFrozenBodyIsCodecOutput();
+    } finally {
+      ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).detachAppender(consumerLogs);
+      consumerLogs.stop();
+      deleteEverything();
     }
+  }
+
+  private void deleteEverything() {
     admin.purgeQueue(QUEUE);
     admin.purgeQueue(DLQ);
     metrics.close();
     for (String table :
         List.of(
+            "fanout_rejections",
             "deliveries",
             "event_fanouts",
             "outbox_messages",
@@ -148,15 +180,23 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   private UUID event() {
+    return event(project);
+  }
+
+  private UUID event(UUID owner) {
     return ingestion
         .accept(
-            project,
+            owner,
             new CreateEventRequest("test.created", mapper.readTree("{\"trusted\":true}")),
             null)
         .eventId();
   }
 
   private Message notification(UUID id) {
+    return notification(project, id);
+  }
+
+  private Message notification(UUID owner, UUID id) {
     return jdbc.queryForObject(
         "SELECT id,payload::text FROM outbox_messages WHERE project_id=? AND aggregate_id=?",
         (rs, row) -> {
@@ -165,8 +205,85 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
           props.setMessageId(rs.getString("id"));
           return new Message(rs.getString("payload").getBytes(StandardCharsets.UTF_8), props);
         },
-        project,
+        owner,
         id);
+  }
+
+  /** A second session holding the event row {@code FOR UPDATE}; close or commit to release. */
+  private Connection lockEvent(UUID owner, UUID id) throws SQLException {
+    Connection blocking = source.getConnection();
+    blocking.setAutoCommit(false);
+    try (var lock =
+        blocking.prepareStatement("SELECT id FROM events WHERE project_id=? AND id=? FOR UPDATE")) {
+      lock.setObject(1, owner);
+      lock.setObject(2, id);
+      lock.executeQuery().close();
+    }
+    return blocking;
+  }
+
+  private QueueInformation queue() {
+    return admin.getQueueInfo(QUEUE);
+  }
+
+  private void awaitConsumers(int consumers) {
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() -> assertThat(queue().getConsumerCount()).isEqualTo(consumers));
+  }
+
+  private void awaitDlq(int messages) {
+    await()
+        .atMost(Duration.ofSeconds(30))
+        .untilAsserted(
+            () -> assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isEqualTo(messages));
+  }
+
+  private FanoutProperties withContentionMaxRedeliveries(int requeues) {
+    return new FanoutProperties(
+        properties.enabled(),
+        properties.rolloutReviewed(),
+        properties.acceptEventsFrom(),
+        properties.concurrency(),
+        properties.prefetch(),
+        requeues);
+  }
+
+  private List<Map<String, Object>> rejections() {
+    return jdbc.queryForList(
+        """
+        SELECT project_id, outbox_id, event_id, message_id, reason, detail, body_bytes,
+          redelivered, consumer_instance
+        FROM fanout_rejections ORDER BY rejected_at, id
+        """);
+  }
+
+  private double rejectionCount(FanoutRejection.Reason reason) {
+    return metrics
+        .get("hookrelay.fanout.rejections")
+        .tag("reason", reason.name())
+        .counter()
+        .count();
+  }
+
+  private void assertEveryFrozenBodyIsCodecOutput() {
+    jdbc.query(
+        """
+        SELECT f.body, e.id, e.event_type, e.created_at, e.payload::text AS payload
+        FROM event_fanouts f JOIN events e ON e.project_id = f.project_id AND e.id = f.event_id
+        """,
+        rs -> {
+          byte[] expected =
+              FanoutBodyCodec.encode(
+                  mapper,
+                  rs.getObject("id", UUID.class),
+                  rs.getString("event_type"),
+                  rs.getTimestamp("created_at").toInstant(),
+                  rs.getString("payload"));
+          assertThat(rs.getBytes("body"))
+              .as("frozen body of %s", rs.getString("id"))
+              .isEqualTo(expected);
+        });
   }
 
   /**
@@ -207,7 +324,8 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   private void start() {
-    consumer = new FanoutConsumer(connections, parser, service, properties, metrics, QUEUE);
+    consumer =
+        new FanoutConsumer(connections, parser, service, fanouts, properties, metrics, QUEUE);
     consumer.start();
   }
 
@@ -317,6 +435,46 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
+  void
+      givenPublishedEventWithoutFanout_whenOutboxRowReturnedToPublisher_thenFannedOutAndReconciled() {
+    // Given: an event whose notification was published two minutes ago and rejected (no fan-out),
+    // as reconciliation reports it
+    UUID event = event();
+    endpoint(project, "test.created", true, false);
+    jdbc.update(
+        "UPDATE outbox_messages SET status='PUBLISHED',published_at=clock_timestamp()-interval"
+            + " '2 minutes' WHERE project_id=? AND aggregate_id=?",
+        project,
+        event);
+    assertThat(fanouts.findPublishedWithoutSnapshot(project, 100)).containsExactly(event);
+    start();
+
+    // When: the README's operator procedure returns the row to the publisher, which republishes
+    int returned =
+        jdbc.update(
+            """
+            UPDATE outbox_messages SET status = 'PENDING', available_at = now(), published_at = NULL
+            WHERE project_id = ? AND aggregate_id = ? AND status = 'PUBLISHED'
+            """,
+            project,
+            event);
+    publisher.publishPendingMessages();
+    processed(1);
+
+    // Then: the event fans out once and reconciliation no longer reports it
+    assertThat(returned).isEqualTo(1);
+    assertThat(outcomes("created")).isEqualTo(1);
+    assertThat(fanouts.find(project, event)).isPresent();
+    assertThat(count("deliveries")).isEqualTo(1);
+    jdbc.update(
+        "UPDATE outbox_messages SET published_at=clock_timestamp()-interval '2 minutes'"
+            + " WHERE project_id=? AND aggregate_id=?",
+        project,
+        event);
+    assertThat(fanouts.findPublishedWithoutSnapshot(project, 100)).isEmpty();
+  }
+
+  @Test
   void selectsCurrentSubscriptionsAndFreezesDatabasePayloadAndDestination() {
     UUID event = event(); // Subscriptions added after ingestion still qualify.
     UUID eligible = endpoint(project, "test.created", true, false);
@@ -407,6 +565,45 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(Instant.parse(body.path("createdAt").asString()))
         .isEqualTo(((Timestamp) stored.get("created_at")).toInstant());
     assertThat(body.path("data").path("trusted").asBoolean()).isTrue();
+  }
+
+  @ParameterizedTest(name = "{displayName} [{index}]")
+  @ValueSource(
+      strings = {
+        "{\"trusted\":true}",
+        "{\"z\":1,\"a\":[1.10,1e2,-0.0,1E-7,1.0E-7,12345678901234567890123,0.1],\"n\":null}",
+        "{\"s\":\"quote\\\" backslash\\\\ tab\\t é 😀 \\u2028 \\u0001\",\"o\":{\"k\":[]}}",
+        "{\"big\":1e999,\"small\":1e-1000,\"rate\":1234567890.123456789012345}",
+        "{\"e\":{},\"deep\":{\"x\":{\"y\":{\"z\":[[1],[2.50]]}}}}"
+      })
+  void givenAnyNotification_whenProcess_thenStoredBodyEqualsCodecOutputForStoredPayload(
+      String data) {
+    // Given: an event with numbers, strings and nesting that PostgreSQL renders differently from
+    // the request (key order, spacing, plain-notation numbers)
+    UUID event =
+        ingestion
+            .accept(project, new CreateEventRequest("test.created", mapper.readTree(data)), null)
+            .eventId();
+    endpoint(project, "test.created", true, false);
+
+    // When
+    service.process(parser.parse(notification(event)));
+
+    // Then: the frozen body is byte for byte what ingestion predicted from payload::text
+    var stored =
+        jdbc.queryForMap(
+            "SELECT event_type, created_at, payload::text AS payload FROM events"
+                + " WHERE project_id=? AND id=?",
+            project,
+            event);
+    byte[] predicted =
+        FanoutBodyCodec.encode(
+            mapper,
+            event,
+            (String) stored.get("event_type"),
+            ((Timestamp) stored.get("created_at")).toInstant(),
+            (String) stored.get("payload"));
+    assertThat(fanouts.find(project, event).orElseThrow().body()).isEqualTo(predicted);
   }
 
   @Test
@@ -656,35 +853,278 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
   }
 
+  // ==================== FAILURE CLASSIFICATION AND PAUSE SCOPE (R5.5) ====================
+
+  /**
+   * Replaces {@code databaseLockFailurePausesAndRedeliversInsteadOfPoisoningMessage}, which pinned
+   * the old behaviour (a held event lock paused the whole container, {@code transient_failure ==
+   * 1}). A lock timeout is per-message contention (audit M-16): the message is requeued, the
+   * consumers stay up and another tenant's event fans out meanwhile.
+   */
   @Test
-  void databaseLockFailurePausesAndRedeliversInsteadOfPoisoningMessage() throws Exception {
+  void
+      givenEventRowLockHeldBeyondLockTimeout_whenOnMessage_thenRequeuedWithoutPausingAndProcessedAfterRelease()
+          throws Exception {
+    // Given: an event whose row another session holds FOR UPDATE, and another tenant's free event
     UUID event = event();
     endpoint(project, "test.created", true, false);
-    Message message = notification(event);
-    try (Connection blocking = source.getConnection()) {
-      blocking.setAutoCommit(false);
-      try (var lock =
-          blocking.prepareStatement(
-              "SELECT id FROM events WHERE project_id=? AND id=? FOR UPDATE")) {
-        lock.setObject(1, project);
-        lock.setObject(2, event);
-        lock.executeQuery().close();
-      }
-      start();
-      send(message);
+    UUID other = event(foreignProject);
+    endpoint(foreignProject, "test.created", true, false);
+    start();
+    awaitConsumers(properties.concurrency());
+    try (Connection blocking = lockEvent(project, event)) {
+      // When: the locked event's notification waits out lock_timeout (2 s) at least once
+      send(notification(event));
       await()
-          .atMost(Duration.ofSeconds(10))
-          .untilAsserted(() -> assertThat(outcomes("transient_failure")).isEqualTo(1));
-      assertThat(count("event_fanouts")).isZero();
+          .atMost(Duration.ofSeconds(20))
+          .untilAsserted(() -> assertThat(outcomes("contention_requeued")).isPositive());
+      send(notification(foreignProject, other));
+
+      // Then: the other tenant's event fans out while the lock is still held; nothing paused,
+      // nothing was dead-lettered or recorded as rejected
+      await()
+          .atMost(Duration.ofSeconds(20))
+          .untilAsserted(() -> assertThat(fanouts.find(foreignProject, other)).isPresent());
+      assertThat(queue().getConsumerCount()).isEqualTo(properties.concurrency());
+      assertThat(outcomes("transient_failure")).isZero();
+      assertThat(fanouts.find(project, event)).isEmpty();
       assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isZero();
       blocking.commit();
     }
-    processed(1);
-    assertThat(count("deliveries")).isEqualTo(1);
+
+    // Then: after the release the requeued notification is processed
+    await()
+        .atMost(Duration.ofSeconds(20))
+        .untilAsserted(() -> assertThat(outcomes("created")).isEqualTo(2));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM deliveries WHERE project_id=? AND event_id=?",
+                Integer.class,
+                project,
+                event))
+        .isEqualTo(1);
+    assertThat(outcomes("transient_failure")).isZero();
+    assertThat(outcomes("rejected")).isZero();
+    assertThat(queue().getConsumerCount()).isEqualTo(properties.concurrency());
+    assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isZero();
+    assertThat(count("fanout_rejections")).isZero();
   }
 
   @Test
-  void malformedOversizedForeignAndLegacyNotificationsGoToInternalDlq() {
+  void
+      givenContentionPersistsBeyondMaxRedeliveries_whenOnMessage_thenRejectedWithContentionExhaustedRecord()
+          throws Exception {
+    // Given: a consumer that requeues a contended message at most 3 times, and an event whose row
+    // stays locked throughout
+    UUID event = event();
+    endpoint(project, "test.created", true, false);
+    Message message = notification(event);
+    String outboxId = message.getMessageProperties().getMessageId();
+    consumer =
+        new FanoutConsumer(
+            connections,
+            parser,
+            service,
+            fanouts,
+            withContentionMaxRedeliveries(3),
+            metrics,
+            QUEUE);
+    consumer.start();
+    try (Connection blocking = lockEvent(project, event)) {
+      // When
+      send(message);
+
+      // Then: three requeues, then the fourth contention failure dead-letters it
+      awaitDlq(1);
+      assertThat(outcomes("contention_requeued")).isEqualTo(3);
+      assertThat(outcomes("transient_failure")).isZero();
+      assertThat(queue().getConsumerCount()).isEqualTo(properties.concurrency());
+      blocking.rollback();
+    }
+    assertThat(rejections())
+        .singleElement()
+        .satisfies(row -> {
+          assertThat(row)
+              .containsEntry("reason", "CONTENTION_EXHAUSTED")
+              .containsEntry("project_id", project)
+              .containsEntry("event_id", event)
+              .containsEntry("outbox_id", UUID.fromString(outboxId))
+              .containsEntry("message_id", outboxId)
+              .containsEntry("detail", CannotAcquireLockException.class.getName())
+              .containsEntry("body_bytes", message.getBody().length)
+              .containsEntry("redelivered", true);
+          assertThat((String) row.get("consumer_instance")).matches("[A-Za-z0-9._:-]{1,80}");
+        });
+    assertThat(rejectionCount(FanoutRejection.Reason.CONTENTION_EXHAUSTED)).isEqualTo(1);
+    // The event keeps its row and outbox row and has no fan-out: reconciliation can find it
+    assertThat(fanouts.find(project, event)).isEmpty();
+    assertThat(count("events")).isEqualTo(1);
+  }
+
+  @Test
+  void givenDatabaseUnreachable_whenOnMessage_thenConsumerPausesAndMessageStaysUnacked()
+      throws Exception {
+    // Given: a fan-out service whose database refuses connections (a closed local port)
+    UUID event = event();
+    Message message = notification(event);
+    int closedPort;
+    try (var socket = new ServerSocket(0)) {
+      closedPort = socket.getLocalPort();
+    }
+    var unreachable =
+        new DriverManagerDataSource(
+            "jdbc:postgresql://127.0.0.1:" + closedPort + "/hookrelay?connectTimeout=2",
+            "unreachable",
+            "unreachable");
+    var unreachableJdbc = new JdbcTemplate(unreachable);
+    var unreachableTransactions = new DataSourceTransactionManager(unreachable);
+    var unreachableService =
+        new EventFanoutService(
+            unreachableJdbc,
+            mapper,
+            new FanoutStore(unreachableJdbc, new TransactionTemplate(unreachableTransactions)),
+            unreachableTransactions,
+            properties,
+            policies);
+    consumer =
+        new FanoutConsumer(
+            connections, parser, unreachableService, fanouts, properties, metrics, QUEUE);
+    consumer.start();
+
+    // When
+    send(message);
+
+    // Then: an infrastructure failure pauses the whole container; the message stays queued
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() -> assertThat(outcomes("transient_failure")).isPositive());
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(() -> {
+          QueueInformation info = queue();
+          assertThat(info.getConsumerCount()).isZero();
+          assertThat(info.getMessageCount()).isEqualTo(1);
+        });
+    assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isZero();
+    assertThat(outcomes("rejected")).isZero();
+    assertThat(outcomes("contention_requeued")).isZero();
+    assertThat(count("fanout_rejections")).isZero();
+  }
+
+  // ==================== DURABLE REJECTION RECORDS (R5.5) ====================
+
+  @Test
+  void givenRejectionInsertFails_whenReject_thenMessageStaysUnackedAndConsumerPauses() {
+    // Given: fanout_rejections refuses every insert
+    UUID event = event();
+    Message valid = notification(event);
+    jdbc.execute(
+        "ALTER TABLE fanout_rejections ADD CONSTRAINT test_refuse_records CHECK (body_bytes < 0)"
+            + " NOT VALID");
+    try {
+      start();
+
+      // When: a malformed notification is rejected
+      send(new Message("not json".getBytes(StandardCharsets.UTF_8), valid.getMessageProperties()));
+
+      // Then: without a record there is no reject; the message stays queued, consumers paused
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(() -> assertThat(outcomes("rejection_record_failure")).isPositive());
+      await()
+          .atMost(Duration.ofSeconds(5))
+          .untilAsserted(() -> {
+            QueueInformation info = queue();
+            assertThat(info.getConsumerCount()).isZero();
+            assertThat(info.getMessageCount()).isEqualTo(1);
+          });
+      assertThat(outcomes("rejected")).isZero();
+      assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isZero();
+      assertThat(count("fanout_rejections")).isZero();
+    } finally {
+      jdbc.execute("ALTER TABLE fanout_rejections DROP CONSTRAINT test_refuse_records");
+    }
+
+    // Then: once a record can be written, the restarted consumer records and rejects it
+    awaitDlq(1);
+    assertThat(rejections())
+        .singleElement()
+        .satisfies(row ->
+            assertThat(row)
+                .containsEntry("reason", "MALFORMED")
+                .containsEntry("redelivered", true));
+  }
+
+  @Test
+  void givenHistoricalEvent_whenRejected_thenRecordCarriesProjectAndEventIds() {
+    // Given: an event created before the reviewed acceptance cutoff
+    UUID event = event();
+    Message message = notification(event);
+    jdbc.update(
+        "UPDATE events SET created_at='1999-01-01T00:00:00Z' WHERE project_id=? AND id=?",
+        project,
+        event);
+    start();
+
+    // When
+    send(message);
+    processed(1);
+
+    // Then
+    awaitDlq(1);
+    String outboxId = message.getMessageProperties().getMessageId();
+    assertThat(rejections())
+        .singleElement()
+        .satisfies(row ->
+            assertThat(row)
+                .containsEntry("reason", "HISTORICAL_EVENT")
+                .containsEntry("project_id", project)
+                .containsEntry("event_id", event)
+                .containsEntry("outbox_id", UUID.fromString(outboxId))
+                .containsEntry("message_id", outboxId)
+                .containsEntry("detail", null)
+                .containsEntry("redelivered", false));
+    assertThat(rejectionCount(FanoutRejection.Reason.HISTORICAL_EVENT)).isEqualTo(1);
+    assertThat(count("event_fanouts")).isZero();
+  }
+
+  @Test
+  void
+      givenStoredEventExpandingBeyondBodyCap_whenFanout_thenInvariantFailureRecordedAndDeadLettered() {
+    // Given: an event row written before ingestion checked the frozen body (remediation step
+    // R5.5): 1,000 copies of 1e300, which PostgreSQL renders with 301 digits each
+    UUID event = event();
+    endpoint(project, "test.created", true, false);
+    String values = String.join(",", Collections.nCopies(1000, "1e300"));
+    jdbc.update(
+        "UPDATE events SET payload=?::jsonb WHERE project_id=? AND id=?",
+        "{\"values\":[" + values + "]}",
+        project,
+        event);
+    start();
+
+    // When
+    send(notification(event));
+    processed(1);
+
+    // Then: the body exceeds its cap, which retrying cannot change; the reject is recorded first
+    awaitDlq(1);
+    assertThat(rejections())
+        .singleElement()
+        .satisfies(row ->
+            assertThat(row)
+                .containsEntry("reason", "INVARIANT_FAILURE")
+                .containsEntry("detail", IllegalArgumentException.class.getName())
+                .containsEntry("event_id", event)
+                .containsEntry("project_id", project));
+    assertThat(rejectionCount(FanoutRejection.Reason.INVARIANT_FAILURE)).isEqualTo(1);
+    assertThat(count("event_fanouts")).isZero();
+    assertThat(count("deliveries")).isZero();
+  }
+
+  @Test
+  void
+      givenMalformedOversizedForeignMismatchedAndLegacyNotifications_whenRejected_thenDlqAndDurableRejectionRowsRecorded() {
     UUID event = event();
     Message valid = notification(event);
     var foreign = (ObjectNode) mapper.readTree(valid.getBody());
@@ -722,6 +1162,61 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
         .untilAsserted(() -> assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isEqualTo(6));
     assertThat(count("event_fanouts")).isZero();
     assertThat(count("deliveries")).isZero();
+
+    // Then: every reject left one durable row (remediation step R5.5)
+    String messageId = valid.getMessageProperties().getMessageId();
+    List<Map<String, Object>> rows = rejections();
+    assertThat(rows)
+        .extracting(row -> row.get("reason"))
+        .containsExactlyInAnyOrder(
+            "MALFORMED",
+            "TOO_LARGE",
+            "UNKNOWN_IDENTITY",
+            "UNKNOWN_IDENTITY",
+            "METADATA_MISMATCH",
+            "MALFORMED");
+    assertThat(rows)
+        .allSatisfy(row -> {
+          assertThat(row)
+              .containsEntry("message_id", messageId)
+              .containsEntry("detail", null)
+              .containsEntry("redelivered", false);
+          assertThat((String) row.get("consumer_instance")).matches("[A-Za-z0-9._:-]{1,80}");
+        });
+    // Then: an unreadable body leaves only the message ID; a parsed one names what it claimed
+    assertThat(rows)
+        .filteredOn(row -> List.of("MALFORMED", "TOO_LARGE").contains(row.get("reason")))
+        .hasSize(3)
+        .allSatisfy(row ->
+            assertThat(row)
+                .containsEntry("project_id", null)
+                .containsEntry("event_id", null)
+                .containsEntry("outbox_id", null));
+    assertThat(rows)
+        .filteredOn(row -> "TOO_LARGE".equals(row.get("reason")))
+        .singleElement()
+        .satisfies(row -> assertThat(row).containsEntry("body_bytes", 1024 * 1024 + 1));
+    assertThat(rows)
+        .filteredOn(row -> "UNKNOWN_IDENTITY".equals(row.get("reason")))
+        .hasSize(2)
+        .allSatisfy(row ->
+            assertThat(row)
+                .containsEntry("project_id", foreignProject)
+                .containsEntry("event_id", event)
+                .containsEntry("outbox_id", UUID.fromString(messageId)));
+    assertThat(rows)
+        .filteredOn(row -> "METADATA_MISMATCH".equals(row.get("reason")))
+        .singleElement()
+        .satisfies(row -> assertThat(row).containsEntry("project_id", project));
+    assertThat(rejectionCount(FanoutRejection.Reason.MALFORMED)).isEqualTo(2);
+    assertThat(rejectionCount(FanoutRejection.Reason.UNKNOWN_IDENTITY)).isEqualTo(2);
+    // Then: no payload, broker body or SQL in the rows or in the consumer's log lines
+    List<String> markers = List.of("trusted", "not json", "endpointId", "test.wrong", "SELECT");
+    for (Map<String, Object> row : rows)
+      for (Object value : row.values()) assertThat(String.valueOf(value)).doesNotContain(markers);
+    assertThat(consumerLogs.list)
+        .isNotEmpty()
+        .allSatisfy(line -> assertThat(line.getFormattedMessage()).doesNotContain(markers));
   }
 
   @Test

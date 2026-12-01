@@ -40,6 +40,13 @@ spring:
       enabled: true
   jackson:
     default-property-inclusion: non_null
+    deserialization:
+      # Read JSON floating-point numbers as BigDecimal, also into JsonNode trees (Jackson 3.1.7
+      # falls back to this feature when JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS is not set):
+      # event data keeps every digit the client sent, end to end (remediation step R5.5, audit
+      # M-19). Changes the idempotency fingerprint of some float literals; see README "Numbers in
+      # event data". Do not enable trailing-zero stripping or plain BigDecimal writing.
+      use-big-decimal-for-floats: true
   lifecycle:
     # Graceful-shutdown budget per lifecycle phase. The web server and the delivery dispatcher
     # drain in the same phase; the dispatcher waits for in-flight attempts up to this value
@@ -101,6 +108,11 @@ hookrelay:
     accept-events-from: ${FANOUT_ACCEPT_EVENTS_FROM:}
     concurrency: ${FANOUT_CONCURRENCY:2}
     prefetch: ${FANOUT_PREFETCH:10}
+    # FanoutProperties (remediation step R5.5); the value is the record default (PROPOSED). A
+    # message whose fan-out failed on database contention (lock or statement timeout, deadlock) is
+    # requeued without pausing the consumer, at most this many times per instance (1 to 100);
+    # the next contention failure rejects it to the DLQ with a CONTENTION_EXHAUSTED record.
+    contention-max-redeliveries: 10
   endpoints:
     # EndpointProperties; the value below is the record default (PROPOSED, audit M-26). Most active
     # subscriptions one endpoint may have (1 to 1000); one more is refused with 409. Soft-deleted
@@ -136,6 +148,9 @@ hookrelay:
     deleted-row-age: 30d
     # endpoint_audit_events and delivery_replay_audit_events older than this are deleted.
     audit-age: 90d
+    # fanout_rejections rows (durable records of notifications fan-out rejected to the broker DLQ,
+    # remediation step R5.5) older than this are deleted. Positive.
+    fanout-rejection-age: 30d
   auth:
     # ApiKeyAuthService (remediation step R5.3, audit M-13); 60 is also the in-code default
     # (PROPOSED, benchmarked by R5.4). api_keys.last_used_at is rewritten only when it is unset or

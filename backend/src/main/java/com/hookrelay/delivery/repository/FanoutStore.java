@@ -1,6 +1,8 @@
 package com.hookrelay.delivery.repository;
 
+import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.delivery.domain.DeliveryPolicy;
+import com.hookrelay.delivery.domain.FanoutRejection;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -15,21 +17,66 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Atomic, tenant-scoped fan-out persistence; no broker or network operations. Lock order: the event
  * row ({@code FOR UPDATE}), then inserts only (endpoint control rows, deliveries, cycles, marker);
- * no existing delivery or control row is locked.
+ * no existing delivery or control row is locked. {@link #recordRejection} inserts into {@code
+ * fanout_rejections} only, in a transaction of its own.
  */
 @Repository
 public class FanoutStore {
+  /** Bound of the rejection-record transaction: one single-row insert into an unshared table. */
+  private static final int REJECTION_TIMEOUT_SECONDS = 5;
+
+  private static final String INSERT_REJECTION =
+      """
+      INSERT INTO fanout_rejections(id,project_id,outbox_id,event_id,message_id,reason,detail,
+        body_bytes,redelivered,consumer_instance)
+      VALUES (?,?,?,?,?,?,?,?,?,?)
+      """;
+
   private final JdbcTemplate jdbc;
   private final TransactionTemplate transactions;
+  private final TransactionTemplate rejectionTransaction;
 
   public FanoutStore(JdbcTemplate jdbc, TransactionTemplate transactions) {
     this.jdbc = jdbc;
     this.transactions = transactions;
+    rejectionTransaction =
+        new TransactionTemplate(
+            Objects.requireNonNull(transactions.getTransactionManager(), "transactionManager"));
+    // The record must be committed before the consumer rejects the message, whatever the caller.
+    rejectionTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    rejectionTransaction.setTimeout(REJECTION_TIMEOUT_SECONDS);
+  }
+
+  /**
+   * Writes and commits one {@code fanout_rejections} row (remediation step R5.5). The consumer
+   * calls it before {@code basicReject} and treats any failure as an infrastructure failure, so a
+   * rejected notification always has a record. A failed reject after the commit can leave a second
+   * record for the same message when the broker redelivers it.
+   *
+   * @return the record's ID
+   */
+  public UUID recordRejection(FanoutRejection rejection) {
+    UUID id = UUID.randomUUID();
+    rejectionTransaction.executeWithoutResult(status ->
+        jdbc.update(
+            INSERT_REJECTION,
+            id,
+            rejection.projectId(),
+            rejection.outboxId(),
+            rejection.eventId(),
+            rejection.messageId(),
+            rejection.reason().name(),
+            rejection.detail(),
+            rejection.bodyBytes(),
+            rejection.redelivered(),
+            rejection.consumerInstance()));
+    return id;
   }
 
   public Optional<FanoutSnapshot> find(UUID projectId, UUID eventId) {
@@ -117,7 +164,7 @@ public class FanoutStore {
       Map<String, ?> selectionParameters,
       Integer expectedCount) {
     byte[] immutableBody = body.clone();
-    if (immutableBody.length < 2 || immutableBody.length > 270336)
+    if (!FanoutBodyCodec.withinLimits(immutableBody))
       throw new IllegalArgumentException("Invalid fan-out body");
     Objects.requireNonNull(policy, "policy");
     return transactions.execute(tx -> {

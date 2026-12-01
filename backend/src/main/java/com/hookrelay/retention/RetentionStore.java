@@ -365,6 +365,21 @@ public class RetentionStore {
       WHERE a.id = ANY (ARRAY(SELECT d.id FROM doomed d))
       """;
 
+  /** Rule R7 (remediation step R5.5). Placeholders: age, batch size. */
+  private static final String PURGE_FANOUT_REJECTIONS =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT r.id
+          FROM fanout_rejections r
+          WHERE r.rejected_at < statement_timestamp() - (? * interval '1 second')
+          ORDER BY r.rejected_at
+          LIMIT ?
+          FOR UPDATE OF r SKIP LOCKED
+      )
+      DELETE FROM fanout_rejections r
+      WHERE r.id = ANY (ARRAY(SELECT d.id FROM doomed d))
+      """;
+
   private final JdbcTemplate jdbc;
   private final TransactionTemplate batchTransaction;
 
@@ -547,6 +562,24 @@ public class RetentionStore {
         BatchResult.single(
             RetentionTable.DELIVERY_REPLAY_AUDIT_EVENTS,
             jdbc.update(PURGE_REPLAY_AUDITS, seconds(age), batch)));
+  }
+
+  /**
+   * Rule R7: deletes at most {@code batch} fan-out rejection records older than {@code age}. The
+   * records reference no row and nothing references them; the rejected events themselves are
+   * governed by rule R2.
+   */
+  public BatchResult purgeFanoutRejections(Duration age, int batch) {
+    checkBatch(batch);
+    return inBatch(() ->
+        BatchResult.single(
+            RetentionTable.FANOUT_REJECTIONS,
+            jdbc.update(PURGE_FANOUT_REJECTIONS, seconds(age), batch)));
+  }
+
+  /** Rule R7's statement exactly as it is issued (for the plan test). */
+  static String fanoutRejectionPurgeStatement() {
+    return PURGE_FANOUT_REJECTIONS;
   }
 
   /** Runs {@code work} in a batch transaction of its own with the lock and statement timeouts. */

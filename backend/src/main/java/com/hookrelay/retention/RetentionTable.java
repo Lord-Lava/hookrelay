@@ -15,7 +15,8 @@ public enum RetentionTable {
   ENDPOINT_SUBSCRIPTIONS("endpoint_subscriptions"),
   ENDPOINT_DISPATCH_CONTROLS("endpoint_dispatch_controls"),
   ENDPOINTS("endpoints"),
-  ENDPOINT_AUDIT_EVENTS("endpoint_audit_events");
+  ENDPOINT_AUDIT_EVENTS("endpoint_audit_events"),
+  FANOUT_REJECTIONS("fanout_rejections");
 
   private final String tableName;
 

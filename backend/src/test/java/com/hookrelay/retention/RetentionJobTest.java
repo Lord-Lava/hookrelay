@@ -40,6 +40,7 @@ class RetentionJobTest {
   private static final Duration EVENT_RETENTION = Duration.ofDays(30);
   private static final Duration DELETED_ROW_AGE = Duration.ofDays(30);
   private static final Duration AUDIT_AGE = Duration.ofDays(90);
+  private static final Duration REJECTION_AGE = Duration.ofDays(30);
 
   @Mock private RetentionStore store;
 
@@ -73,17 +74,21 @@ class RetentionJobTest {
         .thenReturn(full(RetentionTable.ENDPOINT_AUDIT_EVENTS, 10));
     when(store.purgeReplayAuditEvents(AUDIT_AGE, 10))
         .thenReturn(full(RetentionTable.DELIVERY_REPLAY_AUDIT_EVENTS, 10));
+    when(store.purgeFanoutRejections(REJECTION_AGE, 10))
+        .thenReturn(full(RetentionTable.FANOUT_REJECTIONS, 10));
 
     // When
     RetentionRun run = job.runOnce();
 
     // Then: three batches per rule, never more
     assertThat(run.batches())
-        .hasSize(6)
+        .hasSize(RetentionRule.values().length)
         .allSatisfy((rule, batches) -> assertThat(batches).isEqualTo(3));
     verify(store, times(3)).purgePublishedOutbox(OUTBOX_AGE, 10);
     verify(store, times(3)).purgeEvents(EVENT_RETENTION, AUDIT_AGE, 10);
     verify(store, times(3)).purgeReplayAuditEvents(AUDIT_AGE, 10);
+    verify(store, times(3)).purgeFanoutRejections(REJECTION_AGE, 10);
+    assertThat(run.deletedFrom(RetentionTable.FANOUT_REJECTIONS)).isEqualTo(30);
     assertThat(run.deletedFrom(RetentionTable.OUTBOX_MESSAGES)).isEqualTo(30);
     assertThat(run.failedRules()).isEmpty();
   }
@@ -134,6 +139,7 @@ class RetentionJobTest {
     assertThat(run.deletedFrom(RetentionTable.OUTBOX_MESSAGES)).isEqualTo(3);
     verify(store).purgeDeletedSubscriptions(DELETED_ROW_AGE, 500);
     verify(store).purgeReplayAuditEvents(AUDIT_AGE, 500);
+    verify(store).purgeFanoutRejections(REJECTION_AGE, 500);
     verify(store).sampleBlockedEvents(EVENT_RETENTION, AUDIT_AGE, 500);
   }
 
@@ -225,7 +231,8 @@ class RetentionJobTest {
   private RetentionJob job(int batchSize, int maxBatches) {
     return new RetentionJob(
         store,
-        new RetentionProperties(true, null, null, batchSize, maxBatches, null, null, null, null),
+        new RetentionProperties(
+            true, null, null, batchSize, maxBatches, null, null, null, null, null),
         registry);
   }
 
@@ -238,6 +245,7 @@ class RetentionJobTest {
     when(store.purgeDeletedEndpoints(DELETED_ROW_AGE, batch)).thenReturn(empty());
     when(store.purgeEndpointAuditEvents(AUDIT_AGE, batch)).thenReturn(empty());
     when(store.purgeReplayAuditEvents(AUDIT_AGE, batch)).thenReturn(empty());
+    when(store.purgeFanoutRejections(REJECTION_AGE, batch)).thenReturn(empty());
   }
 
   private void stubEmptyAfterOutbox(int batch) {

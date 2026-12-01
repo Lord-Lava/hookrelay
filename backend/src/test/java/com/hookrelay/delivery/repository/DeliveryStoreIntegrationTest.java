@@ -697,7 +697,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               old.queryForObject(
                   "SELECT max(version::int) FROM flyway_schema_history WHERE success",
                   Integer.class))
-          .isEqualTo(existingHistory ? 7 : 21);
+          .isEqualTo(existingHistory ? 7 : 22);
     } finally {
       jdbc.execute("DROP SCHEMA " + legacy + " CASCADE");
     }

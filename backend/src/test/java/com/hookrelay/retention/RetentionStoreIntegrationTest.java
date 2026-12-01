@@ -373,6 +373,50 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(fixtures.exists("deliveries", "id", recentEvent.deliveries().get(0))).isTrue();
   }
 
+  // ==================== FAN-OUT REJECTION RULE TESTS (R7, R5.5) ====================
+
+  @Test
+  void givenFanoutRejectionOlderThanAge_whenPurge_thenDeleted() {
+    // Given: rejection records 31 and 10 days old, one of them for the project
+    UUID old = rejection(project, days(31));
+    UUID anonymousOld = rejection(null, days(45));
+    UUID recent = rejection(project, days(10));
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then: rule R7 deletes the records past the 30-day default and keeps the younger one
+    assertThat(fixtures.exists("fanout_rejections", "id", old)).isFalse();
+    assertThat(fixtures.exists("fanout_rejections", "id", anonymousOld)).isFalse();
+    assertThat(fixtures.exists("fanout_rejections", "id", recent)).isTrue();
+    assertThat(run.deletedFrom(RetentionTable.FANOUT_REJECTIONS)).isEqualTo(2);
+    assertThat(run.batches()).containsEntry(RetentionRule.FANOUT_REJECTIONS, 1);
+    assertThat(
+            registry
+                .get(RetentionJob.DELETED_METRIC)
+                .tag("table", "fanout_rejections")
+                .counter()
+                .count())
+        .isEqualTo(2.0);
+  }
+
+  @Test
+  void givenFanoutRejectionsPastAge_whenPurgeInBatches_thenAtMostBatchRowsPerStatement() {
+    // Given: five old records
+    for (int index = 0; index < 5; index++) {
+      rejection(project, days(40));
+    }
+
+    // When
+    BatchResult first = store.purgeFanoutRejections(Duration.ofDays(30), 2);
+    BatchResult rest = store.purgeFanoutRejections(Duration.ofDays(30), 10);
+
+    // Then
+    assertThat(first.selected()).isEqualTo(2);
+    assertThat(rest.selected()).isEqualTo(3);
+    assertThat(fixtures.count("fanout_rejections")).isZero();
+  }
+
   // ==================== BOUNDED WORK TESTS ====================
 
   @Test
@@ -496,6 +540,22 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   // ==================== HELPERS ====================
 
+  /** A fan-out rejection record {@code age} old. */
+  private UUID rejection(UUID owner, Duration age) {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        """
+        INSERT INTO fanout_rejections(id,project_id,outbox_id,event_id,message_id,reason,detail,
+          body_bytes,redelivered,consumer_instance,rejected_at)
+        VALUES (?,?,NULL,NULL,'retention-test','MALFORMED',NULL,8,false,'retention-host',
+          now() - (? * interval '1 second'))
+        """,
+        id,
+        owner,
+        age.toSeconds());
+    return id;
+  }
+
   private static Duration days(long days) {
     return Duration.ofDays(days);
   }
@@ -505,7 +565,8 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   private static RetentionProperties properties(int batchSize, int maxBatches) {
-    return new RetentionProperties(true, null, null, batchSize, maxBatches, null, null, null, null);
+    return new RetentionProperties(
+        true, null, null, batchSize, maxBatches, null, null, null, null, null);
   }
 
   private double blockedCounter(String reason) {

@@ -272,6 +272,41 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertNoWholeTableWork(nodes);
   }
 
+  @ParameterizedTest(name = "plan_cache_mode={0}")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void givenRejectionRecords_whenExplainFanoutRejectionPurge_thenAgeIndexInOrder(
+      String planCacheMode) throws SQLException, IOException {
+    // Given: 20,000 fan-out rejection records, half of them past the 30-day age (rule R7)
+    jdbc.update(
+        """
+        INSERT INTO fanout_rejections(id,project_id,message_id,reason,body_bytes,redelivered,
+          consumer_instance,rejected_at)
+        SELECT gen_random_uuid(), ?, 'plan-' || g, 'MALFORMED', 8, false, 'plan-host',
+          clock_timestamp() - CASE WHEN g % 2 = 0 THEN interval '40 days' ELSE interval '10 days'
+          END + g * interval '10 milliseconds'
+        FROM generate_series(1, 20000) g
+        """,
+        project);
+    jdbc.execute("ANALYZE fanout_rejections");
+
+    // When: rule R7 with the default age and a batch of 500
+    JsonNode explain =
+        explain(
+            "fanout-rejections-" + planCacheMode,
+            planCacheMode,
+            RetentionStore.fanoutRejectionPurgeStatement(),
+            "bigint, integer",
+            "2592000, 500");
+
+    // Then: the selection walks idx_fanout_rejections_time and stops at its limit
+    List<JsonNode> nodes = nodes(explain);
+    assertThat(nodes).anyMatch(n -> isIndexScan(n, "idx_fanout_rejections_time"));
+    assertThat(nodes)
+        .filteredOn(n -> n.path("Node Type").asString().equals("Seq Scan"))
+        .noneMatch(n -> n.path("Relation Name").asString().equals("fanout_rejections"));
+    assertNoWholeTableWork(nodes);
+  }
+
   // ==================== HELPERS ====================
 
   /**

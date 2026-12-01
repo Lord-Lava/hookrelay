@@ -33,6 +33,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param auditAge age from which {@code endpoint_audit_events} and {@code
  *     delivery_replay_audit_events} rows are deleted (default 90 days), positive; an event whose
  *     deliveries have a younger replay-audit row is kept (ruling X-14)
+ * @param fanoutRejectionAge age from which {@code fanout_rejections} rows, the durable records of
+ *     rejected fan-out notifications, are deleted (default 30 days, the event retention), positive
+ *     (remediation step R5.5)
  */
 @ConfigurationProperties(prefix = "hookrelay.retention", ignoreUnknownFields = false)
 public record RetentionProperties(
@@ -44,7 +47,8 @@ public record RetentionProperties(
     Duration eventRetention,
     Duration outboxPublishedAge,
     Duration deletedRowAge,
-    Duration auditAge) {
+    Duration auditAge,
+    Duration fanoutRejectionAge) {
 
   /** Largest {@code batch-size}. */
   public static final int MAX_BATCH_SIZE = 1000;
@@ -68,6 +72,7 @@ public record RetentionProperties(
     outboxPublishedAge = outboxPublishedAge == null ? Duration.ofHours(24) : outboxPublishedAge;
     deletedRowAge = deletedRowAge == null ? Duration.ofDays(30) : deletedRowAge;
     auditAge = auditAge == null ? Duration.ofDays(90) : auditAge;
+    fanoutRejectionAge = fanoutRejectionAge == null ? Duration.ofDays(30) : fanoutRejectionAge;
 
     if (!isPositive(interval) || initialDelay.isNegative()) {
       throw new IllegalArgumentException(
@@ -102,11 +107,15 @@ public record RetentionProperties(
     if (!isPositive(auditAge)) {
       throw new IllegalArgumentException("hookrelay.retention.audit-age must be positive");
     }
+    if (!isPositive(fanoutRejectionAge)) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.fanout-rejection-age must be positive");
+    }
   }
 
   /** The defaults of every setting (the job disabled). */
   public static RetentionProperties defaults() {
-    return new RetentionProperties(null, null, null, null, null, null, null, null, null);
+    return new RetentionProperties(null, null, null, null, null, null, null, null, null, null);
   }
 
   private static boolean isPositive(Duration duration) {

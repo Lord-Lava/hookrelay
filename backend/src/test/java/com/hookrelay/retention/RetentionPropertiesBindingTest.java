@@ -71,6 +71,7 @@ class RetentionPropertiesBindingTest {
         "outbox-published-age=59m",
         "deleted-row-age=6d",
         "audit-age=0s",
+        "fanout-rejection-age=0s",
         "interval=0s",
         "initial-delay=-1s",
         "event-retension=30d"
@@ -170,7 +171,8 @@ class RetentionPropertiesBindingTest {
             "event-retention",
             "outbox-published-age",
             "deleted-row-age",
-            "audit-age")) {
+            "audit-age",
+            "fanout-rejection-age")) {
       assertThat(packaged)
           .as("application.yml declares %s%s", PREFIX, key)
           .anySatisfy(source -> assertThat(source.containsProperty(PREFIX + key)).isTrue());

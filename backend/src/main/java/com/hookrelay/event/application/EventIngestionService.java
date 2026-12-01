@@ -1,9 +1,11 @@
 package com.hookrelay.event.application;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.event.api.CreateEventRequest;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -17,6 +19,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -28,12 +31,20 @@ public class EventIngestionService {
       INSERT INTO events (id, project_id, event_type, payload, idempotency_key, request_fingerprint, created_at)
       VALUES (?, ?, ?, ?::jsonb, ?, ?, now())
       ON CONFLICT (project_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
-      RETURNING id, created_at, request_fingerprint
+      RETURNING id, created_at, payload::text AS stored_payload
       """;
+
+  /** Detail of the 413 for data whose frozen fan-out body would exceed its cap. */
+  static final String EXPANDED_BODY_DETAIL =
+      "Event data would exceed the "
+          + FanoutBodyCodec.MAX_BODY_BYTES
+          + "-byte delivery body limit after canonical numeric expansion.";
 
   private final JdbcTemplate jdbcTemplate;
   private final ObjectMapper objectMapper;
   private final int maxPayloadBytes;
+  private final int maxNumberDigits;
+  private final String numberDetail;
 
   public EventIngestionService(
       JdbcTemplate jdbcTemplate,
@@ -42,6 +53,13 @@ public class EventIngestionService {
     this.jdbcTemplate = jdbcTemplate;
     this.objectMapper = objectMapper;
     this.maxPayloadBytes = maxPayloadBytes;
+    // The limit the mapper applies when fan-out reads PostgreSQL's plain rendering back
+    maxNumberDigits =
+        objectMapper.tokenStreamFactory().streamReadConstraints().getMaxNumberLength();
+    numberDetail =
+        "Event data contains a number with more than "
+            + maxNumberDigits
+            + " digits in plain notation.";
   }
 
   @Transactional
@@ -49,7 +67,7 @@ public class EventIngestionService {
     validateIdempotencyKey(idempotencyKey);
 
     JsonNode canonicalData = canonicalize(request.data());
-    requireNoNullBytes(canonicalData);
+    requireStorableValues(canonicalData);
     String payloadJson = writeJson(canonicalData);
     if (payloadJson.getBytes(StandardCharsets.UTF_8).length > maxPayloadBytes) {
       throw new PayloadTooLargeException(
@@ -58,14 +76,14 @@ public class EventIngestionService {
 
     String fingerprint = ApiKeyAuthService.sha256(request.eventType() + "\n" + payloadJson);
     UUID eventId = UUID.randomUUID();
-    List<EventRow> inserted =
+    List<InsertedEvent> inserted =
         jdbcTemplate.query(
             INSERT_EVENT_SQL,
             (rs, rowNum) ->
-                new EventRow(
+                new InsertedEvent(
                     rs.getObject("id", UUID.class),
                     rs.getTimestamp("created_at").toInstant(),
-                    rs.getString("request_fingerprint").trim()),
+                    rs.getString("stored_payload")),
             eventId,
             projectId,
             request.eventType(),
@@ -81,7 +99,8 @@ public class EventIngestionService {
       return new AcceptedEvent(existing.id(), existing.createdAt(), true);
     }
 
-    EventRow created = inserted.getFirst();
+    InsertedEvent created = inserted.getFirst();
+    requireDeliverableBody(created, request.eventType());
     UUID outboxId = UUID.randomUUID();
     jdbcTemplate.update(
         """
@@ -116,6 +135,29 @@ public class EventIngestionService {
     } catch (EmptyResultDataAccessException exception) {
       throw new IllegalStateException(
           "Idempotency conflict was reported but the original event was not found", exception);
+    }
+  }
+
+  /**
+   * Refuses a new event whose frozen fan-out body would exceed {@link
+   * FanoutBodyCodec#MAX_BODY_BYTES}. The body is encoded exactly as fan-out will encode it, from
+   * PostgreSQL's rendering of the row just inserted, so the check is byte-exact; the exception
+   * rolls the insert back. An idempotent replay never reaches this check: its event was accepted
+   * earlier.
+   */
+  private void requireDeliverableBody(InsertedEvent created, String eventType) {
+    byte[] body;
+    try {
+      body =
+          FanoutBodyCodec.encode(
+              objectMapper, created.id(), eventType, created.createdAt(), created.storedPayload());
+    } catch (StreamConstraintsException exception) {
+      // The request passed the same read constraints, so only a number PostgreSQL expanded to
+      // plain notation can fail them here; requireStorableValues normally refuses it earlier.
+      throw new InvalidRequestException(numberDetail);
+    }
+    if (body.length > FanoutBodyCodec.MAX_BODY_BYTES) {
+      throw new PayloadTooLargeException(EXPANDED_BODY_DETAIL);
     }
   }
 
@@ -161,20 +203,45 @@ public class EventIngestionService {
   }
 
   /**
-   * PostgreSQL {@code jsonb} cannot store {@code \u0000}, so a NUL byte in a string value or in an
-   * object property name, at any depth, is a client error rather than a database failure.
+   * Values PostgreSQL cannot store, or fan-out could not read back, are client errors rather than
+   * database failures, at any depth:
+   *
+   * <ul>
+   *   <li>{@code jsonb} cannot store {@code \u0000}, so a NUL byte in a string value or in an
+   *       object property name is refused;
+   *   <li>{@code jsonb} stores a number as {@code numeric} and renders it in plain notation, so
+   *       {@code 1e1000} becomes 1,001 digits: a number whose plain notation has more digits than
+   *       the mapper reads ({@code StreamReadConstraints}, 1,000 by default) could not be fanned
+   *       out, and one beyond {@code numeric}'s range (131,072 integer or 16,383 fraction digits)
+   *       could not even be stored.
+   * </ul>
    */
-  private static void requireNoNullBytes(JsonNode node) {
+  private void requireStorableValues(JsonNode node) {
     if (node.isString()) {
       requireNoNullByte(node.asString());
+    } else if (node.isBigDecimal()) {
+      if (plainDigits(node.decimalValue()) > maxNumberDigits) {
+        throw new InvalidRequestException(numberDetail);
+      }
     } else if (node.isObject()) {
       for (Map.Entry<String, JsonNode> property : node.properties()) {
         requireNoNullByte(property.getKey());
-        requireNoNullBytes(property.getValue());
+        requireStorableValues(property.getValue());
       }
     } else if (node.isArray()) {
-      node.forEach(EventIngestionService::requireNoNullBytes);
+      node.forEach(this::requireStorableValues);
     }
+  }
+
+  /**
+   * Digits of {@code value} in plain notation, as PostgreSQL renders it, without sign, decimal
+   * point or a lone leading zero; computed from precision and scale, never by building the string
+   * (a literal such as {@code 1e999999999} is short but has a billion digits).
+   */
+  static long plainDigits(BigDecimal value) {
+    long precision = value.precision();
+    long scale = value.scale();
+    return Math.max(precision - scale, 0) + Math.max(scale, 0);
   }
 
   private static void requireNoNullByte(String text) {
@@ -184,6 +251,9 @@ public class EventIngestionService {
   }
 
   private record EventRow(UUID id, Instant createdAt, String fingerprint) {}
+
+  /** A row the INSERT created, with PostgreSQL's rendering of its stored payload. */
+  private record InsertedEvent(UUID id, Instant createdAt, String storedPayload) {}
 
   public record AcceptedEvent(UUID eventId, Instant createdAt, boolean replayed) {}
 
