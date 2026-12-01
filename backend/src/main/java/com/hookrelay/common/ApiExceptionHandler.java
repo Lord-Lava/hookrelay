@@ -2,6 +2,11 @@ package com.hookrelay.common;
 
 import com.hookrelay.auth.ApiKeyAuthenticationEntryPoint;
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.delivery.application.DeliveryNotFoundException;
+import com.hookrelay.delivery.application.EndpointDisabledException;
+import com.hookrelay.delivery.application.InvalidDeliveryStateException;
+import com.hookrelay.delivery.application.ReplayKeyConflictException;
+import com.hookrelay.delivery.application.ReplayRateLimitedException;
 import com.hookrelay.endpoint.application.EndpointAlreadyExistsException;
 import com.hookrelay.endpoint.application.EndpointCapacityException;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
@@ -202,6 +207,36 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   public ResponseEntity<ProblemDetail> handleSubscriptionNotFound(
       SubscriptionNotFoundException exception) {
     return problem(HttpStatus.NOT_FOUND, exception.getMessage());
+  }
+
+  @ExceptionHandler(DeliveryNotFoundException.class)
+  public ResponseEntity<ProblemDetail> handleDeliveryNotFound(DeliveryNotFoundException exception) {
+    return problem(HttpStatus.NOT_FOUND, exception.getMessage());
+  }
+
+  /**
+   * Replay conflicts (ADR-020): the delivery is not dead-lettered or is past its retention window,
+   * its endpoint is disabled (a state conflict, ruling X-14), or the {@code Idempotency-Key} was
+   * used for this delivery with another request.
+   */
+  @ExceptionHandler({
+    InvalidDeliveryStateException.class,
+    EndpointDisabledException.class,
+    ReplayKeyConflictException.class
+  })
+  public ResponseEntity<ProblemDetail> handleReplayConflict(RuntimeException exception) {
+    return problem(HttpStatus.CONFLICT, exception.getMessage());
+  }
+
+  /** Same headers as the admission filter's project-quota 429. */
+  @ExceptionHandler(ReplayRateLimitedException.class)
+  public ResponseEntity<ProblemDetail> handleReplayRateLimited(
+      ReplayRateLimitedException exception) {
+    HttpStatus status = HttpStatus.TOO_MANY_REQUESTS;
+    return ResponseEntity.status(status)
+        .header(HttpHeaders.RETRY_AFTER, Integer.toString(exception.retryAfterSeconds()))
+        .cacheControl(CacheControl.noStore())
+        .body(Problems.of(status, exception.getMessage()));
   }
 
   /** Same challenge and cache headers as the admission filter's 401 (ADR-016). */

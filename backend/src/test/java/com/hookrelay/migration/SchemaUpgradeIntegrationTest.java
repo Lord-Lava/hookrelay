@@ -15,7 +15,9 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 class SchemaUpgradeIntegrationTest {
 
@@ -181,7 +183,125 @@ class SchemaUpgradeIntegrationTest {
     assertThat(
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
-        .isEqualTo(13);
+        .isEqualTo(14);
+  }
+
+  @Test
+  void givenV13SchemaWithDeliveryHistory_whenMigratingToLatest_thenReplayKeysScopedPerDelivery() {
+    // Given: a V13 database with two dead-lettered deliveries (cycle 0 each) and an API key
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev14");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("13").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    var transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    UUID apiKey = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
+        "INSERT INTO api_keys(id,project_id,name,key_prefix,key_hash) VALUES (?,?,'upgrade','upgradev14',?)",
+        apiKey,
+        project,
+        "b".repeat(64));
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+          signing_secret_key_version,enabled)
+        VALUES (?,?,'https://8.8.8.8/upgrade-v14','synthetic-ciphertext',?,'v1',true)
+        """,
+        endpoint,
+        project,
+        new byte[12]);
+    List<UUID> deliveries = List.of(UUID.randomUUID(), UUID.randomUUID());
+    for (UUID delivery : deliveries) {
+      UUID event = UUID.randomUUID();
+      jdbc.update(
+          "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint) VALUES (?,?,'upgrade.created','{}',?)",
+          event,
+          project,
+          "a".repeat(64));
+      // The delivery and its cycle 0 commit together (deferred fk_delivery_current_cycle)
+      transactions.executeWithoutResult(status -> {
+        jdbc.update(
+            """
+            INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+              attempt_count,cycle_number,cycle_attempt_count,cycle_started_at,cycle_deadline,
+              policy_version,max_attempts,terminal_at,last_error_code)
+            VALUES (?,?,?,?,'https://8.8.8.8/upgrade-v14','DEAD_LETTERED',0,0,0,
+              now() - interval '2 hours', now() - interval '1 hour','v2',8,
+              now() - interval '1 hour','RETRY_HORIZON_EXPIRED')
+            """,
+            delivery,
+            project,
+            event,
+            endpoint);
+        jdbc.update(
+            """
+            INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+              policy_version,max_attempts,terminal_status,terminal_at)
+            VALUES (?,?,0,now() - interval '2 hours',now() - interval '1 hour','v2',8,
+              'DEAD_LETTERED',now() - interval '1 hour')
+            """,
+            project,
+            delivery);
+      });
+    }
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: the project-wide key index is replaced by the per-delivery one; history is intact
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'delivery_cycles'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    assertThat(indexes).doesNotContainKey("uq_delivery_cycle_replay");
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "uq_delivery_cycle_replay_key",
+            def ->
+                assertThat(def)
+                    .startsWith("CREATE UNIQUE INDEX")
+                    .contains("(project_id, delivery_id, replay_key)")
+                    .endsWith("WHERE (replay_key IS NOT NULL)"));
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM delivery_cycles", Integer.class))
+        .isEqualTo(2);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT to_regclass('delivery_replay_audit_events') IS NOT NULL"
+                    + " AND to_regclass('project_replay_limits') IS NOT NULL",
+                Boolean.class))
+        .isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(14);
+    // Then: one key may open a cycle on each delivery, but only one cycle per delivery
+    String replayCycle =
+        """
+        INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+          policy_version,max_attempts,replay_key,replay_fingerprint,actor_api_key_id,reason)
+        VALUES (?,?,?,now(),now() + interval '1 hour','v2',8,'shared-key',?,?,'manual-replay')
+        """;
+    for (UUID delivery : deliveries) {
+      assertThat(jdbc.update(replayCycle, project, delivery, 1, "c".repeat(64), apiKey))
+          .isEqualTo(1);
+    }
+    assertThatThrownBy(() ->
+            jdbc.update(replayCycle, project, deliveries.getFirst(), 2, "c".repeat(64), apiKey))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("uq_delivery_cycle_replay_key");
   }
 
   @Test

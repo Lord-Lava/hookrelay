@@ -2,6 +2,9 @@ package com.hookrelay.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.delivery.api.DeliveryReplayController;
+import com.hookrelay.delivery.api.ReplayRequest;
+import com.hookrelay.delivery.api.ReplayResponse;
 import com.hookrelay.endpoint.api.CreatedEndpointResponse;
 import com.hookrelay.endpoint.api.EndpointController;
 import com.hookrelay.endpoint.api.EndpointCreateRequest;
@@ -72,6 +75,7 @@ class OpenApiContractTest {
     Set<String> implemented = new HashSet<>();
     for (Class<?> controller :
         List.of(
+            DeliveryReplayController.class,
             EndpointController.class,
             EndpointSubscriptionController.class,
             EventController.class)) {
@@ -123,7 +127,11 @@ class OpenApiContractTest {
             "CreateEndpointRequest",
             EndpointCreateRequest.class,
             "UpdateEndpointRequest",
-            EndpointUpdateRequest.class)
+            EndpointUpdateRequest.class,
+            "ReplayRequest",
+            ReplayRequest.class,
+            "ReplayResponse",
+            ReplayResponse.class)
         .forEach((name, dto) -> propertiesMatch(object(schemas.get(name)), dto));
     propertiesMatch(
         at(
@@ -198,7 +206,7 @@ class OpenApiContractTest {
     var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
 
     // Then
-    assertThat(operations).hasSize(12);
+    assertThat(operations).hasSize(13);
     assertThat(missing).isEmpty();
     assertThat(at(headers, "Retry-After").get("required")).isEqualTo(true);
     assertThat(at(headers, "Cache-Control").get("required")).isEqualTo(true);
@@ -211,6 +219,42 @@ class OpenApiContractTest {
                 "content",
                 "application/problem+json"))
         .isNotEmpty();
+  }
+
+  @Test
+  void givenReplayOperation_whenContractRead_thenOptionalBodyKeyAndStatusesMatchImplementation() {
+    // Given
+    var operation = at(spec, "paths", "/v1/deliveries/{deliveryId}/replay", "post");
+    var schemas = at(spec, "components", "schemas");
+
+    // When
+    var responses = at(operation, "responses");
+    var key =
+        ((List<?>) operation.get("parameters"))
+            .stream()
+                .map(this::object)
+                .filter(parameter -> "Idempotency-Key".equals(parameter.get("name")))
+                .findFirst()
+                .orElseThrow();
+
+    // Then: the body is optional, its reason limit is the controller's, the key is required
+    assertThat(at(operation, "requestBody").get("required")).isEqualTo(false);
+    assertThat(at(schemas, "ReplayRequest", "properties", "reason").get("maxLength"))
+        .isEqualTo(ReplayRequest.MAX_REASON_LENGTH);
+    assertThat(at(schemas, "ReplayRequest").get("additionalProperties")).isEqualTo(false);
+    assertThat(key.get("in")).isEqualTo("header");
+    assertThat(key.get("required")).isEqualTo(true);
+    assertThat(at(key, "schema").get("maxLength")).isEqualTo(128);
+    assertThat(at(schemas, "ReplayResponse").get("required"))
+        .isEqualTo(List.of("deliveryId", "cycleNumber", "replayed", "replayedAt"));
+    // Then: 202 for a new cycle, 200 for a repeat, and 409 covers the disabled endpoint
+    assertThat(responses.keySet().stream().map(Object::toString).toList())
+        .contains("200", "202", "400", "401", "404", "409", "413", "415", "429", "500", "503");
+    for (String status : List.of("200", "202")) {
+      assertThat(at(responses, status, "content", "application/json", "schema").get("$ref"))
+          .isEqualTo("#/components/schemas/ReplayResponse");
+    }
+    assertThat(at(responses, "409").get("description").toString()).contains("disabled");
   }
 
   @Test

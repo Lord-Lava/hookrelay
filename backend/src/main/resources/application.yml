@@ -99,6 +99,14 @@ hookrelay:
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}
+  replay:
+    # Replay quota (ReplayAdmissionProperties, ADR-020); the values below are the record defaults.
+    # At most `requests` POST /v1/deliveries/{id}/replay requests per project in each fixed window
+    # of `window-seconds`, counted in PostgreSQL across instances (table project_replay_limits) and
+    # on top of the project request limit above. Idempotent repeats count. Requests 1 to 1000,
+    # window 1 to 3600 s; an invalid value or an unknown key under hookrelay.replay fails startup.
+    requests: 10
+    window-seconds: 60
   outbox:
     enabled: true
     # Scheduled publisher polling. Disable only in tests that invoke the publisher directly.

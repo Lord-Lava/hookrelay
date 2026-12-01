@@ -1,13 +1,20 @@
 package com.hookrelay.delivery.repository;
 
+import com.hookrelay.delivery.application.DeliveryNotFoundException;
+import com.hookrelay.delivery.application.EndpointDisabledException;
+import com.hookrelay.delivery.application.InvalidDeliveryStateException;
+import com.hookrelay.delivery.application.ReplayKeyConflictException;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryCycle;
 import com.hookrelay.delivery.domain.DeliveryErrorCodes;
+import com.hookrelay.delivery.domain.DeliveryPolicy;
 import com.hookrelay.delivery.domain.DeliveryStatus;
+import com.hookrelay.delivery.domain.ReplayResult;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -65,7 +72,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * rows; endpoint state is read without a lock. Housekeeping batches lock their delivery rows with
  * {@code SKIP LOCKED} and then write those rows' attempts and cycles. An endpoint URL change waits
  * for its endpoint's control row, then for the {@code endpoints} row (its caller's lock), and then
- * locks delivery rows with {@code SKIP LOCKED}, so it never waits for a worker. No method reads or
+ * locks delivery rows with {@code SKIP LOCKED}, so it never waits for a worker. A replay locks the
+ * delivery's {@code endpoints} row {@code FOR SHARE}, then the delivery row {@code FOR UPDATE}, and
+ * then inserts the new cycle and the audit row; it never takes a control row. No method reads or
  * writes the deprecated {@code project_dispatch_controls} table.
  *
  * <p>Endpoint lifecycle (ADR-019). {@code destination_url} is the URL the delivery's current cycle
@@ -75,6 +84,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * ({@link #retargetNonTerminalDeliveries}); {@link #reconcileStaleDestinations(int)} later fixes
  * rows that a concurrent fan-out or a held row lock left at an earlier URL. Neither touches status,
  * lease, budget or attempt columns.
+ *
+ * <p>Replay (ADR-020). {@link #replay} opens cycle {@code n + 1} of a {@code DEAD_LETTERED}
+ * delivery: the idempotency decision, the new cycle, the delivery's transition and the single audit
+ * row all happen under the delivery row lock in one transaction. Earlier cycles and attempts are
+ * never rewritten.
  */
 @Slf4j
 @Repository
@@ -122,6 +136,28 @@ public class DeliveryStore {
    * the URL they had.
    */
   static final int MAX_DESTINATION_URL_BYTES = 2000;
+
+  /**
+   * How long after its event was accepted a delivery may still run: no cycle deadline, of cycle 0
+   * at fan-out ({@link FanoutStore}) or of a replayed cycle, lies later than {@code
+   * events.created_at} plus this.
+   */
+  static final Duration EVENT_RETENTION = Duration.ofDays(30);
+
+  /** Replay of a delivery that is not {@code DEAD_LETTERED}. */
+  static final String REPLAY_NOT_DEAD_LETTERED = "Only a dead-lettered delivery can be replayed";
+
+  /** Replay once {@link #EVENT_RETENTION} has passed; no new cycle could have a future deadline. */
+  static final String REPLAY_RETENTION_EXPIRED =
+      "The delivery's event is older than the "
+          + EVENT_RETENTION.toDays()
+          + "-day retention window and cannot be replayed";
+
+  /** Replay to an endpoint URL that {@code destination_url} cannot hold (ADR-019). */
+  static final String REPLAY_DESTINATION_TOO_LONG =
+      "The endpoint URL is longer than the "
+          + MAX_DESTINATION_URL_BYTES
+          + " bytes a delivery destination can hold";
 
   /**
    * The dead-letter reason of queued work whose cycle deadline passed, from the endpoint row
@@ -459,6 +495,56 @@ public class DeliveryStore {
         lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=?
       WHERE project_id=? AND id=? AND status=?
         AND (lease_token = ?::uuid OR ?::uuid IS NULL)
+      """;
+
+  /**
+   * The first lock of a replay: the delivery's {@code endpoints} row {@code FOR SHARE}, which
+   * endpoint mutations ({@code FOR UPDATE}) wait for and which concurrent replays share. The
+   * delivery is found through its {@code endpoint_id}, which never changes, and is not locked by
+   * this statement. Parameters: project id, project id, delivery id.
+   */
+  private static final String LOCK_REPLAY_ENDPOINT =
+      """
+      SELECT e.url, e.enabled, e.deleted_at IS NOT NULL AS deleted
+      FROM endpoints e
+      WHERE e.project_id = ?
+        AND e.id = (SELECT d.endpoint_id FROM deliveries d WHERE d.project_id = ? AND d.id = ?)
+      FOR SHARE OF e
+      """;
+
+  /** The cycle a replay key of one delivery opened (per-delivery key scope, V14). */
+  private static final String FIND_REPLAY_CYCLE =
+      """
+      SELECT cycle_number, replay_fingerprint, started_at FROM delivery_cycles
+      WHERE project_id = ? AND delivery_id = ? AND replay_key = ?
+      """;
+
+  private static final String INSERT_REPLAY_CYCLE =
+      """
+      INSERT INTO delivery_cycles(project_id, delivery_id, cycle_number, started_at, deadline,
+          policy_version, max_attempts, replay_key, replay_fingerprint, actor_api_key_id, reason)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      """;
+
+  /**
+   * Moves the locked dead-lettered delivery into its new cycle. Fenced on the status and the cycle
+   * number read under the row lock; a dead-lettered row holds no lease, so the lease columns are
+   * already null.
+   */
+  private static final String REPLAY_TRANSITION =
+      """
+      UPDATE deliveries SET status = 'PENDING', cycle_number = ?, cycle_attempt_count = 0,
+        next_attempt_at = ?, cycle_started_at = ?, cycle_deadline = ?, policy_version = ?,
+        max_attempts = ?, destination_url = ?, terminal_at = NULL, last_error_code = NULL,
+        updated_at = clock_timestamp()
+      WHERE project_id = ? AND id = ? AND status = 'DEAD_LETTERED' AND cycle_number = ?
+      """;
+
+  private static final String INSERT_REPLAY_AUDIT =
+      """
+      INSERT INTO delivery_replay_audit_events(id, project_id, delivery_id, previous_cycle_number,
+          new_cycle_number, actor_api_key_id, replay_fingerprint, action, created_at)
+      VALUES (?,?,?,?,?,?,?,'REPLAYED',?)
       """;
 
   /** The statuses a claim moves to {@code IN_PROGRESS}; checked against the domain rules. */
@@ -1181,6 +1267,167 @@ public class DeliveryStore {
   /** The outcome of one {@link #retargetNonTerminalDeliveries} call. */
   public record Retargeted(int rows, int batches) {}
 
+  // ==================== REPLAY ====================
+
+  /**
+   * Opens cycle {@code n + 1} of a {@code DEAD_LETTERED} delivery (ADR-020) in one transaction,
+   * which joins the caller's when one is active. In order:
+   *
+   * <ol>
+   *   <li>lock the delivery's {@code endpoints} row {@code FOR SHARE}: a deleted endpoint is {@link
+   *       DeliveryNotFoundException}, a disabled one {@link EndpointDisabledException}; the
+   *       endpoint's current URL becomes the new cycle's destination;
+   *   <li>lock the delivery row {@code FOR UPDATE}; concurrent replays of one delivery serialize
+   *       here;
+   *   <li>under that lock, look the key up for this delivery: the same fingerprint returns the
+   *       cycle it opened with {@code replayed = false} and writes nothing; a different fingerprint
+   *       throws {@link ReplayKeyConflictException} before any write;
+   *   <li>refuse with {@link InvalidDeliveryStateException} a delivery that is not dead-lettered,
+   *       an endpoint URL longer than {@value #MAX_DESTINATION_URL_BYTES} bytes, or a deadline that
+   *       would not lie in the future: the deadline is the database clock plus {@code
+   *       policy.horizon()}, capped at the event's {@code created_at} plus {@link
+   *       #EVENT_RETENTION};
+   *   <li>insert the cycle (policy version, attempt budget, key, fingerprint, actor, reason), move
+   *       the delivery to {@code PENDING} due at once with a zero cycle attempt count, and insert
+   *       exactly one audit row.
+   * </ol>
+   *
+   * <p>Earlier cycles and attempts are not touched. Every statement carries the project id. A
+   * unique violation on the key cannot happen after the locked lookup; if one does, the transaction
+   * rolls back and the caller re-reads with {@link #findReplay} outside it.
+   *
+   * @param replayKey the validated {@code Idempotency-Key}, {@code [A-Za-z0-9._:-]{1,128}}
+   * @param replayFingerprint the request fingerprint, 64 lowercase hex characters
+   * @param reason the effective reason, 1 to 160 characters
+   * @param policy the limits of the new cycle, from {@code DeliveryPolicyProvider}
+   * @return the new cycle with {@code replayed = true}, or the earlier one for an idempotent repeat
+   */
+  public ReplayResult replay(
+      UUID projectId,
+      UUID id,
+      UUID actorApiKeyId,
+      String replayKey,
+      String replayFingerprint,
+      String reason,
+      DeliveryPolicy policy) {
+    Objects.requireNonNull(projectId, "projectId");
+    Objects.requireNonNull(id, "id");
+    Objects.requireNonNull(actorApiKeyId, "actorApiKeyId");
+    Objects.requireNonNull(replayKey, "replayKey");
+    Objects.requireNonNull(replayFingerprint, "replayFingerprint");
+    Objects.requireNonNull(reason, "reason");
+    Objects.requireNonNull(policy, "policy");
+    return transactions.execute(tx -> {
+      ReplayTarget target =
+          jdbc
+              .query(LOCK_REPLAY_ENDPOINT, (rs, row) -> replayTarget(rs), projectId, projectId, id)
+              .stream()
+              .findFirst()
+              .orElseThrow(DeliveryNotFoundException::new);
+      if (target.deleted()) throw new DeliveryNotFoundException();
+      if (!target.enabled()) throw new EndpointDisabledException();
+      Delivery d = lockDelivery(projectId, id).orElseThrow(DeliveryNotFoundException::new);
+      Optional<ReplayResult> repeat = findReplay(projectId, id, replayKey, replayFingerprint);
+      if (repeat.isPresent()) return repeat.get();
+      if (d.status() != DeliveryStatus.DEAD_LETTERED)
+        throw new InvalidDeliveryStateException(REPLAY_NOT_DEAD_LETTERED);
+      if (target.url().getBytes(StandardCharsets.UTF_8).length > MAX_DESTINATION_URL_BYTES)
+        throw new InvalidDeliveryStateException(REPLAY_DESTINATION_TOO_LONG);
+      Instant now = now();
+      Instant deadline = replayDeadline(projectId, d.eventId(), now, policy.horizon());
+      if (!deadline.isAfter(now)) throw new InvalidDeliveryStateException(REPLAY_RETENTION_EXPIRED);
+      d.status().requireTransitionTo(DeliveryStatus.PENDING);
+      int cycle = d.cycleNumber() + 1;
+      jdbc.update(
+          INSERT_REPLAY_CYCLE,
+          projectId,
+          id,
+          cycle,
+          Timestamp.from(now),
+          Timestamp.from(deadline),
+          policy.version(),
+          policy.maxAttempts(),
+          replayKey,
+          replayFingerprint,
+          actorApiKeyId,
+          reason);
+      int changed =
+          jdbc.update(
+              REPLAY_TRANSITION,
+              cycle,
+              Timestamp.from(now),
+              Timestamp.from(now),
+              Timestamp.from(deadline),
+              policy.version(),
+              policy.maxAttempts(),
+              target.url(),
+              projectId,
+              id,
+              d.cycleNumber());
+      if (changed != 1) throw new IllegalStateException("Replay transition was fenced");
+      jdbc.update(
+          INSERT_REPLAY_AUDIT,
+          UUID.randomUUID(),
+          projectId,
+          id,
+          d.cycleNumber(),
+          cycle,
+          actorApiKeyId,
+          replayFingerprint,
+          Timestamp.from(now));
+      return new ReplayResult(id, cycle, true, now);
+    });
+  }
+
+  /**
+   * The earlier replay of delivery {@code id} with {@code replayKey}, read without a lock: empty
+   * when the key has not been used for this delivery; the cycle it opened, with {@code replayed =
+   * false} and {@code replayedAt} its persisted start, when it was used with {@code
+   * replayFingerprint}.
+   *
+   * @throws ReplayKeyConflictException when the key was used with a different fingerprint
+   */
+  public Optional<ReplayResult> findReplay(
+      UUID projectId, UUID id, String replayKey, String replayFingerprint) {
+    return jdbc
+        .query(
+            FIND_REPLAY_CYCLE,
+            (rs, row) -> {
+              String fingerprint = rs.getString("replay_fingerprint");
+              if (!MessageDigest.isEqual(
+                  fingerprint.getBytes(StandardCharsets.US_ASCII),
+                  replayFingerprint.getBytes(StandardCharsets.US_ASCII)))
+                throw new ReplayKeyConflictException();
+              return new ReplayResult(
+                  id, rs.getInt("cycle_number"), false, instant(rs, "started_at"));
+            },
+            projectId,
+            id,
+            replayKey)
+        .stream()
+        .findFirst();
+  }
+
+  /**
+   * The deadline of a cycle starting at {@code now}: {@code now + horizon}, capped at the event's
+   * {@code created_at} plus {@link #EVENT_RETENTION}, as fan-out caps cycle 0.
+   */
+  private Instant replayDeadline(UUID projectId, UUID eventId, Instant now, Duration horizon) {
+    Instant acceptedAt =
+        jdbc
+            .query(
+                "SELECT created_at FROM events WHERE project_id = ? AND id = ?",
+                (rs, row) -> instant(rs, "created_at"),
+                projectId,
+                eventId)
+            .stream()
+            .findFirst()
+            .orElseThrow(() -> new IllegalStateException("Delivery event row is missing"));
+    Instant deadline = now.plus(horizon);
+    Instant retentionEnd = acceptedAt.plus(EVENT_RETENTION);
+    return deadline.isAfter(retentionEnd) ? retentionEnd : deadline;
+  }
+
   // ==================== HELPERS ====================
 
   /**
@@ -1437,6 +1684,11 @@ public class DeliveryStore {
         instant(rs, "cycle_deadline"));
   }
 
+  private static ReplayTarget replayTarget(ResultSet rs) throws SQLException {
+    return new ReplayTarget(
+        rs.getString("url"), rs.getBoolean("enabled"), rs.getBoolean("deleted"));
+  }
+
   private static Recovered recovered(ResultSet rs) throws SQLException {
     return new Recovered(
         rs.getObject("project_id", UUID.class),
@@ -1468,4 +1720,7 @@ public class DeliveryStore {
 
   /** An endpoint control row's key. */
   private record EndpointKey(UUID projectId, UUID endpointId) {}
+
+  /** The delivery's endpoint as a replay read it under its {@code FOR SHARE} lock. */
+  private record ReplayTarget(String url, boolean enabled, boolean deleted) {}
 }

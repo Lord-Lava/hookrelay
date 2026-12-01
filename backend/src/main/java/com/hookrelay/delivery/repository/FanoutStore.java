@@ -3,7 +3,6 @@ package com.hookrelay.delivery.repository;
 import com.hookrelay.delivery.domain.DeliveryPolicy;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.HashSet;
@@ -140,7 +139,7 @@ public class FanoutStore {
       Instant startedAt =
           jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
       Instant deadline = startedAt.plus(policy.horizon());
-      Instant retentionEnd = events.getFirst().plus(Duration.ofDays(30));
+      Instant retentionEnd = events.getFirst().plus(DeliveryStore.EVENT_RETENTION);
       if (deadline.isAfter(retentionEnd)) deadline = retentionEnd;
       if (!deadline.isAfter(startedAt))
         throw new IllegalStateException("Event retention window expired");

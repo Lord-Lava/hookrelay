@@ -11,7 +11,9 @@ info:
     share a project quota (default 1000 per 60 seconds); 429 includes Retry-After.
     Acceptance is durable and asynchronous, with at-least-once publishing. Idempotency
     keys are project-scoped; identical logical requests replay the original event and
-    conflicting reuse returns 409. Limits can be changed by deployment configuration.
+    conflicting reuse returns 409; replay idempotency keys are scoped to the delivery instead.
+    Replays have their own quota (default 10 per 60 seconds per project) on top of the
+    request quota. Limits can be changed by deployment configuration.
     Admission is default-deny: every path except GET and HEAD on /actuator/health,
     /actuator/health/liveness and /actuator/health/readiness requires X-Api-Key, and a
     request path that is not canonical (empty or dot segments, encoded separators or
@@ -435,6 +437,75 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /v1/deliveries/{deliveryId}/replay:
+    post:
+      summary: Replay a dead-lettered delivery in a new delivery cycle
+      description: |
+        Opens cycle n+1 of a DEAD_LETTERED delivery of the authenticated project (ADR-020). The new
+        cycle takes the current retry policy (a fresh attempt budget and a deadline 24 h ahead, never
+        later than 30 days after the event was accepted) and the endpoint's current URL; earlier
+        cycles and attempts are kept unchanged. The delivery is due at once and is sent by the
+        dispatcher, not by this request. Exactly one audit row records each replay.
+
+        The Idempotency-Key is scoped to the delivery: the same key may be used for different
+        deliveries. Repeating a request with the same key and the same effective reason returns the
+        cycle the first request opened (200, replayed false, the same replayedAt); the same key with
+        a different reason returns 409. The delivery, its endpoint (not deleted, enabled) and the
+        signing service are checked first; then the project's replay quota (10 requests per 60
+        seconds by default, idempotent repeats included) is charged; the repeat-or-conflict decision
+        is taken under the delivery's row lock.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          description: Client-chosen key, unique per delivery; together with the reason it decides between a new replay, a repeat and a conflict.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9._:-]+$'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayRequest'
+      responses:
+        '202':
+          description: A new cycle was opened (replayed true); the delivery is PENDING and due now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+        '200':
+          description: Idempotent repeat of an earlier request with the same Idempotency-Key and reason (replayed false); nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+        '400': { description: 'Missing or invalid Idempotency-Key; invalid deliveryId; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is blank after trimming, is longer than 160 characters or contains control characters' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: 'Unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted' }
+        '409': { description: 'The delivery is not DEAD_LETTERED; its endpoint is disabled; its event is outside the 30-day retention window; the endpoint URL is longer than the 2000 bytes a delivery destination holds; or the Idempotency-Key was already used for this delivery with a different reason' }
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415': { description: Unsupported content type; use application/json }
+        '429':
+          $ref: '#/components/responses/RateLimited'
+          description: The project's replay quota (default 10 requests per 60 seconds) or its request quota is used for the current window; Retry-After gives the seconds until it ends.
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
+        '500':
+          $ref: '#/components/responses/InternalError'
+
 components:
   securitySchemes:
     ProjectApiKey:
@@ -555,6 +626,25 @@ components:
         signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'New signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.' }
         enabled: { type: boolean }
         updatedAt: { type: string, format: date-time }
+    ReplayRequest:
+      description: Optional body of a replay. No body, an empty object or a null reason means the reason manual-replay.
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 160
+          example: ops-ticket-4711
+          description: Why the delivery is replayed, stored with the new cycle. Leading and trailing whitespace is removed; the rest must be 1 to 160 characters without control characters. Part of the request fingerprint behind the Idempotency-Key.
+    ReplayResponse:
+      type: object
+      required: [deliveryId, cycleNumber, replayed, replayedAt]
+      properties:
+        deliveryId: { type: string, format: uuid }
+        cycleNumber: { type: integer, minimum: 1, description: 'The cycle the replay opened; cycle 0 is the original fan-out.' }
+        replayed: { type: boolean, description: 'true when this request opened the cycle (202); false for an idempotent repeat (200).' }
+        replayedAt: { type: string, format: date-time, description: 'Start of that cycle as persisted; identical for every repeat.' }
     UpdateEndpointRequest:
       description: Omitted or null fields preserve their existing values.
       type: object
