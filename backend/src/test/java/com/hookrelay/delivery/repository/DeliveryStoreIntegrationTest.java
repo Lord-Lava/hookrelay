@@ -43,6 +43,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -790,7 +792,9 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   void givenOwnedClaim_whenReleasePreflightFailure_thenRescheduledWithoutAttempt() {
     // Given
     Delivery claimed = claim(create().id());
-    Instant retryAt = Instant.now().plusSeconds(60);
+    // PostgreSQL stores microseconds and pgJDBC rounds a finer instant (half up), so a nanosecond
+    // Instant.now() (Linux) could be stored 1 us later than its truncation: pass microseconds
+    Instant retryAt = Instant.now().plusSeconds(60).truncatedTo(ChronoUnit.MICROS);
 
     // When
     boolean released =
@@ -801,7 +805,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(released).isTrue();
     Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
     assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
-    assertThat(row.nextAttemptAt()).isEqualTo(retryAt.truncatedTo(ChronoUnit.MICROS));
+    assertThat(row.nextAttemptAt()).isEqualTo(retryAt);
     assertThat(row.lastErrorCode()).isEqualTo("SIGNING_UNAVAILABLE");
     assertThat(row.leaseOwner()).isNull();
     assertThat(row.leaseToken()).isNull();
@@ -893,30 +897,49 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(attempts.getFirst().outcome()).isEqualTo(AttemptOutcome.STARTED);
   }
 
-  @Test
-  void givenConcurrentReleaseAndRecovery_whenRaced_thenExactlyOneTransitionWins() throws Exception {
-    // Given
+  @ParameterizedTest(name = "lease {0}")
+  @CsvSource({"live, release, SIGNING_UNAVAILABLE", "expired, recovery, LEASE_EXPIRED"})
+  void givenConcurrentReleaseAndRecovery_whenRaced_thenExactlyOneTransitionWins(
+      String lease, String expectedWinner, String expectedReason) throws Exception {
+    // Given: a claim whose lease is live (only the release is eligible) or has just expired (only
+    // recovery is eligible); no attempt was started
     Delivery claimed = claim(create().id());
-    Instant retryAt = Instant.now().plusSeconds(60);
+    if (lease.equals("expired")) {
+      jdbc.update(
+          "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
+          project,
+          claimed.id());
+    }
+    Instant retryAt = Instant.now().plusSeconds(60).truncatedTo(ChronoUnit.MICROS);
     AtomicInteger racer = new AtomicInteger();
 
-    // When: two racers release the claim and two try to recover it with the same token.
-    var results =
+    // When: two racers release the claim and two try to recover it with the same token; each
+    // reports its role when it changed the row
+    List<String> results =
         Races.race(
             4,
-            () ->
-                racer.getAndIncrement() % 2 == 0
-                    ? deliveries.releasePreflightFailure(
-                        project, claimed.id(), claimed.leaseToken(), "SIGNING_UNAVAILABLE", retryAt)
-                    : deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken()));
+            () -> {
+              boolean release = racer.getAndIncrement() % 2 == 0;
+              boolean changed =
+                  release
+                      ? deliveries.releasePreflightFailure(
+                          project,
+                          claimed.id(),
+                          claimed.leaseToken(),
+                          "SIGNING_UNAVAILABLE",
+                          retryAt)
+                      : deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken());
+              return changed ? (release ? "release" : "recovery") : "fenced";
+            });
 
-    // Then
-    assertThat(results.stream().filter(Boolean::booleanValue).count()).isEqualTo(1);
+    // Then: exactly one racer, of the eligible kind, moved the row; no attempt was consumed
+    assertThat(results).containsOnlyOnce(expectedWinner).filteredOn("fenced"::equals).hasSize(3);
     Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
     assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
-    assertThat(row.lastErrorCode()).isEqualTo("SIGNING_UNAVAILABLE");
+    assertThat(row.lastErrorCode()).isEqualTo(expectedReason);
     assertThat(row.attemptCount()).isZero();
     assertThat(row.leaseExpiresAt()).isNull();
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0)).isEmpty();
     assertThat(deliveries.recoverExpiredLeases(500)).isZero();
     assertThat(deliveries.find(project, claimed.id()).orElseThrow()).isEqualTo(row);
     assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
@@ -2110,14 +2133,23 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
         .singleElement()
         .satisfies(only -> assertThat(only.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE));
+    // the logged skew is 8 s plus the time until the store read its clock, so it lies between
+    // the skew against the clock read before the call and the one read after it
     assertThat(logs.list)
         .filteredOn(event -> event.getLevel() == Level.WARN)
         .singleElement()
-        .satisfies(event ->
-            assertThat(event.getFormattedMessage())
-                .contains("delivery.clock_skew")
-                .containsPattern("skewMs=8\\d{3}\\b")
-                .contains("deliveryId=" + claimed.id()));
+        .satisfies(event -> {
+          String message = event.getFormattedMessage();
+          assertThat(message)
+              .contains("delivery.clock_skew")
+              .contains("deliveryId=" + claimed.id());
+          Matcher skew = Pattern.compile("skewMs=(\\d+)\\b").matcher(message);
+          assertThat(skew.find()).as("skewMs in %s", message).isTrue();
+          assertThat(Long.parseLong(skew.group(1)))
+              .isBetween(
+                  Duration.between(retryAt, before).toMillis(),
+                  Duration.between(retryAt, after).toMillis());
+        });
   }
 
   @Test
