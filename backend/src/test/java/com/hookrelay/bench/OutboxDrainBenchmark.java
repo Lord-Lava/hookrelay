@@ -12,6 +12,7 @@ import com.hookrelay.outbox.OutboxPublisher;
 import com.hookrelay.outbox.OutboxStore;
 import com.hookrelay.testsupport.Tags;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
+import com.rabbitmq.client.DeliverCallback;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.Timer;
@@ -28,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -278,6 +281,9 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
                 "SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED'", Long.class))
         .isEqualTo(rows);
     await().atMost(QUEUE_COUNT_BOUND).untilAsserted(() -> assertThat(queueDepth()).isEqualTo(rows));
+    long queueDepth = queueDepth();
+    // Equal counts cannot tell a lost message from a duplicate: compare the identities too.
+    assertQueuedIdentitiesMatchOutbox(rows);
 
     Timer batches = registry.get(BATCH_TIMER).timer();
     double failures =
@@ -291,7 +297,7 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
     details.put("channelsOpenedPerSecond", BenchmarkSupport.round(batches.count() / seconds));
     details.put("batchTimer", batchTimer(batches));
     details.put("publishFailures", failures);
-    details.put("queueDepth", queueDepth());
+    details.put("queueDepth", queueDepth);
     log.info("R5.4 B1 run: {}", details);
     return new RunResult(seconds, List.copyOf(pollMillis), details);
   }
@@ -395,6 +401,44 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
   private void resetOutboxAndQueue() {
     rabbitTemplate.execute(channel -> channel.queuePurge(QUEUE));
     jdbc.execute("TRUNCATE outbox_messages");
+  }
+
+  /**
+   * After timing ends: consumes the queue and checks that it held exactly one message per outbox
+   * row, identified by the outbox id (the message id the publisher sets), and nothing else.
+   */
+  private void assertQueuedIdentitiesMatchOutbox(int rows) {
+    List<String> outboxIds =
+        jdbc.queryForList("SELECT id::text FROM outbox_messages", String.class);
+    Map<String, Integer> received = new ConcurrentHashMap<>();
+    CountDownLatch all = new CountDownLatch(rows);
+    rabbitTemplate.execute(channel -> {
+      channel.basicQos(1_000);
+      DeliverCallback count =
+          (consumerTag, delivery) -> {
+            received.merge(
+                String.valueOf(delivery.getProperties().getMessageId()), 1, Integer::sum);
+            channel.basicAck(delivery.getEnvelope().getDeliveryTag(), false);
+            all.countDown();
+          };
+      String consumer = channel.basicConsume(QUEUE, false, count, consumerTag -> {});
+      try {
+        assertThat(all.await(QUEUE_COUNT_BOUND.toMillis(), TimeUnit.MILLISECONDS))
+            .as("all %s queued messages consumed within %s", rows, QUEUE_COUNT_BOUND)
+            .isTrue();
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(
+            "interrupted while consuming the drained queue", interrupted);
+      } finally {
+        channel.basicCancel(consumer);
+      }
+      return null;
+    });
+    assertThat(received).as("one message per outbox id").hasSize(rows);
+    assertThat(received.keySet()).containsExactlyInAnyOrderElementsOf(outboxIds);
+    assertThat(received.values()).as("messages per outbox id").containsOnly(1);
+    assertThat(queueDepth()).as("queue empty after the identity check").isZero();
   }
 
   private long queueDepth() {

@@ -18,9 +18,11 @@ import java.util.Map;
  * metric} and {@code unit} of the primary value, {@code datasetSize}, {@code configuration}, the
  * measured {@code median} with its {@code summary}, the nearest-rank {@code p50}/{@code p95}/{@code
  * p99} of the pooled per-item samples ({@code samplesMetric} names them), every {@code run}
- * (warm-up included and flagged), values derived from the median, the {@code floor} that gates the
- * benchmark, the {@code targets} (approved, each with its reference environment), {@code findings},
- * the time span and the {@link BenchmarkSupport#environment() environment fingerprint}.
+ * (warm-up included and flagged) with its distribution and its unrounded {@code rawSamples} (so the
+ * pooled percentiles can be recomputed and the measurements re-analysed), values derived from the
+ * median, the {@code floor} that gates the benchmark, the {@code targets} (approved, each with its
+ * reference environment), {@code findings}, the time span and the {@link
+ * BenchmarkSupport#environment() environment fingerprint}.
  */
 public final class BenchmarkReport {
 
@@ -97,6 +99,9 @@ public final class BenchmarkReport {
       entry.put("value", BenchmarkSupport.round(run.value()));
       if (!run.samples().isEmpty()) {
         entry.put("samples", BenchmarkSupport.distribution(run.samples()));
+        // The evidence behind the distributions; this full file is the nightly 90-day artifact,
+        // the committed compact summary (scripts/bench/collect_results.py) leaves them out.
+        entry.put("rawSamples", run.samples());
       }
       entry.putAll(run.details());
       runList.add(entry);

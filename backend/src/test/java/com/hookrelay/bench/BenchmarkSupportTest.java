@@ -243,6 +243,20 @@ class BenchmarkSupportTest {
     assertThat(json.path("samples").path("count").asInt()).isEqualTo(4);
     assertThat(json.path("runs")).hasSize(4);
     assertThat(json.path("runs").get(0).path("warmup").asBoolean()).isTrue();
+    // Then: every run keeps its raw samples; the measured ones reproduce the pooled percentiles
+    assertThat(json.path("runs").get(0).path("rawSamples").valueStream().map(JsonNode::asDouble))
+        .containsExactly(9.0);
+    List<Double> pooled = new ArrayList<>();
+    for (int index = 1; index < 4; index++) {
+      json.path("runs")
+          .get(index)
+          .path("rawSamples")
+          .valueStream()
+          .map(JsonNode::asDouble)
+          .forEach(pooled::add);
+    }
+    assertThat(pooled).containsExactly(1.0, 2.0, 3.0, 4.0);
+    assertThat(BenchmarkSupport.nearestRank(pooled, 99)).isEqualTo(json.path("p99").asDouble());
     assertThat(json.path("floor").path("met").asBoolean()).isTrue();
     assertThat(json.path("targets").get(0).path("status").asString()).isEqualTo("APPROVED");
     assertThat(json.path("targets").get(0).path("approvedBy").asString()).contains("2026-12-02");
