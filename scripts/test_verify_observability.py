@@ -1,0 +1,520 @@
+"""Unit tests for the pure helpers of scripts/verify-observability.py (remediation step R6.3).
+
+The repository tests check the committed alert rules, runbooks, dashboards and observability
+configuration; the fixture tests prove that each check rejects what it must. No Docker.
+"""
+import importlib.util
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    'verify_observability', Path(__file__).with_name('verify-observability.py'))
+observability = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(observability)
+
+URL = observability.RUNBOOK_URL_PREFIX
+
+
+def read(path):
+    return Path(path).read_text(encoding='utf-8')
+
+
+def repository_rules():
+    return observability.load_rules(read(observability.RULES_FILE))
+
+
+def repository_dashboards():
+    paths = sorted(observability.DASHBOARD_DIR.glob('*.json'))
+    return {path.name: json.loads(read(path)) for path in paths}
+
+
+def runbook(sections, diagnosis='```sql\nSELECT status, count(*) FROM deliveries GROUP BY 1;\n```'):
+    parts = ['# Example\n']
+    for section in sections:
+        parts.append(f'## {section}\n\n' + (diagnosis if section == 'Diagnosis' else 'Text.') + '\n')
+    return '\n'.join(parts)
+
+
+def rule(alert='HookRelayExample', severity='warning', runbook_url=URL + 'backend-down.md'):
+    return {'alert': alert, 'expr': 'up == 0', 'for': '5m', 'labels': {'severity': severity},
+            'annotations': {'summary': 's', 'description': 'd', 'runbook_url': runbook_url}}
+
+
+class RepositoryRulesTest(unittest.TestCase):
+
+    # ==================== ALERT RULE TESTS ====================
+
+    def test_given_rules_file_when_cross_checked_then_every_runbook_exists(self):
+        # Given
+        rules = repository_rules()
+
+        # When
+        problems = observability.rule_problems(rules, observability.RUNBOOK_DIR)
+
+        # Then
+        self.assertGreaterEqual(len(rules), 24)
+        self.assertEqual([], problems)
+        for item in rules:
+            name = observability.runbook_name(item['annotations']['runbook_url'])
+            self.assertTrue((observability.RUNBOOK_DIR / name).is_file(), item['alert'])
+
+    def test_given_rules_file_when_inspected_then_every_rule_has_severity_and_runbook_url(self):
+        # Given
+        rules = repository_rules()
+
+        # When
+        severities = {item['alert']: item.get('labels', {}).get('severity') for item in rules}
+        urls = {item['alert']: item.get('annotations', {}).get('runbook_url') for item in rules}
+
+        # Then
+        self.assertTrue(rules)
+        for alert, severity in severities.items():
+            self.assertIn(severity, observability.SEVERITIES, alert)
+            self.assertTrue(urls[alert].startswith(URL), alert)
+        self.assertEqual({'hookrelay'}, {item['group'] for item in rules})
+
+    def test_given_rules_file_when_inspected_then_alert_labels_carry_no_tenant_data(self):
+        # Given
+        rules = repository_rules()
+
+        # When
+        labels = {key for item in rules for key in item.get('labels', {})}
+
+        # Then
+        self.assertEqual({'severity'}, labels)
+        for item in rules:
+            self.assertIsNone(observability.TENANT_WORDS.search(item['expr']), item['alert'])
+
+    def test_given_rules_test_file_when_parsed_then_covers_every_named_scenario(self):
+        # Given
+        document = observability.parse_yaml(read(observability.RULES_TEST_FILE))
+
+        # When
+        names = {test['name'] for test in document['tests']}
+
+        # Then
+        self.assertEqual(['../hookrelay.rules.yml'], document['rule_files'])
+        self.assertLessEqual({
+            'givenBackendTargetDownForThreeMinutes_whenEvaluated_thenHookRelayTargetDownFires',
+            'givenBrokerConnectedZeroForThreeMinutes_whenEvaluated_thenHookRelayBrokerDisconnectedFires',
+            'givenOutboxOldestAgeAboveNineHundredSeconds_whenEvaluated_thenCriticalFiresAndWarningFires',
+            'givenDispatchLagAboveThreeHundredSeconds_whenEvaluated_thenCriticalFires',
+            'givenWorkerRejectionIncrease_whenEvaluated_thenCriticalFiresImmediately',
+            'givenHikariTimeoutIncrease_whenEvaluated_thenCriticalFires',
+            'givenHealthySeries_whenEvaluated_thenNoAlertFires',
+        }, names)
+
+    def test_given_healthy_scenario_when_inspected_then_asserts_every_alert_silent(self):
+        # Given
+        document = observability.parse_yaml(read(observability.RULES_TEST_FILE))
+        healthy = next(test for test in document['tests']
+                       if test['name'] == 'givenHealthySeries_whenEvaluated_thenNoAlertFires')
+
+        # When
+        silent = {case['alertname'] for case in healthy['alert_rule_test']
+                  if case.get('exp_alerts') == []}
+
+        # Then
+        self.assertEqual({item['alert'] for item in repository_rules()}, silent)
+
+    # ==================== RUNBOOK TESTS ====================
+
+    def test_given_runbook_stub_when_parsed_then_has_the_seven_canonical_sections_in_order(self):
+        for name in observability.RUNBOOK_STUBS:
+            with self.subTest(runbook=name):
+                # Given
+                text = read(observability.RUNBOOK_DIR / name)
+
+                # When
+                problems = observability.runbook_problems(name, text)
+
+                # Then
+                self.assertEqual([], problems)
+                self.assertEqual(list(observability.RUNBOOK_SECTIONS),
+                                 observability.runbook_sections(text))
+
+    def test_given_runbook_index_when_cross_checked_then_lists_every_canonical_file(self):
+        # Given
+        readme = read(observability.RUNBOOK_DIR / 'README.md')
+
+        # When
+        problems = observability.index_problems(readme, repository_rules())
+
+        # Then
+        self.assertEqual([], problems)
+        self.assertEqual(23, len(observability.CANONICAL_RUNBOOKS))
+
+    def test_given_runbook_directory_when_listed_then_holds_exactly_the_stubs_and_index(self):
+        # Given
+        directory = observability.RUNBOOK_DIR
+
+        # When
+        files = {path.name for path in directory.glob('*.md')}
+
+        # Then
+        self.assertEqual(set(observability.RUNBOOK_STUBS) | {'README.md'}, files)
+
+    # ==================== DASHBOARD TESTS ====================
+
+    def test_given_dashboard_json_when_parsed_then_every_panel_has_prometheus_expr_and_uid(self):
+        # Given
+        dashboards = repository_dashboards()
+
+        # When
+        uids = {dashboard['uid'] for dashboard in dashboards.values()}
+
+        # Then
+        self.assertEqual(set(observability.DASHBOARD_UIDS), uids)
+        for name, dashboard in dashboards.items():
+            with self.subTest(dashboard=name):
+                self.assertEqual([], observability.dashboard_problems(name, dashboard))
+                self.assertGreaterEqual(len(observability.dashboard_expressions(dashboard)), 10)
+
+    def test_given_dashboard_json_when_inspected_then_no_tenant_variables(self):
+        for name, dashboard in repository_dashboards().items():
+            with self.subTest(dashboard=name):
+                # Given
+                variables = dashboard.get('templating', {}).get('list', [])
+
+                # When
+                bound = [variable for variable in variables
+                         if observability.TENANT_WORDS.search(json.dumps(variable))]
+
+                # Then
+                self.assertEqual([], bound)
+                self.assertEqual([], variables)
+
+    # ==================== CONFIGURATION TESTS ====================
+
+    def test_given_compose_file_when_inspected_then_observability_images_are_pinned_and_profiled(self):
+        # Given
+        text = read(observability.COMPOSE_FILE)
+
+        for service in observability.OBSERVABILITY_SERVICES:
+            with self.subTest(service=service):
+                # When
+                image = observability.compose_image(text, service)
+
+                # Then
+                self.assertRegex(image, observability.PINNED_IMAGE)
+                self.assertEqual(['observability'], observability.compose_profiles(text, service))
+        for service in ('postgres', 'rabbitmq', 'rabbitmq-definitions', 'backend'):
+            self.assertEqual([], observability.compose_profiles(text, service))
+
+    def test_given_compose_file_when_inspected_then_only_loopback_observability_ports(self):
+        # Given
+        text = read(observability.COMPOSE_FILE)
+        expected = {'prometheus': '"127.0.0.1:9091:9090"', 'grafana': '"127.0.0.1:3000:3000"',
+                    'alertmanager': '"127.0.0.1:9093:9093"'}
+
+        for service, port in expected.items():
+            # When
+            published = [line.strip()[2:] for line in observability.compose_service_block(text, service)
+                         if re.fullmatch(r'      - "[0-9.:]+"', line)]
+
+            # Then
+            self.assertEqual([port], published, service)
+        self.assertNotIn('9090:9090', text)
+        self.assertNotIn(':9090"', '\n'.join(observability.compose_service_block(text, 'backend')))
+
+    def test_given_alertmanager_config_when_parsed_then_only_placeholder_receiver_and_no_inhibition(self):
+        # Given
+        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+
+        # When
+        receivers = config['receivers']
+
+        # Then
+        self.assertEqual([{'name': 'placeholder'}], receivers)
+        self.assertNotIn('inhibit_rules', config)
+        self.assertEqual({'receiver': 'placeholder', 'group_by': ['alertname'], 'group_wait': '30s',
+                          'group_interval': '5m', 'repeat_interval': '4h'}, config['route'])
+
+    def test_given_prometheus_config_when_parsed_then_scrapes_backend_rabbitmq_and_alerts(self):
+        # Given
+        config = observability.parse_yaml(read(observability.PROMETHEUS_CONFIG))
+
+        # When
+        jobs = {job['job_name']: job for job in config['scrape_configs']}
+
+        # Then
+        self.assertEqual({'hookrelay-backend', 'prometheus', 'rabbitmq'}, set(jobs))
+        backend = jobs['hookrelay-backend']
+        self.assertEqual('/actuator/prometheus', backend['metrics_path'])
+        self.assertEqual([{'targets': ['backend:9090']}], backend['static_configs'])
+        self.assertEqual({'family': ['queue_coarse_metrics']}, jobs['rabbitmq']['params'])
+        self.assertEqual(['/etc/prometheus/alerts/*.yml'], config['rule_files'])
+        self.assertEqual([{'static_configs': [{'targets': ['alertmanager:9093']}]}],
+                         config['alerting']['alertmanagers'])
+
+    def test_given_grafana_provisioning_when_parsed_then_datasource_uid_is_prometheus(self):
+        # Given
+        datasources = observability.parse_yaml(
+            read(observability.GRAFANA_DIR / 'provisioning' / 'datasources' / 'prometheus.yml'))
+        providers = observability.parse_yaml(
+            read(observability.GRAFANA_DIR / 'provisioning' / 'dashboards' / 'hookrelay.yml'))
+
+        # When
+        datasource = datasources['datasources'][0]
+        provider = providers['providers'][0]
+
+        # Then
+        self.assertEqual(('prometheus', 'http://prometheus:9090', True),
+                         (datasource['uid'], datasource['url'], datasource['isDefault']))
+        self.assertEqual('15s', datasource['jsonData']['timeInterval'])
+        self.assertEqual('/var/lib/grafana/dashboards', provider['options']['path'])
+        self.assertFalse(provider['allowUiUpdates'])
+
+
+class HelperTest(unittest.TestCase):
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.runbooks = Path(self.directory.name)
+        (self.runbooks / 'backend-down.md').write_text(
+            runbook(observability.RUNBOOK_SECTIONS).replace(
+                '## Trigger\n\nText.', '## Trigger\n\nHookRelayExample'), encoding='utf-8')
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    # ==================== RULE CHECK TESTS ====================
+
+    def test_given_valid_rule_when_cross_checked_then_no_problem(self):
+        # Given
+        rules = [rule()]
+
+        # When
+        problems = observability.rule_problems(rules, self.runbooks)
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_given_rule_defects_when_cross_checked_then_each_is_reported(self):
+        cases = {
+            'severity': (rule(severity='page'), 'labels.severity'),
+            'missing runbook': (rule(runbook_url=URL + 'disk-full.md'), 'does not exist'),
+            'foreign url': (rule(runbook_url='https://example.org/runbook.md'), 'must start with'),
+            'non-canonical': (rule(runbook_url=URL + 'other.md'), 'canonical stub set'),
+            'not in trigger': (rule(alert='HookRelayOther'), 'Trigger section'),
+        }
+        for label, (item, expected) in cases.items():
+            with self.subTest(case=label):
+                # When
+                problems = observability.rule_problems([item], self.runbooks)
+
+                # Then
+                self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_given_duplicate_alert_when_cross_checked_then_reported(self):
+        # Given
+        rules = [rule(), rule()]
+
+        # When
+        problems = observability.rule_problems(rules, self.runbooks)
+
+        # Then
+        self.assertIn('rule HookRelayExample: duplicate alert name', problems)
+
+    def test_given_rule_file_with_unparsed_rule_when_loaded_then_fails(self):
+        # Given
+        text = 'groups:\n  - name: g\n    rules:\n      - alert: A\n        expr: up == 0\n' \
+               '      - record: r\n        expr: up\n'
+
+        # When / Then
+        with self.assertRaises(observability.YamlSubsetError):
+            observability.load_rules(text)
+
+    # ==================== RUNBOOK CHECK TESTS ====================
+
+    def test_given_runbook_defects_when_checked_then_each_is_reported(self):
+        sections = observability.RUNBOOK_SECTIONS
+        cases = {
+            'order': (runbook(sections[1:2] + sections[0:1] + sections[2:]), 'in order'),
+            'missing section': (runbook(sections[:-1]), 'in order'),
+            'bind placeholder': (runbook(sections, '```sql\nSELECT 1 FROM deliveries WHERE id = ?;\n```'),
+                                 'bind placeholder'),
+            'named parameter': (runbook(sections, '```sql\nSELECT 1 WHERE id = :delivery_id;\n```'),
+                                'bind placeholder'),
+            'no query': (runbook(sections, 'Look at the logs.'), 'no promql, sql or shell'),
+            'value to fill in': (runbook(sections, "```shell\ndocker compose logs <service>\n```"),
+                                 'value to fill in'),
+            'template token': (runbook(sections).replace('Text.', 'Ask {{ owner }}.', 1),
+                               'template residue'),
+            'todo': (runbook(sections).replace('Text.', 'TODO write this.', 1), 'template residue'),
+            'manual update': (runbook(sections, "```sql\nUPDATE deliveries SET status = 'PENDING';\n```"),
+                              'never a runbook action'),
+        }
+        for label, (text, expected) in cases.items():
+            with self.subTest(case=label):
+                # When
+                problems = observability.runbook_problems('example.md', text)
+
+                # Then
+                self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_given_casts_and_psql_meta_commands_when_checked_then_not_placeholders(self):
+        # Given
+        text = runbook(observability.RUNBOOK_SECTIONS,
+                       "```sql\nSELECT now()::text, '10:00' WHERE status = 'PENDING';\n```")
+
+        # When
+        problems = observability.runbook_problems('example.md', text)
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_given_headings_inside_code_fence_when_parsed_then_ignored(self):
+        # Given
+        text = runbook(observability.RUNBOOK_SECTIONS, '```shell\n## not a heading\necho ok\n```')
+
+        # When
+        sections = observability.runbook_sections(text)
+
+        # Then
+        self.assertEqual(list(observability.RUNBOOK_SECTIONS), sections)
+        self.assertEqual([('shell', '## not a heading\necho ok')],
+                         observability.code_blocks(text))
+
+    # ==================== DASHBOARD CHECK TESTS ====================
+
+    def test_given_dashboard_defects_when_checked_then_each_is_reported(self):
+        def dashboard(**changes):
+            panel = {'id': 1, 'type': 'timeseries', 'title': 'Ingest',
+                     'datasource': {'type': 'prometheus', 'uid': 'prometheus'},
+                     'targets': [{'refId': 'A', 'datasource': {'uid': 'prometheus'},
+                                  'expr': 'sum(rate(hookrelay_events_ingested_total[$__rate_interval]))'}]}
+            panel.update(changes.pop('panel', {}))
+            value = {'uid': 'x', 'title': 'HookRelay / X', 'tags': ['hookrelay'], 'refresh': '30s',
+                     'templating': {'list': []}, 'panels': [panel]}
+            value.update(changes)
+            return value
+        cases = {
+            'datasource': (dashboard(panel={'datasource': {'uid': 'other'}}), 'datasource uid'),
+            'fixed window': (dashboard(panel={'targets': [{'refId': 'A', 'datasource': {'uid': 'prometheus'},
+                                                           'expr': 'rate(up[5m])'}]}), '[5m]'),
+            'tenant variable': (dashboard(templating={'list': [{'name': 'project', 'query': 'label_values(project_id)'}]}),
+                                'tenant data'),
+            'no expr': (dashboard(panel={'targets': [{'refId': 'A', 'datasource': {'uid': 'prometheus'}}]}),
+                        'has no expr'),
+            'refresh': (dashboard(refresh='5s'), '15 s guard'),
+            'tag': (dashboard(tags=[]), 'tags must include'),
+        }
+        self.assertEqual([], observability.dashboard_problems('ok.json', dashboard()))
+        for label, (value, expected) in cases.items():
+            with self.subTest(case=label):
+                # When
+                problems = observability.dashboard_problems('x.json', value)
+
+                # Then
+                self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_given_row_with_nested_panels_when_flattened_then_expressions_included(self):
+        # Given
+        dashboard = {'panels': [{'id': 1, 'type': 'row', 'panels': [
+            {'id': 2, 'type': 'stat', 'title': 'Paused', 'targets': [{'expr': 'max(hookrelay_fanout_paused)'}]}]}]}
+
+        # When
+        expressions = observability.dashboard_expressions(dashboard)
+
+        # Then
+        self.assertEqual([('Paused', 'max(hookrelay_fanout_paused)')], expressions)
+
+    # ==================== PROMQL TESTS ====================
+
+    def test_given_expression_when_names_extracted_then_functions_labels_and_keywords_excluded(self):
+        # Given
+        expr = ('(time() - hookrelay_scheduler_loop_last_success_seconds > 120) and on (job, instance) '
+                '(time() - process_start_time_seconds > 120) or histogram_quantile(0.95, sum by (le) '
+                '(rate(hookrelay_delivery_attempt_duration_seconds_bucket{outcome="SUCCEEDED"}[5m])))')
+
+        # When
+        names = observability.promql_metric_names(expr)
+
+        # Then
+        self.assertEqual({'hookrelay_scheduler_loop_last_success_seconds', 'process_start_time_seconds',
+                          'hookrelay_delivery_attempt_duration_seconds_bucket'}, names)
+
+    def test_given_grafana_intervals_when_translated_then_prometheus_can_evaluate(self):
+        # Given
+        expr = 'rate(up[$__rate_interval])'
+
+        # When
+        translated = observability.grafana_to_promql(expr)
+
+        # Then
+        self.assertEqual('rate(up[1m])', translated)
+
+    # ==================== YAML SUBSET TESTS ====================
+
+    def test_given_yaml_subset_when_parsed_then_structures_and_block_scalars_read(self):
+        # Given
+        text = ('# comment\nroot:\n  name: hookrelay  # trailing\n  list:\n    - alpha\n    - "be:ta"\n'
+                '  flow: ["a:1", b]\n  folded: >-\n    one\n    two\n  literal: |\n    x\n      y\n'
+                '  items:\n    - key: 1\n      other: \'it\'\'s\'\n  empty: {}\n')
+
+        # When
+        value = observability.parse_yaml(text)
+
+        # Then
+        self.assertEqual({'root': {'name': 'hookrelay', 'list': ['alpha', 'be:ta'], 'flow': ['a:1', 'b'],
+                                   'folded': 'one two', 'literal': 'x\n  y\n',
+                                   'items': [{'key': 1, 'other': "it's"}], 'empty': {}}}, value)
+
+    def test_given_unsupported_yaml_when_parsed_then_rejected(self):
+        for text in ('a: b: c\n', 'a: {b: 1}\n', 'a:\n\tb: 1\n', 'a: 1\na: 2\n', 'a: [[1]]\n'):
+            with self.subTest(text=text):
+                with self.assertRaises(observability.YamlSubsetError):
+                    observability.parse_yaml(text)
+
+    # ==================== COMPOSE ISOLATION TESTS ====================
+
+    def test_given_resolved_compose_when_isolated_then_names_and_ports_are_disposable(self):
+        # Given
+        config = {
+            'name': 'hookrelay',
+            'networks': {'hookrelay': {'name': 'hookrelay_hookrelay', 'driver': 'bridge'}},
+            'volumes': {'postgres_data': {'name': 'hookrelay_postgres_data'}},
+            'services': {
+                'postgres': {'image': 'postgres', 'ports': [{'target': 5432, 'published': '5432'}]},
+                'backend': {'build': {'context': '.'}, 'ports': [{'target': 8080, 'published': '8080'}]},
+                'prometheus': {'image': 'p', 'profiles': ['observability'],
+                               'ports': [{'target': 9090, 'published': '9091', 'host_ip': '127.0.0.1'}]}}}
+
+        # When
+        isolated = observability.isolate(config, 'hookrelay-review:local',
+                                         {'backend': [8080], 'prometheus': [9090]})
+
+        # Then
+        self.assertNotIn('name', isolated)
+        self.assertEqual({'driver': 'bridge'}, isolated['networks']['hookrelay'])
+        self.assertEqual({}, isolated['volumes']['postgres_data'])
+        self.assertNotIn('ports', isolated['services']['postgres'])
+        self.assertEqual(['127.0.0.1::8080'], isolated['services']['backend']['ports'])
+        self.assertEqual('hookrelay-review:local', isolated['services']['backend']['image'])
+        self.assertNotIn('build', isolated['services']['backend'])
+        self.assertEqual(['127.0.0.1::9090'], isolated['services']['prometheus']['ports'])
+        self.assertNotIn('profiles', isolated['services']['prometheus'])
+        self.assertEqual('hookrelay', config['name'], 'the input is not modified')
+
+    def test_given_published_ports_when_checked_then_private_and_non_loopback_ports_reported(self):
+        # Given
+        config = {'services': {
+            'backend': {'ports': [{'target': 9090, 'published': '9090', 'host_ip': '127.0.0.1'}]},
+            'grafana': {'ports': [{'target': 3000, 'published': '3000', 'host_ip': '0.0.0.0'}]},
+            'alertmanager': {'ports': [{'target': 9093, 'published': '9093', 'host_ip': '127.0.0.1'}]}}}
+
+        # When
+        problems = observability.published_port_problems(config)
+
+        # Then
+        self.assertIn('backend publishes the private management port 9090', problems)
+        self.assertIn('grafana publishes 3000 beyond loopback (0.0.0.0)', problems)
+        self.assertFalse(any(problem.startswith('alertmanager') for problem in problems))
+
+
+if __name__ == '__main__':
+    unittest.main()

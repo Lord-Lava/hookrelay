@@ -71,6 +71,18 @@ jobs:
         run: docker build --progress=plain -t hookrelay-review:local backend
       - name: Verify packaged application in isolated Compose services
         run: python3 scripts/verify-compose.py --image hookrelay-review:local --fanout
+      - name: Validate alert rules, Prometheus and Alertmanager configuration
+        # The images are the digest-pinned references of docker-compose.yml's observability profile.
+        shell: bash
+        run: |
+          prometheus=$(python3 scripts/verify-observability.py --print-image prometheus)
+          alertmanager=$(python3 scripts/verify-observability.py --print-image alertmanager)
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$prometheus" check rules /alerts/hookrelay.rules.yml
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$prometheus" test rules /alerts/tests/hookrelay.rules.test.yml
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/observability/prometheus:/cfg:ro" -v "$PWD/deploy/alerts:/etc/prometheus/alerts:ro" "$prometheus" check config /cfg/prometheus.yml
+          docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/cfg:ro" "$alertmanager" check-config /cfg/alertmanager.yml
+      - name: Verify the observability profile against the packaged application
+        run: python3 scripts/verify-observability.py --image hookrelay-review:local
       - name: Restore Trivy databases
         id: trivy-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
