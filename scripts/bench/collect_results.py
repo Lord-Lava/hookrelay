@@ -57,7 +57,7 @@ FAIRNESS_FIELDS = ('pollsWithCapacity', 'excusedContentionSkips', 'violations',
                    'pollsWithViolationsThatClaimedNothing')
 # Fields of results without runs (the outage drill, outbox lag) that are too large to keep.
 DROPPED_FIELDS = ('environment', 'timeline', 'runs', 'samples', 'configuration', 'summary',
-                  'floor', 'targets', 'findings', 'startedAt', 'finishedAt', 'schemaVersion')
+                  'floor', 'targets', 'startedAt', 'finishedAt', 'schemaVersion')
 
 
 def collect(directory, label, include_plans=False):
@@ -104,7 +104,7 @@ def summarise(full, label=None):
                if isinstance(report, dict) and not name.endswith('-plan')}
     environments = [report['environment'] for report in results.values()
                     if isinstance(report.get('environment'), dict)]
-    return {
+    summary = {
         'schemaVersion': SUMMARY_SCHEMA_VERSION,
         'format': 'summary (full per-benchmark files: the nightly job artifact)',
         'label': label or full.get('label'),
@@ -113,9 +113,14 @@ def summarise(full, label=None):
                     for sha, tracked in sorted(commit_states(environments).items())],
         'machine': machine(environments),
         'targetsStatus': TARGETS_STATUS,
-        'referenceEnvironment': REFERENCE_ENVIRONMENT,
-        'scenarios': {name: scenario(report) for name, report in sorted(results.items())},
     }
+    recorded = full.get('targetsStatus')
+    if recorded and recorded != TARGETS_STATUS:
+        # A recording made before the approval keeps the status it was made under.
+        summary['targetsStatusAtRecording'] = recorded
+    summary['referenceEnvironment'] = REFERENCE_ENVIRONMENT
+    summary['scenarios'] = {name: scenario(report) for name, report in sorted(results.items())}
+    return summary
 
 
 def commit_states(environments):
@@ -187,7 +192,10 @@ def scenario(report):
         summary['floor'] = {key: report['floor'].get(key)
                             for key in ('description', 'comparison', 'limit', 'observed', 'met')}
     if report.get('targets'):
-        summary['targets'] = [target.get('target') for target in report['targets']]
+        summary['targets'] = [{'target': target.get('target'), 'status': target.get('status')}
+                              for target in report['targets']]
+    if report.get('findings'):
+        summary['findings'] = report['findings']
     return summary
 
 

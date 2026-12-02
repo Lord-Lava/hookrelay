@@ -88,7 +88,8 @@ class CollectResultsTest(unittest.TestCase):
         self.assertEqual([run['value'] for run in drain['measuredRuns']], [4.0, 4.1, 4.3])
         self.assertEqual(drain['measuredRuns'][0]['messagesPerSecond'], 2500.0)
         self.assertTrue(drain['floor']['met'])
-        self.assertEqual(drain['targets'], ['>= 500 msg/s'])
+        self.assertEqual(drain['targets'], [{'target': '>= 500 msg/s', 'status': 'APPROVED'}])
+        self.assertNotIn('targetsStatusAtRecording', summary)
         self.assertEqual(drain['configuration'], {'batchSize': 25, 'maxImmediatePolls': 4})
         text = self.out().read_text(encoding='utf-8')
         self.assertNotIn('inputArguments', text)
@@ -107,7 +108,7 @@ class CollectResultsTest(unittest.TestCase):
 
     def test_existing_full_collection_is_converted_to_the_summary(self):
         full = {'schemaVersion': 1, 'label': 'non-reference: old laptop', 'collectedAt': 'then',
-                'commits': ['a' * 40],
+                'commits': ['a' * 40], 'targetsStatus': 'PROPOSED until approved',
                 'results': {'outbox-drain-10k': DRAIN,
                             'drill': {'benchmark': 'drill', 'peakNotPublished': 8994,
                                       'timeline': [{'n': index} for index in range(100)],
@@ -122,6 +123,9 @@ class CollectResultsTest(unittest.TestCase):
         self.assertEqual(sorted(summary['scenarios']), ['drill', 'outbox-drain-10k'])
         self.assertEqual(summary['scenarios']['drill'],
                          {'benchmark': 'drill', 'peakNotPublished': 8994})
+        # The status the recording was made under is kept next to the current one.
+        self.assertEqual(summary['targetsStatusAtRecording'], 'PROPOSED until approved')
+        self.assertIn('APPROVED', summary['targetsStatus'])
 
     def test_summary_of_a_file_that_is_not_a_full_collection_is_refused(self):
         source = self.write('summary.json', {'schemaVersion': 2, 'scenarios': {}},
