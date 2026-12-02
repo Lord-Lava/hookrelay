@@ -17,6 +17,10 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -168,13 +172,13 @@ class HealthGroupsIntegrationTest extends AbstractHookRelayIntegrationTest {
           DATABASE_DEADLINE,
           PROBE_INTERVAL,
           "readiness 503 with PostgreSQL paused",
-          () -> {
-            assertLivenessUp(livenessProbes);
-            return statusOrTimeout("/actuator/health/readiness") == 503;
-          });
+          () -> readinessSamplingLiveness(livenessProbes) == 503);
+      Duration untilNotReady = Duration.ofNanos(System.nanoTime() - pausedAt);
       System.out.printf(
           "R6.2 pause test: readiness 503 %d ms after the pause; %d liveness probes, all 200%n",
-          Duration.ofNanos(System.nanoTime() - pausedAt).toMillis(), livenessProbes.get());
+          untilNotReady.toMillis(), livenessProbes.get());
+      // Liveness was sampled about once a second (half that rate leaves room for slow probes)
+      assertThat(livenessProbes.get()).isGreaterThanOrEqualTo((int) untilNotReady.toSeconds() / 2);
     } finally {
       docker.unpauseContainerCmd(postgres.getContainerId()).exec();
     }
@@ -207,6 +211,35 @@ class HealthGroupsIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
   }
 
+  /**
+   * Sends one readiness probe and, while it is outstanding (it can block until the HTTP timeout
+   * while PostgreSQL is frozen), probes liveness once per {@link #PROBE_INTERVAL}, so liveness is
+   * sampled about once a second throughout the pause rather than once per readiness probe.
+   *
+   * @return the readiness status code, or -1 when readiness did not answer within the HTTP timeout
+   */
+  private int readinessSamplingLiveness(AtomicInteger livenessProbes) {
+    CompletableFuture<HttpResponse<String>> readiness =
+        client.sendAsync(
+            request("/actuator/health/readiness"), HttpResponse.BodyHandlers.ofString());
+    assertLivenessUp(livenessProbes);
+    while (true) {
+      try {
+        return readiness.get(PROBE_INTERVAL.toMillis(), TimeUnit.MILLISECONDS).statusCode();
+      } catch (TimeoutException stillWaiting) {
+        assertLivenessUp(livenessProbes);
+      } catch (ExecutionException failure) {
+        if (failure.getCause() instanceof HttpTimeoutException) {
+          return -1;
+        }
+        throw new AssertionError("readiness probe failed", failure.getCause());
+      } catch (InterruptedException exception) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError("interrupted", exception);
+      }
+    }
+  }
+
   /** The probe's status code, or -1 when the probe did not answer within the HTTP timeout. */
   private int statusOrTimeout(String path) {
     try {
@@ -222,12 +255,14 @@ class HealthGroupsIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   private HttpResponse<String> probe(String path) throws IOException, InterruptedException {
-    HttpRequest request =
-        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + managementPort + path))
-            .timeout(HTTP_TIMEOUT)
-            .GET()
-            .build();
-    return client.send(request, HttpResponse.BodyHandlers.ofString());
+    return client.send(request(path), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpRequest request(String path) {
+    return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + managementPort + path))
+        .timeout(HTTP_TIMEOUT)
+        .GET()
+        .build();
   }
 
   private static Set<String> componentNames(JsonNode body) {

@@ -2745,8 +2745,10 @@ every consumer sets one and counts it as a failure.
 `service.name`, `service.environment` from `HOOKRELAY_ENVIRONMENT` and `service.node.name` from
 `HOSTNAME`, stack traces cut at 8,192 characters with the root cause last); no dependency and no
 `logback-spring.xml`. The `local` profile sets the format empty for human-readable lines and shows
-the MDC and key-value pairs through `logging.pattern.correlation`. Logstash/GELF encoders, a JSON
-encoder dependency and Micrometer Tracing correlation were rejected (no tracing platform, D-11).
+the MDC and key-value pairs through `logging.pattern.correlation`. That property is used purely as
+a pattern slot for `%mdc` and `%kvp` under the `local` profile; it carries no trace or span
+identifiers and enables no tracing. Logstash/GELF encoders, a JSON encoder dependency and
+Micrometer Tracing correlation were rejected (no tracing platform, D-11).
 
 **Correlation identifiers.** `RequestIdFilter` (order `HIGHEST_PRECEDENCE + 5`, before the
 admission filters of ADR-016) accepts a client `X-Request-Id` matching `[A-Za-z0-9._:-]{1,64}`,
