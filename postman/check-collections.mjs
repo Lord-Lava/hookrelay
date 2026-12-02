@@ -12,7 +12,11 @@ for (const name of readdirSync(root).filter(name => name.endsWith('.postman_coll
       requests++;
       const request = item.request;
       const url = typeof request.url === 'string' ? request.url : request.url.raw;
-      assert(url.startsWith('{{base_url}}/'), `${item.name}: unexpected request host`);
+      // The API on base_url; Actuator only on the private management listener (ADR-022).
+      const management = url.startsWith('{{management_url}}/');
+      assert(url.startsWith('{{base_url}}/') || management, `${item.name}: unexpected request host`);
+      if (management) assert(url.startsWith('{{management_url}}/actuator/'), `${item.name}: management requests are Actuator only`);
+      else assert(!url.startsWith('{{base_url}}/actuator'), `${item.name}: Actuator is not served on the API listener`);
       if (request.body?.mode === 'raw') JSON.parse(request.body.raw);
       for (const event of item.event ?? []) {
         new Script(event.script.exec.join('\n'), { filename: `${name}: ${item.name}` });

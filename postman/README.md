@@ -37,7 +37,11 @@ The filenames contain literal `%20` characters. Import these exact files:
 - `HookRelay%20Smoke%20Tests.postman_collection.json`
 - `environments/HookRelay%20Development.postman_environment.json`
 
-Set `base_url`, `api_key`, `project_id` (project A), and `other_api_key` (project B).
+Set `base_url`, `management_url`, `api_key`, `project_id` (project A), and
+`other_api_key` (project B). `management_url` is the backend's private management
+listener (port 9090), where the Health request reads `/actuator/health/readiness`; the
+API listener serves no Actuator path. That port is never published, so set it only
+where the runner can reach it, for example on the test host's private network.
 The API keys must belong to different projects. Both environment files contain only
 placeholders. The file named Production is a template, not permission to run these
 mutating tests against production.
