@@ -11,12 +11,12 @@
 | Java | Eclipse Temurin 25.0.5+8 (LTS) | Current Temurin 25 patch at review date; compile with Java 25 toolchain. |
 | Spring Boot | 4.1.2 | Latest stable at review date. Spring Boot 4.2.0-RC2 is a preview and is not selected for production. |
 | Spring Framework | 7.0.10+ | Managed by the Spring Boot 4.1.2 BOM. Never override independently without a documented security/compatibility reason. |
-| Gradle | 9.9.1 | Latest stable release at review date; includes fixes for three recently disclosed Gradle security issues. |
-| Gradle Wrapper | 9.9.1 `-bin` | Distribution SHA-256 is pinned in `gradle-wrapper.properties`; wrapper JAR checksum is verified by the generation script. |
+| Gradle | 9.9.3 | Boot 4.1.2 supports Gradle 9.x; patch release in the 9.9 line. |
+| Gradle Wrapper | 9.9.3 `-bin` | Distribution SHA-256 is pinned in `gradle-wrapper.properties`; wrapper JAR checksum is verified by the generation script. |
 | Gradle DSL | Kotlin DSL | `build.gradle.kts` and `settings.gradle.kts`. |
 | PostgreSQL | 18.7 | Latest 18.x patch at review date; Docker image `postgres:18.7-alpine`. |
 | PostgreSQL JDBC | 42.7.14 | Latest pgJDBC at review date; version selected through Spring Boot's BOM. |
-| RabbitMQ | 4.4.0 | Latest stable RabbitMQ release at review date; use the official management image for local development. |
+| RabbitMQ | 4.4.1 | Stable 4.4.x RabbitMQ patch release; use the official management image for local development. |
 | Spring AMQP | 4.1.2 line | Boot-managed; do not pin separately. |
 | Flyway | 12.4.0 line | Boot-managed; PostgreSQL support module is a runtime dependency. |
 | Jackson | 3.1.7 line | Boot-managed Jackson 3; core/databind imports use `tools.jackson.*`. Jackson annotations still use `com.fasterxml.jackson.annotation.*`. |
@@ -36,7 +36,7 @@
 
 | Tool | Version | Purpose |
 |---|---:|---|
-| Spotless Gradle plugin | 8.11.0 | Enforce Java formatting in `check`. |
+| Spotless Gradle plugin | 8.12.0 | Enforce Java formatting in `check`. |
 | google-java-format | 2.0.0 | Deterministic Java formatter. Upgraded from 1.37.0 because it is incompatible with the Java 25 toolchain. |
 | Testcontainers | 2.0.5 | Integration test containers for PostgreSQL and RabbitMQ. Managed by the Spring Boot 4.1.2 BOM (`org.testcontainers:testcontainers:2.0.5` in `gradle.lockfile`); not pinned separately. |
 | OWASP Dependency-Check Gradle plugin | 13.0.0 | SCA scan; fail on CVSS >= 7.0 in the configured audit task. |
@@ -48,10 +48,10 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 ## Compatibility checks verified
 
 - Spring Boot 4.1.2 supports Java 17 through 27 and supports Gradle 8.14+ (8.x line) or Gradle 9.x. Gradle 8.13 is below Spring Boot's supported Gradle 8 minimum.
-- Gradle 9.9.1 supports running on Java 25.
-- The Gradle 9.9.1 release notes recommend upgrading to 9.9.1 and list three security fixes included in that patch.
+- Gradle 9.9.3 supports running on Java 25.
+- Gradle 9.9.1 and later include fixes for three disclosed Gradle security issues.
 - PostgreSQL 18.7 was released on 2026-11-12; the official PostgreSQL 18.7 Alpine image tag is available.
-- RabbitMQ 4.4.0 is the latest RabbitMQ stable release at review date.
+- RabbitMQ 4.4.1 is the current RabbitMQ 4.4.x patch release.
 - Next.js 16.4.6 is the current stable release at review date; 16.5 canary builds are previews and are not used.
 
 ## Important reproducibility notes
@@ -65,10 +65,10 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 ## Official references
 
 - [Spring Boot 4.1.2 system requirements](https://docs.spring.io/spring-boot/4.1.2/system-requirements.html)
-- [Gradle 9.9.1 release notes](https://docs.gradle.org/9.9.1/release-notes.html)
-- [Gradle 9.9.1 compatibility matrix](https://docs.gradle.org/9.9.1/userguide/compatibility.html)
+- [Gradle 9.9.3 release notes](https://docs.gradle.org/9.9.3/release-notes.html)
+- [Gradle 9.9.3 compatibility matrix](https://docs.gradle.org/9.9.3/userguide/compatibility.html)
 - [Spring Boot 4.1.2 managed dependency coordinates](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html)
-- [Gradle distribution checksums](https://github.com/gradle/gradle-distributions/releases/tag/v9.9.1)
+- [Gradle distribution checksums](https://github.com/gradle/gradle-distributions/releases/tag/v9.9.3)
 - [Eclipse Temurin 25 releases](https://github.com/adoptium/temurin25-binaries/releases)
 - [PostgreSQL 18.7 release announcement](https://www.postgresql.org/about/news/postgresql-187-1712-1616-1520-1425-and-19-rc-2-released-3442/)
 - [Official PostgreSQL Docker image tags](https://hub.docker.com/_/postgres/tags)

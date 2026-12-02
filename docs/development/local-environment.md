@@ -29,27 +29,27 @@ All Gradle commands below run from `backend/`.
 - Always run `./gradlew` (or `gradlew.bat`). Never run a `gradle` executable from `PATH`: a
   machine-wide Gradle (for example 8.13) is not the project build version, and Spring Boot 4.1.2
   does not support Gradle 8.x.
-- `./gradlew --version` must report Gradle 9.9.1.
+- `./gradlew --version` must report Gradle 9.9.3.
 - `backend/gradle/wrapper/gradle-wrapper.properties` pins the distribution URL and
-  `distributionSha256Sum=d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228`.
+  `distributionSha256Sum=4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b`.
   Never remove or edit the checksum, and never disable `validateDistributionUrl`.
 
 ### Out-of-band Wrapper distribution
 
-If the Wrapper cannot download `gradle-9.9.1-bin.zip` (blocked egress, intercepting proxy):
+If the Wrapper cannot download `gradle-9.9.3-bin.zip` (blocked egress, intercepting proxy):
 
-1. Fetch `gradle-9.9.1-bin.zip` from `https://downloads.gradle.org/distributions/` through any
+1. Fetch `gradle-9.9.3-bin.zip` from `https://downloads.gradle.org/distributions/` through any
    channel you trust.
 2. Verify it before use. The digest must equal the committed `distributionSha256Sum`:
 
    ```bash
-   shasum -a 256 gradle-9.9.1-bin.zip
-   # expected: d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228
+   shasum -a 256 gradle-9.9.3-bin.zip
+   # expected: 4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b
    ```
 
    Discard the file if the digest differs.
 3. Run `./gradlew --version` once so the Wrapper creates its hash-named directory under
-   `~/.gradle/wrapper/dists/gradle-9.9.1-bin/`, then copy the verified zip into that hash-named
+   `~/.gradle/wrapper/dists/gradle-9.9.3-bin/`, then copy the verified zip into that hash-named
    directory and run `./gradlew --version` again. The Wrapper checks the zip against
    `distributionSha256Sum` before unpacking it.
 
@@ -63,7 +63,7 @@ run locally (see [Reporting checks that did not run](#reporting-checks-that-did-
 Engine must be running and reachable by the current user. The tests start these images:
 
 - `postgres:18.7-alpine`
-- `rabbitmq:4.4.0-management`
+- `rabbitmq:4.4.1-management`
 - the Testcontainers Ryuk image (container clean-up)
 
 The test JVM starts **one** PostgreSQL and **one** RabbitMQ container and shares them across all
@@ -159,7 +159,7 @@ The `Verify` workflow runs these steps that are usually unavailable on a worksta
 
 | Check | Why it is CI-only locally |
 |---|---|
-| Wrapper JAR checksum against Gradle's published value | requires fetching `gradle-9.9.1-wrapper.jar.sha256`; often blocked by a proxy |
+| Wrapper JAR checksum against Gradle's published value | requires fetching `gradle-9.9.3-wrapper.jar.sha256`; often blocked by a proxy |
 | `docker build backend` (strict dependency verification inside the image) | the builder downloads Gradle and dependencies without the local proxy CA |
 | Compose smoke test (`scripts/verify-compose.py --image hookrelay-review:local --fanout`) | needs the image built by the previous step |
 | Trivy image and secret scan (`scripts/scan-containers.sh`) | needs the image and the Trivy databases |
