@@ -7,6 +7,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hookrelay.delivery.repository.AbstractDeliveryIntegrationTest;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.concurrency.Races;
 import com.hookrelay.testsupport.time.Poll;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -207,8 +208,9 @@ class ApiKeyAuthServiceIntegrationTest extends AbstractDeliveryIntegrationTest {
     clearWrites();
     ApiKeyAuthService service = service(SAMPLING_SECONDS);
     int waiters = 8;
-    try (ExecutorService executor = Executors.newFixedThreadPool(waiters);
-        Connection holder = source.getConnection()) {
+    ExecutorService executor = Executors.newFixedThreadPool(waiters);
+    List<Future<Optional<ProjectIdentity>>> results = new ArrayList<>();
+    try (Connection holder = source.getConnection()) {
       holder.setAutoCommit(false);
       try (PreparedStatement write =
           holder.prepareStatement("UPDATE api_keys SET last_used_at = now() WHERE id = ?")) {
@@ -217,7 +219,6 @@ class ApiKeyAuthServiceIntegrationTest extends AbstractDeliveryIntegrationTest {
       }
 
       // When: eight authentications pass the lookup and queue on the row lock for their write
-      List<Future<Optional<ProjectIdentity>>> results = new ArrayList<>();
       for (int i = 0; i < waiters; i++) {
         results.add(executor.submit(() -> service.authenticate(key.rawKey())));
       }
@@ -234,6 +235,10 @@ class ApiKeyAuthServiceIntegrationTest extends AbstractDeliveryIntegrationTest {
             .contains(identity(project, key));
       }
       assertThat(writes(key.id())).isEqualTo(1);
+    } finally {
+      // The holder connection is closed first, which releases the row lock; then the waiters are
+      // stopped within a bound instead of ExecutorService.close()'s unbounded wait (PR #26)
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), results);
     }
   }
 
