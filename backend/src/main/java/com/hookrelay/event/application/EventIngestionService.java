@@ -12,10 +12,12 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
@@ -33,6 +35,20 @@ public class EventIngestionService {
       ON CONFLICT (project_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
       RETURNING id, created_at, payload::text AS stored_payload
       """;
+
+  private static final String FIND_BY_IDEMPOTENCY_KEY =
+      """
+      SELECT id, created_at, request_fingerprint
+      FROM events
+      WHERE project_id = ? AND idempotency_key = ?
+      """;
+
+  private static final RowMapper<EventRow> EVENT_ROW =
+      (rs, rowNum) ->
+          new EventRow(
+              rs.getObject("id", UUID.class),
+              rs.getTimestamp("created_at").toInstant(),
+              rs.getString("request_fingerprint").trim());
 
   /** Detail of the 413 for data whose frozen fan-out body would exceed its cap. */
   static final String EXPANDED_BODY_DETAIL =
@@ -67,7 +83,7 @@ public class EventIngestionService {
     validateIdempotencyKey(idempotencyKey);
 
     JsonNode canonicalData = canonicalize(request.data());
-    requireStorableValues(canonicalData);
+    long minimumBodyBytes = requireStorableValues(canonicalData);
     String payloadJson = writeJson(canonicalData);
     if (payloadJson.getBytes(StandardCharsets.UTF_8).length > maxPayloadBytes) {
       throw new PayloadTooLargeException(
@@ -75,6 +91,14 @@ public class EventIngestionService {
     }
 
     String fingerprint = ApiKeyAuthService.sha256(request.eventType() + "\n" + payloadJson);
+    if (minimumBodyBytes > FanoutBodyCodec.MAX_BODY_BYTES) {
+      // The numbers alone would exceed the frozen body's cap: refuse before the INSERT, so
+      // PostgreSQL never renders, and this request never reads back, the expanded payload. An
+      // idempotent replay is still answered from the stored event (it was accepted earlier).
+      return findExistingIfAny(projectId, idempotencyKey)
+          .map(existing -> replayOf(existing, fingerprint))
+          .orElseThrow(() -> new PayloadTooLargeException(EXPANDED_BODY_DETAIL));
+    }
     UUID eventId = UUID.randomUUID();
     List<InsertedEvent> inserted =
         jdbcTemplate.query(
@@ -92,11 +116,7 @@ public class EventIngestionService {
             fingerprint);
 
     if (inserted.isEmpty()) {
-      EventRow existing = findExisting(projectId, idempotencyKey);
-      if (!constantTimeEquals(existing.fingerprint(), fingerprint)) {
-        throw new IdempotencyConflictException();
-      }
-      return new AcceptedEvent(existing.id(), existing.createdAt(), true);
+      return replayOf(findExisting(projectId, idempotencyKey), fingerprint);
     }
 
     InsertedEvent created = inserted.getFirst();
@@ -117,25 +137,33 @@ public class EventIngestionService {
     return new AcceptedEvent(created.id(), created.createdAt(), false);
   }
 
+  /** The stored event's answer to a repeat with {@code fingerprint}: a replay, or 409. */
+  private AcceptedEvent replayOf(EventRow existing, String fingerprint) {
+    if (!constantTimeEquals(existing.fingerprint(), fingerprint)) {
+      throw new IdempotencyConflictException();
+    }
+    return new AcceptedEvent(existing.id(), existing.createdAt(), true);
+  }
+
   private EventRow findExisting(UUID projectId, String idempotencyKey) {
     try {
       return jdbcTemplate.queryForObject(
-          """
-          SELECT id, created_at, request_fingerprint
-          FROM events
-          WHERE project_id = ? AND idempotency_key = ?
-          """,
-          (rs, rowNum) ->
-              new EventRow(
-                  rs.getObject("id", UUID.class),
-                  rs.getTimestamp("created_at").toInstant(),
-                  rs.getString("request_fingerprint").trim()),
-          projectId,
-          idempotencyKey);
+          FIND_BY_IDEMPOTENCY_KEY, EVENT_ROW, projectId, idempotencyKey);
     } catch (EmptyResultDataAccessException exception) {
       throw new IllegalStateException(
           "Idempotency conflict was reported but the original event was not found", exception);
     }
+  }
+
+  /** The event stored under {@code idempotencyKey}, if the request has a key and one exists. */
+  private Optional<EventRow> findExistingIfAny(UUID projectId, String idempotencyKey) {
+    if (idempotencyKey == null) {
+      return Optional.empty();
+    }
+    return jdbcTemplate
+        .query(FIND_BY_IDEMPOTENCY_KEY, EVENT_ROW, projectId, idempotencyKey)
+        .stream()
+        .findFirst();
   }
 
   /**
@@ -215,22 +243,74 @@ public class EventIngestionService {
    *       out, and one beyond {@code numeric}'s range (131,072 integer or 16,383 fraction digits)
    *       could not even be stored.
    * </ul>
+   *
+   * @return a lower bound of the bytes the decimal numbers of {@code node} take in the frozen
+   *     fan-out body ({@link #minimumBodyBytes}), summed in the same walk; O(input), and nothing
+   *     proportional to the expansion is built
    */
-  private void requireStorableValues(JsonNode node) {
+  private long requireStorableValues(JsonNode node) {
+    long minimumBodyBytes = 0;
     if (node.isString()) {
       requireNoNullByte(node.asString());
     } else if (node.isBigDecimal()) {
-      if (plainDigits(node.decimalValue()) > maxNumberDigits) {
+      BigDecimal value = node.decimalValue();
+      if (plainDigits(value) > maxNumberDigits) {
         throw new InvalidRequestException(numberDetail);
       }
+      minimumBodyBytes = minimumBodyBytes(value);
     } else if (node.isObject()) {
       for (Map.Entry<String, JsonNode> property : node.properties()) {
         requireNoNullByte(property.getKey());
-        requireStorableValues(property.getValue());
+        minimumBodyBytes += requireStorableValues(property.getValue());
       }
     } else if (node.isArray()) {
-      node.forEach(this::requireStorableValues);
+      for (JsonNode element : node) {
+        minimumBodyBytes += requireStorableValues(element);
+      }
     }
+    return minimumBodyBytes;
+  }
+
+  /**
+   * A lower bound of the bytes {@code value} takes in the frozen fan-out body, computed from
+   * precision and scale only. The body is encoded from PostgreSQL's rendering: {@code numeric}
+   * keeps the display scale {@code max(0, scale)} and prints plain notation, which the mapper reads
+   * back as the same value and scale and writes with {@code BigDecimal.toString()}. That is plain
+   * notation unless the adjusted exponent is below -6, where it is the exponent form. The plain
+   * length is the sign, the integer digits (at least the one {@code 0}), and the decimal point with
+   * the scale's fraction digits; below -6 the bound is the shorter of the plain and the exponent
+   * form, so it stays a lower bound whichever form is written. The sum over all numbers can
+   * therefore exceed the cap only when the exact check after the INSERT would refuse the body too.
+   */
+  static long minimumBodyBytes(BigDecimal value) {
+    boolean zero = value.signum() == 0;
+    long sign = value.signum() < 0 ? 1 : 0;
+    long precision = value.precision();
+    long scale = value.scale();
+    long displayScale = Math.max(0, scale);
+    long integerDigits = zero ? 1 : Math.max(1, precision - scale);
+    long plain = sign + integerDigits + (displayScale > 0 ? 1 + displayScale : 0);
+    long adjustedExponent = zero ? -displayScale : precision - 1 - scale;
+    if (adjustedExponent >= -6) {
+      return plain;
+    }
+    // Here scale > 0, so the written unscaled value has the literal's precision (1 for zero)
+    long mantissaDigits = zero ? 1 : precision;
+    long exponential =
+        sign
+            + mantissaDigits
+            + (mantissaDigits > 1 ? 1 : 0)
+            + 2 // "E-"
+            + decimalDigits(-adjustedExponent);
+    return Math.min(plain, exponential);
+  }
+
+  private static long decimalDigits(long positive) {
+    long digits = 1;
+    for (long rest = positive; rest >= 10; rest /= 10) {
+      digits++;
+    }
+    return digits;
   }
 
   /**

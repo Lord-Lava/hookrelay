@@ -412,6 +412,83 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
+  void givenNumbersJustUnderBodyCap_whenAccept_thenAcceptedWithBodyWithinCap() {
+    // Given: 269 copies of 1e999: at least 269,000 body bytes, and 269,000 digits plus the
+    // envelope in fact, under the 270,336-byte cap
+    CreateEventRequest request = numbers(269);
+
+    // When
+    EventIngestionService.AcceptedEvent accepted =
+        eventIngestionService.accept(projectId, request, "idem-under-cap");
+
+    // Then: the lower bound did not refuse an acceptable body
+    byte[] body = fanOut(accepted.eventId());
+    assertThat(body.length).isGreaterThan(269_000).isLessThanOrEqualTo(270_336);
+  }
+
+  @Test
+  void givenBoundUnderCapButBodyOver_whenAccept_thenExactCheckAfterInsertRefusesAndRollsBack() {
+    // Given: 270 copies of 1e999: the lower bound (270,000) is within the cap, the real body with
+    // its envelope and separators is not
+    CreateEventRequest request = numbers(270);
+
+    // When / Then: the exact rendered-size check after the INSERT is still the authority
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, "idem-over-cap"))
+        .isInstanceOf(PayloadTooLargeException.class)
+        .hasMessage(EventIngestionService.EXPANDED_BODY_DETAIL);
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenNumbersAloneBeyondBodyCap_whenAccept_thenRefusedAndNothingPersisted() {
+    // Given: 30,000 copies of 1e999, about 210 KB of JSON (under the 256 KiB data limit) that
+    // PostgreSQL would render as about 30 MB of digits
+    CreateEventRequest request = numbers(30_000);
+
+    // When / Then: the same 413, before PostgreSQL renders anything
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, null))
+        .isInstanceOf(PayloadTooLargeException.class)
+        .hasMessage(EventIngestionService.EXPANDED_BODY_DETAIL);
+    assertNothingPersisted();
+  }
+
+  @ParameterizedTest(name = "{displayName} [{0}]")
+  @ValueSource(
+      strings = {
+        "1e999",
+        "-1e999",
+        "1.5e3",
+        "1.50",
+        "-12.50",
+        "0.0015",
+        "1e-6",
+        "1e-7",
+        "1.0E-7",
+        "1.23e-10",
+        "-1e-9",
+        "1e-1000",
+        "1.5e-999",
+        "0e5",
+        "0.000",
+        "-0.0",
+        "123.456e-2"
+      })
+  void givenLiteral_whenStoredAndFannedOut_thenMinimumBodyBytesNeverAboveTheWrittenNumber(
+      String literal) {
+    // Given: PostgreSQL's own rendering, read back and written into the frozen body
+    UUID event = eventIngestionService.accept(projectId, amount(literal), null).eventId();
+    String body = new String(fanOut(event), StandardCharsets.UTF_8);
+    String prefix = "\"data\":{\"amount\":";
+    String written = body.substring(body.indexOf(prefix) + prefix.length(), body.length() - 2);
+
+    // When
+    long bound = EventIngestionService.minimumBodyBytes(new BigDecimal(literal));
+
+    // Then: a lower bound, and exact for these literals
+    assertThat(bound).isEqualTo(written.length());
+  }
+
+  @Test
   void
       givenPayloadNearIngestionCapWithoutNumericExpansion_whenAccept_thenAcceptedAndFanoutBodyWithinCap() {
     // Given: a 262,000-byte string value, close to the 262,144-byte data limit
@@ -578,6 +655,14 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
     // Then: BigDecimal.toString() of both literals is the same, so is the fingerprint
     assertThat(repeat.replayed()).isTrue();
     assertThat(repeat.eventId()).isEqualTo(original);
+  }
+
+  /** {@code {"n":[1e999,...]}} with {@code copies} numbers. */
+  private CreateEventRequest numbers(int copies) {
+    return new CreateEventRequest(
+        "payment.succeeded",
+        objectMapper.readTree(
+            "{\"n\":[" + String.join(",", Collections.nCopies(copies, "1e999")) + "]}"));
   }
 
   private CreateEventRequest amount(String literal) {
