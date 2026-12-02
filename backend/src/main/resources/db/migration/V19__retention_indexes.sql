@@ -21,6 +21,18 @@
 -- 5.5 ms with both. The cost grows with the deliveries table, so a 500-row purge batch would soon
 -- hit its 10 s statement timeout.
 --
+-- idx_deliveries_endpoint carries status as its second key column. A lookup by endpoint_id alone
+-- (the foreign-key checks, rule R4's probe) reads it by its first column. A lookup of an endpoint's
+-- non-terminal deliveries that the planner sends to this index still reads only those rows through
+-- its index condition, never the endpoint's whole delivery history. With endpoint_id as its only
+-- column, the planner moved endpoint reconciliation (DeliveryStore.RECONCILE_STALE_DESTINATIONS,
+-- remediation step R4.2b) from idx_deliveries_endpoint_active to this index, which then read every
+-- delivery of each changed endpoint and filtered out the terminal ones (75 of 100 per endpoint in
+-- DeliveryHousekeepingPlanIntegrationTest, custom and generic plans); with status as the second
+-- column the planner keeps idx_deliveries_endpoint_active. The foreign-key checks cost the same
+-- with both shapes (remediation step R5.R, scratch PostgreSQL 18.7, 440,000 deliveries: deleting
+-- 50 unreferenced endpoints took 1.47 s without the index and 6.3 to 6.7 ms with either shape).
+--
 -- Locks taken. Each CREATE INDEX is an ordinary transactional build. It holds a SHARE lock on its
 -- table (outbox_messages, events, endpoints, endpoint_subscriptions, deliveries) until this
 -- migration commits: reads continue, but every INSERT, UPDATE and DELETE on those tables waits, so
@@ -62,9 +74,9 @@ CREATE INDEX IF NOT EXISTS idx_subscriptions_deleted
     WHERE deleted_at IS NOT NULL;
 
 -- Rule R4: the referential checks of deliveries.endpoint_id when an endpoint row is deleted, and
--- the rule's own "no delivery references this endpoint" predicate.
+-- the rule's own "no delivery references this endpoint" predicate. status second: see above.
 CREATE INDEX IF NOT EXISTS idx_deliveries_endpoint
-    ON deliveries (endpoint_id);
+    ON deliveries (endpoint_id, status);
 
 -- Rule R4: the endpoint's subscriptions, deleted explicitly before the endpoint, and the cascade
 -- check of endpoint_subscriptions.endpoint_id.

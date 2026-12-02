@@ -2107,9 +2107,17 @@ Phase 3 plan had decided a 30-day retention without implementing it.
    `endpoint_subscriptions.endpoint_id`; no index covered either column for all rows, so each was a
    sequential scan. On scratch PostgreSQL 18.7 with 400,000 deliveries and 55,000 subscriptions,
    deleting 50 unreferenced endpoints took 1,117 to 1,189 ms without indexes and 5.5 to 6.6 ms with
-   `idx_deliveries_endpoint (endpoint_id)` and `idx_subscriptions_endpoint (endpoint_id)`. They
-   also serve R4's "no delivery references the endpoint" probe. Every delivery insert maintains one
-   more index; R5.4 benchmarks the cost.
+   `idx_deliveries_endpoint` and `idx_subscriptions_endpoint (endpoint_id)`. They also serve R4's
+   "no delivery references the endpoint" probe. Every delivery insert maintains one more index;
+   R5.4 benchmarks the cost. `idx_deliveries_endpoint` is `(endpoint_id, status)`, not
+   `(endpoint_id)` (remediation step R5.R): with `endpoint_id` alone the planner moved endpoint
+   reconciliation (`RECONCILE_STALE_DESTINATIONS`, R4.2b) off `idx_deliveries_endpoint_active`
+   onto this index, which read every delivery of each changed endpoint and filtered out the
+   terminal ones, and `DeliveryHousekeepingPlanIntegrationTest` failed. With `status` as the second
+   key column the planner keeps `idx_deliveries_endpoint_active`, and a lookup of an endpoint's
+   non-terminal deliveries that does choose this index still reads only those rows through its
+   index condition. The foreign-key checks read the first column and cost the same with both
+   shapes (440,000 deliveries: 1.47 s without the index, 6.3 to 6.7 ms with either).
 6. **Blocked rows are counted, never deleted.** After the rules, two bounded samples look at the
    oldest `batch-size` rows past their age: PUBLISHED outbox rows without a fan-out, and events
    with their block reason. After a complete purge those rows are exactly the ones kept. The

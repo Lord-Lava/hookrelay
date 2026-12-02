@@ -1140,7 +1140,8 @@ class SchemaUpgradeIntegrationTest {
                     .endsWith("WHERE (deleted_at IS NOT NULL)"))
         .hasEntrySatisfying(
             "idx_deliveries_endpoint",
-            def -> assertThat(def).endsWith("ON public.deliveries USING btree (endpoint_id)"))
+            def ->
+                assertThat(def).endsWith("ON public.deliveries USING btree (endpoint_id, status)"))
         .hasEntrySatisfying(
             "idx_subscriptions_endpoint",
             def ->
