@@ -17,11 +17,13 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -229,13 +231,14 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     String unbound = "events.unbound." + UUID.randomUUID();
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     OutboxPublisher publisher = publisher(rabbitTemplate, outboxProperties, registry, unbound);
+    OffsetDateTime beforePoll = databaseNow();
 
     // When
     int published = publisher.publishPendingMessages();
 
     // Then: every row is back to PENDING with a later retry time and the bounded reason
     assertThat(published).isZero();
-    assertReleased(rows, "unroutable_return");
+    assertReleased(rows, "unroutable_return", beforePoll);
     assertThat(failures(registry, "unroutable_return")).isEqualTo(3.0);
     // Then: one line per row with the broker's reply, never the payload; the first at WARN, the
     // others of the same reason at DEBUG (finding F5)
@@ -276,6 +279,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
 
     try {
       // When
+      OffsetDateTime beforePoll = databaseNow();
       int published = publisher.publishPendingMessages();
 
       // Then: the broker accepted one message and nacked the two others
@@ -289,7 +293,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
               "SELECT id FROM outbox_messages WHERE status = 'PENDING' AND last_error = 'negative_confirm'",
               UUID.class);
       assertThat(nacked).hasSize(2);
-      assertReleased(nacked, "negative_confirm");
+      assertReleased(nacked, "negative_confirm", beforePoll);
       assertThat(rows).containsAll(nacked);
       assertThat(failures(registry, "negative_confirm")).isEqualTo(2.0);
       assertThat(warnings()).hasSize(1);
@@ -330,6 +334,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
 
     try {
       // When
+      OffsetDateTime beforePoll = databaseNow();
       long started = System.nanoTime();
       int published = publisher.publishPendingMessages();
       Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
@@ -338,7 +343,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
       assertThat(published).isZero();
       assertThat(elapsed).isLessThan(Duration.ofSeconds(1 + 5 + 2));
       // Then: exactly one batch (the 25 earliest due rows) was claimed and released
-      assertReleased(rows.subList(0, 25), "send_failed");
+      assertReleased(rows.subList(0, 25), "send_failed", beforePoll);
       assertThat(
               jdbcTemplate.queryForObject(
                   """
@@ -375,11 +380,15 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   @Test
   void
       givenBacklogOfThreePolls_whenOneScheduledRound_thenEveryRowPublishedWithoutWaitingForThePollInterval() {
-    // Given: 1,200 due rows; the production defaults (25 x 20 = 500 rows per poll)
+    // Given: 1,200 due rows; the production defaults (25 x 20 = 500 rows per poll); a frozen
+    // round clock, so no poll counts as slow however loaded the host is (the slow-poll stop is
+    // covered by OutboxPublisherTest, which advances the clock explicitly)
     Set<UUID> outboxIds = new HashSet<>(insertDueRows(1_200, "{\"seed\":\"round\"}"));
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    long frozenNanos = System.nanoTime();
     OutboxPublisher publisher =
-        publisher(rabbitTemplate, OutboxProperties.defaults(), registry, ROUTING_KEY);
+        publisher(
+            rabbitTemplate, OutboxProperties.defaults(), registry, ROUTING_KEY, () -> frozenNanos);
 
     // When: what the scheduler runs once, before it rests poll-interval
     publisher.scheduledPublish();
@@ -439,32 +448,35 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     DockerClient docker = DockerClientFactory.instance().client();
 
     double ageDuringOutage;
-    docker.pauseContainerCmd(broker.getContainerId()).exec();
+    // Destroy the factory whichever phase fails; resume the broker before that
     try {
-      // When: one poll during the outage, then a backlog sample
-      int published = publisher.publishPendingMessages();
-      publisher.sampleBacklog();
-      ageDuringOutage = registry.get(OutboxPublisher.OLDEST_UNPUBLISHED_AGE_METRIC).gauge().value();
+      OffsetDateTime beforePoll = databaseNow();
+      docker.pauseContainerCmd(broker.getContainerId()).exec();
+      try {
+        // When: one poll during the outage, then a backlog sample
+        int published = publisher.publishPendingMessages();
+        publisher.sampleBacklog();
+        ageDuringOutage =
+            registry.get(OutboxPublisher.OLDEST_UNPUBLISHED_AGE_METRIC).gauge().value();
 
-      // Then: nothing was published, every row is waiting for its retry, the age is measured from
-      // creation (an age from available_at would read 0 now: every row's retry lies ahead)
-      assertThat(published).isZero();
-      assertReleased(rows, "send_failed");
-      assertThat(ageDuringOutage).isGreaterThanOrEqualTo(600.0);
-      assertThat(gaugeValue(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isEqualTo(25.0);
-      // Then: every failure counted, one WARN line for the 25, the others at DEBUG
-      assertThat(failures(registry, "send_failed")).isEqualTo(25.0);
-      assertThat(warnings())
-          .singleElement()
-          .asString()
-          .contains("reason=send_failed")
-          .endsWith("sameReasonNotLoggedAtWarn=0");
-      assertThat(failureLines()).hasSize(25);
-    } finally {
-      docker.unpauseContainerCmd(broker.getContainerId()).exec();
-    }
+        // Then: nothing was published, every row is waiting for its retry, the age is measured
+        // from creation (an age from available_at would read 0 now: every row's retry lies ahead)
+        assertThat(published).isZero();
+        assertReleased(rows, "send_failed", beforePoll);
+        assertThat(ageDuringOutage).isGreaterThanOrEqualTo(600.0);
+        assertThat(gaugeValue(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isEqualTo(25.0);
+        // Then: every failure counted, one WARN line for the 25, the others at DEBUG
+        assertThat(failures(registry, "send_failed")).isEqualTo(25.0);
+        assertThat(warnings())
+            .singleElement()
+            .asString()
+            .contains("reason=send_failed")
+            .endsWith("sameReasonNotLoggedAtWarn=0");
+        assertThat(failureLines()).hasSize(25);
+      } finally {
+        docker.unpauseContainerCmd(broker.getContainerId()).exec();
+      }
 
-    try {
       // When: the broker is back; the publisher polls until the rows' backoff has passed
       await()
           .atMost(Duration.ofSeconds(30))
@@ -505,6 +517,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
         .containsExactly(outboxId);
 
     // When
+    OffsetDateTime beforeRelease = databaseNow();
     boolean foreignRelease =
         outboxStore.releaseForRetry(outboxId, "another-owner", 60, PublishFailure.CONFIRM_TIMEOUT);
     boolean released =
@@ -517,9 +530,11 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
         jdbcTemplate.queryForMap(
             """
             SELECT status, last_error, locked_by,
-              available_at >= now() + interval '59 seconds' AS delayed
+              available_at >= ?::timestamptz + interval '60 seconds'
+                AND available_at <= now() + interval '60 seconds' AS delayed
             FROM outbox_messages WHERE id = ?
             """,
+            beforeRelease,
             outboxId);
     assertThat(row)
         .containsEntry("status", "PENDING")
@@ -613,6 +628,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
       List<UUID> rows = insertDueRows(3, "{\"seed\":\"bounded\"}");
 
       // When
+      OffsetDateTime beforePoll = databaseNow();
       int published = outboxPublisher.publishPendingMessages();
 
       // Then: the broker took the first row and nacked the two others, which wait in PostgreSQL
@@ -621,7 +637,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
               jdbcTemplate.queryForList(
                   "SELECT id FROM outbox_messages WHERE status = 'PUBLISHED'", UUID.class))
           .containsExactly(rows.getFirst());
-      assertReleased(rows.subList(1, 3), "negative_confirm");
+      assertReleased(rows.subList(1, 3), "negative_confirm", beforePoll);
       assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1);
 
       // When: the policy is cleared, the next polls publish the two rows after their backoff
@@ -681,6 +697,22 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     return new OutboxPublisher(outboxStore, template, properties, registry, EXCHANGE, routingKey);
   }
 
+  /** As {@link #publisher}, with {@code nanoTime} as the round's monotonic clock. */
+  private OutboxPublisher publisher(
+      RabbitTemplate template,
+      OutboxProperties properties,
+      SimpleMeterRegistry registry,
+      String routingKey,
+      LongSupplier nanoTime) {
+    return new OutboxPublisher(
+        outboxStore, template, properties, registry, EXCHANGE, routingKey, nanoTime);
+  }
+
+  /** The database clock, as the fixed reference a later release's {@code now()} cannot precede. */
+  private OffsetDateTime databaseNow() {
+    return jdbcTemplate.queryForObject("SELECT now()", OffsetDateTime.class);
+  }
+
   private UUID insertOutboxMessage(UUID aggregateId, String payload) {
     UUID id = UUID.randomUUID();
     jdbcTemplate.update(
@@ -731,16 +763,23 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
   }
 
-  /** Each row is PENDING, unleased, attempted once, due later, with {@code reason}. */
-  private void assertReleased(List<UUID> ids, String reason) {
+  /**
+   * Each row is PENDING, unleased, attempted once, with {@code reason}, and due one first-attempt
+   * backoff (1 s, no jitter) after its release. The release ran after {@code releasedNotBefore} and
+   * before this query, so {@code available_at} lies in [{@code releasedNotBefore} + 1 s, {@code
+   * now()} + 1 s] however long the poll or the assertions took.
+   */
+  private void assertReleased(List<UUID> ids, String reason, OffsetDateTime releasedNotBefore) {
     for (UUID id : ids) {
       assertThat(
               jdbcTemplate.queryForMap(
                   """
                   SELECT status, last_error, locked_by, locked_until, publish_attempts,
-                    available_at > now() AS delayed
+                    available_at >= ?::timestamptz + interval '1 second'
+                      AND available_at <= now() + interval '1 second' AS delayed
                   FROM outbox_messages WHERE id = ?
                   """,
+                  releasedNotBefore,
                   id))
           .as("outbox row %s", id)
           .containsEntry("status", "PENDING")

@@ -325,12 +325,20 @@ class OutboxStoreIntegrationTest {
 
   @Test
   void givenExpiredAndLiveLeases_whenRecoverExpiredLeases_thenOnlyExpiredRowsReturnToPending() {
-    // Given: one lease expired a minute ago, one still running
+    // Given: one lease expired a minute ago, one running for another hour (both set explicitly, so
+    // a stall between claim and recovery cannot expire the live one)
     List<UUID> rows = seedDuePending(2);
-    store.claimBatch("owner-a", LEASE_SECONDS, BATCH);
+    assertThat(store.claimBatch("owner-a", LEASE_SECONDS, BATCH)).hasSize(2);
     jdbc.update(
-        "UPDATE outbox_messages SET locked_until = now() - interval '1 minute' WHERE id = ?",
-        rows.getFirst());
+        """
+        UPDATE outbox_messages
+        SET locked_until = CASE WHEN id = ? THEN now() - interval '1 minute'
+                                ELSE now() + interval '1 hour' END
+        WHERE id IN (?, ?)
+        """,
+        rows.getFirst(),
+        rows.getFirst(),
+        rows.getLast());
 
     // When
     int recovered = store.recoverExpiredLeases(BATCH);

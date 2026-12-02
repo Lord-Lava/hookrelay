@@ -94,9 +94,10 @@ class OutboxPublisherTest {
 
   @Test
   void givenConfirmNeverCompletes_whenPublishBatch_thenReleasedWithConfirmTimeoutWithinDeadline() {
-    // Given: sends that never receive a confirm, and a 1 s confirm deadline
+    // Given: eight sends that never receive a confirm, and a 1 s confirm deadline; a wait of the
+    // full deadline per row would take 8 s, far beyond the upper bound below
     OutboxPublisher publisher = publisher(25, 1);
-    List<OutboxMessage> rows = rows(2);
+    List<OutboxMessage> rows = rows(8);
     when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
     runCallbacksOnTemplate();
     when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
@@ -109,14 +110,14 @@ class OutboxPublisherTest {
     // Then: one wait of about the deadline for the whole batch, every row released as timed out
     assertThat(published).isZero();
     assertThat(elapsed).isBetween(Duration.ofMillis(950), Duration.ofMillis(2500));
-    verify(rabbitTemplate, times(2))
+    verify(rabbitTemplate, times(8))
         .send(eq(EXCHANGE), eq(ROUTING_KEY), any(Message.class), any(CorrelationData.class));
     for (OutboxMessage row : rows) {
       verify(store)
           .releaseForRetry(
               eq(row.id()), anyString(), anyLong(), eq(PublishFailure.CONFIRM_TIMEOUT));
     }
-    assertThat(failures("confirm_timeout")).isEqualTo(2.0);
+    assertThat(failures("confirm_timeout")).isEqualTo(8.0);
     // Then: a batch that published nothing ends the poll
     verify(store, times(1)).claimBatch(anyString(), anyInt(), anyInt());
   }
