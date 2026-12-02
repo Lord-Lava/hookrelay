@@ -93,7 +93,7 @@ and a base unit is appended to gauges that declare one. Every series also carrie
 
 | Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
 |---|---|---|---|---|---|
-| `hookrelay.events.ingested` | `hookrelay_events_ingested_total` | counter | `outcome` = `created`, `duplicate`, `conflict` | `EventIngestionService.accept`, after the transaction completed (created and duplicate after the commit, conflict after the rollback) | ingest rate, idempotency conflicts |
+| `hookrelay.events.ingested` | `hookrelay_events_ingested_total` | counter | `outcome` = `created`, `duplicate`, `conflict` | `EventIngestionService.accept`, after the transaction completed (created and duplicate after the commit, conflict after the rollback); a repeat answered by a pre-insert size bound counts once as duplicate or conflict; 400 and 413 answers (the data limit, the pre-insert frozen-body bounds, the exact check after the INSERT) count no outcome and show in `http.server.requests` | ingest rate, idempotency conflicts |
 | `hookrelay.auth.requests` | `hookrelay_auth_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `rate_limited`, `unavailable` | `ApiKeyAuthenticationFilter` (401, 429 and 503 answers; 400 path rejections are not counted) | credential stuffing, quota pressure, database unavailability at admission |
 | `hookrelay.auth.last_used_write_failures` | `hookrelay_auth_last_used_write_failures_total` | counter | none | `ApiKeyAuthService` (remediation step R5.3) | an unwritable `api_keys` table |
 

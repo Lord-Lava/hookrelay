@@ -14,6 +14,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hookrelay.common.logging.LogContext;
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
@@ -54,6 +56,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.MDC;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 
@@ -730,6 +733,35 @@ class DeliveryDispatcherTest {
     assertThat(loopFailures("dispatch")).isEqualTo(1.0);
     assertThat(loopLastSuccess("dispatch")).isZero();
     assertThat(counter("hookrelay.dispatcher.claimed")).isZero();
+  }
+
+  @Test
+  void givenRegisteredDispatchRound_whenRun_thenDispatchLoopTickRecordedWithLoopInMdc() {
+    // Given: the task configureTasks registers (PR #32 X1) on a started dispatcher, whose claim
+    // records the MDC it runs under
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    ScheduledTaskRegistrar registrar = new ScheduledTaskRegistrar();
+    dispatcher.configureTasks(registrar);
+    registrar.setObservationRegistry(ObservationRegistry.NOOP);
+    Runnable round = registrar.getFixedDelayTaskList().getFirst().getRunnable();
+    List<String> loopDuringClaim = new ArrayList<>();
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM))
+        .thenAnswer(invocation -> {
+          loopDuringClaim.add(MDC.get(LogContext.LOOP));
+          return claimed(2);
+        });
+
+    // When: the scheduler runs the round (the first round after start does not wait)
+    round.run();
+
+    // Then: the round is one tick of the dispatch loop's meters, logged under loop=dispatch, and
+    // the scheduler thread's MDC is restored afterwards
+    assertThat(loopDuringClaim).containsExactly(HookRelayMeters.LOOP_DISPATCH);
+    assertThat(MDC.get(LogContext.LOOP)).isNull();
+    assertThat(loopTicks("dispatch")).isEqualTo(1);
+    assertThat(loopFailures("dispatch")).isZero();
+    assertThat(loopLastSuccess("dispatch")).isPositive();
+    assertThat(counter("hookrelay.dispatcher.claimed")).isEqualTo(2.0);
   }
 
   @Test

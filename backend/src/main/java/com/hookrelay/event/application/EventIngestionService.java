@@ -39,7 +39,10 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Every answer is counted in {@code hookrelay.events.ingested{outcome}} (ADR-022) once the
  * transaction has completed: {@code created} and {@code duplicate} after the commit, so a rolled
  * back insert is never counted as accepted, and {@code conflict} after the rollback that the 409
- * causes. Validation failures are client errors of the HTTP layer and are not counted here.
+ * causes. Validation failures are client errors of the HTTP layer and are not counted here; that
+ * includes every 413 (the configured data limit, the pre-insert frozen-body bounds and the exact
+ * check after the INSERT). A repeat that a pre-insert bound answers from the stored event is
+ * counted once, as {@code duplicate} or {@code conflict}, like any other repeat.
  *
  * <p>Logs (ADR-022): an INFO {@code Event accepted} line after each commit and an INFO {@code
  * Idempotency conflict} line before a 409, with identifiers and sizes as key-value pairs only.
