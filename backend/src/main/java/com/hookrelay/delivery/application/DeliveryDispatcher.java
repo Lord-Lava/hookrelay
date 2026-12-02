@@ -3,8 +3,10 @@ package com.hookrelay.delivery.application;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.repository.DeliveryStore;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -24,7 +26,9 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.annotation.SchedulingConfigurer;
 import org.springframework.scheduling.config.ScheduledTaskRegistrar;
+import org.springframework.scheduling.support.ScheduledMethodRunnable;
 import org.springframework.stereotype.Component;
+import org.springframework.util.ReflectionUtils;
 
 /**
  * Claims due deliveries and hands them to the bounded delivery worker pool (ADR-017).
@@ -175,10 +179,22 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
    * {@code @Scheduled} so the delay is the record's value, including its default for an omitted
    * setting (25 ms, or {@code pollingInterval} when that is shorter), which a property placeholder
    * cannot compute.
+   *
+   * <p>The task is the {@link ScheduledMethodRunnable} that {@code @Scheduled} would have created,
+   * with the registrar's observation registry read at run time (as {@code
+   * ScheduledAnnotationBeanPostProcessor} does), so the round keeps Spring Boot's {@code
+   * tasks.scheduled.execution} observation and is listed as {@code
+   * DeliveryDispatcher.dispatchRound} by the {@code scheduledtasks} endpoint, whichever configurer
+   * sets the registry first.
    */
   @Override
   public void configureTasks(ScheduledTaskRegistrar registrar) {
-    registrar.addFixedDelayTask(this::dispatchRound, properties.minClaimInterval());
+    Method round =
+        Objects.requireNonNull(
+            ReflectionUtils.findMethod(DeliveryDispatcher.class, "dispatchRound"));
+    registrar.addFixedDelayTask(
+        new ScheduledMethodRunnable(this, round, null, registrar::getObservationRegistry),
+        properties.minClaimInterval());
   }
 
   /**

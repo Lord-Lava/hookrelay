@@ -17,6 +17,9 @@ import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
+import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -407,6 +410,41 @@ class DeliveryDispatcherTest {
           assertThat(task.getIntervalDuration()).isEqualTo(expectedDelay);
           assertThat(task.getInitialDelayDuration()).isZero();
         });
+  }
+
+  @Test
+  void givenObservationRegistry_whenRegisteredDispatchRoundRuns_thenObservedAsScheduledMethod() {
+    // Given: the registry Spring Boot's scheduling configurer sets, here after configureTasks ran
+    DeliveryDispatcher dispatcher = dispatcher(holding, 4);
+    ScheduledTaskRegistrar registrar = new ScheduledTaskRegistrar();
+    dispatcher.configureTasks(registrar);
+    List<String> observed = new ArrayList<>();
+    ObservationRegistry observations = ObservationRegistry.create();
+    observations
+        .observationConfig()
+        .observationHandler(
+            new ObservationHandler<>() {
+              @Override
+              public void onStart(Observation.Context context) {
+                observed.add(context.getName());
+              }
+
+              @Override
+              public boolean supportsContext(Observation.Context context) {
+                return true;
+              }
+            });
+    registrar.setObservationRegistry(observations);
+    Runnable round = registrar.getFixedDelayTaskList().getFirst().getRunnable();
+
+    // When: the stopped dispatcher's round returns at once
+    round.run();
+
+    // Then: the method name and observation an @Scheduled method gets (the task wraps the
+    // ScheduledMethodRunnable to track its outcome and delegates toString to it)
+    assertThat(round.toString()).endsWith("DeliveryDispatcher.dispatchRound");
+    assertThat(observed).containsExactly("tasks.scheduled.execution");
+    verifyNoInteractions(deliveryStore);
   }
 
   // ==================== REJECTION TESTS ====================

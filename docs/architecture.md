@@ -1203,7 +1203,10 @@ one 4,000-delivery run), and R3.5's fairness rule did not hold at 10 projects x 
 
 1. **Completion-triggered claims (F2).** The scheduled loop is `DeliveryDispatcher.dispatchRound`,
    run with a fixed delay of `min-claim-interval` (registered from the bound properties by
-   `DeliveryDispatcher.configureTasks`, so the scheduler uses exactly the record's value). When
+   `DeliveryDispatcher.configureTasks`, so the scheduler uses exactly the record's value; the task
+   is the same `ScheduledMethodRunnable` an `@Scheduled` method gets, with the registrar's
+   observation registry, so it keeps Spring Boot's `tasks.scheduled.execution` observation and is
+   named `DeliveryDispatcher.dispatchRound` in the `scheduledtasks` endpoint). When
    omitted, `min-claim-interval` defaults to 25 ms, or to `polling-interval` when that is shorter,
    so a polling interval below 25 ms that was valid before the setting existed still starts; an
    explicit value must be positive and at most `polling-interval`, otherwise startup fails
