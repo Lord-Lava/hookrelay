@@ -490,13 +490,16 @@ class DeliveryWorkerTest {
       worker.process(projectId, deliveryId, leaseToken);
     }
 
-    // Then: the counter sees every hand-back, the log only one WARN line for them
+    // Then: the counter sees every hand-back, the log only one WARN line for them. The console
+    // writes the pattern layout or, once a Spring test of this JVM configured logging, ECS JSON
+    // (remediation step R6.2), so the level is matched in either format.
     assertThat(leaseBudgetHandBacks()).isEqualTo(3.0);
     assertThat(
             output
                 .getAll()
                 .lines()
-                .filter(line -> line.contains(" WARN ") && line.contains("LEASE_BUDGET_EXHAUSTED")))
+                .filter(line -> line.contains(" WARN ") || line.contains("\"level\":\"WARN\""))
+                .filter(line -> line.contains("LEASE_BUDGET_EXHAUSTED")))
         .singleElement()
         .asString()
         .contains("9000 ms of the lease left, the attempt needs 21000 ms")

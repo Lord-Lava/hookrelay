@@ -116,7 +116,27 @@ management:
       show-details: always
       show-components: always
       probes:
+        # /actuator/health/liveness and /actuator/health/readiness on this port only; the public
+        # listener gets no probe path (add-additional-paths stays false, ADR-016).
         enabled: true
+      # Startup fails when a group includes an indicator name that does not exist.
+      validate-group-membership: true
+      group:
+        # Health semantics (remediation step R6.2, audit M-02, decision D-11, ADR-022). Readiness:
+        # the application's readiness state (OUT_OF_SERVICE while a graceful shutdown drains) and
+        # PostgreSQL. Liveness: the liveness state and ping, never a dependency. Neither group, nor
+        # the aggregate, depends on RabbitMQ: a broker outage must not take instances out of
+        # rotation while the outbox keeps accepting events (hookrelay.broker.connected alerts).
+        readiness:
+          include: readinessState,db
+          show-details: always
+        liveness:
+          include: livenessState,ping
+  health:
+    rabbit:
+      # No RabbitMQ health indicator (audit M-02); broker visibility is the
+      # hookrelay.broker.connected gauge and rabbitmq.connections (ADR-022).
+      enabled: false
   info:
     build:
       # build.version and coordinates from META-INF/build-info.properties (springBoot.buildInfo);
@@ -372,6 +392,25 @@ hookrelay:
     verify-on-startup: ${SIGNING_VERIFY_ON_STARTUP:false}
 
 logging:
+  structured:
+    format:
+      # Console logs are Elastic Common Schema JSON, one object per line (remediation step R6.2,
+      # ADR-022). An empty value prints Spring Boot's human-readable pattern instead; the local
+      # profile does that. LOGGING_STRUCTURED_FORMAT_CONSOLE overrides it.
+      console: ${LOGGING_STRUCTURED_FORMAT_CONSOLE:ecs}
+    ecs:
+      service:
+        name: hookrelay-api
+        # Deployment name (local, staging, production); service.version comes from the jar
+        # manifest's Implementation-Version.
+        environment: ${HOOKRELAY_ENVIRONMENT:local}
+        # The container's hostname, empty outside a container.
+        node-name: ${HOSTNAME:}
+    json:
+      stacktrace:
+        # error.stack_trace is cut after this many characters; the root cause is printed last.
+        max-length: 8192
+        root: last
   level:
     com.hookrelay: INFO
     org.springframework.jdbc.core: WARN
