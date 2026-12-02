@@ -37,6 +37,8 @@ jobs:
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Build, test and generate SBOM
         working-directory: backend
+        # shell: bash adds -o pipefail, so the gradlew | tee pipeline reports Gradle's exit status instead of tee's exit status, which is always 0. This is important for the retry logic below.
+        shell: bash
         run: |
           ./gradlew --no-daemon --version
           for attempt in 1 2 3; do
