@@ -14,8 +14,9 @@ jobs:
   bench:
     # Capacity benchmarks (remediation step R5.4, docs/capacity/README.md): outbox drain, claim plan
     # at 300,000 rows, dispatch throughput and slow-tenant isolation against Testcontainers. Shared
-    # runners make the timings noisy, so only lenient floors fail the job; every target in the
-    # result files is PROPOSED until the maintainer approves it.
+    # runners make the timings noisy, so only lenient floors fail the job. This runner class is the
+    # reference environment of the approved targets (docs/capacity/README.md, maintainer decision
+    # 2026-12-02); other machines' results are non-reference.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -36,12 +37,23 @@ jobs:
         run: |
           ./gradlew --no-daemon --version
           ./gradlew --no-daemon bench
-      - name: Upload benchmark results and JUnit XML
+      # The compact summary (docs/capacity/README.md, "Recording a result") is what a release commits
+      # under docs/capacity/results/; the full per-benchmark JSON stays in the artifact below.
+      - name: Summarise the benchmark results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p backend/build/reports/bench-summary
+          python3 scripts/bench/collect_results.py --reports backend/build/reports/bench \
+            --label "reference: GitHub-hosted ubuntu-24.04 runner (nightly bench job)" \
+            --out "backend/build/reports/bench-summary/$(date -u +%Y-%m-%d)-${GITHUB_SHA::7}.json"
+      - name: Upload benchmark results, summary and JUnit XML
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-reports
           path: |
             backend/build/reports/bench/
+            backend/build/reports/bench-summary/
             backend/build/test-results/bench/
-          retention-days: 30
+          retention-days: 90

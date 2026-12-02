@@ -1,4 +1,4 @@
-"""Unit tests for scripts/bench/collect_results.py (remediation step R5.4)."""
+"""Unit tests for scripts/bench/collect_results.py (remediation steps R5.4 and R5.4b)."""
 import contextlib
 import importlib.util
 import io
@@ -12,7 +12,32 @@ spec = importlib.util.spec_from_file_location(
 collect_results = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(collect_results)
 
-ENVIRONMENT = {'commit': {'sha': 'a' * 40}, 'cpu': {'model': 'test'}}
+ENVIRONMENT = {
+    'commit': {'sha': 'a' * 40, 'trackedChanges': 'none'},
+    'cpu': {'model': 'test cpu', 'logicalCores': 4},
+    'memoryBytes': 8 * 2 ** 30,
+    'os': {'name': 'Linux'},
+    'jdk': {'version': '25.0.5'},
+    'jvm': {'maxHeapBytes': 2 * 2 ** 30, 'inputArguments': ['-Xmx2g']},
+    'docker': {'serverVersion': '29', 'cpus': '4', 'memoryBytes': str(4 * 2 ** 30)},
+    'containerImages': [{'image': 'postgres:18.7-alpine', 'id': 'sha256:' + 'b' * 64}],
+}
+
+DRAIN = {
+    'benchmark': 'outbox-drain-10k', 'description': 'B1', 'metric': 'drainSeconds', 'unit': 's',
+    'datasetSize': 10000, 'median': 4.1, 'p50': 50.0, 'p95': 60.0, 'p99': 70.0,
+    'samplesMetric': 'roundMs', 'configuration': {'batchSize': 25, 'maxImmediatePolls': 4},
+    'summary': {'median': 4.1, 'min': 4.0, 'max': 4.3, 'spreadPercent': 7.3},
+    'runs': [{'index': 0, 'warmup': True, 'value': 5.0, 'samples': {'p50': 1}},
+             {'index': 1, 'warmup': False, 'value': 4.0, 'messagesPerSecond': 2500.0,
+              'batchTimer': {'p99Ms': 3.0}},
+             {'index': 2, 'warmup': False, 'value': 4.1, 'messagesPerSecond': 2439.0},
+             {'index': 3, 'warmup': False, 'value': 4.3, 'messagesPerSecond': 2325.6}],
+    'floor': {'description': '<= 60 s', 'comparison': '<=', 'limit': 60.0, 'observed': 4.1,
+              'met': True},
+    'targets': [{'target': '>= 500 msg/s', 'status': 'APPROVED'}],
+    'environment': ENVIRONMENT,
+}
 
 
 class CollectResultsTest(unittest.TestCase):
@@ -25,54 +50,111 @@ class CollectResultsTest(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def write(self, name, value):
-        (self.reports / name).write_text(json.dumps(value), encoding='utf-8')
+    def write(self, name, value, directory=None):
+        path = (directory or self.reports) / name
+        path.write_text(json.dumps(value), encoding='utf-8')
+        return path
 
-    def run_main(self, *extra):
-        out = Path(self.directory.name) / 'results' / 'result.json'
+    def run_main(self, *arguments):
         with contextlib.redirect_stderr(io.StringIO()):
-            status = collect_results.main(['--reports', str(self.reports), '--label',
-                                           'non-reference: unit test', '--out', str(out), *extra])
-        return status, out
+            return collect_results.main(list(arguments))
 
-    def test_results_with_fingerprints_are_collected_by_name_and_plans_left_out(self):
-        self.write('outbox-drain-10k.json', {'benchmark': 'outbox-drain-10k', 'median': 20.7,
-                                             'environment': ENVIRONMENT})
-        self.write('ingest-100.json', {'benchmark': 'ingest', 'environment': ENVIRONMENT})
+    def out(self, name='result.json'):
+        return Path(self.directory.name) / 'results' / name
+
+    def test_summary_keeps_key_numbers_per_scenario_one_machine_and_the_commit(self):
+        self.write('outbox-drain-10k.json', DRAIN)
         self.write('claim-plan-300k-custom-plan.json', [{'Plan': {}}])
 
-        status, out = self.run_main()
+        status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
+                               '--out', str(self.out()))
 
         self.assertEqual(status, 0)
-        document = json.loads(out.read_text(encoding='utf-8'))
-        self.assertEqual(sorted(document['results']), ['ingest-100', 'outbox-drain-10k'])
-        self.assertEqual(document['commits'], ['a' * 40])
-        self.assertEqual(document['label'], 'non-reference: unit test')
-        self.assertIn('PROPOSED', document['targetsStatus'])
+        summary = json.loads(self.out().read_text(encoding='utf-8'))
+        self.assertEqual(summary['schemaVersion'], 2)
+        self.assertEqual(summary['label'], 'non-reference: unit')
+        self.assertEqual(summary['commits'], [{'sha': 'a' * 40, 'trackedChanges': 'none'}])
+        self.assertIn('APPROVED', summary['targetsStatus'])
+        self.assertIn('ubuntu-24.04', summary['referenceEnvironment'])
+        self.assertEqual(summary['machine']['cpu']['model'], 'test cpu')
+        self.assertEqual(summary['machine']['memoryGiB'], 8.0)
+        self.assertEqual(summary['machine']['benchmarkJvm']['containerImages'],
+                         ['postgres:18.7-alpine'])
+        self.assertEqual(list(summary['scenarios']), ['outbox-drain-10k'])
+        drain = summary['scenarios']['outbox-drain-10k']
+        self.assertEqual(drain['median'], 4.1)
+        self.assertEqual((drain['p50'], drain['p95'], drain['p99']), (50.0, 60.0, 70.0))
+        self.assertEqual(drain['spreadPercent'], 7.3)
+        self.assertEqual([run['value'] for run in drain['measuredRuns']], [4.0, 4.1, 4.3])
+        self.assertEqual(drain['measuredRuns'][0]['messagesPerSecond'], 2500.0)
+        self.assertTrue(drain['floor']['met'])
+        self.assertEqual(drain['targets'], ['>= 500 msg/s'])
+        self.assertEqual(drain['configuration'], {'batchSize': 25, 'maxImmediatePolls': 4})
+        text = self.out().read_text(encoding='utf-8')
+        self.assertNotIn('inputArguments', text)
+        self.assertNotIn('"samples"', text)
 
-    def test_plans_are_included_on_request(self):
-        self.write('outbox-drain-10k.json', {'environment': ENVIRONMENT})
-        self.write('claim-plan-300k-custom-plan.json', [{'Plan': {}}])
+    def test_full_collection_is_written_on_request(self):
+        self.write('outbox-drain-10k.json', DRAIN)
 
-        status, out = self.run_main('--include-plans')
+        status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
+                               '--out', str(self.out()), '--full-out', str(self.out('full.json')))
 
         self.assertEqual(status, 0)
-        self.assertIn('claim-plan-300k-custom-plan',
-                      json.loads(out.read_text(encoding='utf-8'))['results'])
+        full = json.loads(self.out('full.json').read_text(encoding='utf-8'))
+        self.assertEqual(full['schemaVersion'], 1)
+        self.assertEqual(full['results']['outbox-drain-10k']['environment'], ENVIRONMENT)
+
+    def test_existing_full_collection_is_converted_to_the_summary(self):
+        full = {'schemaVersion': 1, 'label': 'non-reference: old laptop', 'collectedAt': 'then',
+                'commits': ['a' * 40],
+                'results': {'outbox-drain-10k': DRAIN,
+                            'drill': {'benchmark': 'drill', 'peakNotPublished': 8994,
+                                      'timeline': [{'n': index} for index in range(100)],
+                                      'environment': ENVIRONMENT}}}
+        source = self.write('full.json', full, Path(self.directory.name))
+
+        status = self.run_main('--summarise', str(source), '--out', str(self.out()))
+
+        self.assertEqual(status, 0)
+        summary = json.loads(self.out().read_text(encoding='utf-8'))
+        self.assertEqual(summary['label'], 'non-reference: old laptop')
+        self.assertEqual(sorted(summary['scenarios']), ['drill', 'outbox-drain-10k'])
+        self.assertEqual(summary['scenarios']['drill'],
+                         {'benchmark': 'drill', 'peakNotPublished': 8994})
+
+    def test_summary_of_a_file_that_is_not_a_full_collection_is_refused(self):
+        source = self.write('summary.json', {'schemaVersion': 2, 'scenarios': {}},
+                            Path(self.directory.name))
+
+        status = self.run_main('--summarise', str(source), '--out', str(self.out()))
+
+        self.assertEqual(status, 1)
+        self.assertFalse(self.out().exists())
 
     def test_result_without_environment_fingerprint_is_refused(self):
         self.write('outbox-drain-10k.json', {'benchmark': 'outbox-drain-10k', 'median': 20.7})
 
-        status, out = self.run_main()
+        status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
+                               '--out', str(self.out()))
 
         self.assertEqual(status, 1)
-        self.assertFalse(out.exists())
+        self.assertFalse(self.out().exists())
 
     def test_empty_report_directory_is_refused(self):
-        status, out = self.run_main()
+        status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
+                               '--out', str(self.out()))
 
         self.assertEqual(status, 1)
-        self.assertFalse(out.exists())
+        self.assertFalse(self.out().exists())
+
+    def test_render_puts_short_values_on_one_line_and_stays_valid_json(self):
+        value = {'short': [1, 2, 3], 'long': ['x' * 80, 'y' * 80]}
+
+        text = collect_results.render(value)
+
+        self.assertIn('"short": [1, 2, 3]', text)
+        self.assertEqual(json.loads(text), value)
 
 
 if __name__ == '__main__':

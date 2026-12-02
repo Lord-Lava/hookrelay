@@ -1,13 +1,15 @@
 # Capacity benchmark scripts
 
-Remediation step R5.4. The procedure, the dataset sizes, the PROPOSED targets and the recording
-convention are in [`docs/capacity/README.md`](../../docs/capacity/README.md); this file lists
-what is here and how to run it against a disposable Compose stack.
+Remediation steps R5.4 and R5.4b. The procedure, the dataset sizes, the approved targets (maintainer
+decision of 2026-12-02; they apply to the reference environment, the GitHub-hosted ubuntu-24.04
+runner of the nightly bench job) and the recording convention are in
+[`docs/capacity/README.md`](../../docs/capacity/README.md); this file lists what is here and how to
+run it against a disposable Compose stack.
 
 | File | Purpose |
 |---|---|
 | `ingest_load.py` | Open-loop load generator for `POST /v1/events` (B3, B5). Standard library only. |
-| `collect_results.py` | Collects result files into one recorded result, refusing any without an environment fingerprint. |
+| `collect_results.py` | Collects result files into one compact recorded summary (key numbers per scenario, one machine description, the commits and the label), refusing any result without an environment fingerprint; `--full-out` also writes the full collection, `--summarise` converts an older full file. |
 | `compose.bench.yml` | Overlay for `docker-compose.yml`: fan-out on, project request limit raised, retention off. |
 | `sql/seed_outbox.sql` | `generate_series` seeder for due PENDING outbox rows (B1, B2; the JUnit benchmarks run it too). |
 | `sql/explain_claim.sql` | `EXPLAIN (ANALYZE, BUFFERS)` of the outbox batch claim in both plan modes (B2). |
