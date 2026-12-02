@@ -2119,6 +2119,32 @@ Release B inverted it) and `SchemaUpgradeIntegrationTest` (V4 to V17: both index
    Release A and Release B instances may run side by side during the rollout: both publishers send
    the stored payload unchanged, both consumers accept both shapes, and outbox rows or queued
    messages of either shape drain in any order.
+
+   *Upgrading a running pre-Phase-5 fleet (CodeRabbit PR #32 architecture finding).* Phase 5 (PR
+   #32) ships the version 2 reader (R5.1a) and the version 2 writer (R5.1b) in one release, so a
+   build of it is a Release B build: it writes version 2 rows as soon as it serves ingestion
+   traffic. A running fleet older than R5.1a must therefore **not** be upgraded to it with a mixed
+   rolling deployment: an old consumer that receives a version 2 message rejects it as `MALFORMED`
+   without requeue, and so does an old instance brought back during a rollback. There is no
+   feature flag for the writer. The supported paths are:
+   - **Stop, then start (the path for this release).** Stop the fan-out consumer of every
+     pre-Phase-5 instance (stop the instances, or set `hookrelay.fanout.enabled=false` and restart
+     them) before the first Phase 5 instance serves ingestion traffic, and keep every rollback target
+     at this release or later. The Phase 5 consumers accept the version 1 rows and queued messages
+     the old producers left behind. Old producers may keep running until they are replaced: their
+     version 1 rows are accepted, and only their consumers must be gone.
+   - **Reader first.** Deploy a reader-only Release A build to every instance first (steps 1 and 2
+     above), then this release. Such a build must carry exactly this release's V1 to V17 bytes:
+     commit `e3e593d`, where R5.1a ended, has an earlier V17 (V17 was changed by remediation step
+     R5.R and by the PR #32 fixes), so a database it migrated fails this release's Flyway
+     validation. No such artifact exists today; building one is an R8.6 follow-up, needed only if a
+     zero-downtime upgrade of a live pre-Phase-5 fleet is ever required. No fleet is deployed yet.
+   - **Recovery.** If an old consumer rejected version 2 messages anyway, stop it, then return the
+     affected rows to the publisher with the README's re-publication procedure: retention rule R1
+     keeps every PUBLISHED outbox row whose event has no fan-out, and
+     `FanoutStore.findPublishedWithoutSnapshot` lists them per project. The broker DLQ is bounded
+     (10,000 messages, oldest dropped first), so the retained outbox rows, not the DLQ, are the
+     recovery source.
 4. **Rollback asymmetry.**
    - *Release B to Release A: safe.* Release A's consumer accepts version 2 and the legacy body, its
      publisher sends the payload without interpreting it, it does not use `idx_outbox_claimable`,
@@ -2516,7 +2542,9 @@ V22 to V23 with an open ingestion write of the previous build (both commit, inde
 - B5: the 180 s drill and its extrapolation (at most 10 minutes against the 20-minute target) are
   accepted as Phase 5 evidence. The full 3-hour outage drill belongs to the staging game day
   (remediation step R9.2), where bloat, memory and broker overflow at that backlog can be observed.
-- R8.6 runbook follow-up recorded by the PR #32 review fixes: V17, V19 and V23 start with
+- R8.6 runbook follow-ups recorded by the PR #32 review fixes: (1) the pre-Phase-5 fleet upgrade
+  (stop the old consumers before Phase 5 serves traffic, or a reader-only Release A build with this
+  release's V1 to V17 bytes first; section "Release B", step 3); (2) V17, V19 and V23 start with
   `SET LOCAL lock_timeout = '5s'`: a migration that waits longer than that behind a writer fails
   with SQLSTATE `55P03`, rolls back completely (no index, no history row, every lock released) and
   startup stops; the runbook step is to find the blocking transaction (`pg_stat_activity`,
