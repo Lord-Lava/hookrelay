@@ -3,6 +3,7 @@ package com.hookrelay.testsupport.concurrency;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
@@ -15,9 +16,11 @@ import java.util.concurrent.TimeoutException;
 /**
  * Runs one operation on several threads that are released together.
  *
- * <p>A {@link CyclicBarrier} sized to the thread count holds every racer until all of them are
- * ready, so no racer starts before the others are at the gate. Each racer's result is collected
- * with a {@value #TIMEOUT_SECONDS}-second bound.
+ * <p>A {@link CyclicBarrier} shared by the racers and the caller holds every racer until all of
+ * them are ready, so no racer starts before the others are at the gate and execution timing starts
+ * only after the gate opens. The gate uses at least {@value #MIN_GATE_TIMEOUT_SECONDS} seconds so
+ * short test timeouts do not starve thread startup; each racer's result is then collected with a
+ * {@value #TIMEOUT_SECONDS}-second bound.
  *
  * <p>Teardown is bounded as well: whatever the outcome, unfinished racers are cancelled with an
  * interrupt, the pool is shut down with {@link ExecutorService#shutdownNow()} and its termination
@@ -32,9 +35,12 @@ public final class Races {
 
   public static final long TIMEOUT_SECONDS = 20;
 
+  static final long MIN_GATE_TIMEOUT_SECONDS = 3;
+
   static final long TERMINATION_SECONDS = 5;
 
   private static final Duration TIMEOUT = Duration.ofSeconds(TIMEOUT_SECONDS);
+  private static final Duration MIN_GATE_TIMEOUT = Duration.ofSeconds(MIN_GATE_TIMEOUT_SECONDS);
   private static final Duration TERMINATION_BOUND = Duration.ofSeconds(TERMINATION_SECONDS);
 
   private Races() {}
@@ -50,16 +56,19 @@ public final class Races {
 
   /**
    * {@link #race(int, Callable)} with explicit bounds, for the tests of this class: {@code timeout}
-   * bounds the start gate and each result, {@code terminationBound} the teardown.
+   * bounds each result once the start gate opens, {@code terminationBound} the teardown.
    */
   static <T> List<T> race(
       int threads, Callable<T> operation, Duration timeout, Duration terminationBound)
       throws InterruptedException, ExecutionException, TimeoutException {
     requireRacers(threads);
+    Duration gateTimeout = gateTimeoutFor(timeout);
     ExecutorService executor = newRacerPool(threads);
-    List<Future<T>> futures = submit(executor, threads, operation, timeout);
+    CyclicBarrier gate = new CyclicBarrier(threads + 1);
+    List<Future<T>> futures = submit(executor, threads, operation, gate, gateTimeout);
     List<T> results = new ArrayList<>(threads);
     try {
+      awaitGate(gate, gateTimeout);
       for (Future<T> future : futures) {
         results.add(future.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
       }
@@ -88,16 +97,19 @@ public final class Races {
 
   /**
    * {@link #raceOutcomes(int, Callable)} with explicit bounds, for the tests of this class: {@code
-   * timeout} bounds the start gate and each result, {@code terminationBound} the teardown.
+   * timeout} bounds each result once the start gate opens, {@code terminationBound} the teardown.
    */
   static <T> List<Outcome<T>> raceOutcomes(
       int threads, Callable<T> operation, Duration timeout, Duration terminationBound)
       throws InterruptedException, TimeoutException {
     requireRacers(threads);
+    Duration gateTimeout = gateTimeoutFor(timeout);
     ExecutorService executor = newRacerPool(threads);
-    List<Future<T>> futures = submit(executor, threads, operation, timeout);
+    CyclicBarrier gate = new CyclicBarrier(threads + 1);
+    List<Future<T>> futures = submit(executor, threads, operation, gate, gateTimeout);
     List<Outcome<T>> outcomes = new ArrayList<>(threads);
     try {
+      awaitGate(gate, gateTimeout);
       for (Future<T> future : futures) {
         try {
           outcomes.add(
@@ -124,14 +136,34 @@ public final class Races {
         threads, Thread.ofPlatform().daemon().name("racer-", 0).factory());
   }
 
+  private static Duration gateTimeoutFor(Duration executionTimeout) {
+    return executionTimeout.compareTo(MIN_GATE_TIMEOUT) > 0 ? executionTimeout : MIN_GATE_TIMEOUT;
+  }
+
+  private static void awaitGate(CyclicBarrier gate, Duration gateTimeout)
+      throws InterruptedException, TimeoutException {
+    try {
+      gate.await(gateTimeout.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (BrokenBarrierException failure) {
+      TimeoutException timeout =
+          new TimeoutException(
+              "Racers did not reach start gate within " + gateTimeout.toMillis() + " ms");
+      timeout.initCause(failure);
+      throw timeout;
+    }
+  }
+
   private static <T> List<Future<T>> submit(
-      ExecutorService executor, int threads, Callable<T> operation, Duration timeout) {
-    CyclicBarrier gate = new CyclicBarrier(threads);
+      ExecutorService executor,
+      int threads,
+      Callable<T> operation,
+      CyclicBarrier gate,
+      Duration gateTimeout) {
     List<Future<T>> futures = new ArrayList<>(threads);
     for (int i = 0; i < threads; i++) {
       futures.add(
           executor.submit(() -> {
-            gate.await(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            gate.await(gateTimeout.toMillis(), TimeUnit.MILLISECONDS);
             return operation.call();
           }));
     }

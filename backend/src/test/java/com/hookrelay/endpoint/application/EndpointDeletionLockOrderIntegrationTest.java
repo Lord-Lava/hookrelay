@@ -16,6 +16,7 @@ import com.hookrelay.delivery.domain.ReplayResult;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.concurrency.Races;
 import com.hookrelay.testsupport.concurrency.Races.Outcome;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -97,9 +98,12 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     UUID second = fanOut(tenant, endpoint);
     CountDownLatch claimed = new CountDownLatch(1);
     CountDownLatch commitClaim = new CountDownLatch(1);
-    try (ExecutorService sessions = Executors.newFixedThreadPool(2)) {
+    ExecutorService sessions = Executors.newFixedThreadPool(2);
+    Future<Optional<Delivery>> claim = null;
+    Future<?> deletion = null;
+    try {
       try {
-        Future<Optional<Delivery>> claim =
+        claim =
             sessions.submit(() ->
                 transactions.execute(status -> {
                   Optional<Delivery> result =
@@ -112,7 +116,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
         assertThat(controlRowFree(tenant.project(), endpoint)).isFalse();
 
         // When: session B deletes the endpoint
-        Future<?> deletion =
+        deletion =
             sessions.submit(() -> endpointService.deleteEndpoint(endpoint, tenant.project()));
 
         // Then: B waits for the control row, before it has locked the endpoints row
@@ -120,7 +124,8 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
             BOUND,
             "deletion waits for the endpoint's control row",
             () -> waitingOn("%FROM endpoint_dispatch_controls%FOR UPDATE%"));
-        assertThatThrownBy(() -> deletion.get(500, TimeUnit.MILLISECONDS))
+        Future<?> deletionFuture = deletion;
+        assertThatThrownBy(() -> deletionFuture.get(500, TimeUnit.MILLISECONDS))
             .isInstanceOf(TimeoutException.class);
         assertThat(endpointRowFree(tenant.project(), endpoint)).isTrue();
 
@@ -137,6 +142,8 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
       } finally {
         commitClaim.countDown();
       }
+    } finally {
+      BoundedShutdown.stopOrFail(sessions, BOUND, claim, deletion);
     }
   }
 
@@ -152,9 +159,11 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     UUID second = fanOut(tenant, endpoint);
     CountDownLatch locked = new CountDownLatch(1);
     CountDownLatch cancel = new CountDownLatch(1);
-    try (ExecutorService sessions = Executors.newSingleThreadExecutor()) {
+    ExecutorService sessions = Executors.newSingleThreadExecutor();
+    Future<?> deletion = null;
+    try {
       try {
-        Future<?> deletion =
+        deletion =
             sessions.submit(() ->
                 endpointService.deleteEndpoint(
                     endpoint,
@@ -187,6 +196,8 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
       } finally {
         cancel.countDown();
       }
+    } finally {
+      BoundedShutdown.stopOrFail(sessions, BOUND, deletion);
     }
 
     // Then: every queued row is cancelled and nothing is left to claim
@@ -203,36 +214,41 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     Tenant tenant = seedTenant();
     UUID endpoint = createEndpoint(tenant, URL);
     UUID queued = fanOut(tenant, endpoint);
-    // The session is the last resource, so it closes first: the pool rolls its transaction back
-    // and releases the lock before the executor waits for the deletion, even when an assertion
+    // The connection closes before the bounded shutdown, so the pool rolls its transaction back
+    // and releases the lock before the teardown waits for the deletion, even when an assertion
     // fails
-    try (ExecutorService sessions = Executors.newSingleThreadExecutor();
-        Connection holder = dataSource.getConnection()) {
-      holder.setAutoCommit(false);
-      lockRow(
-          holder,
-          "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR UPDATE",
-          tenant.project(),
-          endpoint);
+    ExecutorService sessions = Executors.newSingleThreadExecutor();
+    Future<?> deletion = null;
+    try {
+      try (Connection holder = dataSource.getConnection()) {
+        holder.setAutoCommit(false);
+        lockRow(
+            holder,
+            "SELECT id FROM endpoints WHERE project_id=? AND id=? FOR UPDATE",
+            tenant.project(),
+            endpoint);
 
-      // When
-      Future<?> deletion =
-          sessions.submit(() -> endpointService.deleteEndpoint(endpoint, tenant.project()));
+        // When
+        deletion =
+            sessions.submit(() -> endpointService.deleteEndpoint(endpoint, tenant.project()));
 
-      // Then: while it waits for the endpoints row it already holds the control row (taken
-      // first), so a claim skips the endpoint instead of waiting
-      Poll.until(
-          BOUND,
-          "deletion waits for the endpoints row",
-          () -> waitingOn("%FROM endpoints%FOR UPDATE%"));
-      assertThat(controlRowFree(tenant.project(), endpoint)).isFalse();
-      assertThat(
-              assertTimeoutPreemptively(
-                  Duration.ofSeconds(2),
-                  () -> deliveryStore.claimBatch(WORKER, LEASE, 16, 16, Set.of())))
-          .isEmpty();
-      holder.commit();
-      assertThat(deletion.get(BOUND.toSeconds(), TimeUnit.SECONDS)).isNull();
+        // Then: while it waits for the endpoints row it already holds the control row (taken
+        // first), so a claim skips the endpoint instead of waiting
+        Poll.until(
+            BOUND,
+            "deletion waits for the endpoints row",
+            () -> waitingOn("%FROM endpoints%FOR UPDATE%"));
+        assertThat(controlRowFree(tenant.project(), endpoint)).isFalse();
+        assertThat(
+                assertTimeoutPreemptively(
+                    Duration.ofSeconds(2),
+                    () -> deliveryStore.claimBatch(WORKER, LEASE, 16, 16, Set.of())))
+            .isEmpty();
+        holder.commit();
+        assertThat(deletion.get(BOUND.toSeconds(), TimeUnit.SECONDS)).isNull();
+      }
+    } finally {
+      BoundedShutdown.stopOrFail(sessions, BOUND, deletion);
     }
     assertCancelledByDeletion(tenant, queued);
   }
@@ -246,26 +262,32 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     UUID endpoint = createEndpoint(tenant, URL);
     UUID held = fanOut(tenant, endpoint);
     UUID free = fanOut(tenant, endpoint);
-    // The session closes first (see above), so a deletion that wrongly waited cannot hang the test
-    try (ExecutorService sessions = Executors.newSingleThreadExecutor();
-        Connection worker = dataSource.getConnection()) {
-      worker.setAutoCommit(false);
-      lockRow(
-          worker,
-          "SELECT id FROM deliveries WHERE project_id=? AND id=? FOR UPDATE",
-          tenant.project(),
-          held);
+    // The connection closes before the bounded shutdown (see above), so a deletion that wrongly
+    // waited cannot hang the test
+    ExecutorService sessions = Executors.newSingleThreadExecutor();
+    Future<?> deletion = null;
+    try {
+      try (Connection worker = dataSource.getConnection()) {
+        worker.setAutoCommit(false);
+        lockRow(
+            worker,
+            "SELECT id FROM deliveries WHERE project_id=? AND id=? FOR UPDATE",
+            tenant.project(),
+            held);
 
-      // When: the deletion must not wait for that row
-      Future<?> deletion =
-          sessions.submit(() -> endpointService.deleteEndpoint(endpoint, tenant.project()));
-      assertThat(deletion.get(2, TimeUnit.SECONDS)).isNull();
+        // When: the deletion must not wait for that row
+        deletion =
+            sessions.submit(() -> endpointService.deleteEndpoint(endpoint, tenant.project()));
+        assertThat(deletion.get(2, TimeUnit.SECONDS)).isNull();
 
-      // Then: the held row was skipped (SKIP LOCKED), the other one cancelled
-      assertThat(deliveryStore.find(tenant.project(), held).orElseThrow().status())
-          .isEqualTo(DeliveryStatus.PENDING);
-      assertCancelledByDeletion(tenant, free);
-      worker.commit();
+        // Then: the held row was skipped (SKIP LOCKED), the other one cancelled
+        assertThat(deliveryStore.find(tenant.project(), held).orElseThrow().status())
+            .isEqualTo(DeliveryStatus.PENDING);
+        assertCancelledByDeletion(tenant, free);
+        worker.commit();
+      }
+    } finally {
+      BoundedShutdown.stopOrFail(sessions, BOUND, deletion);
     }
 
     // When: the deleted-endpoint sweep runs after the other transaction ended
@@ -317,9 +339,12 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     UUID dead = deadLettered(tenant, endpoint);
     CountDownLatch replayed = new CountDownLatch(1);
     CountDownLatch commitReplay = new CountDownLatch(1);
-    try (ExecutorService sessions = Executors.newFixedThreadPool(2)) {
+    ExecutorService sessions = Executors.newFixedThreadPool(2);
+    Future<ReplayResult> replay = null;
+    Future<?> deletion = null;
+    try {
       try {
-        Future<ReplayResult> replay =
+        replay =
             sessions.submit(() ->
                 transactions.execute(status -> {
                   ReplayResult result =
@@ -338,7 +363,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
         assertThat(replayed.await(BOUND.toSeconds(), TimeUnit.SECONDS)).isTrue();
 
         // When: session B deletes the endpoint
-        Future<?> deletion =
+        deletion =
             sessions.submit(() -> endpointService.deleteEndpoint(endpoint, tenant.project()));
 
         // Then: B holds the control row and waits for the endpoints row; it never waits for the
@@ -358,6 +383,8 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
       } finally {
         commitReplay.countDown();
       }
+    } finally {
+      BoundedShutdown.stopOrFail(sessions, BOUND, replay, deletion);
     }
     assertThat(deliveryStore.find(tenant.project(), dead).orElseThrow().cycleNumber()).isEqualTo(1);
     assertCancelledByDeletion(tenant, dead);
@@ -372,9 +399,12 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
     UUID dead = deadLettered(tenant, endpoint);
     CountDownLatch locked = new CountDownLatch(1);
     CountDownLatch proceed = new CountDownLatch(1);
-    try (ExecutorService sessions = Executors.newFixedThreadPool(2)) {
+    ExecutorService sessions = Executors.newFixedThreadPool(2);
+    Future<?> deletion = null;
+    Future<ReplayResult> replay = null;
+    try {
       try {
-        Future<?> deletion =
+        deletion =
             sessions.submit(() ->
                 endpointService.deleteEndpoint(
                     endpoint,
@@ -387,7 +417,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
 
         // When: session A replays; its preflight still sees the endpoint (the deletion has not
         // committed), and its store transaction asks for the endpoints row FOR SHARE
-        Future<ReplayResult> replay =
+        replay =
             sessions.submit(() ->
                 replayService.replay(
                     tenant.project(),
@@ -403,11 +433,14 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
         assertThat(deletion.get(BOUND.toSeconds(), TimeUnit.SECONDS)).isNull();
 
         // Then: A re-reads the endpoint under its lock and refuses as not found
-        assertThatThrownBy(() -> replay.get(BOUND.toSeconds(), TimeUnit.SECONDS))
+        Future<ReplayResult> replayFuture = replay;
+        assertThatThrownBy(() -> replayFuture.get(BOUND.toSeconds(), TimeUnit.SECONDS))
             .hasCauseInstanceOf(DeliveryNotFoundException.class);
       } finally {
         proceed.countDown();
       }
+    } finally {
+      BoundedShutdown.stopOrFail(sessions, BOUND, deletion, replay);
     }
     Delivery after = deliveryStore.find(tenant.project(), dead).orElseThrow();
     assertThat(after.status()).isEqualTo(DeliveryStatus.DEAD_LETTERED);

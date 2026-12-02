@@ -184,10 +184,19 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
           assertThat(node.path("Actual Loops").asDouble()).isEqualTo(RECENTLY_EDITED_ENDPOINTS);
         });
     assertThat(nodes)
-        .as("no node reads the whole deliveries or endpoints table")
+        .as("no node reads the whole endpoints table")
         .noneSatisfy(node -> {
-          assertThat(node.path("Relation Name").asString()).isIn("deliveries", "endpoints");
+          assertThat(node.path("Relation Name").asString()).isEqualTo("endpoints");
           assertThat(node.path("Node Type").asString()).isEqualTo("Seq Scan");
+        });
+    assertThat(nodes)
+        .as("no scan reads the deliveries table, or one of its indexes, without an index condition")
+        .noneSatisfy(node -> {
+          assertThat(node.path("Relation Name").asString()).isEqualTo("deliveries");
+          assertThat(node.path("Node Type").asString())
+              .isIn("Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Heap Scan");
+          assertThat(node.path("Index Cond").isMissingNode()).isTrue();
+          assertThat(node.path("Recheck Cond").isMissingNode()).isTrue();
         });
     assertThat(nodes)
         .allSatisfy(node ->

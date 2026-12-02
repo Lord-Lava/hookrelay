@@ -149,9 +149,13 @@ causes the following:
 - **Undecryptable rows.** An old instance that serves `POST /v1/endpoints/{id}/rotate-secret` for a
   format-2 row writes a format-1 ciphertext but leaves `signing_secret_format = 2`. This build then
   cannot decrypt the row: its preflight releases the endpoint's deliveries with
-  `SIGNING_UNAVAILABLE` every 60 seconds until the cycle deadline, and the re-encryption job counts
-  the row as undecryptable. The customer has already received the new secret, and the only repair
-  is another rotation through this build, which issues a different secret.
+  `SIGNING_UNAVAILABLE` every 60 seconds until the cycle deadline. If the old and new builds use
+  different `SIGNING_KEY_VERSION` labels, the re-encryption job selects and counts the row as
+  undecryptable; if both builds use the same `SIGNING_KEY_VERSION`, the damaged row still carries
+  `signing_secret_format = 2` and the current `signing_secret_key_version`, so the job's pending
+  query (`signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM <current>`)
+  skips it and reports `undecryptable = 0`. The customer has already received the new secret, and
+  the only repair is another rotation through this build, which issues a different secret.
 
 Endpoints that an old instance creates are written as format 1, which this build reads and the
 re-encryption job migrates; they need no action.
@@ -179,9 +183,39 @@ re-encryption job is off: until then no format-2 row exists, and this build read
 If an overlap has already happened:
 
 1. Stop every old instance at once.
-2. Run the re-encryption job on one instance of this build and read the report. Rows listed as
-   undecryptable include every format-2 row that an old instance rotated.
-3. Rotate the secret of each listed endpoint through this build and tell the endpoint's owner that
+2. Run the re-encryption job on one instance of this build (`SIGNING_REENCRYPT_ON_STARTUP=true`,
+   then back to `false`) to migrate remaining format-1 rows and read its report for any listed
+   undecryptable endpoint IDs. Do not rely on this report alone to find damaged format-2 rows if
+   both builds used the same `SIGNING_KEY_VERSION`, because `SELECT_PENDING` excludes current-key
+   format-2 rows without attempting decryption.
+3. Find any damaged current-key format-2 rows that the pending report skipped:
+   - List every nondeleted endpoint rotated during the overlap window (and any endpoint already
+     failing preflight with `SIGNING_UNAVAILABLE` in `deliveries` or `DeliveryWorker` WARN logs):
+
+     ```sql
+     SELECT DISTINCT e.id, e.project_id, e.signing_secret_format, e.signing_secret_key_version,
+            a.created_at AS rotated_at
+     FROM endpoint_audit_events a
+     JOIN endpoints e ON e.project_id = a.project_id AND e.id = a.endpoint_id
+     WHERE a.action = 'SECRET_ROTATED'
+       AND a.created_at >= '<overlap_start_utc>'
+       AND e.deleted_at IS NULL
+     ORDER BY a.created_at;
+
+     SELECT DISTINCT project_id, endpoint_id
+     FROM deliveries
+     WHERE status IN ('PENDING', 'RETRY_SCHEDULED')
+       AND last_error_code = 'SIGNING_UNAVAILABLE';
+     ```
+
+   - Alternatively, to make the re-encryption job decrypt-check every nondeleted row (including
+     current-key format-2 rows), follow the ADR-010 key-rotation procedure with a new
+     `SIGNING_KEY_VERSION` (retaining the previous key under `hookrelay.signing.decryption-keys`):
+     every row under the previous key version is then selected and any damaged row is listed as
+     undecryptable.
+4. Rotate the secret of every listed/damaged endpoint (from step 2 and step 3; when unsure whether a
+   format-2 row rotated during the overlap came from an old or new instance, verify it with a key
+   version bump first or rotate it directly) through this build and tell the endpoint's owner that
    the secret changed again. Deliveries waiting with `SIGNING_UNAVAILABLE` are sent with the new
    secret on their next try.
 
@@ -433,7 +467,9 @@ WHERE deleted_at IS NULL
   ```
 
 - After the re-encryption job, the ADR-010 count of rows not yet in format 2 under the current key
-  version is zero, apart from rows the report lists as undecryptable, which need a rotation.
+  version is zero, apart from rows the report lists as undecryptable, which need a rotation. If an
+  overlap occurred under the same `SIGNING_KEY_VERSION`, also confirm step 3 of section A found no
+  unrepaired current-key format-2 rows from the overlap window.
 - No instance of a build older than V13 is running. How to list running instances depends on the
   host; procedure completed by R8.6.
 
