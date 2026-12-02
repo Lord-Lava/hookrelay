@@ -471,11 +471,10 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   @Test
   void givenFannedOutEventWithPurgedOutboxRow_whenLateRedelivery_thenAcknowledgedAsDuplicate() {
-    // Given: a fanned-out event whose PUBLISHED outbox row retention rule R1 has since deleted
-    UUID event = event();
-    endpoint(project, "test.created", true, false);
+    // Given: a fanned-out event older than the shortest outbox-published-age, whose PUBLISHED
+    // outbox row retention rule R1 has since deleted
+    UUID event = fannedOut(true);
     Message message = notification(event);
-    assertThat(service.process(parser.parse(message))).isEqualTo(EventFanoutService.Result.CREATED);
     jdbc.update(
         "DELETE FROM outbox_messages WHERE project_id=? AND aggregate_id=?", project, event);
     var foreign = (ObjectNode) mapper.readTree(message.getBody());
@@ -489,12 +488,89 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(count("deliveries")).isEqualTo(1);
     assertThat(count("event_fanouts")).isEqualTo(1);
     // Then: the same IDs claimed for another project still find nothing there
-    assertThatThrownBy(() ->
-            service.process(
-                parser.parse(
-                    new Message(
-                        mapper.writeValueAsBytes(foreign), message.getMessageProperties()))))
-        .hasMessage("UNKNOWN_IDENTITY");
+    assertUnknownIdentity(
+        new Message(mapper.writeValueAsBytes(foreign), message.getMessageProperties()));
+  }
+
+  @Test
+  void givenPurgedOutboxRowOfYoungFannedOutEvent_whenRedelivered_thenUnknownIdentity() {
+    // Given: a fanned-out event younger than the shortest outbox-published-age whose outbox row is
+    // gone: retention cannot have purged it, so the ID is not a purged one
+    UUID event = fannedOut(false);
+    Message message = notification(event);
+    jdbc.update(
+        "DELETE FROM outbox_messages WHERE project_id=? AND aggregate_id=?", project, event);
+
+    // When / Then
+    assertUnknownIdentity(message);
+    assertThat(count("deliveries")).isEqualTo(1);
+  }
+
+  @Test
+  void
+      givenOutboxIdOfAnotherFannedOutEventInTheProject_whenNotificationNamesOldEvent_thenUnknownIdentity() {
+    // Given: two old fanned-out events; the notification names the first with the outbox ID of
+    // the second, which still exists: a mismatch, not a purge
+    UUID named = fannedOut(true);
+    UUID other = fannedOut(true);
+    UUID otherOutbox = outboxId(project, other);
+
+    // When / Then
+    assertUnknownIdentity(thinNotification(otherOutbox, named));
+  }
+
+  @Test
+  void
+      givenOutboxIdExistingUnderAnotherProject_whenNotificationNamesOldFannedOutEvent_thenUnknownIdentity() {
+    // Given: an old fanned-out event of the project, and an outbox row of another project's event:
+    // the notification names the project's event with that foreign outbox ID
+    UUID named = fannedOut(true);
+    UUID foreignEvent = event(foreignProject);
+    UUID foreignOutbox = outboxId(foreignProject, foreignEvent);
+
+    // When / Then: an ID present in any project is an identity mismatch
+    assertUnknownIdentity(thinNotification(foreignOutbox, named));
+    assertThat(count("deliveries")).isEqualTo(1);
+  }
+
+  /**
+   * An event of the project with one subscribed endpoint, fanned out once; when {@code old},
+   * created two hours ago (before fan-out, so the frozen body matches), past the shortest
+   * outbox-published-age (1 h).
+   */
+  private UUID fannedOut(boolean old) {
+    UUID event = event();
+    if (old) {
+      jdbc.update(
+          "UPDATE events SET created_at = created_at - interval '2 hours'"
+              + " WHERE project_id=? AND id=?",
+          project,
+          event);
+    }
+    endpoint(project, "test.created", true, false);
+    assertThat(service.process(parser.parse(notification(event))))
+        .isEqualTo(EventFanoutService.Result.CREATED);
+    return event;
+  }
+
+  private UUID outboxId(UUID owner, UUID event) {
+    return jdbc.queryForObject(
+        "SELECT id FROM outbox_messages WHERE project_id=? AND aggregate_id=?",
+        UUID.class,
+        owner,
+        event);
+  }
+
+  /** A version 2 notification of the project with {@code outboxId} as body field and message ID. */
+  private Message thinNotification(UUID outboxId, UUID event) {
+    var props = new MessageProperties();
+    props.setContentType("application/json");
+    props.setMessageId(outboxId.toString());
+    return new Message(thinBody(outboxId, event).getBytes(StandardCharsets.UTF_8), props);
+  }
+
+  private void assertUnknownIdentity(Message message) {
+    assertThatThrownBy(() -> service.process(parser.parse(message))).hasMessage("UNKNOWN_IDENTITY");
   }
 
   @Test
