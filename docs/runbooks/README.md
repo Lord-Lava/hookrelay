@@ -22,7 +22,7 @@ added by R8.4. No other runbook file is added without updating this list and the
 | [`broker-outage.md`](broker-outage.md) | RabbitMQ unreachable from the backend | yes | stub (R6.3) |
 | [`outbox-backlog.md`](outbox-backlog.md) | outbox rows not published in time | yes | stub (R6.3) |
 | [`fanout-paused.md`](fanout-paused.md) | fan-out consumer paused | yes | stub (R6.3) |
-| [`broker-dlq-growth.md`](broker-dlq-growth.md) | rejected notifications, broker DLQ | yes | stub (R6.3) |
+| [`broker-dlq-growth.md`](broker-dlq-growth.md) | rejected notifications, broker DLQ, unbounded fan-out contention requeues | yes | stub (R6.3) |
 | [`dispatcher-stalled.md`](dispatcher-stalled.md) | due deliveries not dispatched, stalled loops | yes | stub (R6.3) |
 | [`stuck-leases.md`](stuck-leases.md) | expired leases, fenced attempt results | yes | stub (R6.3) |
 | [`worker-saturation.md`](worker-saturation.md) | worker pool saturation, slow receivers | yes | stub (R6.3) |
@@ -89,6 +89,7 @@ by the `severity` label and adds inhibition rules that reference the alert names
 | `HookRelayFanoutPaused` | warning | 5m | [fanout-paused.md](fanout-paused.md) |
 | `HookRelayFanoutRejected` | warning | immediate | [broker-dlq-growth.md](broker-dlq-growth.md) |
 | `HookRelayFanoutRejectionRecordFailure` | warning | immediate | [broker-dlq-growth.md](broker-dlq-growth.md) |
+| `HookRelayFanoutRequeueCountEvicted` | warning | immediate | [broker-dlq-growth.md](broker-dlq-growth.md) |
 | `HookRelayBrokerDlqNotEmpty` | warning | 10m | [broker-dlq-growth.md](broker-dlq-growth.md) |
 | `HookRelayDispatchLagWarning` | warning | 5m | [dispatcher-stalled.md](dispatcher-stalled.md) |
 | `HookRelayDispatchLagCritical` | critical | 5m | [dispatcher-stalled.md](dispatcher-stalled.md) |

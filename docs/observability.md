@@ -104,7 +104,7 @@ and a base unit is appended to gauges that declare one. Every series also carrie
 | `hookrelay.outbox.backlog` | `hookrelay_outbox_backlog` | gauge | `status` = `PENDING`, `IN_FLIGHT` | `OutboxPublisher` backlog sample (R5.1a), saturating above 100,000, NaN before a sample | backlog depth |
 | `hookrelay.outbox.oldest_unpublished_age_seconds` | `hookrelay_outbox_oldest_unpublished_age_seconds` | gauge | none | same sample; seconds since the oldest unpublished row was created (R5.4b, finding F4) | publish lag alert; grows during a broker outage |
 | `hookrelay.outbox.published` | `hookrelay_outbox_published_total` | counter | none | `OutboxPublisher`, rows confirmed by the broker and marked published | publish throughput |
-| `hookrelay.outbox.publish_failures` | `hookrelay_outbox_publish_failures_total` | counter | `reason` = `negative_confirm`, `unroutable_return`, `confirm_timeout`, `send_failed`, `lease_lost` | `OutboxPublisher`, every row that is not published (audit L-07) | publish failure ratio by cause |
+| `hookrelay.outbox.publish_failures` | `hookrelay_outbox_publish_failures_total` | counter | `reason` = `negative_confirm`, `unroutable_return`, `confirm_timeout`, `send_failed`, `lease_lost` | `OutboxPublisher`, every row that is not published (audit L-07); a confirmed row the owner-fenced mark did not update, and a failed row whose release updates no row (another owner holds it, PR #32 M10), count `lease_lost`, the latter in addition to its broker reason | publish failure ratio by cause |
 | `hookrelay.outbox.batch` | `hookrelay_outbox_batch_seconds` | timer | none | `OutboxPublisher`, send, confirm wait and mark of one batch | broker latency |
 
 ### Fan-out
@@ -448,7 +448,7 @@ The JVM heap maximum excludes the G1 regions that report `-1`.
 
 ## Alerts and thresholds
 
-`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 27 alerting rules. Every rule has the
+`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 28 alerting rules. Every rule has the
 label `severity` (`critical`, `warning` or `info`; the policy is in
 [runbooks/README.md](runbooks/README.md)) and the annotations `summary`, `description` and
 `runbook_url`, which links a runbook of `docs/runbooks/` on `main`. Alert labels carry only
@@ -467,6 +467,7 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayFanoutPaused` | `hookrelay_fanout_paused == 1` | 5m | warning | the consumer retries itself with 1 to 60 s backoff; 5 minutes means it does not recover |
 | `HookRelayFanoutRejected` | `sum by (reason) (increase(hookrelay_fanout_rejections_total[15m])) > 0` | none | warning | every rejection is an event without deliveries (R5.5 asks to alert on any) |
 | `HookRelayFanoutRejectionRecordFailure` | `increase(hookrelay_fanout_messages_total{outcome="rejection_record_failure"}[15m]) > 0` | none | warning | a rejection without its durable record (R5.5) |
+| `HookRelayFanoutRequeueCountEvicted` | `sum by (job, instance) (increase(hookrelay_fanout_messages_total{outcome="requeue_count_evicted"}[15m])) > 0` | none | warning | any eviction means more than 10,000 distinct contended messages on one instance: retries are no longer bounded per message (PR #32). Warning, not critical: the bound is documented as per tracking period, not as an invariant, an eviction forgets a count and loses nothing, and the contention behind it already shows as `CONTENTION_EXHAUSTED` rejections; it needs same-day action on the database contention |
 | `HookRelayBrokerDlqNotEmpty` | `rabbitmq_detailed_queue_messages_ready{queue="hookrelay.events.ingested.dlq"} > 0` | 10m | warning | the DLQ drops its head at 10,000 messages |
 | `HookRelayDispatchLagWarning` | `max(hookrelay_delivery_due_oldest_age_seconds) > 60` | 5m | warning | a due delivery is normally claimed within the 250 ms polling interval |
 | `HookRelayDispatchLagCritical` | same, `> 300` | 5m | critical | beyond the 60 s lease plus recovery interval: not a crashed instance |
@@ -502,9 +503,19 @@ Notes on the rule set:
   `rabbitmq_queue_messages_ready`.
 - The two loop and sampler rules ignore instances that started less than the threshold ago: the
   last-success gauges are 0 until the first tick, which would otherwise fire at every start.
-- Three rules extend the plan's 24, from the notes of earlier steps: `HookRelayFanoutRejectionRecordFailure`
-  (R5.5), `HookRelayDeliveryResultFenced` (the fenced counter of R6.1) and
-  `HookRelayApiKeyUsageWriteFailing` (R5.3).
+- Four rules extend the plan's 24, from the notes of earlier steps and PR #32: `HookRelayFanoutRejectionRecordFailure`
+  (R5.5), `HookRelayDeliveryResultFenced` (the fenced counter of R6.1),
+  `HookRelayApiKeyUsageWriteFailing` (R5.3) and `HookRelayFanoutRequeueCountEvicted` (the eviction
+  outcome PR #32 added). The two fan-out rules read outcomes that are rare by design; every outcome
+  of `hookrelay.fanout.messages` is registered at 0 when the consumer starts, so `increase` sees
+  the first occurrence.
+- `lease_lost` publish failures have no rule of their own. They count in
+  `HookRelayOutboxPublishFailureRatio`, which sums every reason, and they are a symptom: a
+  publisher whose batch outlived its lease (startup keeps the lease above the confirm timeout plus
+  5 s), so the database or the process stalled, which `HookRelayDbPoolPending`,
+  `HookRelayDbPoolTimeouts`, `HookRelaySchedulerLoopStalled{loop="outbox"}` and the backlog-age
+  rules page. The row is published again by its new owner, and the fan-out answers the repeat as
+  `duplicate`, so no customer sees it.
 - Not alerted yet: `hookrelay_retention_blocked_total` (some reasons are expected, a threshold needs
   a maintainer decision), retention rule failures (no counter exists) and
   `hookrelay_delivery_preflight_failures_total` (registered on first use, so `increase` misses the

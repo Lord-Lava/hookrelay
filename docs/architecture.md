@@ -2793,7 +2793,7 @@ Addresses the operational part of audit finding M-01 and the missing runbooks of
 v0.35.1 and Grafana 13.3.2, each pinned by tag and digest, on the existing `hookrelay` network:
 Prometheus scrapes `backend:9090` and `rabbitmq:15692`, and its ports (9091 for Prometheus, 9093,
 3000) are published on loopback only, so the management port stays private. Alert rules live in
-Git (`deploy/alerts/hookrelay.rules.yml`, 27 rules, each with a `severity` label and a
+Git (`deploy/alerts/hookrelay.rules.yml`, 28 rules, each with a `severity` label and a
 `runbook_url` annotation) and are unit-tested with `promtool test rules`; provisioning and the
 three dashboards (`deploy/observability/`) carry no template variable bound to tenant data and
 aggregate fleet-wide sampled gauges with `max`. Alertmanager ships with one placeholder receiver

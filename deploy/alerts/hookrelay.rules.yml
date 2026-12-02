@@ -82,6 +82,14 @@ groups:
           summary: "A fan-out rejection could not be recorded"
           description: "In the last 15 minutes the fan-out consumer failed to write the fanout_rejections record of a rejected notification, so the rejection is not visible in PostgreSQL."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md
+      - alert: HookRelayFanoutRequeueCountEvicted
+        expr: sum by (job, instance) (increase(hookrelay_fanout_messages_total{outcome="requeue_count_evicted"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fan-out contention requeues are no longer bounded per message"
+          description: "In the last 15 minutes the fan-out consumer of this instance forgot the requeue count of a contended notification because it already tracked 10,000 distinct contended messages. A forgotten message that is still contended starts a fresh requeue budget instead of being rejected as CONTENTION_EXHAUSTED. Nothing is lost; the database is under sustained lock contention."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md
       - alert: HookRelayBrokerDlqNotEmpty
         expr: rabbitmq_detailed_queue_messages_ready{queue="hookrelay.events.ingested.dlq"} > 0
         for: 10m

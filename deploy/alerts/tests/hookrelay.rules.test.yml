@@ -180,6 +180,28 @@ tests:
               summary: "The fan-out consumer rejected notifications"
               description: "Fan-out rejected at least one notification in the last 15 minutes (reason label). Each rejection is recorded in fanout_rejections and the message goes to the broker DLQ."
               runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md"
+  - name: givenFirstRequeueCountEviction_whenEvaluated_thenHookRelayFanoutRequeueCountEvictedFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_fanout_messages_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="requeue_count_evicted"}'
+        values: '0 0 0 1 1 1 1 1'
+      - series: 'hookrelay_fanout_messages_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="contention_requeued"}'
+        values: '0+50x7'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: HookRelayFanoutRequeueCountEvicted
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: HookRelayFanoutRequeueCountEvicted
+        exp_alerts:
+          - exp_labels:
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              severity: "warning"
+            exp_annotations:
+              summary: "Fan-out contention requeues are no longer bounded per message"
+              description: "In the last 15 minutes the fan-out consumer of this instance forgot the requeue count of a contended notification because it already tracked 10,000 distinct contended messages. A forgotten message that is still contended starts a fresh requeue budget instead of being rejected as CONTENTION_EXHAUSTED. Nothing is lost; the database is under sustained lock contention."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md"
   - name: givenFinishAttemptFenced_whenEvaluated_thenHookRelayDeliveryResultFencedFires
     interval: 15s
     input_series:
@@ -217,6 +239,8 @@ tests:
       - series: 'hookrelay_fanout_messages_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="created"}'
         values: '0+10x120'
       - series: 'hookrelay_fanout_messages_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="rejection_record_failure"}'
+        values: '0x120'
+      - series: 'hookrelay_fanout_messages_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="requeue_count_evicted"}'
         values: '0x120'
       - series: 'rabbitmq_detailed_queue_messages_ready{instance="rabbitmq:15692", job="rabbitmq", queue="hookrelay.events.ingested.dlq", vhost="/"}'
         values: '0x120'
@@ -296,6 +320,9 @@ tests:
         exp_alerts: []
       - eval_time: 25m
         alertname: HookRelayFanoutRejectionRecordFailure
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayFanoutRequeueCountEvicted
         exp_alerts: []
       - eval_time: 25m
         alertname: HookRelayBrokerDlqNotEmpty
