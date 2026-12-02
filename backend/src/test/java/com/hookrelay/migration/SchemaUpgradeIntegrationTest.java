@@ -1132,16 +1132,17 @@ class SchemaUpgradeIntegrationTest {
   }
 
   /**
-   * A Phase 5 index migration (V17, V19, V23) and a previous-build write that holds one of its
-   * tables longer than the migration's {@code lock_timeout} (5 s, CodeRabbit PR #32 X5). For V19
-   * the write holds {@code deliveries}, the fifth table it locks, so its earlier index builds and
-   * SHARE locks must roll back too; {@code earlierIndex} is one of them (or the migration's own
-   * index for V17 and V23).
+   * An index migration under SHARE locks (Phase 5's V17, V19, V23 and Phase 6's V24) and a
+   * previous-build write that holds one of its tables longer than the migration's {@code
+   * lock_timeout} (5 s, CodeRabbit PR #32 X5). For V19 the write holds {@code deliveries}, the
+   * fifth table it locks, so its earlier index builds and SHARE locks must roll back too; {@code
+   * earlierIndex} is one of them (or the migration's own index for V17, V23 and V24).
    */
   private enum MigrationBehindLongWriter {
     V17(16, PreviousBuildWrite.INGESTION.second, "idx_outbox_pending_due"),
     V19(18, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_events_created_at"),
-    V23(22, PreviousBuildWrite.INGESTION.second, "idx_outbox_unpublished_created");
+    V23(22, PreviousBuildWrite.INGESTION.second, "idx_outbox_unpublished_created"),
+    V24(23, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_deliveries_dead_lettered");
 
     private final int base;
     private final String write;
@@ -1257,8 +1258,9 @@ class SchemaUpgradeIntegrationTest {
   /**
    * V24 (remediation step R6.1, ADR-022) builds idx_deliveries_dead_lettered in one transaction on
    * deliveries alone: started while a transaction of the previous build holds a deliveries write,
-   * it waits for that transaction (it needs the SHARE lock), and once the transaction commits both
-   * succeed, and the index is valid and partial on dead letters.
+   * it waits for that transaction (it needs the SHARE lock), and once the transaction commits
+   * within V24's 5 s lock_timeout both succeed, and the index is valid and partial on dead letters.
+   * A write held beyond the timeout is {@code MigrationBehindLongWriter.V24}.
    */
   @Test
   void

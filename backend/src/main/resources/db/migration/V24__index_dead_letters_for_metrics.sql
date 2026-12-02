@@ -17,7 +17,19 @@
 -- waits, so fan-out, claims, attempt start and finish, housekeeping and replay stall for the
 -- duration of the build. Only deliveries is locked, so the migration cannot deadlock with the
 -- previous build's transactions (the rule of PR #26 review 2, issue 1; a previous-build transaction
--- that already wrote deliveries makes the build wait until it commits).
+-- that already wrote deliveries makes the build wait until it commits, at most 5 s, see below).
+--
+-- Bounded lock wait (as V17, V19 and V23; CodeRabbit PR #32 X5). SET LOCAL lock_timeout = '5s' is
+-- the first statement, so this migration waits at most 5 s for the SHARE lock. Without it, a
+-- migration that waits behind a long-running writer of deliveries queues every later writer of
+-- deliveries (fan-out, claims, attempt start and finish, housekeeping, replay) behind its pending
+-- SHARE request until the long writer ends. With it, the statement fails with SQLSTATE 55P03
+-- (lock_not_available), Flyway reports the migration as failed and startup stops. The migration
+-- rolls back completely: no index is left behind, not even an INVALID one, the lock request is
+-- withdrawn at once, and flyway_schema_history records no row for it. Retry the deployment once the
+-- long transaction has ended (pg_stat_activity with pg_blocking_pids shows it); IF NOT EXISTS keeps
+-- the retry safe, also after the out-of-band procedure below. 5 s is far above the milliseconds a
+-- fan-out, claim or attempt transaction holds deliveries.
 --
 -- Why a plain build is acceptable now. There is no production deployment; Compose and CI databases
 -- are disposable and their deliveries tables are small, so the SHARE lock is held for
@@ -41,6 +53,8 @@
 -- rollback needs no schema change. Forward-only otherwise: should the index ever have to go, add a
 -- new migration with DROP INDEX CONCURRENTLY IF EXISTS idx_deliveries_dead_lettered; never edit
 -- this file.
+
+SET LOCAL lock_timeout = '5s';
 
 CREATE INDEX IF NOT EXISTS idx_deliveries_dead_lettered
     ON deliveries (terminal_at)

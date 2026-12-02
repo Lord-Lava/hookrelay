@@ -2711,7 +2711,11 @@ delivery history every 30 s).
 **Rollback.** `management.endpoints.web.exposure.include=health` and
 `management.prometheus.metrics.export.enabled=false` stop the exposure; `hookrelay.metrics.sampler.enabled=false`
 stops the sampler. V24 is forward-only and harmless to an older build, which only maintains the
-index on writes.
+index on writes. Like V17, V19 and V23 it starts with `SET LOCAL lock_timeout = '5s'` (PR #32 X5):
+behind a writer of `deliveries` that holds its lock longer, it fails with SQLSTATE `55P03`, rolls
+back completely and stops startup instead of queueing every later writer of `deliveries` behind its
+SHARE request; the deployment is retried once that transaction has ended
+(`SchemaUpgradeIntegrationTest`).
 
 **Verification.** `ManagementExposureIntegrationTest` (both listeners and the cardinality gate over
 the application's registry), the e2e scrape in `EndToEndDeliveryIntegrationTest`,
