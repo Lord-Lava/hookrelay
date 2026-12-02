@@ -4,6 +4,6 @@ public class EndpointCapacityException extends RuntimeException {
   private static final long serialVersionUID = 1L;
 
   public EndpointCapacityException() {
-    super("Project endpoint limit of 1000 reached");
+    super("Project endpoint limit of " + EndpointService.MAX_ENDPOINTS_PER_PROJECT + " reached");
   }
 }

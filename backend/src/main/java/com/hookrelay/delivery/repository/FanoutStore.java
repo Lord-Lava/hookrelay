@@ -3,7 +3,6 @@ package com.hookrelay.delivery.repository;
 import com.hookrelay.delivery.domain.DeliveryPolicy;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.HashSet;
@@ -18,7 +17,11 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Atomic, tenant-scoped fan-out persistence; no broker or network operations. */
+/**
+ * Atomic, tenant-scoped fan-out persistence; no broker or network operations. Lock order: the event
+ * row ({@code FOR UPDATE}), then inserts only (endpoint control rows, deliveries, cycles, marker);
+ * no existing delivery or control row is locked.
+ */
 @Repository
 public class FanoutStore {
   private final JdbcTemplate jdbc;
@@ -136,7 +139,7 @@ public class FanoutStore {
       Instant startedAt =
           jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
       Instant deadline = startedAt.plus(policy.horizon());
-      Instant retentionEnd = events.getFirst().plus(Duration.ofDays(30));
+      Instant retentionEnd = events.getFirst().plus(DeliveryStore.EVENT_RETENTION);
       if (deadline.isAfter(retentionEnd)) deadline = retentionEnd;
       if (!deadline.isAfter(startedAt))
         throw new IllegalStateException("Event retention window expired");
@@ -150,12 +153,21 @@ public class FanoutStore {
               .addValue("policy", policy.version())
               .addValue("attempts", policy.maxAttempts());
       // selection is an internal constant, never external SQL. 1001 is overflow detection,
-      // not permission to commit a truncated recipient set.
+      // not permission to commit a truncated recipient set. The claim locks a recipient's
+      // endpoint_dispatch_controls row (ADR-017), so the row is inserted for every recipient from
+      // the same snapshot and in the same transaction as the deliveries, in endpoint id order
+      // (the canonical control-row order). ON CONFLICT DO NOTHING locks no existing row, so
+      // fan-out never waits for a claim that holds one.
       String sql =
           """
           WITH eligible AS MATERIALIZED (
             SELECT e.id,e.url FROM endpoints e WHERE e.project_id=:project
               AND e.enabled AND e.deleted_at IS NULL AND (%s) ORDER BY e.id LIMIT 1001
+          ), controls AS (
+            INSERT INTO endpoint_dispatch_controls(project_id,endpoint_id)
+            SELECT :project,id FROM eligible
+            WHERE (SELECT count(*) FROM eligible)<=1000 ORDER BY id
+            ON CONFLICT DO NOTHING
           ), inserted AS (
             INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
               attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,

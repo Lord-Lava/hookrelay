@@ -1,8 +1,11 @@
 package com.hookrelay.endpoint.application;
 
+import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.SigningSecretService;
+import com.hookrelay.security.SigningSecretService.EncryptedSecret;
+import com.hookrelay.security.SigningSecretService.SecretBinding;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import java.util.List;
@@ -17,12 +20,27 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class EndpointService {
 
+  /**
+   * Nondeleted endpoints per project. It equals the fan-out recipient bound, the {@code
+   * recipient_count BETWEEN 0 AND 1000} CHECK on {@code event_fanouts} (V9) and its mirror in
+   * {@code FanoutStore}, so one event can always fan out to every endpoint of a project. Change the
+   * two together (remediation step R5.2 owns either change).
+   */
+  public static final int MAX_ENDPOINTS_PER_PROJECT = 1000;
+
+  /** Longest wait of a deletion for its control row or endpoint row (PostgreSQL interval). */
+  static final String DELETE_LOCK_TIMEOUT = "5s";
+
+  /** Longest statement of a deletion (PostgreSQL interval). */
+  static final String DELETE_STATEMENT_TIMEOUT = "10s";
+
   private final WebhookEndpointRepository endpointRepository;
   private final SigningSecretService signingSecretService;
   private final JdbcTemplate jdbcTemplate;
   private final ObjectMapper objectMapper;
   private final SsrfUrlValidator ssrfUrlValidator;
   private final TransactionTemplate transactions;
+  private final EndpointDeliveryHooks deliveryHooks;
 
   public EndpointService(
       WebhookEndpointRepository endpointRepository,
@@ -30,13 +48,15 @@ public class EndpointService {
       JdbcTemplate jdbcTemplate,
       ObjectMapper objectMapper,
       SsrfUrlValidator ssrfUrlValidator,
-      TransactionTemplate transactions) {
+      TransactionTemplate transactions,
+      EndpointDeliveryHooks deliveryHooks) {
     this.endpointRepository = endpointRepository;
     this.signingSecretService = signingSecretService;
     this.jdbcTemplate = jdbcTemplate;
     this.objectMapper = objectMapper;
     this.ssrfUrlValidator = ssrfUrlValidator;
     this.transactions = transactions;
+    this.deliveryHooks = deliveryHooks;
   }
 
   /**
@@ -56,19 +76,24 @@ public class EndpointService {
 
     jdbcTemplate.queryForObject(
         "SELECT id FROM projects WHERE id=? FOR UPDATE", UUID.class, projectId);
-    if (endpointRepository.countByProject(projectId) >= 1000) throw new EndpointCapacityException();
+    if (endpointRepository.countByProject(projectId) >= MAX_ENDPOINTS_PER_PROJECT)
+      throw new EndpointCapacityException();
+    // The ciphertext is bound to the endpoint id, so the id is chosen before encryption.
+    UUID endpointId = UUID.randomUUID();
     String plaintextSecret = signingSecretService.generateSecret();
-    SigningSecretService.EncryptedSecret encrypted = signingSecretService.encrypt(plaintextSecret);
+    EncryptedSecret encrypted =
+        signingSecretService.encrypt(plaintextSecret, new SecretBinding(projectId, endpointId));
 
     WebhookEndpoint endpoint =
         WebhookEndpoint.builder()
-            .id(null)
+            .id(endpointId)
             .projectId(projectId)
             .url(url)
             .description(description)
             .signingSecretCiphertext(encrypted.ciphertext())
             .nonce(encrypted.nonce())
             .keyVersion(encrypted.keyVersion())
+            .signingSecretFormat(encrypted.format())
             .enabled(true)
             .createdAt(null)
             .updatedAt(null)
@@ -76,7 +101,7 @@ public class EndpointService {
             .build();
     requireNoNullBytes(description);
     try {
-      WebhookEndpoint saved = endpointRepository.save(endpoint);
+      WebhookEndpoint saved = endpointRepository.insert(endpoint);
       return new CreatedEndpointResult(saved, plaintextSecret);
     } catch (DataIntegrityViolationException exception) {
       throw new EndpointAlreadyExistsException(
@@ -89,8 +114,7 @@ public class EndpointService {
   }
 
   public List<WebhookEndpoint> listEndpoints(UUID projectId, int page, int size) {
-    if (page < 0 || size < 1 || size > 100)
-      throw new IllegalArgumentException("Invalid pagination");
+    if (page < 0 || size < 1 || size > 100) throw new InvalidRequestException("Invalid pagination");
     long offset = (long) page * size;
     return endpointRepository.findByProjectPaginated(projectId, offset, size);
   }
@@ -101,6 +125,14 @@ public class EndpointService {
         .orElseThrow(() -> new EndpointNotFoundException("Endpoint not found: " + id));
   }
 
+  /**
+   * Updates an endpoint's URL, description or enabled flag; a null argument keeps the current
+   * value. DNS validation of a new URL runs before the transaction (ADR-008).
+   *
+   * <p>A URL that differs from the current one in canonical form retargets the endpoint's
+   * non-terminal deliveries ({@code PENDING}, {@code RETRY_SCHEDULED}, {@code IN_PROGRESS}) in the
+   * same transaction; attempts already made keep their history (ADR-019).
+   */
   public WebhookEndpoint updateEndpoint(
       UUID id, UUID projectId, String url, String description, Boolean enabled) {
     getEndpoint(id, projectId);
@@ -110,8 +142,15 @@ public class EndpointService {
             id, projectId, url == null ? null : EndpointUrls.canonical(url), description, enabled));
   }
 
+  /**
+   * Runs in the update transaction. Lock order (ADR-017): a request with a URL may touch
+   * deliveries, so it first takes the endpoint's dispatch control row, then the {@code endpoints}
+   * row, and retargets delivery rows last; a description- or enabled-only update locks the {@code
+   * endpoints} row alone.
+   */
   private WebhookEndpoint updateValidatedEndpoint(
       UUID id, UUID projectId, String url, String description, Boolean enabled) {
+    if (url != null) deliveryHooks.lockDispatchControl(projectId, id);
     WebhookEndpoint existing = lockEndpoint(id, projectId);
 
     if (Boolean.TRUE.equals(enabled)) requireSecret(existing);
@@ -127,17 +166,22 @@ public class EndpointService {
             .signingSecretCiphertext(existing.signingSecretCiphertext())
             .nonce(existing.nonce())
             .keyVersion(existing.keyVersion())
+            .signingSecretFormat(existing.signingSecretFormat())
             .enabled(enabled != null ? enabled : existing.enabled())
             .createdAt(existing.createdAt())
             .updatedAt(null)
             .deletedAt(existing.deletedAt())
             .build();
+    WebhookEndpoint saved;
     try {
-      return endpointRepository.save(updated);
+      saved = endpointRepository.save(updated);
     } catch (DataIntegrityViolationException exception) {
       throw new EndpointAlreadyExistsException(
           "Endpoint URL already exists for this project", exception);
     }
+    if (!resolvedUrl.equals(existing.url()))
+      deliveryHooks.retargetNonTerminalDeliveries(projectId, id, resolvedUrl);
+    return saved;
   }
 
   private WebhookEndpoint lockEndpoint(UUID id, UUID projectId) {
@@ -146,6 +190,11 @@ public class EndpointService {
         .orElseThrow(() -> new EndpointNotFoundException("Endpoint not found"));
   }
 
+  /**
+   * Resumes claiming the endpoint's queued deliveries. Nothing about them is reset: attempt
+   * budgets, cycle deadlines and due times stay as they were when the endpoint was disabled
+   * (ADR-019).
+   */
   @Transactional
   public void enableEndpoint(UUID id, UUID projectId) {
     WebhookEndpoint existing = lockEndpoint(id, projectId);
@@ -162,6 +211,7 @@ public class EndpointService {
             .signingSecretCiphertext(existing.signingSecretCiphertext())
             .nonce(existing.nonce())
             .keyVersion(existing.keyVersion())
+            .signingSecretFormat(existing.signingSecretFormat())
             .enabled(true)
             .createdAt(existing.createdAt())
             .updatedAt(null)
@@ -170,6 +220,12 @@ public class EndpointService {
     endpointRepository.save(updated);
   }
 
+  /**
+   * Pauses the endpoint: no new fan-out and no claim of its queued deliveries. The cycle horizon
+   * keeps running, so a queued delivery whose cycle deadline passes while the endpoint is disabled
+   * is dead-lettered with {@code ENDPOINT_DISABLED_HORIZON_EXPIRED}; an attempt that has already
+   * started still records its result (ADR-019).
+   */
   @Transactional
   public void disableEndpoint(UUID id, UUID projectId) {
     WebhookEndpoint existing = lockEndpoint(id, projectId);
@@ -185,6 +241,7 @@ public class EndpointService {
             .signingSecretCiphertext(existing.signingSecretCiphertext())
             .nonce(existing.nonce())
             .keyVersion(existing.keyVersion())
+            .signingSecretFormat(existing.signingSecretFormat())
             .enabled(false)
             .createdAt(existing.createdAt())
             .updatedAt(null)
@@ -193,17 +250,54 @@ public class EndpointService {
     endpointRepository.save(updated);
   }
 
-  @Transactional
+  /**
+   * Soft-deletes the endpoint and cancels its queued deliveries ({@code PENDING}, {@code
+   * RETRY_SCHEDULED}) with {@code ENDPOINT_DELETED}, in one transaction (ADR-019). A delivery whose
+   * attempt is in flight is left alone: the attempt records its real result, and the delivery then
+   * ends {@code DELIVERED} or {@code CANCELLED}. The request cancels at most 10,000 deliveries and
+   * skips rows another transaction holds; the delivery engine's deleted-endpoint sweep cancels the
+   * rest within seconds.
+   *
+   * <p>Lock order (ADR-017), the same as a URL change: the endpoint's dispatch control row, then
+   * the {@code endpoints} row, then delivery rows ({@code SKIP LOCKED}). No path takes two of these
+   * in the opposite order: claims skip a held control row and never lock {@code endpoints}, workers
+   * lock only their delivery row, and a replay locks the {@code endpoints} row before its delivery
+   * row. Waiting for a lock is bounded by {@value #DELETE_LOCK_TIMEOUT}, which surfaces as {@code
+   * CannotAcquireLockException} (a 503 with {@code Retry-After}); every statement is bounded by
+   * {@value #DELETE_STATEMENT_TIMEOUT}.
+   *
+   * @throws EndpointNotFoundException when the endpoint does not exist in {@code projectId} or is
+   *     already deleted
+   */
   public void deleteEndpoint(UUID id, UUID projectId) {
-    int deleted = endpointRepository.softDelete(id, projectId);
-    if (deleted == 0) {
-      throw new EndpointNotFoundException("Endpoint not found: " + id);
-    }
+    deleteEndpoint(id, projectId, () -> {});
+  }
+
+  /**
+   * {@link #deleteEndpoint(UUID, UUID)} with a test hook that runs inside the deletion's
+   * transaction once the control row and the {@code endpoints} row are locked, before the soft
+   * delete. Tests only; production code calls the public overload.
+   */
+  void deleteEndpoint(UUID id, UUID projectId, Runnable afterLocks) {
+    transactions.executeWithoutResult(status -> {
+      jdbcTemplate.execute("SET LOCAL lock_timeout = '" + DELETE_LOCK_TIMEOUT + "'");
+      jdbcTemplate.execute("SET LOCAL statement_timeout = '" + DELETE_STATEMENT_TIMEOUT + "'");
+      deliveryHooks.lockDispatchControl(projectId, id);
+      endpointRepository
+          .findForUpdateAndProject(id, projectId)
+          .orElseThrow(() -> new EndpointNotFoundException("Endpoint not found: " + id));
+      afterLocks.run();
+      if (endpointRepository.softDelete(id, projectId) != 1)
+        throw new IllegalStateException("Locked endpoint was not soft-deleted");
+      deliveryHooks.cancelQueuedDeliveries(projectId, id);
+    });
   }
 
   /**
    * Decrypts and returns the plaintext signing secret for an endpoint. Used internally by delivery
-   * signing; never exposed through API responses.
+   * signing; never exposed through API responses. A format-2 ciphertext decrypts only for the
+   * endpoint it was encrypted for, so a ciphertext copied from another row fails with {@link
+   * IllegalStateException}.
    */
   public String getSigningSecret(UUID id, UUID projectId) {
     if (!signingSecretService.isConfigured()) {
@@ -216,14 +310,20 @@ public class EndpointService {
         || endpoint.keyVersion() == null) {
       throw new IllegalStateException("Endpoint has no signing secret configured: " + id);
     }
-    return signingSecretService.decrypt(
-        endpoint.signingSecretCiphertext(), endpoint.nonce(), endpoint.keyVersion());
+    EncryptedSecret stored =
+        new EncryptedSecret(
+            endpoint.signingSecretCiphertext(),
+            endpoint.nonce(),
+            endpoint.keyVersion(),
+            endpoint.signingSecretFormat());
+    return signingSecretService.decrypt(stored, new SecretBinding(projectId, id));
   }
 
   /**
-   * Rotates the signing secret for an endpoint atomically. Generates a fresh secret, encrypts it,
-   * and persists the new ciphertext/nonce/key version in the same transaction as an audit event.
-   * The plaintext secret is returned once; subsequent reads never expose it.
+   * Rotates the signing secret for an endpoint atomically. Generates a fresh secret, encrypts it
+   * bound to the endpoint (format 2), and persists the new ciphertext/nonce/key version/format in
+   * the same transaction as an audit event. The plaintext secret is returned once; subsequent reads
+   * never expose it.
    */
   @Transactional
   public RotateSecretResult rotateSigningSecret(UUID id, UUID projectId) {
@@ -231,14 +331,20 @@ public class EndpointService {
       throw new SigningUnavailableException();
     }
 
-    WebhookEndpoint existing = lockEndpoint(id, projectId);
+    lockEndpoint(id, projectId);
 
     String plaintextSecret = signingSecretService.generateSecret();
-    SigningSecretService.EncryptedSecret encrypted = signingSecretService.encrypt(plaintextSecret);
+    EncryptedSecret encrypted =
+        signingSecretService.encrypt(plaintextSecret, new SecretBinding(projectId, id));
 
     WebhookEndpoint updated =
         endpointRepository.updateSigningSecret(
-            id, projectId, encrypted.ciphertext(), encrypted.nonce(), encrypted.keyVersion());
+            id,
+            projectId,
+            encrypted.ciphertext(),
+            encrypted.nonce(),
+            encrypted.keyVersion(),
+            encrypted.format());
 
     // Record audit event without storing any secret material.
     recordSecretRotationAudit(projectId, id);
@@ -251,12 +357,12 @@ public class EndpointService {
         || endpoint.signingSecretCiphertext().isBlank()
         || endpoint.nonce() == null
         || endpoint.keyVersion() == null)
-      throw new IllegalArgumentException("Rotate the signing secret before enabling this endpoint");
+      throw new InvalidRequestException("Rotate the signing secret before enabling this endpoint");
   }
 
   private static void requireNoNullBytes(String value) {
     if (value != null && value.indexOf('\u0000') >= 0) {
-      throw new IllegalArgumentException("Value must not contain NUL bytes");
+      throw new InvalidRequestException("Value must not contain NUL bytes");
     }
   }
 

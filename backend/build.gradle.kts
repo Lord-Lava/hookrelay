@@ -1,3 +1,7 @@
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+
 buildscript {
     configurations.classpath {
         resolutionStrategy.activateDependencyLocking()
@@ -108,10 +112,103 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    failOnNoDiscoveredTests = true
     inputs.file(rootProject.file("../docs/openapi.yaml"))
+    inputs.file(rootProject.file("../docs/receiving-webhooks.md"))
     testLogging {
         events("failed", "skipped")
     }
+
+    // Result gate (audit D-15/H-11): a green test task means every selected test ran. Each Test
+    // task declares extra["minimumTestCount"]; the floor guards against accidental filtering and
+    // is not an exact count. Lowering a floor needs a justification in the PR.
+    // Only providers and plain values are captured, so the gate stays configuration-cache safe.
+    val taskName = name
+    val junitXmlDirectory = reports.junitXml.outputLocation
+    val minimumTestCount = provider {
+        extra.properties["minimumTestCount"] as Int?
+            ?: throw GradleException("Test task '$taskName' must declare extra[\"minimumTestCount\"].")
+    }
+    // A run narrowed with --tests is expected to execute fewer tests than the floor, so only the
+    // floor is waived for it; the skipped/failed gate below still applies. The patterns are read
+    // from the task itself (its filter declares them as the input filter.commandLineIncludePatterns,
+    // read through the public TaskInputs API), after Gradle has resolved the task name, so a full,
+    // qualified or abbreviated name (e2eT) all count. Parsing the raw command line instead missed
+    // abbreviations. Should Gradle ever rename the property, nothing is waived: the gate fails
+    // closed and the floor applies.
+    val commandLineTestPatterns = provider {
+        (inputs.properties["filter.commandLineIncludePatterns"] as? Collection<*>).orEmpty().map { it.toString() }
+    }
+    inputs.property("minimumTestCount", minimumTestCount)
+    doLast {
+        val resultFiles = junitXmlDirectory.get().asFile
+            .listFiles { file -> file.isFile && file.name.startsWith("TEST-") && file.name.endsWith(".xml") }
+            .orEmpty()
+            .sortedBy { it.name }
+        val parserFactory = DocumentBuilderFactory.newInstance().apply {
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        }
+        var testCount = 0
+        var skippedCount = 0
+        var failedCount = 0
+        val skippedTests = mutableListOf<String>()
+        resultFiles.forEach { file ->
+            val suite = parserFactory.newDocumentBuilder().parse(file).documentElement
+            testCount += suite.getAttribute("tests").toInt()
+            skippedCount += suite.getAttribute("skipped").toInt()
+            failedCount += suite.getAttribute("failures").toInt() + suite.getAttribute("errors").toInt()
+            val testCases = suite.getElementsByTagName("testcase")
+            for (index in 0 until testCases.length) {
+                val testCase = testCases.item(index) as Element
+                if (testCase.getElementsByTagName("skipped").length > 0) {
+                    skippedTests += "${testCase.getAttribute("classname")} > ${testCase.getAttribute("name")}"
+                }
+            }
+        }
+        val floor = minimumTestCount.get()
+        val floorWaived = commandLineTestPatterns.get().isNotEmpty()
+        logger.lifecycle(
+            "$taskName: ran $testCount tests ($skippedCount skipped, $failedCount failed or errored) " +
+                "from ${resultFiles.size} JUnit XML files; floor $floor" +
+                if (floorWaived) " (waived: --tests filter)" else ""
+        )
+        if (skippedCount > 0) {
+            throw GradleException(
+                "$taskName skipped $skippedCount tests; skipped tests fail the build. " +
+                    "Remove @Disabled, assumptions or skip conditions:\n" + skippedTests.joinToString("\n")
+            )
+        }
+        if (failedCount > 0) {
+            throw GradleException("$taskName reported $failedCount failed or errored tests in its JUnit XML.")
+        }
+        if (!floorWaived && testCount < floor) {
+            throw GradleException(
+                "$taskName ran $testCount tests, floor $floor. Tests were filtered or lost; " +
+                    "find the cause instead of lowering the floor."
+            )
+        }
+    }
+}
+
+tasks.test {
+    description = "Runs the unit and integration tests, excluding the e2e-tagged tests."
+    extra["minimumTestCount"] = 250
+    useJUnitPlatform {
+        excludeTags("e2e")
+    }
+}
+
+val e2eTest = tasks.register<Test>("e2eTest") {
+    description = "Runs the e2e-tagged tests that need the loopback TLS receiver and Docker."
+    group = "verification"
+    extra["minimumTestCount"] = 19
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform {
+        includeTags("e2e")
+    }
+    shouldRunAfter(tasks.test)
 }
 
 val verifyImportHygiene = tasks.register("verifyImportHygiene") {
@@ -147,7 +244,7 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
 }
 
 tasks.named("check") {
-    dependsOn(verifyImportHygiene)
+    dependsOn(verifyImportHygiene, e2eTest)
 }
 
 tasks.register("securityAudit") {

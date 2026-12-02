@@ -6,9 +6,19 @@ spring:
     username: ${SPRING_DATASOURCE_USERNAME:hookrelay}
     password: ${SPRING_DATASOURCE_PASSWORD}
     hikari:
-      maximum-pool-size: ${DB_POOL_MAX_SIZE:15}
+      # Connection budget (audit M-32; ConnectionBudgetValidator fails startup when it is not met).
+      # Starting values for the private beta, revisited by the R5.4 benchmark; not tuned.
+      #   component           threads                                   connections reserved
+      #   scheduler loops     spring.task.scheduling.pool.size (4)      4, one each
+      #   fan-out listeners   hookrelay.fanout.concurrency (2)          2 (0 when fan-out is off)
+      #   delivery workers    dispatcher.max-concurrent-claims (16)     min(workers, 8) (0 when off)
+      #   HTTP requests       server.tomcat.threads.max (48)            web floor 4, then the rest
+      # maximum-pool-size >= 4 + 2 + 8 + 4 = 18 with every component on; 24 leaves 6 more for HTTP.
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:24}
       minimum-idle: ${DB_POOL_MIN_IDLE:2}
-      connection-timeout: 5000
+      # Longest wait for a pooled connection, in milliseconds (Hikari minimum 250). When it expires
+      # the request is answered with 503 + Retry-After instead of waiting longer.
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:2000}
       validation-timeout: 3000
   flyway:
     enabled: true
@@ -31,10 +41,32 @@ spring:
   jackson:
     default-property-inclusion: non_null
   lifecycle:
+    # Graceful-shutdown budget per lifecycle phase. The web server and the delivery dispatcher
+    # drain in the same phase; the dispatcher waits for in-flight attempts up to this value
+    # minus 1 s.
     timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      pool:
+        # One thread per scheduled loop (outbox publisher, dispatcher poll, lease recovery,
+        # horizon expiry), so a slow loop never delays another. Endpoint reconciliation runs
+        # inside the lease-recovery loop, not on a thread of its own. With the dispatcher enabled,
+        # startup fails below 4.
+        size: 4
+      thread-name-prefix: hookrelay-sched-
+      shutdown:
+        # Let a loop finish its current statement at shutdown instead of interrupting it.
+        await-termination: true
+        await-termination-period: 15s
 
 server:
   port: ${SERVER_PORT:8080}
+  tomcat:
+    threads:
+      # Request threads (Boot default 200). Each request holds a database connection only for its
+      # statements; keep this at most twice maximum-pool-size, otherwise startup logs a WARN
+      # (requests beyond the pool wait up to connection-timeout and are then answered with 503).
+      max: ${HTTP_MAX_THREADS:48}
   max-http-request-header-size: 8KB
   shutdown: graceful
   compression:
@@ -67,6 +99,14 @@ hookrelay:
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}
+  replay:
+    # Replay quota (ReplayAdmissionProperties, ADR-020); the values below are the record defaults.
+    # At most `requests` POST /v1/deliveries/{id}/replay requests per project in each fixed window
+    # of `window-seconds`, counted in PostgreSQL across instances (table project_replay_limits) and
+    # on top of the project request limit above. Idempotent repeats count. Requests 1 to 1000,
+    # window 1 to 3600 s; an invalid value or an unknown key under hookrelay.replay fails startup.
+    requests: 10
+    window-seconds: 60
   outbox:
     enabled: true
     # Scheduled publisher polling. Disable only in tests that invoke the publisher directly.
@@ -76,6 +116,96 @@ hookrelay:
     lease-seconds: 30
     confirm-timeout-seconds: 5
     max-publish-backoff-seconds: 60
+  delivery:
+    dispatcher:
+      # DeliveryDispatcherProperties; the values below are the record defaults.
+      # Operator switch for outbound delivery. When true, startup fails unless
+      # hookrelay.signing.encryption-key (SIGNING_ENCRYPTION_KEY) is configured and the timing
+      # rules of DeliveryTimingInvariants hold (see the transport block).
+      enabled: ${DELIVERY_DISPATCHER_ENABLED:false}
+      # Lease owner written to claimed rows ([A-Za-z0-9._:-]{1,80}); blank means
+      # <hostname>-<pid>. Set it to a stable, unique name per instance where possible.
+      instance-id: ""
+      # Delay between two polls for due deliveries.
+      polling-interval: 250ms
+      # Delivery worker threads (delivery-worker-N): the most attempts this instance runs at
+      # once. The poller claims only as many rows as there are free workers (maximum 1000).
+      max-concurrent-claims: 16
+      # Lease of a claimed delivery (1 s to 5 min, whole seconds). Startup fails unless it is at
+      # least the attempt budget (transport connect-timeout + handshake-timeout + total-timeout
+      # + 5 s = 21 s) plus the preparation margin (the larger of 5 s and 4 x
+      # spring.datasource.hikari.connection-timeout = 8 s), so 29 s with the defaults: the lease
+      # starts at the claim and the worker's preparation (four pooled-connection waits, decryption,
+      # signing) runs before the attempt. An attempt starts only while at least the attempt budget
+      # of its lease remains; otherwise the claim is handed back with LEASE_BUDGET_EXHAUSTED, due
+      # again 5 s later, no attempt used, counted by hookrelay.delivery.lease_budget_exhausted.
+      lease-duration: 60s
+      # Delay between two lease-recovery ticks and between two horizon-expiry ticks.
+      recovery-interval: 5s
+      # Housekeeping (lease recovery, horizon expiry, endpoint reconciliation) runs set-based
+      # batches without admission: rows per statement (1 to 1000), repeated while a batch is full,
+      # at most max-batches-per-tick batches per tick (1 to 100). The defaults bound a tick to
+      # 10,000 rows per job; housekeeping-batch-size: 1 degrades to per-row processing without a
+      # redeploy.
+      housekeeping-batch-size: 500
+      max-batches-per-tick: 20
+      # Per-project admission of this instance (in memory, approximate; several instances together
+      # can exceed it). A claim returns at most max-concurrent-per-project deliveries of one
+      # project, and a project at either limit is skipped by the next claim.
+      max-concurrent-per-project: 4
+      rate-per-project-per-second: 20
+      # Per-endpoint concurrency is exactly one attempt in flight fleet-wide, enforced by the claim
+      # in PostgreSQL (ADR-017). max-concurrent-per-endpoint and rate-per-endpoint-per-second were
+      # removed; an unknown hookrelay.delivery.dispatcher key fails startup. The retry policy is
+      # the hookrelay.delivery.retry block below (retry-base-seconds, retry-max-seconds and
+      # cycle-deadline were removed in remediation step R4.1).
+    retry:
+      # RetryPolicyProperties, retry policy v2 (ADR-018); the values below are the record
+      # defaults. Any rule violated, or an unknown key under hookrelay.delivery.retry, fails
+      # startup. Persisted per cycle when it starts (fan-out or replay), so a change applies to
+      # cycles started afterwards: cycle-horizon (as the cycle deadline), policy-version and the
+      # attempt budget (schedule steps + 1, as max-attempts). Read at every retry computation, so
+      # a change also applies to cycles already running after a restart: the schedule steps
+      # (retry n of a running cycle waits the new step n, the last step repeating when the cycle's
+      # persisted max-attempts exceeds the new schedule), max-retry-after and deadline-margin.
+      # Delay before retry n of a cycle, one step per retry: a cycle makes steps + 1 attempts
+      # (here 8). Each delay is drawn from [step/2, step + step/2] (equal jitter +/-50 %).
+      # 1 to 99 steps, each a whole number of seconds from 1s to 24h, summing to at most
+      # cycle-horizon. Nominal time to the last attempt: 63,370 s (about 17.6 h).
+      schedule: 10s,1m,5m,30m,2h,5h,10h
+      # Cycle start to cycle deadline, persisted with every new cycle (1s to 24h, whole seconds).
+      cycle-horizon: 24h
+      # Longest receiver Retry-After honoured (0 to 24h); a longer hint is shortened to it.
+      max-retry-after: 1h
+      # No retry is scheduled later than cycle deadline minus this margin (at least 0, less than
+      # cycle-horizon); a delay that would cross it is clamped to it, and when it has already
+      # passed the delivery is dead-lettered with RETRY_HORIZON_EXPIRED.
+      deadline-margin: 60s
+      # Label persisted with every new cycle ([A-Za-z0-9_-]{1,32}).
+      policy-version: v2
+    transport:
+      # Outbound webhook HTTP client (WebhookTransportProperties); the values are the record
+      # defaults. Use positive durations (zero disables a per-read bound).
+      # TCP connect, and waiting for a pooled connection.
+      connect-timeout: 3s
+      # Socket read timeout while the TLS handshake runs.
+      handshake-timeout: 3s
+      # Socket read timeout for the HTTP exchange after the request is sent; must not exceed
+      # total-timeout.
+      response-timeout: 5s
+      # Bound of the whole attempt from the moment the request is handed to the HTTP client
+      # (must be positive). A watchdog aborts the request when it expires; the attempt is then
+      # recorded with TOTAL_DEADLINE_EXCEEDED.
+      total-timeout: 10s
+      # Response-body bytes kept as a diagnostic preview (maximum 1048576).
+      max-response-body-bytes: 8192
+      # Connections are never reused, so the pool only limits concurrency: must be at least
+      # dispatcher.max-concurrent-claims.
+      max-connections: 16
+      # max-connections-per-route defaults to max-connections: a route is one pinned IP:port that
+      # several endpoints may share, and a lower cap would make them wait for each other.
+      # ssl-bundle: optional Spring Boot SSL bundle whose trust material verifies receivers;
+      # unset means the JDK default trust store.
   events:
     max-payload-bytes: 262144
   http:
@@ -92,6 +222,13 @@ hookrelay:
     # configuration (e.g. SIGNING_ENCRYPTION_KEY env var). No default or hardcoded key.
     encryption-key: ${SIGNING_ENCRYPTION_KEY:}
     key-version: ${SIGNING_KEY_VERSION:v1}
+    # Retired keys stay readable under decryption-keys.<version> (a YAML map, or
+    # SPRING_APPLICATION_JSON in containers); entries with a blank value are ignored. ADR-010.
+    # One-shot startup job: re-encrypts legacy (format 1) ciphertexts and ciphertexts under a
+    # retired key with the current key. Enable on one instance after a key rotation.
+    reencrypt-on-startup: ${SIGNING_REENCRYPT_ON_STARTUP:false}
+    # Read-only startup check: decrypts every active signed endpoint and logs failures.
+    verify-on-startup: ${SIGNING_VERIFY_ON_STARTUP:false}
 
 logging:
   level:

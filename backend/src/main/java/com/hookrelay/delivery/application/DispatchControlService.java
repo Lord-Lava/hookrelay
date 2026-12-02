@@ -2,83 +2,125 @@ package com.hookrelay.delivery.application;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 /**
- * Project-scoped and endpoint-scoped dispatch admission controls.
+ * Per-project dispatch admission of this instance (ADR-017).
  *
- * <p>Tracks active claim counts and per-second rate limits in memory, bounded by configured
- * maximums. Callers must acquire before claiming a delivery and release after the attempt is
- * finalized (success, permanent failure, or dead-letter). All counters are approximate and
- * eventually consistent across application instances; the database remains the source of truth for
- * claim ownership.
+ * <p>Tracks, in memory, the attempts each project has in flight on this instance and the attempt
+ * starts of the last second. The limits are therefore approximate and per instance: several
+ * instances together can exceed a project's limits, and the counters reset on restart (audit M-30,
+ * accepted and documented). Exactly one attempt per endpoint fleet-wide is enforced in PostgreSQL
+ * by the claim ({@code DeliveryStore.claimBatch}), not here.
+ *
+ * <p>The dispatcher asks for {@link #saturatedProjects} before a claim, passes them to the claim as
+ * projects to skip, then calls {@link #acquire} for every claimed delivery and {@link #release}
+ * when its attempt ends. Housekeeping (lease recovery, horizon expiry) takes no admission: it makes
+ * no network call (remediation step R3.3). The poller is a single scheduled thread, so {@code
+ * saturatedProjects}, the claim and {@code acquire} never race each other; only {@link #release}
+ * from worker threads does. A project one below its limit when {@code saturatedProjects} is read
+ * can therefore be claimed one whole per-project batch more, so at most {@code 2 x
+ * maxConcurrentPerProject - 1} of its attempts run on one instance (ADR-017). The former {@code
+ * tryAcquire}, which had no production caller since R3.3, was removed after the PR #26 review.
+ *
+ * <p>Thread safety (audit L-11): the dispatcher's poller acquires while delivery workers release
+ * from their own threads, so every read-modify-write runs under one {@link ReentrantLock}. The
+ * critical sections are a few map operations. The counter map stays concurrent so that {@link
+ * #projectActiveClaims} reads without the lock. A release never drives a counter below zero.
  */
 @Service
 @ConditionalOnProperty(name = "hookrelay.delivery.dispatcher.enabled", havingValue = "true")
 public class DispatchControlService {
 
-  /** Active claim count per project. */
+  private static final Duration RATE_WINDOW = Duration.ofSeconds(1);
+
+  private final InstantSource clock;
+  private final ReentrantLock lock = new ReentrantLock();
+
+  /** Active claim count per project; absent means zero. */
   private final ConcurrentHashMap<UUID, Integer> projectActiveClaims = new ConcurrentHashMap<>();
 
-  /** Active claim count per endpoint. */
-  private final ConcurrentHashMap<UUID, Integer> endpointActiveClaims = new ConcurrentHashMap<>();
+  /** Recent start timestamps per project for sliding-window rate limiting; guarded by the lock. */
+  private final Map<UUID, Deque<Instant>> projectStartTimes = new HashMap<>();
 
-  /** Recent start timestamps per project for sliding-window rate limiting. */
-  private final ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> projectStartTimes =
-      new ConcurrentHashMap<>();
-
-  /** Recent start timestamps per endpoint for sliding-window rate limiting. */
-  private final ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> endpointStartTimes =
-      new ConcurrentHashMap<>();
-
-  /**
-   * Attempts to acquire dispatch capacity for a project/endpoint pair.
-   *
-   * @return true if capacity is available and counters were incremented; false if the project or
-   *     endpoint is at its concurrency or rate limit.
-   */
-  public boolean tryAcquire(
-      UUID projectId,
-      UUID endpointId,
-      int maxConcurrentPerProject,
-      int maxConcurrentPerEndpoint,
-      int ratePerProjectPerSecond,
-      int ratePerEndpointPerSecond) {
-
-    Instant now = Instant.now();
-
-    int projectCount = projectActiveClaims.getOrDefault(projectId, 0);
-    int endpointCount = endpointActiveClaims.getOrDefault(endpointId, 0);
-    if (projectCount >= maxConcurrentPerProject || endpointCount >= maxConcurrentPerEndpoint) {
-      return false;
-    }
-
-    if (!checkRateLimit(projectStartTimes.get(projectId), now, ratePerProjectPerSecond)
-        || !checkRateLimit(endpointStartTimes.get(endpointId), now, ratePerEndpointPerSecond)) {
-      return false;
-    }
-
-    projectActiveClaims.merge(projectId, 1, Integer::sum);
-    endpointActiveClaims.merge(endpointId, 1, Integer::sum);
-    recordStart(projectStartTimes, projectId, now);
-    recordStart(endpointStartTimes, endpointId, now);
-
-    return true;
+  public DispatchControlService() {
+    this(InstantSource.system());
   }
 
-  /** Releases one unit of dispatch capacity for a project/endpoint pair. */
-  public void release(UUID projectId, UUID endpointId) {
-    projectActiveClaims.merge(projectId, -1, Integer::sum);
-    endpointActiveClaims.merge(endpointId, -1, Integer::sum);
-    if (projectActiveClaims.get(projectId) <= 0) {
-      projectActiveClaims.remove(projectId);
+  /** Uses {@code clock} for the rate-limit window; tests inject a controllable source. */
+  public DispatchControlService(InstantSource clock) {
+    this.clock = clock;
+  }
+
+  /**
+   * Projects that may not start another attempt on this instance now: those with at least {@code
+   * maxConcurrentPerProject} attempts in flight, or with at least {@code ratePerProjectPerSecond}
+   * starts in the last second. Prunes start times older than the window.
+   *
+   * @return a snapshot; empty when no project is saturated
+   */
+  public Set<UUID> saturatedProjects(int maxConcurrentPerProject, int ratePerProjectPerSecond) {
+    lock.lock();
+    try {
+      Instant cutoff = clock.instant().minus(RATE_WINDOW);
+      Set<UUID> saturated = new HashSet<>();
+      projectActiveClaims.forEach((projectId, active) -> {
+        if (active >= maxConcurrentPerProject) {
+          saturated.add(projectId);
+        }
+      });
+      Iterator<Map.Entry<UUID, Deque<Instant>>> entries = projectStartTimes.entrySet().iterator();
+      while (entries.hasNext()) {
+        Map.Entry<UUID, Deque<Instant>> entry = entries.next();
+        Deque<Instant> starts = prune(entry.getValue(), cutoff);
+        if (starts.isEmpty()) {
+          entries.remove();
+        } else if (starts.size() >= ratePerProjectPerSecond) {
+          saturated.add(entry.getKey());
+        }
+      }
+      return Set.copyOf(saturated);
+    } finally {
+      lock.unlock();
     }
-    if (endpointActiveClaims.get(endpointId) <= 0) {
-      endpointActiveClaims.remove(endpointId);
+  }
+
+  /**
+   * Counts one claimed delivery of {@code projectId} unconditionally: one more attempt in flight
+   * and one start now. The limits were applied, approximately, through {@link #saturatedProjects}
+   * before the claim.
+   */
+  public void acquire(UUID projectId) {
+    lock.lock();
+    try {
+      record(projectId, clock.instant());
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Releases one unit of capacity of {@code projectId}. Releasing without a matching acquisition is
+   * a no-op: counters never become negative.
+   */
+  public void release(UUID projectId) {
+    lock.lock();
+    try {
+      projectActiveClaims.computeIfPresent(projectId, (id, count) -> decrement(count));
+    } finally {
+      lock.unlock();
     }
   }
 
@@ -87,45 +129,21 @@ public class DispatchControlService {
     return projectActiveClaims.getOrDefault(projectId, 0);
   }
 
-  /** Returns the current active claim count for an endpoint. */
-  public int endpointActiveClaims(UUID endpointId) {
-    return endpointActiveClaims.getOrDefault(endpointId, 0);
+  /** Caller holds the lock. */
+  private void record(UUID projectId, Instant now) {
+    projectActiveClaims.merge(projectId, 1, Integer::sum);
+    projectStartTimes.computeIfAbsent(projectId, ignored -> new ArrayDeque<>()).addLast(now);
   }
 
-  private static boolean checkRateLimit(
-      ConcurrentLinkedDeque<Instant> times, Instant now, int maxPerSecond) {
-    if (times == null) return true;
-    Duration window = Duration.ofSeconds(1);
-    Instant cutoff = now.minus(window);
+  /** Returning {@code null} from a remapping function removes the entry. */
+  private static Integer decrement(int count) {
+    return count <= 1 ? null : count - 1;
+  }
+
+  private static Deque<Instant> prune(Deque<Instant> times, Instant cutoff) {
     while (!times.isEmpty() && times.peekFirst().isBefore(cutoff)) {
       times.pollFirst();
     }
-    return times.size() < maxPerSecond;
-  }
-
-  private static void recordStart(
-      ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> map, UUID id, Instant now) {
-    timesMap(map, id).addLast(now);
-    prune(map, id, map.get(id), now);
-  }
-
-  private static ConcurrentLinkedDeque<Instant> timesMap(
-      ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> map, UUID id) {
-    return map.computeIfAbsent(id, k -> new ConcurrentLinkedDeque<>());
-  }
-
-  private static void prune(
-      ConcurrentHashMap<UUID, ConcurrentLinkedDeque<Instant>> map,
-      UUID id,
-      ConcurrentLinkedDeque<Instant> times,
-      Instant now) {
-    Duration window = Duration.ofSeconds(1);
-    Instant cutoff = now.minus(window);
-    while (!times.isEmpty() && times.peekFirst().isBefore(cutoff)) {
-      times.pollFirst();
-    }
-    if (times.isEmpty()) {
-      map.remove(id, times);
-    }
+    return times;
   }
 }

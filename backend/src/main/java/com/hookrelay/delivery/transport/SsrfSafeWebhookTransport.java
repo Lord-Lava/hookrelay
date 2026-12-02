@@ -2,77 +2,120 @@ package com.hookrelay.delivery.transport;
 
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.security.ssrf.DnsResolver;
+import com.hookrelay.security.ssrf.SsrfAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.net.Socket;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.NoSuchAlgorithmException;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
-import javax.net.ssl.HttpsURLConnection;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
-import javax.net.ssl.SSLSocket;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
-import org.apache.hc.client5.http.ssl.SSLConnectionSocketFactory;
+import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
+import org.apache.hc.client5.http.ssl.HttpsSupport;
 import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
-import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.ssl.SslBundles;
 import org.springframework.stereotype.Component;
 
 /**
  * SSRF-safe outbound webhook transport.
  *
- * <p>Validates DNS at connection time: every resolved address must pass the public-address policy
- * before a socket is opened. Connections are pinned to validated addresses only, with TLS hostname
- * verification preserved against the original hostname. No redirects, no cookies, no automatic
- * retries, no connection reuse, bounded timeouts and bounded response-body consumption.
+ * <p>Validates DNS at connection time: every resolved address must pass the {@link
+ * SsrfAddressPolicy} before a socket is opened, and the connection is pinned to a validated address
+ * (the route target is the IP literal, so HttpClient performs no DNS lookup of its own). TLS runs
+ * against the original hostname: it is the SNI server name, and the certificate is verified for it
+ * twice, by JSSE endpoint identification during the handshake and by HttpClient's {@code
+ * DefaultHostnameVerifier} afterwards. The request target is sent exactly as registered
+ * (percent-encoding preserved). No redirects, no cookies, no automatic retries, no connection
+ * reuse, bounded connect/handshake/read timeouts and bounded response-body consumption.
+ *
+ * <p>Total deadline (audit H-04): per-read timeouts cannot stop a receiver that answers slowly but
+ * steadily, and a worker thread blocked in socket I/O is not interruptible. Immediately before the
+ * request is executed, a single daemon watchdog thread ({@value #WATCHDOG_THREAD_NAME}) schedules
+ * {@link HttpPost#abort()} at {@code totalTimeout}; the schedule is cancelled when the attempt
+ * ends. {@code abort()} closes the connection, so a blocked connect, handshake, header wait or body
+ * read fails at once. An aborted attempt without a status line throws {@code
+ * TOTAL_DEADLINE_EXCEEDED} (retryable); an attempt aborted while its body was being read keeps the
+ * status-derived outcome, with error code {@code TOTAL_DEADLINE_EXCEEDED} and no body.
+ *
+ * <p>Server certificates are verified against the JDK default trust store unless {@code
+ * hookrelay.delivery.transport.ssl-bundle} names a Spring Boot SSL bundle, whose trust material is
+ * then used instead.
  */
 @Component
 @EnableConfigurationProperties(WebhookTransportProperties.class)
 public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBean {
 
+  private static final Logger log = LoggerFactory.getLogger(SsrfSafeWebhookTransport.class);
+
+  static final String WATCHDOG_THREAD_NAME = "webhook-deadline";
+
   private final CloseableHttpClient httpClient;
   private final SsrfUrlValidator urlValidator;
   private final DnsResolver dnsResolver;
+  private final SsrfAddressPolicy addressPolicy;
   private final WebhookTransportProperties properties;
+  private final ScheduledThreadPoolExecutor deadlineWatchdog = newDeadlineWatchdog();
 
   private static final String ORIGINAL_HOSTNAME_ATTR = "hookrelay.ssl.originalHostname";
+
+  /** Transport sanity bound for {@code Retry-After}; the retry policy clamps further. */
+  private static final Duration MAX_RETRY_AFTER = Duration.ofHours(24);
+
+  private static final int MAX_DELTA_SECONDS_DIGITS = 19;
+  private static final int MAX_EXACT_DIGITS = 9;
+  private static final Pattern DELTA_SECONDS =
+      Pattern.compile("[0-9]{1," + MAX_DELTA_SECONDS_DIGITS + "}");
 
   @Autowired
   public SsrfSafeWebhookTransport(
       SsrfUrlValidator urlValidator,
       DnsResolver dnsResolver,
-      WebhookTransportProperties properties) {
-    this.httpClient = buildHttpClient(properties);
+      SsrfAddressPolicy addressPolicy,
+      WebhookTransportProperties properties,
+      SslBundles sslBundles) {
+    this.httpClient = buildHttpClient(properties, sslContext(properties, sslBundles));
     this.urlValidator = urlValidator;
     this.dnsResolver = dnsResolver;
+    this.addressPolicy = addressPolicy;
     this.properties = properties;
   }
 
@@ -81,49 +124,69 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       CloseableHttpClient httpClient,
       SsrfUrlValidator urlValidator,
       DnsResolver dnsResolver,
+      SsrfAddressPolicy addressPolicy,
       WebhookTransportProperties properties) {
     this.httpClient = httpClient;
     this.urlValidator = urlValidator;
     this.dnsResolver = dnsResolver;
+    this.addressPolicy = addressPolicy;
     this.properties = properties;
   }
 
-  private static CloseableHttpClient buildHttpClient(WebhookTransportProperties properties) {
-    SSLContext sslContext;
+  private static SSLContext sslContext(
+      WebhookTransportProperties properties, SslBundles sslBundles) {
+    if (properties.sslBundle() != null) {
+      return sslBundles.getBundle(properties.sslBundle()).createSslContext();
+    }
     try {
-      sslContext = SSLContext.getDefault();
+      return SSLContext.getDefault();
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException("Default SSLContext unavailable", e);
     }
-    // Use the JDK's default hostname verifier against the original URL hostname (not the resolved
-    // IP address). Apache HttpClient enforces verification during the TLS handshake via
-    // SSLConnectionSocketFactory.verifyHostname(), throwing SSLPeerUnverifiedException on mismatch.
-    SSLConnectionSocketFactory sslSocketFactory =
-        new SSLConnectionSocketFactory(sslContext, HttpsURLConnection.getDefaultHostnameVerifier());
+  }
+
+  /**
+   * One daemon thread runs every deadline; cancelled schedules are removed at once, so completed
+   * attempts leave nothing queued.
+   */
+  private static ScheduledThreadPoolExecutor newDeadlineWatchdog() {
+    ScheduledThreadPoolExecutor watchdog =
+        new ScheduledThreadPoolExecutor(
+            1, Thread.ofPlatform().name(WATCHDOG_THREAD_NAME).daemon().factory());
+    watchdog.setRemoveOnCancelPolicy(true);
+    return watchdog;
+  }
+
+  /** Builds the production client; package-visible so tests can decorate the real client. */
+  static CloseableHttpClient buildHttpClient(
+      WebhookTransportProperties properties, SSLContext sslContext) {
+    // HttpClient's own verifier (RFC 2818/6125 rules with public-suffix matching). With a verifier
+    // and no explicit policy the strategy uses HostnameVerificationPolicy.BOTH: JSSE endpoint
+    // identification during the handshake plus this verifier afterwards. Either rejection throws
+    // an SSLException before any request byte is written.
+    TlsSocketStrategy verifyingStrategy =
+        new DefaultClientTlsStrategy(sslContext, HttpsSupport.getDefaultHostnameVerifier());
+    // The route target is the pinned IP literal, so the operator passes that literal as
+    // "hostname". Substitute the original URL hostname so SNI and certificate verification use it;
+    // the TCP connection stays on the validated address. The attachment carries the TlsConfig.
     TlsSocketStrategy tlsSocketStrategy =
-        new TlsSocketStrategy() {
-          @Override
-          public SSLSocket upgrade(
-              Socket socket, String hostname, int port, Object attachment, HttpContext context) {
-            try {
-              // Use the original URL hostname (not the resolved IP) as the TLS peer name so SNI and
-              // certificate verification are performed against the expected hostname. The TCP
-              // connection is already pinned to the validated IP address; no additional DNS lookup
-              // occurs.
-              String tlsPeerName = (String) context.getAttribute(ORIGINAL_HOSTNAME_ATTR);
-              if (tlsPeerName == null || tlsPeerName.isBlank()) {
-                tlsPeerName = hostname;
-              }
-              return (SSLSocket)
-                  sslSocketFactory.createLayeredSocket(socket, tlsPeerName, port, context);
-            } catch (IOException e) {
-              throw new IllegalStateException("TLS upgrade failed: " + e.getMessage(), e);
-            }
+        (socket, hostname, port, attachment, context) -> {
+          String tlsPeerName = (String) context.getAttribute(ORIGINAL_HOSTNAME_ATTR);
+          if (tlsPeerName == null || tlsPeerName.isBlank()) {
+            tlsPeerName = hostname;
           }
+          return verifyingStrategy.upgrade(socket, tlsPeerName, port, attachment, context);
         };
+    // The connection operator applies the handshake timeout as the socket timeout around the
+    // TLS upgrade and restores the previous timeout afterwards.
+    TlsConfig tlsConfig =
+        TlsConfig.custom()
+            .setHandshakeTimeout(Timeout.ofMilliseconds(properties.handshakeTimeout().toMillis()))
+            .build();
     PoolingHttpClientConnectionManager connectionManager =
         PoolingHttpClientConnectionManagerBuilder.create()
             .setTlsSocketStrategy(tlsSocketStrategy)
+            .setDefaultTlsConfig(tlsConfig)
             .setMaxConnTotal(properties.maxConnections())
             .setMaxConnPerRoute(properties.maxConnectionsPerRoute())
             .build();
@@ -149,26 +212,27 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
         .build();
   }
 
+  /** Lower-case names: header names are compared after {@code toLowerCase(Locale.ROOT)}. */
   private static final Set<String> RESERVED_HEADERS =
       Set.of(
-          "Host",
-          "Authorization",
-          "Cookie",
-          "Content-Length",
-          "Content-Type",
-          "Transfer-Encoding",
-          "TE",
-          "Trailer",
-          "Upgrade",
-          "Connection",
-          "Keep-Alive",
-          "Proxy-Authorization",
-          "Proxy-Connection",
-          "Sec-WebSocket-Key",
-          "Sec-WebSocket-Version",
-          "Sec-WebSocket-Accept",
-          "Sec-WebSocket-Extensions",
-          "Sec-WebSocket-Protocol");
+          "host",
+          "authorization",
+          "cookie",
+          "content-length",
+          "content-type",
+          "transfer-encoding",
+          "te",
+          "trailer",
+          "upgrade",
+          "connection",
+          "keep-alive",
+          "proxy-authorization",
+          "proxy-connection",
+          "sec-websocket-key",
+          "sec-websocket-version",
+          "sec-websocket-accept",
+          "sec-websocket-extensions",
+          "sec-websocket-protocol");
 
   private static final Set<String> SIGNING_HEADERS =
       Set.of("webhook-id", "webhook-timestamp", "webhook-signature");
@@ -180,6 +244,10 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
 
   /**
    * Sends an HTTP POST request with additional headers.
+   *
+   * <p>The result's {@code sentAt} is the instant the request was handed to the HTTP client and
+   * {@code durationMs} the time until the status line and headers arrived (time to headers); the
+   * bounded body read is not included.
    *
    * @param url the destination URL (HTTPS only, port 443)
    * @param body the request body bytes
@@ -203,7 +271,6 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
         throw new TransportException("URL host is required");
       }
       int port = uri.getPort() == -1 ? 443 : uri.getPort();
-      String path = uri.getPath() + (uri.getQuery() != null ? "?" + uri.getQuery() : "");
 
       InetAddress[] addresses;
       try {
@@ -216,17 +283,20 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       }
       // Validate every DNS answer; a single unsafe address rejects the hostname entirely.
       for (InetAddress address : addresses) {
-        SsrfAddressValidator.validate(address);
+        addressPolicy.validate(address);
       }
 
-      // Pin the connection to the first validated address. Pass the InetAddress directly
-      // so HttpClient connects to the IP without re-resolving DNS. Establish TLS to the
-      // validated IP while verifying the certificate and hostname against the original
-      // hostname (SNI/verification happen before the Host header is sent).
+      // Pin the connection to the first validated address. The route target is the IP literal,
+      // so HttpClient connects to it without resolving DNS again. TLS SNI and certificate
+      // verification use the original hostname (context attribute) and complete before the
+      // request, whose Host header carries the same hostname, is written.
       InetAddress selectedAddress = selectAddress(addresses);
       HttpHost target = new HttpHost("https", selectedAddress.getHostAddress(), port);
 
-      HttpPost httpPost = new HttpPost(path);
+      HttpPost httpPost = new HttpPost("/");
+      // Set the raw target as is. Parsing it as a relative URI reference would read a leading
+      // "//" as an authority and drop that segment from the request line.
+      httpPost.setPath(requestTarget(uri));
       httpPost.setHeader("Host", uri.getHost());
       httpPost.setEntity(new ByteArrayEntity(body, ContentType.APPLICATION_JSON));
       if (headers != null) {
@@ -245,65 +315,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       HttpClientContext context = HttpClientContext.create();
       context.setAttribute(ORIGINAL_HOSTNAME_ATTR, uri.getHost());
 
-      try (CloseableHttpResponse response = httpClient.execute(target, httpPost, context)) {
-        int statusCode = response.getCode();
-        String responseBody;
-        try {
-          responseBody = readBounded(response.getEntity(), properties.maxResponseBodyBytes());
-        } catch (TransportException e) {
-          // Read failure after HTTP response - preserve HTTP status code outcome
-          AttemptOutcome outcome;
-          if (statusCode >= 200 && statusCode < 300) {
-            outcome = AttemptOutcome.SUCCEEDED;
-          } else if (statusCode == 408
-              || statusCode == 429
-              || (statusCode >= 500 && statusCode < 600)) {
-            outcome = AttemptOutcome.RETRYABLE_FAILURE;
-          } else {
-            outcome = AttemptOutcome.PERMANENT_FAILURE;
-          }
-          return new TransportResult(
-              statusCode, null, Instant.now(), outcome, null, "RESPONSE_READ_FAILED", null);
-        }
-        Instant sentAt = Instant.now();
-        AttemptOutcome outcome;
-        if (statusCode >= 200 && statusCode < 300) {
-          outcome = AttemptOutcome.SUCCEEDED;
-        } else if (statusCode == 408
-            || statusCode == 429
-            || (statusCode >= 500 && statusCode < 600)) {
-          outcome = AttemptOutcome.RETRYABLE_FAILURE;
-        } else {
-          outcome = AttemptOutcome.PERMANENT_FAILURE;
-        }
-
-        // Parse Retry-After hint for retryable responses
-        Instant retryAt = null;
-        String retryAfterHeader =
-            response.getFirstHeader("Retry-After") == null
-                ? null
-                : response.getFirstHeader("Retry-After").getValue();
-        if (retryAfterHeader != null && outcome == AttemptOutcome.RETRYABLE_FAILURE) {
-          try {
-            long retryAfterSeconds = Long.parseLong(retryAfterHeader.trim());
-            if (retryAfterSeconds > 0) {
-              retryAt = sentAt.plusSeconds(retryAfterSeconds);
-            }
-          } catch (NumberFormatException e) {
-            // Try HTTP date format
-            try {
-              retryAt =
-                  Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(retryAfterHeader.trim()));
-            } catch (DateTimeParseException e2) {
-              // Ignore unparseable Retry-After
-            }
-          }
-        }
-
-        long durationMs = Duration.between(sentAt, Instant.now()).toMillis();
-        return new TransportResult(
-            statusCode, responseBody, sentAt, outcome, durationMs, null, retryAt);
-      }
+      return executeWithinDeadline(target, httpPost, context);
     } catch (SsrfValidationException e) {
       throw TransportException.classify("URL validation failed: " + e.getMessage(), e);
     } catch (UnknownHostException e) {
@@ -317,18 +329,219 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     }
   }
 
-  private static String extractHost(String url) throws TransportException {
-    URI uri;
+  /**
+   * Executes the request under the total deadline. The watchdog's abort surfaces as whatever the
+   * interrupted phase throws ({@code RequestFailedException}, {@code SocketException}, {@code
+   * SSLException}, ...), so {@link HttpPost#isAborted()} is checked before any other
+   * classification.
+   */
+  private TransportResult executeWithinDeadline(
+      HttpHost target, HttpPost httpPost, HttpClientContext context)
+      throws IOException, TransportException {
+    Duration totalTimeout = properties.totalTimeout();
+    Instant sentAt = Instant.now();
+    long startNanos = System.nanoTime();
+    ScheduledFuture<?> deadline =
+        deadlineWatchdog.schedule(httpPost::abort, totalTimeout.toNanos(), TimeUnit.NANOSECONDS);
     try {
-      uri = new URI(url);
-    } catch (Exception e) {
-      throw new TransportException("Malformed endpoint URL: " + url, e);
+      CloseableHttpResponse response;
+      try {
+        // execute returns once the status line and headers were received.
+        response = httpClient.execute(target, httpPost, context);
+      } catch (IOException | RuntimeException e) {
+        if (httpPost.isAborted()) {
+          log.warn(
+              "Webhook attempt exceeded its total deadline before a response; totalTimeoutMs={}",
+              totalTimeout.toMillis());
+          throw TransportException.deadlineExceeded(
+              "Total deadline of " + totalTimeout.toMillis() + " ms exceeded", e);
+        }
+        throw e;
+      }
+      // Retry-After delay-seconds count from the receipt of the response (RFC 9110 10.2.3).
+      Instant receivedAt = Instant.now();
+      try {
+        return readResponse(response, httpPost, sentAt, receivedAt, startNanos);
+      } finally {
+        closeResponse(response);
+      }
+    } finally {
+      deadline.cancel(false);
     }
-    String host = uri.getHost();
-    if (host == null || host.isBlank()) {
-      throw new TransportException("URL host is required");
+  }
+
+  /**
+   * Builds the result from a received status line; the bounded body read may still be aborted.
+   * {@code sentAt} is the attempt's start; {@code receivedAt}, when the status line and headers
+   * arrived, anchors a delay-seconds Retry-After.
+   */
+  private TransportResult readResponse(
+      CloseableHttpResponse response,
+      HttpPost httpPost,
+      Instant sentAt,
+      Instant receivedAt,
+      long startNanos) {
+    long durationMs = elapsedMillis(startNanos);
+    int statusCode = response.getCode();
+    AttemptOutcome outcome = outcomeFor(statusCode);
+    String responseBody;
+    try {
+      responseBody = readBounded(response.getEntity(), properties.maxResponseBodyBytes());
+    } catch (TransportException e) {
+      if (httpPost.isAborted()) {
+        // The receiver answered; the deadline expired while its body was read. The status-derived
+        // outcome stands, the partial body is dropped, and the duration covers the whole attempt.
+        log.warn(
+            "Webhook response body exceeded the total deadline; statusCode={} totalTimeoutMs={}",
+            statusCode,
+            properties.totalTimeout().toMillis());
+        return new TransportResult(
+            statusCode,
+            null,
+            sentAt,
+            outcome,
+            elapsedMillis(startNanos),
+            TransportException.TOTAL_DEADLINE_EXCEEDED,
+            null);
+      }
+      // Read failure after the HTTP response: keep the status-based outcome.
+      return new TransportResult(
+          statusCode, null, sentAt, outcome, durationMs, "RESPONSE_READ_FAILED", null);
     }
-    return host;
+    Instant retryAt =
+        outcome == AttemptOutcome.RETRYABLE_FAILURE
+            ? retryAfter(response.getFirstHeader("Retry-After"), receivedAt)
+            : null;
+    return new TransportResult(
+        statusCode, responseBody, sentAt, outcome, durationMs, httpErrorCode(statusCode), retryAt);
+  }
+
+  /**
+   * Releases the exchange once its outcome is known. Connections are never reused, so a failure
+   * here (for example after a late abort) cannot affect another attempt and must not replace the
+   * outcome the receiver already returned.
+   */
+  private static void closeResponse(CloseableHttpResponse response) {
+    try {
+      response.close();
+    } catch (IOException e) {
+      log.debug("Closing a webhook response failed: {}", e.getClass().getName());
+    }
+  }
+
+  private static long elapsedMillis(long startNanos) {
+    return Duration.ofNanos(System.nanoTime() - startNanos).toMillis();
+  }
+
+  /** Number of deadlines still scheduled; zero once every attempt has ended. */
+  int pendingDeadlines() {
+    return deadlineWatchdog.getQueue().size();
+  }
+
+  /** Raw (still percent-encoded) path and query; an empty path becomes {@code /}. */
+  private static String requestTarget(URI uri) {
+    String rawPath = uri.getRawPath();
+    String path = rawPath == null || rawPath.isEmpty() ? "/" : rawPath;
+    return uri.getRawQuery() == null ? path : path + "?" + uri.getRawQuery();
+  }
+
+  /** 2xx succeeds; 408, 429 and 5xx are retryable; every other status is permanent. */
+  private static AttemptOutcome outcomeFor(int statusCode) {
+    if (statusCode >= 200 && statusCode < 300) {
+      return AttemptOutcome.SUCCEEDED;
+    }
+    if (statusCode == 408 || statusCode == 429 || (statusCode >= 500 && statusCode < 600)) {
+      return AttemptOutcome.RETRYABLE_FAILURE;
+    }
+    return AttemptOutcome.PERMANENT_FAILURE;
+  }
+
+  /**
+   * Reason code for an HTTP response: {@code null} for 2xx; redirects are never followed, so 3xx is
+   * {@code HTTP_3XX}; any other non-2xx status outside 408, 429 and 5xx is {@code HTTP_4XX}.
+   */
+  private static String httpErrorCode(int statusCode) {
+    if (statusCode >= 200 && statusCode < 300) {
+      return null;
+    }
+    if (statusCode == 408) {
+      return "HTTP_408";
+    }
+    if (statusCode == 429) {
+      return "HTTP_429";
+    }
+    if (statusCode >= 500 && statusCode < 600) {
+      return "HTTP_5XX";
+    }
+    if (statusCode >= 300 && statusCode < 400) {
+      return "HTTP_3XX";
+    }
+    return "HTTP_4XX";
+  }
+
+  /**
+   * Retry hint for a retryable response, or {@code null} without a usable header. Delay-seconds
+   * count from {@code receivedAt}, the receipt of the response (RFC 9110 section 10.2.3), so a slow
+   * response does not shorten the receiver's requested delay.
+   */
+  private static Instant retryAfter(Header retryAfterHeader, Instant receivedAt) {
+    if (retryAfterHeader == null) {
+      return null;
+    }
+    return parseRetryAfter(retryAfterHeader.getValue(), receivedAt).orElse(null);
+  }
+
+  /**
+   * Parses a {@code Retry-After} value as delta-seconds or an RFC 1123 HTTP date. Total: never
+   * throws, whatever the value.
+   *
+   * <p>Delta-seconds are 1 to {@value #MAX_DELTA_SECONDS_DIGITS} ASCII digits (the width of a
+   * signed 64-bit value); longer digit strings, signs, fractions and anything that is not an HTTP
+   * date are ignored. A result at or before {@code now} is ignored. A result beyond {@code now}
+   * plus {@link #MAX_RETRY_AFTER} is clamped to that bound, a transport sanity limit; the retry
+   * policy applies its own, tighter clamp downstream.
+   *
+   * @param headerValue the raw header value, possibly {@code null}
+   * @param now the instant the hint is relative to
+   * @return the hinted retry instant, or empty when the value is unusable
+   */
+  static Optional<Instant> parseRetryAfter(String headerValue, Instant now) {
+    if (headerValue == null) {
+      return Optional.empty();
+    }
+    String value = headerValue.trim();
+    Instant bound = now.plus(MAX_RETRY_AFTER);
+    Optional<Instant> hinted =
+        DELTA_SECONDS.matcher(value).matches()
+            ? Optional.of(deltaSecondsAfter(value, now, bound))
+            : httpDate(value);
+    return hinted
+        .filter(retryAt -> retryAt.isAfter(now))
+        .map(retryAt -> retryAt.isAfter(bound) ? bound : retryAt);
+  }
+
+  /**
+   * Values with more significant digits than {@value #MAX_EXACT_DIGITS} exceed the bound in any
+   * case, so only short values are converted, and an {@code int} holds every one of them.
+   */
+  private static Instant deltaSecondsAfter(String digits, Instant now, Instant bound) {
+    int firstSignificant = 0;
+    while (firstSignificant < digits.length() - 1 && digits.charAt(firstSignificant) == '0') {
+      firstSignificant++;
+    }
+    String significant = digits.substring(firstSignificant);
+    if (significant.length() > MAX_EXACT_DIGITS) {
+      return bound;
+    }
+    return now.plusSeconds(Integer.parseInt(significant));
+  }
+
+  private static Optional<Instant> httpDate(String value) {
+    try {
+      return Optional.of(Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(value)));
+    } catch (DateTimeException e) {
+      return Optional.empty();
+    }
   }
 
   private static InetAddress selectAddress(InetAddress[] addresses) {
@@ -364,12 +577,14 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     }
   }
 
+  /**
+   * Runs after the dispatcher's drain (bean destruction follows the lifecycle stop): attempts still
+   * connected have outlived the shutdown budget, so their sockets are closed at once and their
+   * leases are left to recovery.
+   */
   @Override
   public void destroy() {
-    try {
-      httpClient.close();
-    } catch (IOException e) {
-      // Best-effort close; log and continue.
-    }
+    httpClient.close(CloseMode.IMMEDIATE);
+    deadlineWatchdog.shutdownNow();
   }
 }

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import com.hookrelay.delivery.application.DeliveryPolicyProvider;
 import com.hookrelay.delivery.application.EventFanoutService;
 import com.hookrelay.delivery.application.FanoutProperties;
 import com.hookrelay.delivery.application.RejectedNotification;
@@ -11,6 +12,8 @@ import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.event.application.EventIngestionService;
 import com.hookrelay.outbox.OutboxPublisher;
+import com.hookrelay.testsupport.containers.SharedContainers;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.rabbitmq.client.Channel;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -36,37 +40,22 @@ import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.rabbitmq.RabbitMQContainer;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@Testcontainers
-class FanoutIntegrationTest {
-  @Container static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine");
-  @Container static RabbitMQContainer rabbit = new RabbitMQContainer("rabbitmq:4.4.0-management");
+class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   private static final String QUEUE = "hookrelay.events.ingested.v1";
   private static final String DLQ = "hookrelay.events.ingested.dlq";
 
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry r) {
-    r.add("test.context.marker", () -> "fanout-integration");
-    r.add("spring.datasource.url", postgres::getJdbcUrl);
-    r.add("spring.datasource.username", postgres::getUsername);
-    r.add("spring.datasource.password", postgres::getPassword);
-    r.add("spring.rabbitmq.host", rabbit::getHost);
-    r.add("spring.rabbitmq.port", rabbit::getAmqpPort);
-    r.add("spring.rabbitmq.username", () -> "guest");
-    r.add("spring.rabbitmq.password", () -> "guest");
+    // The publisher bean is injected below; the test profile disables the outbox by default.
+    r.add("hookrelay.outbox.enabled", () -> "true");
     r.add("hookrelay.outbox.scheduling-enabled", () -> "false");
     r.add("hookrelay.fanout.enabled", () -> "false");
     r.add("hookrelay.fanout.accept-events-from", () -> "2000-01-01T00:00:00Z");
@@ -83,6 +72,7 @@ class FanoutIntegrationTest {
   @Autowired RabbitTemplate rabbitTemplate;
   @Autowired OutboxPublisher publisher;
   @Autowired FanoutProperties properties;
+  @Autowired DeliveryPolicyProvider policies;
   private RabbitAdmin admin;
   private FanoutConsumer consumer;
   private SimpleMeterRegistry metrics;
@@ -334,6 +324,51 @@ class FanoutIntegrationTest {
   }
 
   @Test
+  void givenFanout_whenCyclesInspected_thenPolicyVersionV2AndMaxAttemptsFromProvider() {
+    // Given: one subscribed endpoint, fan-out through the broker consumer
+    UUID event = event();
+    endpoint(project, "test.created", true, false);
+    start();
+
+    // When
+    send(notification(event));
+    processed(1);
+
+    // Then: the delivery row and its cycle 0 carry the provider's policy (ADR-018)
+    assertThat(policies.current().version()).isEqualTo("v2");
+    assertThat(policies.current().maxAttempts()).isEqualTo(8);
+    Map<String, Object> delivery =
+        jdbc.queryForMap(
+            """
+            SELECT policy_version, max_attempts,
+              extract(epoch FROM cycle_deadline - cycle_started_at)::bigint AS horizon_seconds
+            FROM deliveries WHERE project_id=? AND event_id=?
+            """,
+            project,
+            event);
+    assertThat(delivery)
+        .containsEntry("policy_version", "v2")
+        .containsEntry("max_attempts", 8)
+        .containsEntry("horizon_seconds", 86_400L);
+    Map<String, Object> cycle =
+        jdbc.queryForMap(
+            """
+            SELECT c.cycle_number, c.policy_version, c.max_attempts,
+              extract(epoch FROM c.deadline - c.started_at)::bigint AS horizon_seconds
+            FROM delivery_cycles c JOIN deliveries d
+              ON d.project_id=c.project_id AND d.id=c.delivery_id
+            WHERE d.project_id=? AND d.event_id=?
+            """,
+            project,
+            event);
+    assertThat(cycle)
+        .containsEntry("cycle_number", 0)
+        .containsEntry("policy_version", "v2")
+        .containsEntry("max_attempts", 8)
+        .containsEntry("horizon_seconds", 86_400L);
+  }
+
+  @Test
   void zeroRecipientCommitRemainsFinalOnBrokerRedelivery() {
     UUID event = event();
     Message message = notification(event);
@@ -396,8 +431,9 @@ class FanoutIntegrationTest {
         .atMost(Duration.ofSeconds(5))
         .untilAsserted(() -> assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1));
     var client = new com.rabbitmq.client.ConnectionFactory();
-    client.setHost(rabbit.getHost());
-    client.setPort(rabbit.getAmqpPort());
+    client.setHost(SharedContainers.rabbitmq().getHost());
+    client.setPort(SharedContainers.rabbitmq().getAmqpPort());
+    client.setVirtualHost(connections.getVirtualHost());
     var connection = client.newConnection();
     Channel channel = connection.createChannel();
     var received = channel.basicGet(QUEUE, false);
@@ -421,8 +457,9 @@ class FanoutIntegrationTest {
         .atMost(Duration.ofSeconds(5))
         .untilAsserted(() -> assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1));
     var client = new com.rabbitmq.client.ConnectionFactory();
-    client.setHost(rabbit.getHost());
-    client.setPort(rabbit.getAmqpPort());
+    client.setHost(SharedContainers.rabbitmq().getHost());
+    client.setPort(SharedContainers.rabbitmq().getAmqpPort());
+    client.setVirtualHost(connections.getVirtualHost());
     var connection = client.newConnection();
     Channel channel = connection.createChannel();
     try {

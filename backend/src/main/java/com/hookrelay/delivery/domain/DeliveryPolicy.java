@@ -2,7 +2,11 @@ package com.hookrelay.delivery.domain;
 
 import java.time.Duration;
 
-/** Persisted cycle limits only; retry calculation belongs to a later phase. */
+/**
+ * Limits persisted with a delivery cycle: policy version, attempts per cycle and horizon (cycle
+ * start to deadline). New cycles take them from {@code DeliveryPolicyProvider}; the retry delays
+ * come from {@code RetryScheduler} (ADR-018).
+ */
 public record DeliveryPolicy(String version, int maxAttempts, Duration horizon) {
   public DeliveryPolicy {
     if (version == null

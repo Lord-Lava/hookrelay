@@ -57,6 +57,11 @@ whole-URL case-insensitive index. Before a large deployment, inspect equivalent 
 migration's table/index locks; a normalization collision aborts migration without deleting data.
 Pagination uses 64-bit offsets and a UUID tie-breaker for equal creation timestamps.
 
+**Amendment (remediation step R4.2, see ADR-019).** A URL update now locks the endpoint's
+`endpoint_dispatch_controls` row before the endpoint row and retargets the endpoint's non-terminal
+deliveries in the same transaction. Description and enabled-flag updates, enable/disable, rotation
+and subscription mutations still serialize on the endpoint row alone.
+
 ## ADR-010: Signing configuration and security audits
 
 Endpoint creation/rotation returns 503 when signing encryption is unavailable; ingestion remains
@@ -77,6 +82,192 @@ historical rotation outbox rows into that table. Outbox rows are now constrained
 Previously published rotation messages may already be in a broker queue: drain/quarantine them
 before enabling the opt-in ingestion consumer. A migration cannot retract an already published message.
 
+### Amendment (remediation steps R2.3 and R2.3b, 2026-11-26): row-bound ciphertexts, re-encryption, keyring
+
+Addresses audit findings M-20 (AES-GCM without associated data), M-21 (no re-encryption path,
+undocumented and untested keyring binding) and L-02 (plaintext-keyed HMAC key cache).
+
+**Ciphertext format.** `V13__add_signing_secret_format.sql` adds
+`endpoints.signing_secret_format SMALLINT NOT NULL DEFAULT 1` with
+`CHECK (signing_secret_format IN (1, 2))`. Every row that existed before V13 reads as format 1.
+
+- Format 1 (legacy): AES-256-GCM, random 96-bit nonce, 128-bit tag, no additional authenticated
+  data (AAD). A database writer could copy `(ciphertext, nonce, key version)` from one endpoint
+  row to another, and the target endpoint would then sign with the source endpoint's secret.
+- Format 2: the same cipher with this AAD, passed to `Cipher.updateAAD` before `doFinal` on
+  encryption and decryption:
+
+  ```text
+  AAD = ASCII "hookrelay.endpoint.signing-secret"   33 bytes, domain separation
+     || 0x02                                        format byte
+     || project_id    16 bytes: most significant 64 bits, then least significant, big-endian
+     || endpoint_id   16 bytes, same encoding
+                      66 bytes in total
+  ```
+
+Every write produces format 2 under the current key: creation, rotation and the re-encryption
+job. Creation chooses the endpoint id (`UUID.randomUUID()`) before it encrypts and inserts the row
+under that id (`WebhookEndpointRepository.insert`; `save` only updates). Decryption follows the
+stored format: format 2 with the AAD of the row being read, format 1 without AAD, any other value
+fails with `Unsupported ciphertext format`. A format-2 ciphertext copied onto another row, or
+relabelled as format 1, fails the GCM tag check. The key version is not part of the AAD: a wrong
+key already fails the tag. `AesGcmSigningSecretServiceTest` pins the 66-byte AAD for two fixed
+UUIDs as a hex constant generated with `printf` and `xxd`, and decrypts a service ciphertext with
+plain JCE and exactly those bytes.
+
+Residual risk: format-1 rows stay unbound until the job migrates them, and a database writer could
+still plant a format-1 ciphertext taken from an old backup or another row, because format 1 never
+authenticated its row. Pairing the migration with a master-key rotation closes this: once the job
+has moved every row to the new key and the old key leaves the keyring (operator procedure below),
+a planted format-1 ciphertext names a retired key version and no longer decrypts. Without a key
+change, the gap stays open until a later forward migration restricts the CHECK to format 2 and
+removes the legacy decryption path (follow-up with the rotation runbook, remediation step R8.4).
+
+**HMAC key cache removed.** `HmacSha256WebhookSigner` derives the HMAC key from the secret on every
+call and keeps no map keyed by plaintext secrets. The cost is one base64 decode per attempt.
+
+**Keyring injection.** Two forms are supported and proven by `SigningPropertiesBindingTest`:
+
+1. A YAML map in external configuration:
+
+   ```yaml
+   hookrelay:
+     signing:
+       encryption-key: ${SIGNING_ENCRYPTION_KEY:}
+       key-version: ${SIGNING_KEY_VERSION:v1}
+       decryption-keys:
+         v1: ${SIGNING_DECRYPTION_KEY_V1:}
+   ```
+
+2. `SPRING_APPLICATION_JSON` for containers, for example
+   `{"hookrelay":{"signing":{"decryption-keys":{"v1":"<base64 key>"}}}}`.
+
+Entries whose value is blank are dropped, so an unset placeholder such as the one above does not
+fail startup. A retired version equal to `key-version` or outside `[A-Za-z0-9_-]{1,32}` still fails
+startup, and every key must decode to exactly 32 bytes. Relaxed environment-variable names for
+map entries (`HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`) are not a supported form: no test proves
+them, and the map key is derived from the variable name.
+
+**Re-encryption job.** `SigningSecretReencryptionService.reencryptPending(batchSize)` (1 to 500,
+default 100) migrates every nondeleted row that has a nonce and is not in the current format under
+the current key version. It walks `endpoints` in id order (keyset cursor) and commits one
+transaction per batch:
+
+- `SELECT ... WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND
+  (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM <current>) AND
+  id > <cursor> ORDER BY id LIMIT <batch> FOR UPDATE SKIP LOCKED` (`IS DISTINCT FROM`, so a row
+  without a key version is selected whatever its format);
+- per row: decrypt with the stored format and key version and the row's `(project_id, id)`,
+  encrypt with the current key, then `UPDATE endpoints SET <ciphertext, nonce, key version,
+  format>, updated_at = now() WHERE id = ? AND project_id = ? AND deleted_at IS NULL AND
+  <ciphertext, nonce, key version, format> = <the values read>`.
+
+The selection is fleet-wide on purpose (operator job); every `UPDATE` carries the row's
+`project_id`. A batch does no network I/O and locks only `endpoints` rows, so it fits the canonical
+lock order and never waits: rows locked by a concurrent rotation (or by a fan-out foreign-key
+check) are skipped and picked up by the next run. The row lock keeps other writers out between the
+read and the write; the compare-and-set predicate on the values read is a second fence, so the job
+never overwrites a secret it did not decrypt. The loop stops after a batch shorter than the batch
+size. The job is idempotent and resumable, and writes no audit row: the plaintext secret does not
+change, and `endpoint_audit_events.action` only allows `SECRET_ROTATED`.
+
+Failures are handled per row or per run (remediation step R2.3b):
+
+- A failure while one row is decrypted or encrypted again is confined to that row. This covers an
+  unknown or missing key version (V6 allows a disabled row with a nonce but no key version), a
+  failed tag check, malformed values, a secret that decrypts to a blank value, and any unexpected
+  runtime exception. No SQL has run for the row, so the batch continues without it: the row is
+  counted as undecryptable, logged at WARN with its endpoint id, key version (`<none>` when
+  missing, `<malformed>` when it is not a valid label) and exception class, and left unchanged. The
+  cursor moves past it, so one bad row never blocks the migration of the others.
+- A failed write aborts the PostgreSQL transaction, so the batch cannot continue. The run stops
+  loudly: an ERROR names the endpoint id and the exception class, the batch rolls back as a whole,
+  and the exception propagates. Committed batches stay re-encrypted, and the next run resumes. The
+  same applies if the fenced `UPDATE` matches no row, which the row lock rules out.
+- Exception messages are never logged: decoding, decryption and database messages are not
+  guaranteed free of ciphertext (PostgreSQL's constraint-violation detail quotes the failing row).
+
+It returns `Report(scanned, reencrypted, undecryptable, undecryptableEndpointIds)`. The count is
+exact; the list holds the first 100 undecryptable ids in id order, and the job keeps no more than
+those 100 ids in memory however many rows fail.
+
+`SigningSecretReencryptionRunner` runs the job once after startup, on the startup thread, when
+`hookrelay.signing.reencrypt-on-startup` is `true` (`SIGNING_REENCRYPT_ON_STARTUP`, default `false`).
+It logs the report (WARN when rows were undecryptable) and never fails startup; if the job stops,
+it logs an ERROR with the exception class, committed batches stay re-encrypted and the next run
+resumes. There is no scheduled re-encryption: it would occupy a scheduler thread and hide operator
+intent.
+
+**Read-only verification mode.** `SigningSecretReencryptionService.verifyAll(batchSize)` (1 to 500,
+default 100) checks every nondeleted signed endpoint (`WHERE deleted_at IS NULL AND
+signing_secret_nonce IS NOT NULL`) in keyset batches by `id` without taking row locks (`FOR UPDATE`)
+or writing to the database. `SELECT_PENDING` filters out rows whose `signing_secret_format = 2` and
+`signing_secret_key_version` matches the current key, so a damaged current-key format-2 row
+(written, for example, by a pre-V13 build rotating an existing format-2 endpoint under the same
+`SIGNING_KEY_VERSION`) looks already migrated to `reencryptPending` even though decryption fails.
+`verifyAll` closes that blind spot by calling `decrypt` on every row with its `(project_id, id)`
+binding, discarding every plaintext immediately, logging any failure at WARN with endpoint id,
+sanitised key version (`loggableKeyVersion`), stored format, and exception class only, and returning
+`VerifyReport(scanned, undecryptable, undecryptableEndpointIds)` (exact count and up to 100 ids in
+cursor order). `SigningSecretVerificationRunner` runs `verifyAll()` once after startup—explicitly
+ordered after `SigningSecretReencryptionRunner` when both flags are set—when
+`hookrelay.signing.verify-on-startup` is `true` (`SIGNING_VERIFY_ON_STARTUP`, default `false`),
+never fails startup, and logs INFO on zero failures, WARN with ids plus a rotation hint otherwise,
+or ERROR with the exception class only on failure.
+
+**Operator procedure** (mechanism only; remediation step R8.4 writes the rotation runbook):
+
+1. Deploy this build on every instance and verify it. Endpoints created or rotated from now on are
+   format 2. Cut over with a stop-start, never a rolling overlap: stop every pre-V13 instance (API
+   and dispatcher) before any instance of this build receives API traffic or runs the job
+   (deployment rule below).
+2. To rotate the master key, set the new key as `SIGNING_ENCRYPTION_KEY` with a new
+   `SIGNING_KEY_VERSION` (for example `v2`) and keep the old key under
+   `hookrelay.signing.decryption-keys.v1`. To migrate format-1 rows without a key change, keep
+   both settings as they are.
+3. Start one instance with `SIGNING_REENCRYPT_ON_STARTUP=true` and read the report in its log.
+   If the log shows `Signing secret re-encryption stopped at endpoint <id>`, the run stopped on a
+   failed write: fix the cause (usually database availability) and run it again.
+4. Confirm that nothing is left pending:
+   `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL
+   AND (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM '<new version>')`.
+   Rows the job skipped because they were locked need another run; undecryptable rows (listed in
+   the WARN lines and the report) need a secret rotation (`POST /v1/endpoints/{id}/rotate-secret`),
+   which also works for a disabled endpoint such as a legacy row without a key version.
+5. Start one instance with `SIGNING_VERIFY_ON_STARTUP=true` and confirm `undecryptable=0` in its
+   log (`Signing secret verification finished: scanned=<N>, undecryptable=0`), proving every active
+   row actually decrypts regardless of stored format or key version. Rotate any endpoint listed at
+   WARN and re-verify until `undecryptable=0`.
+6. Set `SIGNING_REENCRYPT_ON_STARTUP` and `SIGNING_VERIFY_ON_STARTUP` back to `false`. Only then
+   remove the old key from the keyring. Backups taken before the migration still need the old key,
+   as stated above.
+
+**Rollback.** V13 is additive with a default, so the previous build runs against the new schema as
+long as no format-2 row exists. Once any format-2 row exists (an endpoint created or rotated by
+this build, or a job run), the previous build cannot decrypt it, because it passes no AAD, and
+signing fails for that endpoint. From that point roll forward with a fix instead of rolling back:
+deploy, verify, run the job, and stay forward-only.
+
+**Mixed-version overlap (deployment rule).** The same incompatibility applies while old and new
+instances run at the same time, for example during a rolling deployment. Format-2 rows are written
+as soon as an instance of this build serves an endpoint creation or rotation, or runs the
+re-encryption job. From then on a pre-V13 instance running alongside it:
+
+- cannot decrypt format-2 rows. Its worker fails before it starts an attempt, so no attempt is
+  consumed, but deliveries to endpoints created or rotated during the overlap are delayed until an
+  instance of this build claims them (the pre-remediation worker holds the claim until its lease
+  expires; lease recovery then reschedules it with `LEASE_EXPIRED`);
+- writes a format-1 ciphertext when it rotates a format-2 row but leaves
+  `signing_secret_format = 2`, because it does not know the column. This build then cannot
+  decrypt that row (`SIGNING_UNAVAILABLE` on every try until the cycle deadline; the re-encryption
+  job reports it as undecryptable), and only another rotation through this build repairs it.
+
+The rule is therefore: no old/new overlap once format-2 writes can happen. Stop every pre-V13
+instance, API and dispatcher, before an instance of this build receives API traffic or runs the
+job, and stay forward-only afterwards. The step-by-step cut-over, the recovery after an accidental
+overlap and the diagnosis queries are in
+[`runbooks/deploy-rollback-rollforward.md`](runbooks/deploy-rollback-rollforward.md) (section A).
+
 ## ADR-011: HTTP limits and management exposure
 
 All `/v1/` requests authenticate and consume a project request allowance before their bodies are
@@ -94,11 +285,36 @@ management listener or proxy. Project API keys are not management credentials.
 
 HTTP regression tests use a real embedded server and JDK HTTP client, including a
 non-root context path, chunked bodies, revoked keys and concurrent quota exhaustion.
-HookRelay's validation advice has order -1, ahead of Boot's default ProblemDetail
-advice (order 0), so invalid fields retain the documented `errors` object. See
+`ApiExceptionHandler` extends Spring MVC's `ResponseEntityExceptionHandler` (remediation
+step R2.4). Spring Boot's own `ProblemDetailsExceptionHandler` is
+`@ConditionalOnMissingBean(ResponseEntityExceptionHandler.class)` and backs off, so HookRelay's
+advice is the only one and needs no `@Order`. The inherited mappings keep Spring MVC's statuses
+(404, 405, 415, 400 for unreadable bodies, type mismatches and validation failures);
+overrides keep the documented `errors` object for invalid fields, give unreadable bodies the
+fixed detail "Request body is not valid JSON", replace default details that echo request
+content (path, method, content type, rejected value) with fixed sentences, and add `type`
+`about:blank` and `timestamp` to every problem body. Client errors are typed:
+`InvalidRequestException` (400), `PayloadTooLargeException` (413) and
+`SsrfValidationException` (400, fixed messages). `IllegalArgumentException` is not a client
+error and is no longer mapped to 400. A catch-all `@ExceptionHandler(Exception.class)` logs the
+exception at ERROR and returns 500 with the generic detail "An unexpected error occurred";
+because Spring selects the closest declared exception type, it never shadows the inherited or
+specific mappings. Failures raised inside servlet filters, before `DispatcherServlet`, still
+reach Boot's `/error` path (`BasicErrorController`, messages hidden by
+`server.error.include-message: never`); remediation step R3.4 handles database unavailability
+inside the authentication filter. See
 https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-rest-exceptions.html.
 OpenAPI contract tests parse the specification and compare controller operations,
 DTO fields, request length constraints and local schema references.
+
+**Amendment (remediation step R2.1, 2026-11-25; see ADR-016).** The `/v1/` scope above was
+enforced by a prefix check on the raw request URI, which path parameters, percent-encoding,
+doubled slashes and dot segments bypassed (audit H-02). Admission is now default-deny. Every
+request authenticates and consumes its project's allowance, except `GET` and `HEAD` on the three
+health probe paths. The streaming body cap applies to every request. Every 401 carries
+`WWW-Authenticate: ApiKey realm="hookrelay"` and `Cache-Control: no-store`. Unauthenticated
+requests to other Actuator paths, including metrics, info and Prometheus, now return 401 instead
+of 404; with a valid key they still return 404 because those endpoints are not exposed.
 
 
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
@@ -125,8 +341,10 @@ adding later subscribers. The explicit-recipient persistence entry point validat
 consumer uses the set-based subscription selection described below.
 
 `DeliveryStore` provides scoped, bounded reads and guarded claim/start/completion,
-lease-expiry recovery, cancellation and horizon expiry. Mutation lock order is project
-control, endpoint control, endpoint, delivery, attempt. Fresh tokens and database time
+lease-expiry recovery, cancellation and horizon expiry. Mutation lock order was project
+control, endpoint control, endpoint, delivery, attempt; ADR-017 (remediation step R3.2)
+replaced it with the canonical order in which no transaction locks the project control
+row and worker mutations lock only their delivery row. Fresh tokens and database time
 fence expired workers. A claim consumes no attempt; STARTED increments lifetime and
 cycle counts atomically. Completion updates attempt, delivery and cycle in one transaction.
 Recovery marks an unfinished attempt UNKNOWN without inventing an HTTP outcome.
@@ -145,6 +363,17 @@ locks before deployment. Details and actual test outcomes are in
 [Step 1 verification](PHASE_3_STEP_1_VERIFICATION.md); the
 [Phase 3 prompts and architecture reference](PHASE_3_WEBHOOK_DELIVERY_ENGINE.md) remain
 intact for subsequent implementation.
+
+**Amendment (remediation step R4.2, see ADR-019).** `destination_url` is no longer frozen at
+fan-out: it is the URL of the delivery's current cycle. An endpoint URL change retargets the
+endpoint's non-terminal deliveries, and endpoint reconciliation fixes rows that a racing fan-out
+wrote with the previous URL. Terminal deliveries, stored bodies and attempt rows are still never
+rewritten.
+
+**Amendment (remediation step R4.3, see ADR-020).** The replay operation exists. Replay keys are
+unique per delivery, `(project_id, delivery_id, replay_key)` (V14 replaces V9's project-wide
+`uq_delivery_cycle_replay`), and every replay writes one row to `delivery_replay_audit_events`,
+whose foreign keys are composite like V10's.
 
 
 ## ADR-013: Transactional fan-out and manual broker acknowledgement (Phase 3 Step 2)
@@ -192,3 +421,1318 @@ bounded operator reconciliation (60-second grace, at most 100 IDs, five-second q
 limit); there is no automatic republish or retention job. No new schema migration or
 dependency was required; V8–V11 supply the persistence invariants. See
 [Step 2 rollout and verification](PHASE_3_STEP_2_VERIFICATION.md).
+
+## ADR-014: Test seams for outbound delivery verification
+
+**Status:** accepted (remediation step R0.2, 2026-11-23). R7.4 consolidates the testing ADRs.
+
+**Context.** No test could start the dispatcher or deliver to a real TLS endpoint (audit H-11).
+There were three obstacles. Address validation was a static method that rejects loopback
+unconditionally, with no bean to substitute. The transport trusted only `SSLContext.getDefault()`,
+so a test CA required JVM-global mutation. Every class started its own containers and had no base
+class that could enable the dispatcher.
+
+**Decision.** Production code gains two additive seams. Each has a production implementation and
+no test flag:
+
+1. **`SsrfAddressPolicy`** (`security.ssrf`) has two methods, `validate(InetAddress)` and
+   `isPortAllowed(int)`. The only production bean is `PublicInternetAddressPolicy`: its address
+   rules are the former static `validateAddress` body, unchanged, and `isPortAllowed` returns
+   `port == 443`. `DefaultSsrfUrlValidator` checks literal hosts, resolved answers and explicit
+   ports through the policy. `SsrfSafeWebhookTransport` validates every DNS answer through the
+   policy before it connects. The transport still connects to `uri.getPort()` when the URL has a
+   port. Production URLs cannot carry a port other than 443, because the URL validator rejects them
+   at registration and again at delivery time. The static `SsrfAddressValidator` was deleted.
+2. **Optional SSL bundle.** `hookrelay.delivery.transport.ssl-bundle` (`WebhookTransportProperties.sslBundle`)
+   names a Spring Boot SSL bundle (`spring.ssl.bundle.*`, from Boot's always-active
+   `SslAutoConfiguration`). When it is set, the transport builds its `SSLContext` from that bundle.
+   When it is unset or blank (the production default; no committed YAML sets it), the transport
+   uses the JDK default trust store. An unknown bundle name fails context startup. Hostname
+   verification does not change. A private-CA receiver pilot would use the same mechanism.
+
+The test source set (`com.hookrelay.testsupport`) supplies `@Primary` replacements through an
+imported `@TestConfiguration`. `StaticDnsResolver` maps `receiver.test` to `127.0.0.1`.
+`LoopbackReceiverAddressPolicy` admits exactly `127.0.0.1` plus the ports of running in-process
+`TlsReceiver` fixtures and delegates everything else to the production policy. The test bundle
+`webhook-test` trusts only certificates that `keytool` generates per run. The receiver binds
+`127.0.0.1` on an ephemeral port, so neither a privileged port nor `sysctl` is needed (ruling
+X-01). Because `EndpointUrls.canonical` drops ports, end-to-end tests register the endpoint through
+`EndpointService` and then store the ported receiver URL through SQL. This is a documented
+test-only workaround.
+
+The tests share one PostgreSQL and one RabbitMQ container per JVM. Each Spring context gets its
+own database and virtual host. `AbstractHookRelayIntegrationTest` (contexts closed after each
+class) and `AbstractDispatcherEnabledIntegrationTest` are the two context flavours. Static test
+defaults live in `src/test/resources/application-test.yml`, which is never packaged. See
+[`docs/testing.md`](testing.md).
+
+**Consequences.** Production behaviour is unchanged: the SSRF rules, messages and port rule are
+the same, and the SSRF unit tests pass unchanged. The production context has exactly one
+`SsrfAddressPolicy` bean and no bundle configured. Step R8.1 adds a fail-closed startup assertion
+that the primary policy in the `prod` profile is `PublicInternetAddressPolicy`. Until then, the
+guarantee rests on `LoopbackReceiverAddressPolicy` existing only in the test source set, which the
+boot jar does not contain.
+
+## ADR-015: Webhook signing protocol — Standard Webhooks compatible
+
+**Status:** accepted (remediation step R1.3, 2026-11-23; decision point 1 implemented by R1.3b,
+2026-11-26). Addresses audit findings H-06, M-27, the documentation part of M-29 and the example
+part of L-24. All four decision points are implemented.
+
+**Context.** The signer already used the Standard Webhooks construction: the headers
+`webhook-id`, `webhook-timestamp` and `webhook-signature`, and a `v1` HMAC-SHA256 over
+`id.timestamp.body` with base64 output. Secrets, however, were issued as `whsec_` plus
+*URL-safe base64 without padding*, and the signer decoded them only with the URL-safe alphabet.
+Standard Webhooks libraries decode the secret with the *standard* alphabet, so about three out of
+four secrets (those containing `-` or `_`) failed or produced a different key there. No
+known-answer vector pinned the algorithm, and no receiver-side contract was documented. No
+customer has stored a secret yet, so the format can still change.
+
+**Decision.**
+
+1. New secrets are `whsec_` followed by the standard base64 encoding, with padding, of 32
+   `SecureRandom` bytes (44 characters after the prefix, matching `^[A-Za-z0-9+/]{43}=$`).
+2. The signer decodes secrets with a dual-alphabet rule. After stripping `whsec_`, material that
+   contains `-` or `_` is decoded with the URL-safe alphabet, and any other material with the
+   standard alphabet. Material that contains characters of both alphabets is rejected with
+   "Signing secret mixes base64 alphabets". The alphabets differ only in the characters for
+   values 62 and 63, so the rule is unambiguous; unpadded material without `-`/`_` decodes
+   identically under both. The key must still decode to exactly 32 bytes.
+3. The wire format does not change: `webhook-id` (delivery UUID), `webhook-timestamp` (Unix
+   seconds), `webhook-signature: v1,<base64>`. The header is documented as a space-separated list
+   so dual signatures during a future rotation overlap need no format change.
+4. [`receiving-webhooks.md`](receiving-webhooks.md) is the receiver contract: request,
+   headers, envelope, secret, verification algorithm, 300-second timestamp tolerance, retries,
+   vectors, examples and the compatibility statement.
+
+**Rationale.** Receivers can use maintained Standard Webhooks libraries instead of writing a
+HookRelay-specific verifier. Changing the format costs nothing before the first external beta.
+
+**Consequences.**
+
+- URL-safe secrets issued before this change keep working with HookRelay's own signer, but only
+  through the dual decoder. Standard Webhooks libraries do not decode them correctly. Operators
+  should rotate such secrets (`POST /v1/endpoints/{id}/rotate-secret`) before the external beta.
+  No production customers exist, so only development and test endpoints are affected.
+- Stored ciphertexts are unchanged and no migration is needed; only newly generated plaintext
+  secrets change shape.
+- Rollback: the old decoder rejects `+` and `/`. Rolling the signer back after new secrets were
+  issued would break signing for those endpoints, so either keep the dual decoder when reverting
+  the generator or rotate the affected secrets.
+- The HMAC key cache, AES-GCM additional authenticated data and dual signing are out of scope
+  (R2.3 and later).
+
+**Alternatives rejected.**
+
+- Keep URL-safe secrets and document a HookRelay-specific format with its own SDK: every receiver
+  would need a custom verifier.
+- Accept only the standard alphabet and rotate every existing secret: it breaks development and
+  test fixtures for no customer benefit, while the dual decoder is unambiguous and costs two
+  character scans.
+- Emit dual signatures now: no rotation overlap exists yet, and the documented list format allows
+  adding them later.
+
+**Verification.** Known-answer vectors are computed with OpenSSL 3.6.2
+(`openssl dgst -sha256 -mac HMAC -macopt hexkey:...`) and Python's `hmac`. They are asserted in
+`HmacSha256WebhookSignerTest`: vector A, vector B (the documented envelope), and key K2 in its
+standard, unpadded and legacy URL-safe spellings, all giving the same signature. They are also
+published in `receiving-webhooks.md`, and `ReceivingWebhooksDocumentationTest` asserts their
+presence. The Gradle test task declares the document as an input, so editing it re-runs the
+test. `AesGcmSigningSecretServiceTest` asserts the generated format (44 characters, `=` padding,
+standard decoding to 32 bytes) and checks generated secrets against an independent
+`javax.crypto.Mac` keyed with `Base64.getDecoder()`, which is what Standard Webhooks libraries do.
+`EndToEndDeliveryIntegrationTest` verifies real deliveries the same way.
+
+## ADR-016: Default-deny admission without Spring Security
+
+**Status:** accepted (remediation step R2.1, 2026-11-25). Addresses audit finding H-02 and the
+first half of L-06 (decision D-07 of the remediation plan).
+
+**Context.** `ApiKeyAuthenticationFilter` and `RequestBodySizeLimitFilter` decided whether they
+applied with `getRequestURI().startsWith("/v1/")` after removing the context path. The servlet
+request URI is the raw request-target, while Spring MVC routes on the percent-decoded segments
+with `;parameters` removed. `POST /v1;x/events` and `POST /%76%31/events` therefore reached the
+event controller with authentication, rate limiting and the body cap skipped: the 1,025-byte test
+body was parsed before `TenantContext.require()` answered 401. Unknown paths answered 404 to
+anonymous clients, which disclosed routing, and 401 responses carried no challenge.
+
+**Decision.**
+
+1. **Default-deny.** Both filters run for every request dispatch; neither overrides
+   `shouldNotFilter`. The only authentication exemption is `GET` or `HEAD` on exactly
+   `/actuator/health`, `/actuator/health/liveness` or `/actuator/health/readiness`. The match is
+   case-sensitive, without prefixes or a trailing slash. `/error`, `/` and unknown paths are not
+   exempt.
+2. **Decision path.** `AdmissionPath` parses the request with Spring's `RequestPath.parse(uri,
+   contextPath)`, the parser `DispatcherServlet` uses for `PathPattern` matching. The allowlist is
+   matched against the decoded, parameter-free path within the application, which is the path
+   the router matches.
+3. **400 when normalization would change the path.** A request-target that is not canonical is
+   answered with a 400 problem ("Request path is not acceptable", `Cache-Control: no-store`)
+   before authentication. Rejected shapes: malformed escapes or a context-path mismatch, two
+   consecutive separators, a segment that holds only `;parameters`, a `.` or `..` segment (also
+   when percent-encoded), and a decoded segment containing `/`, `\` or an ISO control character.
+   The rules cover the context path portion too. Only a fixed reason code is logged, at DEBUG;
+   the raw path is never logged. `UrlPathHelper` was rejected as the mechanism because it
+   collapses `//` silently, so the "changed by normalization" rule could not be applied to it.
+4. **Filter order.** Authentication (`HIGHEST_PRECEDENCE + 10`) runs before the body cap
+   (`+ 20`), so an unauthenticated request is rejected before up to 264 KiB is buffered. The body
+   cap has no exemption; for a probe without a body it costs one empty read.
+5. **Dispatcher types.** Both registrations cover `REQUEST`, `ASYNC` and `ERROR`. As
+   `OncePerRequestFilter`s they keep the defaults that pass `ASYNC` and `ERROR` dispatches through
+   (`shouldNotFilterAsyncDispatch` and `shouldNotFilterErrorDispatch` are not overridden). The
+   container's error dispatch to `/error` must never become a 401: that would hide every 500 and
+   every Tomcat-level 4xx behind an authentication failure. The tenant context is already cleared
+   when the error dispatch runs. A client's own `GET /error` is a `REQUEST` dispatch and is denied
+   like any other path.
+6. **One problem shape.** `ProblemResponseWriter` writes the filters' 400, 401, 413 and 429
+   bodies with Spring Boot's mapper, in the same shape as the controller path (`type`
+   `about:blank`, `title`, `status`, `detail`, `timestamp`). Every 401 carries
+   `WWW-Authenticate: ApiKey realm="hookrelay"` and `Cache-Control: no-store`: the entry point's
+   and the controller path's (`ApiExceptionHandler`, reached only if a controller runs without a
+   tenant context).
+7. **No Spring Security.** The existing filters solve the problem with no new dependency. The
+   revisit trigger is the first dashboard or user authentication (sessions, roles, CSRF), at which
+   point Spring Security replaces this mechanism.
+
+**Consequences.**
+
+- Contract change (ruling X-07): every unauthenticated request to a non-allowlisted path on the
+  application port answers 401 where it used to answer 404, including `/actuator/metrics`,
+  `/actuator/prometheus` and `/actuator/info`. With a valid key those still answer 404.
+- Authenticated requests to any path, not only `/v1/`, consume the project's request allowance.
+- Rollout: a load balancer or uptime probe that uses another path (for example
+  `/actuator/health/` with a trailing slash) now receives 401. Check probe paths before deploying.
+- Tomcat 11 itself rejects some shapes with its own 400 before the filters run (`%2F`, `%5C`, `%00`,
+  invalid escapes, raw backslashes) and refuses `TRACE` with 405. These are the current defaults
+  (`encodedSolidusHandling=reject`, `allowBackslash=false`, `allowTrace=false`); R8.1 pins them
+  (ruling X-08). `AdmissionPath` rejects the same path shapes itself, so path admission does not
+  depend on those defaults; the `TRACE` refusal does until R8.1 pins it.
+- Unauthenticated traffic is not rate limited by the application. Per-IP limits and slow-client
+  timeouts remain edge controls (R8.3).
+- When R6.1 moves Actuator to the private management port, the allowlist entries for the
+  application port are removed there.
+
+**Alternatives rejected.** Spring Security now (a large change before user authentication
+exists); a `HandlerInterceptor` (unknown routes and non-MVC paths would bypass it, so it is not
+default-deny); 404 instead of 400 for non-canonical paths (400 is accurate and discloses nothing
+about routing); the body cap before authentication (it buffers bodies of anonymous requests);
+allowlisting `/actuator/**` (exact paths only).
+
+**Verification.** `AdmissionPathTest` covers the rejection and normalization table and the
+allowlist. `ProblemResponseWriterTest` and `ApiExceptionHandlerTest` cover the problem shape
+and the 401 headers. `HttpSecurityIntegrationTest` sends the adversarial matrix byte-for-byte
+through `RawHttpClient` to the embedded server under the context path `/relay`.
+`scripts/verify-compose.py` asserts 401 and the challenge headers for `/actuator/metrics`
+against the built image.
+
+## ADR-017: Delivery execution model and claiming
+
+**Status:** accepted for the execution model (remediation step R3.1, 2026-11-25; audit findings
+H-03, H-04, L-11 and L-25), for claiming (remediation step R3.2, 2026-11-26; audit findings
+H-09, M-11, M-12 and M-30, and the lock-order part of H-07) and for set-based housekeeping and
+the database-clock rule (remediation step R3.3, 2026-11-26; audit findings M-31, L-10, and the
+store part of M-06 and M-10). The claiming sections follow the execution model below; the
+housekeeping addendum closes the record.
+
+**Context.** Every `@Scheduled` loop shared Spring Boot's single scheduler thread, and
+`DeliveryDispatcher.pollAndDispatch` executed each webhook request inline on it. One slow
+endpoint therefore stalled outbox publishing, lease recovery, horizon expiry and every other
+tenant. `hookrelay.delivery.transport.total-timeout` was validated and never applied: per-read
+timeouts cannot stop a receiver that answers one byte at a time, so an attempt could outlive its
+60 s lease, be recovered as `LEASE_EXPIRED`, and be sent again while its real outcome was
+discarded by the lease fence. The in-memory admission check was check-then-act, a release could
+unbox a missing counter, and shutdown interrupted in-flight attempts.
+
+**Decision (execution model).**
+
+1. **Scheduler isolation.** `spring.task.scheduling.pool.size=4` with the thread name prefix
+   `hookrelay-sched-`: one thread each for the outbox publisher, the dispatcher poll, lease
+   recovery and horizon expiry. All loops use `fixedDelay`, so a loop never overlaps itself.
+   `shutdown.await-termination=true` (15 s) lets a loop finish its statement at shutdown.
+2. **Bounded worker pool.** Attempts run on `deliveryWorkerExecutor`, a `ThreadPoolExecutor` with
+   `max-concurrent-claims` platform threads (`delivery-worker-N`). The poller is the only
+   submitter. It reserves a worker before claiming a row and claims at most
+   `min(max-concurrent-claims, workers - inFlight)` rows per poll; with no free worker it neither
+   queries nor claims, so due work waits in PostgreSQL (no lease churn, no in-memory backlog). The
+   hand-off queue holds as many tasks as the pool has threads. The specification asked for a
+   `SynchronousQueue`, but a worker that has just finished a task is briefly neither running nor
+   waiting for work, and a zero-capacity hand-off rejects the next submission in that window (a
+   JDK-only reproduction recorded 70,686 rejections in 1.24 million submissions made strictly
+   within the worker count). With a queue of the pool size, rejection is impossible and a queued
+   task waits only for that window. `AbortPolicy` remains the guard: a rejected claim is handed
+   back by `DeliveryStore.releaseClaim` (`WORKER_SATURATED`), a single fenced UPDATE (project,
+   id, `IN_PROGRESS`, lease token, no `STARTED` attempt) that makes the delivery due at the
+   database clock, capped at the cycle deadline, without an attempt. The bean is a non-default
+   autowire candidate injected by its qualifier, so it neither displaces Spring Boot's
+   `applicationTaskExecutor` nor becomes an `@Async` or MVC executor.
+3. **Total deadline inside HttpClient 5.** `total-timeout` defaults to 10 s and must be positive.
+   Immediately before `execute`, a single daemon watchdog thread (`webhook-deadline`) schedules
+   `HttpPost.abort()`; the schedule is cancelled when the attempt ends (cancelled schedules are
+   removed at once). `abort()` closes the connection, so a blocked connect, handshake, header wait
+   or body read fails. If the request was aborted and no status line had arrived, the transport
+   throws `TOTAL_DEADLINE_EXCEEDED` (retryable). If the status line had arrived, the
+   status-derived outcome stands (2xx stays `SUCCEEDED`: the receiver acknowledged), the error
+   code is `TOTAL_DEADLINE_EXCEEDED`, the body is dropped and `durationMs` covers the whole
+   attempt. Interrupting the worker thread was rejected because blocking socket I/O is not
+   interruptible; `Future.get(timeout)` around `send` was rejected because the blocked thread and
+   its connection would leak.
+4. **Deadline shorter than the lease by construction.** `DeliveryTimingInvariants` aborts startup
+   unless the attempt budget plus a preparation margin fits into the lease (below),
+   `response-timeout <= total-timeout`, `max-connections >= max-concurrent-claims` and
+   `spring.task.scheduling.pool.size >= 4`. `max-connections-per-route` defaults to
+   `max-connections`: connections are never reused, so the pool only limits concurrency, and a
+   route (one pinned `IP:port`) can be shared by several endpoints that a lower cap would make
+   wait for each other. The startup rule alone did not bound an attempt that started late in its
+   lease: the lease starts at the claim, and the worker's preparation (body and secret reads,
+   decryption, signing, the `startAttempt` transaction, each possibly waiting up to 2 s for a pooled
+   connection) runs before the request (CodeRabbit PR #26 B8). `DeliveryStore.startAttempt`
+   therefore also requires, against the database clock and under the delivery row lock, that at
+   least the attempt budget (`DeliveryTimingInvariants.attemptBudget`, `connect-timeout +
+   handshake-timeout + total-timeout + 5 s`, 21 s by default) of the lease remains; otherwise it
+   hands the claim back in the same transaction (`RETRY_SCHEDULED`, `LEASE_BUDGET_EXHAUSTED`, no
+   attempt row or counter) and the worker sends nothing. Renewing the lease was rejected: it would
+   need a write per attempt and a fence of its own, while a fresh claim gets a full lease.
+
+   **Amendment (PR #26 review, issue 1).** The first form of the startup rule accepted
+   `lease-duration` equal to the attempt budget, and the run-time check then handed back every
+   claim, because some of the lease is always spent before the check: on PostgreSQL 18.7 three
+   claims with a 21 s lease had 20,951 to 20,986 ms left and no webhook was ever sent. The rule is
+   now `attempt budget + preparation margin <= lease-duration`
+   (`DeliveryTimingInvariants.minimumLease`). The margin is the larger of 5 s and 4 x
+   `spring.datasource.hikari.connection-timeout`, read from the running Hikari pool, also behind a
+   JDBC wrapper (the floor alone for another pool, logged at WARN at startup): the worker takes a
+   pooled connection four times between the claim and the check (delivery read, body read,
+   endpoint read, the `startAttempt` transaction), and each
+   wait can last up to the timeout and still succeed; the 5 s floor covers decryption, signing,
+   task hand-off and a JVM pause. The defaults need 21 s + 8 s = 29 s, and the default lease of
+   60 s leaves 31 s. A hand-back is now due 5 s later (`DeliveryStore.LEASE_BUDGET_HAND_BACK_DELAY`,
+   capped at the cycle deadline) instead of at once: it means preparation was slower than the
+   margin, usually a slow database or pool, and an immediate re-claim at the next 250 ms poll
+   would add load to it; 5 s is no longer than the shortest first retry the default schedule
+   draws. Each hand-back increments `hookrelay.delivery.lease_budget_exhausted` (no tags) and is
+   logged at WARN at most once per minute per instance (DEBUG otherwise, with the number not
+   logged at WARN), so a recurring hand-back is visible without flooding the log. The loop stays
+   bounded by the cycle deadline and spends no attempt; consuming an attempt for it was rejected,
+   because the cause is the platform's, not the receiver's (the preflight-release rule).
+   Verification: `DeliveryTimingInvariantsTest` (a lease equal to the budget and one second below
+   budget + margin are rejected, budget + margin accepted, the margin formula, the pool wait read
+   from Hikari), `DispatcherEnabledContextIntegrationTest` (startup fails with the pool wait in the
+   message), `DeliveryWorkerIntegrationTest` (three claims at the smallest accepted lease all send
+   their webhook; a hand-back is due 5 s later, capped at the deadline, and counted) and
+   `DeliveryWorkerTest` (one WARN line for three hand-backs, each counted).
+5. **Graceful drain.** `DeliveryDispatcher` is a `SmartLifecycle` in
+   `WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE` (`Integer.MAX_VALUE - 1024`, the phase of
+   the web server's graceful shutdown; the specification named
+   `WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE`, which Spring Boot 4.0 deprecated for
+   removal with the same value). `stop(callback)` clears the running flag under the lock that
+   worker reservation takes, so a claim either starts before the stop and is waited for, or does
+   not start. It then waits off the caller's thread for in-flight attempts, up to
+   `spring.lifecycle.timeout-per-shutdown-phase` minus 1 s, so the web server drains in the same
+   phase and budget. All three loops return at once while the dispatcher is not running, and a
+   poll re-checks the flag before each further claim. Attempts still running when the drain
+   times out are logged at WARN; bean destruction then interrupts the workers and closes the
+   transport's sockets, and lease recovery reschedules those deliveries.
+6. **Thread-safe admission.** `DispatchControlService` guards `tryAcquire` and `release` with one
+   `ReentrantLock` (a few map operations; the counter maps stay concurrent for lock-free reads).
+   `release` uses `computeIfPresent` and never goes below zero. An `InstantSource` constructor
+   makes rate-window tests deterministic.
+7. **Lease owner.** `lease_owner` is `hookrelay.delivery.dispatcher.instance-id`, by default
+   `<hostname>-<pid>` sanitized to `[A-Za-z0-9._:-]{1,80}`, the alphabet `DeliveryStore.claim`
+   enforces. Fencing still relies on the random lease token, not on the owner.
+
+**Consequences.**
+
+- Up to `max-concurrent-claims` attempts run at once per instance; one tenant holds at most
+  `max-concurrent-per-project` of them. A worker and a scheduler thread are platform threads; the
+  default footprint is 16 workers, 4 scheduler threads and one watchdog thread.
+- New reason codes (ruling X-04): `TOTAL_DEADLINE_EXCEEDED` (attempt) and `WORKER_SATURATED`
+  (claim hand-back, no attempt); the decision 4 amendment adds `LEASE_BUDGET_EXHAUSTED` (claim
+  hand-back, no attempt; CodeRabbit PR #26 B8). `last_error_code` has no CHECK constraint, so all
+  three are additive. The X-04 list in the remediation plan predates `LEASE_BUDGET_EXHAUSTED` and
+  is a frozen record: R6.1's bounded `error_code` tag catalogue must include it (the full set is
+  `DeliveryErrorCodes` plus the transport categories).
+- Shutdown takes up to the receiver latency of in-flight attempts, at most the phase budget.
+- At-least-once stays the contract: an attempt that outlives the drain is recovered and sent again.
+- R3.1 itself needed no migration and left the claim SQL, lock order and housekeeping SQL
+  unchanged; R3.2 replaced the claim and the lock order (below), and R3.3 owns housekeeping.
+
+**Alternatives rejected.** A separate worker deployment (operational cost without benefit at beta
+scale); a virtual thread per delivery without a bound (unbounded attempts and connections); a
+Spring `ThreadPoolTaskExecutor` (equivalent, but a second lifecycle participant); a global
+`synchronized` on the dispatcher instead of a lock in the admission service (workers release from
+their own threads, so the admission object must own its invariant).
+
+**Verification.** `SsrfSafeWebhookTransportDeadlineIntegrationTest` (slow-drip body and silent
+receiver over real TLS, watchdog cancellation), `DeliveryExecutionIsolationIntegrationTest`
+(another tenant delivered within 2 s while a slow tenant holds its slots, lease recovery keeps
+ticking, client-side thread names, in-flight bound sampled from PostgreSQL),
+`DeliveryDispatcherLifecycleIntegrationTest` (context close drains in-flight attempts and claims
+nothing more), `DeliveryDispatcherTest`, `DeliveryTimingInvariantsTest`,
+`DispatchControlServiceTest` (32 concurrent callers over 200 iterations) and the `releaseClaim`
+cases of `DeliveryStoreIntegrationTest`. The outbox-progress-under-saturation scenario is R3.5's
+scenario S10 (ruling X-12).
+
+### Fair set-based claiming, per-endpoint fleet exclusion and canonical lock order (R3.2)
+
+**Context.** Every delivery mutation called `DeliveryStore.lock()`, which took
+`project_dispatch_controls FOR UPDATE`, the endpoint control row, the `endpoints` row and the
+delivery row, about seven statements before the real work. All of a tenant's delivery
+transactions were serialized across instances on one row (audit M-12), although admission was
+in memory anyway and the control rows were never updated (M-30). The poller listed due rows
+fleet-wide by `ORDER BY next_attempt_at LIMIT free` and skipped rows in memory, so one tenant's
+old backlog starved every other tenant (H-09): on the R3.1 code, a fresh project's 3 due rows got
+0 claims behind another project's 200-row backlog. The fleet-wide polling queries could not use
+the project-leading V11 indexes (M-11).
+
+**Decision (claiming).**
+
+1. **One claim transaction, three statements, READ COMMITTED.**
+   `DeliveryStore.claimBatch(owner, lease, free, perProjectBatch, saturatedProjects)`:
+   - *Statement 1, candidates (no locks).* For every enabled, nondeleted endpoint of a project
+     that is not saturated and that has no `IN_PROGRESS` delivery, take its head: the oldest
+     delivery by `(next_attempt_at, created_at, id)` that is `PENDING` or `RETRY_SCHEDULED`, due
+     (`next_attempt_at <= now()`), inside its cycle deadline and below its attempt budget. Keep
+     at most `perProjectBatch` heads per project (`row_number()` per project) and the `free`
+     oldest heads overall.
+   - *Statement 2, exclusion.* `SELECT ... FROM endpoint_dispatch_controls c JOIN
+     unnest(project_ids, endpoint_ids) ... ORDER BY c.endpoint_id FOR UPDATE OF c SKIP LOCKED`.
+     A control row that another claim holds is skipped: that endpoint waits for the next poll.
+     The locks last until commit.
+   - *Statement 3, fenced claim.* `UPDATE deliveries ... FROM unnest(project_ids, ids)` for
+     exactly the candidates whose control row statement 2 locked. It re-checks every statement-1
+     predicate, including "no `IN_PROGRESS` delivery for this endpoint", and sets `IN_PROGRESS`,
+     `lease_owner`, `lease_token = gen_random_uuid()` and `lease_expires_at = clock_timestamp() +
+     lease`, `RETURNING d.*`.
+
+   Statement 3 is separate from statement 2 on purpose. Under READ COMMITTED each statement takes
+   a new snapshot, so statement 3 sees an `IN_PROGRESS` row that another instance committed after
+   statement 1 ran, and then claims nothing for that endpoint. One CTE that locked and updated
+   would evaluate that check against a snapshot taken before the lock was acquired. `now()` (the
+   transaction start) is the due-time reference of all three statements. The arrays are bound as
+   `uuid[]` with `Connection.createArrayOf("uuid", ...)` (Spring's `SqlArrayValue`); the
+   saturated list is an empty array, never NULL.
+
+   Statement 1 is written as a loose index scan, a `LATERAL ... LIMIT 1` head probe per active
+   endpoint on `idx_deliveries_endpoint_due`, instead of the specified `DISTINCT ON (endpoint_id)`
+   over the whole due set. Both return the same rows: every endpoint-level predicate (endpoint
+   active, project not saturated, nothing in flight) holds for all rows of one endpoint or for
+   none, so it can be applied before the head probe. The `DISTINCT ON` form failed the EXPLAIN
+   gate: with 50,000 due rows on 1,000 endpoints PostgreSQL 18.7 chose a sequential scan and an
+   external-merge sort of all 50,000 rows (32 ms). The lateral form reads one index entry per
+   endpoint, its largest sort orders the 1,000 heads, and it ran in 3.6 to 4.9 ms with a generic
+   and a custom plan. Its cost grows with the number of active endpoints, not with a backlog.
+
+   `claim(projectId, id, owner, lease)` is the single-row variant: statement 1 restricted to one
+   `(project_id, id)`, then the same statements 2 and 3. It does not require the row to be its
+   endpoint's head, so only `claimBatch` guarantees per-endpoint order; the dispatcher uses
+   `claimBatch` only.
+2. **Exactly one attempt in flight per endpoint, fleet-wide, in due order.** Statement 1 offers
+   only heads of endpoints with nothing in flight, statement 2 serializes claims of one endpoint
+   across instances without waiting, and statement 3 re-checks on a fresh snapshot.
+   `max-concurrent-per-endpoint` and `rate-per-endpoint-per-second` are removed: with one attempt
+   in flight per endpoint the start rate is bounded by the attempt latency, and a fleet-wide
+   per-endpoint pacing limit would need database-backed admission (deferred until a customer
+   needs it). `DeliveryDispatcherProperties` binds with `ignoreUnknownFields = false`, so a
+   removed key left in a deployment fails startup instead of being ignored.
+3. **Per-project admission is per instance and approximate** (M-30, accepted and documented).
+   Before a claim, `DispatchControlService.saturatedProjects(max-concurrent-per-project,
+   rate-per-project-per-second)` lists the projects that are at their in-flight limit or start
+   rate on this instance; the claim skips them and returns at most `max-concurrent-per-project`
+   rows of one project. The dispatcher counts each claimed row with `acquire(projectId)` and
+   releases it when its attempt ends. N instances can together run up to N times the limit for
+   one project, a project just below its limit can exceed it on one instance by up to one claim's
+   batch, and the counters reset on restart. Housekeeping still used `tryAcquire` until R3.3
+   removed admission from it (addendum below). With the dispatcher's per-claim project batch equal
+   to `max-concurrent-per-project`, that one-instance overshoot is at most `2 x
+   max-concurrent-per-project - 1` attempts. `DispatchControlServiceTest` drives the real
+   dispatcher's path (`saturatedProjects`, claim, `acquire`) to reach that bound exactly, and races
+   it against 32 worker threads releasing admission without exceeding it. `tryAcquire`, which had no
+   production caller after R3.3, was removed after the PR #26 review (CodeRabbit B14).
+4. **Control rows exist for every endpoint.** Statement 2 can lock only rows that exist. V12
+   backfills one row per endpoint. `FanoutStore.create` and `createSubscribed` insert the rows of
+   their recipients in the fan-out statement: the same snapshot as recipient selection, the same
+   transaction as the deliveries, `endpoint_id` order, and `ON CONFLICT DO NOTHING`, which locks
+   no existing row and therefore never waits for a claim. `DeliveryStore.ensureControlRows()`
+   inserts missing rows (anti-join over `endpoints`, at most 1,000 per call, `endpoint_id` order)
+   at the start of every lease-recovery tick, so a delivery whose endpoint lost its row is
+   claimable again within one recovery interval.
+5. **Worker mutations lock only their delivery row.** `lock()` is deleted. `startAttempt`,
+   `finishAttempt`, `recoverExpired`, `releasePreflightFailure`, `cancel` and `expireHorizon` run
+   `SELECT * FROM deliveries WHERE project_id=? AND id=? FOR UPDATE`, check their fences in Java
+   against `clock_timestamp()` read in the same transaction, and then write. Endpoint activity in
+   `startAttempt` is a non-locking `EXISTS` read. The transition statement gained `AND
+   (lease_token = ? OR ? IS NULL)`: worker paths pass their lease token, housekeeping and
+   cancellation pass null. Under the row lock it always matches; if it ever did not, the
+   transaction is rolled back instead of committing an attempt result without its delivery state.
+6. **`project_dispatch_controls` is deprecated.** No code reads or writes it; V12 records the
+   deprecation as a table comment, and remediation step R5.2 drops it after one release.
+
+**Fencing predicates after R3.2** (every statement also carries `project_id`):
+
+| Mutation | Row lock | Fence |
+|---|---|---|
+| `claimBatch`, `claim` | `endpoint_dispatch_controls` (`FOR UPDATE SKIP LOCKED`), then the delivery rows by the UPDATE | `status IN ('PENDING','RETRY_SCHEDULED') AND next_attempt_at <= now() AND cycle_deadline > now() AND cycle_attempt_count < max_attempts`, no `IN_PROGRESS` row for the endpoint, endpoint enabled and not deleted |
+| `startAttempt` | the delivery row (`FOR UPDATE`) | Java: `IN_PROGRESS`, matching `lease_token`, lease not expired, inside the cycle deadline, below the attempt budget, endpoint active; no `STARTED` attempt (`uq_attempt_started` is the database guard); then `UPDATE ... WHERE status='IN_PROGRESS' AND lease_token=?` |
+| `finishAttempt` | the delivery row (`FOR UPDATE`) | attempt: `id=? AND lease_token=? AND outcome='STARTED'`; delivery: expected status and `lease_token=?`; cycle: `terminal_status IS NULL` |
+| `releasePreflightFailure` | the delivery row (`FOR UPDATE`) | Java: owns the live lease, no `STARTED` attempt; delivery: expected status and `lease_token=?` |
+| `releaseClaim` (R3.1) | none beyond its single UPDATE | `status='IN_PROGRESS' AND lease_token=?` and no `STARTED` attempt |
+| `recoverExpired` | the delivery row (`FOR UPDATE`) | Java: `IN_PROGRESS`, matching token, lease expired; attempts: `lease_token=? AND outcome='STARTED'`; delivery: expected status and `lease_token=?` |
+| `expireHorizon` | the delivery row (`FOR UPDATE`) | Java: `PENDING` or `RETRY_SCHEDULED`, cycle deadline passed; delivery: expected status |
+| `cancel` | the delivery row (`FOR UPDATE`) | Java: not terminal; attempts `STARTED` become `ABORTED`; delivery: expected status |
+
+**Canonical lock order.** Every transaction that touches several of these tables acquires them in
+the order `endpoint_dispatch_controls` (ascending `endpoint_id`) → `endpoints` → `deliveries` →
+`delivery_attempts` → `delivery_cycles`, and none takes `project_dispatch_controls`.
+
+| Transaction (owner) | Locks, in order | Notes |
+|---|---|---|
+| Claim (dispatcher, R3.2) | control rows by `endpoint_id` (`SKIP LOCKED`) → delivery rows (UPDATE) | never waits on a control row; never locks an `endpoints` row; may wait briefly on a delivery row held by a worker or housekeeping transaction, which never waits on a control row |
+| Worker mutations (`startAttempt`, `finishAttempt`, `releasePreflightFailure`, `releaseClaim`, `recoverExpired`) and `expireHorizon`, `cancel` | one delivery row → its attempts → its cycle | one delivery subtree, so two such transactions cannot form a cycle |
+| Housekeeping batches (R3.3) | delivery rows through a `FOR UPDATE SKIP LOCKED` subselect → attempts → cycles | skips rows that workers hold; never waits |
+| Endpoint reconciliation (R4.2, amended after the PR #26 review) | in one statement: delivery rows `FOR UPDATE SKIP LOCKED` and their `endpoints` rows `FOR SHARE SKIP LOCKED` | never waits, so it cannot close a cycle; skips every row of an endpoint that an endpoint mutation holds; replay and fan-out's foreign-key checks share the endpoint row with it |
+| Fan-out (`FanoutStore.create*`) | event row (`FOR UPDATE`) → inserts only: control rows (`ON CONFLICT DO NOTHING`, `endpoint_id` order), deliveries, cycles, `event_fanouts` | locks no existing delivery or control row |
+| Control-row self-heal (`ensureControlRows`) | inserts only, `endpoint_id` order | same order as fan-out, so two first-time inserts of the same rows cannot deadlock |
+| Replay (R4.3, ADR-020) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) → inserts: the new cycle, the audit row | never claims a delivery and never locks a control row; endpoint mutations that lock the `endpoints` row `FOR UPDATE` (disable, URL change, R4.4 delete) wait for it, and it waits for them |
+| Endpoint mutations that touch deliveries (R4.2 retarget, R4.4 delete and cancel) | control row (`FOR UPDATE`, waits) → `endpoints` row (`FOR UPDATE`) → delivery rows in bounded batches | specified here, implemented in Phase 4; replaces the reverse order of PR #19 (audit H-07) |
+| Endpoint mutations that do not touch deliveries (create, enable, disable, rotate secret) | `endpoints` row | unchanged; claims never lock `endpoints` |
+
+The only transaction that waits on a control row is a Phase 4 endpoint mutation; claims skip
+them. A claim updates only deliveries of endpoints whose control row it holds, so an endpoint
+mutation for the same endpoint waits for the claim to commit and never holds those delivery rows
+while the claim waits. Worker paths hold one delivery subtree and never wait on a control or an
+endpoint row. No cycle is therefore possible; the R3.5 two-session test and the R4.4 deadlock
+test prove it empirically.
+
+**Amendment (remediation step R4.2, see ADR-019).** The endpoint URL update implements the row
+"endpoint mutations that touch deliveries": the control row `FOR UPDATE` (inserted first with `ON
+CONFLICT DO NOTHING` when the endpoint has none), the `endpoints` row `FOR UPDATE`, then delivery
+rows in batches of at most 500 with `SKIP LOCKED`, so it waits only for a claim or another
+endpoint mutation and never for a worker. `EndpointLifecycleIntegrationTest` races it against
+claims without a deadlock. Endpoint reconciliation runs in the lease-recovery tick and locks
+delivery rows with `SKIP LOCKED`. As first implemented it read `endpoints` without a lock, like the
+other housekeeping batches, and could then commit a URL that a concurrent edit had superseded
+(CodeRabbit PR #26 M1); it now also share-locks the endpoint rows it reads, with `SKIP LOCKED` (see
+ADR-019, decision 5, and the table row above).
+
+**Amendment (remediation step R4.4, see ADR-019).** Endpoint deletion implements the same row: the
+control row, the `endpoints` row, the soft delete, then the queued delivery rows in batches of at
+most 500 with `SKIP LOCKED`, at most 20 per request, under a 5 s `lock_timeout`. It never selects
+or locks an `IN_PROGRESS` row. `finishAttempt` reads the endpoint's `deleted_at` without a lock, so
+worker paths still lock only their delivery subtree, and the deleted-endpoint sweep, like the other
+housekeeping batches, reads `endpoints` and locks delivery rows with `SKIP LOCKED` only. The
+two-session deadlock test announced above is `EndpointDeletionLockOrderIntegrationTest`; the same
+scenario against PR #19's order reproduced `40P01`.
+
+**Indexes (V12).** `idx_deliveries_endpoint_due (endpoint_id, next_attempt_at, created_at, id)`
+and `idx_deliveries_due_global (next_attempt_at, created_at, id)`, both `WHERE status IN
+('PENDING','RETRY_SCHEDULED')`; `idx_deliveries_lease_expiry (lease_expires_at) WHERE
+status='IN_PROGRESS'` and `idx_deliveries_cycle_deadline (cycle_deadline) WHERE status IN
+('PENDING','RETRY_SCHEDULED')` for R3.3's housekeeping; `idx_deliveries_endpoint_inflight
+(endpoint_id) WHERE status='IN_PROGRESS'` for statement 3's in-flight check. The V11
+project-leading indexes stay for the API. The EXPLAIN gate (`DeliveryClaimPlanIntegrationTest`,
+50,000 due rows) records that statement 1 uses `idx_deliveries_endpoint_due`;
+`idx_deliveries_due_global` is used by no claim statement, and remediation step R5.2 drops the
+unused one (ruling X-12) after confirming with production-like data. V12 builds the indexes with
+plain `CREATE INDEX IF NOT EXISTS`, which holds a SHARE lock on `deliveries` until commit; that is
+acceptable while V8 guarantees empty delivery tables at Phase 3 start. On a populated table the
+operator builds them with `CREATE INDEX CONCURRENTLY` first (the V12 header gives the procedure;
+the R8.6 runbook owns it). L-14 (blocking DDL of V6, V10 and V11 on populated non-delivery tables)
+stays deferred and is recorded in the V12 header.
+
+**Consequences (claiming).**
+
+- A fresh tenant is served in the same poll as another tenant's older backlog, and one project
+  gets at most `max-concurrent-per-project` rows per claim.
+- A tenant's transactions no longer serialize on one row. A claim is three statements whatever
+  its batch size; a worker mutation locks one row before its work.
+- The poll cost grows with the number of active endpoints (one index probe each every polling
+  interval), even when nothing is due. Revisit this with the throughput work of Phase 5 if the
+  endpoint count grows by orders of magnitude.
+- The dispatcher reserves all free workers before the claim and returns the reservations the
+  claim did not use; a stop during the claim still drains the rows it returned.
+- Under contention a claim can take less than it could. Statement 1 ranks a project's oldest heads
+  before statement 2 skips control rows that another claim holds, so of two simultaneous claims
+  the second may get none of the rows the first holds while the project has further idle
+  endpoints. The first claim serves the project in that round and the next poll takes the rest;
+  the R3.5 two-instance scenario measures it (1 to 5 of 238 to 269 polls per run locally).
+- At-least-once delivery is unchanged.
+
+**Alternatives rejected (claiming).** Keeping the project-wide lock and adding the worker pool
+(throughput ceiling per tenant and the H-07 ordering hazard remain); a unique partial index on
+`(endpoint_id) WHERE status='IN_PROGRESS'` as the only exclusion (concurrent batch claims would
+abort on unique violations; it may come later as defence in depth); one select and one update per
+delivery (N round trips, no fairness); locking and updating in one CTE (stale snapshot, see
+above); locking the `endpoints` row with `SKIP LOCKED` (endpoint API mutations hold it and would
+make claims skip endpoints during unrelated updates); the `DISTINCT ON` statement 1 (fails the
+EXPLAIN gate, see above).
+
+**Verification (claiming).** `DeliveryStoreIntegrationTest`: skewed-backlog fairness (fails on the
+R3.1 poll path: 0 of 3 fresh rows claimed), no second claim for an endpoint with one in flight,
+head-only per endpoint, a control row held by another session is skipped within 2 s and claimed
+after release, the fresh-snapshot test through a package-private hook between statements 1 and 2,
+two store instances racing over 400 rows on 16 endpoints (disjoint and complete claimed sets, never
+two in flight per endpoint), disabled, deleted, expired, exhausted and saturated exclusions, the
+control-row self-heal, `pg_locks` footprints of every worker mutation and of the claim, and the
+transition token predicate. Mutation checks confirmed that the fresh-snapshot test fails with a
+REPEATABLE READ claim or without statement 3's in-flight check, and that the skip test fails with
+plain `FOR UPDATE`. `FanoutStoreIntegrationTest` (control rows per recipient, rolled back with the
+fan-out, no wait on a locked row), `DeliveryClaimPlanIntegrationTest` (EXPLAIN gate),
+`SchemaUpgradeIntegrationTest` (V11 to V12: indexes, backfill, deprecation comment),
+`DispatchControlServiceTest`, `DeliveryDispatcherTest` and `DeliveryDispatcherPropertiesBindingTest`.
+
+### Addendum: set-based housekeeping and the database-clock rule (R3.3)
+
+**Context.** Lease recovery and horizon expiry listed rows with the JVM clock
+(`listExpiredLeases(Instant.now(), 16)`, `listExpiredDeliveries(Instant.now(), 16)`) and asked
+`DispatchControlService.tryAcquire` before each row, so housekeeping, which makes no network
+call, was throttled by the outbound admission limiter: 16 rows per 5 s tick, about 28 hours for
+100,000 deliveries whose deadline passed together (audit M-31). `finishAttempt` threw "Retry
+time must not be in the past" whenever the worker's JVM clock lagged PostgreSQL by more than the
+retry margin, failing every retryable result (L-10). Horizon expiry wrote `RETRY_HORIZON_EXPIRED`
+also for disabled and deleted endpoints, so an operator could not tell exhaustion from a paused
+or removed endpoint (store part of M-06 and M-10).
+
+**Decision.**
+
+1. **Set-based batches, no admission.** `DeliveryStore.recoverExpiredLeases(batch)` and
+   `DeliveryStore.expireHorizons(batch)` process up to `housekeeping-batch-size` rows (default
+   500, at most 1,000) per call. The dispatcher's recovery and expiry ticks repeat the call while
+   a batch is full, at most `max-batches-per-tick` times (default 20, at most 100), and stop when
+   the dispatcher stops; a failed batch is logged and ends that job's tick. Neither tick touches
+   `DispatchControlService`; `tryAcquire` has no production caller any more (removed after the PR
+   #26 review). The recovery tick
+   still heals missing control rows once, before its batches.
+2. **Lease recovery** is one READ COMMITTED transaction per batch:
+   (A) `SELECT ... WHERE status='IN_PROGRESS' AND lease_expires_at <= statement_timestamp()
+   ORDER BY lease_expires_at, id LIMIT ? FOR UPDATE SKIP LOCKED`; the database clock is read once
+   and, per row in Java, `RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow)`
+   chooses `RETRY_SCHEDULED` or, when it returns null, the cycle budget is used or the time lies
+   after `cycle_deadline`, `DEAD_LETTERED` (the backoff policy stays in one place, the scheduler);
+   (B) `UPDATE delivery_attempts ... FROM unnest(project_ids, delivery_ids, lease_tokens)` sets
+   the `STARTED` attempt of each lease to `UNKNOWN`/`LEASE_EXPIRED`;
+   (C) `UPDATE deliveries ... FROM unnest(project_ids, ids, lease_tokens, targets, retry_ats)`,
+   fenced per row on `status='IN_PROGRESS'`, the lease token and `lease_expires_at <=
+   clock_timestamp()`, sets `next_attempt_at = LEAST(GREATEST(retry_at, clock_timestamp()),
+   cycle_deadline)` or `terminal_at`, `last_error_code='LEASE_EXPIRED'`, clears the lease and
+   `RETURNING` the rows; (D) closes the current cycle of each dead-lettered row with the
+   delivery's own `terminal_at`. If (C) returns fewer rows than (A) locked, the batch rolls back.
+3. **Horizon expiry** is one data-modifying statement per batch: `due` locks queued rows past
+   `cycle_deadline` (earliest first, `FOR UPDATE OF d SKIP LOCKED`, joined to `endpoints` without
+   a lock to derive the reason), `expired` dead-letters them re-checking status and deadline
+   against `clock_timestamp()`, and `closed` closes their cycles with the delivery's
+   `terminal_at`. The reason is `ENDPOINT_DELETED` when the endpoint is deleted, else
+   `ENDPOINT_DISABLED_HORIZON_EXPIRED` when it is disabled, else `RETRY_HORIZON_EXPIRED` (ruling
+   X-04: the first two are new codes, `RETRY_HORIZON_EXPIRED` and `LEASE_EXPIRED` are unchanged).
+   The single-row `expireHorizon` derives the same reason. No attempt row is written.
+4. **Database clock only.** No housekeeping or worker comparison of `lease_expires_at`,
+   `cycle_deadline` or `next_attempt_at` uses the JVM clock. Selections use the statement's
+   database timestamp, fences use `clock_timestamp()` (in SQL, or read in the same transaction for
+   the Java fences). The specification put `clock_timestamp()` into the selections as well; that
+   was measured and rejected: a volatile function is never an index condition, so on PostgreSQL
+   18.7 the horizon selection read and filtered every queued row on each tick that found nothing
+   (100,000 queued rows: 100,280 buffers, 35 ms, every 5 s), while `statement_timestamp()` is a
+   scan bound on `idx_deliveries_cycle_deadline` (2 buffers, 0.04 ms). `statement_timestamp()` is
+   never later than `clock_timestamp()`, so the selection is a subset of the specified one; a row
+   that expires during the statement is taken by the next batch. `DeliveryHousekeepingPlanIntegrationTest`
+   keeps the plan honest.
+5. **Clamp, never refuse, a JVM retry time** (ruling X-12). `finishAttempt` and
+   `releasePreflightFailure` still receive retry times computed by the worker's JVM clock. One
+   that lies before the database clock is clamped to it (the delivery is due at once) and then
+   to the cycle deadline; a skew of more than 5 s is logged at WARN as `delivery.clock_skew
+   skewMs=<n> projectId=<id> deliveryId=<id>`, without payload or secrets. A retry time after the
+   deadline still dead-letters.
+6. **Array binding.** The `unnest` arrays are bound with `Connection.createArrayOf` through
+   Spring's `SqlArrayValue`: `uuid[]`, `text[]`, `int4[]` and `timestamptz[]`. Timestamp elements
+   are `OffsetDateTime` at UTC: the driver renders array elements as text, and a
+   `java.sql.Timestamp` element loses its offset, so PostgreSQL reads it in the session time zone
+   (a 9.5 h shift was reproduced with a JVM in America/New_York and a session in Asia/Kolkata).
+
+**Amendment (remediation step R4.1, see ADR-018).** Lease recovery now calls
+`RetryScheduler.nextAttemptAt(cycle_attempt_count + 1, null, dbNow, cycle_deadline)` (corrected to
+`max(cycle_attempt_count, 1)` after the PR #26 review, ADR-018 decision 3), and
+statement (C) takes a sixth array with each row's reason instead of the literal
+`last_error_code='LEASE_EXPIRED'`: `LEASE_EXPIRED` for a retry, `RETRY_EXHAUSTED` when the cycle's
+attempt budget is used, `RETRY_HORIZON_EXPIRED` when no retry fits before the deadline. The
+attempt still becomes `UNKNOWN`/`LEASE_EXPIRED`; every fence is unchanged.
+
+**Fencing predicates added by R3.3** (every statement carries `project_id`, pairs through
+`unnest`):
+
+| Mutation | Row lock | Fence |
+|---|---|---|
+| `recoverExpiredLeases` | delivery rows (`FOR UPDATE SKIP LOCKED`) | selection: `IN_PROGRESS`, lease expired; attempts: `lease_token` of the lease and `outcome='STARTED'`; delivery: `IN_PROGRESS`, same `lease_token`, `lease_expires_at <= clock_timestamp()`; cycle: `terminal_status IS NULL` |
+| `expireHorizons` | delivery rows (`FOR UPDATE OF d SKIP LOCKED`) | selection and update: `PENDING` or `RETRY_SCHEDULED`, `cycle_deadline` passed; cycle: `terminal_status IS NULL` |
+
+Both follow the canonical lock order (delivery rows, then attempts, then cycles), lock no control
+row and no `endpoints` row, and never wait: the `pg_locks` footprint test covers them with the
+worker mutations.
+
+**Consequences.**
+
+- With the defaults one tick handles up to 10,000 rows per job: 100,000 deliveries whose
+  deadline passed together drain in about ten ticks (under a minute) instead of about 28 hours.
+  A horizon-expiry batch of 500 took 10 to 15 ms on PostgreSQL 18.7 (scratch measurement with
+  1,200 and with 100,000 expired rows).
+- A row that a worker holds is skipped, never waited for; it is recovered by a later batch if its
+  lease is still expired, so recovery and completion never both win (race test).
+- A JVM clock behind PostgreSQL no longer fails retryable completions; the skew is visible in the
+  logs instead. Operators must still keep hosts synchronized.
+- Expiry reasons are additive strings (`last_error_code` has no CHECK), so no migration was
+  needed; R6.1's error-code catalogue adds the two new codes.
+- `listExpiredLeases` and `listExpiredDeliveries` are removed. The single-row `recoverExpired`
+  and `expireHorizon` stay for tests and replay; `listDue(Instant, int)` stays a read-only
+  diagnostic that compares against the instant its caller passes.
+
+**Alternatives rejected.** Computing the backoff in SQL (a second copy of the retry policy that
+R4.1 replaces); one statement per row through `batchUpdate` (one round trip per row; kept as the
+fallback if array binding ever fails); keeping admission on housekeeping (it protects
+destinations, not the database); throwing on clock skew (one skewed host would stall every
+retryable completion); `clock_timestamp()` in the selections (full scan per idle tick, see
+decision 4).
+
+**Verification.** `DeliveryStoreIntegrationTest`: 1,000 expired leases on 50 endpoints of two
+projects recovered by one real dispatcher tick in two 500-row transactions with no admission
+recorded (fails on the R3.2 code: 984 rows left in flight); cycle-relative rescheduling of a
+replayed delivery with an earlier completed attempt untouched; budget exhaustion dead-letters with
+the cycle closed; a row held by another session is skipped within 2 s and recovered by the next
+batch; an unexpired lease is untouched; 20 rounds of `finishAttempt` racing a recovery batch each
+persist exactly one outcome (both outcomes occur); the three expiry reasons (parameterized,
+batch and single-row) with closed cycles and no attempt rows; 1,200 expired rows in batches of
+500, 500 and 200; `IN_PROGRESS` rows untouched by expiry; a retry time 8 s behind the database
+clock clamped with one `delivery.clock_skew` WARN (fails on the R3.2 code with
+`IllegalArgumentException`), a 1 s skew clamped without a warning, a retry time after the
+deadline dead-letters; `pg_locks` footprints of both batches. `DeliveryHousekeepingPlanIntegrationTest`
+(EXPLAIN gate; fails when the selection uses `clock_timestamp()`), `DeliveryDispatcherTest`
+(bounded ticks, short batch, stop flag, failed batch, no `DispatchControlService` interaction)
+and the properties tests.
+
+### Addendum: execution-layer verification (R3.5)
+
+The guarantees of this ADR are proven at runtime by the scenarios in
+`backend/src/test/java/com/hookrelay/delivery/execution/` (listed in
+`docs/PHASE_3_DELIVERY_ENGINE.md` sections 7 and 10). Two in-process engine instances, each with
+its own pool, store, worker, admission, worker pool and `instance-id`, run against one PostgreSQL
+schema and the loopback TLS receiver; ruling X-12 accepts this as Gate B evidence because every
+cross-instance guarantee is enforced in PostgreSQL. Interleavings are driven by receiver latches,
+store-level steps with a 1 s lease and bounded polls on the database clock; an invariant sampler
+checks per-endpoint exclusion, bounded in-flight work per instance, one started attempt per
+delivery and attempt accounting every 20 ms. The scenarios cover slow-tenant isolation, the total
+deadline, crashes before and after HTTP, lease expiry during a request (the stale result is
+fenced), two-instance claim exclusivity and fairness over 400 deliveries, a contended control row,
+the graceful drain and outbox progress while every worker is busy. Receiver duplicates are
+exactly the deliveries with an `UNKNOWN` attempt. Two separate JVMs are left to R7.3 and R9.2.
+
+## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
+
+**Status.** Accepted (remediation step R4.1, 2026-11-27). Decision D-04 of the remediation plan;
+ruling X-14 (clamp to `cycle_deadline - 60 s`, no per-error-code caps) and X-04 (`RETRY_EXHAUSTED`
+is the only new code).
+
+**Context.** The retry policy existed in three hard-coded places: `RetrySchedulerConfiguration`
+built `RetryScheduler(10, 3600, 24 h)`, `EventFanoutService` persisted `DeliveryPolicy("v1", 8,
+24 h)`, and the three `hookrelay.delivery.dispatcher` retry keys were validated but never read
+(audit M-04). Seven exponential retries of `10 s x 2^k` summed to at most 1,270 s, so every
+delivery was dead-lettered 11 to 21 minutes after its first attempt while the documentation
+promised a 24 h window; a 30-minute receiver outage lost every delivery (M-05). The worker passed
+the lifetime attempt number to the scheduler while recovery passed the cycle-relative one, so a
+replayed delivery waited 30 to 60 minutes for its first retry (M-08). `finishAttempt` copied the
+attempt's code to `last_error_code` for every dead letter, so retry exhaustion, an exceeded
+horizon and a customer's 4xx looked alike (M-06, reasons part). The scheduler also held a
+`ThreadLocalRandom` obtained on the thread that built the bean; drawn from other threads it uses
+their uninitialised seed, so every instance computed the same delays (remediation step R1.4
+finding).
+
+**Decision.**
+
+1. **Explicit schedule.** `RetryPolicyProperties` (`hookrelay.delivery.retry`, declared in
+   `application.yml`) holds `schedule` (default `10s,1m,5m,30m,2h,5h,10h`), `cycle-horizon` (24 h),
+   `max-retry-after` (1 h), `deadline-margin` (60 s) and `policy-version` (`v2`). It fails startup
+   unless there are 1 to 99 steps of whole seconds from 1 s to 24 h, their sum is at most the
+   horizon, the horizon is whole seconds from 1 s to 24 h (the `DeliveryPolicy` limit, not raised
+   here), `0 <= max-retry-after <= 24 h`, `0 <= deadline-margin < cycle-horizon` and the version
+   matches `[A-Za-z0-9_-]{1,32}`. Unknown keys fail startup.
+2. **Scheduler.** `nextAttemptAt(cycleAttemptNumber, retryAfterSeconds, now, cycleDeadline)`:
+   `step = schedule[min(n, steps) - 1]` (the last step repeats when a persisted `max_attempts`
+   exceeds the schedule); `delay` uniform in `[step/2, step + step/2]` whole seconds; a positive
+   Retry-After raises it up to `max-retry-after`; the result is `min(now + delay, cycleDeadline -
+   deadlineMargin)`, or `null` when `cycleDeadline - deadlineMargin` is not after `now`. Each
+   computation draws from `ThreadLocalRandom.current()` of the calling thread; tests inject a
+   fixed `Random`.
+3. **Cycle-relative everywhere.** The index is always the number, within the cycle, of the attempt
+   that just failed (the scheduler's contract). The worker passes `cycle_attempt_count + 1` from
+   its preflight read (stable while it holds the lease), which is the number of the attempt it
+   made, and the delivery's `cycle_deadline`. Lease recovery and the single-row `recoverExpired`
+   read the row after `startAttempt` has counted the attempt, so they pass
+   `max(cycle_attempt_count, 1)` (`DeliveryStore.recoveryRetryIndex`) and `cycle_deadline`: after a
+   started attempt whose lease expired, that attempt's own number, so the first attempt of a cycle
+   is retried after the first step (5 to 15 s by default); a claim that expired before its attempt
+   started consumed no attempt and repeats the step of the cycle's last attempt, or the first step
+   when the cycle has made none. Until the PR #26 review (CodeRabbit B2) recovery passed
+   `cycle_attempt_count + 1`, one step ahead after every started attempt (30 to 90 s instead of 5 to
+   15 s for the first retry); no persisted value depended on it, so the correction needs no
+   migration. No caller passes the lifetime attempt number.
+4. **One policy source.** `DeliveryPolicyProvider` (an unconditional bean, like the scheduler) turns
+   the properties into `DeliveryPolicy(policyVersion, steps + 1, cycleHorizon)`. Fan-out persists
+   it with cycle 0; replay (R4.3) reads the same provider. It is the only `new DeliveryPolicy(` in
+   production code.
+5. **Distinct reasons.** `DeliveryStore` decides the end of a cycle after a retryable or unknown
+   result in one place, in this order: `cycle_attempt_count >= max_attempts` gives `DEAD_LETTERED`
+   with `RETRY_EXHAUSTED`; no retry time, a deadline already passed or a retry time after the
+   deadline gives `DEAD_LETTERED` with `RETRY_HORIZON_EXPIRED` (the existing code, also written by
+   horizon expiry); otherwise `RETRY_SCHEDULED` with the result's own code. `finishAttempt` and
+   lease recovery apply it; a permanent failure keeps its attempt code (`HTTP_4XX`, `TLS_FAILURE`,
+   ...), which wins over exhaustion; a preflight release keeps its preflight code. Attempt rows
+   always keep their real outcome and code. `DeliveryErrorCodes` lists the engine's codes as a
+   bounded set for R6.1. `transition()`, the fences and every CHECK constraint are unchanged; no
+   migration (`last_error_code` has no CHECK, and `policy_version` `v2` satisfies the existing one).
+6. **Dead configuration removed.** `retry-base-seconds`, `retry-max-seconds` and `cycle-deadline`
+   are gone from `DeliveryDispatcherProperties`.
+
+**Why clamp instead of dropping the attempt.** With +/-50 % jitter the default schedule takes up
+to 26.4 h, longer than the 24 h horizon. Returning `null` whenever the jittered time crosses the
+deadline (the old behaviour) would cost about 1.6 % of cycles their 8th attempt at random (a
+simulation of 400,000 default cycles; attempt durations ignored);
+clamping to `deadline - 60 s` keeps "8 attempts within 24 h" true. The 60 s margin leaves the
+dispatcher a claim window before `claim` refuses a row whose deadline has passed. "Never null"
+(ruling X-14) applies to the jitter: the scheduler returns `null` only when less than the margin is
+left, where no retry can be claimed in time; the delivery then records `RETRY_HORIZON_EXPIRED`.
+
+**Alternatives rejected.** Keeping exponential backoff with a larger base or cap (D-04): coarse,
+hard to explain to customers, and it still either overshoots or undershoots the deadline. Returning
+`null` when the jittered step crosses the deadline: makes the attempt count nondeterministic (see
+above). A `terminal_reason` column instead of distinct `last_error_code` values: a migration on
+`deliveries` for no extra information, since the attempt row keeps the HTTP classification. Policy
+fields on `DeliveryDispatcherProperties`: fan-out and replay run without the dispatcher, so the
+policy must be an unconditional bean. Per-error-code attempt caps: ruled out for v2 (X-14).
+
+**Consequences.**
+
+- Default: 8 attempts, about 17.6 h (63,370 s) nominal to the last one, never after the 24 h
+  deadline; a 30-minute outage is survived (attempt 5 is at about 36 minutes, attempt 6 no earlier
+  than 1 h 18 min). A dead destination keeps its delivery in `RETRY_SCHEDULED` for that long before
+  it is dead-lettered with `RETRY_EXHAUSTED`.
+- Cycles persisted under `v1` keep their 8 attempts and deadline and are retried on the new
+  schedule. Which settings reach running cycles (corrected after the PR #26 review, CodeRabbit B4
+  and B7): `cycle-horizon`, `policy-version` and the attempt budget (`schedule` length + 1) are
+  persisted per cycle when it starts (`cycle_deadline`, `policy_version`, `max_attempts`), so a
+  change applies only to cycles started afterwards, by fan-out or replay. The `schedule` steps,
+  `max-retry-after` and `deadline-margin` are read at every retry computation (by the worker and by
+  both lease-recovery paths), so after a restart they also apply to cycles already running: retry
+  `n` of such a cycle waits the new step `n`, and the persisted `max_attempts` always wins over the
+  schedule length (the last step repeats when it is longer). The persisted deadline still bounds
+  every retry.
+- Near the end of a cycle a receiver's Retry-After can be shortened to `deadline - 60 s`.
+- Retry instances no longer share one jitter sequence.
+
+**Rollback.** No migration: reverting the change is enough, and rows written with `policy_version`
+`v2` remain valid for the old code, which reads `max_attempts` and `cycle_deadline` from the row.
+Operators can restore the old nominal window without a revert with
+`hookrelay.delivery.retry.schedule=10s,20s,40s,80s,160s,320s,640s`.
+
+**Verification.** `RetrySchedulerTest` (every default step's jitter range, last step repeating,
+Retry-After bounds, the clamp, `null` without room, all 8 attempts fitting at maximum jitter),
+`RetryPolicyPropertiesTest` (each validation rule), `RetryPolicyBindingTest` (the packaged
+`application.yml` binds to the defaults; overrides; invalid and unknown keys abort context
+startup), `DeliveryPolicyProviderTest`, `RetryJitterSourceTest` (two child JVMs must produce
+different delays; on the pre-R4.1 code both printed the same 16 values in each of three runs),
+`DeliveryWorkerTest` (the scheduler receives the cycle-relative number and the cycle deadline) and,
+against PostgreSQL, `DeliveryWorkerIntegrationTest` (a replayed cycle's first retry is due in 5 to
+15 s, not 30 to 60 min; no room before the deadline gives `RETRY_HORIZON_EXPIRED`; a one-hour
+Retry-After lands at one hour), `DeliveryStoreIntegrationTest` (`RETRY_EXHAUSTED`,
+`RETRY_HORIZON_EXPIRED`, a permanent code on the last attempt, recovery clamped to the row's
+deadline and reasons in the recovery batch; the recovery retry index after a started or an
+unstarted expired claim, with and without an earlier attempt, in both recovery paths) and
+`FanoutIntegrationTest` (new cycles carry `v2` and 8 attempts through RabbitMQ).
+
+## ADR-019: Endpoint lifecycle semantics
+
+**Status.** Accepted for URL changes and disabling (remediation step R4.2, 2026-12-01) and for
+deletion (remediation step R4.4, 2026-12-01, section "Deletion" below); the delivery destination
+limit was aligned with the endpoint URL limit and reconciliation got its index in remediation step
+R4.2b (2026-12-01), selected by the URL-change time since the PR #26 review (decision 5a,
+2026-12-02); V15 widens the CHECK on `deliveries` and V16 changes `endpoints`, one table per
+migration since PR #26 review 2 (2026-12-02). Decision D-05 of the
+remediation plan, refined by ruling X-14 (in-flight rows are retargeted too, plus a reconciliation
+sweep); ruling X-09 (no `endpoint` → `delivery` dependency) and X-16 (no new scheduled loop).
+
+**Context.** Fan-out copies the endpoint's URL into `deliveries.destination_url`, and the worker
+sends to that column. `PATCH /v1/endpoints/{id}` changed only the `endpoints` row, so correcting a
+wrong URL, the most common reason for dead letters, never reached queued or retrying work, and
+PR #19's replay re-sent to the stale URL (audit M-09). Disabled endpoints were excluded from
+claims, but their expiry carried the generic `RETRY_HORIZON_EXPIRED` code and the semantics were
+not written down (M-10, disabled half; R3.3 added `ENDPOINT_DISABLED_HORIZON_EXPIRED`). PR #19
+also imported `delivery.repository` from `endpoint`, a package cycle (AGENTS.md section 6), and
+locked rows in the reverse of the claim's order (H-07). Multi-statement store mutations did not
+check that they ran inside a transaction (L-23).
+
+**Decision.**
+
+1. **Meaning of `destination_url`.** It is the URL the delivery's current cycle is sent to. Fan-out
+   sets it from the endpoint; it follows the endpoint's URL while the delivery is `PENDING`,
+   `RETRY_SCHEDULED` or `IN_PROGRESS`; a terminal delivery (`DELIVERED`, `DEAD_LETTERED`,
+   `CANCELLED`) keeps the URL its last cycle used, which replay (R4.3, ADR-020) snapshots for a new
+   cycle. Attempt rows record no URL; a per-attempt URL history is a follow-up for the read API
+   (R7.1).
+2. **Retarget in the update transaction.** When `EndpointService.updateEndpoint` receives a `url`
+   whose canonical form differs from the stored one, the same transaction that updates the
+   endpoint sets `destination_url` of the endpoint's non-terminal deliveries (project-scoped) to
+   the new URL. `IN_PROGRESS` rows are included: the running attempt already holds the old URL in
+   memory and its result never reads the column, while a row that then becomes `RETRY_SCHEDULED`
+   must carry the new URL. Only `destination_url` and `updated_at` change; status, lease, attempt
+   budget and cycle columns and the attempt and cycle rows are never written. An update of the
+   description or the enabled flag alone, or the same URL in another spelling, writes no delivery
+   row. DNS validation still runs before the transaction (ADR-008).
+3. **Lock order (the ADR-017 table).** A URL update locks the endpoint's
+   `endpoint_dispatch_controls` row `FOR UPDATE` first, waiting if a claim holds it (the row is
+   created with `INSERT ... ON CONFLICT DO NOTHING` when the endpoint has never been fanned out);
+   then the `endpoints` row `FOR UPDATE`; then delivery rows. While the control row is held, claims
+   skip the endpoint, so a claim made after the update commits reads the new URL. An unknown
+   endpoint takes no lock and returns 404. Description- and enabled-only updates lock the
+   `endpoints` row alone, as before.
+4. **Bounded and never waiting on a worker.** The retarget statement takes at most 500 rows
+   (`FOR UPDATE SKIP LOCKED`, in id order on `idx_deliveries_endpoint_active`) and repeats while a
+   statement is full, at most 20 times, so one request updates at most 10,000 deliveries. A row a
+   worker holds at that moment is skipped, never waited for.
+5. **Reconciliation.** `DeliveryStore.reconcileStaleDestinations` gives every non-terminal delivery
+   of a nondeleted endpoint whose URL changed in the last 24 hours (`endpoints.url_changed_at`,
+   decision 5a) its endpoint's current URL when the two differ, skipping locked rows. It covers a fan-out whose statement read
+   the old URL before the update committed (its rows were invisible to the update), rows the
+   update skipped, and rows beyond its bound. It never writes a URL that a concurrent edit has
+   superseded (CodeRabbit PR #26 M1, reproduced on PostgreSQL 18.7 before the fix: a statement
+   that had read URL B locked the delivery row, a URL change to C skipped that row and committed,
+   and the statement then committed B). The statement therefore locks each selected delivery row
+   `FOR UPDATE` and its `endpoints` row `FOR SHARE`, both `SKIP LOCKED`: while an endpoint mutation
+   holds the endpoint row `FOR UPDATE`, the endpoint's rows are skipped for this tick; a URL change
+   that committed after the statement's snapshot is seen through PostgreSQL's re-check of the newest
+   row version, so the newer URL is written; a URL change that arrives while the statement holds
+   the share lock waits for it (milliseconds) and then retargets the row. Because the statement
+   never waits it cannot be part of a deadlock, even though it locks `deliveries` and `endpoints`
+   rows in one step. Replay (`FOR SHARE`) and fan-out's foreign-key check (`FOR KEY SHARE`) do not
+   conflict with it; a description-only PATCH, a disable or a secret rotation makes it skip that
+   endpoint for one tick. The non-scheduled
+   `DeliveryDispatcher.reconcileEndpointChanges()` runs it at the end of every lease-recovery tick
+   (every `recovery-interval`, 5 s) in the housekeeping batches (`housekeeping-batch-size` x
+   `max-batches-per-tick`, 500 x 20 by default); no fifth scheduled loop is added and
+   `spring.task.scheduling.pool.size` stays 4. It runs where the dispatcher runs, which is where
+   deliveries are claimed. The lookback is far longer than the 5 s tick and keeps the cost
+   proportional to recent URL changes rather than to the queue.
+
+   **5a. Selected by the URL-change time, not by `updated_at` (PR #26 review, issue 9; V16).** Every
+   endpoint write sets `updated_at`, including a secret rotation and the re-encryption job
+   (`SigningSecretReencryptionService`). Selecting by it made a fleet re-encryption put every
+   endpoint inside the lookback for a day, so the index gave no selectivity exactly when the
+   fleet was large. A stale destination can only come from a URL change, so V16 adds
+   `endpoints.url_changed_at` (`TIMESTAMPTZ NOT NULL DEFAULT now()`), set on insert by the default
+   and by `WebhookEndpointRepository` to `now()` only when an update changes the stored canonical
+   URL (`CASE WHEN url IS DISTINCT FROM ? ...`), and indexes it (`idx_endpoints_url_changed_at`,
+   `endpoints (url_changed_at) WHERE deleted_at IS NULL`). `updated_at` keeps its meaning (last
+   write of any kind). Existing rows get the time V16 runs, a constant default that rewrites no
+   row: for the first 24 hours every endpoint is inside the lookback once, which also covers URL
+   changes made before V16 and URL changes that an instance of the previous build (which does not
+   set the column) makes during a rolling deployment. Alternatives rejected: leaving rotation and
+   re-encryption without an `updated_at` write (changes the API's `updatedAt` meaning and keeps a
+   column with two jobs); backfilling from `updated_at` (rewrites every endpoint row inside the
+   migration, keeps the rotation noise, and loses the overlap coverage); a trigger (hidden
+   behaviour; the application already owns `updated_at` the same way).
+6. **Package boundary and transactions.** `endpoint.application.EndpointDeliveryHooks` declares
+   what an endpoint mutation needs from the engine (`lockDispatchControl`,
+   `retargetNonTerminalDeliveries`; R4.4 adds cancellation) and
+   `delivery.application.DeliveryStoreEndpointDeliveryHooks` implements it over `DeliveryStore`.
+   `endpoint` imports nothing from `delivery`. The hooks and the store methods behind them throw
+   `IllegalStateException` unless a transaction is active, so the lock and the retargeted rows
+   commit or roll back with the endpoint update.
+7. **Disabled endpoints pause; the horizon keeps running.** Disabling (`POST .../disable` or
+   `PATCH` with `enabled: false`) excludes the endpoint from claims and from new fan-out; events
+   fanned out while it is disabled create no delivery for it. Queued deliveries stay `PENDING` or
+   `RETRY_SCHEDULED` and consume no attempt. An attempt already in flight completes and records its
+   result; a retry it schedules waits like the others. Horizon expiry (R3.3) dead-letters a queued
+   delivery whose cycle deadline passes while its endpoint is disabled with
+   `ENDPOINT_DISABLED_HORIZON_EXPIRED`, a reason read from the endpoint at expiry time. Enabling
+   resumes claiming and resets nothing: `attempt_count`, `cycle_attempt_count`, `max_attempts`,
+   `next_attempt_at` and the cycle deadline stay as they were, and deliveries dead-lettered while
+   disabled stay dead-lettered. Disable and enable write no delivery row and lock only the
+   `endpoints` row.
+
+**Alternatives rejected.** Resolving the endpoint's current URL at send time: loses the per-cycle
+target that replay and the audit trail rely on, and races with deletion. Retargeting only
+`PENDING` and `RETRY_SCHEDULED` (D-05 read literally): an in-flight row that then becomes
+`RETRY_SCHEDULED` would keep the old URL. Pausing the horizon while disabled: deliveries would
+never terminalize, which breaks the dead-letter semantics and the 30-day retention bound. Waiting
+for locked delivery rows instead of skipping them: a PATCH would wait for workers and could hold
+the endpoint's control row for the length of a slow attempt's bookkeeping. A dedicated scheduled
+loop for reconciliation: one more scheduler thread for a statement that usually finds nothing
+(X-16). A direct `endpoint` → `delivery` import (PR #19): a package cycle.
+
+**Consequences and limits.**
+
+- A URL change is visible to the next claim after the update commits. Until reconciliation runs
+  (at most one lease-recovery tick, 5 s by default, on an instance with the dispatcher enabled), a
+  delivery that was locked during the update or created by a racing fan-out can still be claimed
+  with the previous URL; that previous URL was validated when it was set, and the transport
+  validates every destination again at send time. Reconciliation itself never writes a superseded
+  URL (decision 5).
+- Every URL an endpoint accepts fits `destination_url` (remediation step R4.2b, V15). Until V15,
+  `ck_delivery_destination` (V10) admitted 2,000 bytes while the API accepts 2,048 canonical bytes
+  (R2.4): a URL change or reconciliation to a 2,001 to 2,048-byte URL was skipped with a WARN, a
+  replay to one was refused with `409`, and fan-out of an event type with such a subscriber failed
+  for every subscriber of that event (one fan-out statement; the notification was dead-lettered and
+  no delivery was created). V15 widens the CHECK to 9 to 2,048 bytes (`NOT VALID`, then `VALIDATE
+  CONSTRAINT`; widening cannot fail for an existing row) and the guards are gone;
+  `EndpointLifecycleIntegrationTest` reads the CHECK from the database and pins its bound to
+  `EndpointUrls.MAX_URL_BYTES`, because `endpoint` may not import `delivery` (X-09).
+- Reconciliation reads the endpoints whose URL changed recently through
+  `idx_endpoints_url_changed_at` and looks up only their deliveries. With 10,000 endpoints, all
+  re-encrypted a minute earlier, and 100,000 deliveries, PostgreSQL 18.7 returns exactly the 10
+  endpoints whose URL changed (11 buffers for the index scan) and the statement runs in about 4 ms
+  under both plan modes; selected by `updated_at`, the same fixture read all 10,000 endpoints with
+  a sequential scan (custom plan) or probed `endpoints_pkey` 1,010 times from the deliveries side
+  (generic plan). The EXPLAIN gate requires an index scan of `idx_endpoints_url_changed_at`
+  returning exactly those 10 rows, with short (about 30-byte) and long URLs, and forbids any
+  sequential scan of `endpoints` or `deliveries`. A very small `endpoints` table (a few hundred
+  narrow rows, about 10 pages) may legitimately be read with a sequential scan, which is cheaper
+  there than the index; the gate's fixture is far above that size (measured on PostgreSQL 18.7:
+  sequential scans up to 500 endpoints, the index from 1,000).
+- A delivery whose endpoint's URL changed more than 24 hours ago is not reconciled. That needs
+  reconciliation to have been stopped for a day, for example every instance running without the
+  dispatcher.
+- One table per migration (PR #26 review 2, issue 1). V15 locks only `deliveries`, V16 only
+  `endpoints`, and Flyway commits each on its own (`spring.flyway.group` is false). The previous
+  build takes the two tables in both orders: a worker starting an attempt locks its delivery row
+  and then reads `endpoints`, and a replay share-locks the `endpoints` row and then the delivery
+  row. A single migration transaction that held one table while waiting for `ACCESS EXCLUSIVE` on
+  the other therefore deadlocks with one of them during a rolling deployment, aborting either the
+  worker's transaction or the migration. `SchemaUpgradeIntegrationTest` reproduced this on
+  PostgreSQL 18.7 for both orders before the split. V15 runs first, so that V16's column default,
+  which starts the 24-hour window covering the previous build's URL changes, is stamped as late as
+  possible.
+- Deploying V15 and V16 on a populated database follows the deploy runbook
+  (`docs/runbooks/deploy-rollback-rollforward.md`, section C), which records the measured locks
+  with 1,000,000 deliveries and 1,000 endpoints:
+  - unaided, V15 holds `ACCESS EXCLUSIVE` on `deliveries` until it commits (about 80 ms, nearly
+    all of it the `VALIDATE` scan);
+  - unaided, V16 holds `ACCESS EXCLUSIVE` on `endpoints` (about 8 ms);
+  - after the runbook's out-of-band procedure, neither takes a lock on either table.
+
+**Rollback.** R4.2 itself needed no migration. Reverting restores frozen URLs; deliveries already
+retargeted keep the customer's current URL, which is safe. Reconciliation is idempotent and can be
+switched off by removing the `reconcileEndpointChanges()` call from the lease-recovery tick. V15
+and V16 (R4.2b) are forward-only. The previous build runs against both: it re-applies its own
+2,000-byte guards and ignores `url_changed_at` and the index. The CHECK must not be narrowed again
+in place. The deploy runbook, section C, has the rollback and roll-forward rules.
+
+**Verification.** `EndpointLifecycleIntegrationTest` (Spring `EndpointService` on PostgreSQL:
+non-terminal rows retargeted and terminal rows, statuses, leases, budgets and attempts untouched;
+the other tenant's rows and a foreign project's id untouched; canonical URL stored; same URL in
+another spelling writes nothing; only a
+URL change locks the control row, and while the PATCH waits for the endpoint row a claim skips the
+endpoint; a worker-held row is skipped within 2 s and reconciled afterwards; a PATCH that commits
+a newer URL while a reconciliation statement holds its locks ends with the newest URL, and an
+endpoint row held by a mutation makes reconciliation skip it within 2 s; PATCH and claim racing
+on four threads for 10 rounds without a deadlock; 1,200 rows in three statements of 200, 500 and
+500 rows; disabled expiry through `disableEndpoint` and `PATCH enabled=false`; budgets unchanged
+across re-enable; `listDue` excludes the disabled endpoint), `DeliveryStoreIntegrationTest`
+(fan-out race, deleted endpoint, terminal row and lookback; at most 20 statements of at most 500
+rows with the remainder reconciled; the transaction guard; control-row creation and locking;
+tenant scoping; URLs of 2,000, 2,001 and 2,048 bytes in both statements and 2,049 refused by the
+CHECK; reconciliation in a lease-recovery tick), `DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN
+gate of reconciliation under custom and generic plans, short and long URLs, after a fleet
+re-encryption: an index scan of `idx_endpoints_url_changed_at` returning only the endpoints whose
+URL changed, no sequential scan of `endpoints` or `deliveries`), `FanoutStoreIntegrationTest` (a
+2,000, 2,001 or 2,048-byte subscriber and another subscriber both get a delivery),
+`SchemaUpgradeIntegrationTest` (V14 to V16 with a queued delivery, the CHECK's exact definition and
+the column added without a rewrite; V15 and V16 after the out-of-band procedure rebuild nothing; a
+NOT VALID swap is only validated; a hand-made CHECK without the `https://` rule is replaced; a
+column or index of V16's name with another shape stops V16 after V15 committed; a previous-build
+transaction holding a delivery row, or an endpoint row, while the migrations run commits without a
+deadlock, and so do the migrations), `HarnessContextIntegrationTest` (Flyway runs without a group
+transaction), `EndpointLifecycleIntegrationTest`
+(only a URL change moves `url_changed_at`; a same-URL respelling, a description or enabled change and
+a secret rotation do not), `SigningSecretReencryptionServiceIntegrationTest` (re-encryption moves
+`updated_at` but not `url_changed_at`), `DeliveryDispatcherTest` and
+`DeliveryStoreEndpointDeliveryHooksTest`. `EndpointLifecycleIntegrationTest` also retargets to
+2,000, 2,001 and 2,048-byte URLs, refuses 2,049 bytes before taking a lock and pins the two URL
+limits.
+
+### Deletion (remediation step R4.4)
+
+**Context.** On `main`, `DELETE /v1/endpoints/{id}` only set `endpoints.deleted_at`; queued
+deliveries were never claimed again and were dead-lettered at their deadline, up to 24 hours later
+(R3.3 gave them the reason `ENDPOINT_DELETED`). PR #19 (`9630e1d`, not merged) cancelled them, but
+locked the `endpoints` row before the dispatch control rows, the reverse of the store's lock order,
+and deadlocked with concurrent delivery transactions (`40P01`, audit H-07); it marked the `STARTED`
+attempt of an in-flight delivery `ABORTED` while leaving the delivery `IN_PROGRESS`, so the
+worker's real result was refused and a delivered webhook ended dead-lettered (H-08); it cancelled
+every row in three unbounded statements inside the request (M-24); a fan-out racing the deletion
+left a `PENDING` row that was never cancelled (L-21); and its tests built `EndpointService` by hand,
+so the transaction never applied, with no in-flight case (M-27).
+
+**Decision.**
+
+8. **One transaction, canonical lock order.** `EndpointService.deleteEndpoint` runs in
+   `transactions.execute` (no `@Transactional`, so a hand-built instance behaves the same):
+   `SET LOCAL lock_timeout = '5s'` and `statement_timeout = '10s'`; the endpoint's control row
+   `FOR UPDATE` through `EndpointDeliveryHooks.lockDispatchControl` (created first when missing; an
+   unknown endpoint takes no lock); the `endpoints` row `FOR UPDATE` (`404` when missing or already
+   deleted); the soft delete; then `EndpointDeliveryHooks.cancelQueuedDeliveries`. This is the
+   ADR-017 row "endpoint mutations that touch deliveries", the same order as a URL change. A claim
+   holding the control row finishes first; later claims skip the endpoint; a URL change and a
+   deletion serialise on the control row; a replay's `endpoints FOR SHARE` lock either precedes the
+   deletion, which then cancels the replayed cycle, or waits for it and answers `404`. No
+   transaction takes `deliveries` before `endpoints` or `endpoints` before the control row.
+9. **Queued deliveries are cancelled in bounded, skipping batches.**
+   `DeliveryStore.cancelQueuedDeliveriesForEndpoint` locks up to 500 of the endpoint's `PENDING`
+   and `RETRY_SCHEDULED` rows in id order on `idx_deliveries_endpoint_active` with `FOR UPDATE SKIP
+   LOCKED` and, in the same statement, moves them to `CANCELLED` with `ENDPOINT_DELETED`
+   (`next_attempt_at` and the lease columns cleared) and closes their current cycle `CANCELLED`.
+   It repeats while a statement is full, at most 20 times, so one request cancels at most 10,000
+   rows. `terminal_at` is the database's `statement_timestamp()`, or the cycle's start if a cycle
+   that a racing fan-out committed started later (the cycle CHECK needs `terminal_at >=
+   started_at`); no JVM time is written. The reason is fixed by the delivery side
+   (`DeliveryStoreEndpointDeliveryHooks`), so `endpoint` still imports nothing from `delivery`.
+10. **In-flight attempts keep their real result.** Deletion never selects, locks or writes an
+    `IN_PROGRESS` row or a `STARTED` attempt. When the attempt reports, `finishAttempt` applies its
+    fences as before, records the outcome, HTTP status and error code on the attempt row, and then
+    reads `endpoints.deleted_at` without a lock: a success becomes `DELIVERED`; any other result of
+    a deleted endpoint becomes `CANCELLED` with `ENDPOINT_DELETED` (`IN_PROGRESS → CANCELLED` is
+    legal) instead of being rescheduled or dead-lettered. If the deletion commits after that read,
+    the row is left `RETRY_SCHEDULED` and the sweep cancels it. Lease recovery and preflight
+    release are unchanged; a row they reschedule for a deleted endpoint is cancelled by the sweep.
+11. **The deleted-endpoint sweep.** `DeliveryStore.cancelQueuedDeliveriesOfDeletedEndpoints`
+    cancels, with `ENDPOINT_DELETED`, the queued rows of endpoints deleted in the last seven days
+    (`endpoints.deleted_at >= statement_timestamp() - 7 days`) that no other transaction holds,
+    closing their cycles. `DeliveryDispatcher.reconcileEndpointChanges()` runs it after URL
+    reconciliation on every lease-recovery tick, in the housekeeping batches (500 rows, at most 20
+    per tick); no loop is added and `spring.task.scheduling.pool.size` stays 4. It covers rows the
+    request skipped or did not reach, rows of a fan-out whose recipient snapshot predates the
+    deletion (L-21), a retry scheduled by an attempt that read the endpoint just before the
+    deletion committed, and claims released by preflight or lease recovery after it. The
+    deliveries are probed per deleted endpoint in a `LATERAL` subquery with its own limit and row
+    locks. The plain join ordered by `d.id` that the step specification proposed lets the planner
+    walk `deliveries_pkey`: with 30% of 2,000 endpoints deleted in the window and nothing left to
+    cancel, PostgreSQL 18.7 read all 500,000 deliveries on every tick (220 to 230 ms), while the
+    `LATERAL` form probed the 610 deleted endpoints (7 to 11 ms) under both plan modes.
+12. **Error mapping.** A lock wait longer than 5 s raises PostgreSQL's `lock_not_available`
+    (SQLSTATE `55P03`). Spring Framework 7's default translation leaves class 55 uncategorized, so
+    `config.LockNotAvailableExceptionTranslator`, the application's `SQLExceptionTranslator` bean
+    (Spring Boot applies a unique one to the auto-configured `JdbcTemplate`), translates it to
+    `CannotAcquireLockException` and delegates every other state to the default
+    `SQLExceptionSubclassTranslator`. As a `TransientDataAccessException` it is answered by
+    `ApiExceptionHandler` with `503`, `Retry-After: 2` and the fixed detail "Database is
+    temporarily unavailable" (R3.4); the transaction has rolled back, nothing was deleted.
+
+**Alternatives rejected (deletion).** Aborting the `STARTED` attempts of in-flight deliveries (PR
+#19): discards the real HTTP result and records a delivered webhook as a dead letter (H-08).
+Cancelling `IN_PROGRESS` rows during the deletion: the same loss, and a worker would have to treat
+a cancelled row as a fenced no-op. Locking the `endpoints` row first (PR #19): the reverse of the
+claim and URL-change order, a deadlock (H-07). Routing the deletion through the old per-row
+`DeliveryStore.lock()`: N round trips, and that order no longer exists after R3.2. Cancelling
+everything synchronously (PR #19): an unbounded request transaction (M-24). Plain `FOR UPDATE` in
+the cancellation batch: the request would wait for housekeeping or a worker holding a row; `SKIP
+LOCKED` plus the sweep never waits and still completes. Driving the sweep from all queued
+deliveries: O(queue depth) every 5 s. Retrying deadlock losers inside the request: deadlocks are
+designed out; a residual `40P01` is a defect to fix.
+
+**Consequences and limits (deletion).**
+
+- A deleted endpoint's queued delivery normally ends `CANCELLED` with `ENDPOINT_DELETED`, in the
+  deletion's transaction or within one lease-recovery tick (5 s) on an instance that runs the
+  dispatcher. It ends `DEAD_LETTERED` with the same reason only when its cycle deadline passes
+  before the sweep sees it: an endpoint deleted more than seven days earlier (the sweep must have
+  been stopped that long) or no instance running the dispatcher.
+- Deletion cannot recall a webhook that is already being sent; its attempt is recorded as
+  `DELIVERED` when the receiver accepts it.
+- A deletion waits at most 5 s for a lock and is then answered `503`; the endpoint is unchanged and
+  the client repeats the request.
+- The sweep reads `endpoints` with a sequential scan (there is no index on `deleted_at`, and this
+  step adds no migration), probing only recently deleted endpoints' deliveries. A partial index on
+  `endpoints(deleted_at) WHERE deleted_at IS NOT NULL` is a follow-up if the endpoint count grows.
+  Soft-deleted endpoints are not purged (R5.2).
+
+**Rollback (deletion).** No migration. Reverting restores "deletion cancels nothing"; rows already
+`CANCELLED` stay terminal, which is correct. The sweep is idempotent; removing it from
+`reconcileEndpointChanges()` leaves deleted endpoints' queued rows to horizon expiry
+(`DEAD_LETTERED`/`ENDPOINT_DELETED`).
+
+**Verification (deletion).** `EndpointDeletionIntegrationTest` (Spring `EndpointService` on
+PostgreSQL: queued rows cancelled with cycles closed, other endpoints and tenants untouched; `404`
+for another project's or an already deleted endpoint; an in-flight attempt keeps its real outcome,
+`CANCELLED` after a retryable result and `DELIVERED` after a success, its `STARTED` attempt and
+lease untouched by the deletion; stale workers fenced; 1,250 rows with two statements, 1,000 in the
+request and 250 by the sweep in `reconcileEndpointChanges()`; the L-21 row; the seven-day window;
+the 5 s lock timeout as `CannotAcquireLockException` with SQLSTATE `55P03`; the hooks outside a
+transaction), `EndpointDeletionLockOrderIntegrationTest` (two sessions: a claim holding the
+control row makes the deletion wait before it touches the `endpoints` row, and both complete; a
+deletion holding both rows makes claims return nothing within 1 s; an `endpoints` row held by
+another session makes the deletion wait while it already holds the control row; a worker-held
+queued row is skipped and swept later; the lock footprint probed from another session; replay
+before and after deletion; 20-round races against PATCH, replay, and a worker with housekeeping,
+none failing), `EndpointDeletionHttpIntegrationTest` (`204`; `503` with `Retry-After: 2` and no
+internals), `DeliveryStoreIntegrationTest` (`finishAttempt` for every outcome on a deleted
+endpoint; bounded statements; the sweep against rows in every state, an active endpoint, an
+out-of-window deletion and another project; the transaction guard; argument checks; the sweep in a
+lease-recovery tick; preflight and lease-recovery paths; the lock footprint),
+`DeliveryHousekeepingPlanIntegrationTest` (EXPLAIN gate of the sweep under custom and generic
+plans), `LockNotAvailableExceptionTranslatorTest`, `DeliveryDispatcherTest` and
+`DeliveryStoreEndpointDeliveryHooksTest`. PR #19's own code, run with the same assertions in a
+detached worktree, marks the in-flight attempt `ABORTED`, refuses the later `finishAttempt`, and
+loses a two-session race with `40P01 deadlock detected`.
+
+## ADR-020: Replay semantics — per-delivery idempotency keys, reason fingerprint, quota, audit
+
+**Status.** Accepted (remediation step R4.3, 2026-12-01). Decision D-06 of the remediation plan
+(re-land PR #19's replay on the remediated store instead of merging it), refined by ruling X-14
+(optional `reason` body, `409` for a disabled endpoint, a quota table of its own, `202`/`200`,
+field `cycleNumber`). Audit findings M-22, M-23, L-13, L-20, L-23 and the replay parts of M-04,
+M-09 and M-27.
+
+**Context.** PR #19 (`9630e1d`, not merged) added `POST /v1/deliveries/{deliveryId}/replay`. Its
+`Idempotency-Key` was checked only by the database `CHECK` (an invalid key was a 500); V9 made keys
+unique per project although the API is per delivery; its unique-violation handler ran SQL in the
+aborted transaction (`25P02`, a 500); it had no quota. Its fingerprint was `sha256(key)`, so "same
+key, different request" could not happen. Its service checked the fingerprint and inserted the
+audit row on state read before the store's lock, so concurrent requests wrote duplicate audit rows
+(M-23). `replayed` was always `true` and `replayedAt` was the response time (L-20). The store method
+ran outside `transactions.execute` with `SET CONSTRAINTS` and the lock order that ADR-017 replaced
+(L-23, H-07), copied the old cycle's policy, URL and a hard-coded 24 h deadline without the 30-day
+retention cap (M-04, M-09, L-13), and its audit table used single-column foreign keys (L-13). Its
+tests constructed services by hand, so no transaction applied (M-27).
+
+**Decision.**
+
+1. **Request.** `Idempotency-Key` is required and validated by the controller against
+   `[A-Za-z0-9._:-]{1,128}` (`400`, `InvalidRequestException`, before any database access). The
+   optional JSON body `{"reason": "..."}` is read strictly: it must be an object whose only member
+   is `reason`, a string or null. The effective reason is `manual-replay` when the body or the field
+   is absent or null; otherwise the reason with surrounding whitespace stripped, non-empty and
+   without control characters or unpaired surrogates. The reason as sent may have at most 160
+   Unicode code points (`delivery_cycles.reason` is `VARCHAR(160)`, counted in characters); the
+   bound applies before stripping, so that it is exactly the OpenAPI `maxLength`, which JSON Schema
+   applies to the value as sent (corrected after the PR #26 review, CodeRabbit B23: a reason of 160
+   characters plus surrounding spaces was accepted although the schema rejects it). The project and the acting API key come from the
+   authenticated request (`ProjectIdentity.apiKeyId`, filled by `ApiKeyAuthService`).
+2. **Key scope and fingerprint.** A key is unique per delivery: `uq_delivery_cycle_replay_key
+   (project_id, delivery_id, replay_key)` (V14). The request fingerprint is the SHA-256 hex of
+   `"replay\n" + projectId + "\n" + deliveryId + "\n" + effectiveReason`, stored in
+   `delivery_cycles.replay_fingerprint`. The same key with the same fingerprint is an idempotent
+   repeat: `200`, `replayed: false`, and the `cycleNumber` and `replayedAt` the first request
+   returned. The same key with a different fingerprint (another reason) is `409`.
+3. **One transaction, one lock order.** `DeliveryReplayService` first runs a read-only preflight
+   outside the write transaction: the delivery exists in the project (`404`), its endpoint is not
+   deleted (`404`) and enabled (`409`), and its signing secret decrypts (`503` when signing is not
+   configured, `500` for an undecryptable secret), so the decryption never runs inside a database
+   transaction. It then charges the quota (decision 7). `DeliveryStore.replay` then runs inside
+   `transactions.execute`: it locks the delivery's `endpoints` row `FOR SHARE` (re-checking deleted
+   and disabled, and reading the current URL), then the delivery row `FOR UPDATE`; under that lock it
+   looks the key up for this delivery (repeat or conflict, with no write); it refuses a delivery that
+   is not `DEAD_LETTERED` and a deadline that would not lie in the future (`409` each; since V15
+   every endpoint URL fits `destination_url`, so the R4.3 `409` for a URL of 2,001 to 2,048 bytes is
+   gone, ADR-019); it then inserts cycle `n + 1`, moves the
+   delivery to `PENDING` (fenced on `status = 'DEAD_LETTERED'` and cycle `n`) and inserts exactly one
+   audit row. No `SET CONSTRAINTS` is needed: `fk_delivery_current_cycle` is `INITIALLY DEFERRED`
+   and the cycle row is inserted before the delivery points at it. Replay never takes a control row,
+   so it never blocks claims of other endpoints; it follows the ADR-017 order (`endpoints` before
+   `deliveries`), so an endpoint mutation that locks the `endpoints` row waits for a replay to
+   commit, and a replay waits for it and then sees its result.
+4. **Residual unique violation.** Concurrent replays of one delivery serialize on its row lock, and
+   the key lookup runs after the lock, so the unique index cannot be violated on a normal path. A
+   `DataIntegrityViolationException` is nevertheless caught in the service outside
+   `transactions.execute`, after the rollback, and resolved with a fresh read: the same fingerprint
+   is a repeat, another one a conflict, no cycle rethrows the original exception (a 500).
+5. **The new cycle.** Policy version, attempt budget and horizon come from
+   `DeliveryPolicyProvider.current()` (ADR-018); `cycle_attempt_count` is 0 and the delivery is due
+   at once; the deadline is the database clock plus the horizon, capped at the event's `created_at`
+   plus 30 days as fan-out caps cycle 0; `destination_url` is the endpoint's current URL (ADR-019,
+   decision 1); `last_error_code` and `terminal_at` are cleared. The lifetime `attempt_count` and
+   attempt numbers continue; earlier cycles and attempts are never written.
+6. **Audit.** `delivery_replay_audit_events` (V14) holds one append-only row per replay: id,
+   project, delivery, `previous_cycle_number`, `new_cycle_number` (`= previous + 1`), the acting API
+   key, the request fingerprint, `action = 'REPLAYED'` and `created_at`, which equals the new cycle's
+   start. Its foreign keys are composite and tenant-scoped: the delivery (`ON DELETE CASCADE`), the
+   cycle it opened (`ON DELETE CASCADE`) and the API key, all of the row's project.
+   `uq_replay_audit_cycle (project_id, delivery_id, new_cycle_number)` allows one row per cycle, so
+   duplicate audit rows are impossible in the schema itself. The row holds no secret, header,
+   payload, raw key or reason; the cycle row holds the key and the reason. The cascade stays (ruling
+   X-14): remediation step R5.2's purge must keep deliveries whose audit rows are younger than the
+   90-day audit retention.
+7. **Quota.** `ReplayAdmissionLimiter` is a fixed window per project in `project_replay_limits`
+   (V14, the V7 shape), shared by every instance: `hookrelay.replay.requests` (10) per
+   `hookrelay.replay.window-seconds` (60). It counts every request that passed preflight, idempotent
+   repeats included, before the replay transaction; requests refused in preflight are not counted.
+   It applies in addition to the project request quota. The 11th request answers `429` with
+   `Retry-After` and `Cache-Control: no-store`. The statement duplicates `ProjectRateLimiter`'s on
+   purpose (remediation step R5.3 owns that class); a shared fixed-window helper is a follow-up.
+   Both statements read `clock_timestamp()` once, in a materialized CTE, and take every expiry
+   decision and the new window's end from that reading; with one call per comparison a window
+   that ended between two calls could reset the count without opening a new window or open a new
+   window with the old count (CodeRabbit PR #26 B1; `FixedWindowLimiterClockIntegrationTest`
+   scripts the clock to prove it).
+8. **Responses.** `202` with `replayed: true` for a new cycle, `200` with `replayed: false` for a
+   repeat; the body is `ReplayResponse(deliveryId, cycleNumber, replayed, replayedAt)` with
+   `replayedAt` the persisted `delivery_cycles.started_at`. Errors are `Problems.of` documents with
+   fixed details: `404` for `DeliveryNotFoundException`; `409` for `InvalidDeliveryStateException`,
+   `EndpointDisabledException` and `ReplayKeyConflictException`; `429` for
+   `ReplayRateLimitedException`. `409` for a disabled endpoint is a pre-release change from PR #19's
+   `400`, which remediation step R7.2 records in its status-code contract tests.
+
+**Alternatives rejected.** Merging PR #19 and fixing forward (D-06). Keeping project-wide keys:
+contradicts the per-delivery API and turns ordinary key reuse into errors. Catching the unique
+violation inside the transaction (PR #19): PostgreSQL has aborted it, so every further statement
+fails. No request body (PR #19's shape): the fingerprint would depend on the delivery alone, so the
+conflict branch could not be reached or tested over HTTP. `400` for a disabled endpoint: the request
+is valid, the endpoint's state is the obstacle. Replaying to the delivery's previous URL when the
+endpoint's URL was too long for `destination_url` (before V15): the customer may have moved away
+from that host. Parameterising `ProjectRateLimiter` with a table name: deferred to R5.3.
+
+**Consequences and limits.**
+
+- Eligibility is checked before the key: a repeat sent after the endpoint was disabled or deleted
+  gets `409` or `404`, not the earlier result. A repeat sent after the delivery moved on (claimed,
+  delivered, dead-lettered again) still returns the earlier cycle with `200`.
+- A delivery dead-lettered again after a replay can be replayed again with a new key (cycle
+  `n + 2`); a key already used for that delivery keeps returning its own cycle.
+- The quota is charged before the transaction decides, so a request answered `409` by the store
+  (not dead-lettered, conflict, retention) still counts.
+- Within the last day of the 30-day retention window a replayed cycle is shorter than the horizon;
+  a cycle shorter than the 60 s deadline margin dead-letters its first retryable failure with
+  `RETRY_HORIZON_EXPIRED` (ADR-018).
+- The preflight decrypts the signing secret only to prove it decrypts; the worker decrypts the
+  then-current secret at send time, so a rotation between replay and send is signed with the new
+  secret.
+- Out of scope: read APIs for cycles and audit rows and the dead-letter listing (R7.1), batch
+  replay, replay of `CANCELLED` deliveries, cancellation on endpoint deletion (R4.4).
+
+**Rollback.** Remove the controller mapping. V14 stays (forward-only); its index and tables are
+harmless to an older build, which has no replay operation, and replayed cycles stay valid. Never
+recreate the project-wide key index in place.
+
+**Migration locks (V14, corrected after the PR #26 review).** The V14 header understates the locks
+its index statements take; the file itself stays unchanged, because applied migrations are
+append-only. Measured on PostgreSQL 18.7: on the plain path, and whenever step 2 of the header's
+procedure (`DROP INDEX CONCURRENTLY uq_delivery_cycle_replay`) is skipped, the in-migration `DROP
+INDEX IF EXISTS` holds ACCESS EXCLUSIVE on `delivery_cycles` until the migration commits, so for
+the whole transactional build of `uq_delivery_cycle_replay_key` reads of `delivery_cycles` block as
+well as writes (the header says reads continue). With both out-of-band steps done, the remaining
+`CREATE UNIQUE INDEX IF NOT EXISTS` is not lock-free either: it still takes a SHARE lock on
+`delivery_cycles` until commit, so writes (fan-out inserting cycle 0, terminal transitions) wait
+while reads continue. On a populated table step 2 is therefore required, not optional. The
+procedure is `docs/runbooks/deploy-rollback-rollforward.md`, section B.
+
+**Verification.** `DeliveryReplayIntegrationTest` (Spring beans on PostgreSQL: the new cycle's
+policy, URL, deadline and reason with history untouched; the retention cap and expiry; the URL
+limit; repeat versus conflict at service and store level; the same key on two deliveries; eight
+concurrent same-key requests giving one cycle, one audit row and one `replayed: true` with no
+exception; eight concurrent distinct keys giving one success and seven `409`s; every non-dead-letter
+state, deleted and disabled endpoints and another tenant's delivery refused at service and store
+level; the lock order, probed from a second session while a concurrent disable holds the endpoint
+row and inside an open replay transaction; the claim of a replayed delivery at the new URL; the
+audit row's content and composite constraints; the quota and its per-project independence),
+`DeliveryReplaySigningUnavailableIntegrationTest`, `DeliveryReplayHttpIntegrationTest` (the real
+filter chain on a random port: `202`/`200`, the optional body, every `400`, `401`, `404`, `409`,
+`415` and `429` case as `application/problem+json` without class names or SQL),
+`SchemaUpgradeIntegrationTest` (V13 with delivery history to V14), `OpenApiContractTest` and
+`ApiKeyAuthServiceTest`. Regression evidence for the step: the per-delivery key test failed against
+V9's index (`duplicate key value violates unique constraint "uq_delivery_cycle_replay"`), and the
+eight-thread test failed against a scratch variant with PR #19's order (6, 8 and 7 audit rows in
+three runs); with `uq_replay_audit_cycle` in place that same variant raised six unique violations
+that the outside catch resolved to repeats.

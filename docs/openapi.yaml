@@ -6,11 +6,24 @@ info:
     Project-scoped event ingestion and webhook endpoint management. All /v1 requests
     require X-Api-Key. The default body cap is 270336 bytes (264 KiB), enforced while
     reading even without Content-Length; event data is separately limited to 262144
-    serialized UTF-8 bytes. Request headers are capped at 8 KiB. Authenticated requests
+    serialized UTF-8 bytes; exceeding either limit returns 413. Request headers are capped
+    at 8 KiB. Authenticated requests
     share a project quota (default 1000 per 60 seconds); 429 includes Retry-After.
     Acceptance is durable and asynchronous, with at-least-once publishing. Idempotency
     keys are project-scoped; identical logical requests replay the original event and
-    conflicting reuse returns 409. Limits can be changed by deployment configuration.
+    conflicting reuse returns 409; replay idempotency keys are scoped to the delivery instead.
+    Replays have their own quota (default 10 per 60 seconds per project) on top of the
+    request quota. Limits can be changed by deployment configuration.
+    Admission is default-deny: every path except GET and HEAD on /actuator/health,
+    /actuator/health/liveness and /actuator/health/readiness requires X-Api-Key, and a
+    request path that is not canonical (empty or dot segments, encoded separators or
+    control characters, malformed escapes) is rejected with 400 before authentication.
+    Errors are RFC 9457 application/problem+json documents with type, title, status,
+    detail and timestamp. Client-error details are fixed sentences that do not reflect
+    free-form request content (a 404 may name the validated endpoint ID or event type);
+    an unexpected server error returns 500 with a generic detail. When the database is
+    temporarily unavailable (no pooled connection within the connection timeout, 2 s by
+    default), any operation returns 503 with Retry-After and Cache-Control: no-store at once.
 servers:
   - url: http://localhost:8080
 paths:
@@ -57,7 +70,7 @@ paths:
                   eventId: { type: string, format: uuid }
                   createdAt: { type: string, format: date-time }
                   status: { type: string, const: ACCEPTED }
-        '400': { description: Invalid JSON or request fields }
+        '400': { description: 'Invalid JSON, invalid request fields, an invalid Idempotency-Key, or a NUL character in a data string or object key' }
         '415': { description: Unsupported content type; use application/json }
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -66,6 +79,10 @@ paths:
         '409': { description: Idempotency key reused with different content }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/endpoints:
     get:
@@ -95,12 +112,15 @@ paths:
                   page: { type: integer, minimum: 0 }
                   size: { type: integer, minimum: 1, maximum: 100 }
                   total: { type: integer, minimum: 0 }
+        '400': { description: Invalid page or size }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     post:
       summary: Create a webhook endpoint and return its signing secret once
       security:
@@ -121,7 +141,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatedEndpointResult'
-        '400': { description: Invalid URL or request fields }
+        '400': { description: 'Invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy) or invalid request fields' }
         '415': { description: Unsupported content type; use application/json }
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -130,7 +150,11 @@ paths:
         '409': { description: Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit }
         '429':
           $ref: '#/components/responses/RateLimited'
-        '503': { description: Signing service is not configured }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/endpoints/{endpointId}:
     get:
@@ -149,6 +173,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookEndpoint'
+        '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -156,8 +181,20 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     patch:
       summary: Update an endpoint's URL, description, or enabled state
+      description: >-
+        Omitted or null fields keep their current values. Changing `url` (compared in canonical
+        form) retargets this endpoint's non-terminal deliveries (pending, scheduled and in-flight)
+        to the new URL in the same transaction; attempts already sent are unaffected and keep their
+        history, an attempt in flight completes against the URL it started with, and terminal
+        deliveries keep their URL. A delivery whose row is locked at that moment (for example while
+        an attempt records its result), or beyond the first 10,000, is retargeted by background
+        reconciliation within seconds. Every accepted URL (at most 2048 UTF-8 bytes in canonical
+        form) is applied to the queued deliveries. Setting `enabled` has the effect of the enable
+        and disable operations.
       security:
         - ProjectApiKey: []
       parameters:
@@ -178,7 +215,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookEndpoint'
-        '400': { description: Invalid URL or request fields }
+        '400': { description: 'endpointId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy), invalid request fields, or enabled=true without a configured signing secret' }
         '415': { description: Unsupported content type; use application/json }
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -188,8 +225,19 @@ paths:
         '409': { description: Endpoint URL already exists for this project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       summary: Soft-delete an endpoint owned by the authenticated project
+      description: >-
+        Soft-deletes the endpoint; queued deliveries (PENDING, RETRY_SCHEDULED) are cancelled with
+        lastErrorCode ENDPOINT_DELETED, and large backlogs finish asynchronously within seconds
+        (one request cancels at most 10,000; the engine cancels the rest on its next housekeeping
+        tick). In-flight attempts complete and are recorded as delivered (a success) or cancelled
+        (any other result); a webhook already being sent may still arrive. Delivery, cycle and
+        attempt history is kept. A deleted endpoint is excluded from new fan-out and from replay.
+        The request waits at most 5 seconds for a concurrent dispatch or endpoint change and is
+        then answered 503 with Retry-After, without deleting anything.
       security:
         - ProjectApiKey: []
       parameters:
@@ -198,18 +246,27 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '204': { description: Endpoint soft-deleted }
+        '204': { description: Endpoint soft-deleted and its queued deliveries cancelled }
+        '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint or endpoint owned by another project }
+        '404': { description: Unknown endpoint, endpoint already deleted, or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints/{endpointId}/enable:
     post:
       summary: Enable delivery to an endpoint (requires a configured signing secret)
+      description: >-
+        Resumes claiming of this endpoint's queued deliveries and includes it in new fan-out again.
+        Attempt budgets, due times and retry horizons are not reset: a delivery that became due
+        while the endpoint was disabled is attempted on the next dispatch cycle, and deliveries
+        dead-lettered while it was disabled stay dead-lettered. Enabling an enabled endpoint
+        changes nothing.
       security:
         - ProjectApiKey: []
       parameters:
@@ -219,7 +276,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200': { description: Endpoint enabled }
-        '400': { description: Endpoint has no configured signing secret }
+        '400': { description: endpointId is not a UUID, or the endpoint has no configured signing secret }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -227,10 +284,19 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints/{endpointId}/disable:
     post:
       summary: Disable delivery to an endpoint
+      description: >-
+        Pauses claiming of this endpoint's queued deliveries and excludes it from new fan-out;
+        events fanned out while it is disabled create no delivery for it. An attempt already in
+        flight completes and records its result. Queued deliveries keep their retry horizon: one
+        whose horizon passes while the endpoint is disabled is dead-lettered with
+        `ENDPOINT_DISABLED_HORIZON_EXPIRED`. Enabling resumes delivery without resetting budgets.
+        Disabling a disabled endpoint changes nothing.
       security:
         - ProjectApiKey: []
       parameters:
@@ -240,6 +306,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200': { description: Endpoint disabled }
+        '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -247,6 +314,8 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints/{endpointId}/rotate-secret:
     post:
@@ -268,6 +337,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RotateSecretResult'
+        '400': { description: endpointId is not a UUID }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -275,7 +345,9 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
-        '503': { description: Signing service is not configured }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
 
   /v1/endpoints/{endpointId}/subscriptions/{eventType}:
     put:
@@ -304,6 +376,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EndpointSubscription'
+        '400': { description: endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -311,6 +384,8 @@ paths:
         '404': { description: Unknown endpoint or endpoint owned by another project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       summary: Remove an endpoint's subscription to an event type
       security:
@@ -323,9 +398,10 @@ paths:
         - in: path
           name: eventType
           required: true
-          schema: { type: string }
+          schema: { type: string, maxLength: 128, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$' }
       responses:
         '204': { description: Subscription removed }
+        '400': { description: endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -333,6 +409,8 @@ paths:
         '404': { description: Unknown endpoint, subscription, or wrong project }
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints/{endpointId}/subscriptions:
     get:
@@ -365,6 +443,77 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/deliveries/{deliveryId}/replay:
+    post:
+      summary: Replay a dead-lettered delivery in a new delivery cycle
+      description: |
+        Opens cycle n+1 of a DEAD_LETTERED delivery of the authenticated project (ADR-020). The new
+        cycle takes the current retry policy (a fresh attempt budget and a deadline 24 h ahead, never
+        later than 30 days after the event was accepted) and the endpoint's current URL; earlier
+        cycles and attempts are kept unchanged. The delivery is due at once and is sent by the
+        dispatcher, not by this request. Exactly one audit row records each replay.
+
+        The Idempotency-Key is scoped to the delivery: the same key may be used for different
+        deliveries. Repeating a request with the same key and the same effective reason returns the
+        cycle the first request opened (200, replayed false, the same replayedAt); the same key with
+        a different reason returns 409. The delivery, its endpoint (not deleted, enabled) and the
+        signing service are checked first; then the project's replay quota (10 requests per 60
+        seconds by default, idempotent repeats included) is charged; the repeat-or-conflict decision
+        is taken under the delivery's row lock.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          description: Client-chosen key, unique per delivery; together with the reason it decides between a new replay, a repeat and a conflict.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9._:-]+$'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayRequest'
+      responses:
+        '202':
+          description: A new cycle was opened (replayed true); the delivery is PENDING and due now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+        '200':
+          description: Idempotent repeat of an earlier request with the same Idempotency-Key and reason (replayed false); nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+        '400': { description: 'Missing or invalid Idempotency-Key; invalid deliveryId; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is longer than 160 characters as sent, is blank after trimming or contains control characters' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: 'Unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted' }
+        '409': { description: 'The delivery is not DEAD_LETTERED; its endpoint is disabled; its event is outside the 30-day retention window; or the Idempotency-Key was already used for this delivery with a different reason' }
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415': { description: Unsupported content type; use application/json }
+        '429':
+          $ref: '#/components/responses/RateLimited'
+          description: The project's replay quota (default 10 requests per 60 seconds) or its request quota is used for the current window; Retry-After gives the seconds until it ends.
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
+        '500':
+          $ref: '#/components/responses/InternalError'
 
 components:
   securitySchemes:
@@ -375,12 +524,42 @@ components:
   responses:
     Unauthorized:
       description: Missing, malformed, unknown or revoked project API key.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema: { type: string, const: 'ApiKey realm="hookrelay"' }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     PayloadTooLarge:
       description: Request body or serialized event data exceeds its configured byte limit.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: Unexpected server error. The detail is generic and carries no internal information.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: >-
+        The database is temporarily unavailable (no pooled connection within the configured
+        connection timeout, or a transient database failure such as a lock that could not be
+        acquired in time); retry after Retry-After seconds. The detail is fixed and carries no
+        internal information.
+      headers:
+        Retry-After:
+          required: true
+          schema: { type: integer, minimum: 1, description: Seconds until retry }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/problem+json:
           schema:
@@ -433,7 +612,7 @@ components:
       type: object
       required: [url]
       properties:
-        url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
+        url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook', description: 'At most 2048 UTF-8 bytes in canonical form (lowercase host without a trailing dot or default port, / for an empty path; path and query bytes preserved). maxLength is the character pre-check of the same limit.' }
         description: { type: [string, 'null'], maxLength: 160 }
     CreatedEndpointResult:
       type: object
@@ -443,7 +622,7 @@ components:
         projectId: { type: string, format: uuid }
         url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
         description: { type: [string, 'null'], maxLength: 160 }
-        signingSecret: { type: string, example: 'whsec_live_...', description: 'Signing secret, disclosed once.' }
+        signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'Signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.' }
         enabled: { type: boolean }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -454,14 +633,33 @@ components:
         id: { type: string, format: uuid }
         projectId: { type: string, format: uuid }
         url: { type: string, format: uri, maxLength: 2048, example: 'https://8.8.8.8/hook' }
-        signingSecret: { type: string, example: 'whsec_live_...', description: 'New signing secret, disclosed once.' }
+        signingSecret: { type: string, example: 'whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=', description: 'New signing secret, disclosed once: whsec_ followed by the 44-character standard base64 (padded) encoding of a 32-byte HMAC-SHA256 key. See docs/receiving-webhooks.md.' }
         enabled: { type: boolean }
         updatedAt: { type: string, format: date-time }
+    ReplayRequest:
+      description: Optional body of a replay. No body, an empty object or a null reason means the reason manual-replay.
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 160
+          example: ops-ticket-4711
+          description: Why the delivery is replayed, stored with the new cycle. At most 160 characters as sent (the maxLength above, which the server applies before trimming). Leading and trailing whitespace is then removed; the rest must not be empty and must not contain control characters. Part of the request fingerprint behind the Idempotency-Key.
+    ReplayResponse:
+      type: object
+      required: [deliveryId, cycleNumber, replayed, replayedAt]
+      properties:
+        deliveryId: { type: string, format: uuid }
+        cycleNumber: { type: integer, minimum: 1, description: 'The cycle the replay opened; cycle 0 is the original fan-out.' }
+        replayed: { type: boolean, description: 'true when this request opened the cycle (202); false for an idempotent repeat (200).' }
+        replayedAt: { type: string, format: date-time, description: 'Start of that cycle as persisted; identical for every repeat.' }
     UpdateEndpointRequest:
       description: Omitted or null fields preserve their existing values.
       type: object
       properties:
-        url: { type: [string, 'null'], format: uri, maxLength: 2048 }
+        url: { type: [string, 'null'], format: uri, maxLength: 2048, description: 'At most 2048 UTF-8 bytes in canonical form (lowercase host without a trailing dot or default port, / for an empty path; path and query bytes preserved). maxLength is the character pre-check of the same limit.' }
         description: { type: [string, 'null'], maxLength: 160 }
         enabled: { type: [boolean, 'null'] }
     EndpointSubscription:

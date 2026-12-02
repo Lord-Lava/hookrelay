@@ -1,0 +1,276 @@
+# Testing guide
+
+This guide describes how the HookRelay backend test suite is organised, the shared test harness in
+`backend/src/test/java/com/hookrelay/testsupport/`, and the rules every new test follows. The
+engineering contract is [`AGENTS.md`](../AGENTS.md) section 12; workstation setup is in
+[`docs/development/local-environment.md`](development/local-environment.md). Design decisions are
+recorded as ADR-014 in [`docs/architecture.md`](architecture.md).
+
+Gradle commands (`./gradlew ...`) run from `backend/`, where the Wrapper lives. The repository
+checks under `scripts/` (`python3 scripts/...` and `python3 -m unittest discover -s scripts ...`)
+run from the repository root, as in CI. `./gradlew check` needs Docker (Testcontainers).
+
+## Test layers
+
+| Layer | How | Example |
+|---|---|---|
+| Unit | JUnit 5 + Mockito (`@ExtendWith(MockitoExtension.class)`), no Spring, no I/O | `PublicInternetAddressPolicyTest`, `RetrySchedulerTest` |
+| Store/SQL | real PostgreSQL through `SharedContainers`, no Spring | `DeliveryStoreIntegrationTest`, `SchemaUpgradeIntegrationTest` |
+| Spring integration | `extends AbstractHookRelayIntegrationTest` | `EndpointControllerIntegrationTest`, `FanoutIntegrationTest` |
+| HTTP | the Spring base plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` on the class | `HttpSecurityIntegrationTest` |
+| Delivery engine end to end | `extends AbstractDispatcherEnabledIntegrationTest`, `@Tag(Tags.E2E)`, plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` to ingest over HTTP | `EndToEndDeliveryIntegrationTest` |
+
+Behaviour that depends on SQL, locking, broker acknowledgements, sockets or TLS is proven against
+real infrastructure, never against mocks of the component under test.
+
+## Shared infrastructure and isolation
+
+`SharedContainers` starts one `postgres:18.7-alpine` and one `rabbitmq:4.4.0-management` container
+per test JVM, lazily, on first use. The image tags are defined there and nowhere else. The
+containers are not managed by the Testcontainers JUnit extension: do not declare container fields
+in test classes. The Testcontainers Ryuk sidecar removes the containers when the JVM exits.
+
+Isolation replaces the old "one container per class" model:
+
+| Consumer | Isolation unit | Created by |
+|---|---|---|
+| Spring context | its own database `hr_ctx_<8 hex>` and RabbitMQ virtual host `hr_ctx_<8 hex>` | `AbstractHookRelayIntegrationTest`, once per context build |
+| `AbstractDeliveryIntegrationTest` subclasses | one schema per test method on the shared server's default database | the base class `setUp` |
+| A test that migrates from empty | its own database (`SharedContainers.newDatabase("upgrade")`) | the test |
+
+`SharedContainers.newDatabase(prefix)` and `SharedContainers.newVhost(prefix)` accept a lowercase
+alphanumeric prefix of up to 16 characters; any other value is rejected before a statement is sent.
+Virtual hosts are created with `rabbitmqctl` inside the container because the Testcontainers
+RabbitMQ module has no vhost builder.
+
+A test that opens its own broker connection must join the context's virtual host, for example
+`client.setVirtualHost(connectionFactory.getVirtualHost())` with the context's Spring AMQP
+`ConnectionFactory`.
+
+## Spring context flavours
+
+### `AbstractHookRelayIntegrationTest`
+
+- `@SpringBootTest(webEnvironment = NONE)`, `@ActiveProfiles("test")`,
+  `@Import(HookRelayTestConfiguration.class)`, `@DirtiesContext(classMode = AFTER_CLASS)`.
+- One `@DynamicPropertySource` method registers the database, broker (host, port, credentials,
+  virtual host) and the `webhook-test` SSL bundle. It creates the database and virtual host
+  eagerly in the method body: suppliers registered with `DynamicPropertyRegistry` are re-evaluated
+  on every property read and must not have side effects.
+- `AFTER_CLASS` closes each class's context, which closes its connection pool, schedulers and
+  listener containers. That makes "one database per context" exact and keeps the shared server
+  within its connection budget.
+- A subclass may declare its own `@SpringBootTest` to change the web environment (the closest
+  annotation wins) and its own `@DynamicPropertySource` for deviations, for example
+  `hookrelay.outbox.enabled=true` in `OutboxIntegrationTest`.
+- Register each property key at one level only. spring-test calls a subclass's
+  `@DynamicPropertySource` methods before its superclasses' methods, so if both register the same
+  key, the superclass value wins.
+
+### `AbstractDispatcherEnabledIntegrationTest`
+
+Extends the plain base. It enables the outbox publisher with scheduling (poll interval 200 ms),
+fan-out (reviewed rollout, cutoff 2000-01-01) and the delivery dispatcher (polling 100 ms, recovery
+1 s). It starts a `TlsReceiver` in `@BeforeAll` and closes it in `@AfterAll`. Its first consumer is
+`DispatcherEnabledContextIntegrationTest` (R1.1). That test proves the dispatcher-enabled context
+starts and has one bean definition per delivery component. It also proves that a blank signing
+key aborts startup.
+
+`EndToEndDeliveryIntegrationTest` (R1.4, tag `e2e`) is the executed proof of the delivery pipeline.
+It ingests events with a real `POST /v1/events` and lets the scheduled outbox publisher, the fan-out
+consumer, the dispatcher, the worker and the transport deliver them to the receiver over real TLS.
+It verifies each signature with its own JDK implementation of
+[`receiving-webhooks.md`](receiving-webhooks.md), never with the production signer. Each scenario
+seeds its own project and gives its receiver path its own script, so scenarios cannot answer each
+other's requests.
+
+### Test profile (`src/test/resources/application-test.yml`)
+
+The profile holds static, infrastructure-independent defaults: the synthetic all-zero signing key,
+`hookrelay.signing.key-version=v1`, outbox, fan-out and dispatcher disabled, fan-out cutoff
+2000-01-01, and a Hikari pool of at most 18 with 1 idle connection. The maximum is the largest
+connection budget a test context needs (dispatcher, fan-out and outbox enabled: 4 + 2 + 8 + 4, see
+`ConnectionBudgetValidator`); ruling X-22 approved 6, and remediation step R3.4 raised it when the
+startup budget check was added. Hikari opens connections beyond the idle one only on demand, and
+contexts close after each class, so the shared server stays within its connection limit. Values that come from containers or the run stay in
+`@DynamicPropertySource`. The file is in the test source set and is never packaged in the boot jar.
+No production YAML file has a test profile.
+
+## Test seams and their production counterparts
+
+`HookRelayTestConfiguration` is a `@TestConfiguration`. It is excluded from component scanning and
+only takes effect when it is imported, which the Spring base class does. Never add `@Component` to
+test-support classes: anything under `com.hookrelay` in the test source set would join every
+context.
+
+| Seam (production interface) | Production bean | Test bean (`@Primary`) | Test behaviour |
+|---|---|---|---|
+| `DnsResolver` | `SystemDnsResolver` (bounded platform DNS) | `StaticDnsResolver` | `receiver.test` and `other.test` resolve to `127.0.0.1`; every other host fails with `UnknownHostException`; lookups are counted per host |
+| `SsrfAddressPolicy` | `PublicInternetAddressPolicy` (public addresses, port 443 only) | `LoopbackReceiverAddressPolicy` | admits exactly `127.0.0.1` plus the ports of running `TlsReceiver` fixtures; every other address and port is decided by the production policy |
+| `hookrelay.delivery.transport.ssl-bundle` | unset: the JDK default trust store | `webhook-test` | trusts only the per-run test certificates |
+
+Because the test policy delegates to the production policy, `::1`, RFC 1918, link-local and
+`169.254.169.254` stay rejected in tests, and SSRF negative tests keep their meaning
+(`HarnessContextIntegrationTest` proves this inside a real context).
+
+## TLS receiver and certificates
+
+`TestCertificates` generates the test PKI once per JVM with the JDK's `keytool`, in a fresh
+temporary directory that is deleted on exit. Nothing is committed. All stores share one random
+password per run, which is passed to `keytool` through the environment.
+
+- `receiver.p12`: EC P-256 key, `CN=receiver.test`, SAN `dns:receiver.test, ip:127.0.0.1`,
+  serverAuth, valid for 2 days.
+- `other.p12`: `CN=other.test`, SAN `dns:other.test`, for hostname-mismatch tests.
+- `truststore.p12`: both certificates as trusted entries. `clientSslContext()` builds a client
+  context from it.
+
+`TlsReceiver` (`com.sun.net.httpserver.HttpsServer`) binds `127.0.0.1` on an ephemeral port. No
+privileged port and no `sysctl` are needed on any platform, and a bind failure throws instead of
+skipping the test. It offers TLS 1.3 and 1.2 only, records SNI per handshake, runs handlers on
+virtual threads, and records every request as a `RecordedRequest`: method, the request target
+exactly as it appeared in the request line, the HTTP version from the request line (for example
+`HTTP/1.1`), raw path and raw query (percent-encoding preserved),
+case-insensitive headers (stored with lower-case names, so `equals` and `hashCode` agree), body (capped at 1 MiB), receive time, SNI names, TLS protocol and the
+client's remote address. Assert on `requestTarget` when the exact bytes matter: `rawPath` comes
+from re-parsing the target, which reads a leading `//` as an authority. Since JDK 25.0.5 the
+server answers a target that starts with `//` with `400 Bad Request` before any handler runs, so
+such targets never reach `TlsReceiver`; the double-slash transport test in
+`SsrfSafeWebhookTransportTlsIntegrationTest` reads the raw request line from a plain TLS socket
+instead. Responses come from a
+`ReceiverScript` (first in, first out, then a default `204`). `script()` answers every path;
+`script(path)` gives one path its own script, matched against the request target without its
+query, so several endpoints can get different replies at the same time. `ScriptedResponse`
+factories cover
+these cases:
+`ok()`, `status(int)`, `retryAfterSeconds(int)`, `redirect(location)`,
+`slowDrip(body, chunk, delay)`, `oversized(bytes)`, `dropConnection()`,
+`withHeaderDelay(Duration)`, and `heldUntil(CountDownLatch)`. A held reply is recorded at once and
+answered only after the test counts the latch down (or the receiver closes), so a test can keep a
+request in flight for exactly as long as a scenario needs, without a fixed delay.
+
+### Registering the receiver as an endpoint (ruling X-01)
+
+`EndpointUrls.canonical` drops ports, and the production policy allows only port 443. An
+end-to-end test therefore does the following:
+
+1. Create the endpoint through the production path: `EndpointService.createEndpoint(project,
+   receiver.url("/hooks"), ...)`, which stores `https://receiver.test/hooks`.
+2. Store `receiver.deliveryUrl("/hooks")` (`https://receiver.test:<port>/hooks`) through the
+   repository or SQL, so the transport connects to the receiver's ephemeral port.
+
+This is a documented test-only workaround. The test policy accepts the port only while that
+receiver is running.
+
+## Raw HTTP requests
+
+`java.net.http.HttpClient` needs a `java.net.URI`, which rejects malformed escapes such as `%zz`
+and may re-encode other request-targets. `RawHttpClient` (`testsupport.http`) writes the request
+line byte-for-byte over a plain socket, sends `Connection: close` and reads the response to end of
+stream, de-chunking `Transfer-Encoding: chunked` bodies; `RawHttpResponse` exposes the status,
+the first value of each header (case-insensitive) and the body. `HttpSecurityIntegrationTest`
+uses it for the admission matrix (path parameters, percent-encoded prefixes, `//`, dot segments,
+encoded separators and control characters).
+
+## Execution-layer suite (`delivery.execution`)
+
+Remediation step R3.5 adds scenarios that run one or two complete delivery engines against one
+PostgreSQL schema and the receiver; `docs/PHASE_3_DELIVERY_ENGINE.md` section 10 lists them.
+
+- `AbstractExecutionIntegrationTest` gives every test a fresh schema (migrated to the latest
+  Flyway version), an observer pool, a fresh `TlsReceiver`, a random signing key and an
+  `ExecutionScenario` for seeding through `EndpointService` and `FanoutStore`. Teardown opens
+  every gate the test created, closes the instances, the receiver and the pools, drops the schema
+  and fails the test if the captured output shows an integrity violation.
+- `EngineInstance.start(id, settings, infrastructure)` builds one engine from the production
+  classes with its own pool and `instance-id`. Drive it with `pollOnce()`, `recoverOnce()`,
+  `expireOnce()` or `startPolling(delay)`/`stopPolling()`; each runs on the instance's own
+  `hookrelay-sched-<id>` thread. Store-level steps use `store()`, and `sendAsWorker(delivery)` sends
+  a claimed delivery the way a worker does, on one of the instance's `delivery-worker-N` threads.
+  Claims, completions, hand-backs, exceptions and client-side send threads are recorded.
+- `InvariantSampler.start(jdbc, poolByOwner)` checks INV-1, INV-2, INV-3 and INV-5 every 20 ms and
+  once more on `close()`, which throws the first violation. Use it in `try`-with-resources.
+- Short leases belong in store-level calls only (`store().claimBatch(owner, Duration.ofSeconds(1),
+  ...)`); the instance's dispatcher claims with its configured lease.
+
+## Concurrency and time helpers
+
+- `Races.race(n, operation)` starts `n` threads behind a `CyclicBarrier`, so all of them are ready
+  before any of them runs. It returns every result, and the first failure propagates (bounded at
+  20 s). `Races.raceOutcomes(n, operation)` returns a `Success` or `Failure` per racer instead of
+  throwing, for "exactly one wins" assertions. Teardown is bounded in both: after a timeout the
+  unfinished racers are cancelled, the pool is shut down with `shutdownNow()` and termination is
+  awaited for at most 5 s, so a stuck racer fails the test instead of hanging the build.
+- `BoundedShutdown.stopOrFail(executor, bound, tasks...)` is the teardown for any other executor a
+  test starts (use it in `finally`): it cancels the tasks with an interrupt, calls `shutdownNow()`
+  and waits at most `bound`, failing the test when a thread is still running (`EngineInstance`
+  uses it for its worker pool and scheduler). `stop` returns the result instead, for fixtures that
+  report it themselves (`TlsReceiver`, `Races`). Never use `ExecutorService.close()` or an
+  unbounded `awaitTermination` in tests: they wait without a bound for a thread blocked where an
+  interrupt does not reach.
+- `Poll.until`, `Poll.untilPresent` and `Poll.untilEquals` wait for a condition with a bound and
+  fail with `"<what> not satisfied after <elapsed>"`. The pause between probes inside `Poll` is the
+  only `Thread.sleep` allowed in test code. Awaitility 4.3.0 is also on the test classpath
+  (transitively through `spring-boot-starter-test`) and may be used, but the build does not declare
+  it.
+- `MutableClock` is a thread-safe `Clock` that tests move with `advance(Duration)` and
+  `set(Instant)`.
+
+## Tags
+
+`Tags.E2E` (`"e2e"`) marks tests that need the loopback TLS receiver and Docker-backed
+infrastructure end to end. All tests live in the one `test` source set; the tag decides which
+Gradle task runs them:
+
+| Task | Runs | Floor |
+|---|---|---|
+| `./gradlew test` | every test except `@Tag(Tags.E2E)` (the fast loop) | at least 250 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 19 tests |
+| `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
+
+`./gradlew test` alone does not run the end-to-end suite. Run `./gradlew check` before you report
+a change as verified.
+
+## CI gates
+
+These conditions fail the build locally and in CI (`.github/workflows/verify.yml`):
+
+- **A skipped test.** After each test task, the build reads the task's JUnit XML files
+  (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
+  (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
+- **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 19). A task that ran fewer tests fails with
+  `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not exact counts.
+  Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
+  `./gradlew test --tests 'com.hookrelay.delivery.*'`) waives only the floor for that task; the
+  skipped-test gate still applies. The waiver reads the task's own `--tests` filter after Gradle has
+  resolved the task name, so abbreviated names (`./gradlew e2eT --tests '…'`) are waived too.
+- **No tests discovered.** `failOnNoDiscoveredTests` is set on every test task.
+- **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
+  template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
+  expressions, to-do and fix-me markers, personal home-directory paths and filler text in the
+  README files, `AGENTS.md`, `CONTRIBUTING.md`, `HOOKRELAY_OVERVIEW.md` and `docs/**/*.md`; the
+  script's docstring lists the exact rules. Fenced code blocks and HTML comments are ignored. A
+  line that must keep such text carries `<!-- docs-lint: allow -->`; use it rarely and explain
+  why next to it. The remediation master plan, which no step may modify, quotes these patterns
+  and is exempt from the path, template-expression and marker rules only (`RULE_EXEMPTIONS` in
+  the script).
+- **Stack-version drift.** `python3 scripts/check-stack-versions.py` compares the
+  `AGENTS.md` section 2 table and `docs/stack-versions.md` with the versions the build pins and
+  fails on any difference, on disagreeing copies of one pin (for example two image tags), and on a
+  pin that has no `docs/stack-versions.md` row.
+
+CI runs both scripts from the repository root before Gradle, and their unit tests with
+`python3 -m unittest discover -s scripts -p 'test_*.py'`. Every run uploads the JUnit XML of both
+test tasks as the `junit-xml` artifact (kept 14 days), so test totals in a verification record can
+be checked against the artifact.
+
+## Rules for new tests
+
+- Name every test method `givenX_whenY_thenZ` and structure its body with `// Given`, `// When`
+  and `// Then` comments.
+- Use `@ParameterizedTest` for variations of one rule. Group tests with section-header comments.
+- Do not use `@Disabled`, assumptions or skip conditions. A test that cannot run must fail.
+- Do not sleep for a fixed time. Use `Poll`, Awaitility, an injected `Clock` or `MutableClock`.
+- Do not call real external hosts. Use `receiver.test` through the test resolver.
+- Use synthetic data only. Never use real credentials or customer payloads.

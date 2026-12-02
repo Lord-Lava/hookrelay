@@ -1,6 +1,8 @@
 package com.hookrelay.event.application;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.event.api.CreateEventRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -50,8 +52,8 @@ public class EventIngestionService {
     requireNoNullBytes(canonicalData);
     String payloadJson = writeJson(canonicalData);
     if (payloadJson.getBytes(StandardCharsets.UTF_8).length > maxPayloadBytes) {
-      throw new IllegalArgumentException(
-          "data exceeds the maximum payload size of " + maxPayloadBytes + " bytes");
+      throw new PayloadTooLargeException(
+          "Serialized event data exceeds the configured maximum of " + maxPayloadBytes + " bytes.");
     }
 
     String fingerprint = ApiKeyAuthService.sha256(request.eventType() + "\n" + payloadJson);
@@ -122,7 +124,7 @@ public class EventIngestionService {
       return;
     }
     if (key.isBlank() || key.length() > 128 || !key.matches("[A-Za-z0-9._:-]+")) {
-      throw new IllegalArgumentException(
+      throw new InvalidRequestException(
           "Idempotency-Key must be 1-128 characters using letters, numbers, dot, underscore, colon or hyphen");
     }
   }
@@ -158,12 +160,26 @@ public class EventIngestionService {
         left.getBytes(StandardCharsets.US_ASCII), right.getBytes(StandardCharsets.US_ASCII));
   }
 
+  /**
+   * PostgreSQL {@code jsonb} cannot store {@code \u0000}, so a NUL byte in a string value or in an
+   * object property name, at any depth, is a client error rather than a database failure.
+   */
   private static void requireNoNullBytes(JsonNode node) {
-    if (node.isTextual() && node.asString().indexOf('\u0000') >= 0) {
-      throw new IllegalArgumentException("Request data must not contain NUL bytes");
-    }
-    if (node.isObject() || node.isArray()) {
+    if (node.isString()) {
+      requireNoNullByte(node.asString());
+    } else if (node.isObject()) {
+      for (Map.Entry<String, JsonNode> property : node.properties()) {
+        requireNoNullByte(property.getKey());
+        requireNoNullBytes(property.getValue());
+      }
+    } else if (node.isArray()) {
       node.forEach(EventIngestionService::requireNoNullBytes);
+    }
+  }
+
+  private static void requireNoNullByte(String text) {
+    if (text.indexOf('\u0000') >= 0) {
+      throw new InvalidRequestException("Request data must not contain NUL bytes");
     }
   }
 

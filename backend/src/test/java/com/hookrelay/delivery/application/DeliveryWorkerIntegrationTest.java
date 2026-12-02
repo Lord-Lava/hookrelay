@@ -2,9 +2,12 @@ package com.hookrelay.delivery.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -13,35 +16,50 @@ import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
 import com.hookrelay.delivery.repository.AbstractDeliveryIntegrationTest;
+import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.delivery.signing.WebhookSigner;
+import com.hookrelay.delivery.transport.TransportException;
 import com.hookrelay.delivery.transport.TransportResult;
 import com.hookrelay.delivery.transport.WebhookTransport;
+import com.hookrelay.delivery.transport.WebhookTransportProperties;
+import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.security.SigningUnavailableException;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.testcontainers.junit.jupiter.Testcontainers;
 
-@Testcontainers
 class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private final FanoutStore fanoutStore = mock(FanoutStore.class);
   private final EndpointService endpointService = mock(EndpointService.class);
   private final WebhookSigner signer = mock(WebhookSigner.class);
   private final WebhookTransport transport = mock(WebhookTransport.class);
+  private SimpleMeterRegistry meters;
 
   @BeforeEach
   protected void setUp() {
     reset(fanoutStore, endpointService, signer, transport);
+    meters = new SimpleMeterRegistry();
     super.setUp();
     jdbc.update(
         """
@@ -178,7 +196,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     DeliveryWorker worker = newWorker();
     IOException cause = new IOException("connect timed out");
     when(transport.send(any(String.class), any(byte[].class), any(Map.class)))
-        .thenThrow(new com.hookrelay.delivery.transport.TransportException("IO", cause));
+        .thenThrow(new TransportException("IO", cause));
     DeliveryStatus result = worker.process(project, d.id(), d.leaseToken());
     assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
 
@@ -190,7 +208,541 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     verify(transport).send(any(), any(), any());
   }
 
+  @Test
+  void givenTransientDnsFailure_whenProcess_thenRetryScheduledNotDeadLettered() throws Exception {
+    // Given: an uncategorized failure, so the worker classifies it; the JDK reports SERVFAIL
+    // with the same UnknownHostException it uses for NXDOMAIN.
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    DeliveryWorker worker = newWorker();
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenThrow(new TransportException("Send failed", new UnknownHostException("servfail")));
+    Instant before = Instant.now();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery scheduled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(scheduled.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(scheduled.nextAttemptAt()).isNotNull().isAfter(before);
+    assertThat(scheduled.terminalAt()).isNull();
+    assertThat(scheduled.lastErrorCode()).isEqualTo("DNS_FAILURE");
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(attempt -> {
+          assertThat(attempt.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+          assertThat(attempt.errorCode()).isEqualTo("DNS_FAILURE");
+          assertThat(attempt.httpStatus()).isNull();
+        });
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_error_code FROM deliveries WHERE project_id=? AND id=?",
+                String.class,
+                project,
+                claimed.id()))
+        .isEqualTo("DNS_FAILURE");
+  }
+
+  // ==================== RETRY POLICY TESTS ====================
+
+  @Test
+  void
+      givenReplayedCycleWithLifetimeAttempts_whenRetryableFailure_thenBackoffUsesCycleAttemptNumber()
+          throws Exception {
+    // Given: a replayed delivery, 10 attempts overall, none yet in its cycle 1 (audit M-08)
+    Delivery claimed = createReplayedDeliveryAndClaim(Duration.ofHours(24));
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                503, null, Instant.now(), AttemptOutcome.RETRYABLE_FAILURE, 25L, "HTTP_5XX", null));
+    DeliveryWorker worker = newWorker();
+    Instant before = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: attempt 1 of the cycle waits step 1 (10 s +/- 50 %), not step 11 of the lifetime
+    Instant after = Instant.now();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery scheduled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(scheduled.nextAttemptAt()).isBetween(before.plusSeconds(5), after.plusSeconds(15));
+    assertThat(scheduled.lastErrorCode()).isEqualTo("HTTP_5XX");
+    assertThat(scheduled.attemptCount()).isEqualTo(11);
+    assertThat(scheduled.cycleAttemptCount()).isEqualTo(1);
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(attempt -> {
+          assertThat(attempt.attemptNumber()).isEqualTo(11);
+          assertThat(attempt.cycleNumber()).isEqualTo(1);
+          assertThat(attempt.errorCode()).isEqualTo("HTTP_5XX");
+        });
+  }
+
+  @Test
+  void
+      givenCycleDeadlineThirtySecondsAway_whenRetryableFailure_thenDeadLetteredWithRetryHorizonExpired()
+          throws Exception {
+    // Given: less time left in the cycle than the 60 s deadline margin
+    Delivery claimed = createDeliveryAndClaim();
+    moveCycleDeadline(claimed.id(), "30 seconds");
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                503, null, Instant.now(), AttemptOutcome.RETRYABLE_FAILURE, 25L, "HTTP_5XX", null));
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: no retry fits before the deadline, so the horizon is the reason, not the attempt code
+    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    Delivery dead = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(dead.lastErrorCode()).isEqualTo("RETRY_HORIZON_EXPIRED");
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(dead.terminalAt()).isNotNull();
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0))
+        .singleElement()
+        .satisfies(attempt -> {
+          assertThat(attempt.outcome()).isEqualTo(AttemptOutcome.RETRYABLE_FAILURE);
+          assertThat(attempt.errorCode()).isEqualTo("HTTP_5XX");
+          assertThat(attempt.httpStatus()).isEqualTo(503);
+        });
+    assertThat(deliveries.cycles(project, claimed.id(), 100, 0).getFirst().terminalStatus())
+        .isEqualTo(DeliveryStatus.DEAD_LETTERED);
+  }
+
+  @Test
+  void givenRetryAfter3600OnStep1_whenWorkerFinishes_thenDueInOneHourNotLater() throws Exception {
+    // Given: the receiver asks for one hour, far above step 1's jitter range
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    Instant retryAfter = Instant.now().plusSeconds(3600);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                429,
+                null,
+                Instant.now(),
+                AttemptOutcome.RETRYABLE_FAILURE,
+                25L,
+                "HTTP_429",
+                retryAfter));
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: due when the receiver asked (whole seconds, so up to 1 s earlier), never later
+    Instant after = Instant.now();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery scheduled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(scheduled.nextAttemptAt())
+        .isBetween(retryAfter.minusSeconds(2), retryAfter)
+        .isBeforeOrEqualTo(after.plusSeconds(3600));
+    assertThat(scheduled.lastErrorCode()).isEqualTo("HTTP_429");
+  }
+
+  // ==================== LEASE BUDGET TESTS ====================
+
+  @ParameterizedTest(name = "{0} s of the lease left")
+  @ValueSource(ints = {10, 20})
+  void givenLessLeaseLeftThanTheAttemptBudget_whenProcess_thenNothingSentAndClaimHandedBackUnspent(
+      int secondsLeft) throws Exception {
+    // Given: preparation was slow, so the claim has less of its lease left than the longest
+    // attempt needs (connect 3 s + handshake 3 s + total 10 s + 5 s margin = 21 s by default)
+    Delivery d = createDeliveryAndClaim();
+    whenFanout(d.eventId());
+    whenSecret();
+    whenSigner(d.id());
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()+?*interval '1 second' WHERE project_id=? AND id=?",
+        secondsLeft,
+        project,
+        d.id());
+    Instant before = databaseNow();
+
+    // When
+    DeliveryStatus status = newWorker().process(project, d.id(), d.leaseToken());
+
+    // Then: no request was sent, so it cannot outlive the lease and be sent again by recovery; the
+    // claim is due again after the 5 s hand-back delay with LEASE_BUDGET_EXHAUSTED, no attempt was
+    // consumed, and the hand-back was counted
+    Instant after = databaseNow();
+    verify(transport, never()).send(any(String.class), any(byte[].class), anyMap());
+    assertThat(status).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery row = deliveries.find(project, d.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo("LEASE_BUDGET_EXHAUSTED");
+    assertThat(row.attemptCount()).isZero();
+    assertThat(row.cycleAttemptCount()).isZero();
+    assertThat(row.leaseToken()).isNull();
+    assertThat(row.leaseExpiresAt()).isNull();
+    assertThat(row.nextAttemptAt())
+        .isBetween(
+            before.plus(DeliveryStore.LEASE_BUDGET_HAND_BACK_DELAY),
+            after.plus(DeliveryStore.LEASE_BUDGET_HAND_BACK_DELAY));
+    assertThat(deliveries.attempts(project, d.id(), 100, 0)).isEmpty();
+    assertThat(leaseBudgetHandBacks()).isEqualTo(1.0);
+    assertThat(deliveries.claim(project, d.id(), "integration-worker", Duration.ofSeconds(60)))
+        .as("not claimable again before the hand-back delay")
+        .isEmpty();
+  }
+
+  @Test
+  void givenCycleDeadlineSoonerThanTheHandBackDelay_whenLeaseBudgetExhausted_thenDueAtTheDeadline()
+      throws Exception {
+    // Given: 10 s of the lease left (less than the 21 s budget) and the cycle deadline 2 s away
+    Delivery d = createDeliveryAndClaim();
+    whenFanout(d.eventId());
+    whenSecret();
+    whenSigner(d.id());
+    moveCycleDeadline(d.id(), "2 seconds");
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()+interval '10 seconds' WHERE project_id=? AND id=?",
+        project,
+        d.id());
+
+    // When
+    newWorker().process(project, d.id(), d.leaseToken());
+
+    // Then: the hand-back never schedules past the cycle deadline
+    Delivery row = deliveries.find(project, d.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo("LEASE_BUDGET_EXHAUSTED");
+    assertThat(row.nextAttemptAt()).isEqualTo(row.cycleDeadline());
+    verify(transport, never()).send(any(String.class), any(byte[].class), anyMap());
+  }
+
+  @Test
+  void givenMoreLeaseLeftThanTheAttemptBudget_whenProcess_thenAttemptSentAndRecorded()
+      throws Exception {
+    // Given: 25 s of the lease are left, more than the 21 s the longest attempt needs
+    Delivery d = createDeliveryAndClaim();
+    whenFanout(d.eventId());
+    whenSecret();
+    whenSigner(d.id());
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp()+interval '25 seconds' WHERE project_id=? AND id=?",
+        project,
+        d.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 40L, null, null));
+
+    // When
+    DeliveryStatus status = newWorker().process(project, d.id(), d.leaseToken());
+
+    // Then
+    assertThat(status).isEqualTo(DeliveryStatus.DELIVERED);
+    assertThat(deliveries.attempts(project, d.id(), 100, 0))
+        .singleElement()
+        .satisfies(attempt -> assertThat(attempt.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED));
+  }
+
+  @Test
+  void
+      givenSmallestLeaseTheStartupInvariantsAccept_whenThreeClaimsProcessed_thenEveryWebhookIsSent()
+          throws Exception {
+    // Given: the default transport and pool settings with the smallest whole-second lease that
+    // DeliveryTimingInvariants lets the dispatcher start with (CodeRabbit PR #26 review, issue 1:
+    // at lease == attempt budget every claim was handed back and no webhook was ever sent)
+    Duration lease = smallestAcceptedLease();
+    assertThat(lease).as("21 s attempt budget + 8 s preparation margin").hasSeconds(29);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 40L, null, null));
+    whenSecret();
+    DeliveryWorker worker = newWorker();
+
+    // When: three consecutive deliveries are claimed with that lease and processed
+    List<DeliveryStatus> statuses = new ArrayList<>();
+    List<Integer> attempts = new ArrayList<>();
+    for (int claim = 0; claim < 3; claim++) {
+      if (claim > 0) {
+        event = UUID.randomUUID();
+        seedEvent(event, project);
+      }
+      Delivery d = createDeliveryAndClaim(lease);
+      whenFanout(d.eventId());
+      whenSigner(d.id());
+      statuses.add(worker.process(project, d.id(), d.leaseToken()));
+      attempts.add(deliveries.attempts(project, d.id(), 100, 0).size());
+    }
+
+    // Then: every attempt started and its webhook was sent
+    assertThat(statuses)
+        .as("statuses of three claims with a %s lease", lease)
+        .containsExactly(
+            DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED);
+    assertThat(attempts).containsExactly(1, 1, 1);
+    verify(transport, times(3)).send(any(String.class), any(byte[].class), anyMap());
+  }
+
+  /**
+   * The smallest whole-second {@code lease-duration} {@link DeliveryTimingInvariants} accepts with
+   * the default transport settings, the application.yml pool wait of 2 s, 16 workers and four
+   * scheduler threads.
+   */
+  private static Duration smallestAcceptedLease() {
+    TaskSchedulingProperties scheduling = new TaskSchedulingProperties();
+    scheduling.getPool().setSize(4);
+    for (int seconds = 1; seconds <= 300; seconds++) {
+      Duration lease = Duration.ofSeconds(seconds);
+      DeliveryTimingInvariants invariants =
+          new DeliveryTimingInvariants(
+              new DeliveryDispatcherProperties(true, null, 16, lease, null, 0, 0, "node-1", 0, 0),
+              new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null),
+              scheduling,
+              Duration.ofSeconds(2));
+      if (invariants.violations().isEmpty()) return lease;
+    }
+    throw new AssertionError("no lease up to 300 s is accepted");
+  }
+
+  // ==================== PREFLIGHT FAILURE TESTS ====================
+
+  @Test
+  void
+      givenUndecryptableSigningSecret_whenProcess_thenClaimReleasedWithSigningUnavailableAndNoAttemptRow()
+          throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new IllegalStateException("Unsupported key version: v9"));
+    DeliveryWorker worker = newWorker();
+    Instant before = Instant.now();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    Instant after = Instant.now();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    Delivery released = deliveries.find(project, claimed.id()).orElseThrow();
+    assertReleasedWithoutAttempt(
+        released, claimed, DeliveryStatus.RETRY_SCHEDULED, "SIGNING_UNAVAILABLE");
+    assertThat(released.nextAttemptAt()).isBetween(before.plusSeconds(55), after.plusSeconds(65));
+    assertThat(released.terminalAt()).isNull();
+    verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenSigningServiceUnavailable_whenProcess_thenClaimReleasedWithSigningUnavailable()
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new SigningUnavailableException());
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertReleasedWithoutAttempt(
+        deliveries.find(project, claimed.id()).orElseThrow(),
+        claimed,
+        DeliveryStatus.RETRY_SCHEDULED,
+        "SIGNING_UNAVAILABLE");
+    verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenMissingFanoutBody_whenProcess_thenDeadLetteredWithFanoutBodyMissingWithoutAttempt()
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    when(fanoutStore.find(project, claimed.eventId())).thenReturn(Optional.empty());
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    Delivery dead = deliveries.find(project, claimed.id()).orElseThrow();
+    assertReleasedWithoutAttempt(
+        dead, claimed, DeliveryStatus.DEAD_LETTERED, "FANOUT_BODY_MISSING");
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(dead.terminalAt()).isNotNull();
+    var cycle = deliveries.cycles(project, claimed.id(), 100, 0).getFirst();
+    assertThat(cycle.terminalStatus()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(cycle.terminalAt()).isNotNull();
+    verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("FANOUT_BODY_MISSING")).isEqualTo(1.0);
+  }
+
+  @Test
+  void
+      givenPreflightFailureWithinSixtySecondsOfDeadline_whenProcess_thenDeadLetteredWithSigningUnavailable() {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    jdbc.update(
+        "UPDATE deliveries SET cycle_deadline=clock_timestamp()+interval '10 seconds' WHERE project_id=? AND id=?",
+        project,
+        claimed.id());
+    jdbc.update(
+        """
+        UPDATE delivery_cycles SET deadline=clock_timestamp()+interval '10 seconds'
+        WHERE project_id=? AND delivery_id=? AND cycle_number=0
+        """,
+        project,
+        claimed.id());
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new IllegalStateException("Failed to decrypt signing secret"));
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    Delivery dead = deliveries.find(project, claimed.id()).orElseThrow();
+    assertReleasedWithoutAttempt(
+        dead, claimed, DeliveryStatus.DEAD_LETTERED, "SIGNING_UNAVAILABLE");
+    assertThat(dead.nextAttemptAt()).isNull();
+    assertThat(dead.terminalAt()).isNotNull();
+    assertThat(deliveries.cycles(project, claimed.id(), 100, 0).getFirst().terminalStatus())
+        .isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenUnexpectedPreflightException_whenProcess_thenClaimReleasedWithPreflightFailed()
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new EndpointNotFoundException("Endpoint not found: " + endpoint));
+    DeliveryWorker worker = newWorker();
+
+    // When
+    DeliveryStatus result = worker.process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertReleasedWithoutAttempt(
+        deliveries.find(project, claimed.id()).orElseThrow(),
+        claimed,
+        DeliveryStatus.RETRY_SCHEDULED,
+        "PREFLIGHT_FAILED");
+    verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("PREFLIGHT_FAILED")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenReleasedPreflightFailure_whenDueAgainAndSecretFixed_thenDeliveredOnNextClaim()
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new IllegalStateException("Unsupported key version: v9"));
+    DeliveryWorker worker = newWorker();
+    assertThat(worker.process(project, claimed.id(), claimed.leaseToken()))
+        .isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    jdbc.update(
+        "UPDATE deliveries SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
+        project,
+        claimed.id());
+    reset(endpointService);
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 40L, null, null));
+    Delivery reclaimed =
+        deliveries
+            .claim(project, claimed.id(), "integration-worker", Duration.ofSeconds(60))
+            .orElseThrow();
+
+    // When
+    DeliveryStatus result = worker.process(project, reclaimed.id(), reclaimed.leaseToken());
+
+    // Then
+    assertThat(result).isEqualTo(DeliveryStatus.DELIVERED);
+    Delivery delivered = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(delivered.status()).isEqualTo(DeliveryStatus.DELIVERED);
+    assertThat(delivered.lastErrorCode()).isNull();
+    assertThat(delivered.attemptCount()).isEqualTo(1);
+    var attempts = deliveries.attempts(project, claimed.id(), 100, 0);
+    assertThat(attempts).hasSize(1);
+    assertThat(attempts.getFirst().attemptNumber()).isEqualTo(1);
+    assertThat(attempts.getFirst().outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
+    assertThat(preflightFailures("SIGNING_UNAVAILABLE")).isEqualTo(1.0);
+  }
+
+  /**
+   * Asserts the claim was released at once: the row left IN_PROGRESS with its lease columns
+   * cleared, carries the preflight code, consumed no attempt, and can never be recovered as an
+   * expired lease.
+   */
+  private void assertReleasedWithoutAttempt(
+      Delivery released, Delivery claimed, DeliveryStatus expectedStatus, String expectedCode) {
+    assertThat(released.status()).isEqualTo(expectedStatus);
+    assertThat(released.lastErrorCode()).isEqualTo(expectedCode);
+    assertThat(released.leaseOwner()).isNull();
+    assertThat(released.leaseToken()).isNull();
+    assertThat(released.leaseExpiresAt()).isNull();
+    assertThat(released.attemptCount()).isEqualTo(claimed.attemptCount()).isZero();
+    assertThat(released.cycleAttemptCount()).isEqualTo(claimed.cycleAttemptCount()).isZero();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM delivery_attempts WHERE project_id=? AND delivery_id=?",
+                Integer.class,
+                project,
+                claimed.id()))
+        .isZero();
+    assertThat(deliveries.recoverExpiredLeases(500)).isZero();
+    assertThat(deliveries.find(project, claimed.id()).orElseThrow().status())
+        .isEqualTo(expectedStatus);
+    assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
+  }
+
+  private double leaseBudgetHandBacks() {
+    Counter counter = meters.find("hookrelay.delivery.lease_budget_exhausted").counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  private double preflightFailures(String reason) {
+    Counter counter =
+        meters.find("hookrelay.delivery.preflight_failures").tag("reason", reason).counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  /**
+   * Seeds and claims a fresh cycle-0 delivery. It is due at the database clock, which the claim
+   * compares against: a due time from the JVM clock made the claim miss when PostgreSQL's clock
+   * lagged the JVM's by more than the few milliseconds the seed takes.
+   */
   private Delivery createDeliveryAndClaim() {
+    return createDeliveryAndClaim(Duration.ofSeconds(60));
+  }
+
+  /** {@link #createDeliveryAndClaim()} with a claim lease of {@code lease}. */
+  private Delivery createDeliveryAndClaim(Duration lease) {
     UUID deliveryId = UUID.randomUUID();
     Instant now = Instant.now();
     tx.executeWithoutResult(status -> {
@@ -199,13 +751,12 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
           INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
             attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
             cycle_deadline,policy_version,max_attempts)
-          VALUES (?,?,?,?,'https://8.8.8.8/hook','PENDING',0,?,0,0,?,?,'v1',8)
+          VALUES (?,?,?,?,'https://8.8.8.8/hook','PENDING',0,clock_timestamp(),0,0,?,?,'v1',8)
           """,
           deliveryId,
           project,
           event,
           endpoint,
-          Timestamp.from(now),
           Timestamp.from(now),
           Timestamp.from(now.plus(Duration.ofHours(24))));
       jdbc.update(
@@ -217,12 +768,104 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
           deliveryId,
           Timestamp.from(now),
           Timestamp.from(now.plus(Duration.ofHours(24))));
+      // The claim locks the endpoint's dispatch control row; FanoutStore creates it with the
+      // deliveries, so this raw seed creates it too.
+      jdbc.update(
+          """
+          INSERT INTO endpoint_dispatch_controls(project_id,endpoint_id) VALUES (?,?)
+          ON CONFLICT DO NOTHING
+          """,
+          project,
+          endpoint);
     });
 
-    var claimed =
-        deliveries.claim(project, deliveryId, "integration-worker", Duration.ofSeconds(60));
+    var claimed = deliveries.claim(project, deliveryId, "integration-worker", lease);
     assertThat(claimed).isPresent();
     return claimed.orElseThrow();
+  }
+
+  /**
+   * Seeds and claims a replayed delivery: cycle 0 dead-lettered after exhausting its budget of 10
+   * attempts, cycle 1 just started by a replay with a budget of 8 and no attempt yet ({@code
+   * attempt_count=10, cycle_number=1, cycle_attempt_count=0}) and its deadline {@code horizon}
+   * ahead.
+   */
+  private Delivery createReplayedDeliveryAndClaim(Duration horizon) {
+    UUID deliveryId = UUID.randomUUID();
+    UUID apiKey = UUID.randomUUID();
+    long horizonSeconds = horizon.toSeconds();
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          "INSERT INTO api_keys(id,project_id,name,key_prefix,key_hash) VALUES (?,?,'replay',?,?)",
+          apiKey,
+          project,
+          "r41" + apiKey.toString().substring(0, 8),
+          "b".repeat(64));
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+            cycle_deadline,policy_version,max_attempts)
+          VALUES (?,?,?,?,'https://8.8.8.8/hook','PENDING',10,clock_timestamp(),1,0,
+            clock_timestamp(),clock_timestamp() + ? * interval '1 second','v1',8)
+          """,
+          deliveryId,
+          project,
+          event,
+          endpoint,
+          horizonSeconds);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts,terminal_status,terminal_at)
+          VALUES (?,?,0,clock_timestamp()-interval '30 hours',clock_timestamp()-interval '6 hours',
+            'v1',10,'DEAD_LETTERED',clock_timestamp()-interval '6 hours')
+          """,
+          project,
+          deliveryId);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts,replay_key,replay_fingerprint,actor_api_key_id,reason)
+          VALUES (?,?,1,clock_timestamp(),clock_timestamp() + ? * interval '1 second','v1',8,?,?,?,
+            'manual-replay')
+          """,
+          project,
+          deliveryId,
+          horizonSeconds,
+          "replay-" + deliveryId,
+          "c".repeat(64),
+          apiKey);
+      jdbc.update(
+          """
+          INSERT INTO endpoint_dispatch_controls(project_id,endpoint_id) VALUES (?,?)
+          ON CONFLICT DO NOTHING
+          """,
+          project,
+          endpoint);
+    });
+    return deliveries
+        .claim(project, deliveryId, "integration-worker", Duration.ofSeconds(60))
+        .orElseThrow();
+  }
+
+  /** Moves the cycle deadline of claimed cycle-0 delivery {@code id} to now plus {@code offset}. */
+  private void moveCycleDeadline(UUID id, String offset) {
+    tx.executeWithoutResult(status -> {
+      jdbc.update(
+          "UPDATE deliveries SET cycle_deadline=clock_timestamp()+?::interval WHERE project_id=? AND id=?",
+          offset,
+          project,
+          id);
+      jdbc.update(
+          """
+          UPDATE delivery_cycles SET deadline=clock_timestamp()+?::interval
+          WHERE project_id=? AND delivery_id=? AND cycle_number=0
+          """,
+          offset,
+          project,
+          id);
+    });
   }
 
   private void whenFanout(UUID eventId) {
@@ -239,12 +882,17 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   private void whenSecret() {
-    when(endpointService.getSigningSecret(endpoint, project)).thenReturn("whsec_dGVzdA==");
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenReturn("whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
   }
 
   private void whenSigner(UUID deliveryId) {
     when(signer.sign(eq(deliveryId), any(Long.class), any(byte[].class), any(String.class)))
         .thenReturn("v1,sig");
+  }
+
+  private Instant databaseNow() {
+    return jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
   }
 
   private DeliveryWorker newWorker() {
@@ -255,6 +903,8 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         signer,
         endpointService,
         retryScheduler,
-        new DataSourceTransactionManager(source));
+        new DataSourceTransactionManager(source),
+        meters,
+        new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null));
   }
 }

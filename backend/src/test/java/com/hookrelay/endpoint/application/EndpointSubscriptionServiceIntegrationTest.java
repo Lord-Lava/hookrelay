@@ -3,10 +3,12 @@ package com.hookrelay.endpoint.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.domain.EndpointSubscription;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.EndpointSubscriptionRepository;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,32 +24,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 @SpringBootTest
-@Testcontainers
-class EndpointSubscriptionServiceIntegrationTest {
+class EndpointSubscriptionServiceIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static final String TEST_API_KEY =
       "hr_live_testkey_subscription_integration_secret_value";
-
-  @Container
-  static PostgreSQLContainer postgres =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:18.7-alpine"));
-
-  @DynamicPropertySource
-  static void configureProperties(DynamicPropertyRegistry registry) {
-    registry.add("test.context.marker", () -> "endpoint-subscription-integration");
-    registry.add("spring.datasource.url", postgres::getJdbcUrl);
-    registry.add("spring.datasource.username", postgres::getUsername);
-    registry.add("spring.datasource.password", postgres::getPassword);
-    registry.add("hookrelay.outbox.enabled", () -> "false");
-  }
 
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private WebhookEndpointRepository endpointRepository;
@@ -90,33 +72,35 @@ class EndpointSubscriptionServiceIntegrationTest {
 
     WebhookEndpoint endpoint =
         new WebhookEndpoint(
-            null,
+            UUID.randomUUID(),
             projectId,
             "https://8.8.4.10/webhook",
             "Test",
             "synthetic-ciphertext",
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             true,
             null,
             null,
             null);
-    endpointId = endpointRepository.save(endpoint).id();
+    endpointId = endpointRepository.insert(endpoint).id();
 
     WebhookEndpoint otherEndpoint =
         new WebhookEndpoint(
-            null,
+            UUID.randomUUID(),
             otherProjectId,
             "https://8.8.8.50/webhook",
             "Other",
             "synthetic-ciphertext",
             new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
             "v1",
+            2,
             true,
             null,
             null,
             null);
-    otherEndpointId = endpointRepository.save(otherEndpoint).id();
+    otherEndpointId = endpointRepository.insert(otherEndpoint).id();
   }
 
   @AfterEach
@@ -174,7 +158,7 @@ class EndpointSubscriptionServiceIntegrationTest {
   void createSubscriptionRejectsBlankEventType() {
     assertThatThrownBy(
             () -> subscriptionService.createOrUpdateSubscription(projectId, endpointId, "  "))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("eventType must not be blank");
   }
 
@@ -183,7 +167,7 @@ class EndpointSubscriptionServiceIntegrationTest {
     String longType = "a".repeat(129);
     assertThatThrownBy(
             () -> subscriptionService.createOrUpdateSubscription(projectId, endpointId, longType))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("128 characters");
   }
 
@@ -191,7 +175,7 @@ class EndpointSubscriptionServiceIntegrationTest {
   void createSubscriptionRejectsInvalidEventTypeFormat() {
     assertThatThrownBy(() ->
             subscriptionService.createOrUpdateSubscription(projectId, endpointId, "INVALID_TYPE"))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("lowercase");
   }
 

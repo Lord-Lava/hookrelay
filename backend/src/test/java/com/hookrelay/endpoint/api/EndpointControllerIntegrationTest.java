@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.delivery.application.DeliveryStoreEndpointDeliveryHooks;
+import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.endpoint.application.EndpointAlreadyExistsException;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.EndpointService;
@@ -12,10 +15,12 @@ import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.AesGcmSigningSecretService;
 import com.hookrelay.security.SigningSecretService;
 import com.hookrelay.security.SigningUnavailableException;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
 import jakarta.validation.ValidatorFactory;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -25,43 +30,22 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.ObjectMapper;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@Testcontainers
-class EndpointControllerIntegrationTest {
+class EndpointControllerIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static final String TEST_API_KEY = "hr_live_testkey_integration_test_secret_value";
   private static final String TEST_API_KEY_HASH = ApiKeyAuthService.sha256(TEST_API_KEY);
-
-  @Container
-  static PostgreSQLContainer postgres =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:18.7-alpine"));
-
-  @DynamicPropertySource
-  static void configureProperties(DynamicPropertyRegistry registry) {
-    // Unique marker ensures this test class gets its own cached application context
-    registry.add("test.context.marker", () -> "endpoint-controller-integration");
-    registry.add("spring.datasource.url", postgres::getJdbcUrl);
-    registry.add("spring.datasource.username", postgres::getUsername);
-    registry.add("spring.datasource.password", postgres::getPassword);
-    registry.add("hookrelay.outbox.enabled", () -> "false");
-    registry.add(
-        "hookrelay.signing.encryption-key", () -> "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-    registry.add("hookrelay.signing.key-version", () -> "v1");
-  }
+  private static final String CANONICAL_PREFIX = "https://8.8.8.11/";
+  private static final String URL_LIMIT_DETAIL =
+      "url must not exceed 2048 UTF-8 bytes in canonical form";
 
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private EndpointService endpointService;
@@ -473,7 +457,13 @@ class EndpointControllerIntegrationTest {
     unconfigured.afterPropertiesSet();
     var service =
         new EndpointService(
-            endpointRepository, unconfigured, jdbcTemplate, mapper, url -> {}, transactions);
+            endpointRepository,
+            unconfigured,
+            jdbcTemplate,
+            mapper,
+            url -> {},
+            transactions,
+            new DeliveryStoreEndpointDeliveryHooks(deliveryStore));
     assertThatThrownBy(() -> service.createEndpoint(projectId, "https://8.8.8.8/missing", null))
         .isInstanceOf(SigningUnavailableException.class);
     assertThat(endpointService.countEndpoints(projectId)).isZero();
@@ -484,6 +474,7 @@ class EndpointControllerIntegrationTest {
   @Autowired private SigningSecretService secrets;
   @Autowired private ObjectMapper mapper;
   @Autowired private TransactionTemplate transactions;
+  @Autowired private DeliveryStore deliveryStore;
 
   @Test
   void resolvesDnsOutsideDatabaseTransactions() {
@@ -498,7 +489,8 @@ class EndpointControllerIntegrationTest {
               assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
               calls.incrementAndGet();
             },
-            transactions);
+            transactions,
+            new DeliveryStoreEndpointDeliveryHooks(deliveryStore));
     var endpoint =
         service.createEndpoint(projectId, "https://customer.example/hook", "test").endpoint();
     service.updateEndpoint(endpoint.id(), projectId, "https://customer.example/other", null, null);
@@ -562,16 +554,52 @@ class EndpointControllerIntegrationTest {
     assertThatThrownBy(() ->
             endpointService.createEndpoint(
                 projectId, "https://8.8.8.11/webhook", "desc\u0000with null"))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(InvalidRequestException.class)
         .hasMessage("Value must not contain NUL bytes");
   }
 
   @Test
-  void createEndpointRejectsUrlOverByteLimit() {
-    String overLimitUrl = "https://8.8.8.11/" + "a".repeat(2001) + "/webhook";
+  void givenCanonicalUrlOver2048Bytes_whenCreate_thenInvalidRequest() {
+    // Given
+    String overLimitUrl = urlWithCanonicalBytes(2049);
+
+    // When / Then
     assertThatThrownBy(() -> endpointService.createEndpoint(projectId, overLimitUrl, "desc"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("URL must not exceed 2000 UTF-8 bytes");
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(URL_LIMIT_DETAIL);
+    assertThat(endpointService.countEndpoints(projectId)).isZero();
+  }
+
+  @Test
+  void givenMultibyteUrlUnder2048CharactersOver2048Bytes_whenCreate_thenInvalidRequest() {
+    // Given: 1100 two-byte characters pass the 2048-character DTO check but not the byte rule
+    String url = CANONICAL_PREFIX + "\u00e9".repeat(1100);
+    assertThat(url.length()).isLessThanOrEqualTo(2048);
+
+    // When / Then
+    assertThatThrownBy(() -> endpointService.createEndpoint(projectId, url, "desc"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(URL_LIMIT_DETAIL);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {2001, 2048})
+  void givenCanonicalUrlBetween2001And2048Bytes_whenCreate_thenAccepted(int canonicalBytes) {
+    // Given
+    String url = urlWithCanonicalBytes(canonicalBytes);
+
+    // When
+    WebhookEndpoint endpoint = endpointService.createEndpoint(projectId, url, "desc").endpoint();
+
+    // Then
+    assertThat(endpoint.url()).isEqualTo(url);
+    assertThat(endpoint.url().getBytes(StandardCharsets.UTF_8)).hasSize(canonicalBytes);
+    assertThat(endpointService.getEndpoint(endpoint.id(), projectId).url()).isEqualTo(url);
+  }
+
+  /** An already-canonical HTTPS URL of exactly {@code bytes} UTF-8 bytes. */
+  private static String urlWithCanonicalBytes(int bytes) {
+    return CANONICAL_PREFIX + "a".repeat(bytes - CANONICAL_PREFIX.length());
   }
 
   @Test
@@ -580,7 +608,7 @@ class EndpointControllerIntegrationTest {
     assertThatThrownBy(() ->
             endpointService.updateEndpoint(
                 created.endpoint().id(), projectId, null, "desc\u0000null", null))
-        .isInstanceOf(IllegalArgumentException.class)
+        .isInstanceOf(InvalidRequestException.class)
         .hasMessage("Value must not contain NUL bytes");
   }
 }

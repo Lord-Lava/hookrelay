@@ -1,5 +1,14 @@
 # HookRelay
 
+> **Status (2026-11-23): not production-ready.** An independent audit of commit `6c31087`
+> ([`docs/PRODUCTION_READINESS_AUDIT.md`](docs/PRODUCTION_READINESS_AUDIT.md)) rated the service
+> NOT READY. The outbound delivery engine is switched off by default
+> (`hookrelay.delivery.dispatcher.enabled` defaults to `false`) and has not yet delivered a
+> webhook through its production code path. Remediation follows
+> [`docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md`](docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md).
+> Where other statements in this README conflict with the audit, the audit is authoritative until
+> the documentation is rewritten.
+
 A production-oriented starter for a multi-tenant webhook delivery platform.
 
 ## Current stack baseline
@@ -24,11 +33,13 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - Project-scoped API key authentication (`X-Api-Key`)
 - `POST /v1/events` with payload validation and idempotency
 - Endpoint management: create/list/get/update/enable/disable, event-type subscriptions, and one-time signing-secret creation/rotation (`POST /v1/endpoints`, `GET /v1/endpoints`, `GET|PATCH|DELETE /v1/endpoints/{id}`, `POST /v1/endpoints/{id}/{enable|disable|rotate-secret}`, `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}`)
+- Manual replay of a dead-lettered delivery in a new audited cycle (`POST /v1/deliveries/{id}/replay`, ADR-020)
 - Transactional outbox with PostgreSQL row locking, one-at-a-time leases, persistent JSON AMQP messages, publisher confirms, and retry scheduling
 - Phase 3 Steps 1–2: delivery persistence and opt-in RabbitMQ fan-out with transactional subscription snapshots, duplicate handling and acknowledgement after commit (no dispatcher or outbound HTTP yet)
-- HTTP admission controls: project rate limiting, streaming request-body caps, 8 KiB header cap, and Cache-Control/no-store on secret-bearing responses
+- Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY` and timing settings in which an attempt ends before its lease, otherwise startup fails. Attempts run on a bounded worker pool (16 threads by default) with a total deadline of 10 s per attempt, each scheduled loop has its own thread, and shutdown drains in-flight attempts (ADR-017, [delivery engine section 7](docs/PHASE_3_DELIVERY_ENGINE.md))
+- HTTP admission controls: default-deny API-key authentication on every path except the three health probes, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
 - Local-only seed organization, project, and API key; the secret is not printed to logs
-- Actuator health endpoint (metrics/info/Prometheus not exposed on the public listener)
+- Actuator health endpoint and liveness/readiness probes, the only paths served without an API key (metrics/info/Prometheus are not exposed on the public listener)
 - Spotless Java formatting, legacy-import guard, OWASP Dependency-Check, Gradle dependency locking, dependency verification metadata, and CycloneDX SBOM generation
 
 Pinned Gradle plugin versions live in `backend/gradle/libs.versions.toml`; Spring runtime libraries are governed by the Spring Boot 4.1.2 BOM.
@@ -97,10 +108,23 @@ Services:
 |---|---|
 | Backend | http://localhost:8080 |
 | Health | http://localhost:8080/actuator/health |
-| Metrics | http://localhost:8080/actuator/metrics |
+| Liveness probe | http://localhost:8080/actuator/health/liveness |
+| Readiness probe | http://localhost:8080/actuator/health/readiness |
 | PostgreSQL | localhost:5432 |
 | RabbitMQ AMQP | localhost:5672 |
 | RabbitMQ management | http://localhost:15672 |
+
+Admission on the backend port is default-deny. Only `GET` and `HEAD` on the three health paths
+above (exact match: no trailing slash, no other Actuator path) are served without an API key.
+Every other path answers 401 without a valid `X-Api-Key`, including `/actuator/metrics`, which is
+not exposed and answers 404 with a key.
+
+Database connections and request threads follow a documented budget (Hikari pool
+`DB_POOL_MAX_SIZE`, default 24; `DB_CONNECTION_TIMEOUT_MS`, default 2000; Tomcat threads
+`HTTP_MAX_THREADS`, default 48). Startup fails when the pool cannot cover the background
+components plus a floor for HTTP requests, and a request that gets no connection in time is
+answered with `503` and `Retry-After`. See "Database connection budget" in
+[docs/PHASE_3_DELIVERY_ENGINE.md](docs/PHASE_3_DELIVERY_ENGINE.md) section 8.
 
 The `local` Spring profile seeds a development organization and project and registers the API key from `HOOKRELAY_DEV_API_KEY`. Its value is supplied through `.env`; it is never logged. The sample key is local-only. Do not use it in shared, staging, or production environments.
 
@@ -195,7 +219,8 @@ Rules:
 
 - `eventType` must be lowercase and match `[a-z0-9]+([._-][a-z0-9]+)*` (maximum 128 characters).
 - `data` must be a JSON object (not an array or scalar).
-- The serialized `data` object is limited to 256 KiB; the HTTP request body is independently capped at 264 KiB before JSON parsing.
+- The serialized `data` object is limited to 256 KiB (262,144 UTF-8 bytes); the HTTP request body is independently capped at 264 KiB (270,336 bytes) while it is read, before JSON parsing. Exceeding either limit returns `413` with a problem body.
+- Strings and object keys anywhere in `data` must not contain a NUL character (`\u0000`); such a request returns `400`.
 - Idempotency is scoped to a project. Replaying a key with a different request fingerprint returns `409`.
 - The endpoint persists the event and an outbox message in one database transaction.
 
@@ -209,18 +234,57 @@ Response (`202 Accepted`):
 }
 ```
 
+### `POST /v1/deliveries/{deliveryId}/replay`
+
+Replays a `DEAD_LETTERED` delivery of the authenticated project in a new delivery cycle (ADR-020 in [`docs/architecture.md`](docs/architecture.md), section 5 of [docs/PHASE_3_DELIVERY_ENGINE.md](docs/PHASE_3_DELIVERY_ENGINE.md)). The new cycle gets the current retry policy (8 attempts, a deadline 24 h ahead but never later than 30 days after the event was accepted) and the endpoint's current URL; earlier cycles and attempts are kept. The delivery is due at once and the dispatcher sends it.
+
+Headers:
+
+- `X-Api-Key` (required): project-scoped API key
+- `Idempotency-Key` (required): 1–128 characters, `[A-Za-z0-9._:-]`, scoped to the delivery
+- `Content-Type: application/json` when a body is sent
+
+Optional request body (no body means the reason `manual-replay`):
+
+```json
+{ "reason": "ops-ticket-4711" }
+```
+
+Rules:
+
+- `reason` may have at most 160 characters as sent; it is trimmed and must then be non-empty and without control characters; the body may contain no other member. Violations, malformed JSON and an invalid or missing `Idempotency-Key` return `400`.
+- The same `Idempotency-Key` and reason again returns `200` with `"replayed": false` and the first request's `cycleNumber` and `replayedAt`; the same key with a different reason returns `409`.
+- `404` for an unknown delivery, another project's delivery or a deleted endpoint; `409` when the delivery is not dead-lettered, its endpoint is disabled, or its event is older than 30 days.
+- Each project may send 10 replay requests per 60 seconds (`hookrelay.replay.requests`, `hookrelay.replay.window-seconds`), repeats included; the next returns `429` with `Retry-After`.
+- Every replay writes one row to `delivery_replay_audit_events` (actor API key, cycle numbers, request fingerprint; no secrets or payload).
+
+Response (`202 Accepted` for a new cycle, `200 OK` for a repeat):
+
+```json
+{
+  "deliveryId": "0b6f3a52-6a0e-4f0e-9a39-2b2f0c1d7e44",
+  "cycleNumber": 1,
+  "replayed": true,
+  "replayedAt": "2026-12-01T10:15:30.123456Z"
+}
+```
+
 ### Authentication failures
 
 Missing, malformed, revoked, or unknown API keys return `401 Unauthorized`. Each request is scoped to the project associated with its key. There is no client-supplied tenant/project ID.
 
+### Error responses
+
+Errors are RFC 9457 `application/problem+json` documents with `type` (`about:blank`), `title`, `status`, `detail` and `timestamp`; bean-validation failures add an `errors` object keyed by field. Client-error details are fixed sentences that do not reflect free-form request content; a `404` may name the endpoint ID or event type it could not find, both validated first. For an authenticated request, unknown routes return `404`, unsupported methods `405` (with `Allow`), unsupported content types `415` and path or query values of the wrong type (for example a non-UUID endpoint ID) `400`. An unexpected server error returns `500` with the generic detail `An unexpected error occurred`; the cause is logged, never returned.
+
 ## Endpoint management
 
-Endpoints are destination webhook URLs owned by the authenticated project. All writes are serialized per project and require HTTPS on port 443 without credentials or fragments; hostnames are resolved and every DNS answer must be a public non-reserved address (registration-time SSRF policy).
+Endpoints are destination webhook URLs owned by the authenticated project. All writes are serialized per project and require HTTPS on port 443 without credentials or fragments; hostnames are resolved and every DNS answer must be a public non-reserved address (registration-time SSRF policy). The URL in canonical form (lowercase host without a trailing dot or default port, `/` for an empty path, path and query bytes preserved) must not exceed 2048 UTF-8 bytes; a longer URL returns `400`.
 
 - `POST /v1/endpoints` — `{"url":"https://8.8.8.8/hook","description":"..."}`. Creates an endpoint and returns a fresh `signingSecret` once (`Cache-Control: no-store`). Requires `SIGNING_ENCRYPTION_KEY`; returns 503 when signing is unconfigured.
 - `GET /v1/endpoints` — paginated list of the project's endpoints (bounded page size).
-- `GET|PATCH|DELETE /v1/endpoints/{id}` — tenant-scoped; returns 404 for unknown or other-project endpoints (never leaks existence).
-- `POST /v1/endpoints/{id}/enable|disable` — toggles delivery; requires a configured signing secret.
+- `GET|PATCH|DELETE /v1/endpoints/{id}` — tenant-scoped; returns 404 for unknown or other-project endpoints (never leaks existence). A `PATCH` that changes `url` also retargets the endpoint's pending, scheduled and in-flight deliveries to the new URL; attempts already sent keep their history (ADR-019). A `DELETE` soft-deletes the endpoint and cancels its pending and scheduled deliveries (`ENDPOINT_DELETED`); an attempt already in flight completes and is recorded as delivered or cancelled. It answers 503 with `Retry-After` when it cannot get its locks within 5 seconds (ADR-019).
+- `POST /v1/endpoints/{id}/enable|disable` — toggles delivery; enabling requires a configured signing secret. Disabling pauses the endpoint's queued deliveries without stopping their retry horizon, so one that reaches it while disabled is dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`; enabling resumes them without resetting attempt budgets (ADR-019).
 - `POST /v1/endpoints/{id}/rotate-secret` — immediately replaces the webhook signing secret, returns it once, and appends an immutable `SECRET_ROTATED` audit row. Prior ciphertext remains decryptable via the retained key version.
 - `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}` — subscribe/unsubscribe the endpoint to an event type; concurrent identical creates collapse to one subscription.
 
@@ -228,8 +292,34 @@ Concurrent requests sharing an idempotency key or subscription are resolved to a
 
 ## Signing configuration
 
-Endpoint signing secrets are encrypted at rest with AES-256-GCM. Provide `SIGNING_ENCRYPTION_KEY` (a base64-encoded 32-byte key, e.g. `openssl rand -base64 32`) and `SIGNING_KEY_VERSION` through external configuration; there is no default or hardcoded key. Without it, endpoint creation returns 503. Retain prior key versions under `hookrelay.signing.decryption-keys.<version>` so existing ciphertext stays decryptable; never commit keys to version control.
+Endpoint signing secrets are encrypted at rest with AES-256-GCM. Provide `SIGNING_ENCRYPTION_KEY` (a base64-encoded 32-byte key, e.g. `openssl rand -base64 32`) and `SIGNING_KEY_VERSION` through external configuration; there is no default or hardcoded key. Without it, endpoint creation returns 503. Retain prior key versions under `hookrelay.signing.decryption-keys.<version>` so existing ciphertext stays decryptable; never commit keys to version control. Supply that map as YAML in external configuration or through `SPRING_APPLICATION_JSON` (for example `{"hookrelay":{"signing":{"decryption-keys":{"v1":"<base64 key>"}}}}`); entries with a blank value are ignored. Each ciphertext is bound to its project and endpoint through AES-GCM additional authenticated data (format 2), so a ciphertext copied to another endpoint row does not decrypt; rows written before this change (format 1) keep decrypting until they are re-encrypted.
 
+| Variable | Default | Purpose |
+|---|---|---|
+| `SIGNING_ENCRYPTION_KEY` | none | Base64-encoded 32-byte AES-256-GCM master key (`hookrelay.signing.encryption-key`). Secret. |
+| `SIGNING_KEY_VERSION` | `v1` | Label of the current key (`hookrelay.signing.key-version`), 1-32 characters from `[A-Za-z0-9_-]`. |
+| `SIGNING_REENCRYPT_ON_STARTUP` | `false` | When `true`, runs the one-shot re-encryption job after startup (`hookrelay.signing.reencrypt-on-startup`): legacy format-1 ciphertexts and ciphertexts under a retired key version are re-encrypted with the current key, in batches of 100, skipping rows locked at that moment. Enable it on one instance after a key rotation (or once after deploying this build, to migrate format-1 rows), check the logged report, then set it back to `false`. |
+| `SIGNING_VERIFY_ON_STARTUP` | `false` | When `true`, runs the read-only verification check after startup (`hookrelay.signing.verify-on-startup`), ordered after re-encryption when both are enabled: attempts to decrypt every nondeleted signed endpoint in batches of 100 without locking or writing, logs the exact failure count and the first undecryptable endpoint IDs, and discards every plaintext immediately. Enable it on one instance to detect damaged rows (including after a V13 overlap), rotate only the listed endpoints, re-run until `undecryptable=0`, then set it back to `false`. |
+
+After a key rotation and a job run, confirm that nothing is left before removing the old key: `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM '<current version>')`. Once format-2 rows exist, rolling back to a build older than this change breaks signing for them; roll forward instead. ADR-010 in [`docs/architecture.md`](docs/architecture.md) describes the format, the job and the operator procedure.
+
+## Receiving webhooks
+
+Each delivery is an HTTPS `POST` carrying the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers. The signature is `v1,` plus the base64 HMAC-SHA256 of `webhook-id.webhook-timestamp.rawBody`, keyed with the base64-decoded part of the endpoint's `whsec_` secret. The scheme is Standard Webhooks compatible: new secrets are `whsec_` plus the standard base64 (padded) encoding of 32 bytes, so Standard Webhooks libraries can verify deliveries. Secrets issued earlier in the URL-safe format still sign correctly but should be rotated; section 4 of the receiver contract describes how to decode them. Receivers must verify the raw body with a constant-time comparison, reject timestamps more than 300 seconds away from their clock, and deduplicate by `webhook-id`, because delivery is at least once. [`docs/receiving-webhooks.md`](docs/receiving-webhooks.md) is the receiver contract. It covers headers, the body envelope, the secret format, retries, known-answer test vectors and verification examples in Java, Node.js and Python.
+
+## Retry policy
+
+A retryable failure (connection error, timeout, `408`, `429`, `5xx`) is retried on an explicit schedule, not exponential backoff (policy v2, ADR-018 in [`docs/architecture.md`](docs/architecture.md)). A delivery cycle makes 8 attempts: the retries wait 10 s, 1 min, 5 min, 30 min, 2 h, 5 h and 10 h, each drawn within +/-50 %, so the last attempt comes about 17.6 h after the first (nominal) and always before the cycle deadline 24 h after the cycle started. A receiver's `Retry-After` is honoured up to 1 hour. The delivery then records why it stopped: `RETRY_EXHAUSTED` when every attempt failed, `RETRY_HORIZON_EXPIRED` when no retry fits before the deadline, or the attempt's own code (for example `HTTP_4XX`) for a permanent failure. Section 4 of [docs/PHASE_3_DELIVERY_ENGINE.md](docs/PHASE_3_DELIVERY_ENGINE.md) has the full schedule and the reason codes.
+
+| Key | Default | Unit and bounds |
+|---|---|---|
+| `hookrelay.delivery.retry.schedule` | `10s,1m,5m,30m,2h,5h,10h` | Delay before each retry, in order; 1 to 99 steps, each a whole number of seconds from 1 s to 24 h, summing to at most `cycle-horizon`. A cycle makes one more attempt than there are steps. |
+| `hookrelay.delivery.retry.cycle-horizon` | `24h` | Cycle start to cycle deadline; whole seconds, 1 s to 24 h. |
+| `hookrelay.delivery.retry.max-retry-after` | `1h` | Longest receiver `Retry-After` honoured; 0 to 24 h. |
+| `hookrelay.delivery.retry.deadline-margin` | `60s` | No retry is scheduled later than the cycle deadline minus this; at least 0, less than `cycle-horizon`. |
+| `hookrelay.delivery.retry.policy-version` | `v2` | Label stored with every new cycle, `[A-Za-z0-9_-]{1,32}`. |
+
+These keys are not secrets. An invalid value, or an unknown key under `hookrelay.delivery.retry`, stops the application at startup. `cycle-horizon`, `policy-version` and the attempt budget (steps + 1) are stored with each cycle when it starts, so a change to them applies to cycles started afterwards and existing cycles keep their attempt budget and deadline; `schedule`, `max-retry-after` and `deadline-margin` are read at every retry, so a change to them also applies to running cycles after a restart. Override a key with Spring Boot's relaxed binding, for example `HOOKRELAY_DELIVERY_RETRY_SCHEDULE=10s,20s,40s,80s,160s,320s,640s` (the pre-v2 nominal window of about 21 minutes, kept as the documented rollback form).
 
 ## Architecture notes
 
@@ -247,7 +337,7 @@ Before onboarding real customers, implement and review:
 
 1. Outbound destination registration and strict SSRF defenses (private/reserved IP ranges, DNS rebinding, redirect policy, metadata endpoints, port allowlists, response-size and timeout limits).
 2. Delivery creation for matching endpoint subscriptions, signed HTTP dispatch, concurrency and per-endpoint rate limits.
-3. Customer-visible delivery history/DLQ APIs, manual/batch replay, and replay audit trail (Step 1 persistence is implemented).
+3. Customer-visible delivery history/DLQ read APIs and batch replay (single-delivery manual replay with its audit trail is implemented, ADR-020).
 4. API-key creation/rotation/revocation management, organization membership, dashboard authentication, authorization, and audit logs.
 5. Secret encryption with KMS/envelope encryption (the migration reserves a ciphertext column for endpoint signing secrets).
 6. Payload retention/deletion policies, data export, privacy controls, backup/restore and disaster-recovery procedures.

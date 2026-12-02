@@ -6,6 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.SigningSecretService;
+import com.hookrelay.security.SigningSecretService.EncryptedSecret;
+import com.hookrelay.security.SigningSecretService.SecretBinding;
+import com.hookrelay.testsupport.crypto.LegacyFormatCipher;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -21,34 +25,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 @SpringBootTest
-@Testcontainers
-class EndpointServiceSigningSecretIntegrationTest {
+class EndpointServiceSigningSecretIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static final String TEST_API_KEY = "hr_live_testkey_signing_secret_integration_value";
 
-  @Container
-  static PostgreSQLContainer postgres =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:18.7-alpine"));
-
-  @DynamicPropertySource
-  static void configureProperties(DynamicPropertyRegistry registry) {
-    registry.add("test.context.marker", () -> "endpoint-signing-secret-integration");
-    registry.add("spring.datasource.url", postgres::getJdbcUrl);
-    registry.add("spring.datasource.username", postgres::getUsername);
-    registry.add("spring.datasource.password", postgres::getPassword);
-    registry.add("hookrelay.outbox.enabled", () -> "false");
-    registry.add(
-        "hookrelay.signing.encryption-key", () -> "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-    registry.add("hookrelay.signing.key-version", () -> "v1");
-  }
+  /** The test profile's synthetic key (application-test.yml), labelled v1. */
+  private static final String TEST_PROFILE_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
   @Autowired private JdbcTemplate jdbcTemplate;
   @Autowired private DataSource dataSource;
@@ -128,7 +112,7 @@ class EndpointServiceSigningSecretIntegrationTest {
 
     assertThat(result.endpoint().id()).isNotNull();
     assertThat(result.signingSecret()).startsWith("whsec_");
-    assertThat(result.signingSecret()).isNotEmpty();
+    assertThat(result.signingSecret()).matches("^whsec_[A-Za-z0-9+/]{43}=$");
   }
 
   @Test
@@ -167,10 +151,11 @@ class EndpointServiceSigningSecretIntegrationTest {
   @Test
   void givenPlaintext_whenEncryptDecryptThroughService_thenReturnsOriginal() {
     String plaintext = "whsec_integration_test_secret";
-    SigningSecretService.EncryptedSecret encrypted = signingSecretService.encrypt(plaintext);
+    SecretBinding binding = new SecretBinding(projectId, UUID.randomUUID());
+    EncryptedSecret encrypted = signingSecretService.encrypt(plaintext, binding);
 
-    String decrypted =
-        signingSecretService.decrypt(encrypted.ciphertext(), encrypted.nonce(), "v1");
+    String decrypted = signingSecretService.decrypt(encrypted, binding);
+    assertThat(encrypted.keyVersion()).isEqualTo("v1");
     assertThat(decrypted).isEqualTo(plaintext);
   }
 
@@ -202,5 +187,166 @@ class EndpointServiceSigningSecretIntegrationTest {
     assertThatThrownBy(
             () -> endpointService.getSigningSecret(result.endpoint().id(), otherProjectId))
         .isInstanceOf(EndpointNotFoundException.class);
+  }
+
+  // ==================== CIPHERTEXT BINDING TESTS ====================
+
+  /**
+   * Audit M-20: a database writer copies endpoint A's ciphertext, nonce and key version onto
+   * endpoint B of the same project. Without additional authenticated data B then decrypts to A's
+   * secret and signs for B with it; with the AAD binding the GCM tag check fails. Both rows are
+   * written by the current code, so they already carry the same format.
+   */
+  @Test
+  void givenCiphertextCopiedBetweenEndpoints_whenGetSigningSecret_thenFails() {
+    // Given
+    EndpointService.CreatedEndpointResult source =
+        endpointService.createEndpoint(projectId, "https://8.8.4.10/transplant-source", "A");
+    EndpointService.CreatedEndpointResult target =
+        endpointService.createEndpoint(projectId, "https://8.8.4.10/transplant-target", "B");
+    UUID sourceId = source.endpoint().id();
+    UUID targetId = target.endpoint().id();
+    assertThat(endpointService.getSigningSecret(targetId, projectId))
+        .isEqualTo(target.signingSecret());
+
+    // When
+    int copied =
+        jdbcTemplate.update(
+            """
+            UPDATE endpoints AS target
+            SET signing_secret_ciphertext = source.signing_secret_ciphertext,
+                signing_secret_nonce = source.signing_secret_nonce,
+                signing_secret_key_version = source.signing_secret_key_version
+            FROM endpoints AS source
+            WHERE target.id = ? AND target.project_id = ?
+              AND source.id = ? AND source.project_id = ?
+            """,
+            targetId,
+            projectId,
+            sourceId,
+            projectId);
+
+    // Then
+    assertThat(copied).isEqualTo(1);
+    assertThatThrownBy(() -> endpointService.getSigningSecret(targetId, projectId))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void givenCreatedEndpoint_whenRowInspected_thenFormatIsTwo() {
+    // Given
+    EndpointService.CreatedEndpointResult created =
+        endpointService.createEndpoint(projectId, "https://8.8.4.10/format", "Format");
+
+    // When
+    Integer format =
+        jdbcTemplate.queryForObject(
+            "SELECT signing_secret_format FROM endpoints WHERE id = ? AND project_id = ?",
+            Integer.class,
+            created.endpoint().id(),
+            projectId);
+
+    // Then
+    assertThat(format).isEqualTo(2);
+    WebhookEndpoint stored =
+        endpointRepository.findByIdAndProject(created.endpoint().id(), projectId).orElseThrow();
+    assertThat(stored.signingSecretFormat()).isEqualTo(2);
+    assertThat(created.endpoint().signingSecretFormat()).isEqualTo(2);
+    assertThat(
+            signingSecretService.decrypt(
+                storedSecret(stored), new SecretBinding(projectId, created.endpoint().id())))
+        .isEqualTo(created.signingSecret());
+  }
+
+  /** Rotation re-issues a legacy (pre-AAD) row as a bound format-2 ciphertext. */
+  @Test
+  void givenRotatedSecret_whenRowInspected_thenFormatIsTwoAndDecryptsWithBinding() {
+    // Given: an endpoint whose row still holds a legacy format-1 ciphertext
+    EndpointService.CreatedEndpointResult created =
+        endpointService.createEndpoint(projectId, "https://8.8.4.10/rotate-format", "Rotate");
+    UUID endpointId = created.endpoint().id();
+    EncryptedSecret legacy =
+        LegacyFormatCipher.encrypt(TEST_PROFILE_KEY, "v1", "whsec_legacy_before_rotation");
+    jdbcTemplate.update(
+        """
+        UPDATE endpoints SET signing_secret_ciphertext = ?, signing_secret_nonce = ?,
+          signing_secret_key_version = ?, signing_secret_format = ?
+        WHERE id = ? AND project_id = ?
+        """,
+        legacy.ciphertext(),
+        legacy.nonce(),
+        legacy.keyVersion(),
+        legacy.format(),
+        endpointId,
+        projectId);
+    assertThat(endpointService.getSigningSecret(endpointId, projectId))
+        .isEqualTo("whsec_legacy_before_rotation");
+
+    // When
+    EndpointService.RotateSecretResult rotated =
+        endpointService.rotateSigningSecret(endpointId, projectId);
+
+    // Then
+    WebhookEndpoint stored =
+        endpointRepository.findByIdAndProject(endpointId, projectId).orElseThrow();
+    assertThat(stored.signingSecretFormat()).isEqualTo(2);
+    assertThat(stored.keyVersion()).isEqualTo("v1");
+    assertThat(rotated.endpoint().signingSecretFormat()).isEqualTo(2);
+    assertThat(
+            signingSecretService.decrypt(
+                storedSecret(stored), new SecretBinding(projectId, endpointId)))
+        .isEqualTo(rotated.signingSecret());
+    assertThat(endpointService.getSigningSecret(endpointId, projectId))
+        .isEqualTo(rotated.signingSecret());
+    assertThatThrownBy(() ->
+            signingSecretService.decrypt(
+                storedSecret(stored), new SecretBinding(projectId, UUID.randomUUID())))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  /**
+   * A transplant that also relabels the copied ciphertext as legacy format 1 (to skip the AAD
+   * check) still fails: the ciphertext was authenticated with its source row's AAD.
+   */
+  @Test
+  void givenBoundCiphertextCopiedAsLegacyFormat_whenGetSigningSecret_thenFails() {
+    // Given
+    EndpointService.CreatedEndpointResult source =
+        endpointService.createEndpoint(projectId, "https://8.8.4.10/downgrade-source", "A");
+    EndpointService.CreatedEndpointResult target =
+        endpointService.createEndpoint(projectId, "https://8.8.4.10/downgrade-target", "B");
+
+    // When
+    int copied =
+        jdbcTemplate.update(
+            """
+            UPDATE endpoints AS target
+            SET signing_secret_ciphertext = source.signing_secret_ciphertext,
+                signing_secret_nonce = source.signing_secret_nonce,
+                signing_secret_key_version = source.signing_secret_key_version,
+                signing_secret_format = 1
+            FROM endpoints AS source
+            WHERE target.id = ? AND target.project_id = ?
+              AND source.id = ? AND source.project_id = ?
+            """,
+            target.endpoint().id(),
+            projectId,
+            source.endpoint().id(),
+            projectId);
+
+    // Then
+    assertThat(copied).isEqualTo(1);
+    assertThatThrownBy(() -> endpointService.getSigningSecret(target.endpoint().id(), projectId))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(endpointService.getSigningSecret(source.endpoint().id(), projectId))
+        .isEqualTo(source.signingSecret());
+  }
+
+  private static EncryptedSecret storedSecret(WebhookEndpoint endpoint) {
+    return new EncryptedSecret(
+        endpoint.signingSecretCiphertext(),
+        endpoint.nonce(),
+        endpoint.keyVersion(),
+        endpoint.signingSecretFormat());
   }
 }

@@ -1,5 +1,6 @@
 package com.hookrelay.endpoint.application;
 
+import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.api.SubscriptionResponse;
 import com.hookrelay.endpoint.domain.EndpointSubscription;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
@@ -87,8 +88,7 @@ public class EndpointSubscriptionService {
         .findByIdAndProject(endpointId, projectId)
         .orElseThrow(() -> new EndpointNotFoundException("Endpoint not found: " + endpointId));
 
-    if (page < 0 || size < 1 || size > 100)
-      throw new IllegalArgumentException("Invalid pagination");
+    if (page < 0 || size < 1 || size > 100) throw new InvalidRequestException("Invalid pagination");
     long offset = (long) page * size;
     return subscriptionRepository.findByEndpointIdAndProjectPaginated(
         endpointId, projectId, offset, size);
@@ -100,14 +100,14 @@ public class EndpointSubscriptionService {
 
   private void validateEventType(String eventType) {
     if (eventType == null || eventType.isBlank()) {
-      throw new IllegalArgumentException("eventType must not be blank");
+      throw new InvalidRequestException("eventType must not be blank");
     }
     if (eventType.length() > MAX_EVENT_TYPE_LENGTH) {
-      throw new IllegalArgumentException(
+      throw new InvalidRequestException(
           "eventType must not exceed " + MAX_EVENT_TYPE_LENGTH + " characters");
     }
     if (!eventType.matches(EVENT_TYPE_PATTERN)) {
-      throw new IllegalArgumentException(
+      throw new InvalidRequestException(
           "eventType must be lowercase and contain only letters, numbers, dots, underscores or hyphens");
     }
   }

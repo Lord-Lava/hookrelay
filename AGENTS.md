@@ -45,7 +45,7 @@ The project currently targets the following baseline. Treat it as the **approved
 | Spotless | 8.11.0 | Latest Gradle formatting plugin release on 2026-11-13. |
 | google-java-format | 2.0.0 | Latest formatter release compatible with Java 25 (1.37.0 threw InvocationTargetException on the Java 25 toolchain). |
 | OWASP Dependency-Check | 13.0.0 | Latest Gradle SCA plugin release on 2026-11-13. |
-| CycloneDX Gradle plugin | 3.5.1 | Latest plugin release on 2026-11-13. |
+| CycloneDX Gradle plugin | 3.6.1 | Pinned in `backend/gradle/libs.versions.toml`; `scripts/check-stack-versions.py` keeps this table in step with the build. |
 | PostgreSQL | 18.7 | Latest 18.x security/bugfix patch on 2026-11-13. |
 | RabbitMQ | 4.4.0 | Latest stable RabbitMQ release on 2026-11-13. |
 | Node.js (planned) | 26.13.0 LTS | Pin when the frontend is scaffolded. |
@@ -133,6 +133,7 @@ Rules:
 ### 3.4 General Java import hygiene
 
 - Do not use internal JDK packages (`sun.*`, `com.sun.*`, `jdk.internal.*`) or reflective access to JDK internals.
+  Exception: `com.sun.net.httpserver` (module `jdk.httpserver`, an exported and documented JDK API) is permitted in test code only, for example the loopback TLS receiver fixture. It must not be used in `src/main`.
 - Do not import classes from a library's internal/implementation packages when a public API exists.
 - Remove unused imports and avoid wildcard imports in production source.
 - Use import statements for classes from other packages; do not use fully-qualified class names in method signatures, field declarations, variable declarations, catch clauses, `instanceof` checks, or annotations. Import the class and use its simple name. Use fully-qualified names only when necessary to resolve ambiguity between same-named classes from different packages.
@@ -457,7 +458,7 @@ A production-oriented change is incomplete without tests that prove its behavior
 
 - **Unit tests:** deterministic business logic, retry calculations, signature canonicalization, validation, state transitions, idempotency fingerprints.
 - **Spring slice tests:** MVC/controller validation, error mapping, serialization, filters, and authentication boundaries.
-- **Integration tests:** PostgreSQL and RabbitMQ using Testcontainers or an equivalent isolated ephemeral environment. Do not use a developer's shared local services as a test dependency. Testcontainers containers must be declared as `@Container` static fields and cleaned up via `@AfterEach` or Testcontainers lifecycle management. Do not make tests depend on wall-clock sleeps; use bounded polling or Awaitility conditions.
+- **Integration tests:** PostgreSQL and RabbitMQ using Testcontainers or an equivalent isolated ephemeral environment. Do not use a developer's shared local services as a test dependency. Obtain containers from the shared singletons in `com.hookrelay.testsupport.containers.SharedContainers` (one PostgreSQL and one RabbitMQ container per test JVM, removed by Testcontainers' Ryuk at JVM exit) and isolate each Spring context or test with its own database, schema or virtual host; do not declare per-class `@Container` fields. Spring integration tests extend `AbstractHookRelayIntegrationTest`, which provides this isolation (see `docs/testing.md`). Do not make tests depend on wall-clock sleeps; use bounded polling or Awaitility conditions.
 - **Contract tests:** API request/response and OpenAPI alignment.
 - **Security tests:** tenant isolation, invalid/revoked keys, SSRF controls, payload limits, secret redaction, authorization failures.
 - **Failure tests:** broker unavailable, publisher timeout/negative confirm, process crash/lease expiry, database transient failure, duplicate messages, remote endpoint timeout, 429/5xx retries, permanent 4xx, malformed responses, and batch replay behavior.

@@ -1,9 +1,50 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.delivery.repository.DeliveryStore;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.time.Duration;
+import java.util.regex.Pattern;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-@ConfigurationProperties("hookrelay.delivery.dispatcher")
+/**
+ * Delivery dispatcher settings ({@code hookrelay.delivery.dispatcher.*}); a null or non-positive
+ * value takes the default shown. An unknown key under the prefix fails startup, so a removed
+ * setting cannot be left in place silently.
+ *
+ * <p>Per-endpoint concurrency is not configurable: the claim allows exactly one attempt in flight
+ * per endpoint fleet-wide (ADR-017). {@code max-concurrent-per-endpoint} and {@code
+ * rate-per-endpoint-per-second} were removed in remediation step R3.2. The unused {@code
+ * retry-base-seconds}, {@code retry-max-seconds} and {@code cycle-deadline} were removed in R4.1:
+ * the retry policy is {@code hookrelay.delivery.retry} ({@link RetryPolicyProperties}).
+ *
+ * @param enabled operator switch for outbound delivery (default {@code false})
+ * @param pollingInterval delay between two polls for due deliveries (default 250 ms)
+ * @param maxConcurrentClaims size of the delivery worker pool and the most attempts this instance
+ *     runs at once (default 16, at most 1000)
+ * @param leaseDuration lease of a claimed delivery (default 60 s). Startup fails unless it is at
+ *     least the attempt budget ({@code transport connect-timeout + handshake-timeout +
+ *     total-timeout + 5 s}, 21 s by default) plus the preparation margin (the larger of 5 s and 4 x
+ *     {@code spring.datasource.hikari.connection-timeout}, 8 s by default), 29 s with the defaults
+ *     ({@code DeliveryTimingInvariants}). An attempt starts only while at least the attempt budget
+ *     of its lease remains; otherwise the claim is handed back with {@code LEASE_BUDGET_EXHAUSTED},
+ *     due again 5 s later, without an attempt
+ * @param recoveryInterval delay between two lease-recovery ticks and between two horizon-expiry
+ *     ticks (default 5 s)
+ * @param maxConcurrentPerProject attempts one project may have in flight on this instance, and the
+ *     most deliveries of one project a single claim returns (default 4); approximate and per
+ *     instance
+ * @param ratePerProjectPerSecond attempt starts per project per second on this instance (default
+ *     20); approximate and per instance
+ * @param instanceId lease owner written to claimed rows, {@code [A-Za-z0-9._:-]{1,80}}; when blank
+ *     it defaults to {@code <hostname>-<pid>}, sanitized to that alphabet and length
+ * @param housekeepingBatchSize rows one lease-recovery, horizon-expiry or endpoint-reconciliation
+ *     statement processes (default 500, at most 1000); a tick runs batches until one is short
+ * @param maxBatchesPerTick most batches one housekeeping job runs per tick (default 20, at most
+ *     100), so a tick handles at most {@code housekeepingBatchSize x maxBatchesPerTick} rows per
+ *     job and the rest waits for the next tick
+ */
+@ConfigurationProperties(prefix = "hookrelay.delivery.dispatcher", ignoreUnknownFields = false)
 public record DeliveryDispatcherProperties(
     Boolean enabled,
     Duration pollingInterval,
@@ -11,12 +52,17 @@ public record DeliveryDispatcherProperties(
     Duration leaseDuration,
     Duration recoveryInterval,
     int maxConcurrentPerProject,
-    int maxConcurrentPerEndpoint,
     int ratePerProjectPerSecond,
-    int ratePerEndpointPerSecond,
-    int retryBaseSeconds,
-    int retryMaxSeconds,
-    Duration cycleDeadline) {
+    String instanceId,
+    int housekeepingBatchSize,
+    int maxBatchesPerTick) {
+
+  /** The alphabet and length {@code DeliveryStore.claim} accepts for a lease owner. */
+  static final Pattern INSTANCE_ID = Pattern.compile("[A-Za-z0-9._:-]{1,80}");
+
+  private static final int MAX_INSTANCE_ID_LENGTH = 80;
+
+  private static final int MAX_BATCHES_PER_TICK = 100;
 
   public DeliveryDispatcherProperties {
     enabled = enabled == null ? false : enabled;
@@ -25,12 +71,10 @@ public record DeliveryDispatcherProperties(
     leaseDuration = leaseDuration == null ? Duration.ofSeconds(60) : leaseDuration;
     recoveryInterval = recoveryInterval == null ? Duration.ofSeconds(5) : recoveryInterval;
     maxConcurrentPerProject = maxConcurrentPerProject <= 0 ? 4 : maxConcurrentPerProject;
-    maxConcurrentPerEndpoint = maxConcurrentPerEndpoint <= 0 ? 1 : maxConcurrentPerEndpoint;
     ratePerProjectPerSecond = ratePerProjectPerSecond <= 0 ? 20 : ratePerProjectPerSecond;
-    ratePerEndpointPerSecond = ratePerEndpointPerSecond <= 0 ? 5 : ratePerEndpointPerSecond;
-    retryBaseSeconds = retryBaseSeconds <= 0 ? 10 : retryBaseSeconds;
-    retryMaxSeconds = retryMaxSeconds <= 0 ? 3600 : retryMaxSeconds;
-    cycleDeadline = cycleDeadline == null ? Duration.ofHours(24) : cycleDeadline;
+    instanceId = instanceId == null || instanceId.isBlank() ? defaultInstanceId() : instanceId;
+    housekeepingBatchSize = housekeepingBatchSize <= 0 ? 500 : housekeepingBatchSize;
+    maxBatchesPerTick = maxBatchesPerTick <= 0 ? 20 : maxBatchesPerTick;
 
     if (pollingInterval.isNegative()
         || pollingInterval.isZero()
@@ -43,25 +87,52 @@ public record DeliveryDispatcherProperties(
     if (maxConcurrentClaims < 1
         || maxConcurrentClaims > 1000
         || maxConcurrentPerProject < 1
-        || maxConcurrentPerProject > 100
-        || maxConcurrentPerEndpoint < 1
-        || maxConcurrentPerEndpoint > 100) {
+        || maxConcurrentPerProject > 100) {
       throw new IllegalArgumentException("Invalid concurrency limits");
     }
-    if (ratePerProjectPerSecond < 1
-        || ratePerProjectPerSecond > 100000
-        || ratePerEndpointPerSecond < 1
-        || ratePerEndpointPerSecond > 100000) {
+    if (ratePerProjectPerSecond < 1 || ratePerProjectPerSecond > 100000) {
       throw new IllegalArgumentException("Invalid rate limits");
     }
-    if (retryBaseSeconds < 1
-        || retryBaseSeconds > 3600
-        || retryMaxSeconds < retryBaseSeconds
-        || retryMaxSeconds > 86400) {
-      throw new IllegalArgumentException("Invalid retry configuration");
+    if (housekeepingBatchSize > DeliveryStore.MAX_HOUSEKEEPING_BATCH
+        || maxBatchesPerTick > MAX_BATCHES_PER_TICK) {
+      throw new IllegalArgumentException(
+          "hookrelay.delivery.dispatcher.housekeeping-batch-size must be at most "
+              + DeliveryStore.MAX_HOUSEKEEPING_BATCH
+              + " and max-batches-per-tick at most "
+              + MAX_BATCHES_PER_TICK);
     }
-    if (cycleDeadline.isNegative() || cycleDeadline.isZero()) {
-      throw new IllegalArgumentException("Cycle deadline must be positive");
+    if (!INSTANCE_ID.matcher(instanceId).matches()) {
+      throw new IllegalArgumentException(
+          "hookrelay.delivery.dispatcher.instance-id must match [A-Za-z0-9._:-]{1,80}");
     }
+  }
+
+  /**
+   * {@code <hostname>-<pid>}: the host name from {@code HOSTNAME} (set in containers) or the local
+   * host lookup, with every character outside {@code [A-Za-z0-9._:-]} replaced by {@code -} and
+   * shortened so that the result fits 80 characters.
+   */
+  static String defaultInstanceId() {
+    String pidSuffix = "-" + ProcessHandle.current().pid();
+    String host = sanitize(hostName());
+    int room = MAX_INSTANCE_ID_LENGTH - pidSuffix.length();
+    return (host.length() > room ? host.substring(0, room) : host) + pidSuffix;
+  }
+
+  private static String hostName() {
+    String fromEnvironment = System.getenv("HOSTNAME");
+    if (fromEnvironment != null && !fromEnvironment.isBlank()) {
+      return fromEnvironment;
+    }
+    try {
+      return InetAddress.getLocalHost().getHostName();
+    } catch (UnknownHostException e) {
+      return "unknown-host";
+    }
+  }
+
+  private static String sanitize(String host) {
+    String sanitized = host.replaceAll("[^A-Za-z0-9._:-]", "-");
+    return sanitized.isEmpty() ? "unknown-host" : sanitized;
   }
 }

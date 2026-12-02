@@ -1,7 +1,8 @@
 package com.hookrelay.delivery.repository;
 
+import com.hookrelay.delivery.application.RetryPolicyProperties;
 import com.hookrelay.delivery.application.RetryScheduler;
-import java.time.Duration;
+import com.hookrelay.testsupport.containers.SharedContainers;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
@@ -10,29 +11,30 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Shared PostgreSQL test harness for delivery integration tests.
  *
  * <p>Centralises the DataSource/JdbcTemplate/TransactionTemplate/Flyway schema bootstrap, the
- * {@link DeliveryStore} construction, and the organisation/project/event seed data so the migration
+ * {@link DeliveryStore} construction (with the production retry policy, {@link
+ * RetryPolicyProperties#defaults()}), and the organisation/project/event seed data so the migration
  * target and seed schema are defined in one place instead of duplicated across test classes.
  * Subclasses supply endpoint-specific seeding and any mocks or helper services they need.
+ *
+ * <p>Runs on the JVM-wide shared PostgreSQL server; each test gets its own schema.
  */
-@Testcontainers
 public abstract class AbstractDeliveryIntegrationTest {
 
-  @Container static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine");
+  /** The JVM-wide shared PostgreSQL server (started on first use). */
+  protected static final PostgreSQLContainer postgres = SharedContainers.postgres();
 
   protected DriverManagerDataSource source;
   protected JdbcTemplate jdbc;
   protected TransactionTemplate tx;
   protected DeliveryStore deliveries;
   protected final RetryScheduler retryScheduler =
-      new RetryScheduler(10, 3600, Duration.ofHours(24));
+      new RetryScheduler(RetryPolicyProperties.defaults());
   protected String schema;
   protected UUID project;
   protected UUID endpoint;
@@ -53,7 +55,7 @@ public abstract class AbstractDeliveryIntegrationTest {
     jdbc = new JdbcTemplate(source);
     // Schema is generated locally, never derived from external input.
     jdbc.execute("CREATE SCHEMA " + schema);
-    migrate("11");
+    migrate("16");
     tx = new TransactionTemplate(new DataSourceTransactionManager(source));
     deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
     UUID org = UUID.randomUUID();

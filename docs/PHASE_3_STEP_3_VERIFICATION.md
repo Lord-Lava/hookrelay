@@ -32,6 +32,22 @@ The transport validates DNS at connection time and pins connections to validated
 - Reserved/transport headers rejected; only `webhook-id`, `webhook-timestamp`, `webhook-signature` allowed
 - TLS hostname/certificate verification failures treated as permanent security failures
 
+## Correction (2026-11-23)
+
+The TLS statements above did not hold until remediation step R1.2 (audit finding C-01 in
+`docs/PRODUCTION_READINESS_AUDIT.md`). The transport passed
+`HttpsURLConnection.getDefaultHostnameVerifier()` to HttpClient. That JDK fallback verifier
+rejects every host name, so every real HTTPS delivery failed as a permanent `TLS_FAILURE`. The
+tests listed below mocked `CloseableHttpClient` and never opened a TLS connection, so they did not
+catch it. The same step fixed the request target, which was rebuilt from the decoded path and
+query and therefore rewrote or rejected percent-encoded URLs (H-05).
+
+Since R1.2 the transport uses HttpClient's `DefaultHostnameVerifier` through
+`DefaultClientTlsStrategy`. SNI and certificate verification use the original hostname while the
+TCP connection stays pinned to the validated address. The TLS handshake has its own timeout
+(`handshake-timeout`, default 3 s). `SsrfSafeWebhookTransportTlsIntegrationTest` proves this over
+real TLS against a loopback receiver. A full documentation pass follows in step R7.4.
+
 ## Verification evidence
 
 Commands run from repository root unless noted.

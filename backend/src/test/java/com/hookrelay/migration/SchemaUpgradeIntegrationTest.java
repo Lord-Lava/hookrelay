@@ -1,25 +1,51 @@
 package com.hookrelay.migration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
+import com.hookrelay.testsupport.containers.IsolatedDatabase;
+import com.hookrelay.testsupport.containers.SharedContainers;
+import com.hookrelay.testsupport.time.Poll;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.springframework.transaction.support.TransactionTemplate;
 
-@Testcontainers
 class SchemaUpgradeIntegrationTest {
-  @Container static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine");
+
+  /** The highest migration version in db/migration. */
+  private static final int LATEST_VERSION = 16;
 
   @Test
   void upgradesV4WithoutLosingAuditHistoryOrEnablingUnsignedEndpoints() {
+    // A fresh database on the shared server: Flyway migrates its public schema from empty.
+    IsolatedDatabase database = SharedContainers.newDatabase("upgrade");
     var source =
-        new DriverManagerDataSource(
-            postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
     Flyway.configure().dataSource(source).target("4").load().migrate();
     var jdbc = new JdbcTemplate(source);
     UUID org = UUID.randomUUID(),
@@ -66,5 +92,758 @@ class SchemaUpgradeIntegrationTest {
             jdbc.queryForObject(
                 "SELECT COUNT(*) FROM outbox_messages WHERE project_id=?", Integer.class, project))
         .isZero();
+    // Rows written before AAD binding (remediation step R2.3) read as the legacy format.
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT signing_secret_format FROM endpoints WHERE id=? AND project_id=?",
+                Integer.class,
+                endpoint,
+                project))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void
+      givenV11SchemaWithEndpoints_whenMigratingToLatest_thenIndexesExistAndControlRowsBackfilled() {
+    // Given: a V11 database with three endpoints (one disabled, one soft-deleted) and no control
+    // rows
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev12");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("11").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    List<UUID> endpoints = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+    for (int index = 0; index < endpoints.size(); index++) {
+      jdbc.update(
+          """
+          INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+            signing_secret_key_version,enabled,deleted_at)
+          VALUES (?,?,?,'synthetic-ciphertext',?,'v1',?,?)
+          """,
+          endpoints.get(index),
+          project,
+          "https://8.8.8.8/upgrade-" + index,
+          new byte[12],
+          index != 1,
+          index == 2 ? Timestamp.from(Instant.now()) : null);
+    }
+    assertThat(
+            jdbc.queryForObject("SELECT count(*) FROM endpoint_dispatch_controls", Integer.class))
+        .isZero();
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: the five work indexes exist with their partial predicates
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'deliveries'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "idx_deliveries_due_global",
+            def ->
+                assertThat(def)
+                    .contains("(next_attempt_at, created_at, id)")
+                    .contains("'PENDING'")
+                    .contains("'RETRY_SCHEDULED'"))
+        .hasEntrySatisfying(
+            "idx_deliveries_endpoint_due",
+            def ->
+                assertThat(def)
+                    .contains("(endpoint_id, next_attempt_at, created_at, id)")
+                    .contains("'PENDING'")
+                    .contains("'RETRY_SCHEDULED'"))
+        .hasEntrySatisfying(
+            "idx_deliveries_lease_expiry",
+            def -> assertThat(def).contains("(lease_expires_at)").contains("'IN_PROGRESS'"))
+        .hasEntrySatisfying(
+            "idx_deliveries_cycle_deadline",
+            def ->
+                assertThat(def)
+                    .contains("(cycle_deadline)")
+                    .contains("'PENDING'")
+                    .contains("'RETRY_SCHEDULED'"))
+        .hasEntrySatisfying(
+            "idx_deliveries_endpoint_inflight",
+            def -> assertThat(def).contains("(endpoint_id)").contains("'IN_PROGRESS'"));
+    // Then: V11's project-leading indexes stay for the API
+    assertThat(indexes)
+        .containsKeys(
+            "idx_deliveries_due",
+            "idx_deliveries_expired_lease",
+            "idx_deliveries_history",
+            "idx_deliveries_endpoint_active");
+    // Then: every endpoint has exactly one control row
+    assertThat(
+            jdbc.queryForList(
+                "SELECT endpoint_id FROM endpoint_dispatch_controls WHERE project_id=?",
+                UUID.class,
+                project))
+        .containsExactlyInAnyOrderElementsOf(endpoints);
+    // Then: the project-wide control table is marked deprecated
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT obj_description('project_dispatch_controls'::regclass, 'pg_class')",
+                String.class))
+        .startsWith("Deprecated since remediation step R3.2");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
+  void givenV13SchemaWithDeliveryHistory_whenMigratingToLatest_thenReplayKeysScopedPerDelivery() {
+    // Given: a V13 database with two dead-lettered deliveries (cycle 0 each) and an API key
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev14");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("13").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    var transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    UUID apiKey = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
+        "INSERT INTO api_keys(id,project_id,name,key_prefix,key_hash) VALUES (?,?,'upgrade','upgradev14',?)",
+        apiKey,
+        project,
+        "b".repeat(64));
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+          signing_secret_key_version,enabled)
+        VALUES (?,?,'https://8.8.8.8/upgrade-v14','synthetic-ciphertext',?,'v1',true)
+        """,
+        endpoint,
+        project,
+        new byte[12]);
+    List<UUID> deliveries = List.of(UUID.randomUUID(), UUID.randomUUID());
+    for (UUID delivery : deliveries) {
+      UUID event = UUID.randomUUID();
+      jdbc.update(
+          "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint) VALUES (?,?,'upgrade.created','{}',?)",
+          event,
+          project,
+          "a".repeat(64));
+      // The delivery and its cycle 0 commit together (deferred fk_delivery_current_cycle)
+      transactions.executeWithoutResult(status -> {
+        jdbc.update(
+            """
+            INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+              attempt_count,cycle_number,cycle_attempt_count,cycle_started_at,cycle_deadline,
+              policy_version,max_attempts,terminal_at,last_error_code)
+            VALUES (?,?,?,?,'https://8.8.8.8/upgrade-v14','DEAD_LETTERED',0,0,0,
+              now() - interval '2 hours', now() - interval '1 hour','v2',8,
+              now() - interval '1 hour','RETRY_HORIZON_EXPIRED')
+            """,
+            delivery,
+            project,
+            event,
+            endpoint);
+        jdbc.update(
+            """
+            INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+              policy_version,max_attempts,terminal_status,terminal_at)
+            VALUES (?,?,0,now() - interval '2 hours',now() - interval '1 hour','v2',8,
+              'DEAD_LETTERED',now() - interval '1 hour')
+            """,
+            project,
+            delivery);
+      });
+    }
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: the project-wide key index is replaced by the per-delivery one; history is intact
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'delivery_cycles'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    assertThat(indexes).doesNotContainKey("uq_delivery_cycle_replay");
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "uq_delivery_cycle_replay_key",
+            def ->
+                assertThat(def)
+                    .startsWith("CREATE UNIQUE INDEX")
+                    .contains("(project_id, delivery_id, replay_key)")
+                    .endsWith("WHERE (replay_key IS NOT NULL)"));
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM delivery_cycles", Integer.class))
+        .isEqualTo(2);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT to_regclass('delivery_replay_audit_events') IS NOT NULL"
+                    + " AND to_regclass('project_replay_limits') IS NOT NULL",
+                Boolean.class))
+        .isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+    // Then: one key may open a cycle on each delivery, but only one cycle per delivery
+    String replayCycle =
+        """
+        INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+          policy_version,max_attempts,replay_key,replay_fingerprint,actor_api_key_id,reason)
+        VALUES (?,?,?,now(),now() + interval '1 hour','v2',8,'shared-key',?,?,'manual-replay')
+        """;
+    for (UUID delivery : deliveries) {
+      assertThat(jdbc.update(replayCycle, project, delivery, 1, "c".repeat(64), apiKey))
+          .isEqualTo(1);
+    }
+    assertThatThrownBy(() ->
+            jdbc.update(replayCycle, project, deliveries.getFirst(), 2, "c".repeat(64), apiKey))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("uq_delivery_cycle_replay_key");
+  }
+
+  @Test
+  void
+      givenV14SchemaWithQueuedDelivery_whenMigratingToLatest_thenDestinationLimitIs2048AndEndpointEditIndexExists() {
+    // Given: a V14 database with a queued delivery whose destination has the old 2,000-byte maximum
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev15");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("14").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    var transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    UUID event = UUID.randomUUID();
+    UUID delivery = UUID.randomUUID();
+    String prefix = "https://8.8.8.8/";
+    String oldMaximum = prefix + "a".repeat(2000 - prefix.length());
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+          signing_secret_key_version,enabled)
+        VALUES (?,?,?,'synthetic-ciphertext',?,'v1',true)
+        """,
+        endpoint,
+        project,
+        oldMaximum,
+        new byte[12]);
+    jdbc.update(
+        "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint) VALUES (?,?,'upgrade.created','{}',?)",
+        event,
+        project,
+        "a".repeat(64));
+    transactions.executeWithoutResult(status -> {
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+            cycle_deadline,policy_version,max_attempts)
+          VALUES (?,?,?,?,?,'PENDING',0,now(),0,0,now(),now() + interval '1 hour','v2',8)
+          """,
+          delivery,
+          project,
+          event,
+          endpoint,
+          oldMaximum);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts)
+          VALUES (?,?,0,now(),now() + interval '1 hour','v2',8)
+          """,
+          project,
+          delivery);
+    });
+    String update = "UPDATE deliveries SET destination_url=? WHERE project_id=? AND id=?";
+    assertThatThrownBy(() ->
+            jdbc.update(update, prefix + "a".repeat(2001 - prefix.length()), project, delivery))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    Instant beforeMigration =
+        jdbc.queryForObject("SELECT clock_timestamp()", Timestamp.class).toInstant();
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: the existing row is intact, the CHECK is validated and admits 2,048 bytes but not 2,049
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT destination_url FROM deliveries WHERE project_id=? AND id=?",
+                String.class,
+                project,
+                delivery))
+        .isEqualTo(oldMaximum);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT convalidated FROM pg_constraint
+                WHERE conrelid = 'deliveries'::regclass AND conname = 'ck_delivery_destination'
+                """,
+                Boolean.class))
+        .isTrue();
+    assertThat(jdbc.update(update, prefix + "a".repeat(2048 - prefix.length()), project, delivery))
+        .isEqualTo(1);
+    assertThatThrownBy(() ->
+            jdbc.update(update, prefix + "a".repeat(2049 - prefix.length()), project, delivery))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_delivery_destination");
+    assertThatThrownBy(() -> jdbc.update(update, "http://8.8.8.8/plain", project, delivery))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_delivery_destination");
+    // Then: the CHECK has exactly the definition the migration's guard compares against
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                WHERE conrelid = 'deliveries'::regclass AND conname = 'ck_delivery_destination'
+                """,
+                String.class))
+        .isEqualTo(V15_DESTINATION_CHECK);
+    // Then: the existing endpoint got the migration's time as its URL-change time, without a
+    // rewrite
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT url_changed_at >= ? FROM endpoints WHERE id = ?",
+                Boolean.class,
+                Timestamp.from(beforeMigration),
+                endpoint))
+        .isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT format_type(atttypid, atttypmod) || ' notnull=' || attnotnull
+                  || ' missing=' || atthasmissing
+                FROM pg_attribute WHERE attrelid = 'endpoints'::regclass AND attname = 'url_changed_at'
+                """,
+                String.class))
+        .isEqualTo("timestamp with time zone notnull=true missing=true");
+    // Then: the reconciliation index exists, is valid and covers nondeleted endpoints only
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT pg_get_indexdef(i.indexrelid) || ' valid=' || i.indisvalid
+                FROM pg_index i WHERE i.indexrelid = 'idx_endpoints_url_changed_at'::regclass
+                """,
+                String.class))
+        .contains("USING btree (url_changed_at)")
+        .contains("WHERE (deleted_at IS NULL)")
+        .endsWith("valid=true");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
+  void givenV14SchemaWithProcedureAppliedOutOfBand_whenMigratingToLatest_thenNothingRebuilt() {
+    // Given: a V14 database on which an operator ran the populated-table procedure of the deploy
+    // runbook, section C (column, concurrent index build, NOT VALID constraint swap, VALIDATE)
+    JdbcTemplate jdbc = v14Database("upgradev15oob");
+    runOutOfBandProcedure(jdbc, true);
+    MigratedObjects before = migratedObjects(jdbc);
+
+    // When
+    Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
+
+    // Then: V15 recognised the validated CHECK and V16 the column and the index by their full
+    // definitions, and they rebuilt none of them
+    assertThat(migratedObjects(jdbc)).isEqualTo(before);
+    assertThat(before.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
+  void givenV15ConstraintSwappedButNotValidated_whenMigratingToLatest_thenOnlyValidated() {
+    // Given: the operator stopped after the NOT VALID swap (procedure step 3 not run)
+    JdbcTemplate jdbc = v14Database("v15notvalid");
+    runOutOfBandProcedure(jdbc, false);
+    MigratedObjects before = migratedObjects(jdbc);
+    assertThat(before.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK + " NOT VALID");
+
+    // When
+    Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
+
+    // Then: the same constraint, now validated
+    MigratedObjects after = migratedObjects(jdbc);
+    assertThat(after.constraintOid()).isEqualTo(before.constraintOid());
+    assertThat(after.constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+  }
+
+  @Test
+  void
+      givenHandMadeDestinationCheckWithoutHttpsRule_whenMigratingToLatest_thenReplacedByFullCheck() {
+    // Given: a validated 2,048-byte CHECK that lacks the https:// prefix rule (PR #26 review,
+    // issue 4: a substring match on the length predicate accepted it)
+    JdbcTemplate jdbc = v14Database("v15handmade");
+    jdbc.execute(
+        """
+        ALTER TABLE deliveries
+            DROP CONSTRAINT ck_delivery_destination,
+            ADD CONSTRAINT ck_delivery_destination
+                CHECK (octet_length(destination_url) BETWEEN 9 AND 2048)
+        """);
+
+    // When
+    Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
+
+    // Then: the full V15 definition is in place, so a non-https destination is refused again
+    assertThat(migratedObjects(jdbc).constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/hook");
+    assertThatThrownBy(() ->
+            jdbc.update(
+                "UPDATE deliveries SET destination_url='http://8.8.8.8/plain' WHERE project_id=? AND id=?",
+                queued.project(),
+                queued.delivery()))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_delivery_destination");
+  }
+
+  @Test
+  void
+      givenIndexOfTheV16NameWithAnotherDefinition_whenMigratingToLatest_thenV16FailsNamingTheRunbook() {
+    // Given: an index named like V16's on the wrong column
+    JdbcTemplate jdbc = v14Database("v16badindex");
+    jdbc.execute(
+        "CREATE INDEX idx_endpoints_url_changed_at ON endpoints (updated_at) WHERE deleted_at IS NULL");
+
+    // When / Then: the migration stops instead of keeping or silently rebuilding it
+    assertThatThrownBy(() -> Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate())
+        .hasMessageContaining(
+            "idx_endpoints_url_changed_at exists but is invalid or not the V16 index")
+        .hasMessageContaining("deploy-rollback-rollforward.md, section C");
+    // Then: V15 committed on its own; only V16 was rolled back
+    assertThat(latestVersion(jdbc)).isEqualTo(15);
+    assertThat(migratedObjects(jdbc).constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+  }
+
+  @Test
+  void givenUrlChangedAtColumnOfAnotherType_whenMigratingToLatest_thenV16FailsNamingTheRunbook() {
+    // Given: a column named like V16's but nullable and without the default
+    JdbcTemplate jdbc = v14Database("v16badcolumn");
+    jdbc.execute("ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ");
+
+    // When / Then
+    assertThatThrownBy(() -> Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate())
+        .hasMessageContaining("endpoints.url_changed_at exists but is not TIMESTAMPTZ NOT NULL")
+        .hasMessageContaining("deploy-rollback-rollforward.md, section C");
+    // Then: V15 committed on its own; only V16 was rolled back
+    assertThat(latestVersion(jdbc)).isEqualTo(15);
+    assertThat(migratedObjects(jdbc).constraintDefinition()).isEqualTo(V15_DESTINATION_CHECK);
+  }
+
+  // ==================== ROLLING DEPLOYMENT LOCK TESTS ====================
+
+  /**
+   * The two ways a transaction of the previous build touches both tables that the V14 to latest
+   * migrations lock. A worker starting an attempt locks its delivery row and then reads the
+   * endpoint ({@code DeliveryStore.startAttempt}: {@code lockDelivery}, then {@code
+   * endpointActive}); a replay share-locks the endpoint row and then locks the delivery row. The
+   * orders are opposite, so no single migration transaction may lock both tables (PR #26 review 2,
+   * issue 1).
+   */
+  private enum PreviousBuildTransaction {
+    START_ATTEMPT(
+        new TableAccess("SELECT id FROM deliveries WHERE project_id=? AND id=? FOR UPDATE", false),
+        new TableAccess(
+            "SELECT 1 FROM endpoints WHERE project_id=? AND id=? AND enabled AND deleted_at IS NULL",
+            true)),
+    REPLAY(
+        new TableAccess("SELECT id FROM endpoints WHERE project_id=? AND id=? FOR SHARE", true),
+        new TableAccess("SELECT id FROM deliveries WHERE project_id=? AND id=? FOR UPDATE", false));
+
+    private final TableAccess first;
+    private final TableAccess second;
+
+    PreviousBuildTransaction(TableAccess first, TableAccess second) {
+      this.first = first;
+      this.second = second;
+    }
+  }
+
+  /** One statement of {@link PreviousBuildTransaction}, keyed by project and row id. */
+  private record TableAccess(String sql, boolean endpointRow) {
+
+    /** Runs the statement on {@code connection}; returns whether it found the row. */
+    boolean run(Connection connection, QueuedDelivery queued) throws SQLException {
+      try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        statement.setObject(1, queued.project());
+        statement.setObject(2, endpointRow ? queued.endpoint() : queued.delivery());
+        try (ResultSet rows = statement.executeQuery()) {
+          return rows.next();
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(PreviousBuildTransaction.class)
+  void
+      givenPreviousBuildTransactionHoldingItsFirstTable_whenMigratingFromV14_thenBothCommitWithoutDeadlock(
+          PreviousBuildTransaction previous) throws Exception {
+    // Given: a V14 database with a queued delivery, and an open transaction of the previous build
+    // that holds the first of its two tables
+    JdbcTemplate jdbc = v14Database("rolling" + previous.ordinal());
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/rolling");
+    DataSource source = jdbc.getDataSource();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    try (Connection worker = source.getConnection()) {
+      worker.setAutoCommit(false);
+      int workerPid = backendPid(worker);
+      assertThat(previous.first.run(worker, queued)).isTrue();
+
+      // When: the migrations start and wait for that transaction, which then touches its second
+      // table and commits
+      migration = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      Poll.until(
+          Duration.ofSeconds(30),
+          "a migration waiting for the previous build's transaction",
+          () -> blockedBy(jdbc, workerPid));
+      Future<MigrateResult> running = migration;
+
+      // Then: neither side is chosen as a deadlock victim; both commit
+      assertThatCode(
+              () -> {
+                assertThat(previous.second.run(worker, queued)).isTrue();
+                worker.commit();
+              })
+          .as("the previous build's transaction commits")
+          .doesNotThrowAnyException();
+      assertThatCode(() -> running.get(60, TimeUnit.SECONDS))
+          .as("the migrations commit")
+          .doesNotThrowAnyException();
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+  }
+
+  private static int backendPid(Connection connection) throws SQLException {
+    try (PreparedStatement statement = connection.prepareStatement("SELECT pg_backend_pid()");
+        ResultSet rows = statement.executeQuery()) {
+      rows.next();
+      return rows.getInt(1);
+    }
+  }
+
+  /** Whether any backend waits for a lock that the backend {@code pid} holds. */
+  private static boolean blockedBy(JdbcTemplate jdbc, int pid) {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY (pg_blocking_pids(pid)))",
+            Boolean.class,
+            pid));
+  }
+
+  /**
+   * The definition of {@code ck_delivery_destination} after V15, as PostgreSQL 18 renders it; V15
+   * compares the existing constraint against exactly this text.
+   */
+  private static final String V15_DESTINATION_CHECK =
+      "CHECK (((destination_url ~~ 'https://%'::text) AND ((octet_length(destination_url) >= 9)"
+          + " AND (octet_length(destination_url) <= 2048))))";
+
+  /**
+   * The catalog identity of the objects V15 (the CHECK) and V16 (the column and the index) create,
+   * to prove that a run rebuilt none of them.
+   */
+  private record MigratedObjects(
+      String constraintOid, String constraintDefinition, String indexOid, int columnNumber) {}
+
+  private static MigratedObjects migratedObjects(JdbcTemplate jdbc) {
+    return jdbc.queryForObject(
+        """
+        SELECT c.oid::text AS constraint_oid, pg_get_constraintdef(c.oid) AS definition,
+          to_regclass('idx_endpoints_url_changed_at')::oid::text AS index_oid,
+          (SELECT attnum FROM pg_attribute
+           WHERE attrelid = 'endpoints'::regclass AND attname = 'url_changed_at') AS column_number
+        FROM pg_constraint c
+        WHERE c.conrelid = 'deliveries'::regclass AND c.conname = 'ck_delivery_destination'
+        """,
+        (rs, row) ->
+            new MigratedObjects(
+                rs.getString("constraint_oid"),
+                rs.getString("definition"),
+                rs.getString("index_oid"),
+                rs.getInt("column_number")));
+  }
+
+  /**
+   * The populated-table procedure of docs/runbooks/deploy-rollback-rollforward.md, section C, as an
+   * operator runs it before the migration; {@code validate} runs its last step.
+   */
+  private static void runOutOfBandProcedure(JdbcTemplate jdbc, boolean validate) {
+    jdbc.execute(
+        "ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ NOT NULL DEFAULT now()");
+    jdbc.execute(
+        "CREATE INDEX CONCURRENTLY idx_endpoints_url_changed_at ON endpoints (url_changed_at)"
+            + " WHERE deleted_at IS NULL");
+    jdbc.execute(
+        """
+        ALTER TABLE deliveries
+            DROP CONSTRAINT ck_delivery_destination,
+            ADD CONSTRAINT ck_delivery_destination CHECK (destination_url LIKE 'https://%'
+                AND octet_length(destination_url) BETWEEN 9 AND 2048) NOT VALID
+        """);
+    if (validate) {
+      jdbc.execute("ALTER TABLE deliveries VALIDATE CONSTRAINT ck_delivery_destination");
+    }
+  }
+
+  /** A fresh database migrated to V14. */
+  private static JdbcTemplate v14Database(String name) {
+    IsolatedDatabase database = SharedContainers.newDatabase(name);
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("14").load().migrate();
+    return new JdbcTemplate(source);
+  }
+
+  private static int latestVersion(JdbcTemplate jdbc) {
+    return jdbc.queryForObject(
+        "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class);
+  }
+
+  /**
+   * Seeds an organization, project, endpoint, event and one queued delivery (with its cycle) to
+   * {@code destination}.
+   */
+  private static QueuedDelivery seedQueuedDelivery(JdbcTemplate jdbc, String destination) {
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    UUID event = UUID.randomUUID();
+    UUID delivery = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+          signing_secret_key_version,enabled)
+        VALUES (?,?,?,'synthetic-ciphertext',?,'v1',true)
+        """,
+        endpoint,
+        project,
+        destination,
+        new byte[12]);
+    jdbc.update(
+        "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint) VALUES (?,?,'upgrade.created','{}',?)",
+        event,
+        project,
+        "a".repeat(64));
+    new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+        .executeWithoutResult(status -> {
+          jdbc.update(
+              """
+              INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+                attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+                cycle_deadline,policy_version,max_attempts)
+              VALUES (?,?,?,?,?,'PENDING',0,now(),0,0,now(),now() + interval '1 hour','v2',8)
+              """,
+              delivery,
+              project,
+              event,
+              endpoint,
+              destination);
+          jdbc.update(
+              """
+              INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+                policy_version,max_attempts)
+              VALUES (?,?,0,now(),now() + interval '1 hour','v2',8)
+              """,
+              project,
+              delivery);
+        });
+    return new QueuedDelivery(project, endpoint, delivery);
+  }
+
+  /** The ids of a delivery seeded by {@link #seedQueuedDelivery}. */
+  private record QueuedDelivery(UUID project, UUID endpoint, UUID delivery) {}
+
+  @Test
+  void givenLatestSchema_whenSigningSecretFormatWritten_thenDefaultsToOneAndOnlyAcceptsOneOrTwo() {
+    // Given: an endpoint inserted without naming the format column
+    IsolatedDatabase database = SharedContainers.newDatabase("format");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'format')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'format','development')",
+        project,
+        org);
+    jdbc.update(
+        "INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,enabled) VALUES (?,?,'https://8.8.8.8/format','',false)",
+        endpoint,
+        project);
+    String select = "SELECT signing_secret_format FROM endpoints WHERE id=? AND project_id=?";
+
+    // When
+    Integer defaulted = jdbc.queryForObject(select, Integer.class, endpoint, project);
+    int toBound =
+        jdbc.update(
+            "UPDATE endpoints SET signing_secret_format = 2 WHERE id=? AND project_id=?",
+            endpoint,
+            project);
+
+    // Then
+    assertThat(defaulted).isEqualTo(1);
+    assertThat(toBound).isEqualTo(1);
+    assertThat(jdbc.queryForObject(select, Integer.class, endpoint, project)).isEqualTo(2);
+    for (int unsupported : new int[] {0, 3}) {
+      assertThatThrownBy(() ->
+              jdbc.update(
+                  "UPDATE endpoints SET signing_secret_format = ? WHERE id=? AND project_id=?",
+                  unsupported,
+                  endpoint,
+                  project))
+          .isInstanceOf(DataIntegrityViolationException.class)
+          .hasMessageContaining("ck_endpoint_signing_secret_format");
+    }
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT col_description('endpoints'::regclass, attnum) FROM pg_attribute
+                WHERE attrelid = 'endpoints'::regclass AND attname = 'signing_secret_format'
+                """,
+                String.class))
+        .isEqualTo(
+            "1 = AES-256-GCM, no AAD (legacy); 2 = AES-256-GCM with AAD bound to (project_id,"
+                + " endpoint_id)");
   }
 }

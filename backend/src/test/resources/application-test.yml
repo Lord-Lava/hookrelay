@@ -1,0 +1,38 @@
+# Test profile: static, infrastructure-independent defaults shared by every Spring integration test.
+# Activated by @ActiveProfiles("test") on AbstractHookRelayIntegrationTest. This file lives in the
+# test source set only and is never packaged into the boot jar. Container- and run-derived values
+# (JDBC URL, broker host/port/virtual host, truststore path, flavour flags) are registered by the
+# base classes' @DynamicPropertySource methods instead. See docs/testing.md.
+spring:
+  datasource:
+    hikari:
+      # Every test context uses its own database on ONE shared PostgreSQL server
+      # (max_connections 100). Contexts close after each class (@DirtiesContext AFTER_CLASS) and
+      # keep one idle connection, so the shared server stays within its connection budget.
+      # The maximum is the largest connection budget of a test context (ConnectionBudgetValidator):
+      # dispatcher, fan-out and outbox enabled = 4 scheduler + 2 fan-out + min(16, 8) workers
+      # + 4 web floor = 18. Ruling X-22 approved 6/1; R3.4's startup budget check raised the
+      # maximum (application.yml: 24/2). Hikari opens connections beyond the idle one only on demand.
+      maximum-pool-size: 18
+      minimum-idle: 1
+
+hookrelay:
+  signing:
+    # TEST-ONLY synthetic AES-256-GCM key (32 zero bytes, base64). It protects nothing and must
+    # never be used outside tests; production keys come from SIGNING_ENCRYPTION_KEY.
+    encryption-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    key-version: v1
+  outbox:
+    # Tests that need the publisher enable it per class and invoke it directly.
+    enabled: false
+    scheduling-enabled: false
+  fanout:
+    enabled: false
+    accept-events-from: 2000-01-01T00:00:00Z
+  delivery:
+    dispatcher:
+      enabled: false
+
+logging:
+  level:
+    com.hookrelay: INFO

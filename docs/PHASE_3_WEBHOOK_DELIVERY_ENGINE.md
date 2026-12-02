@@ -547,14 +547,15 @@ Automatically recover from temporary endpoint failures and preserve permanently 
 | HTTP 408                           | Retry                                        |
 | HTTP 429                           | Retry; bounded `Retry-After` honored         |
 | HTTP 5xx                           | Retry                                        |
-| Connection timeout/network failure | Retry                                        |
+| Connect, TLS handshake, read or connection-pool timeout | Retry (`TIMEOUT`)       |
+| Other network failure              | Retry (`TRANSPORT_FAILURE`)                  |
 | SSRF policy violation              | Permanent failure (`SSRF_REJECTED`)          |
 | DNS lookup timeout                 | Retry (`DNS_TIMEOUT`)                        |
 | DNS lookup interrupted             | Retry (`DNS_INTERRUPTED`)                    |
 | DNS executor capacity unavailable  | Retry (`DNS_CAPACITY_UNAVAILABLE`)            |
-| DNS failure without a retry cause  | Permanent failure (`DNS_FAILURE`)           |
-| Peer EOF during TLS handshake      | Retry (`TRANSPORT_FAILURE`)                  |
-| Other TLS failure (including trust or hostname) | Permanent failure (`TLS_FAILURE`) |
+| Any other DNS failure              | Retry (`DNS_FAILURE`)                        |
+| Peer EOF or reset during TLS handshake, or TLS I/O error after it | Retry (`TRANSPORT_FAILURE`) |
+| Untrusted certificate, hostname mismatch, or handshake alert | Permanent failure (`TLS_FAILURE`) |
 | Most other HTTP 4xx                | Permanent failure                            |
 | HTTP 3xx                           | Do not follow; treat as permanent failure    |
 | Max attempts exhausted             | Dead-letter (`DEAD_LETTERED`)                |
@@ -570,8 +571,8 @@ Use the selected 8-attempt/24-hour cycle budget, equal jitter with a 10-second b
 
 <!-- coderabbit-ai-generated-section:v1:99458b16dd5d71c5a42f7d3e8d4cabb64823875727b3ce5bfe3b89a874eb2feb -->
 
-- `RetryScheduler` computes exponential backoff with equal jitter (`[cap/2, cap]`), clamps Retry-After to `maxSeconds`, combines via `max(jittered, retryAfter)`, and is overflow-safe for large attempt numbers. The jitter source is injectable for deterministic tests.
-- `DeliveryWorker` retries DNS lookup timeouts, DNS executor rejections, interrupted DNS lookups, and peer EOF during TLS handshakes. DNS failures without a recognized retryable cause, SSRF rejections, and TLS verification failures are permanent. The worker measures failed sends with a monotonic clock and clamps Retry-After hints before converting them to `int`.
+- `RetryScheduler` computed exponential backoff with equal jitter (`[cap/2, cap]`), clamped Retry-After to `maxSeconds`, combined via `max(jittered, retryAfter)`, and was overflow-safe for large attempt numbers; remediation step R4.1 replaced it with the explicit schedule of retry policy v2 (ADR-018, [`PHASE_3_DELIVERY_ENGINE.md`](PHASE_3_DELIVERY_ENGINE.md) section 4). The jitter source is injectable for deterministic tests.
+- `DeliveryWorker` applies the transport's classification (`TransportException.classify`): every DNS failure (`DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`, `DNS_CAPACITY_UNAVAILABLE`), connect/handshake/read timeouts (`TIMEOUT`), and other network or post-handshake TLS I/O failures (`TRANSPORT_FAILURE`) are retried. SSRF rejections (`SSRF_REJECTED`) and TLS certificate, hostname or handshake-alert failures (`TLS_FAILURE`) are permanent. The worker measures failed sends with a monotonic clock and clamps Retry-After hints before converting them to `int`.
 - `DeliveryStore` persists `next_attempt_at`, `last_error_code`, `terminal_at`, and attempt history atomically. Dead-lettered deliveries (`DEAD_LETTERED`) are excluded from `listDue` and `claim`, never automatically retried, and are idempotent under concurrent terminalization.
 - Crash/restart recovery uses `recoverExpired` (fenced lease expiry) and `expireHorizon` (cycle deadline exceeded → `DEAD_LETTERED`).
 - Customer-visible DLQ = PostgreSQL rows in `DEAD_LETTERED` plus attempt/cycle history, independent of RabbitMQ's broker-level DLQ.
@@ -1015,10 +1016,9 @@ means a new event each time. A committed 202 contains `eventId`, `createdAt`,
 It does not mean fan-out or HTTPS delivery happened.
 
 Current payload limit is 262,144 serialized UTF-8 bytes; whole request limit is
-270,336 bytes. Oversize serialized data currently throws `IllegalArgumentException`
-(400), although OpenAPI's shared 413 response includes it. Text-value NUL checking
-exists, but JSON field-name NUL handling also needs coverage. These are contract/input
-follow-ups, not functional changes in this plan.
+270,336 bytes. Remediation step R2.4 made oversize serialized data return 413, as
+OpenAPI's shared 413 response documents, and extended the NUL check to object keys at
+every depth (400).
 
 Endpoints support create/list/get/PATCH/delete, enable/disable and rotate-secret;
 subscriptions support GET list and idempotent PUT/DELETE by exact event type.
@@ -1031,8 +1031,8 @@ endpoint row. DNS checks precede write transactions. Deletion only sets endpoint
 `deleted_at`; it does not delete subscription rows, clear secrets or cancel work.
 Queries hide subscriptions through their deleted parent. URL identity preserves
 path/query case and escaped bytes, normalizes scheme/host/default port/empty path,
-and currently also enforces a 2,000-byte canonical URL cap beyond the DTO's
-2,048-character limit. OpenAPI does not yet describe that byte cap.
+and enforces one URL length rule: at most 2,048 UTF-8 bytes in canonical form, with the
+DTO's 2,048-character limit as a pre-check (remediation step R2.4; OpenAPI states the rule).
 
 ### 2.3 Database after V1–V7
 
@@ -1385,11 +1385,17 @@ executor rejection's `RejectedExecutionException` in the `UnknownHostException`
 cause chain, along with `InterruptedException` when the waiting caller is interrupted.
 The transport classifies those failures as retryable. A plain platform
 lookup failure does not reliably distinguish a transient DNS error from an
-unknown host; without a recognized retryable cause it is terminal (`DNS_FAILURE`).
+unknown host, so it is retryable too (`DNS_FAILURE`); a name that no longer
+resolves is dead-lettered when the retry budget runs out.
 The worker starts the attempt before the transport resolves DNS, so these
 retryable DNS failures consume an attempt.
 
 <!-- /coderabbit-ai-generated:v1 -->
+
+> Superseded by retry policy v2 (remediation step R4.1, ADR-018): the delays follow the explicit
+> schedule `hookrelay.delivery.retry.schedule` (default `10s,1m,5m,30m,2h,5h,10h`, +/-50 %
+> jitter, clamped to `cycle_deadline - 60 s`, Retry-After honoured up to 1 h). The current
+> policy is in [`PHASE_3_DELIVERY_ENGINE.md`](PHASE_3_DELIVERY_ENGINE.md) section 4.
 
 After failed attempt number `n` within its cycle, compute
 `cap=min(3600s,10s*2^(n-1))` and equal-jitter delay uniformly from `[cap/2,cap]`.

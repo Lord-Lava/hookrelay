@@ -1,150 +1,435 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.delivery.domain.Delivery;
-import com.hookrelay.delivery.domain.DeliveryStatus;
+import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.repository.DeliveryStore;
-import java.time.Instant;
+import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.IntUnaryOperator;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.context.LifecycleProperties;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+/**
+ * Claims due deliveries and hands them to the bounded delivery worker pool (ADR-017).
+ *
+ * <p>Execution model (audit H-03). Each {@code @Scheduled} loop has its own scheduler thread
+ * ({@code spring.task.scheduling.pool.size}), and no loop performs HTTP: {@link #pollAndDispatch}
+ * reserves the free workers ({@code free = min(maxConcurrentClaims, workers - inFlight)}), claims
+ * at most that many rows in one fair set-based claim ({@link DeliveryStore#claimBatch}), returns
+ * the reservations it did not use and submits each claimed delivery to the worker pool. When every
+ * worker is busy the poller claims nothing, so due work waits in PostgreSQL, not in memory.
+ *
+ * <p>Fairness and admission (audits H-09, M-12, M-30). The claim takes the head delivery of each
+ * endpoint, at most one in flight per endpoint fleet-wide, at most {@code maxConcurrentPerProject}
+ * per project per claim, oldest first. Projects that {@link DispatchControlService} reports
+ * saturated on this instance (concurrency or start rate) are skipped; these per-project limits are
+ * approximate and per instance.
+ *
+ * <p>A submission the pool rejects (impossible by construction, still handled) hands the claim back
+ * with {@link DeliveryStore#releaseClaim} and {@code WORKER_SATURATED}: due again at once, no
+ * attempt consumed.
+ *
+ * <p>Housekeeping (audit M-31). Lease recovery and horizon expiry run on their own scheduler
+ * threads in set-based batches ({@link DeliveryStore#recoverExpiredLeases(int)}, {@link
+ * DeliveryStore#expireHorizons(int)}): {@code housekeepingBatchSize} rows per statement, repeated
+ * while a batch is full, at most {@code maxBatchesPerTick} batches per tick. They take no
+ * admission, because they make no network call, and compare times on the database clock only. The
+ * lease-recovery tick then reconciles endpoint URL changes and cancels the queued work of deleted
+ * endpoints in the same bounded batches ({@link #reconcileEndpointChanges()}, ADR-019).
+ *
+ * <p>Lifecycle (audit L-25). The dispatcher is a {@link SmartLifecycle} in the web server's
+ * graceful-shutdown phase. While it is not running, every loop returns at once. Workers are
+ * reserved for a claim under the lock that {@link #stop} takes to clear the flag, so a claim either
+ * starts before the stop, and the deliveries it returns run and are drained, or does not start at
+ * all. {@link #stop(Runnable)} clears the flag and waits, off the caller's thread, for in-flight
+ * attempts to finish, at most {@code spring.lifecycle.timeout-per-shutdown-phase} minus one second;
+ * attempts still running then are logged and left to lease recovery.
+ */
 @Slf4j
 @Component
 @ConditionalOnProperty(name = "hookrelay.delivery.dispatcher.enabled", havingValue = "true")
-public class DeliveryDispatcher {
+public class DeliveryDispatcher implements SmartLifecycle {
+
+  /** Reason code of a claim handed back because no worker could take it. */
+  static final String WORKER_SATURATED = DeliveryErrorCodes.WORKER_SATURATED;
+
+  private static final String LEASE_RECOVERY = "Lease recovery";
+
+  private static final String HORIZON_EXPIRY = "Horizon expiry";
+
+  private static final String ENDPOINT_RECONCILIATION = "Endpoint reconciliation";
+
+  private static final String DELETED_ENDPOINT_SWEEP = "Deleted-endpoint sweep";
+
+  private static final Duration DRAIN_HEADROOM = Duration.ofSeconds(1);
 
   private final DeliveryStore deliveryStore;
   private final DeliveryWorker deliveryWorker;
   private final DispatchControlService dispatchControl;
   private final DeliveryDispatcherProperties properties;
+  private final Executor workerExecutor;
+  private final int workerPoolSize;
+  private final Duration drainTimeout;
 
+  private final AtomicInteger inFlight = new AtomicInteger();
+  private final ReentrantLock drainLock = new ReentrantLock();
+  private final Condition drained = drainLock.newCondition();
+  private volatile boolean running;
+
+  @Autowired
   public DeliveryDispatcher(
       DeliveryStore deliveryStore,
       DeliveryWorker deliveryWorker,
       DispatchControlService dispatchControl,
-      DeliveryDispatcherProperties properties) {
+      DeliveryDispatcherProperties properties,
+      @Qualifier(DeliveryDispatcherConfiguration.WORKER_EXECUTOR) ThreadPoolExecutor workerExecutor,
+      LifecycleProperties lifecycle) {
+    this(
+        deliveryStore,
+        deliveryWorker,
+        dispatchControl,
+        properties,
+        workerExecutor,
+        workerExecutor.getMaximumPoolSize(),
+        drainTimeout(lifecycle.getTimeoutPerShutdownPhase()));
+  }
+
+  /** Accepts any executor; unit tests run attempts synchronously or hold them. */
+  DeliveryDispatcher(
+      DeliveryStore deliveryStore,
+      DeliveryWorker deliveryWorker,
+      DispatchControlService dispatchControl,
+      DeliveryDispatcherProperties properties,
+      Executor workerExecutor,
+      int workerPoolSize,
+      Duration drainTimeout) {
     this.deliveryStore = deliveryStore;
     this.deliveryWorker = deliveryWorker;
     this.dispatchControl = dispatchControl;
     this.properties = properties;
+    this.workerExecutor = workerExecutor;
+    this.workerPoolSize = workerPoolSize;
+    this.drainTimeout = drainTimeout;
+  }
+
+  /** The shutdown phase budget minus one second of headroom, never negative. */
+  static Duration drainTimeout(Duration timeoutPerShutdownPhase) {
+    Duration remaining = timeoutPerShutdownPhase.minus(DRAIN_HEADROOM);
+    return remaining.isNegative() ? Duration.ZERO : remaining;
   }
 
   /**
-   * Polls for due deliveries and dispatches them. Called on a fixed schedule.
-   *
-   * <p>Claims a bounded batch of due deliveries, processes each one, and releases capacity. Failed
-   * claims or processing errors are logged but do not stop the poll cycle.
+   * Claims due deliveries up to the number of free workers in one fair claim and submits each to
+   * the worker pool. Called on a fixed delay; never performs HTTP itself.
    */
   @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.polling-interval:250ms}")
   public void pollAndDispatch() {
-    if (!properties.enabled()) {
+    if (!running) {
       return;
     }
-
-    Instant now = Instant.now();
-    List<Delivery> due = deliveryStore.listDue(now, properties.maxConcurrentClaims());
-
-    for (Delivery delivery : due) {
-      if (!dispatchControl.tryAcquire(
-          delivery.projectId(),
-          delivery.endpointId(),
-          properties.maxConcurrentPerProject(),
-          properties.maxConcurrentPerEndpoint(),
-          properties.ratePerProjectPerSecond(),
-          properties.ratePerEndpointPerSecond())) {
-        continue;
-      }
-
-      try {
-        var claimed =
-            deliveryStore.claim(
-                delivery.projectId(), delivery.id(), "dispatcher", properties.leaseDuration());
-        if (claimed.isEmpty()) {
-          // Claim lost to another instance
-          dispatchControl.release(delivery.projectId(), delivery.endpointId());
-          continue;
-        }
-
-        try {
-          deliveryWorker.process(delivery.projectId(), delivery.id(), claimed.get().leaseToken());
-        } catch (Exception e) {
-          log.warn("Delivery {} processing failed: {}", delivery.id(), e.getMessage(), e);
-        } finally {
-          dispatchControl.release(delivery.projectId(), delivery.endpointId());
-        }
-      } catch (Exception e) {
-        log.warn("Delivery {} claim failed: {}", delivery.id(), e.getMessage(), e);
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
-      }
+    int free = Math.min(properties.maxConcurrentClaims(), workerPoolSize - inFlight.get());
+    if (free <= 0 || !reserveWorkers(free)) {
+      return;
+    }
+    List<Delivery> claimed;
+    try {
+      Set<UUID> saturated =
+          dispatchControl.saturatedProjects(
+              properties.maxConcurrentPerProject(), properties.ratePerProjectPerSecond());
+      claimed =
+          deliveryStore.claimBatch(
+              properties.instanceId(),
+              properties.leaseDuration(),
+              free,
+              properties.maxConcurrentPerProject(),
+              saturated);
+    } catch (RuntimeException e) {
+      log.warn("Delivery claim failed: {}", e.getMessage(), e);
+      returnWorkers(free);
+      return;
+    }
+    returnWorkers(free - claimed.size());
+    for (Delivery delivery : claimed) {
+      dispatchControl.acquire(delivery.projectId());
+      submit(delivery);
     }
   }
 
-  /** Recovers expired leases and retries them. */
+  /**
+   * Heals missing endpoint control rows, recovers expired leases in set-based batches (audit M-31)
+   * and then reconciles endpoint changes ({@link #reconcileEndpointChanges()}). A failed heal or
+   * recovery batch is logged and does not stop the later steps. No admission is involved: none of
+   * them makes a network call.
+   */
   @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.recovery-interval:5s}")
   public void recoverExpiredLeases() {
-    if (!properties.enabled()) {
+    if (!running) {
       return;
     }
-
-    Instant now = Instant.now();
-    List<Delivery> expired = deliveryStore.listExpiredLeases(now, properties.maxConcurrentClaims());
-
-    for (Delivery delivery : expired) {
-      if (!dispatchControl.tryAcquire(
-          delivery.projectId(),
-          delivery.endpointId(),
-          properties.maxConcurrentPerProject(),
-          properties.maxConcurrentPerEndpoint(),
-          properties.ratePerProjectPerSecond(),
-          properties.ratePerEndpointPerSecond())) {
-        continue;
+    try {
+      int healed = deliveryStore.ensureControlRows();
+      if (healed > 0) {
+        log.warn("Created {} missing endpoint dispatch control row(s)", healed);
       }
+    } catch (RuntimeException e) {
+      log.warn("Endpoint dispatch control self-heal failed: {}", e.getMessage(), e);
+    }
+    runBatches(LEASE_RECOVERY, deliveryStore::recoverExpiredLeases);
+    reconcileEndpointChanges();
+  }
 
+  /**
+   * Reconciles deliveries with endpoint changes (ADR-019), in the same bounded batches as the other
+   * housekeeping jobs: first retargets non-terminal deliveries whose destination URL differs from
+   * their endpoint's current URL ({@link DeliveryStore#reconcileStaleDestinations(int)}), then
+   * cancels the queued deliveries of endpoints deleted in the last seven days with {@code
+   * ENDPOINT_DELETED} ({@link DeliveryStore#cancelQueuedDeliveriesOfDeletedEndpoints(int)}): rows a
+   * deletion skipped or left beyond its bound, and rows of a fan-out that raced it. A failed batch
+   * of the first job does not stop the second. Queued rows of endpoints deleted longer ago are
+   * dead-lettered by horizon expiry at their cycle deadline with the same reason. It is not a loop
+   * of its own: the lease-recovery tick runs it after lease recovery, on that tick's thread, so
+   * {@code spring.task.scheduling.pool.size} stays one thread per scheduled loop (ruling X-16).
+   */
+  public void reconcileEndpointChanges() {
+    if (!running) {
+      return;
+    }
+    runBatches(ENDPOINT_RECONCILIATION, deliveryStore::reconcileStaleDestinations);
+    runBatches(DELETED_ENDPOINT_SWEEP, deliveryStore::cancelQueuedDeliveriesOfDeletedEndpoints);
+  }
+
+  /**
+   * Dead-letters queued deliveries whose cycle deadline has passed, in set-based batches, without
+   * admission (audit M-31).
+   */
+  @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.recovery-interval:5s}")
+  public void expireHorizon() {
+    if (!running) {
+      return;
+    }
+    runBatches(HORIZON_EXPIRY, deliveryStore::expireHorizons);
+  }
+
+  // ==================== HOUSEKEEPING ====================
+
+  /**
+   * Runs one housekeeping job in batches of {@code housekeepingBatchSize} rows until a batch is
+   * short, {@code maxBatchesPerTick} batches have run, or the dispatcher stops. A failed batch is
+   * logged and ends the job's tick; the next tick starts again. Lease recovery and horizon expiry
+   * each have their own scheduler thread, so a failure or a long tick of one never delays the
+   * other; endpoint reconciliation follows lease recovery on its thread.
+   *
+   * @return the rows processed in this tick
+   */
+  private int runBatches(String job, IntUnaryOperator batch) {
+    int batchSize = properties.housekeepingBatchSize();
+    int total = 0;
+    int batches = 0;
+    int processed = batchSize;
+    while (processed == batchSize && batches < properties.maxBatchesPerTick() && running) {
       try {
-        deliveryStore.recoverExpired(delivery.projectId(), delivery.id(), delivery.leaseToken());
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
-      } catch (Exception e) {
-        log.warn("Lease recovery for delivery {} failed: {}", delivery.id(), e.getMessage(), e);
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
+        processed = batch.applyAsInt(batchSize);
+      } catch (RuntimeException e) {
+        log.warn("{} batch failed after {} row(s) this tick: {}", job, total, e.getMessage(), e);
+        return total;
+      }
+      batches++;
+      total += processed;
+    }
+    if (total > 0) {
+      log.info(
+          "{}: {} delivery row(s) in {} batch(es){}",
+          job,
+          total,
+          batches,
+          processed == batchSize ? "; more remain for the next tick" : "");
+    }
+    return total;
+  }
+
+  // ==================== DISPATCH ====================
+
+  /**
+   * Reserves {@code count} workers before claiming. Checking {@code running} under the lock that
+   * {@link #stop} takes to clear it means a claim either starts before the stop, and the drain
+   * waits for its deliveries, or does not start at all.
+   */
+  private boolean reserveWorkers(int count) {
+    drainLock.lock();
+    try {
+      if (!running) {
+        return false;
+      }
+      inFlight.addAndGet(count);
+      return true;
+    } finally {
+      drainLock.unlock();
+    }
+  }
+
+  /** Hands one claimed delivery to the worker pool, or back to PostgreSQL if the pool refuses. */
+  private void submit(Delivery delivery) {
+    UUID projectId = delivery.projectId();
+    UUID leaseToken = delivery.leaseToken();
+    try {
+      workerExecutor.execute(() -> runAttempt(projectId, delivery.id(), leaseToken));
+    } catch (RejectedExecutionException e) {
+      handBack(projectId, delivery.id(), leaseToken);
+    }
+  }
+
+  /** Runs on a delivery worker thread; always returns the admission and the worker slot. */
+  private void runAttempt(UUID projectId, UUID deliveryId, UUID leaseToken) {
+    try {
+      deliveryWorker.process(projectId, deliveryId, leaseToken);
+    } catch (RuntimeException e) {
+      log.warn("Delivery {} processing failed: {}", deliveryId, e.getMessage(), e);
+    } finally {
+      finished(projectId);
+    }
+  }
+
+  /** The pool refused the attempt: return the claim to PostgreSQL, due now, no attempt used. */
+  private void handBack(UUID projectId, UUID deliveryId, UUID leaseToken) {
+    try {
+      boolean released =
+          deliveryStore.releaseClaim(projectId, deliveryId, leaseToken, WORKER_SATURATED);
+      log.warn(
+          "Delivery worker pool rejected a claimed delivery; reason={} projectId={}"
+              + " deliveryId={} released={}",
+          WORKER_SATURATED,
+          projectId,
+          deliveryId,
+          released);
+    } catch (RuntimeException e) {
+      // The lease stays; lease recovery reschedules the delivery when it expires.
+      log.warn(
+          "Handing back a rejected delivery failed; projectId={} deliveryId={}",
+          projectId,
+          deliveryId,
+          e);
+    } finally {
+      finished(projectId);
+    }
+  }
+
+  /** One claimed delivery is done: returns its project admission and its worker. */
+  private void finished(UUID projectId) {
+    dispatchControl.release(projectId);
+    returnWorkers(1);
+  }
+
+  /** Returns {@code count} reserved workers and wakes the drain when none is left. */
+  private void returnWorkers(int count) {
+    if (count > 0 && inFlight.addAndGet(-count) == 0) {
+      drainLock.lock();
+      try {
+        drained.signalAll();
+      } finally {
+        drainLock.unlock();
       }
     }
   }
 
-  /** Expires queued deliveries whose cycle deadline has passed. */
-  @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.recovery-interval:5s}")
-  public void expireHorizon() {
-    if (!properties.enabled()) {
-      return;
+  // ==================== LIFECYCLE ====================
+
+  @Override
+  public void start() {
+    drainLock.lock();
+    try {
+      running = true;
+    } finally {
+      drainLock.unlock();
     }
-    Instant now = Instant.now();
-    List<Delivery> expired =
-        deliveryStore.listExpiredDeliveries(now, properties.maxConcurrentClaims());
+  }
 
-    for (Delivery delivery : expired) {
-      if (delivery.status() != DeliveryStatus.PENDING
-          && delivery.status() != DeliveryStatus.RETRY_SCHEDULED) {
-        continue;
-      }
+  /** Stops claiming and waits for in-flight attempts on the calling thread. */
+  @Override
+  public void stop() {
+    stopClaiming();
+    awaitDrained();
+  }
 
-      if (!dispatchControl.tryAcquire(
-          delivery.projectId(),
-          delivery.endpointId(),
-          properties.maxConcurrentPerProject(),
-          properties.maxConcurrentPerEndpoint(),
-          properties.ratePerProjectPerSecond(),
-          properties.ratePerEndpointPerSecond())) {
-        continue;
-      }
+  /**
+   * Stops claiming and drains in-flight attempts off the caller's thread, so that the web server
+   * shuts down gracefully in the same phase and within the same budget.
+   */
+  @Override
+  public void stop(Runnable callback) {
+    stopClaiming();
+    Thread.ofPlatform()
+        .name("delivery-dispatcher-drain")
+        .daemon()
+        .start(() -> {
+          try {
+            awaitDrained();
+          } finally {
+            callback.run();
+          }
+        });
+  }
 
-      try {
-        deliveryStore.expireHorizon(delivery.projectId(), delivery.id());
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
-      } catch (Exception e) {
-        log.warn("Expiration for delivery {} failed: {}", delivery.id(), e.getMessage(), e);
-        dispatchControl.release(delivery.projectId(), delivery.endpointId());
+  @Override
+  public boolean isRunning() {
+    return running;
+  }
+
+  /** Drains together with the web server, after the scheduler (phase {@code MAX_VALUE}). */
+  @Override
+  public int getPhase() {
+    return WebServerApplicationContext.GRACEFUL_SHUTDOWN_PHASE;
+  }
+
+  /** Workers reserved for a claim or running an attempt. */
+  int inFlight() {
+    return inFlight.get();
+  }
+
+  private void stopClaiming() {
+    drainLock.lock();
+    try {
+      running = false;
+    } finally {
+      drainLock.unlock();
+    }
+  }
+
+  private void awaitDrained() {
+    long remaining = drainTimeout.toNanos();
+    drainLock.lock();
+    try {
+      while (inFlight.get() > 0 && remaining > 0) {
+        remaining = drained.awaitNanos(remaining);
       }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      drainLock.unlock();
+    }
+    int left = inFlight.get();
+    if (left > 0) {
+      log.warn(
+          "Delivery dispatcher stopped with {} attempt(s) still running after {}; their leases"
+              + " are recovered when they expire",
+          left,
+          drainTimeout);
+    } else {
+      log.info("Delivery dispatcher stopped; no attempts in flight");
     }
   }
 }

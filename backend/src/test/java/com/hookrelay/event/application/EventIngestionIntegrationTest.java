@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.event.api.CreateEventRequest;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -20,48 +23,23 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.rabbitmq.RabbitMQContainer;
-import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@Testcontainers
-class EventIngestionIntegrationTest {
+class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static final String TEST_API_KEY = "hr_live_testkey_integration_test_secret_value";
   private static final String TEST_API_KEY_HASH = ApiKeyAuthService.sha256(TEST_API_KEY);
-
-  @Container
-  static PostgreSQLContainer postgres =
-      new PostgreSQLContainer(DockerImageName.parse("postgres:18.7-alpine"));
-
-  @Container
-  static RabbitMQContainer rabbitMQ =
-      new RabbitMQContainer(DockerImageName.parse("rabbitmq:4.4.0-management"));
+  private static final String NUL_DETAIL = "Request data must not contain NUL bytes";
 
   @DynamicPropertySource
   static void configureProperties(DynamicPropertyRegistry registry) {
-    // Unique marker ensures this test class gets its own cached application context
-    registry.add("test.context.marker", () -> "event-ingestion-integration");
-    registry.add("spring.datasource.url", postgres::getJdbcUrl);
-    registry.add("spring.datasource.username", postgres::getUsername);
-    registry.add("spring.datasource.password", postgres::getPassword);
-    registry.add("spring.rabbitmq.host", rabbitMQ::getHost);
-    registry.add("spring.rabbitmq.port", rabbitMQ::getAmqpPort);
-    registry.add("spring.rabbitmq.username", () -> "guest");
-    registry.add("spring.rabbitmq.password", () -> "guest");
     registry.add("spring.rabbitmq.publisher-confirm-type", () -> "correlated");
     registry.add("spring.rabbitmq.publisher-returns", () -> "true");
     registry.add("spring.rabbitmq.template.mandatory", () -> "true");
-    registry.add("hookrelay.outbox.enabled", () -> "false");
   }
 
   @Autowired private JdbcTemplate jdbcTemplate;
@@ -296,9 +274,85 @@ class EventIngestionIntegrationTest {
   void rejectsNulBytesInPayload() throws Exception {
     var request = buildRequest("payment.succeeded", new PaymentPayload("\u0000", 1));
     assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, "idem-nul"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Request data must not contain NUL bytes");
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(NUL_DETAIL);
   }
+
+  // ==================== CLIENT ERROR CONTRACT ====================
+
+  @Test
+  void givenNulByteInObjectKey_whenAccept_thenInvalidRequestExceptionNot500() throws Exception {
+    // Given
+    CreateEventRequest request =
+        new CreateEventRequest("payment.succeeded", objectMapper.readTree("{\"a\\u0000b\": 1}"));
+
+    // When / Then
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, "idem-nul-key"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(NUL_DETAIL);
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenNulByteInNestedKey_whenAccept_thenInvalidRequestException() throws Exception {
+    // Given: the NUL key sits in an object inside an array inside an object
+    CreateEventRequest request =
+        new CreateEventRequest(
+            "payment.succeeded",
+            objectMapper.readTree("{\"outer\": {\"items\": [1, {\"in\\u0000ner\": true}]}}"));
+
+    // When / Then
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, null))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(NUL_DETAIL);
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenOversizedData_whenAccept_thenPayloadTooLargeException() throws Exception {
+    // Given: data whose canonical serialization is one byte over the default 262144-byte limit
+    String padding = "a".repeat(262144 - "{\"pad\":\"\"}".length() + 1);
+    CreateEventRequest request = buildRequest("payment.succeeded", new PaddedPayload(padding));
+
+    // When / Then
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, "idem-large"))
+        .isInstanceOf(PayloadTooLargeException.class)
+        .hasMessage("Serialized event data exceeds the configured maximum of 262144 bytes.");
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenDataExactlyAtLimit_whenAccept_thenAccepted() throws Exception {
+    // Given: data whose canonical serialization is exactly the default 262144-byte limit
+    String padding = "a".repeat(262144 - "{\"pad\":\"\"}".length());
+    CreateEventRequest request = buildRequest("payment.succeeded", new PaddedPayload(padding));
+
+    // When
+    EventIngestionService.AcceptedEvent accepted =
+        eventIngestionService.accept(projectId, request, "idem-at-limit");
+
+    // Then
+    assertThat(accepted.replayed()).isFalse();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM events WHERE project_id = ?", Integer.class, projectId))
+        .isEqualTo(1);
+  }
+
+  private void assertNothingPersisted() {
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM events WHERE project_id = ?", Integer.class, projectId))
+        .isZero();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM outbox_messages WHERE project_id = ?",
+                Integer.class,
+                projectId))
+        .isZero();
+  }
+
+  private record PaddedPayload(String pad) {}
 
   private record PaymentPayload(String paymentId, int amount) {}
 }

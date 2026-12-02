@@ -1,0 +1,244 @@
+"""Unit tests for scripts/check-stack-versions.py (audit finding L-22)."""
+import contextlib
+import importlib.util
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    'stack_versions', Path(__file__).with_name('check-stack-versions.py'))
+stack_versions = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stack_versions)
+
+CATALOG = '''[versions]
+spring-boot = "4.1.2"
+cyclonedx = "3.6.1"
+lombok = "1.18.48"
+'''
+LOCKFILE = '''# Gradle lockfile
+org.projectlombok:lombok:1.18.48=compileClasspath
+org.springframework:spring-core:7.0.10=compileClasspath
+org.springframework.amqp:spring-rabbit:4.1.2=compileClasspath
+tools.jackson.core:jackson-databind:3.1.7=compileClasspath
+org.flywaydb:flyway-core:12.4.0=compileClasspath
+io.micrometer:micrometer-core:1.17.2=compileClasspath
+org.postgresql:postgresql:42.7.14=runtimeClasspath
+org.testcontainers:testcontainers:2.0.5=testRuntimeClasspath
+com.rabbitmq:amqp-client:5.34.0=compileClasspath
+org.apache.httpcomponents.client5:httpclient5:5.6.5=compileClasspath
+'''
+WORKFLOW = """jobs:
+  build:
+    steps:
+      - with:
+          java-version: '25.0.5+8'
+      - with:
+          node-version: '26.13.0'
+      - with:
+          key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}
+"""
+STACK_ROWS = {
+    'Java': 'Eclipse Temurin 25.0.5+8 (LTS)',
+    'Spring Boot': '4.1.2',
+    'Spring Framework': '7.0.10+',
+    'Gradle': '9.9.1',
+    'PostgreSQL': '18.7',
+    'PostgreSQL JDBC': '42.7.14',
+    'RabbitMQ': '4.4.0',
+    'Spring AMQP': '4.1.2 line',
+    'Flyway': '12.4.0 line',
+    'Jackson': '3.1.7 line',
+    'Micrometer': '1.17.2 line',
+    'Next.js (planned)': '16.4.6',
+    'Node.js (planned)': '26.13.0 LTS',
+    'Gradle DSL': 'Kotlin DSL',
+    'CycloneDX Gradle plugin': '3.6.1',
+    'Testcontainers': '2.0.5',
+    'Lombok': '1.18.48',
+    'RabbitMQ AMQP client': '5.34.0',
+    'Apache HttpClient 5': '5.6.5',
+    'Trivy': '0.76.2',
+}
+
+
+def table(header, rows):
+    lines = [f'| {header} | Version | Note |', '|---|---:|---|']
+    lines.extend(f'| {label} | {value} | note |' for label, value in rows.items())
+    return '\n'.join(lines) + '\n'
+
+
+class CheckStackVersionsTest(unittest.TestCase):
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.files = {
+            'backend/gradle/libs.versions.toml': CATALOG,
+            'backend/gradle.lockfile': LOCKFILE,
+            'backend/gradle/wrapper/gradle-wrapper.properties':
+                'distributionUrl=https\\://downloads.gradle.org/distributions/gradle-9.9.1-bin.zip\n',
+            'backend/generate-wrapper.sh': 'GRADLE_VERSION="9.9.1"\n',
+            'backend/Dockerfile': 'FROM eclipse-temurin:25.0.5_8-jdk-noble AS build\n'
+                                  'FROM eclipse-temurin:25.0.5_8-jre-noble\n',
+            '.github/workflows/verify.yml': WORKFLOW,
+            'scripts/scan-containers.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
+            'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
+                                  '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
+                                  '  backend:\n    url: jdbc:postgresql://postgres:5432/db\n',
+            'scripts/verify-compose.py': "{'image': 'postgres:18.7-alpine'}\n"
+                                         "{'image': 'rabbitmq:4.4.0-management'}\n",
+            'backend/src/test/java/com/hookrelay/testsupport/containers/SharedContainers.java':
+                'String POSTGRES_IMAGE = "postgres:18.7-alpine";\n'
+                'String RABBITMQ_IMAGE = "rabbitmq:4.4.0-management";\n',
+            'AGENTS.md': '# Rules\n\n## 2. Current technology baseline\n\n'
+                         + table('Area', {'Java': '25 LTS (Temurin 25.0.5+8)',
+                                          'CycloneDX Gradle plugin': '3.6.1',
+                                          'JSON': 'Jackson 3'})
+                         + '\n## 3. Imports\n\n' + table('Area', {'Unrelated': '9.9.9'}),
+            'docs/stack-versions.md': '# Baseline\n\n' + table('Layer', STACK_ROWS),
+        }
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def write(self, replacements=None):
+        files = dict(self.files)
+        for relative, (old, new) in (replacements or {}).items():
+            self.assertIn(old, files[relative])
+            files[relative] = files[relative].replace(old, new)
+        for relative, text in files.items():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding='utf-8')
+
+    def failures(self):
+        _, failures = stack_versions.check(self.root)
+        return failures
+
+    # ==================== MATCHING TESTS ====================
+
+    def test_given_matching_sources_when_compared_then_passes(self):
+        # Given
+        self.write()
+
+        # When
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            status = stack_versions.main(['--root', str(self.root)])
+
+        # Then
+        self.assertEqual([], self.failures())
+        self.assertEqual(0, status)
+
+    def test_given_java_plus_and_underscore_forms_when_normalised_then_equal(self):
+        # Given
+        spellings = ('25.0.5+8', '25.0.5_8', '25 LTS (Temurin 25.0.5+8)',
+                     'Eclipse Temurin 25.0.5+8 (LTS)')
+
+        # When
+        normalised = {stack_versions.normalise(spelling) for spelling in spellings}
+
+        # Then
+        self.assertEqual({'25.0.5+8'}, normalised)
+
+    # ==================== DRIFT TESTS ====================
+
+    def test_given_doc_row_differs_when_compared_then_reports_label_and_values(self):
+        # Given
+        self.write({'docs/stack-versions.md': ('| Testcontainers | 2.0.5 |',
+                                               '| Testcontainers | 1.20.6 |')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('Testcontainers documented 1.20.6, build uses 2.0.5', failures[0])
+        self.assertIn('docs/stack-versions.md:', failures[0])
+
+    def test_given_agents_section_two_row_differs_when_compared_then_reports_agents_row(self):
+        # Given
+        self.write({'AGENTS.md': ('| CycloneDX Gradle plugin | 3.6.1 |',
+                                  '| CycloneDX Gradle plugin | 3.5.1 |')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(['AGENTS.md:8: CycloneDX documented 3.5.1, build uses 3.6.1'], failures)
+
+    def test_given_image_tag_disagreement_between_files_when_compared_then_fails(self):
+        # Given
+        self.write({'scripts/verify-compose.py': ('postgres:18.7-alpine', 'postgres:18.6-alpine')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('PostgreSQL: machine sources disagree', failures[0])
+        self.assertIn('scripts/verify-compose.py:1=18.6-alpine', failures[0])
+
+    def test_given_java_source_disagreement_when_compared_then_fails(self):
+        # Given
+        self.write({'backend/Dockerfile': ('25.0.5_8-jre', '25.0.4_7-jre')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('Java: machine sources disagree', failures[0])
+
+    # ==================== COMPLETENESS TESTS ====================
+
+    def test_given_machine_pin_without_doc_row_when_compared_then_fails(self):
+        # Given
+        self.write({'docs/stack-versions.md': ('| Trivy | 0.76.2 | note |\n', '')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(
+            ['Trivy 0.76.2 is pinned by .github/workflows/verify.yml:9 but has no row in '
+             'docs/stack-versions.md'], failures)
+
+    def test_given_unmapped_catalog_version_when_compared_then_fails(self):
+        # Given
+        self.write({'backend/gradle/libs.versions.toml': (
+            'lombok = "1.18.48"\n', 'lombok = "1.18.48"\nokhttp = "5.1.0"\n')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('catalog version "okhttp" = "5.1.0" has no documented label', failures[0])
+
+    def test_given_documented_version_without_machine_source_when_compared_then_fails(self):
+        # Given
+        self.write({'docs/stack-versions.md': (
+            '| Trivy | 0.76.2 | note |\n', '| Trivy | 0.76.2 | note |\n| Kafka | 4.1.0 | note |\n')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('documented "Kafka" 4.1.0 has no machine source', failures[0])
+
+    def test_given_missing_machine_source_when_compared_then_fails(self):
+        # Given
+        self.write()
+        (self.root / 'scripts' / 'scan-containers.sh').unlink()
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(['machine source missing: scripts/scan-containers.sh'], failures)
+
+
+if __name__ == '__main__':
+    unittest.main()

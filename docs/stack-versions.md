@@ -1,6 +1,8 @@
 # HookRelay technology and version baseline
 
-**Verified on:** 2026-11-13 (UTC date). Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
+**Verified on:** 2026-11-23 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
+
+`scripts/check-stack-versions.py` enforces both tables below and the `AGENTS.md` section 2 table: every documented version must equal the version the build pins (version catalog, Gradle lockfile, Wrapper, Dockerfile, CI workflow, scanner script and container image tags), and every machine pin needs a row here. CI runs it before the Gradle build; update the row in the same change as the pin.
 
 ## Production and development baseline
 
@@ -22,15 +24,24 @@
 | Next.js (planned) | 16.4.6 | Current stable release at review date; no frontend runtime/package has been scaffolded yet. |
 | Node.js (planned) | 26.13.0 LTS | Current active LTS patch at review date; introduce `.nvmrc` and lockfile when frontend is scaffolded. |
 
+## Explicitly pinned libraries (not managed by the Spring Boot BOM)
+
+| Library | Version | Control |
+|---|---:|---|
+| Lombok | 1.18.48 | Annotation processor (`compileOnly`/`annotationProcessor`); not Boot-managed, pinned in `backend/gradle/libs.versions.toml`. |
+| RabbitMQ AMQP client | 5.34.0 | Security override of the Boot-managed version; see the comment in `backend/build.gradle.kts` and `docs/dependency-review.md`. |
+| Apache HttpClient 5 | 5.6.5 | Explicit pin for the outbound webhook transport; not Boot-managed. Admission record pending (remediation step R8.7). |
+
 ## Quality and supply-chain tooling
 
 | Tool | Version | Purpose |
 |---|---:|---|
 | Spotless Gradle plugin | 8.11.0 | Enforce Java formatting in `check`. |
 | google-java-format | 2.0.0 | Deterministic Java formatter. Upgraded from 1.37.0 because it is incompatible with the Java 25 toolchain. |
-| Testcontainers | 1.20.6 | Integration test containers for PostgreSQL and RabbitMQ. Testcontainers 1.20.6 resolves to testcontainers-bom 2.0.5. |
+| Testcontainers | 2.0.5 | Integration test containers for PostgreSQL and RabbitMQ. Managed by the Spring Boot 4.1.2 BOM (`org.testcontainers:testcontainers:2.0.5` in `gradle.lockfile`); not pinned separately. |
 | OWASP Dependency-Check Gradle plugin | 13.0.0 | SCA scan; fail on CVSS >= 7.0 in the configured audit task. |
-| CycloneDX Gradle plugin | 3.5.1 | Generate a resolved dependency SBOM. |
+| CycloneDX Gradle plugin | 3.6.1 | Generate a resolved dependency SBOM. |
+| Trivy | 0.76.2 | Container image and repository secret scan; official image pinned by digest in `scripts/scan-containers.sh` (the CI cache key in `verify.yml` uses the same version). |
 
 All Spring framework and third-party runtime dependencies should use the Spring Boot 4.1.2 dependency BOM. Do not add explicit versions to BOM-managed libraries. Versions in this document describe the BOM's selected baseline and should be checked against `./gradlew dependencyInsight` after a trusted dependency resolution.
 

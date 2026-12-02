@@ -15,8 +15,8 @@ HTTPS transport). Key components:
 |---|---|
 | `DeliveryDispatcher` | Polls PostgreSQL for due deliveries, claims with `FOR UPDATE SKIP LOCKED`, dispatches to workers, enforces concurrency/rate limits |
 | `DeliveryWorker` | Starts attempt, signs body via HMAC-SHA256, sends via SSRF-safe HTTPS transport, finalizes attempt result |
-| `DispatchControlService` | In-memory project/endpoint concurrency and rate-limit admission |
-| `RetryScheduler` | Exponential backoff with equal jitter, bounded Retry-After honoring, cycle deadline enforcement |
+| `DispatchControlService` | In-memory project concurrency and rate-limit admission (per instance; the endpoint half was removed in remediation step R3.2) |
+| `RetryScheduler` | Exponential backoff with equal jitter, bounded Retry-After honoring, cycle deadline enforcement (replaced by the explicit schedule of retry policy v2 in remediation step R4.1, ADR-018) |
 | `DeliveryDispatcherProperties` | Configurable timeouts, concurrency and rate limits |
 | `DeliveryDispatcherConfiguration` | Spring configuration (conditional on `hookrelay.delivery.dispatcher.enabled=true`) |
 
@@ -27,10 +27,15 @@ Modified:
 - `delivery.transport.SsrfSafeWebhookTransport` — classifies outcomes by HTTP status code (2xx=success, 408/429/5xx=retryable, other 4xx=permanent), uses `DefaultHostnameVerifier` for TLS hostname verification
 
 ## Security properties
-- Delivery claims use `FOR UPDATE SKIP LOCKED` to prevent concurrent claim conflicts
+- Delivery claims use `FOR UPDATE SKIP LOCKED` to prevent concurrent claim conflicts (correction,
+  remediation step R3.2: true since R3.2, which locks endpoint control rows with `SKIP LOCKED`;
+  the Step 5 claim used plain `FOR UPDATE` behind a project-wide lock)
 - Lease tokens fence stale workers — only the lease holder can finalize an attempt
-- Dispatch admission is project-scoped and endpoint-scoped with explicit tenant predicates
-- Rate limits use sliding-window counters per project and per endpoint
+- Dispatch admission is in memory per instance and approximate (correction, remediation step R3.2:
+  it was never database-backed; since R3.2 it is per project only, and exactly one attempt per
+  endpoint is in flight fleet-wide, enforced by the claim in PostgreSQL)
+- Rate limits use sliding-window counters per project (the per-endpoint rate limit was removed in
+  remediation step R3.2)
 - All components are disabled by default (`hookrelay.delivery.dispatcher.enabled=false`)
 - No outbound HTTP occurs inside database transactions — attempt is started, then HTTP is sent, then result is finalized in separate transactions
 
@@ -43,10 +48,11 @@ Modified:
 | `hookrelay.delivery.dispatcher.lease-duration` | `60s` | Lease expiry for claimed deliveries |
 | `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Expired lease recovery interval |
 | `hookrelay.delivery.dispatcher.max-concurrent-claims` | `16` | Max concurrent claims per instance |
-| `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `4` | Max concurrent deliveries per project |
-| `hookrelay.delivery.dispatcher.max-concurrent-per-endpoint` | `1` | Max concurrent deliveries per endpoint |
-| `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `20` | Max delivery starts per project per second |
-| `hookrelay.delivery.dispatcher.rate-per-endpoint-per-second` | `5` | Max delivery starts per endpoint per second |
+| `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `4` | Max concurrent deliveries per project (per instance, approximate) |
+| `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `20` | Max delivery starts per project per second (per instance, approximate) |
+
+Remediation step R3.2 removed the two per-endpoint keys of this table (per-endpoint concurrency is
+exactly one fleet-wide); see `PHASE_3_DELIVERY_ENGINE.md` section 8 for the current keys.
 
 ## Verification evidence
 

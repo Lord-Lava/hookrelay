@@ -2,103 +2,100 @@ package com.hookrelay.delivery.application;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
+import java.util.random.RandomGenerator;
 
 /**
- * Retry scheduling policy: exponential backoff with equal jitter, bounded Retry-After honoring, and
- * cycle deadline enforcement.
+ * Retry scheduling policy v2 (ADR-018): an explicit step schedule with equal jitter, bounded
+ * Retry-After, and the persisted cycle deadline as a hard limit.
  *
- * <p>For attempt number {@code n} (1-based), the capped backoff is {@code min(maxSeconds,
- * baseSeconds * 2^(n-1))}. Equal jitter selects uniformly from {@code [cap/2, cap]}. Valid
- * Retry-After values are clamped to {@code maxSeconds} and combined by taking the maximum with
- * jittered backoff. All computed {@code nextAttemptAt} values are clamped to the cycle deadline;
- * attempts beyond the deadline are dead-lettered instead of retried.
+ * <p>Retry {@code n} of a cycle (the cycle's attempt {@code n} just failed, 1-based) waits {@code
+ * step = schedule[min(n, schedule.size()) - 1]}: a cycle whose persisted {@code max_attempts}
+ * exceeds the schedule repeats the last step. The delay is drawn uniformly from {@code [step / 2,
+ * step + step / 2]} whole seconds (equal jitter of +/-50 %). A positive Retry-After hint, shortened
+ * to {@code maxRetryAfter}, raises the delay when it is longer. The result is clamped to {@code
+ * cycleDeadline - deadlineMargin}, so the jitter never costs a cycle its last attempt; when that
+ * instant is not after {@code now} no retry fits and the result is {@code null}.
  *
- * <p>The jitter source is injectable so retry calculations can be tested deterministically. When no
- * source is supplied, {@link ThreadLocalRandom#current()} is used.
+ * <p>The attempt number is always relative to the delivery's current cycle, never its lifetime
+ * attempt count (audit M-08), and the deadline is the cycle's persisted {@code cycle_deadline}.
+ *
+ * <p>Jitter source: the public constructor draws from {@link ThreadLocalRandom#current()} on the
+ * calling thread at every computation. Holding an instance obtained on another thread, as the
+ * pre-v2 configuration did, uses the caller thread's uninitialised seed, which makes the sequence
+ * depend only on the thread id and puts every instance's retries in lockstep. The package-private
+ * constructor takes a fixed {@link Random} for deterministic tests.
  */
 public class RetryScheduler {
 
-  private final int baseSeconds;
-  private final int maxSeconds;
-  private final Duration cycleDeadline;
-  private final Random random;
+  private final RetryPolicyProperties policy;
+  private final Supplier<? extends RandomGenerator> random;
 
-  public RetryScheduler(int baseSeconds, int maxSeconds, Duration cycleDeadline) {
-    this(baseSeconds, maxSeconds, cycleDeadline, ThreadLocalRandom.current());
+  public RetryScheduler(RetryPolicyProperties policy) {
+    this(policy, ThreadLocalRandom::current);
   }
 
-  RetryScheduler(int baseSeconds, int maxSeconds, Duration cycleDeadline, Random random) {
-    if (baseSeconds < 1
-        || baseSeconds > 3600
-        || maxSeconds < baseSeconds
-        || maxSeconds > 86400
-        || cycleDeadline == null
-        || cycleDeadline.isNegative()
-        || cycleDeadline.isZero()) {
-      throw new IllegalArgumentException("Invalid retry scheduler configuration");
-    }
-    this.baseSeconds = baseSeconds;
-    this.maxSeconds = maxSeconds;
-    this.cycleDeadline = cycleDeadline;
+  RetryScheduler(RetryPolicyProperties policy, Random random) {
+    this(policy, constant(random));
+  }
+
+  private RetryScheduler(RetryPolicyProperties policy, Supplier<? extends RandomGenerator> random) {
+    this.policy = Objects.requireNonNull(policy, "policy");
     this.random = random;
   }
 
   /**
-   * Computes the next attempt instant for a failed attempt.
+   * Computes when the next attempt of a cycle is due after a retryable failure.
    *
-   * @param attemptNumber the 1-based attempt number that just failed
-   * @param retryAfterSeconds optional Retry-After hint in seconds (null if absent)
-   * @param now current instant
-   * @return the computed {@code nextAttemptAt}, or {@code null} if the cycle deadline has been
-   *     exceeded (caller should dead-letter instead)
+   * @param cycleAttemptNumber the 1-based number, within the current cycle, of the attempt that
+   *     just failed
+   * @param retryAfterSeconds the receiver's Retry-After hint in seconds, or null; zero and negative
+   *     values are ignored
+   * @param now the instant the failure was observed
+   * @param cycleDeadline the delivery's persisted cycle deadline
+   * @return the due time, never later than {@code cycleDeadline - deadlineMargin}, or {@code null}
+   *     when that instant is not after {@code now} (no retry fits: dead-letter)
    */
-  public Instant nextAttemptAt(int attemptNumber, Integer retryAfterSeconds, Instant now) {
-    if (attemptNumber < 1) {
-      throw new IllegalArgumentException("Attempt number must be positive");
+  public Instant nextAttemptAt(
+      int cycleAttemptNumber, Integer retryAfterSeconds, Instant now, Instant cycleDeadline) {
+    if (cycleAttemptNumber < 1) {
+      throw new IllegalArgumentException("Cycle attempt number must be positive");
     }
-    if (now == null) {
-      throw new IllegalArgumentException("Now must not be null");
-    }
+    Objects.requireNonNull(now, "now");
+    Objects.requireNonNull(cycleDeadline, "cycleDeadline");
 
-    // Exponential backoff: baseSeconds * 2^(attemptNumber-1), capped at maxSeconds.
-    // Scale iteratively and stop once the value reaches maxSeconds; the result will be
-    // capped anyway, so this never overflows even for very large attempt numbers.
-    long backoffSeconds = baseSeconds;
-    for (int i = 1; i < attemptNumber; i++) {
-      if (backoffSeconds > maxSeconds) break;
-      backoffSeconds *= 2;
-    }
-    long capSeconds = Math.min(maxSeconds, backoffSeconds);
-    long jitteredSeconds = random.nextLong(capSeconds / 2, capSeconds + 1);
-
-    long delaySeconds = jitteredSeconds;
+    List<Duration> schedule = policy.schedule();
+    long stepSeconds = schedule.get(Math.min(cycleAttemptNumber, schedule.size()) - 1).toSeconds();
+    long delaySeconds = random.get().nextLong(stepSeconds / 2, stepSeconds + stepSeconds / 2 + 1);
     if (retryAfterSeconds != null && retryAfterSeconds > 0) {
-      long retryAfterClamped = Math.min(retryAfterSeconds, maxSeconds);
-      delaySeconds = Math.max(delaySeconds, retryAfterClamped);
+      long retryAfter = Math.min(retryAfterSeconds, policy.maxRetryAfter().toSeconds());
+      delaySeconds = Math.max(delaySeconds, retryAfter);
     }
 
-    Instant nextAttempt = now.plus(delaySeconds, ChronoUnit.SECONDS);
-    if (nextAttempt.isAfter(now.plus(cycleDeadline))) {
+    Instant latest = cycleDeadline.minus(policy.deadlineMargin());
+    if (!latest.isAfter(now)) {
       return null;
     }
-    return nextAttempt;
+    Instant candidate = now.plusSeconds(delaySeconds);
+    return candidate.isAfter(latest) ? latest : candidate;
   }
 
-  /** Returns the base backoff interval in seconds. */
-  public int baseSeconds() {
-    return baseSeconds;
+  /** Attempts per cycle under this policy: one more than the schedule has steps. */
+  public int maxAttempts() {
+    return policy.maxAttempts();
   }
 
-  /** Returns the maximum backoff interval in seconds. */
-  public int maxSeconds() {
-    return maxSeconds;
+  /** The retry steps, in order. */
+  public List<Duration> schedule() {
+    return policy.schedule();
   }
 
-  /** Returns the cycle deadline duration. */
-  public Duration cycleDeadline() {
-    return cycleDeadline;
+  private static Supplier<RandomGenerator> constant(Random random) {
+    Objects.requireNonNull(random, "random");
+    return () -> random;
   }
 }

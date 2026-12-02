@@ -103,12 +103,12 @@ remains private-by-default. Outbound traffic still requires Steps 3 onward.
 ## Verification
 
 The shared checkout was changed and built concurrently by another process during the
-first test attempt. Work moved to `/home/snehil_sinha/projects/hookrelay-step2` before
+first test attempt. Work moved to a separate checkout before
 reliable verification. Subsequent commands ran there with Java 25 and the pinned Wrapper.
 Initial targeted failures exposed a test receive race/cached-channel crash simulation
 and PostgreSQL lock-timeout classification; all were corrected and covered by tests.
 
-VERIFICATION_RESULTS
+Verification results for this step were not recorded at the time (see docs/PRODUCTION_READINESS_AUDIT.md, finding M-28). Treat the statements above as claims, not evidence; executed verification is re-established by the remediation plan (Phase 1).
 
 Tests cover exact subscription/tenant filtering, subscriptions added after ingestion,
 edits after selection but before commit, immutable trusted body/destination, concurrent
