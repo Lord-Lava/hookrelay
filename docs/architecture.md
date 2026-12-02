@@ -2516,6 +2516,12 @@ V22 to V23 with an open ingestion write of the previous build (both commit, inde
 - B5: the 180 s drill and its extrapolation (at most 10 minutes against the 20-minute target) are
   accepted as Phase 5 evidence. The full 3-hour outage drill belongs to the staging game day
   (remediation step R9.2), where bloat, memory and broker overflow at that backlog can be observed.
+- R8.6 runbook follow-up recorded by the PR #32 review fixes: V17, V19 and V23 start with
+  `SET LOCAL lock_timeout = '5s'`: a migration that waits longer than that behind a writer fails
+  with SQLSTATE `55P03`, rolls back completely (no index, no history row, every lock released) and
+  startup stops; the runbook step is to find the blocking transaction (`pg_stat_activity`,
+  `pg_blocking_pids`), let it end and retry the deployment. `SchemaUpgradeIntegrationTest` proves
+  the timeout, the complete rollback and the retry for all three migrations.
 - V23's plain transactional `CREATE INDEX` is accepted: retention keeps `outbox_messages` small, so
   the SHARE lock lasts milliseconds. For a populated table the R8.6 runbook builds the index out of
   band with `CREATE INDEX CONCURRENTLY` and an `indisvalid` check first. R8.6 also evaluates

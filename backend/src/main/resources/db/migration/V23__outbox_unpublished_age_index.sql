@@ -20,6 +20,19 @@
 -- locked, so the migration cannot deadlock with the previous build's transactions (the rule of
 -- PR #26 review 2, issue 1).
 --
+-- Bounded lock wait (CodeRabbit PR #32 X5). SET LOCAL lock_timeout = '5s' is the first
+-- statement, so this migration waits at most 5 s for each lock it requests. Without it, a migration
+-- that waits behind a long-running writer queues every later writer of that table behind its
+-- pending SHARE request until the long writer ends.
+-- With it, the waiting statement fails with SQLSTATE 55P03 (lock_not_available), Flyway reports the
+-- migration as failed and startup stops. PostgreSQL DDL is transactional, so the migration rolls
+-- back completely: no index is left behind, not even an INVALID one, every lock it took is released
+-- at once, and flyway_schema_history records no row for it. Retry the deployment once the long
+-- transaction has ended (pg_stat_activity with pg_blocking_pids shows it); IF NOT EXISTS keeps the
+-- retry safe, also after the out-of-band procedure below. 5 s is the value of V20: far above the
+-- milliseconds an ingestion, publisher, fan-out or claim transaction holds these tables, and a
+-- bound on how long writers queued behind the migration can stall.
+--
 -- Why a plain build is acceptable now. There is no production deployment; Compose and CI
 -- databases are disposable and their outbox tables are small, so the SHARE lock is held for
 -- milliseconds.
@@ -43,6 +56,8 @@
 --
 -- Rollback. The previous build never reads the index; it only maintains it on writes, so a
 -- rollback needs no schema change. Forward-only otherwise.
+
+SET LOCAL lock_timeout = '5s';
 
 CREATE INDEX IF NOT EXISTS idx_outbox_unpublished_created
     ON outbox_messages (created_at)

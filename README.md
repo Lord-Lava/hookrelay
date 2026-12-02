@@ -374,6 +374,8 @@ The AMQP envelope is versioned (ADR-021). Ingestion writes the version 2 body `{
 
 Upgrade and rollback: a build older than remediation step R5.1a rejects the version 2 body as malformed. Deploy R5.1a to every instance before deploying this build (R5.1b), whose migration V18 drops the old claim index `idx_outbox_claimable` with `DROP INDEX CONCURRENTLY`. Rolling back from R5.1b to R5.1a is safe; rolling back to anything older is not. ADR-021 lists the deployment procedure and the recovery steps.
 
+Migrations V17, V19 and V23 build indexes under SHARE locks and start with `SET LOCAL lock_timeout = '5s'`: if a long-running writer holds one of their tables, the migration fails with SQLSTATE `55P03` after 5 s instead of queueing every later writer behind it, rolls back completely and stops startup; retry the deployment once that transaction has ended.
+
 | Key | Default | Unit and bounds |
 |---|---|---|
 | `hookrelay.outbox.poll-interval` | `1000` | Milliseconds between two rounds; positive. |

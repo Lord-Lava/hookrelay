@@ -53,6 +53,21 @@
 -- (scratch PostgreSQL 18.7, 3 of 3 runs, PostgreSQL aborted either side; SchemaUpgradeIntegrationTest
 -- reproduces it); in this order both commit. Do not reorder the statements.
 --
+-- Bounded lock wait (CodeRabbit PR #32 X5). SET LOCAL lock_timeout = '5s' is the first
+-- statement, so this migration waits at most 5 s for each lock it requests. Without it, a migration
+-- that waits behind a long-running writer queues every later writer of that table behind its
+-- pending SHARE request until the long writer ends, and meanwhile keeps the SHARE locks of the
+-- tables it has already passed (a wait on deliveries would also stall event ingestion and outbox
+-- writes).
+-- With it, the waiting statement fails with SQLSTATE 55P03 (lock_not_available), Flyway reports the
+-- migration as failed and startup stops. PostgreSQL DDL is transactional, so the migration rolls
+-- back completely: no index is left behind, not even an INVALID one, every lock it took is released
+-- at once, and flyway_schema_history records no row for it. Retry the deployment once the long
+-- transaction has ended (pg_stat_activity with pg_blocking_pids shows it); IF NOT EXISTS keeps the
+-- retry safe, also after the out-of-band procedure below. 5 s is the value of V20: far above the
+-- milliseconds an ingestion, publisher, fan-out or claim transaction holds these tables, and a
+-- bound on how long writers queued behind the migration can stall.
+--
 -- Why a plain build is acceptable now. There is no production deployment; Compose and CI databases
 -- are disposable and small, so the SHARE locks are held for milliseconds. A developer database
 -- whose events table already holds many rows also builds idx_events_created_at under that lock
@@ -71,6 +86,8 @@
 -- V12).
 --
 -- Rollback. Additive. A previous build ignores the indexes; every write maintains them.
+
+SET LOCAL lock_timeout = '5s';
 
 -- Rule R2: events past the retention period, oldest first, across every project. Before
 -- outbox_messages: see "Lock order" above.

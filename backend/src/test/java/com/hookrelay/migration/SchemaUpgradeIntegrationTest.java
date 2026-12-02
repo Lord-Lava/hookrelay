@@ -19,6 +19,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1126,6 +1127,129 @@ class SchemaUpgradeIntegrationTest {
                 Integer.class,
                 queued.project()))
         .isEqualTo(3);
+  }
+
+  /**
+   * A Phase 5 index migration (V17, V19, V23) and a previous-build write that holds one of its
+   * tables longer than the migration's {@code lock_timeout} (5 s, CodeRabbit PR #32 X5). For V19
+   * the write holds {@code deliveries}, the fifth table it locks, so its earlier index builds and
+   * SHARE locks must roll back too; {@code earlierIndex} is one of them (or the migration's own
+   * index for V17 and V23).
+   */
+  private enum MigrationBehindLongWriter {
+    V17(16, PreviousBuildWrite.INGESTION.second, "idx_outbox_pending_due"),
+    V19(18, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_events_created_at"),
+    V23(22, PreviousBuildWrite.INGESTION.second, "idx_outbox_unpublished_created");
+
+    private final int base;
+    private final String write;
+    private final String earlierIndex;
+
+    MigrationBehindLongWriter(int base, String write, String earlierIndex) {
+      this.base = base;
+      this.write = write;
+      this.earlierIndex = earlierIndex;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(MigrationBehindLongWriter.class)
+  void givenWriteHeldBeyondLockTimeout_whenMigrating_thenFailsFastRollsBackAndRetrySucceeds(
+      MigrationBehindLongWriter migration) throws Exception {
+    // Given: a database one version before the migration, and an open previous-build write
+    // transaction on a table the migration locks, held until after the migration gave up
+    IsolatedDatabase database =
+        SharedContainers.newDatabase("locktimeout" + migration.name().toLowerCase());
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target(String.valueOf(migration.base)).load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/lock-timeout");
+    String target = String.valueOf(migration.base + 1);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> attempt = null;
+    Throwable failure;
+    Duration waited;
+    try (Connection writer = source.getConnection()) {
+      writer.setAutoCommit(false);
+      assertThat(PreviousBuildWrite.run(migration.write, writer, queued.project())).isOne();
+
+      // When: the migration runs while the write stays open
+      long started = System.nanoTime();
+      attempt =
+          executor.submit(
+              () -> Flyway.configure().dataSource(source).target(target).load().migrate());
+      Future<MigrateResult> running = attempt;
+      failure = catchFailure(() -> running.get(60, TimeUnit.SECONDS));
+      waited = Duration.ofNanos(System.nanoTime() - started);
+
+      // Then: the writer was never blocked by the failed migration and still commits
+      assertThatCode(writer::commit).doesNotThrowAnyException();
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), attempt);
+    }
+
+    // Then: the migration gave up on lock_timeout (55P03) after about 5 s, not after the writer
+    assertThat(failure).as("the migration fails instead of waiting for the writer").isNotNull();
+    assertThat(sqlStates(failure)).contains("55P03");
+    assertThat(waited).isBetween(Duration.ofSeconds(4), Duration.ofSeconds(30));
+    // Then: it rolled back completely: no history row, no index, not even an invalid one
+    assertThat(latestVersion(jdbc)).isEqualTo(migration.base);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE version = ?",
+                Integer.class,
+                target))
+        .isZero();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT to_regclass(?) IS NULL", Boolean.class, migration.earlierIndex))
+        .isTrue();
+
+    // When: the deployment is retried after the writer ended
+    MigrateResult retried = Flyway.configure().dataSource(source).target(target).load().migrate();
+
+    // Then
+    assertThat(retried.migrationsExecuted).isOne();
+    assertThat(latestVersion(jdbc)).isEqualTo(migration.base + 1);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE c.relname = ?
+                """,
+                Boolean.class,
+                migration.earlierIndex))
+        .isTrue();
+  }
+
+  /** The failure of {@code work}, or null when it returned normally. */
+  private static Throwable catchFailure(ThrowingWork work) {
+    try {
+      work.run();
+      return null;
+    } catch (Exception failure) {
+      return failure;
+    }
+  }
+
+  @FunctionalInterface
+  private interface ThrowingWork {
+    void run() throws Exception;
+  }
+
+  /** Every SQLSTATE in the cause chain of {@code failure}. */
+  private static List<String> sqlStates(Throwable failure) {
+    List<String> states = new ArrayList<>();
+    for (Throwable cause = failure; cause != null && states.size() < 16; cause = cause.getCause()) {
+      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+        states.add(sql.getSQLState());
+      }
+      if (cause.getCause() == cause) {
+        break;
+      }
+    }
+    return states;
   }
 
   @Test
