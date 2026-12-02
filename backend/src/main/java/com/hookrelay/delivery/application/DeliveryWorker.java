@@ -1,6 +1,7 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.common.LogThrottle;
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.AttemptStart;
@@ -223,9 +224,31 @@ public class DeliveryWorker {
     }
     if (!(start instanceof AttemptStart.Started(DeliveryAttempt attempt))) {
       fencedStart.increment();
+      log.warn(
+          "Attempt start rejected; lease no longer owned or the delivery no longer allows an"
+              + " attempt (cycle deadline, attempt budget, endpoint disabled or deleted)");
       return null;
     }
+    try (LogContext _ =
+        LogContext.of(LogContext.ATTEMPT, attempt.attemptNumber())
+            .and(LogContext.CYCLE, attempt.cycleNumber())) {
+      return send(delivery, leaseToken, attempt, cycleAttemptNumber, bodyBytes, headers);
+    }
+  }
 
+  /**
+   * Steps (3) and (4) of {@link #process}: sends the started attempt and stores its result, then
+   * logs the outcome. Runs with {@code attempt} and {@code cycle} in the MDC.
+   */
+  private DeliveryStatus send(
+      Delivery delivery,
+      UUID leaseToken,
+      DeliveryAttempt attempt,
+      int cycleAttemptNumber,
+      byte[] bodyBytes,
+      Map<String, String> headers) {
+    UUID projectId = delivery.projectId();
+    UUID deliveryId = delivery.id();
     TransportResult result;
     final Instant transportStartedAt = Instant.now();
     final long transportStartNanos = System.nanoTime();
@@ -271,13 +294,42 @@ public class DeliveryWorker {
     }
     if (!finished.finalized()) {
       fencedFinish.increment();
+      log.atWarn()
+          .setMessage("Attempt result rejected by fencing; remote call may have succeeded")
+          .addKeyValue("outcome", finalResult.outcome().name())
+          .addKeyValue("httpStatus", httpStatus(finalResult))
+          .addKeyValue("errorCode", finalResult.errorCode())
+          .log();
       return null;
     }
     if (finished.delivery() == null) {
       return null;
     }
     recordTransition(finished.delivery(), finalResult);
+    logFinished(finalResult, finished.delivery());
     return finished.delivery().status();
+  }
+
+  /**
+   * One INFO line per stored attempt result (ADR-022): outcome, HTTP status, duration, error code,
+   * the delivery's status after the transition and its next attempt time. Never the destination
+   * URL, headers or bodies; the identifiers are in the MDC.
+   */
+  private static void logFinished(TransportResult result, Delivery delivery) {
+    log.atInfo()
+        .setMessage("Delivery attempt finished")
+        .addKeyValue("outcome", result.outcome().name())
+        .addKeyValue("httpStatus", httpStatus(result))
+        .addKeyValue("durationMs", result.durationMs())
+        .addKeyValue("errorCode", result.errorCode())
+        .addKeyValue("status", delivery.status().name())
+        .addKeyValue("nextAttemptAt", delivery.nextAttemptAt())
+        .log();
+  }
+
+  /** The response's status code, or null when no response was received. */
+  private static Integer httpStatus(TransportResult result) {
+    return result.statusCode() == 0 ? null : result.statusCode();
   }
 
   /** The finish transaction's result: whether it was fenced, and the row it left. */

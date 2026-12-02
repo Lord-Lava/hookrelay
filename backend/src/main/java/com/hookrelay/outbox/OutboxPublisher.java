@@ -1,6 +1,7 @@
 package com.hookrelay.outbox;
 
 import com.hookrelay.common.LogThrottle;
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.common.metrics.LoopMetrics;
 import io.micrometer.core.instrument.Counter;
@@ -193,7 +194,7 @@ public class OutboxPublisher {
     }
     long started = System.nanoTime();
     boolean succeeded = false;
-    try {
+    try (LogContext _ = LogContext.of(LogContext.LOOP, HookRelayMeters.LOOP_OUTBOX)) {
       publishRound();
       succeeded = true;
     } finally {
@@ -388,13 +389,18 @@ public class OutboxPublisher {
       Optional<PublishFailure> failure = classify(confirm, returned);
       if (failure.isEmpty()) {
         acknowledged.add(row.message().id());
+        log.atDebug()
+            .setMessage("Outbox message confirmed")
+            .addKeyValue(LogContext.OUTBOX_ID, row.message().id())
+            .log();
       } else {
         failed.add(
             new Failed(
                 row.message(),
                 failure.get(),
                 cause(failure.get()),
-                detail(failure.get(), confirm, returned)));
+                detail(failure.get(), confirm, returned),
+                null));
       }
     }
     return acknowledged;
@@ -416,7 +422,9 @@ public class OutboxPublisher {
   private void reportLostLease(UUID id) {
     failureCounters.get(PublishFailure.LEASE_LOST).increment();
     logFailure(
+        id,
         PublishFailure.LEASE_LOST,
+        null,
         "Outbox row lease lost: outboxId={} reason={}; another owner holds it and it will be"
             + " published again; sameReasonNotLoggedAtWarn={}",
         id,
@@ -451,7 +459,9 @@ public class OutboxPublisher {
         }
       }
       logFailure(
+          row.message().id(),
           row.reason(),
+          row.error(),
           "Outbox row not published: outboxId={} reason={} cause={} detail=[{}] retry=[{}]"
               + " sameReasonNotLoggedAtWarn={}",
           row.message().id(),
@@ -466,16 +476,24 @@ public class OutboxPublisher {
    * Logs one row that was not published: at WARN for the first row of {@code reason} in {@link
    * #FAILURE_WARN_INTERVAL}, at DEBUG otherwise. The last placeholder of {@code message} receives
    * the exact number of rows of {@code reason} logged at DEBUG since the previous WARN (0 on a
-   * DEBUG line); the counter of the reason counts every row either way.
+   * DEBUG line); the counter of the reason counts every row either way. The line carries {@code
+   * outboxId} in the MDC and, when the send threw, the exception as its last argument, so the ECS
+   * format fills {@code error.type} and {@code error.stack_trace}.
    */
-  private void logFailure(PublishFailure reason, String message, Object... arguments) {
+  private void logFailure(
+      UUID outboxId, PublishFailure reason, Throwable error, String message, Object... arguments) {
     long heldBack = failureWarnings.get(reason).tryPass();
-    Object[] withCount = Arrays.copyOf(arguments, arguments.length + 1);
+    Object[] withCount = Arrays.copyOf(arguments, arguments.length + (error == null ? 1 : 2));
     withCount[arguments.length] = Math.max(heldBack, 0);
-    if (heldBack == LogThrottle.HELD_BACK) {
-      log.debug(message, withCount);
-    } else {
-      log.warn(message, withCount);
+    if (error != null) {
+      withCount[arguments.length + 1] = error;
+    }
+    try (LogContext _ = LogContext.of(LogContext.OUTBOX_ID, outboxId)) {
+      if (heldBack == LogThrottle.HELD_BACK) {
+        log.debug(message, withCount);
+      } else {
+        log.warn(message, withCount);
+      }
     }
   }
 
@@ -584,10 +602,16 @@ public class OutboxPublisher {
 
   private record Sent(OutboxMessage message, CorrelationData correlation) {}
 
-  private record Failed(OutboxMessage message, PublishFailure reason, String cause, String detail) {
+  /**
+   * A row that was not published. {@code error} is the exception of a failed send, null for a
+   * broker answer (nack, return) or a confirm timeout.
+   */
+  private record Failed(
+      OutboxMessage message, PublishFailure reason, String cause, String detail, Throwable error) {
 
     static Failed sendFailed(OutboxMessage message, AmqpException failure, String detail) {
-      return new Failed(message, PublishFailure.SEND_FAILED, failure.getClass().getName(), detail);
+      return new Failed(
+          message, PublishFailure.SEND_FAILED, failure.getClass().getName(), detail, failure);
     }
   }
 

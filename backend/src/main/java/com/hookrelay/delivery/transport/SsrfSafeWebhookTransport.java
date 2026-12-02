@@ -12,6 +12,7 @@ import io.micrometer.core.instrument.binder.MeterBinder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -124,6 +125,9 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
 
   /** Transport sanity bound for {@code Retry-After}; the retry policy clamps further. */
   private static final Duration MAX_RETRY_AFTER = Duration.ofHours(24);
+
+  /** Address class of a rejection by the URL validator (scheme, port, credentials or host). */
+  static final String URL_POLICY = "url_policy";
 
   private static final int MAX_DELTA_SECONDS_DIGITS = 19;
   private static final int MAX_EXACT_DIGITS = 9;
@@ -300,7 +304,12 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       throws TransportException {
     try {
       // Defense in depth: validate URL at delivery time too.
-      urlValidator.validate(url);
+      try {
+        urlValidator.validate(url);
+      } catch (SsrfValidationException e) {
+        logSsrfRejection(URL_POLICY);
+        throw e;
+      }
 
       // Resolve DNS at connection time. Every resolved address must pass the public-address
       // policy before we connect. This prevents DNS rebinding: we never re-resolve the hostname.
@@ -322,7 +331,12 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       }
       // Validate every DNS answer; a single unsafe address rejects the hostname entirely.
       for (InetAddress address : addresses) {
-        addressPolicy.validate(address);
+        try {
+          addressPolicy.validate(address);
+        } catch (SsrfValidationException e) {
+          logSsrfRejection(addressClass(address));
+          throw e;
+        }
       }
 
       // Pin the connection to the first validated address. The route target is the IP literal,
@@ -366,6 +380,45 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     } catch (Exception e) {
       throw TransportException.classify("Transport failure: " + e.getMessage(), e);
     }
+  }
+
+  /**
+   * Logs an SSRF rejection at delivery time (ADR-022) with the class of the rejected address only:
+   * never the URL, host name or IP address, which are customer data and could reveal internal
+   * topology. The delivery's identifiers are in the worker's MDC.
+   */
+  private static void logSsrfRejection(String addressClass) {
+    log.atWarn()
+        .setMessage("Destination rejected by SSRF policy")
+        .addKeyValue("errorCode", TransportException.SSRF_REJECTED)
+        .addKeyValue("addressClass", addressClass)
+        .log();
+  }
+
+  /**
+   * The class of an address the SSRF policy rejected, for logs: {@code unspecified}, {@code
+   * loopback}, {@code link_local} (including the cloud metadata address 169.254.169.254), {@code
+   * multicast}, {@code private} (RFC 1918 and IPv6 unique local {@code fc00::/7}) or {@code
+   * reserved} (every other special-use or non-global range).
+   */
+  static String addressClass(InetAddress address) {
+    if (address.isAnyLocalAddress()) {
+      return "unspecified";
+    }
+    if (address.isLoopbackAddress()) {
+      return "loopback";
+    }
+    if (address.isLinkLocalAddress()) {
+      return "link_local";
+    }
+    if (address.isMulticastAddress()) {
+      return "multicast";
+    }
+    if (address.isSiteLocalAddress()
+        || (address instanceof Inet6Address && (address.getAddress()[0] & 0xfe) == 0xfc)) {
+      return "private";
+    }
+    return "reserved";
   }
 
   /**

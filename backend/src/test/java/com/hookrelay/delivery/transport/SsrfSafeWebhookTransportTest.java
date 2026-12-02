@@ -7,6 +7,10 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hookrelay.security.ssrf.DnsResolver;
 import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfAddressPolicy;
@@ -23,6 +27,9 @@ import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.HttpHost;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.slf4j.LoggerFactory;
 
 class SsrfSafeWebhookTransportTest {
 
@@ -125,6 +132,106 @@ class SsrfSafeWebhookTransportTest {
               assertThat(failure.failureCategory()).isEqualTo("TRANSPORT_FAILURE");
               assertThat(failure.getCause()).isSameAs(upgradeFailure);
             });
+  }
+
+  // ==================== SSRF REJECTION LOGGING TESTS ====================
+
+  @ParameterizedTest
+  @CsvSource({
+    "0.0.0.0, unspecified",
+    "127.0.0.1, loopback",
+    "::1, loopback",
+    "169.254.169.254, link_local",
+    "fe80::1, link_local",
+    "224.0.0.1, multicast",
+    "10.1.2.3, private",
+    "192.168.0.10, private",
+    "fd00::5, private",
+    "100.64.0.1, reserved",
+    "192.0.2.10, reserved",
+    "2001:db8::1, reserved"
+  })
+  void givenRejectedAddress_whenClassified_thenBoundedClassOnly(String literal, String expected) {
+    // Given
+    InetAddress address = InetAddress.ofLiteral(literal);
+
+    // When
+    String addressClass = SsrfSafeWebhookTransport.addressClass(address);
+
+    // Then
+    assertThat(addressClass).isEqualTo(expected);
+  }
+
+  @Test
+  void givenPrivateDnsAnswerAtDeliveryTime_whenSend_thenWarnCarriesAddressClassButNoUrlOrAddress()
+      throws Exception {
+    // Given: the endpoint's host now resolves to a metadata-service address
+    when(dnsResolver.resolve("rebound.example"))
+        .thenReturn(new InetAddress[] {InetAddress.ofLiteral("169.254.169.254")});
+    var transport =
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
+    ListAppender<ILoggingEvent> logs = captureTransportLogs();
+    try {
+      // When
+      assertThatThrownBy(() -> transport.send("https://rebound.example/hook", new byte[0]))
+          .isInstanceOfSatisfying(
+              TransportException.class,
+              failure -> assertThat(failure.failureCategory()).isEqualTo("SSRF_REJECTED"));
+
+      // Then: one WARN with the error code and the address class; never the host, URL or IP
+      assertThat(logs.list).hasSize(1);
+      ILoggingEvent warning = logs.list.getFirst();
+      assertThat(warning.getLevel()).isEqualTo(Level.WARN);
+      assertThat(warning.getFormattedMessage()).isEqualTo("Destination rejected by SSRF policy");
+      assertThat(warning.getKeyValuePairs())
+          .extracting(pair -> pair.key + "=" + pair.value)
+          .containsExactly("errorCode=SSRF_REJECTED", "addressClass=link_local");
+      assertThat(warning.toString() + warning.getKeyValuePairs())
+          .doesNotContain("rebound.example")
+          .doesNotContain("169.254.169.254");
+    } finally {
+      releaseTransportLogs(logs);
+    }
+  }
+
+  @Test
+  void givenUrlRejectedByValidatorAtDeliveryTime_whenSend_thenWarnCarriesUrlPolicyClass() {
+    // Given
+    doThrow(new SsrfValidationException("Only port 443 is allowed"))
+        .when(urlValidator)
+        .validate("https://internal.example:8443/hook");
+    var transport =
+        new SsrfSafeWebhookTransport(
+            httpClient, urlValidator, dnsResolver, addressPolicy, properties);
+    ListAppender<ILoggingEvent> logs = captureTransportLogs();
+    try {
+      // When
+      assertThatThrownBy(() -> transport.send("https://internal.example:8443/hook", new byte[0]))
+          .isInstanceOf(TransportException.class);
+
+      // Then
+      assertThat(logs.list)
+          .singleElement()
+          .satisfies(warning ->
+              assertThat(warning.getKeyValuePairs())
+                  .extracting(pair -> pair.key + "=" + pair.value)
+                  .containsExactly("errorCode=SSRF_REJECTED", "addressClass=url_policy"));
+    } finally {
+      releaseTransportLogs(logs);
+    }
+  }
+
+  private static ListAppender<ILoggingEvent> captureTransportLogs() {
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    ((Logger) LoggerFactory.getLogger(SsrfSafeWebhookTransport.class)).addAppender(appender);
+    return appender;
+  }
+
+  private static void releaseTransportLogs(ListAppender<ILoggingEvent> appender) {
+    ((Logger) LoggerFactory.getLogger(SsrfSafeWebhookTransport.class)).detachAppender(appender);
+    appender.stop();
   }
 
   @Test

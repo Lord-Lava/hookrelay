@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.common.metrics.LoopMetrics;
 import com.hookrelay.delivery.domain.Delivery;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -25,6 +27,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -265,8 +268,10 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     if (!running) {
       return;
     }
-    long started = System.nanoTime();
-    dispatchLoop.record(started, claimAndSubmit());
+    try (LogContext _ = LogContext.of(LogContext.LOOP, HookRelayMeters.LOOP_DISPATCH)) {
+      long started = System.nanoTime();
+      dispatchLoop.record(started, claimAndSubmit());
+    }
   }
 
   /**
@@ -300,6 +305,11 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     }
     returnWorkers(free - claimed.size());
     claimedDeliveries.increment(claimed.size());
+    log.atDebug()
+        .setMessage("Delivery claim")
+        .addKeyValue("claimed", claimed.size())
+        .addKeyValue("freeSlots", free)
+        .log();
     for (Delivery delivery : claimed) {
       dispatchControl.acquire(delivery.projectId());
       submit(delivery);
@@ -318,20 +328,22 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     if (!running) {
       return;
     }
-    long started = System.nanoTime();
-    boolean succeeded = true;
-    try {
-      int healed = deliveryStore.ensureControlRows();
-      if (healed > 0) {
-        log.warn("Created {} missing endpoint dispatch control row(s)", healed);
+    try (LogContext _ = LogContext.of(LogContext.LOOP, HookRelayMeters.LOOP_LEASE_RECOVERY)) {
+      long started = System.nanoTime();
+      boolean succeeded = true;
+      try {
+        int healed = deliveryStore.ensureControlRows();
+        if (healed > 0) {
+          log.warn("Created {} missing endpoint dispatch control row(s)", healed);
+        }
+      } catch (RuntimeException e) {
+        log.warn("Endpoint dispatch control self-heal failed: {}", e.getMessage(), e);
+        succeeded = false;
       }
-    } catch (RuntimeException e) {
-      log.warn("Endpoint dispatch control self-heal failed: {}", e.getMessage(), e);
-      succeeded = false;
+      succeeded &= runBatches(LEASE_RECOVERY, deliveryStore::recoverExpiredLeases, this::recovered);
+      succeeded &= reconcile();
+      leaseRecoveryLoop.record(started, succeeded);
     }
-    succeeded &= runBatches(LEASE_RECOVERY, deliveryStore::recoverExpiredLeases, this::recovered);
-    succeeded &= reconcile();
-    leaseRecoveryLoop.record(started, succeeded);
   }
 
   /**
@@ -377,9 +389,11 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     if (!running) {
       return;
     }
-    long started = System.nanoTime();
-    horizonExpiryLoop.record(
-        started, runBatches(HORIZON_EXPIRY, deliveryStore::expireHorizons, this::deadLettered));
+    try (LogContext _ = LogContext.of(LogContext.LOOP, HookRelayMeters.LOOP_HORIZON_EXPIRY)) {
+      long started = System.nanoTime();
+      horizonExpiryLoop.record(
+          started, runBatches(HORIZON_EXPIRY, deliveryStore::expireHorizons, this::deadLettered));
+    }
   }
 
   // ==================== HOUSEKEEPING ====================
@@ -412,14 +426,21 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
       processed = result.rows();
       batches++;
       total += processed;
+      if (processed > 0) {
+        log.atInfo()
+            .setMessage("Housekeeping batch committed")
+            .addKeyValue("job", job)
+            .addKeyValue("rows", processed)
+            .addKeyValue("deadLettered", new TreeMap<>(result.deadLetteredByReason()).toString())
+            .log();
+      }
     }
-    if (total > 0) {
+    if (processed == batchSize && total > 0) {
       log.info(
-          "{}: {} delivery row(s) in {} batch(es){}",
+          "{}: {} delivery row(s) in {} batch(es); more remain for the next tick",
           job,
           total,
-          batches,
-          processed == batchSize ? "; more remain for the next tick" : "");
+          batches);
     }
     return true;
   }
@@ -482,25 +503,52 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
 
   /** Hands one claimed delivery to the worker pool, or back to PostgreSQL if the pool refuses. */
   private void submit(Delivery delivery) {
-    UUID projectId = delivery.projectId();
-    UUID leaseToken = delivery.leaseToken();
+    AttemptTask task =
+        new AttemptTask(
+            delivery.projectId(),
+            delivery.id(),
+            delivery.eventId(),
+            delivery.endpointId(),
+            delivery.leaseToken());
     try {
-      workerExecutor.execute(() -> runAttempt(projectId, delivery.id(), leaseToken));
+      workerExecutor.execute(() -> runAttempt(task));
     } catch (RejectedExecutionException e) {
-      handBack(projectId, delivery.id(), leaseToken);
+      handBack(task.projectId(), task.deliveryId(), task.leaseToken());
     }
   }
 
-  /** Runs on a delivery worker thread; always returns the admission and the worker slot. */
-  private void runAttempt(UUID projectId, UUID deliveryId, UUID leaseToken) {
-    try {
-      deliveryWorker.process(projectId, deliveryId, leaseToken);
-    } catch (RuntimeException e) {
-      log.warn("Delivery {} processing failed: {}", deliveryId, e.getMessage(), e);
+  /**
+   * Runs on a delivery worker thread; always returns the admission and the worker slot. Every line
+   * the attempt logs carries its {@code projectId}, {@code deliveryId}, {@code eventId} and {@code
+   * endpointId} (ADR-022); the worker adds {@code attempt} and {@code cycle} once the attempt has
+   * started. The whole MDC is cleared when the task ends, so nothing leaks to the next task on this
+   * pooled thread.
+   */
+  private void runAttempt(AttemptTask task) {
+    try (LogContext _ =
+        LogContext.of(LogContext.PROJECT_ID, task.projectId())
+            .and(LogContext.DELIVERY_ID, task.deliveryId())
+            .and(LogContext.EVENT_ID, task.eventId())
+            .and(LogContext.ENDPOINT_ID, task.endpointId())) {
+      attempt(task);
     } finally {
-      finished(projectId);
+      MDC.clear();
+      finished(task.projectId());
     }
   }
+
+  /** The attempt of {@link #runAttempt}; a failure is logged inside the task's log context. */
+  private void attempt(AttemptTask task) {
+    try {
+      deliveryWorker.process(task.projectId(), task.deliveryId(), task.leaseToken());
+    } catch (RuntimeException e) {
+      log.warn("Delivery {} processing failed: {}", task.deliveryId(), e.getMessage(), e);
+    }
+  }
+
+  /** The identifiers a worker task needs; never the destination URL. */
+  private record AttemptTask(
+      UUID projectId, UUID deliveryId, UUID eventId, UUID endpointId, UUID leaseToken) {}
 
   /** The pool refused the attempt: return the claim to PostgreSQL, due now, no attempt used. */
   private void handBack(UUID projectId, UUID deliveryId, UUID leaseToken) {

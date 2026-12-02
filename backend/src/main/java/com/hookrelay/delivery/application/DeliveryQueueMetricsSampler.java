@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.common.metrics.MetricsSamplerProperties;
 import com.hookrelay.delivery.repository.DeliveryStore;
@@ -53,6 +54,9 @@ public class DeliveryQueueMetricsSampler implements SmartLifecycle {
 
   /** Name of the sampler's single daemon thread. */
   static final String THREAD_NAME = "metrics-sampler";
+
+  /** {@code loop} in the MDC of the sampler's log lines (ADR-022). */
+  static final String LOOP_NAME = "metrics_sampler";
 
   private final DeliveryStore deliveryStore;
   private final Duration interval;
@@ -163,7 +167,7 @@ public class DeliveryQueueMetricsSampler implements SmartLifecycle {
    * too; this thread is the process boundary of the sampler.
    */
   private void scheduledSample() {
-    try {
+    try (LogContext _ = LogContext.of(LogContext.LOOP, LOOP_NAME)) {
       sample();
     } catch (RuntimeException unexpected) {
       failures.increment();

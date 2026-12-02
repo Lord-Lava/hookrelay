@@ -48,6 +48,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.core.QueueInformation;
@@ -1017,6 +1018,75 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
       channel.close();
       connection.close();
     }
+  }
+
+  // ==================== LOGGING (R6.2) ====================
+
+  /**
+   * The listener's lines carry the notification's identifiers in the MDC, and the listener thread
+   * leaves the message with an empty MDC even when something put a stray entry on it (ADR-022): the
+   * container's threads are pooled and run one message after another.
+   */
+  @Test
+  void givenRejectedNotification_whenOnMessage_thenLinesCarryIdsAndThreadMdcClearedAfterwards()
+      throws Exception {
+    // Given: a historical event's notification taken off the queue on a channel of this test
+    UUID event = event();
+    Message message = notification(event);
+    jdbc.update(
+        "UPDATE events SET created_at='1999-01-01T00:00:00Z' WHERE project_id=? AND id=?",
+        project,
+        event);
+    send(message);
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(() -> assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1));
+    var client = new com.rabbitmq.client.ConnectionFactory();
+    client.setHost(SharedContainers.rabbitmq().getHost());
+    client.setPort(SharedContainers.rabbitmq().getAmqpPort());
+    client.setVirtualHost(connections.getVirtualHost());
+    ListAppender<ILoggingEvent> lines =
+        new ListAppender<>() {
+          @Override
+          protected void append(ILoggingEvent line) {
+            line.prepareForDeferredProcessing();
+            super.append(line);
+          }
+        };
+    lines.start();
+    ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).addAppender(lines);
+    var connection = client.newConnection();
+    Channel channel = connection.createChannel();
+    try {
+      var received = channel.basicGet(QUEUE, false);
+      assertThat(received).isNotNull();
+      message.getMessageProperties().setDeliveryTag(received.getEnvelope().getDeliveryTag());
+      start();
+      MDC.put("stray", "left-by-an-earlier-task");
+
+      // When
+      consumer.onMessage(message, channel);
+
+      // Then: the rejection line names the notification; nothing is left on the thread
+      String outboxId = message.getMessageProperties().getMessageId();
+      assertThat(lines.list)
+          .filteredOn(
+              line -> line.getFormattedMessage().startsWith("Fan-out notification rejected"))
+          .singleElement()
+          .satisfies(line ->
+              assertThat(line.getMDCPropertyMap())
+                  .containsEntry("outboxId", outboxId)
+                  .containsEntry("projectId", project.toString())
+                  .containsEntry("eventId", event.toString()));
+      assertThat(MDC.getCopyOfContextMap()).isNullOrEmpty();
+    } finally {
+      MDC.clear();
+      ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).detachAppender(lines);
+      lines.stop();
+      channel.close();
+      connection.close();
+    }
+    assertThat(rejectionCount(FanoutRejection.Reason.HISTORICAL_EVENT)).isEqualTo(1);
   }
 
   // ==================== METRICS (R6.1) ====================

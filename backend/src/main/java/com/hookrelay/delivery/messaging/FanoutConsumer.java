@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.messaging;
 
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.delivery.application.EventFanoutService;
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Message;
@@ -189,39 +191,66 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
     container.afterPropertiesSet();
   }
 
+  /**
+   * Handles one notification. Once it is parsed, every line logged for it carries its {@code
+   * outboxId}, {@code projectId} and {@code eventId} in the MDC (ADR-022); for a notification that
+   * is rejected these are the identifiers it claims, not verified ones. The listener threads are
+   * pooled by the container, so the whole MDC is cleared when the message is done.
+   */
   @Override
   public void onMessage(Message message, Channel channel) {
     // Leave buffered messages unacked while the supervisor closes the consumers.
     if (paused.get() || !running.get()) return;
-    long tag = message.getMessageProperties().getDeliveryTag();
     try {
-      EventNotification notification = null;
-      EventFanoutService.Result result;
+      EventNotification notification;
       try {
         notification = parser.parse(message);
-        result = service.process(notification);
       } catch (RejectedNotification rejected) {
         reject(
-            channel,
-            message,
-            notification,
-            FanoutRejection.Reason.valueOf(rejected.reason().name()),
-            null);
+            channel, message, null, FanoutRejection.Reason.valueOf(rejected.reason().name()), null);
         return;
       } catch (RuntimeException failure) {
-        handleFailure(channel, message, notification, failure);
+        handleFailure(channel, message, null, failure);
         return;
       }
-      // process() owns its transaction; commit has succeeded before this network call.
-      channel.basicAck(tag, false);
-      // Only after the acknowledgement succeeded: a failed one leaves the message unacknowledged.
-      requeues.forget(message.getMessageProperties().getMessageId());
-      count(result == EventFanoutService.Result.CREATED ? "created" : "duplicate");
-      failures.set(0);
+      try (LogContext _ =
+          LogContext.of(LogContext.OUTBOX_ID, notification.outboxId())
+              .and(LogContext.PROJECT_ID, notification.projectId())
+              .and(LogContext.EVENT_ID, notification.eventId())) {
+        process(channel, message, notification);
+      }
     } catch (IOException acknowledgementFailure) {
       count("acknowledgement_failure");
       pause();
+    } finally {
+      MDC.clear();
     }
+  }
+
+  /** Fans a parsed notification out, then acknowledges, rejects or requeues it. */
+  private void process(Channel channel, Message message, EventNotification notification)
+      throws IOException {
+    EventFanoutService.Result result;
+    try {
+      result = service.process(notification);
+    } catch (RejectedNotification rejected) {
+      reject(
+          channel,
+          message,
+          notification,
+          FanoutRejection.Reason.valueOf(rejected.reason().name()),
+          null);
+      return;
+    } catch (RuntimeException failure) {
+      handleFailure(channel, message, notification, failure);
+      return;
+    }
+    // process() owns its transaction; commit has succeeded before this network call.
+    channel.basicAck(message.getMessageProperties().getDeliveryTag(), false);
+    // Only after the acknowledgement succeeded: a failed one leaves the message unacknowledged.
+    requeues.forget(message.getMessageProperties().getMessageId());
+    count(result == EventFanoutService.Result.CREATED ? "created" : "duplicate");
+    failures.set(0);
   }
 
   private void handleFailure(

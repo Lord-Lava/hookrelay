@@ -4,6 +4,7 @@ import com.hookrelay.auth.AdmissionPath.Rejected;
 import com.hookrelay.auth.AdmissionPath.Resolved;
 import com.hookrelay.common.DatabaseUnavailability;
 import com.hookrelay.common.ProblemResponseWriter;
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -15,6 +16,7 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -35,6 +37,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * hookrelay.auth.requests{outcome}} (ADR-022): {@code authenticated}, {@code unauthenticated}
  * (401), {@code rate_limited} (429) and {@code unavailable} (503). Path rejections (400) are not
  * authentication decisions and are not counted.
+ *
+ * <p>Once the key is authenticated, the project ID is in the MDC ({@code projectId}) until the
+ * request ends, also for the 429 and 503 answers of the allowance check, and is removed together
+ * with the tenant context.
  *
  * <p>Error and async dispatches are not re-filtered ({@link OncePerRequestFilter} defaults): the
  * container's error dispatch must never be turned into a 401, and the tenant context has already
@@ -116,9 +122,26 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
       return;
     }
 
+    // From here on every line this request logs carries its project (ADR-022).
+    MDC.put(LogContext.PROJECT_ID, identity.get().projectId().toString());
+    try {
+      admit(identity.get(), request, response, filterChain);
+    } finally {
+      TenantContext.clear();
+      MDC.remove(LogContext.PROJECT_ID);
+    }
+  }
+
+  /** Applies the project's request allowance, then runs the chain in its tenant context. */
+  private void admit(
+      ProjectIdentity identity,
+      HttpServletRequest request,
+      HttpServletResponse response,
+      FilterChain filterChain)
+      throws ServletException, IOException {
     int retryAfter;
     try {
-      retryAfter = rateLimiter.acquire(identity.get().projectId());
+      retryAfter = rateLimiter.acquire(identity.projectId());
     } catch (DataAccessException | TransactionException failure) {
       rejectDatabaseUnavailable(response, failure);
       return;
@@ -137,12 +160,8 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
       return;
     }
     authenticated.increment();
-    TenantContext.set(identity.get());
-    try {
-      filterChain.doFilter(request, response);
-    } finally {
-      TenantContext.clear();
-    }
+    TenantContext.set(identity);
+    filterChain.doFilter(request, response);
   }
 
   /**

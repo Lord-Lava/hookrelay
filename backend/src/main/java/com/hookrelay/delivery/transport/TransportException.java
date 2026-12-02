@@ -57,6 +57,9 @@ public class TransportException extends Exception {
   /** Error code of an attempt that the total-deadline watchdog aborted. */
   public static final String TOTAL_DEADLINE_EXCEEDED = DeliveryErrorCodes.TOTAL_DEADLINE_EXCEEDED;
 
+  /** Error code of a URL or resolved address the outbound SSRF policy rejected (permanent). */
+  public static final String SSRF_REJECTED = "SSRF_REJECTED";
+
   @Serial private static final long serialVersionUID = 1L;
 
   private final boolean permanent;
@@ -118,7 +121,7 @@ public class TransportException extends Exception {
       // Registration validation wraps DNS failures to preserve its fail-closed API.
       if (cause instanceof SsrfValidationException
           && !(cause.getCause() instanceof UnknownHostException)) {
-        return new TransportException(message, failure, true, "SSRF_REJECTED");
+        return new TransportException(message, failure, true, SSRF_REJECTED);
       }
       if (cause instanceof SSLException sslFailure) {
         return classifyTls(message, failure, sslFailure);
