@@ -9,8 +9,10 @@ info:
     serialized UTF-8 bytes; exceeding either limit returns 413. The delivered webhook body built
     from the stored data is limited to 270336 bytes; because numbers are stored as PostgreSQL
     numeric and rendered in plain notation (1e300 becomes 301 digits), an event whose body would
-    exceed that limit is also refused with 413 at ingestion. Numbers keep every digit (they are
-    parsed with arbitrary precision). Request headers are capped
+    exceed that limit is also refused with 413 at ingestion. The plain-notation rendering of all
+    numbers of one event is also capped at 1048576 bytes (1 MiB; 1e-999 renders as 1001
+    characters); an event above it is refused with 413 before anything is stored. Numbers keep
+    every digit (they are parsed with arbitrary precision). Request headers are capped
     at 8 KiB. Authenticated requests
     share a project quota (default 1000 per 60 seconds); 429 includes Retry-After.
     Acceptance is durable and asynchronous, with at-least-once publishing. Idempotency
