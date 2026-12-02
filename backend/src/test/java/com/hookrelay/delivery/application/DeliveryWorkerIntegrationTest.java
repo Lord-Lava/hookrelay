@@ -27,6 +27,7 @@ import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.SigningUnavailableException;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.net.UnknownHostException;
@@ -41,9 +42,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -245,6 +248,158 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
                 project,
                 claimed.id()))
         .isEqualTo("DNS_FAILURE");
+  }
+
+  // ==================== METRICS TESTS (R6.1) ====================
+
+  @Test
+  void givenHttp500_whenProcess_thenAttemptCounterAndDurationRecorded() throws Exception {
+    // Given: the receiver answers 500 after 50 ms
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                500, null, Instant.now(), AttemptOutcome.RETRYABLE_FAILURE, 50L, "HTTP_5XX", null));
+
+    // When
+    DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: one attempt with bounded tags, its duration, and one retry; nothing terminal
+    assertThat(status).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(attempts("RETRYABLE_FAILURE", "5xx", "HTTP_5XX")).isEqualTo(1.0);
+    Timer duration =
+        meters
+            .find("hookrelay.delivery.attempt.duration")
+            .tag("outcome", "RETRYABLE_FAILURE")
+            .timer();
+    assertThat(duration).isNotNull();
+    assertThat(duration.count()).isEqualTo(1);
+    assertThat(duration.totalTime(TimeUnit.MILLISECONDS)).isEqualTo(50.0);
+    assertThat(counter("hookrelay.delivery.retries", "error_code", "HTTP_5XX")).isEqualTo(1.0);
+    assertThat(meters.find("hookrelay.delivery.terminal").counters()).isEmpty();
+  }
+
+  @Test
+  void givenHttp400_whenProcess_thenTerminalDeadLetteredCounted() throws Exception {
+    // Given: the receiver answers 400, a permanent failure
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                400, null, Instant.now(), AttemptOutcome.PERMANENT_FAILURE, 20L, "HTTP_4XX", null));
+
+    // When
+    DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: the dead letter is counted with the attempt's code as its reason, and no retry
+    assertThat(status).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(terminal("DEAD_LETTERED", "HTTP_4XX")).isEqualTo(1.0);
+    assertThat(attempts("PERMANENT_FAILURE", "4xx", "HTTP_4XX")).isEqualTo(1.0);
+    assertThat(meters.find("hookrelay.delivery.retries").counters()).isEmpty();
+  }
+
+  @ParameterizedTest(name = "HTTP {0} {1} {2} -> status_class {3}, error_code {4}")
+  @CsvSource({
+    "200, SUCCEEDED, , 2xx, none",
+    "302, PERMANENT_FAILURE, HTTP_3XX, 3xx, HTTP_3XX",
+    "429, RETRYABLE_FAILURE, HTTP_429, 4xx, HTTP_429",
+    "503, RETRYABLE_FAILURE, HTTP_5XX, 5xx, HTTP_5XX"
+  })
+  void givenTransportResult_whenProcess_thenAttemptTaggedWithBoundedStatusClassAndErrorCode(
+      int httpStatus,
+      AttemptOutcome outcome,
+      String errorCode,
+      String expectedStatusClass,
+      String expectedErrorCode)
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(httpStatus, null, Instant.now(), outcome, 10L, errorCode, null));
+
+    // When
+    newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(attempts(outcome.name(), expectedStatusClass, expectedErrorCode)).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenHttp200_whenProcess_thenDeliveredTerminalCountedWithReasonNone() throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 5L, null, null));
+
+    // When
+    DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(status).isEqualTo(DeliveryStatus.DELIVERED);
+    assertThat(terminal("DELIVERED", "none")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenTransportFailureWithoutResponse_whenProcess_thenStatusClassNoneAndCategoryCode()
+      throws Exception {
+    // Given: DNS fails before any response
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenThrow(new TransportException("Send failed", new UnknownHostException("nxdomain")));
+
+    // When
+    newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(attempts("RETRYABLE_FAILURE", "none", "DNS_FAILURE")).isEqualTo(1.0);
+    assertThat(counter("hookrelay.delivery.retries", "error_code", "DNS_FAILURE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenLeaseTakenOverDuringAttempt_whenProcess_thenFinishFencedCountedAndNothingTerminal()
+      throws Exception {
+    // Given: while the request is in flight, the claim's lease token changes (lease recovery and
+    // another worker's claim), so the finish is fenced
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenAnswer(invocation -> {
+          jdbc.update(
+              "UPDATE deliveries SET lease_token=gen_random_uuid() WHERE project_id=? AND id=?",
+              project,
+              claimed.id());
+          return new TransportResult(
+              200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 5L, null, null);
+        });
+
+    // When
+    DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: the attempt happened and is counted; the stale finish is counted as fenced
+    assertThat(status).isNull();
+    assertThat(attempts("SUCCEEDED", "2xx", "none")).isEqualTo(1.0);
+    assertThat(counter("hookrelay.delivery.fenced", "operation", "finish_attempt")).isEqualTo(1.0);
+    assertThat(meters.find("hookrelay.delivery.terminal").counters()).isEmpty();
   }
 
   // ==================== RETRY POLICY TESTS ====================
@@ -716,7 +871,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
                 project,
                 claimed.id()))
         .isZero();
-    assertThat(deliveries.recoverExpiredLeases(500)).isZero();
+    assertThat(deliveries.recoverExpiredLeases(500).rows()).isZero();
     assertThat(deliveries.find(project, claimed.id()).orElseThrow().status())
         .isEqualTo(expectedStatus);
     assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
@@ -730,6 +885,29 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
   private double preflightFailures(String reason) {
     Counter counter =
         meters.find("hookrelay.delivery.preflight_failures").tag("reason", reason).counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  private double attempts(String outcome, String statusClass, String errorCode) {
+    Counter counter =
+        meters
+            .find("hookrelay.delivery.attempts")
+            .tags("outcome", outcome, "status_class", statusClass, "error_code", errorCode)
+            .counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  private double terminal(String status, String reason) {
+    Counter counter =
+        meters
+            .find("hookrelay.delivery.terminal")
+            .tags("status", status, "reason", reason)
+            .counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  private double counter(String name, String tagKey, String tagValue) {
+    Counter counter = meters.find(name).tag(tagKey, tagValue).counter();
     return counter == null ? 0.0 : counter.count();
   }
 

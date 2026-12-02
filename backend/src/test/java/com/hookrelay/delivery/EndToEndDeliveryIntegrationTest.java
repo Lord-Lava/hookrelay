@@ -12,12 +12,15 @@ import com.hookrelay.testsupport.tls.RecordedRequest;
 import com.hookrelay.testsupport.tls.ScriptedResponse;
 import com.hookrelay.testsupport.tls.TlsReceiver;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.sql.Timestamp;
@@ -28,6 +31,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.AfterEach;
@@ -36,6 +40,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -92,6 +97,9 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
   private static final String ORDER_DATA =
       "{\"amount\":\"10.00\",\"currency\":\"EUR\",\"rate\":" + PRECISE_RATE + "}";
   private static final InetAddress IPV4_LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
+  private static final Path SCRAPE_DIRECTORY = Path.of("build", "reports", "e2e-scrape");
+  private static final Pattern SCRAPE_DELIVERED =
+      sample("hookrelay_delivery_terminal_total", "reason=\"none\"", "status=\"DELIVERED\"");
 
   @DynamicPropertySource
   static void retryStepFlavour(DynamicPropertyRegistry registry) {
@@ -99,6 +107,7 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
   }
 
   @LocalServerPort private int port;
+  @LocalManagementPort private int managementPort;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper mapper;
   @Autowired private EndpointService endpointService;
@@ -351,6 +360,60 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
     }
   }
 
+  // ==================== METRICS TESTS ====================
+
+  /**
+   * The scrape of the private management listener after one real delivery (remediation step R6.1,
+   * acceptance criterion H.6): the worker pool's executor meters, the webhook HTTP client's pool
+   * gauges and the delivery engine's attempt, duration and terminal meters. The exposition is
+   * written to {@code build/reports/e2e-scrape/prometheus.txt} as review evidence.
+   */
+  @Test
+  void givenDeliveredEvent_whenScrapingManagementPort_thenWorkerAndTransportPoolMetersExposed()
+      throws IOException, InterruptedException {
+    // Given: one event delivered through the real pipeline
+    String path = "/metered";
+    receiver.script(path).defaultResponse(ScriptedResponse.status(200));
+    RegisteredEndpoint endpoint = registerReceiverEndpoint(path, "order.metered");
+    AcceptedEvent accepted = ingest("order.metered");
+    awaitStatus(accepted.eventId(), endpoint.id(), "DELIVERED");
+
+    // When: the worker records its meters after the finish commits, so poll the scrape briefly
+    Poll.until(
+        DELIVERY_TIMEOUT,
+        "a DELIVERED terminal sample in the management scrape",
+        () -> SCRAPE_DELIVERED.matcher(scrape().body()).find());
+    HttpResponse<String> scrape = scrape();
+
+    // Then
+    Files.createDirectories(SCRAPE_DIRECTORY);
+    Files.writeString(SCRAPE_DIRECTORY.resolve("prometheus.txt"), scrape.body());
+    assertThat(scrape.statusCode()).isEqualTo(200);
+    assertThat(scrape.body())
+        .containsPattern(sample("executor_active_threads", "name=\"delivery-worker\""))
+        .containsPattern(sample("executor_pool_max_threads", "name=\"delivery-worker\""))
+        .containsPattern(sample("executor_completed_tasks_total", "name=\"delivery-worker\""))
+        .containsPattern(sample("executor_queued_tasks", "name=\"delivery-worker\""))
+        .containsPattern(
+            sample("httpcomponents_httpclient_pool_total_max", "httpclient=\"webhook\""))
+        .containsPattern(
+            sample("httpcomponents_httpclient_pool_total_connections", "state=\"available\""))
+        .containsPattern(
+            sample("httpcomponents_httpclient_pool_total_connections", "state=\"leased\""))
+        .containsPattern(
+            sample(
+                "hookrelay_delivery_attempts_total",
+                "error_code=\"none\"",
+                "outcome=\"SUCCEEDED\"",
+                "status_class=\"2xx\""))
+        .containsPattern(
+            sample("hookrelay_delivery_attempt_duration_seconds_bucket", "le=\"0.25\""))
+        .containsPattern(SCRAPE_DELIVERED)
+        .doesNotContain(endpoint.id().toString())
+        .doesNotContain(accepted.eventId().toString())
+        .doesNotContain(TlsReceiver.HOSTNAME);
+  }
+
   // ==================== PIPELINE HELPERS ====================
 
   /**
@@ -394,6 +457,33 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
     return new AcceptedEvent(
         UUID.fromString(json.get("eventId").asString()),
         Instant.parse(json.get("createdAt").asString()));
+  }
+
+  /** {@code GET /actuator/prometheus} on the private management listener. */
+  private HttpResponse<String> scrape() {
+    HttpRequest request =
+        HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + managementPort + "/actuator/prometheus"))
+            .timeout(HTTP_TIMEOUT)
+            .GET()
+            .build();
+    try {
+      return client.send(request, HttpResponse.BodyHandlers.ofString());
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while scraping", interrupted);
+    }
+  }
+
+  /** A sample line of {@code metric} whose labels include every one of {@code labels}. */
+  private static Pattern sample(String metric, String... labels) {
+    StringBuilder pattern = new StringBuilder("(?m)^").append(Pattern.quote(metric)).append("\\{");
+    for (String label : labels) {
+      pattern.append("(?=[^}]*").append(Pattern.quote(label)).append(")");
+    }
+    return Pattern.compile(pattern.append("[^}]*\\} ").toString());
   }
 
   /** Polls until the delivery of the event to the endpoint has {@code status}; returns its id. */

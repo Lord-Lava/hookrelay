@@ -21,5 +21,9 @@ RUN groupadd --system app && useradd --system --uid 10001 --create-home --gid ap
 WORKDIR /app
 COPY --from=build /workspace/build/libs/hookrelay-api-0.1.0-SNAPSHOT.jar app.jar
 USER 10001:app
-EXPOSE 8080
+# The private management listener (health, Prometheus, info; ADR-022) binds to loopback by default.
+# Inside a container it must listen on the container's network so that the platform's probes and a
+# scraper on the private network can reach it. Never publish 9090 beyond that network.
+ENV MANAGEMENT_SERVER_ADDRESS=0.0.0.0
+EXPOSE 8080 9090
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]

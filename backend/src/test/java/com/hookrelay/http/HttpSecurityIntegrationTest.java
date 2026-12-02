@@ -518,8 +518,14 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(response.header("WWW-Authenticate")).isEmpty();
   }
 
-  // ==================== ADMISSION: ALLOWLISTED PROBES AND LEGITIMATE PATHS ====================
+  // ==================== ADMISSION: FORMER PROBE PATHS AND LEGITIMATE PATHS ====================
 
+  /**
+   * Contract change of R6.1 (ruling X-07, ADR-016 amendment): Actuator moved to the private
+   * management port, so the three health probe paths lost their exemption on the public listener.
+   * Without a key they get the filter's 401 like every other path; the probes are served on the
+   * management port ({@code ManagementExposureIntegrationTest}).
+   */
   @ParameterizedTest
   @CsvSource({
     "GET, /actuator/health",
@@ -528,9 +534,9 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     "GET, /actuator/health;x",
     "HEAD, /actuator/health"
   })
-  void givenHealthProbePaths_whenGetOrHeadWithoutKey_thenReturns200(String method, String path)
+  void givenHealthProbePaths_whenGetOrHeadWithoutKey_thenReturns401(String method, String path)
       throws Exception {
-    // Given: no key and the probe method and path supplied by the source
+    // Given: no key and the former probe method and path supplied by the source
 
     // When
     RawHttpResponse response = raw(method, path, null, NO_BODY);
@@ -538,8 +544,20 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     // Then
     assertThat(response.status())
         .as("%s %s -> %s", method, path, response.bodyAsString())
-        .isEqualTo(200);
-    assertThat(response.header("WWW-Authenticate")).isEmpty();
+        .isEqualTo(401);
+    assertChallengeHeaders(response, method + " " + path);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/actuator/health", "/actuator/health/readiness"})
+  void givenHealthProbePaths_whenGetWithKey_thenReturns404(String path) throws Exception {
+    // Given: a valid key and a former probe path supplied by the source
+
+    // When
+    RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
+
+    // Then: the public listener serves no Actuator endpoint at all
+    assertRawProblem(response, 404, path);
   }
 
   @Test

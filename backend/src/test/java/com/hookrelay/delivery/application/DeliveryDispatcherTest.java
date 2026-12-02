@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -16,13 +17,17 @@ import static org.mockito.Mockito.when;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
+import com.hookrelay.delivery.repository.DeliveryStore.HousekeepingBatch;
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -33,8 +38,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.ToIntBiFunction;
+import java.util.function.IntFunction;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -87,10 +93,17 @@ class DeliveryDispatcherTest {
   private final List<Runnable> held = new ArrayList<>();
   private final Executor holding = held::add;
   private final UUID projectId = UUID.randomUUID();
+  private SimpleMeterRegistry meters;
 
   @BeforeEach
   void resetHeldAttempts() {
     held.clear();
+    meters = new SimpleMeterRegistry();
+    // The store's typed housekeeping batches (an unstubbed mock would return null): nothing found
+    lenient()
+        .when(deliveryStore.recoverExpiredLeases(anyInt()))
+        .thenReturn(HousekeepingBatch.EMPTY);
+    lenient().when(deliveryStore.expireHorizons(anyInt())).thenReturn(HousekeepingBatch.EMPTY);
   }
 
   // ==================== CLAIM BUDGET TESTS ====================
@@ -397,7 +410,8 @@ class DeliveryDispatcherTest {
                 true, pollingInterval, 4, LEASE, null, 0, 0, INSTANCE_ID, 0, 0, minClaimInterval),
             holding,
             4,
-            DRAIN_TIMEOUT);
+            DRAIN_TIMEOUT,
+            meters);
     ScheduledTaskRegistrar registrar = new ScheduledTaskRegistrar();
 
     // When
@@ -517,7 +531,7 @@ class DeliveryDispatcherTest {
     DeliveryDispatcher dispatcher = started(holding, 4);
     when(deliveryStore.ensureControlRows())
         .thenThrow(new IllegalStateException("database unavailable"));
-    when(deliveryStore.recoverExpiredLeases(DEFAULT_BATCH)).thenReturn(1);
+    when(deliveryStore.recoverExpiredLeases(DEFAULT_BATCH)).thenReturn(rows(1));
 
     // When
     dispatcher.recoverExpiredLeases();
@@ -531,7 +545,7 @@ class DeliveryDispatcherTest {
   void givenRecoveryTick_whenRun_thenEndpointReconciliationRunsAfterLeaseRecovery() {
     // Given
     DeliveryDispatcher dispatcher = started(holding, 4);
-    when(deliveryStore.recoverExpiredLeases(DEFAULT_BATCH)).thenReturn(3);
+    when(deliveryStore.recoverExpiredLeases(DEFAULT_BATCH)).thenReturn(rows(3));
     when(deliveryStore.reconcileStaleDestinations(DEFAULT_BATCH)).thenReturn(2);
 
     // When
@@ -578,22 +592,40 @@ class DeliveryDispatcherTest {
 
   // ==================== HOUSEKEEPING BATCH TESTS ====================
 
-  /** The housekeeping jobs: the tick that runs them and the store batch it repeats. */
+  /**
+   * The housekeeping jobs: the tick that runs them, the store batch it repeats, and how a batch of
+   * {@code n} rows is returned by the store (lease recovery and horizon expiry return a {@link
+   * HousekeepingBatch}, the endpoint jobs a row count).
+   */
   enum Housekeeping {
-    LEASE_RECOVERY(DeliveryDispatcher::recoverExpiredLeases, DeliveryStore::recoverExpiredLeases),
-    HORIZON_EXPIRY(DeliveryDispatcher::expireHorizon, DeliveryStore::expireHorizons),
+    LEASE_RECOVERY(
+        DeliveryDispatcher::recoverExpiredLeases,
+        DeliveryStore::recoverExpiredLeases,
+        DeliveryDispatcherTest::rows),
+    HORIZON_EXPIRY(
+        DeliveryDispatcher::expireHorizon,
+        DeliveryStore::expireHorizons,
+        DeliveryDispatcherTest::rows),
     ENDPOINT_RECONCILIATION(
-        DeliveryDispatcher::reconcileEndpointChanges, DeliveryStore::reconcileStaleDestinations),
+        DeliveryDispatcher::reconcileEndpointChanges,
+        DeliveryStore::reconcileStaleDestinations,
+        Integer::valueOf),
     DELETED_ENDPOINT_SWEEP(
         DeliveryDispatcher::reconcileEndpointChanges,
-        DeliveryStore::cancelQueuedDeliveriesOfDeletedEndpoints);
+        DeliveryStore::cancelQueuedDeliveriesOfDeletedEndpoints,
+        Integer::valueOf);
 
     private final Consumer<DeliveryDispatcher> tick;
-    private final ToIntBiFunction<DeliveryStore, Integer> batch;
+    private final BiFunction<DeliveryStore, Integer, Object> batch;
+    private final IntFunction<Object> result;
 
-    Housekeeping(Consumer<DeliveryDispatcher> tick, ToIntBiFunction<DeliveryStore, Integer> batch) {
+    Housekeeping(
+        Consumer<DeliveryDispatcher> tick,
+        BiFunction<DeliveryStore, Integer, Object> batch,
+        IntFunction<Object> result) {
       this.tick = tick;
       this.batch = batch;
+      this.result = result;
     }
   }
 
@@ -602,13 +634,13 @@ class DeliveryDispatcherTest {
   void givenFullBatches_whenHousekeepingTick_thenStopsAtMaxBatchesPerTick(Housekeeping job) {
     // Given: every batch is full; at most three batches per tick
     DeliveryDispatcher dispatcher = startedHousekeeping();
-    when(job.batch.applyAsInt(deliveryStore, SMALL_BATCH)).thenReturn(SMALL_BATCH);
+    when(job.batch.apply(deliveryStore, SMALL_BATCH)).thenReturn(job.result.apply(SMALL_BATCH));
 
     // When
     job.tick.accept(dispatcher);
 
     // Then
-    job.batch.applyAsInt(verify(deliveryStore, times(MAX_BATCHES)), SMALL_BATCH);
+    job.batch.apply(verify(deliveryStore, times(MAX_BATCHES)), SMALL_BATCH);
     verifyNoInteractions(dispatchControl);
   }
 
@@ -617,13 +649,14 @@ class DeliveryDispatcherTest {
   void givenShortBatch_whenHousekeepingTick_thenStopsAfterIt(Housekeeping job) {
     // Given: one full batch, then a short one
     DeliveryDispatcher dispatcher = startedHousekeeping();
-    when(job.batch.applyAsInt(deliveryStore, SMALL_BATCH)).thenReturn(SMALL_BATCH, 4);
+    when(job.batch.apply(deliveryStore, SMALL_BATCH))
+        .thenReturn(job.result.apply(SMALL_BATCH), job.result.apply(4));
 
     // When
     job.tick.accept(dispatcher);
 
     // Then
-    job.batch.applyAsInt(verify(deliveryStore, times(2)), SMALL_BATCH);
+    job.batch.apply(verify(deliveryStore, times(2)), SMALL_BATCH);
     verifyNoInteractions(dispatchControl);
   }
 
@@ -632,17 +665,17 @@ class DeliveryDispatcherTest {
   void givenStopRequested_whenHousekeepingTick_thenReturnsEarly(Housekeeping job) {
     // Given: the dispatcher is stopped while the first (full) batch runs
     DeliveryDispatcher dispatcher = startedHousekeeping();
-    when(job.batch.applyAsInt(deliveryStore, SMALL_BATCH))
+    when(job.batch.apply(deliveryStore, SMALL_BATCH))
         .thenAnswer(invocation -> {
           dispatcher.stop();
-          return SMALL_BATCH;
+          return job.result.apply(SMALL_BATCH);
         });
 
     // When
     job.tick.accept(dispatcher);
 
     // Then: no further batch after the stop
-    job.batch.applyAsInt(verify(deliveryStore, times(1)), SMALL_BATCH);
+    job.batch.apply(verify(deliveryStore, times(1)), SMALL_BATCH);
     verifyNoInteractions(dispatchControl);
   }
 
@@ -651,18 +684,168 @@ class DeliveryDispatcherTest {
   void givenBatchFails_whenHousekeepingTick_thenTickEndsAndNextTickRetries(Housekeeping job) {
     // Given: the first batch fails, the retry finds nothing left
     DeliveryDispatcher dispatcher = startedHousekeeping();
-    when(job.batch.applyAsInt(deliveryStore, SMALL_BATCH))
+    when(job.batch.apply(deliveryStore, SMALL_BATCH))
         .thenThrow(new IllegalStateException("database unavailable"))
-        .thenReturn(0);
+        .thenReturn(job.result.apply(0));
 
     // When
     job.tick.accept(dispatcher);
-    job.batch.applyAsInt(verify(deliveryStore, times(1)), SMALL_BATCH);
+    job.batch.apply(verify(deliveryStore, times(1)), SMALL_BATCH);
     job.tick.accept(dispatcher);
 
     // Then
-    job.batch.applyAsInt(verify(deliveryStore, times(2)), SMALL_BATCH);
+    job.batch.apply(verify(deliveryStore, times(2)), SMALL_BATCH);
     verifyNoInteractions(dispatchControl);
+  }
+
+  // ==================== METRICS TESTS (R6.1) ====================
+
+  @Test
+  void givenClaimedDeliveries_whenPoll_thenClaimedCounterAndDispatchLoopSuccessRecorded() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    claimReturns(4, claimed(3));
+
+    // When
+    dispatcher.pollAndDispatch();
+
+    // Then
+    assertThat(counter("hookrelay.dispatcher.claimed")).isEqualTo(3.0);
+    assertThat(loopTicks("dispatch")).isEqualTo(1);
+    assertThat(loopFailures("dispatch")).isZero();
+    assertThat(loopLastSuccess("dispatch")).isPositive();
+  }
+
+  @Test
+  void givenClaimThrows_whenPoll_thenDispatchLoopFailureCountedAndLastSuccessUnset() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM))
+        .thenThrow(new IllegalStateException("database unavailable"));
+
+    // When
+    dispatcher.pollAndDispatch();
+
+    // Then: the absorbed failure is a failed tick
+    assertThat(loopFailures("dispatch")).isEqualTo(1.0);
+    assertThat(loopLastSuccess("dispatch")).isZero();
+    assertThat(counter("hookrelay.dispatcher.claimed")).isZero();
+  }
+
+  @Test
+  void givenExecutorRejects_whenDispatch_thenWorkerSaturatedRejectionCounted() {
+    // Given: a pool that refuses every attempt
+    Executor rejecting =
+        task -> {
+          throw new RejectedExecutionException("worker pool saturated");
+        };
+    DeliveryDispatcher dispatcher = started(rejecting, 4);
+    claimReturns(4, claimed(2));
+
+    // When
+    dispatcher.pollAndDispatch();
+
+    // Then
+    assertThat(counter("hookrelay.dispatcher.rejections", "reason", "WORKER_SATURATED"))
+        .isEqualTo(2.0);
+  }
+
+  @Test
+  void givenRecoveryBatchWithDeadLetters_whenRecoveryTick_thenLeasesAndTerminalReasonsCounted() {
+    // Given: 5 recovered leases, 2 of them dead-lettered with their budget used, 1 past horizon
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    when(deliveryStore.recoverExpiredLeases(DEFAULT_BATCH))
+        .thenReturn(
+            new HousekeepingBatch(5, Map.of("RETRY_EXHAUSTED", 2, "RETRY_HORIZON_EXPIRED", 1)));
+
+    // When
+    dispatcher.recoverExpiredLeases();
+
+    // Then
+    assertThat(counter("hookrelay.delivery.leases.recovered")).isEqualTo(5.0);
+    assertThat(
+            counter(
+                "hookrelay.delivery.terminal",
+                "status",
+                "DEAD_LETTERED",
+                "reason",
+                "RETRY_EXHAUSTED"))
+        .isEqualTo(2.0);
+    assertThat(
+            counter(
+                "hookrelay.delivery.terminal",
+                "status",
+                "DEAD_LETTERED",
+                "reason",
+                "RETRY_HORIZON_EXPIRED"))
+        .isEqualTo(1.0);
+    assertThat(loopFailures("lease_recovery")).isZero();
+    assertThat(loopLastSuccess("lease_recovery")).isPositive();
+  }
+
+  @Test
+  void givenHorizonBatchWithReasons_whenExpiryTick_thenTerminalCountedPerReason() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    when(deliveryStore.expireHorizons(DEFAULT_BATCH))
+        .thenReturn(
+            new HousekeepingBatch(
+                4, Map.of("ENDPOINT_DISABLED_HORIZON_EXPIRED", 3, "RETRY_HORIZON_EXPIRED", 1)));
+
+    // When
+    dispatcher.expireHorizon();
+
+    // Then
+    assertThat(
+            counter(
+                "hookrelay.delivery.terminal",
+                "status",
+                "DEAD_LETTERED",
+                "reason",
+                "ENDPOINT_DISABLED_HORIZON_EXPIRED"))
+        .isEqualTo(3.0);
+    assertThat(
+            counter(
+                "hookrelay.delivery.terminal",
+                "status",
+                "DEAD_LETTERED",
+                "reason",
+                "RETRY_HORIZON_EXPIRED"))
+        .isEqualTo(1.0);
+    assertThat(loopTicks("horizon_expiry")).isEqualTo(1);
+  }
+
+  @Test
+  void givenSweepCancelsRows_whenReconcileEndpointChanges_thenCancelledTerminalCounted() {
+    // Given
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    when(deliveryStore.cancelQueuedDeliveriesOfDeletedEndpoints(DEFAULT_BATCH)).thenReturn(7);
+
+    // When
+    dispatcher.reconcileEndpointChanges();
+
+    // Then
+    assertThat(
+            counter(
+                "hookrelay.delivery.terminal", "status", "CANCELLED", "reason", "ENDPOINT_DELETED"))
+        .isEqualTo(7.0);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"LEASE_RECOVERY, lease_recovery", "HORIZON_EXPIRY, horizon_expiry"})
+  void givenHousekeepingBatchFails_whenTick_thenLoopFailureCountedAndLastSuccessUnset(
+      Housekeeping job, String loop) {
+    // Given
+    DeliveryDispatcher dispatcher = startedHousekeeping();
+    when(job.batch.apply(deliveryStore, SMALL_BATCH))
+        .thenThrow(new IllegalStateException("database unavailable"));
+
+    // When
+    job.tick.accept(dispatcher);
+
+    // Then
+    assertThat(loopFailures(loop)).isEqualTo(1.0);
+    assertThat(loopLastSuccess(loop)).isZero();
   }
 
   // ==================== LIFECYCLE TESTS ====================
@@ -761,7 +944,8 @@ class DeliveryDispatcherTest {
             properties,
             holding,
             4,
-            Duration.ofMillis(100));
+            Duration.ofMillis(100),
+            meters);
     dispatcher.start();
     claimReturns(4, claimed(1));
     dispatcher.pollAndDispatch();
@@ -817,7 +1001,8 @@ class DeliveryDispatcherTest {
         properties,
         executor,
         poolSize,
-        DRAIN_TIMEOUT);
+        DRAIN_TIMEOUT,
+        meters);
   }
 
   private DeliveryDispatcher started(Executor executor, int poolSize) {
@@ -844,7 +1029,8 @@ class DeliveryDispatcherTest {
                 true, pollingInterval, 4, LEASE, null, 0, 0, INSTANCE_ID, 0, 0, minimum),
             holding,
             4,
-            DRAIN_TIMEOUT);
+            DRAIN_TIMEOUT,
+            meters);
     dispatcher.start();
     return dispatcher;
   }
@@ -860,9 +1046,32 @@ class DeliveryDispatcherTest {
                 true, null, 4, LEASE, null, 0, 0, INSTANCE_ID, SMALL_BATCH, MAX_BATCHES, null),
             holding,
             4,
-            DRAIN_TIMEOUT);
+            DRAIN_TIMEOUT,
+            meters);
     dispatcher.start();
     return dispatcher;
+  }
+
+  /** A housekeeping batch of {@code rows} rows without dead letters. */
+  private static HousekeepingBatch rows(int rows) {
+    return new HousekeepingBatch(rows, Map.of());
+  }
+
+  private double counter(String name, String... tags) {
+    Counter counter = meters.find(name).tags(tags).counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  private double loopFailures(String loop) {
+    return counter("hookrelay.scheduler.loop.failures", "loop", loop);
+  }
+
+  private double loopLastSuccess(String loop) {
+    return meters.get("hookrelay.scheduler.loop.last_success").tag("loop", loop).gauge().value();
+  }
+
+  private long loopTicks(String loop) {
+    return meters.get("hookrelay.scheduler.loop.duration").tag("loop", loop).timer().count();
   }
 
   /** The claim for {@code free} rows (no saturated project) returns {@code claimed}. */

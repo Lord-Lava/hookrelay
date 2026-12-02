@@ -22,6 +22,7 @@ import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.SigningSecretService;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -488,7 +489,7 @@ class EndpointDeletionIntegrationTest extends AbstractHookRelayIntegrationTest {
 
     // When: its cycle deadline passes and the R3.3 horizon sweep runs
     moveCycleDeadlineIntoThePast(project, leftOver);
-    int expired = deliveryStore.expireHorizons(500);
+    int expired = deliveryStore.expireHorizons(500).rows();
 
     // Then: it is dead-lettered with the same reason
     assertThat(expired).isEqualTo(1);
@@ -763,7 +764,8 @@ class EndpointDeletionIntegrationTest extends AbstractHookRelayIntegrationTest {
         new DispatchControlService(),
         properties,
         workers,
-        new LifecycleProperties());
+        new LifecycleProperties(),
+        new SimpleMeterRegistry());
   }
 
   /** A worker pool the housekeeping tick never uses; the dispatcher only reads its size. */

@@ -10,6 +10,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.github.dockerjava.api.DockerClient;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -219,6 +220,53 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
     assertThat(messageIds)
         .containsExactlyInAnyOrderElementsOf(outboxIds.stream().map(UUID::toString).toList());
+  }
+
+  // ==================== METRICS TESTS (R6.1) ====================
+
+  /**
+   * The catalogue's publish outcomes (ADR-022): a confirmed row increments {@code
+   * hookrelay.outbox.published}, every row that is not published increments {@code
+   * hookrelay.outbox.publish_failures{reason}}; the scheduled round records the {@code outbox}
+   * loop's duration and last success.
+   */
+  @Test
+  void givenRoutableMessage_whenPublished_thenPublishCounterConfirmedIncrements() {
+    // Given: one due row and a publisher whose scheduled entry point runs
+    insertDueRows(1, "{\"seed\":\"confirmed\"}");
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OutboxPublisher publisher = publisher(rabbitTemplate, scheduled(), registry, ROUTING_KEY);
+    long before = Instant.now().getEpochSecond();
+
+    // When
+    publisher.scheduledPublish();
+
+    // Then: confirmed once, no failure of any reason, one successful outbox loop
+    assertThat(registry.get(OutboxPublisher.PUBLISHED_METRIC).counter().count()).isEqualTo(1.0);
+    for (PublishFailure failure : PublishFailure.values()) {
+      assertThat(failures(registry, failure.code())).as(failure.code()).isZero();
+    }
+    assertThat(loopDuration(registry).count()).isEqualTo(1);
+    assertThat(loopFailures(registry)).isZero();
+    assertThat(loopLastSuccess(registry)).isGreaterThanOrEqualTo(before);
+  }
+
+  @Test
+  void givenUnroutableRoutingKey_whenPublished_thenPublishCounterReturnedIncrements() {
+    // Given: a routing key no queue is bound to (the template publishes mandatory)
+    insertDueRows(1, "{\"seed\":\"returned\"}");
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    String unbound = "events.unbound." + UUID.randomUUID();
+    OutboxPublisher publisher = publisher(rabbitTemplate, scheduled(), registry, unbound);
+
+    // When
+    publisher.scheduledPublish();
+
+    // Then: the return is counted under its reason; a returned row is not a loop failure
+    assertThat(failures(registry, "unroutable_return")).isEqualTo(1.0);
+    assertThat(registry.get(OutboxPublisher.PUBLISHED_METRIC).counter().count()).isZero();
+    assertThat(loopDuration(registry).count()).isEqualTo(1);
+    assertThat(loopFailures(registry)).isZero();
   }
 
   // ==================== FAILURE CLASSIFICATION TESTS ====================
@@ -793,6 +841,41 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   private static double gaugeValue(SimpleMeterRegistry registry, String name, String status) {
     return registry.get(name).tag("status", status).gauge().value();
+  }
+
+  /** The class's settings with the scheduled entry point enabled. */
+  private OutboxProperties scheduled() {
+    return new OutboxProperties(
+        true,
+        true,
+        outboxProperties.pollInterval(),
+        outboxProperties.batchSize(),
+        outboxProperties.maxBatchesPerPoll(),
+        outboxProperties.maxImmediatePolls(),
+        outboxProperties.leaseSeconds(),
+        outboxProperties.confirmTimeoutSeconds(),
+        outboxProperties.maxPublishBackoffSeconds(),
+        outboxProperties.metricsSampleInterval());
+  }
+
+  private static Timer loopDuration(SimpleMeterRegistry registry) {
+    return registry.get("hookrelay.scheduler.loop.duration").tag("loop", "outbox").timer();
+  }
+
+  private static double loopFailures(SimpleMeterRegistry registry) {
+    return registry
+        .get("hookrelay.scheduler.loop.failures")
+        .tag("loop", "outbox")
+        .counter()
+        .count();
+  }
+
+  private static double loopLastSuccess(SimpleMeterRegistry registry) {
+    return registry
+        .get("hookrelay.scheduler.loop.last_success")
+        .tag("loop", "outbox")
+        .gauge()
+        .value();
   }
 
   private static double failures(SimpleMeterRegistry registry, String reason) {

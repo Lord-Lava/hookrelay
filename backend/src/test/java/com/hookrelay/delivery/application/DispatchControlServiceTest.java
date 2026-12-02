@@ -13,6 +13,7 @@ import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.time.MutableClock;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -399,7 +400,8 @@ class DispatchControlServiceTest {
             true, null, workers, LEASE, null, PROJECT_LIMIT, 100_000, INSTANCE_ID, 0, 0, null),
         executor,
         workers,
-        BOUND);
+        BOUND,
+        new SimpleMeterRegistry());
   }
 
   /**

@@ -4,6 +4,9 @@ import com.hookrelay.auth.AdmissionPath.Rejected;
 import com.hookrelay.auth.AdmissionPath.Resolved;
 import com.hookrelay.common.DatabaseUnavailability;
 import com.hookrelay.common.ProblemResponseWriter;
+import com.hookrelay.common.metrics.HookRelayMeters;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,11 +24,17 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
  * Default-deny admission (ADR-011, ADR-016). Every request dispatch is filtered: a non-canonical
- * request-target is rejected with 400, {@code GET}/{@code HEAD} on the three health probe paths
- * passes without credentials, and every other request needs a valid {@code X-Api-Key} and a free
- * slot in its project's request allowance before the tenant context is set. When the key lookup or
- * the allowance update cannot reach the database in time (pool exhausted, database unreachable),
- * the request is answered with a {@code 503} problem and {@code Retry-After} (audit M-32).
+ * request-target is rejected with 400, and every other request needs a valid {@code X-Api-Key} and
+ * a free slot in its project's request allowance before the tenant context is set. No path is
+ * exempt: the health probes are served on the private management port (remediation step R6.1,
+ * ruling X-07), whose child context does not run this filter. When the key lookup or the allowance
+ * update cannot reach the database in time (pool exhausted, database unreachable), the request is
+ * answered with a {@code 503} problem and {@code Retry-After} (audit M-32).
+ *
+ * <p>Every admission decision after path resolution is counted in {@code
+ * hookrelay.auth.requests{outcome}} (ADR-022): {@code authenticated}, {@code unauthenticated}
+ * (401), {@code rate_limited} (429) and {@code unavailable} (503). Path rejections (400) are not
+ * authentication decisions and are not counted.
  *
  * <p>Error and async dispatches are not re-filtered ({@link OncePerRequestFilter} defaults): the
  * container's error dispatch must never be turned into a 401, and the tenant context has already
@@ -44,16 +53,25 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
   private final AuthenticationEntryPoint authenticationEntryPoint;
   private final ProjectRateLimiter rateLimiter;
   private final ProblemResponseWriter problemWriter;
+  private final Counter authenticated;
+  private final Counter unauthenticated;
+  private final Counter rateLimited;
+  private final Counter unavailable;
 
   public ApiKeyAuthenticationFilter(
       ApiKeyAuthService apiKeyAuthService,
       AuthenticationEntryPoint authenticationEntryPoint,
       ProjectRateLimiter rateLimiter,
-      ProblemResponseWriter problemWriter) {
+      ProblemResponseWriter problemWriter,
+      MeterRegistry meterRegistry) {
     this.apiKeyAuthService = apiKeyAuthService;
     this.authenticationEntryPoint = authenticationEntryPoint;
     this.rateLimiter = rateLimiter;
     this.problemWriter = problemWriter;
+    authenticated = outcome(meterRegistry, "authenticated");
+    unauthenticated = outcome(meterRegistry, "unauthenticated");
+    rateLimited = outcome(meterRegistry, "rate_limited");
+    unavailable = outcome(meterRegistry, "unavailable");
   }
 
   @Override
@@ -62,11 +80,15 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
       throws ServletException, IOException {
     switch (AdmissionPath.resolve(request)) {
       case Rejected rejected -> rejectPath(response, rejected);
-      case Resolved resolved
-          when AdmissionPath.isUnauthenticatedProbe(request.getMethod(), resolved.path()) ->
-          filterChain.doFilter(request, response);
       case Resolved _ -> authenticate(request, response, filterChain);
     }
+  }
+
+  private static Counter outcome(MeterRegistry meterRegistry, String outcome) {
+    return Counter.builder(HookRelayMeters.AUTH_REQUESTS)
+        .description("Request admission decisions, by outcome")
+        .tag(HookRelayMeters.OUTCOME, outcome)
+        .register(meterRegistry);
   }
 
   private void rejectPath(HttpServletResponse response, Rejected rejected) throws IOException {
@@ -89,6 +111,7 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
       return;
     }
     if (identity.isEmpty()) {
+      unauthenticated.increment();
       authenticationEntryPoint.commence(request, response);
       return;
     }
@@ -101,6 +124,7 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
       return;
     }
     if (retryAfter > 0) {
+      rateLimited.increment();
       problemWriter.write(
           response,
           HttpStatus.TOO_MANY_REQUESTS,
@@ -112,6 +136,7 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
               NO_STORE));
       return;
     }
+    authenticated.increment();
     TenantContext.set(identity.get());
     try {
       filterChain.doFilter(request, response);
@@ -131,6 +156,7 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
     if (!DatabaseUnavailability.isTemporary(failure)) {
       throw failure;
     }
+    unavailable.increment();
     Throwable cause = failure.getCause();
     log.warn(
         "Database unavailable during request admission: {} (cause {})",

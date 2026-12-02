@@ -82,6 +82,9 @@ server:
       # statements; keep this at most twice maximum-pool-size, otherwise startup logs a WARN
       # (requests beyond the pool wait up to connection-timeout and are then answered with 503).
       max: ${HTTP_MAX_THREADS:48}
+    mbeanregistry:
+      # Tomcat's MBeans feed the tomcat.* meters (threads, sessions, connections; ADR-022).
+      enabled: true
   max-http-request-header-size: 8KB
   shutdown: graceful
   compression:
@@ -91,20 +94,59 @@ server:
     include-binding-errors: never
 
 management:
+  # Private management listener (remediation step R6.1, ADR-011 amendment, ADR-022). Actuator runs
+  # on its own port in a child context that runs no application filter and no API controller, so
+  # the public listener (server.port) serves no Actuator path at all and this port serves nothing
+  # else. It binds to loopback by default; the container image sets MANAGEMENT_SERVER_ADDRESS to
+  # 0.0.0.0 so that a scraper on the private network can reach it. Never publish this port: it has
+  # no authentication of its own, and network policy (R8.3) is its access control.
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:9090}
+    address: ${MANAGEMENT_SERVER_ADDRESS:127.0.0.1}
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,prometheus,info
+      discovery:
+        # No /actuator index page.
+        enabled: false
   endpoint:
     health:
-      show-details: when_authorized
+      # Allowed on the private listener only (ruling X-17).
+      show-details: always
+      show-components: always
       probes:
+        enabled: true
+  info:
+    build:
+      # build.version and coordinates from META-INF/build-info.properties (springBoot.buildInfo);
+      # the env, java, os and process contributors stay off (Spring Boot defaults).
+      enabled: true
+  prometheus:
+    metrics:
+      export:
         enabled: true
   metrics:
     tags:
       application: hookrelay-api
+    distribution:
+      # Histogram buckets for latency percentiles, plus explicit SLO buckets for attempts. Keys
+      # are meter-name prefixes; the brackets keep the dots in the key.
+      percentiles-histogram:
+        "[hookrelay.delivery.attempt.duration]": true
+        "[http.server.requests]": true
+      slo:
+        "[hookrelay.delivery.attempt.duration]": 250ms,1s,3s,5s,10s
 
 hookrelay:
+  metrics:
+    sampler:
+      # DeliveryQueueMetricsSampler (MetricsSamplerProperties; values are the record defaults): on
+      # an instance with the dispatcher enabled, one read-only statement per interval (1s to 10m)
+      # samples the delivery queue gauges (hookrelay.delivery.queued, .due, .in_progress,
+      # .dead_lettered and the oldest ages) on its own thread, bounded by a 2 s statement timeout.
+      enabled: true
+      interval: 30s
   fanout:
     enabled: ${FANOUT_ENABLED:false}
     rollout-reviewed: ${FANOUT_ROLLOUT_REVIEWED:false}

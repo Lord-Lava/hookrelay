@@ -1,7 +1,10 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.common.FanoutBodyCodec;
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.repository.FanoutStore;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,6 +14,12 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
+/**
+ * Materialises the deliveries of one event notification in one transaction (ADR-013): matches the
+ * outbox row, locks the event, freezes the body and creates one delivery per subscribed endpoint.
+ * After a fan-out commits, its recipient count is recorded in {@code hookrelay.fanout.recipients}
+ * (ADR-022); a duplicate or rejected notification records nothing.
+ */
 @Service
 public class EventFanoutService {
   public enum Result {
@@ -34,6 +43,7 @@ public class EventFanoutService {
   private final FanoutProperties properties;
   private final DeliveryPolicyProvider policies;
   private final TransactionTemplate transactions;
+  private final DistributionSummary recipients;
 
   public EventFanoutService(
       JdbcTemplate jdbc,
@@ -41,12 +51,17 @@ public class EventFanoutService {
       FanoutStore fanouts,
       PlatformTransactionManager manager,
       FanoutProperties properties,
-      DeliveryPolicyProvider policies) {
+      DeliveryPolicyProvider policies,
+      MeterRegistry meterRegistry) {
     this.jdbc = jdbc;
     this.mapper = mapper;
     this.fanouts = fanouts;
     this.properties = properties;
     this.policies = policies;
+    recipients =
+        DistributionSummary.builder(HookRelayMeters.FANOUT_RECIPIENTS)
+            .description("Recipients of each committed fan-out")
+            .register(meterRegistry);
     transactions = new TransactionTemplate(manager);
     // The method must return only after its own commit, even if called with an ambient transaction.
     transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -55,6 +70,14 @@ public class EventFanoutService {
   }
 
   public Result process(EventNotification notification) {
+    Outcome outcome = fanOut(notification);
+    if (outcome.result() == Result.CREATED) {
+      recipients.record(outcome.recipients());
+    }
+    return outcome.result();
+  }
+
+  private Outcome fanOut(EventNotification notification) {
     return transactions.execute(tx -> {
       jdbc.execute("SET LOCAL lock_timeout = '2s'");
       jdbc.execute("SET LOCAL statement_timeout = '10s'");
@@ -69,7 +92,8 @@ public class EventFanoutService {
               notification.outboxId(),
               notification.eventId());
       if (matched != 1) {
-        if (isCompletedFanoutOfPurgedOutboxRow(notification)) return Result.DUPLICATE;
+        if (isCompletedFanoutOfPurgedOutboxRow(notification))
+          return new Outcome(Result.DUPLICATE, 0);
         throw new RejectedNotification(RejectedNotification.Reason.UNKNOWN_IDENTITY);
       }
       var events =
@@ -94,7 +118,7 @@ public class EventFanoutService {
               || !event.createdAt().equals(notification.createdAt())))
         throw new RejectedNotification(RejectedNotification.Reason.METADATA_MISMATCH);
       if (fanouts.find(notification.projectId(), notification.eventId()).isPresent())
-        return Result.DUPLICATE;
+        return new Outcome(Result.DUPLICATE, 0);
       if (properties.acceptEventsFrom() == null
           || event.createdAt().isBefore(properties.acceptEventsFrom()))
         throw new RejectedNotification(RejectedNotification.Reason.HISTORICAL_EVENT);
@@ -102,9 +126,16 @@ public class EventFanoutService {
       byte[] body =
           FanoutBodyCodec.encode(
               mapper, notification.eventId(), event.type(), event.createdAt(), event.payload());
-      fanouts.createSubscribed(
-          notification.projectId(), notification.eventId(), event.type(), body, policies.current());
-      return Result.CREATED;
+      int recipientCount =
+          fanouts
+              .createSubscribed(
+                  notification.projectId(),
+                  notification.eventId(),
+                  event.type(),
+                  body,
+                  policies.current())
+              .recipientCount();
+      return new Outcome(Result.CREATED, recipientCount);
     });
   }
 
@@ -146,4 +177,7 @@ public class EventFanoutService {
   }
 
   private record StoredEvent(String type, String payload, Instant createdAt) {}
+
+  /** What one committed fan-out transaction did. */
+  private record Outcome(Result result, int recipients) {}
 }

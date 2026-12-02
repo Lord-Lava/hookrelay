@@ -4,7 +4,10 @@ import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.event.api.CreateEventRequest;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -20,12 +23,23 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+/**
+ * Accepts an event: validates and canonicalises its data, then inserts the event and its outbox row
+ * in one transaction, or answers an idempotent repeat or a conflict (ADR-003, ADR-013).
+ *
+ * <p>Every answer is counted in {@code hookrelay.events.ingested{outcome}} (ADR-022) once the
+ * transaction has completed: {@code created} and {@code duplicate} after the commit, so a rolled
+ * back insert is never counted as accepted, and {@code conflict} after the rollback that the 409
+ * causes. Validation failures are client errors of the HTTP layer and are not counted here.
+ */
 @Service
 public class EventIngestionService {
   private static final String INSERT_EVENT_SQL =
@@ -79,14 +93,21 @@ public class EventIngestionService {
   private final int maxPayloadBytes;
   private final int maxNumberDigits;
   private final String numberDetail;
+  private final Counter createdEvents;
+  private final Counter duplicateEvents;
+  private final Counter conflictingEvents;
 
   public EventIngestionService(
       JdbcTemplate jdbcTemplate,
       ObjectMapper objectMapper,
+      MeterRegistry meterRegistry,
       @Value("${hookrelay.events.max-payload-bytes:262144}") int maxPayloadBytes) {
     this.jdbcTemplate = jdbcTemplate;
     this.objectMapper = objectMapper;
     this.maxPayloadBytes = maxPayloadBytes;
+    createdEvents = ingested(meterRegistry, "created");
+    duplicateEvents = ingested(meterRegistry, "duplicate");
+    conflictingEvents = ingested(meterRegistry, "conflict");
     // The limit the mapper applies when fan-out reads PostgreSQL's plain rendering back
     maxNumberDigits =
         objectMapper.tokenStreamFactory().streamReadConstraints().getMaxNumberLength();
@@ -158,15 +179,46 @@ public class EventIngestionService {
             new EventIngestedEnvelope(
                 EventIngestedEnvelope.SCHEMA_VERSION, created.id(), projectId, outboxId)));
 
+    countAfterCompletion(createdEvents, true);
     return new AcceptedEvent(created.id(), created.createdAt(), false);
   }
 
   /** The stored event's answer to a repeat with {@code fingerprint}: a replay, or 409. */
   private AcceptedEvent replayOf(EventRow existing, String fingerprint) {
     if (!constantTimeEquals(existing.fingerprint(), fingerprint)) {
+      countAfterCompletion(conflictingEvents, false);
       throw new IdempotencyConflictException();
     }
+    countAfterCompletion(duplicateEvents, true);
     return new AcceptedEvent(existing.id(), existing.createdAt(), true);
+  }
+
+  private static Counter ingested(MeterRegistry meterRegistry, String outcome) {
+    return Counter.builder(HookRelayMeters.EVENTS_INGESTED)
+        .description("Event ingestion answers, by outcome")
+        .tag(HookRelayMeters.OUTCOME, outcome)
+        .register(meterRegistry);
+  }
+
+  /**
+   * Increments {@code counter} when the surrounding transaction completes, outside it: only after a
+   * commit when {@code onlyOnCommit}, otherwise whatever the outcome. Without transaction
+   * synchronization (a direct call outside Spring's transaction management) it counts at once.
+   */
+  private static void countAfterCompletion(Counter counter, boolean onlyOnCommit) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      counter.increment();
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCompletion(int status) {
+            if (!onlyOnCommit || status == STATUS_COMMITTED) {
+              counter.increment();
+            }
+          }
+        });
   }
 
   private EventRow findExisting(UUID projectId, String idempotencyKey) {

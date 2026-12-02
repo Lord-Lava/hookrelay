@@ -1,6 +1,8 @@
 package com.hookrelay.outbox;
 
 import com.hookrelay.common.LogThrottle;
+import com.hookrelay.common.metrics.HookRelayMeters;
+import com.hookrelay.common.metrics.LoopMetrics;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -79,12 +81,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
     matchIfMissing = true)
 public class OutboxPublisher {
 
-  static final String BACKLOG_METRIC = "hookrelay.outbox.backlog";
-  static final String OLDEST_UNPUBLISHED_AGE_METRIC =
-      "hookrelay.outbox.oldest_unpublished_age_seconds";
-  static final String PUBLISHED_METRIC = "hookrelay.outbox.published";
-  static final String PUBLISH_FAILURES_METRIC = "hookrelay.outbox.publish_failures";
-  static final String BATCH_METRIC = "hookrelay.outbox.batch";
+  static final String BACKLOG_METRIC = HookRelayMeters.OUTBOX_BACKLOG;
+  static final String OLDEST_UNPUBLISHED_AGE_METRIC = HookRelayMeters.OUTBOX_OLDEST_UNPUBLISHED_AGE;
+  static final String PUBLISHED_METRIC = HookRelayMeters.OUTBOX_PUBLISHED;
+  static final String PUBLISH_FAILURES_METRIC = HookRelayMeters.OUTBOX_PUBLISH_FAILURES;
+  static final String BATCH_METRIC = HookRelayMeters.OUTBOX_BATCH;
 
   /** Shortest time between two WARN lines for rows not published with the same reason. */
   static final Duration FAILURE_WARN_INTERVAL = Duration.ofMinutes(1);
@@ -103,6 +104,7 @@ public class OutboxPublisher {
   private final Map<PublishFailure, LogThrottle> failureWarnings =
       new EnumMap<>(PublishFailure.class);
   private final Timer batchTimer;
+  private final LoopMetrics loopMetrics;
   private final LongSupplier nanoTime;
   private final AtomicReference<BacklogSample> lastSample = new AtomicReference<>();
   private volatile long lastSampleNanos;
@@ -162,6 +164,7 @@ public class OutboxPublisher {
         Timer.builder(BATCH_METRIC)
             .description("Send, confirm wait and mark of one outbox batch")
             .register(meterRegistry);
+    loopMetrics = new LoopMetrics(meterRegistry, HookRelayMeters.LOOP_OUTBOX);
     registerBacklogGauge(meterRegistry, "PENDING", BacklogSample::pending);
     registerBacklogGauge(meterRegistry, "IN_FLIGHT", BacklogSample::inFlight);
     Gauge.builder(
@@ -178,14 +181,24 @@ public class OutboxPublisher {
    * Scheduled entry point: one round ({@link #publishRound()}). Gated by {@code
    * hookrelay.outbox.scheduling-enabled} so integration tests can disable automatic execution while
    * invoking {@link #publishPendingMessages()} deterministically. {@code fixedDelay}: the pause of
-   * {@code poll-interval} starts when the round returns.
+   * {@code poll-interval} starts when the round returns. The round is the {@code outbox} loop of
+   * {@code hookrelay.scheduler.loop.*}: a round whose exception propagates (the database is
+   * unavailable) is a failure; rows the broker did not confirm are publish failures, not loop
+   * failures.
    */
   @Scheduled(fixedDelayString = "${hookrelay.outbox.poll-interval:1000}")
   public void scheduledPublish() {
     if (!properties.schedulingEnabled()) {
       return;
     }
-    publishRound();
+    long started = System.nanoTime();
+    boolean succeeded = false;
+    try {
+      publishRound();
+      succeeded = true;
+    } finally {
+      loopMetrics.record(started, succeeded);
+    }
   }
 
   /**

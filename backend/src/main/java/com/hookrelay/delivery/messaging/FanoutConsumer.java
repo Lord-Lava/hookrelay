@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.messaging;
 
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.delivery.application.EventFanoutService;
 import com.hookrelay.delivery.application.EventNotification;
@@ -9,6 +10,7 @@ import com.hookrelay.delivery.domain.FanoutRejection;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.rabbitmq.client.Channel;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -66,17 +68,19 @@ import org.springframework.transaction.TransactionTimedOutException;
  * durable record (audit M-18). Logs and records carry reasons, IDs and exception class names, never
  * payloads, broker bodies, SQL or exception messages.
  *
- * <p>Meters (provisional names; remediation step R6.1 owns the catalogue): {@code
- * hookrelay.fanout.messages{outcome}} and {@code hookrelay.fanout.rejections{reason}}, both with
- * bounded tags.
+ * <p>Meters (catalogue of remediation step R6.1, ADR-022): {@code
+ * hookrelay.fanout.messages{outcome}}, {@code hookrelay.fanout.rejections{reason}} (the reason of
+ * every {@code outcome=rejected}, so the two always agree) and the gauge {@code
+ * hookrelay.fanout.paused} (1 while the container is paused after an infrastructure failure), all
+ * with bounded tags.
  */
 @Slf4j
 @Component
 @ConditionalOnProperty(prefix = "hookrelay.fanout", name = "enabled", havingValue = "true")
 public final class FanoutConsumer implements ChannelAwareMessageListener, SmartLifecycle {
 
-  static final String MESSAGES_METRIC = "hookrelay.fanout.messages";
-  static final String REJECTIONS_METRIC = "hookrelay.fanout.rejections";
+  static final String MESSAGES_METRIC = HookRelayMeters.FANOUT_MESSAGES;
+  static final String REJECTIONS_METRIC = HookRelayMeters.FANOUT_REJECTIONS;
 
   /** Most messages whose contention requeues one instance counts; the oldest is forgotten first. */
   static final int MAX_TRACKED_REQUEUES = 10_000;
@@ -161,6 +165,9 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
               .tag("reason", reason.name())
               .register(metrics));
     }
+    Gauge.builder(HookRelayMeters.FANOUT_PAUSED, paused, flag -> flag.get() ? 1 : 0)
+        .description("1 while the fan-out container is paused after an infrastructure failure")
+        .register(metrics);
     container = new SimpleMessageListenerContainer(connectionFactory);
     container.setQueueNames(queue);
     container.setConcurrentConsumers(properties.concurrency());

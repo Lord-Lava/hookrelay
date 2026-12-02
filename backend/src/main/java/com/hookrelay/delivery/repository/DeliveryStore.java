@@ -434,7 +434,8 @@ public class DeliveryStore {
    * whose cycle deadline has passed, earliest deadline first, skipping locked rows, and derives
    * each row's reason from its endpoint (read, not locked); {@code expired} dead-letters them,
    * re-checking status and deadline against {@code clock_timestamp()}; {@code closed} closes their
-   * current cycle with the delivery's terminal time. Returns the number of rows expired. As in
+   * current cycle with the delivery's terminal time. Returns the number of rows expired and, of
+   * those, the number per reason (the three outcomes of the endpoint-derived reason). As in
    * statement A, the selection uses {@code statement_timestamp()} so that the cycle-deadline index
    * bounds the scan: with {@code clock_timestamp()}, a volatile function, PostgreSQL 18.7 read
    * every queued row on each tick that found nothing to expire.
@@ -456,7 +457,7 @@ public class DeliveryStore {
         FROM due
         WHERE d.project_id = due.project_id AND d.id = due.id
           AND d.status IN ('PENDING','RETRY_SCHEDULED') AND d.cycle_deadline <= clock_timestamp()
-        RETURNING d.project_id, d.id, d.cycle_number, d.terminal_at
+        RETURNING d.project_id, d.id, d.cycle_number, d.terminal_at, d.last_error_code
       ), closed AS (
         UPDATE delivery_cycles c
         SET terminal_status = 'DEAD_LETTERED', terminal_at = expired.terminal_at
@@ -464,9 +465,78 @@ public class DeliveryStore {
         WHERE c.project_id = expired.project_id AND c.delivery_id = expired.id
           AND c.cycle_number = expired.cycle_number AND c.terminal_status IS NULL
       )
-      SELECT count(*) FROM expired
+      SELECT count(*) AS expired,
+        count(*) FILTER (WHERE last_error_code = 'ENDPOINT_DELETED') AS endpoint_deleted,
+        count(*) FILTER (WHERE last_error_code = 'ENDPOINT_DISABLED_HORIZON_EXPIRED')
+          AS endpoint_disabled,
+        count(*) FILTER (WHERE last_error_code = 'RETRY_HORIZON_EXPIRED') AS retry_horizon
+      FROM expired
       """
           .formatted(HORIZON_REASON);
+
+  /** The queue statistics' counts saturate above this value ({@link #queueStatistics()}). */
+  public static final int QUEUE_COUNT_CAP = 100_000;
+
+  /**
+   * The delivery queue statistics as one read-only statement of scalar sub-selects ({@link
+   * #queueStatistics()}, remediation step R6.1). Package-private for the EXPLAIN plan test. It has
+   * no parameter: the cap is a server constant. Every count saturates at {@value #QUEUE_COUNT_CAP}
+   * + 1, so a sample costs at most that many index entries per count, and every sub-select reads a
+   * partial index, never the table's history:
+   *
+   * <ul>
+   *   <li>{@code queued}: {@code PENDING} and {@code RETRY_SCHEDULED} rows, through one of their
+   *       partial indexes;
+   *   <li>{@code due} and {@code oldest_due_age_seconds}: the queued rows of active endpoints whose
+   *       next attempt is due, through one {@code idx_deliveries_endpoint_due} probe per active
+   *       endpoint, the claim's own access path (a disabled endpoint's rows wait for horizon expiry
+   *       by design and are not dispatch lag); the {@code LIMIT} inside the {@code LATERAL} keeps
+   *       PostgreSQL from flattening it into a join over the queue;
+   *   <li>{@code in_progress}: through an {@code IN_PROGRESS} partial index;
+   *   <li>{@code dead_lettered} and {@code oldest_dead_lettered_age_seconds}: through {@code
+   *       idx_deliveries_dead_lettered} (V24), whose first entry is the oldest {@code terminal_at}.
+   * </ul>
+   *
+   * <p>The due predicate and the ages use {@code statement_timestamp()}: a stable database time
+   * (decision D-03), usable as an index bound, which {@code clock_timestamp()} is not (R3.3). An
+   * age is 0 when nothing qualifies.
+   */
+  static final String QUEUE_STATISTICS =
+      """
+      SELECT
+        (SELECT count(*) FROM (
+            SELECT 1 FROM deliveries WHERE status IN ('PENDING','RETRY_SCHEDULED') LIMIT %1$d) q)
+            AS queued,
+        (SELECT count(*) FROM (
+            SELECT 1 FROM endpoints e
+            CROSS JOIN LATERAL (
+              SELECT d.project_id FROM deliveries d
+              WHERE d.endpoint_id = e.id AND d.status IN ('PENDING','RETRY_SCHEDULED')
+                AND d.next_attempt_at <= statement_timestamp()
+              LIMIT %1$d) h
+            WHERE e.enabled AND e.deleted_at IS NULL AND h.project_id = e.project_id
+            LIMIT %1$d) due) AS due,
+        (SELECT GREATEST(0, COALESCE(
+                extract(epoch FROM statement_timestamp() - min(h.next_attempt_at)), 0))
+            FROM endpoints e
+            CROSS JOIN LATERAL (
+              SELECT d.project_id, d.next_attempt_at FROM deliveries d
+              WHERE d.endpoint_id = e.id AND d.status IN ('PENDING','RETRY_SCHEDULED')
+              ORDER BY d.next_attempt_at
+              LIMIT 1) h
+            WHERE e.enabled AND e.deleted_at IS NULL AND h.project_id = e.project_id)
+            AS oldest_due_age_seconds,
+        (SELECT count(*) FROM (
+            SELECT 1 FROM deliveries WHERE status = 'IN_PROGRESS' LIMIT %1$d) i) AS in_progress,
+        (SELECT count(*) FROM (
+            SELECT 1 FROM deliveries WHERE status = 'DEAD_LETTERED' LIMIT %1$d) x)
+            AS dead_lettered,
+        (SELECT GREATEST(0, COALESCE(
+                extract(epoch FROM statement_timestamp() - min(terminal_at)), 0))
+            FROM deliveries WHERE status = 'DEAD_LETTERED') AS oldest_dead_lettered_age_seconds,
+        extract(epoch FROM statement_timestamp()) AS sampled_at_epoch_seconds
+      """
+          .formatted(QUEUE_COUNT_CAP + 1);
 
   /** The single-row expiry's reason: a non-locking read of the delivery's endpoint. */
   private static final String HORIZON_REASON_ROW =
@@ -1418,17 +1488,17 @@ public class DeliveryStore {
    * whole batch rolls back.
    *
    * @param batch most rows to recover, 1 to {@value #MAX_HOUSEKEEPING_BATCH}
-   * @return the number of deliveries recovered; fewer than {@code batch} means no further unlocked
-   *     expired lease was found
+   * @return the number of deliveries recovered, fewer than {@code batch} meaning that no further
+   *     unlocked expired lease was found, and the dead letters among them by reason
    */
-  public int recoverExpiredLeases(int batch) {
+  public HousekeepingBatch recoverExpiredLeases(int batch) {
     checkHousekeepingBatch(batch);
     DeliveryStatus.IN_PROGRESS.requireTransitionTo(DeliveryStatus.RETRY_SCHEDULED);
     DeliveryStatus.IN_PROGRESS.requireTransitionTo(DeliveryStatus.DEAD_LETTERED);
     return transactions.execute(tx -> {
       List<ExpiredLease> expired =
           jdbc.query(RECOVERY_CANDIDATES, (rs, row) -> expiredLease(rs), batch);
-      if (expired.isEmpty()) return 0;
+      if (expired.isEmpty()) return HousekeepingBatch.EMPTY;
       Instant now = now();
       int size = expired.size();
       UUID[] projectIds = new UUID[size];
@@ -1482,7 +1552,12 @@ public class DeliveryStore {
             new SqlArrayValue("int4", deadLettered.stream().map(Recovered::cycleNumber).toArray()),
             timestampArray(
                 deadLettered.stream().map(Recovered::terminalAt).toArray(OffsetDateTime[]::new)));
-      return size;
+      Map<UUID, String> reasonById = new HashMap<>();
+      for (int index = 0; index < size; index++) reasonById.put(ids[index], reasons[index]);
+      Map<String, Integer> deadLetteredByReason = new HashMap<>();
+      for (Recovered row : deadLettered)
+        deadLetteredByReason.merge(reasonById.get(row.id()), 1, Integer::sum);
+      return new HousekeepingBatch(size, deadLetteredByReason);
     });
   }
 
@@ -1496,16 +1571,107 @@ public class DeliveryStore {
    * are left to lease recovery.
    *
    * @param batch most rows to expire, 1 to {@value #MAX_HOUSEKEEPING_BATCH}
-   * @return the number of deliveries expired; fewer than {@code batch} means no further unlocked
-   *     expired row was found
+   * @return the number of deliveries expired, fewer than {@code batch} meaning that no further
+   *     unlocked expired row was found, and those dead letters by reason
    */
-  public int expireHorizons(int batch) {
+  public HousekeepingBatch expireHorizons(int batch) {
     checkHousekeepingBatch(batch);
     DeliveryStatus.PENDING.requireTransitionTo(DeliveryStatus.DEAD_LETTERED);
     DeliveryStatus.RETRY_SCHEDULED.requireTransitionTo(DeliveryStatus.DEAD_LETTERED);
-    Integer expired = jdbc.queryForObject(EXPIRE_HORIZONS, Integer.class, batch);
-    return expired == null ? 0 : expired;
+    return jdbc.queryForObject(
+        EXPIRE_HORIZONS,
+        (rs, row) -> {
+          Map<String, Integer> byReason = new HashMap<>();
+          putPositive(byReason, DeliveryErrorCodes.ENDPOINT_DELETED, rs.getInt("endpoint_deleted"));
+          putPositive(
+              byReason,
+              DeliveryErrorCodes.ENDPOINT_DISABLED_HORIZON_EXPIRED,
+              rs.getInt("endpoint_disabled"));
+          putPositive(
+              byReason, DeliveryErrorCodes.RETRY_HORIZON_EXPIRED, rs.getInt("retry_horizon"));
+          return new HousekeepingBatch(rs.getInt("expired"), byReason);
+        },
+        batch);
   }
+
+  /**
+   * What one housekeeping batch did: the rows it processed and, of those, the deliveries it
+   * dead-lettered, counted by their {@code last_error_code}. Lease recovery and horizon expiry
+   * return it so that their callers can count terminal transitions after the batch committed.
+   *
+   * @param rows rows processed (recovered or expired)
+   * @param deadLetteredByReason dead-lettered rows by reason code; only positive counts
+   */
+  public record HousekeepingBatch(int rows, Map<String, Integer> deadLetteredByReason) {
+
+    /** A batch that found nothing. */
+    public static final HousekeepingBatch EMPTY = new HousekeepingBatch(0, Map.of());
+
+    public HousekeepingBatch {
+      if (rows < 0) throw new IllegalArgumentException("Negative row count");
+      deadLetteredByReason = Map.copyOf(deadLetteredByReason);
+    }
+  }
+
+  private static void putPositive(Map<String, Integer> counts, String reason, int count) {
+    if (count > 0) counts.put(reason, count);
+  }
+
+  // ==================== QUEUE STATISTICS ====================
+
+  /**
+   * Samples the delivery queue for the metrics sampler ({@link #QUEUE_STATISTICS}) in one short
+   * read-only transaction whose statement may run for at most two seconds ({@code SET LOCAL
+   * statement_timeout}), so that a slow or locked database fails the sample instead of holding a
+   * pooled connection. Tenant-wide by design: the result carries counts and ages only, never an
+   * identifier.
+   *
+   * @throws IllegalStateException when called inside a caller's transaction, whose statement
+   *     timeout the {@code SET LOCAL} would change
+   */
+  public QueueStatistics queueStatistics() {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException(
+          "The queue sample must not run inside a caller's transaction");
+    }
+    return transactions.execute(tx -> {
+      jdbc.execute("SET LOCAL statement_timeout = '2s'");
+      return jdbc.queryForObject(
+          QUEUE_STATISTICS,
+          (rs, row) ->
+              new QueueStatistics(
+                  rs.getLong("queued"),
+                  rs.getLong("due"),
+                  rs.getLong("in_progress"),
+                  rs.getLong("dead_lettered"),
+                  rs.getDouble("oldest_due_age_seconds"),
+                  rs.getDouble("oldest_dead_lettered_age_seconds"),
+                  rs.getDouble("sampled_at_epoch_seconds")));
+    });
+  }
+
+  /**
+   * One sample of the delivery queue ({@link #queueStatistics()}). Counts saturate: {@value
+   * #QUEUE_COUNT_CAP} + 1 means "more than the cap".
+   *
+   * @param queued {@code PENDING} and {@code RETRY_SCHEDULED} deliveries
+   * @param due queued deliveries of active endpoints whose next attempt is due
+   * @param inProgress {@code IN_PROGRESS} deliveries
+   * @param deadLettered {@code DEAD_LETTERED} deliveries
+   * @param oldestDueAgeSeconds how long the oldest due delivery of an active endpoint has been due,
+   *     0 when none is
+   * @param oldestDeadLetteredAgeSeconds how long ago the oldest dead letter became terminal, 0 when
+   *     there is none
+   * @param sampledAtEpochSeconds the database time of the sample
+   */
+  public record QueueStatistics(
+      long queued,
+      long due,
+      long inProgress,
+      long deadLettered,
+      double oldestDueAgeSeconds,
+      double oldestDeadLetteredAgeSeconds,
+      double sampledAtEpochSeconds) {}
 
   // ==================== ENDPOINT LIFECYCLE ====================
 

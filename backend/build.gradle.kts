@@ -82,6 +82,15 @@ dependencyLocking {
     lockAllConfigurations()
 }
 
+// META-INF/build-info.properties for /actuator/info on the private management port (remediation
+// step R6.1): build coordinates and version. The build time is excluded so the jar stays
+// reproducible.
+springBoot {
+    buildInfo {
+        excludes.set(setOf("time"))
+    }
+}
+
 spotless {
     java {
         googleJavaFormat(libs.versions.google.java.format.get())
@@ -115,6 +124,7 @@ tasks.withType<Test>().configureEach {
     failOnNoDiscoveredTests = true
     inputs.file(rootProject.file("../docs/openapi.yaml"))
     inputs.file(rootProject.file("../docs/receiving-webhooks.md"))
+    inputs.file(rootProject.file("../docs/observability.md"))
     testLogging {
         events("failed", "skipped")
     }
@@ -202,7 +212,7 @@ tasks.test {
 val e2eTest = tasks.register<Test>("e2eTest") {
     description = "Runs the e2e-tagged tests that need the loopback TLS receiver and Docker."
     group = "verification"
-    extra["minimumTestCount"] = 21
+    extra["minimumTestCount"] = 22
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform {

@@ -1,0 +1,47 @@
+-- Index for the dead-letter gauges of the delivery queue sampler (remediation step R6.1, ADR-022;
+-- audit M-01).
+--
+-- DeliveryQueueMetricsSampler samples the queue every 30 s (hookrelay.metrics.sampler.interval)
+-- with one read-only statement (DeliveryStore.QUEUE_STATISTICS). Two of its values cover dead
+-- letters: hookrelay.delivery.dead_lettered (a count saturating above 100,000) and
+-- hookrelay.delivery.dead_lettered.oldest.age.seconds (seconds since the oldest dead letter's
+-- terminal_at). No existing index has a DEAD_LETTERED predicate, so without this one both would
+-- read the whole deliveries table, mostly terminal history kept for 30 days, on every sample. The
+-- partial index holds only DEAD_LETTERED rows: the oldest terminal_at is its first entry (one
+-- probe whatever its size), and the count reads at most its entries up to the cap. Write cost: one
+-- entry when a delivery is dead-lettered, removed when a replay opens a new cycle (DEAD_LETTERED
+-- to PENDING) or retention deletes the row.
+--
+-- Locks taken. CREATE INDEX is an ordinary transactional build. It holds a SHARE lock on deliveries
+-- until this migration commits: reads continue, but every INSERT, UPDATE and DELETE on deliveries
+-- waits, so fan-out, claims, attempt start and finish, housekeeping and replay stall for the
+-- duration of the build. Only deliveries is locked, so the migration cannot deadlock with the
+-- previous build's transactions (the rule of PR #26 review 2, issue 1; a previous-build transaction
+-- that already wrote deliveries makes the build wait until it commits).
+--
+-- Why a plain build is acceptable now. There is no production deployment; Compose and CI databases
+-- are disposable and their deliveries tables are small, so the SHARE lock is held for
+-- milliseconds. CREATE INDEX CONCURRENTLY is not used in this file for the reason recorded in V23:
+-- it waits for every older transaction of the database, including the one Flyway keeps open for
+-- its advisory lock (spring.flyway.postgresql.transactional-lock, true by default), and so waits
+-- for itself.
+--
+-- Populated deliveries table (procedure for the R8.6 runbook, ruling X-13). Build the index out of
+-- band with CREATE INDEX CONCURRENTLY, using exactly the name, column and predicate below, while
+-- the application runs:
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_deliveries_dead_lettered
+--       ON deliveries (terminal_at) WHERE status = 'DEAD_LETTERED';
+-- then check pg_index.indisvalid for it (a failed concurrent build leaves an INVALID index that IF
+-- NOT EXISTS would keep silently: drop it with DROP INDEX CONCURRENTLY and build it again), then
+-- run this migration, where IF NOT EXISTS skips the build. It still takes the SHARE lock on
+-- deliveries before it finds the index, so it waits briefly for the writes in flight and holds the
+-- lock until it commits, which takes milliseconds.
+--
+-- Rollback. The previous build never reads the index; it only maintains it on writes, so a
+-- rollback needs no schema change. Forward-only otherwise: should the index ever have to go, add a
+-- new migration with DROP INDEX CONCURRENTLY IF EXISTS idx_deliveries_dead_lettered; never edit
+-- this file.
+
+CREATE INDEX IF NOT EXISTS idx_deliveries_dead_lettered
+    ON deliveries (terminal_at)
+    WHERE status = 'DEAD_LETTERED';

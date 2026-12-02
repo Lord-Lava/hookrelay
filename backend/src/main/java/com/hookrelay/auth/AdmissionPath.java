@@ -4,7 +4,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import org.springframework.http.server.PathContainer.Element;
 import org.springframework.http.server.PathContainer.PathSegment;
 import org.springframework.http.server.PathContainer.Separator;
@@ -28,9 +27,6 @@ import org.springframework.http.server.RequestPath;
  * collapses {@code //} silently, which would hide exactly the shapes this class must reject.
  */
 public final class AdmissionPath {
-
-  private static final Set<String> UNAUTHENTICATED_PROBE_PATHS =
-      Set.of("/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness");
 
   private AdmissionPath() {}
 
@@ -96,18 +92,6 @@ public final class AdmissionPath {
       previous = element;
     }
     return new Resolved(path.isEmpty() ? "/" : path.toString());
-  }
-
-  /**
-   * Returns whether a request may skip authentication: {@code GET} or {@code HEAD} on exactly one
-   * of the three health probe paths (case-sensitive, no prefixes, no trailing slash).
-   *
-   * @param method the request method
-   * @param path a {@link Resolved#path()}
-   */
-  public static boolean isUnauthenticatedProbe(String method, String path) {
-    return ("GET".equals(method) || "HEAD".equals(method))
-        && UNAUTHENTICATED_PROBE_PATHS.contains(path);
   }
 
   private static Optional<Reason> violation(Element previous, Element element) {

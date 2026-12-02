@@ -152,7 +152,13 @@ final class EngineInstance implements AutoCloseable {
     lifecycle.setTimeoutPerShutdownPhase(settings.drainTimeout().plusSeconds(1));
     this.dispatcher =
         new DeliveryDispatcher(
-            store, worker, new DispatchControlService(), properties, workerPool, lifecycle);
+            store,
+            worker,
+            new DispatchControlService(),
+            properties,
+            workerPool,
+            lifecycle,
+            new SimpleMeterRegistry());
     this.scheduler =
         Executors.newSingleThreadExecutor(
             Thread.ofPlatform().name(SCHEDULER_THREAD_PREFIX + instanceId).factory());
@@ -561,14 +567,14 @@ final class EngineInstance implements AutoCloseable {
     }
 
     @Override
-    public int recoverExpiredLeases(int batch) {
-      int recovered = recorded(() -> super.recoverExpiredLeases(batch));
-      recoveredLeases.addAndGet(recovered);
+    public HousekeepingBatch recoverExpiredLeases(int batch) {
+      HousekeepingBatch recovered = recorded(() -> super.recoverExpiredLeases(batch));
+      recoveredLeases.addAndGet(recovered.rows());
       return recovered;
     }
 
     @Override
-    public int expireHorizons(int batch) {
+    public HousekeepingBatch expireHorizons(int batch) {
       return recorded(() -> super.expireHorizons(batch));
     }
 

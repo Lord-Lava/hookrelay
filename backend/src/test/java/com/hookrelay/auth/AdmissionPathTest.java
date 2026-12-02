@@ -126,45 +126,6 @@ class AdmissionPathTest {
     assertThat(rootPathDecision).isEqualTo(new Resolved("/"));
   }
 
-  // ==================== PROBE ALLOWLIST TESTS ====================
-
-  @ParameterizedTest(name = "[{index}] {0} {1} -> {2}")
-  @CsvSource({
-    "GET, /actuator/health, true",
-    "HEAD, /actuator/health, true",
-    "GET, /actuator/health/liveness, true",
-    "HEAD, /actuator/health/liveness, true",
-    "GET, /actuator/health/readiness, true",
-    "HEAD, /actuator/health/readiness, true",
-    "OPTIONS, /actuator/health, false",
-    "POST, /actuator/health, false",
-    "TRACE, /actuator/health, false",
-    "get, /actuator/health, false",
-    "GET, /actuator/health/, false",
-    "GET, /actuator/health., false",
-    "GET, /actuator/Health, false",
-    "GET, /actuator/healthz, false",
-    "GET, /actuator/health/liveness/, false",
-    "GET, /actuator/health/liveness/x, false",
-    "GET, /actuator, false",
-    "GET, /actuator/metrics, false",
-    "GET, /actuator/prometheus, false",
-    "GET, /error, false",
-    "GET, /, false",
-    "GET, /relay/actuator/health, false",
-    "GET, /v1/events, false"
-  })
-  void givenProbePathAndMethod_whenChecked_thenOnlyGetHeadExactMatchAllowed(
-      String method, String path, boolean expected) {
-    // Given: a request method and a resolved path supplied by the source
-
-    // When
-    boolean probe = AdmissionPath.isUnauthenticatedProbe(method, path);
-
-    // Then
-    assertThat(probe).isEqualTo(expected);
-  }
-
   private static MockHttpServletRequest request(
       String method, String contextPath, String requestUri) {
     MockHttpServletRequest request = new MockHttpServletRequest(method, requestUri);

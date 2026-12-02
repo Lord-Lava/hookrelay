@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.event.api.CreateEventRequest;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.UUID;
@@ -48,7 +49,7 @@ class EventIngestionServiceTest {
 
   @BeforeEach
   void setUp() {
-    service = new EventIngestionService(jdbcTemplate, mapper, 262_144);
+    service = new EventIngestionService(jdbcTemplate, mapper, new SimpleMeterRegistry(), 262_144);
   }
 
   // ==================== PRE-INSERT BOUND TESTS ====================
