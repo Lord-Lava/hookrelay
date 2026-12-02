@@ -32,6 +32,7 @@ import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 import org.springframework.amqp.rabbit.listener.api.ChannelAwareMessageListener;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
@@ -105,8 +106,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
   private final MeterRegistry metrics;
   private final int contentionMaxRedeliveries;
   private final String instance = DeliveryDispatcherProperties.defaultInstanceId();
-  private final RequeueCounts requeues =
-      new RequeueCounts(MAX_TRACKED_REQUEUES, () -> count("requeue_count_evicted"));
+  private final RequeueCounts requeues;
   private final Map<FanoutRejection.Reason, Counter> rejections =
       new EnumMap<>(FanoutRejection.Reason.class);
   private final SimpleMessageListenerContainer container;
@@ -117,6 +117,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
       Executors.newSingleThreadScheduledExecutor(
           Thread.ofPlatform().name("fanout-recovery").daemon(true).factory());
 
+  @Autowired
   public FanoutConsumer(
       ConnectionFactory connectionFactory,
       EventNotificationParser parser,
@@ -125,6 +126,28 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
       FanoutProperties properties,
       MeterRegistry metrics,
       @Value("${hookrelay.rabbitmq.queue}") String queue) {
+    this(
+        connectionFactory,
+        parser,
+        service,
+        store,
+        properties,
+        metrics,
+        queue,
+        MAX_TRACKED_REQUEUES);
+  }
+
+  /** Tracks at most {@code trackedRequeues} message IDs; tests use a small value. */
+  FanoutConsumer(
+      ConnectionFactory connectionFactory,
+      EventNotificationParser parser,
+      EventFanoutService service,
+      FanoutStore store,
+      FanoutProperties properties,
+      MeterRegistry metrics,
+      String queue,
+      int trackedRequeues) {
+    requeues = new RequeueCounts(trackedRequeues, () -> count("requeue_count_evicted"));
     this.parser = parser;
     this.service = service;
     this.store = store;

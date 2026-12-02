@@ -1104,6 +1104,47 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
+  void givenMoreContendedMessagesThanTracked_whenOnMessage_thenEvictionCountedAndBothFanOutLater()
+      throws Exception {
+    // Given: a consumer that tracks the requeue count of one message ID only, and two events whose
+    // rows stay locked, so their contended notifications keep displacing each other
+    UUID first = event();
+    UUID second = event();
+    endpoint(project, "test.created", true, false);
+    consumer =
+        new FanoutConsumer(
+            connections,
+            parser,
+            service,
+            fanouts,
+            withContentionMaxRedeliveries(100),
+            metrics,
+            QUEUE,
+            1);
+    consumer.start();
+    try (Connection lockFirst = lockEvent(project, first);
+        Connection lockSecond = lockEvent(project, second)) {
+      // When
+      send(notification(first));
+      send(notification(second));
+
+      // Then: tracking the second ID evicted the first one (and back), counted on the meter
+      await()
+          .atMost(Duration.ofSeconds(30))
+          .untilAsserted(() -> assertThat(outcomes("requeue_count_evicted")).isPositive());
+      assertThat(outcomes("rejected")).isZero();
+      lockFirst.rollback();
+      lockSecond.rollback();
+    }
+
+    // Then: eviction only forgets a count; both notifications fan out once the locks are gone
+    await()
+        .atMost(Duration.ofSeconds(20))
+        .untilAsserted(() -> assertThat(outcomes("created")).isEqualTo(2));
+    assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isZero();
+  }
+
+  @Test
   void givenDatabaseUnreachable_whenOnMessage_thenConsumerPausesAndMessageStaysUnacked()
       throws Exception {
     // Given: a fan-out service whose database refuses connections (a closed local port)
