@@ -23,7 +23,9 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.MutablePropertySources;
 import org.springframework.core.env.PropertySource;
+import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
 
 /**
@@ -178,12 +180,19 @@ class RetentionPropertiesBindingTest {
           .anySatisfy(source -> assertThat(source.containsProperty(PREFIX + key)).isTrue());
     }
 
-    // When
+    // When: only the packaged file is visible; the process environment and system properties are
+    // removed, so an inherited RETENTION_ENABLED (or -Dhookrelay.retention.*) cannot hide the
+    // file's own fallback
     retentionContext
-        .withInitializer(
-            context -> packaged.forEach(context.getEnvironment().getPropertySources()::addFirst))
+        .withInitializer(context -> {
+          MutablePropertySources sources = context.getEnvironment().getPropertySources();
+          sources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+          sources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+          packaged.forEach(sources::addFirst);
+        })
         .run(context -> {
-          // Then: RETENTION_ENABLED is unset here, so the job is off; every value is the default
+          // Then: RETENTION_ENABLED resolves to the file's fallback, so the job is off; every value
+          // is the default
           assertThat(context).hasNotFailed().doesNotHaveBean(RetentionJob.class);
           assertThat(context.getBean(RetentionProperties.class))
               .isEqualTo(RetentionProperties.defaults());

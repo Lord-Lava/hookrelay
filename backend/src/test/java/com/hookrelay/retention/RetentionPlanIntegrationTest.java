@@ -1,6 +1,7 @@
 package com.hookrelay.retention;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.delivery.repository.AbstractDeliveryIntegrationTest;
 import java.io.IOException;
@@ -11,9 +12,14 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
@@ -32,8 +38,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Each statement is prepared exactly as {@link RetentionStore} issues it and explained with
  * {@code ANALYZE} inside a rolled-back transaction, under a custom and a generic plan. The plans
  * must read the retention index of their rule in index order, probe the other tables through their
- * indexes, and never scan or hash a whole table. The plan JSON is written to {@code
- * build/reports/retention-plan/} as review evidence; execution time is logged, never asserted.
+ * indexes, and never scan or hash a whole table, whether through a {@code Hash} node or a hashed
+ * {@code SubPlan}. The plan JSON is written to {@code build/reports/retention-plan/} as review
+ * evidence; execution time is logged, never asserted.
  */
 class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
@@ -48,6 +55,12 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
           "delivery_replay_audit_events",
           "delivery_attempts",
           "delivery_cycles");
+
+  /** Rows above which a hash input counts as whole-table work: the batches are 50 to 500 rows. */
+  private static final double HASH_INPUT_LIMIT = 1000.0;
+
+  /** A hashed subplan as expression text names it, e.g. {@code (hashed SubPlan 1).col1}. */
+  private static final Pattern HASHED_SUBPLAN = Pattern.compile("hashed (SubPlan [A-Za-z0-9_]+)");
 
   @BeforeEach
   void seedVolume() {
@@ -343,6 +356,41 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertNoWholeTableWork(nodes);
   }
 
+  // ==================== GATE SELF-TESTS ====================
+
+  /**
+   * CodeRabbit PR #32 M13: a plan can avoid both a {@code Seq Scan} and a {@code Hash} node and
+   * still read a whole table, through a hashed {@code SubPlan} over a full index scan. The plan
+   * below is forced into that shape (sequential scans disabled); the gate must reject it.
+   */
+  @Test
+  void givenHashedSubplanOverFullIndexScan_whenAssertNoWholeTableWork_thenGateRejectsPlan()
+      throws SQLException, IOException {
+    // Given: a NOT IN that PostgreSQL hashes once, over every delivery, read through an index
+    JsonNode explain =
+        explain(
+            "gate-hashed-subplan",
+            "force_custom_plan",
+            """
+            SELECT e.id FROM events e
+            WHERE e.id NOT IN (SELECT d.event_id FROM deliveries d)
+            ORDER BY e.created_at LIMIT ?
+            """,
+            "integer",
+            "50",
+            List.of("enable_seqscan = off", "enable_bitmapscan = off"));
+    List<JsonNode> nodes = nodes(explain);
+    assertThat(hashedSubplanNames(nodes)).isNotEmpty();
+    assertThat(nodes)
+        .noneMatch(n -> n.path("Node Type").asString().equals("Seq Scan"))
+        .noneMatch(n -> n.path("Node Type").asString().equals("Hash"));
+
+    // When / Then: the hashed subplan's input is the whole deliveries table
+    assertThatThrownBy(() -> assertNoWholeTableWork(nodes))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("input of hashed SubPlan");
+  }
+
   // ==================== HELPERS ====================
 
   /**
@@ -352,6 +400,18 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
    */
   private JsonNode explain(
       String name, String planCacheMode, String statement, String types, String arguments)
+      throws SQLException, IOException {
+    return explain(name, planCacheMode, statement, types, arguments, List.of());
+  }
+
+  /** As above, with {@code localSettings} ({@code SET LOCAL} assignments) applied first. */
+  private JsonNode explain(
+      String name,
+      String planCacheMode,
+      String statement,
+      String types,
+      String arguments,
+      List<String> localSettings)
       throws SQLException, IOException {
     String prepared = statement;
     for (int parameter = 1; prepared.contains("?"); parameter++) {
@@ -363,6 +423,9 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
       connection.setAutoCommit(false);
       sql.execute("PREPARE retention_plan(" + types + ") AS " + prepared);
       sql.execute("SET LOCAL plan_cache_mode = " + planCacheMode);
+      for (String setting : localSettings) {
+        sql.execute("SET LOCAL " + setting);
+      }
       try (ResultSet plan =
           sql.executeQuery(
               "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE retention_plan("
@@ -389,7 +452,13 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     return explain;
   }
 
-  /** No sequential scan of a large table, and no hash built over one. */
+  /**
+   * No sequential scan of a large table, and no hash built over one: neither a {@code Hash} node
+   * nor a hashed {@code SubPlan} (which hashes its whole input once, so a full index scan below it
+   * is whole-table work without a {@code Seq Scan} or {@code Hash} node) may read more than {@link
+   * #HASH_INPUT_LIMIT} rows. Parameterized probes run as nested loops or per-row subplans and are
+   * not affected; neither is the bounded sort over the selected rows.
+   */
   private static void assertNoWholeTableWork(List<JsonNode> nodes) {
     assertThat(nodes)
         .filteredOn(n -> n.path("Node Type").asString().equals("Seq Scan"))
@@ -398,7 +467,40 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
         .noneMatch(n -> n.path("Relation Name").asString().equals("endpoints"));
     assertThat(nodes)
         .filteredOn(n -> n.path("Node Type").asString().equals("Hash"))
-        .allSatisfy(hash -> assertThat(rows(hash)).isLessThan(1000.0));
+        .allSatisfy(hash -> assertThat(rows(hash)).isLessThan(HASH_INPUT_LIMIT));
+    Set<String> hashed = hashedSubplanNames(nodes);
+    assertThat(nodes)
+        .filteredOn(n -> hashed.contains(n.path("Subplan Name").asString()))
+        .allSatisfy(subplan -> {
+          List<JsonNode> input = new ArrayList<>();
+          collect(subplan, input);
+          assertThat(input)
+              .as("input of hashed %s", subplan.path("Subplan Name").asString())
+              .allSatisfy(n -> assertThat(rows(n)).isLessThan(HASH_INPUT_LIMIT));
+        });
+  }
+
+  /** The names of the subplans that some node's expression text uses as hashed. */
+  private static Set<String> hashedSubplanNames(List<JsonNode> nodes) {
+    Set<String> names = new HashSet<>();
+    for (JsonNode node : nodes) {
+      for (var property : node.properties()) {
+        if (property.getKey().equals("Plans")) {
+          continue;
+        }
+        JsonNode value = property.getValue();
+        Stream<JsonNode> texts = value.isArray() ? value.valueStream() : Stream.of(value);
+        texts
+            .filter(JsonNode::isString)
+            .forEach(text -> {
+              Matcher matcher = HASHED_SUBPLAN.matcher(text.asString());
+              while (matcher.find()) {
+                names.add(matcher.group(1));
+              }
+            });
+      }
+    }
+    return names;
   }
 
   private static boolean isIndexScan(JsonNode node, String index) {
