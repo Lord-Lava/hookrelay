@@ -504,7 +504,8 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
       Duration lease = Duration.ofSeconds(seconds);
       DeliveryTimingInvariants invariants =
           new DeliveryTimingInvariants(
-              new DeliveryDispatcherProperties(true, null, 16, lease, null, 0, 0, "node-1", 0, 0),
+              new DeliveryDispatcherProperties(
+                  true, null, 16, lease, null, 0, 0, "node-1", 0, 0, null),
               new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null),
               scheduling,
               Duration.ofSeconds(2));

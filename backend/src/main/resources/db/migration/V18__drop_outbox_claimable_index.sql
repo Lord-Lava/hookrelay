@@ -1,0 +1,39 @@
+-- Drop the pre-batching outbox claim index (remediation step R5.1b, Release B of R5.1; ruling
+-- X-16; ADR-021).
+--
+-- idx_outbox_claimable (status, available_at, created_at) WHERE status <> 'PUBLISHED' served the
+-- single-row claim that remediation step R5.1a replaced. No statement of Release A or later uses
+-- it: the batch claim, the backlog sample's PENDING count and its oldest due row read
+-- idx_outbox_pending_due, lease recovery and the IN_FLIGHT count read idx_outbox_inflight_expiry
+-- (both V17), fan-out and reconciliation read the primary key or idx_outbox_aggregate. V17 kept it
+-- only so that a rollback from Release A to the build before it would find the index its claim
+-- statement used. Every outbox write still maintained it.
+--
+-- Deployment gate. Release B also switches the producer to the version 2 envelope, which a build
+-- older than Release A rejects. Deploy Release B, and so run this migration, only after Release A
+-- runs on every instance. A Release A instance started after this migration still validates the
+-- schema: Flyway's default ignore pattern "*:future", which spring.flyway keeps, accepts the applied
+-- V18; Release A neither uses this index nor needs the legacy envelope (ADR-021).
+--
+-- Locks taken. DROP INDEX CONCURRENTLY takes a SHARE UPDATE EXCLUSIVE lock on outbox_messages,
+-- which blocks no read or write: event ingestion (which inserts the outbox row in the request
+-- transaction), the publisher and fan-out's outbox-row check keep running. It marks the index
+-- invalid, waits until every transaction that holds a lock on outbox_messages has ended (those are
+-- short: no statement in this application keeps a transaction open on outbox_messages across
+-- network I/O), and then removes the index; only that final catalog change takes an ACCESS
+-- EXCLUSIVE lock, on the index alone. It cannot run inside a transaction block; Flyway 12.4.0's
+-- PostgreSQL parser classifies "DROP INDEX CONCURRENTLY" as non-transactional (pattern
+-- "^(CREATE|DROP)( UNIQUE)? INDEX CONCURRENTLY"), and because it is the only statement here Flyway
+-- runs this migration outside a transaction without the "mixed" setting that V12 avoids.
+--
+-- Failure. If the drop is cancelled midway the index can be left INVALID and Flyway records V18 as
+-- failed; run "DROP INDEX CONCURRENTLY IF EXISTS idx_outbox_claimable" by hand, then flyway repair,
+-- then migrate again (IF EXISTS makes the statement a no-op). On a populated table the same
+-- statement may also be run out of band before deploying Release B.
+--
+-- Rollback. Forward-only. Rolling back to Release A needs nothing. Never recreate the index in
+-- place: the build before Release A cannot consume the version 2 envelope, so it is no rollback
+-- target once Release B has run, and its claim statement sorted the due set whether or not the
+-- index existed (audit H-12).
+
+DROP INDEX CONCURRENTLY IF EXISTS idx_outbox_claimable;

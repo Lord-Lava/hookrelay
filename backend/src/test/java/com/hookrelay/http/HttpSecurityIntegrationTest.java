@@ -3,6 +3,7 @@ package com.hookrelay.http;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.auth.RateLimitProperties;
 import com.hookrelay.testsupport.http.RawHttpClient;
 import com.hookrelay.testsupport.http.RawHttpResponse;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -14,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -60,6 +62,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   @LocalServerPort private int port;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper mapper;
+  @Autowired private RateLimitProperties rateLimit;
   private HttpClient client;
   private RawHttpClient rawClient;
   private UUID projectA;
@@ -254,6 +257,61 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
         "UPDATE project_request_limits SET window_end=clock_timestamp()-interval '1 second' WHERE project_id=?",
         projectA);
     assertThat(request("GET", "/v1/endpoints", KEY_A, "").statusCode()).isEqualTo(200);
+  }
+
+  // ==================== ADMISSION: RATE-LIMIT CONTRACT AND LAST-USED SAMPLING ====================
+
+  /**
+   * The filter's 429 (remediation step R5.3 review): the shared problem shape of {@code
+   * ApiExceptionHandler} and every header a client needs to back off.
+   */
+  @Test
+  void givenRateLimited_whenRequest_thenProblemDetailFieldsAndHeadersComplete() throws Exception {
+    // Given: project A has used its whole allowance of the current window
+    String path = "/v1/endpoints";
+    for (int i = 0; i < rateLimit.requests(); i++) {
+      assertThat(raw("GET", path, KEY_A, NO_BODY).status()).isEqualTo(200);
+    }
+
+    // When
+    RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
+
+    // Then: status, media type and headers
+    JsonNode problem = assertShapedProblem(response, 429, path);
+    assertThat(response.header("Content-Type")).contains("application/problem+json");
+    assertThat(response.header("Retry-After"))
+        .hasValueSatisfying(
+            value -> assertThat(Integer.parseInt(value)).isBetween(1, rateLimit.windowSeconds()));
+    assertThat(response.header("Cache-Control")).contains("no-store");
+    assertThat(response.header("WWW-Authenticate")).isEmpty();
+    // Then: exactly the five documented members, nothing internal
+    assertThat(problem.propertyNames())
+        .containsExactlyInAnyOrder("type", "title", "status", "detail", "timestamp");
+    assertThat(problem.get("title").asString()).isEqualTo("Too Many Requests");
+    assertThat(problem.get("detail").asString()).isEqualTo("Project request limit exceeded");
+    assertThat(Instant.parse(problem.get("timestamp").asString()))
+        .isBetween(Instant.now().minusSeconds(60), Instant.now().plusSeconds(5));
+  }
+
+  @Test
+  void givenRequestsWithinSamplingWindow_whenAuthenticatedThroughFilter_thenKeyRowWrittenOnce()
+      throws Exception {
+    // Given: the key's first request writes last_used_at
+    assertThat(raw("GET", "/v1/endpoints", KEY_A, NO_BODY).status()).isEqualTo(200);
+    String versionAfterFirstUse = apiKeyRowVersion("testaaa");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT last_used_at IS NOT NULL FROM api_keys WHERE key_prefix = 'testaaa'",
+                Boolean.class))
+        .isTrue();
+
+    // When: more requests inside the default 60 s sampling window
+    for (int i = 0; i < 5; i++) {
+      assertThat(raw("GET", "/v1/endpoints", KEY_A, NO_BODY).status()).isEqualTo(200);
+    }
+
+    // Then: the wired service did not rewrite the row again
+    assertThat(apiKeyRowVersion("testaaa")).isEqualTo(versionAfterFirstUse);
   }
 
   // ==================== ADMISSION: PATH-PARAMETER AND ENCODED PREFIX BYPASS ====================
@@ -691,6 +749,11 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(problem.get("detail").asString()).as(request).isEqualTo(PATH_400_DETAIL);
     assertThat(response.header("Cache-Control")).as("%s cache", request).contains("no-store");
     assertThat(response.header("WWW-Authenticate")).as("%s challenge", request).isEmpty();
+  }
+
+  private String apiKeyRowVersion(String prefix) {
+    return jdbc.queryForObject(
+        "SELECT xmin::text FROM api_keys WHERE key_prefix = ?", String.class, prefix);
   }
 
   /** A syntactically valid event body of exactly {@code length} UTF-8 bytes. */

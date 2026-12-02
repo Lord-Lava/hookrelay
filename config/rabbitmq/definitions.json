@@ -1,0 +1,27 @@
+{
+  "policies": [
+    {
+      "vhost": "/",
+      "name": "hookrelay-events",
+      "pattern": "^hookrelay\\.events\\.ingested\\.v1$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "max-length": 100000,
+        "overflow": "reject-publish"
+      }
+    },
+    {
+      "vhost": "/",
+      "name": "hookrelay-dlq",
+      "pattern": "^hookrelay\\.events\\.ingested\\.dlq$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "max-length": 10000,
+        "overflow": "drop-head",
+        "message-ttl": 604800000
+      }
+    }
+  ]
+}

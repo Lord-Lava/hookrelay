@@ -19,7 +19,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * the retry policy is {@code hookrelay.delivery.retry} ({@link RetryPolicyProperties}).
  *
  * @param enabled operator switch for outbound delivery (default {@code false})
- * @param pollingInterval delay between two polls for due deliveries (default 250 ms)
+ * @param pollingInterval longest pause between two claims (default 250 ms): the dispatcher claims
+ *     at least this often while nothing else wakes it, which is how due work that no finished
+ *     attempt announces is found
  * @param maxConcurrentClaims size of the delivery worker pool and the most attempts this instance
  *     runs at once (default 16, at most 1000)
  * @param leaseDuration lease of a claimed delivery (default 60 s). Startup fails unless it is at
@@ -43,6 +45,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param maxBatchesPerTick most batches one housekeeping job runs per tick (default 20, at most
  *     100), so a tick handles at most {@code housekeepingBatchSize x maxBatchesPerTick} rows per
  *     job and the rest waits for the next tick
+ * @param minClaimInterval shortest pause between two claims (default 25 ms, or {@code
+ *     pollingInterval} when that is shorter, so a polling interval below 25 ms that was valid
+ *     before this setting existed still starts), positive and at most {@code pollingInterval}; an
+ *     explicit value above {@code pollingInterval} fails startup: a worker that finishes an attempt
+ *     ends the pause early, but not before this much time has passed since the previous claim, so
+ *     the completions of that time coalesce into one claim of every free worker and an instance
+ *     claims at most about once per {@code minClaimInterval} plus the claim's own duration. Equal
+ *     to {@code pollingInterval} it turns the completion trigger off (remediation step R5.4b,
+ *     finding F2)
  */
 @ConfigurationProperties(prefix = "hookrelay.delivery.dispatcher", ignoreUnknownFields = false)
 public record DeliveryDispatcherProperties(
@@ -55,7 +66,8 @@ public record DeliveryDispatcherProperties(
     int ratePerProjectPerSecond,
     String instanceId,
     int housekeepingBatchSize,
-    int maxBatchesPerTick) {
+    int maxBatchesPerTick,
+    Duration minClaimInterval) {
 
   /** The alphabet and length {@code DeliveryStore.claim} accepts for a lease owner. */
   static final Pattern INSTANCE_ID = Pattern.compile("[A-Za-z0-9._:-]{1,80}");
@@ -63,6 +75,8 @@ public record DeliveryDispatcherProperties(
   private static final int MAX_INSTANCE_ID_LENGTH = 80;
 
   private static final int MAX_BATCHES_PER_TICK = 100;
+
+  private static final Duration DEFAULT_MIN_CLAIM_INTERVAL = Duration.ofMillis(25);
 
   public DeliveryDispatcherProperties {
     enabled = enabled == null ? false : enabled;
@@ -75,6 +89,8 @@ public record DeliveryDispatcherProperties(
     instanceId = instanceId == null || instanceId.isBlank() ? defaultInstanceId() : instanceId;
     housekeepingBatchSize = housekeepingBatchSize <= 0 ? 500 : housekeepingBatchSize;
     maxBatchesPerTick = maxBatchesPerTick <= 0 ? 20 : maxBatchesPerTick;
+    minClaimInterval =
+        minClaimInterval == null ? defaultMinClaimInterval(pollingInterval) : minClaimInterval;
 
     if (pollingInterval.isNegative()
         || pollingInterval.isZero()
@@ -83,6 +99,13 @@ public record DeliveryDispatcherProperties(
         || recoveryInterval.isNegative()
         || recoveryInterval.isZero()) {
       throw new IllegalArgumentException("Invalid dispatcher timing configuration");
+    }
+    if (minClaimInterval.isNegative()
+        || minClaimInterval.isZero()
+        || minClaimInterval.compareTo(pollingInterval) > 0) {
+      throw new IllegalArgumentException(
+          "hookrelay.delivery.dispatcher.min-claim-interval must be positive and at most"
+              + " polling-interval");
     }
     if (maxConcurrentClaims < 1
         || maxConcurrentClaims > 1000
@@ -108,11 +131,22 @@ public record DeliveryDispatcherProperties(
   }
 
   /**
+   * The default of an omitted {@code min-claim-interval}: 25 ms, or {@code pollingInterval} when
+   * that is shorter.
+   */
+  private static Duration defaultMinClaimInterval(Duration pollingInterval) {
+    return pollingInterval.compareTo(DEFAULT_MIN_CLAIM_INTERVAL) < 0
+        ? pollingInterval
+        : DEFAULT_MIN_CLAIM_INTERVAL;
+  }
+
+  /**
    * {@code <hostname>-<pid>}: the host name from {@code HOSTNAME} (set in containers) or the local
    * host lookup, with every character outside {@code [A-Za-z0-9._:-]} replaced by {@code -} and
-   * shortened so that the result fits 80 characters.
+   * shortened so that the result fits 80 characters. The fan-out consumer names itself with it in
+   * {@code fanout_rejections.consumer_instance}.
    */
-  static String defaultInstanceId() {
+  public static String defaultInstanceId() {
     String pidSuffix = "-" + ProcessHandle.current().pid();
     String host = sanitize(hostName());
     int room = MAX_INSTANCE_ID_LENGTH - pidSuffix.length();

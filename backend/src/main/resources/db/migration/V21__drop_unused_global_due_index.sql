@@ -1,0 +1,29 @@
+-- Drop the delivery due index that no claim statement uses (remediation step R5.2; ruling X-12;
+-- ADR-017).
+--
+-- V12 created two due indexes for claim statement 1 and left the choice to the EXPLAIN gate
+-- (DeliveryClaimPlanIntegrationTest, 50,000 due rows on 1,000 endpoints). In custom and generic
+-- plans alike the planner reads idx_deliveries_endpoint_due, one entry per endpoint, and never
+-- idx_deliveries_due_global: the gate now asserts that no plan node scans the global index, and
+-- that assertion passed on V18, while the index still existed. The single-row claim and the
+-- fenced claim UPDATE read the primary key; housekeeping reads idx_deliveries_lease_expiry and
+-- idx_deliveries_cycle_deadline. The only statement that could still choose the global index is
+-- DeliveryStore.listDue, a read-only diagnostic without a production caller. Every write to
+-- deliveries maintained the index.
+--
+-- Locks taken. DROP INDEX CONCURRENTLY takes a SHARE UPDATE EXCLUSIVE lock on deliveries, which
+-- blocks no read or write: fan-out, claims, attempts and housekeeping keep running. It marks the
+-- index invalid, waits until every transaction holding a lock on deliveries has ended (delivery
+-- transactions are short and never span network I/O), and then removes the index; only that final
+-- catalog change takes an ACCESS EXCLUSIVE lock, on the index alone. It cannot run inside a
+-- transaction block. Flyway 12.4.0's PostgreSQL parser classifies "DROP INDEX CONCURRENTLY" as
+-- non-transactional, and because it is the only statement here Flyway runs this migration outside
+-- a transaction without the "mixed" setting (as V18 does).
+--
+-- Failure. If the drop is cancelled midway the index can be left INVALID and Flyway records V21 as
+-- failed; run "DROP INDEX CONCURRENTLY IF EXISTS idx_deliveries_due_global" by hand, then flyway
+-- repair, then migrate again (IF EXISTS makes the statement a no-op).
+--
+-- Rollback. Forward-only. No build uses the index; never recreate it in place.
+
+DROP INDEX CONCURRENTLY IF EXISTS idx_deliveries_due_global;

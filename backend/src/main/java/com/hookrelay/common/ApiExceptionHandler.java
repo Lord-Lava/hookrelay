@@ -10,6 +10,7 @@ import com.hookrelay.delivery.application.ReplayRateLimitedException;
 import com.hookrelay.endpoint.application.EndpointAlreadyExistsException;
 import com.hookrelay.endpoint.application.EndpointCapacityException;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
+import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.endpoint.application.SubscriptionNotFoundException;
 import com.hookrelay.event.application.IdempotencyConflictException;
 import com.hookrelay.security.SigningUnavailableException;
@@ -198,7 +199,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return problem(HttpStatus.NOT_FOUND, exception.getMessage());
   }
 
-  @ExceptionHandler({EndpointAlreadyExistsException.class, EndpointCapacityException.class})
+  /** A duplicate endpoint URL, or a project or endpoint at its capacity (audit M-26). */
+  @ExceptionHandler({
+    EndpointAlreadyExistsException.class,
+    EndpointCapacityException.class,
+    SubscriptionCapacityException.class
+  })
   public ResponseEntity<ProblemDetail> handleEndpointAlreadyExists(RuntimeException exception) {
     return problem(HttpStatus.CONFLICT, exception.getMessage());
   }

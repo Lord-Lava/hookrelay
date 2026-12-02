@@ -1,6 +1,7 @@
 package com.hookrelay.delivery.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -158,6 +159,96 @@ class DispatchControlServiceTest {
     assertThat(snapshot).containsExactly(projectA);
   }
 
+  // ==================== RATE ADMISSION TESTS ====================
+
+  @Test
+  void givenNoProjectAtItsStartRate_whenUntilRateAdmission_thenEmpty() {
+    // Given: two starts below a rate of three, and a project at its concurrency limit only
+    MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+    DispatchControlService rateLimited = new DispatchControlService(clock);
+    rateLimited.acquire(projectA);
+    rateLimited.acquire(projectA);
+
+    // When
+    var until = rateLimited.untilRateAdmission(3);
+
+    // Then: concurrency saturation is released by a finished attempt, not by the clock
+    assertThat(until).isEmpty();
+  }
+
+  /**
+   * Starts 100 ms apart from 0 ms and "now" 100 ms after the last one. With three starts and a rate
+   * of three, the start at 0 ms leaves the window at 1,000 ms; with five starts (an overshoot) and
+   * a rate of three, the third oldest (200 ms) must leave first, at 1,200 ms.
+   */
+  @ParameterizedTest(name = "starts={0} rate={1} -> {2} ms")
+  @CsvSource({"3, 3, 700", "5, 3, 700", "5, 4, 600", "5, 5, 500"})
+  void givenProjectAtItsStartRate_whenUntilRateAdmission_thenTimeUntilEnoughStartsLeaveTheWindow(
+      int starts, int rate, long expectedMillis) {
+    // Given
+    MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+    DispatchControlService rateLimited = new DispatchControlService(clock);
+    for (int index = 0; index < starts; index++) {
+      if (index > 0) {
+        clock.advance(Duration.ofMillis(100));
+      }
+      rateLimited.acquire(projectA);
+      rateLimited.release(projectA);
+    }
+    clock.advance(Duration.ofMillis(100));
+
+    // When
+    var until = rateLimited.untilRateAdmission(rate);
+
+    // Then
+    assertThat(until).contains(Duration.ofMillis(expectedMillis));
+  }
+
+  @Test
+  void givenTwoProjectsAtTheirStartRate_whenUntilRateAdmission_thenTheEarlierAdmission() {
+    // Given: project A's two starts at 0 ms, project B's two at 400 ms; now 500 ms
+    MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+    DispatchControlService rateLimited = new DispatchControlService(clock);
+    rateLimited.acquire(projectA);
+    rateLimited.acquire(projectA);
+    clock.advance(Duration.ofMillis(400));
+    rateLimited.acquire(projectB);
+    rateLimited.acquire(projectB);
+    clock.advance(Duration.ofMillis(100));
+
+    // When
+    var until = rateLimited.untilRateAdmission(2);
+
+    // Then: A may start again at 1,000 ms
+    assertThat(until).contains(Duration.ofMillis(500));
+  }
+
+  @Test
+  void givenStartsOlderThanTheWindow_whenUntilRateAdmission_thenEmptyAndNeverNegative() {
+    // Given: two starts at 0 ms with a rate of two, then exactly one window later
+    MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+    DispatchControlService rateLimited = new DispatchControlService(clock);
+    rateLimited.acquire(projectA);
+    rateLimited.acquire(projectA);
+    clock.advance(Duration.ofSeconds(1));
+
+    // When: at the window's edge the starts still count, and admission is due at once
+    var atEdge = rateLimited.untilRateAdmission(2);
+    clock.advance(Duration.ofMillis(1));
+    var afterEdge = rateLimited.untilRateAdmission(2);
+
+    // Then
+    assertThat(atEdge).contains(Duration.ZERO);
+    assertThat(afterEdge).isEmpty();
+  }
+
+  @Test
+  void givenNonPositiveRate_whenUntilRateAdmission_thenRejected() {
+    // When / Then
+    assertThatThrownBy(() -> control.untilRateAdmission(0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
   // ==================== PRODUCTION ADMISSION PATH TESTS ====================
 
   private static final int PROJECT_LIMIT = 4;
@@ -305,7 +396,7 @@ class DispatchControlServiceTest {
         worker,
         admission,
         new DeliveryDispatcherProperties(
-            true, null, workers, LEASE, null, PROJECT_LIMIT, 100_000, INSTANCE_ID, 0, 0),
+            true, null, workers, LEASE, null, PROJECT_LIMIT, 100_000, INSTANCE_ID, 0, 0, null),
         executor,
         workers,
         BOUND);
@@ -318,7 +409,7 @@ class DispatchControlServiceTest {
    */
   private static DeliveryStore claimingUpToTheBatch(UUID project, AtomicInteger claimedRows) {
     DeliveryStore store = mock(DeliveryStore.class);
-    when(store.claimBatch(any(), any(), anyInt(), anyInt(), anyCollection()))
+    when(store.claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt()))
         .thenAnswer(invocation -> {
           int free = invocation.getArgument(2);
           int perProjectBatch = invocation.getArgument(3);

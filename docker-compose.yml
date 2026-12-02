@@ -31,11 +31,40 @@ services:
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
       - ./config/rabbitmq/rabbitmq-management.conf:/etc/rabbitmq/conf.d/99-management-listener.conf:ro
+      # The queue bounds (ADR-021 addendum), also for "rabbitmqctl import_definitions" by hand.
+      - ./config/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
       timeout: 5s
       retries: 20
+    networks: [hookrelay]
+
+  rabbitmq-definitions:
+    # One-shot: imports the policies of config/rabbitmq/definitions.json into the running broker
+    # through its management API, before the backend starts. hookrelay-events bounds
+    # hookrelay.events.ingested.v1 (max-length, overflow=reject-publish: excess publishes are nacked
+    # and stay in the PostgreSQL outbox); hookrelay-dlq bounds the DLQ (max-length, drop-head,
+    # 7-day message TTL). Policies, not queue arguments: arguments of an existing queue cannot
+    # change. Not loaded at boot (load_definitions): RabbitMQ 4.4 then skips creating the default
+    # user and virtual host. Remove a policy with: rabbitmqctl clear_policy hookrelay-events
+    image: rabbitmq:4.4.1-management
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        rabbitmqadmin --host rabbitmq --port 15672 --non-interactive
+        definitions import --file /etc/rabbitmq/definitions.json && exit 0;
+        sleep 3; done; exit 1
+    environment:
+      RABBITMQADMIN_USERNAME: ${RABBITMQ_DEFAULT_USER:-hookrelay}
+      RABBITMQADMIN_PASSWORD: ${RABBITMQ_DEFAULT_PASS:-local_only_change_me}
+    volumes:
+      - ./config/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     networks: [hookrelay]
 
   backend:
@@ -55,6 +84,8 @@ services:
       SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER:-hookrelay}
       SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS:-local_only_change_me}
       HOOKRELAY_DEV_API_KEY: ${HOOKRELAY_DEV_API_KEY:-hr_live_localdev_development_only_change_me}
+      # Local only: the retention job deletes data past its approved ages (application.yml).
+      RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -62,6 +93,8 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      rabbitmq-definitions:
+        condition: service_completed_successfully
     networks: [hookrelay]
 
 networks:

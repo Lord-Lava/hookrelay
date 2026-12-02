@@ -8,6 +8,10 @@ import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.time.Poll;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -15,6 +19,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,12 +28,21 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
+import org.flywaydb.core.api.MigrationState;
 import org.flywaydb.core.api.output.MigrateResult;
+import org.flywaydb.core.api.output.ValidateResult;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -38,7 +52,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 16;
+  private static final int LATEST_VERSION = 23;
+
+  private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
   @Test
   void upgradesV4WithoutLosingAuditHistoryOrEnablingUnsignedEndpoints() {
@@ -103,6 +119,83 @@ class SchemaUpgradeIntegrationTest {
   }
 
   @Test
+  void givenV4Database_whenMigratedToLatest_thenFanoutRejectionsTableExists() {
+    // Given: a V4 database (before fan-out existed)
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev22");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("4").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: V22 created fanout_rejections with its two indexes (remediation step R5.5)
+    assertThat(
+            jdbc.queryForList(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'fanout_rejections'
+                ORDER BY ordinal_position
+                """,
+                String.class))
+        .containsExactly(
+            "id",
+            "project_id",
+            "outbox_id",
+            "event_id",
+            "message_id",
+            "reason",
+            "detail",
+            "body_bytes",
+            "redelivered",
+            "consumer_instance",
+            "rejected_at");
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'fanout_rejections'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "idx_fanout_rejections_time", def -> assertThat(def).contains("(rejected_at)"))
+        .hasEntrySatisfying(
+            "idx_fanout_rejections_event",
+            def ->
+                assertThat(def)
+                    .contains("(project_id, event_id)")
+                    .contains("WHERE (project_id IS NOT NULL)"));
+    // Then: a record without ids is accepted; a reason outside the closed set, or a detail that
+    // is not a class name (a message, SQL), is refused
+    String insert =
+        """
+        INSERT INTO fanout_rejections(id,message_id,reason,detail,body_bytes,redelivered,
+          consumer_instance) VALUES (?,?,?,?,?,false,'host-1')
+        """;
+    assertThat(jdbc.update(insert, UUID.randomUUID(), "m-1", "MALFORMED", null, 8)).isEqualTo(1);
+    assertThatThrownBy(() -> jdbc.update(insert, UUID.randomUUID(), "m-1", "OTHER", null, 8))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_fanout_rejection_reason");
+    assertThatThrownBy(() ->
+            jdbc.update(
+                insert, UUID.randomUUID(), "m-1", "INVARIANT_FAILURE", "SELECT * FROM events", 8))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_fanout_rejection_detail");
+    assertThatThrownBy(
+            () -> jdbc.update(insert, UUID.randomUUID(), "{\"data\":1}", "MALFORMED", null, 8))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_fanout_rejection_message_id");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
   void
       givenV11SchemaWithEndpoints_whenMigratingToLatest_thenIndexesExistAndControlRowsBackfilled() {
     // Given: a V11 database with three endpoints (one disabled, one soft-deleted) and no control
@@ -141,7 +234,9 @@ class SchemaUpgradeIntegrationTest {
     // When
     Flyway.configure().dataSource(source).load().migrate();
 
-    // Then: the five work indexes exist with their partial predicates
+    // Then: the four V12 work indexes the engine uses exist with their partial predicates; the
+    // fifth, idx_deliveries_due_global, which no claim statement used, was dropped by V21
+    // (remediation step R5.2, ruling X-12)
     Map<String, String> indexes = new HashMap<>();
     jdbc.query(
         """
@@ -151,14 +246,8 @@ class SchemaUpgradeIntegrationTest {
         rs -> {
           indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
         });
+    assertThat(indexes).doesNotContainKey("idx_deliveries_due_global");
     assertThat(indexes)
-        .hasEntrySatisfying(
-            "idx_deliveries_due_global",
-            def ->
-                assertThat(def)
-                    .contains("(next_attempt_at, created_at, id)")
-                    .contains("'PENDING'")
-                    .contains("'RETRY_SCHEDULED'"))
         .hasEntrySatisfying(
             "idx_deliveries_endpoint_due",
             def ->
@@ -193,12 +282,11 @@ class SchemaUpgradeIntegrationTest {
                 UUID.class,
                 project))
         .containsExactlyInAnyOrderElementsOf(endpoints);
-    // Then: the project-wide control table is marked deprecated
+    // Then: the project-wide control table, deprecated by V12, was dropped by V20
     assertThat(
             jdbc.queryForObject(
-                "SELECT obj_description('project_dispatch_controls'::regclass, 'pg_class')",
-                String.class))
-        .startsWith("Deprecated since remediation step R3.2");
+                "SELECT to_regclass('project_dispatch_controls') IS NULL", Boolean.class))
+        .isTrue();
     assertThat(
             jdbc.queryForObject(
                 "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
@@ -646,6 +734,88 @@ class SchemaUpgradeIntegrationTest {
     assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
   }
 
+  /**
+   * The previous build's write transactions that change two of the tables V19 indexes, in the order
+   * they write them: ingestion inserts the event and then its outbox row ({@code
+   * EventIngestionService.accept}); a URL change or a deletion updates the endpoint and then its
+   * deliveries ({@code EndpointService}). V19 builds its indexes in one transaction and keeps the
+   * SHARE lock of every table it has passed while it waits for the next one, so it must take the
+   * tables in the same order (remediation step R5.R, after the rule of PR #26 review 2, issue 1).
+   */
+  private enum PreviousBuildWrite {
+    INGESTION(
+        "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint)"
+            + " VALUES (gen_random_uuid(),?,'rolling.created','{}',repeat('a',64))",
+        "INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload)"
+            + " VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}')"),
+    ENDPOINT_URL_CHANGE(
+        "UPDATE endpoints SET updated_at = now() WHERE project_id = ?",
+        "UPDATE deliveries SET updated_at = now() WHERE project_id = ?");
+
+    private final String first;
+    private final String second;
+
+    PreviousBuildWrite(String first, String second) {
+      this.first = first;
+      this.second = second;
+    }
+
+    /** Runs one of the two statements for {@code project}; returns the rows it wrote. */
+    private static int run(String sql, Connection connection, UUID project) throws SQLException {
+      try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        statement.setObject(1, project);
+        return statement.executeUpdate();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(PreviousBuildWrite.class)
+  void
+      givenPreviousBuildWriteHoldingItsFirstTable_whenMigratingFromV18_thenBothCommitWithoutDeadlock(
+          PreviousBuildWrite previous) throws Exception {
+    // Given: a V18 database (before the retention indexes) with a queued delivery, and an open
+    // write transaction of the previous build that has written the first of its two tables
+    IsolatedDatabase database = SharedContainers.newDatabase("rollingv19" + previous.ordinal());
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("18").load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/rolling-v19");
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    try (Connection writer = source.getConnection()) {
+      writer.setAutoCommit(false);
+      int writerPid = backendPid(writer);
+      assertThat(PreviousBuildWrite.run(previous.first, writer, queued.project())).isOne();
+
+      // When: the migrations start and wait for that transaction, which then writes its second
+      // table and commits
+      migration = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      Poll.until(
+          Duration.ofSeconds(30),
+          "a migration waiting for the previous build's write transaction",
+          () -> blockedBy(jdbc, writerPid));
+      Future<MigrateResult> running = migration;
+
+      // Then: neither side is chosen as a deadlock victim; both commit
+      assertThatCode(
+              () -> {
+                assertThat(PreviousBuildWrite.run(previous.second, writer, queued.project()))
+                    .isOne();
+                writer.commit();
+              })
+          .as("the previous build's write transaction commits")
+          .doesNotThrowAnyException();
+      assertThatCode(() -> running.get(60, TimeUnit.SECONDS))
+          .as("the migrations commit")
+          .doesNotThrowAnyException();
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+  }
+
   private static int backendPid(Connection connection) throws SQLException {
     try (PreparedStatement statement = connection.prepareStatement("SELECT pg_backend_pid()");
         ResultSet rows = statement.executeQuery()) {
@@ -791,6 +961,706 @@ class SchemaUpgradeIntegrationTest {
   /** The ids of a delivery seeded by {@link #seedQueuedDelivery}. */
   private record QueuedDelivery(UUID project, UUID endpoint, UUID delivery) {}
 
+  // ==================== PHASE 5 MIGRATION TESTS (V17 TO V22) ====================
+
+  @Test
+  void
+      givenV16DatabaseWithLiveRows_whenMigratedToLatest_thenEveryLaterMigrationRunsAndRowsAndV16ObjectsKept() {
+    // Given: a database at V16, the last migration before Phase 5 (remediation step R5.R rebased
+    // Phase 5 onto PR #26), with a queued delivery, a project control row and outbox rows in each
+    // status, and the objects Phase 5 drops
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev16chain");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("16").load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/upgrade-v16");
+    jdbc.update("INSERT INTO project_dispatch_controls(project_id) VALUES (?)", queued.project());
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          locked_by,locked_until,published_at)
+        VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PENDING',NULL,NULL,
+                NULL),
+               (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','IN_FLIGHT','v16-owner',
+                now() + interval '30 seconds',NULL),
+               (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PUBLISHED',NULL,NULL,
+                now())
+        """,
+        queued.project(),
+        queued.project(),
+        queued.project());
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT to_regclass('idx_outbox_claimable') IS NOT NULL
+                  AND to_regclass('idx_deliveries_due_global') IS NOT NULL
+                  AND to_regclass('project_dispatch_controls') IS NOT NULL
+                """,
+                Boolean.class))
+        .isTrue();
+    MigratedObjects v15AndV16Objects = migratedObjects(jdbc);
+
+    // When
+    MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: exactly V17 to the latest version ran, in order and successfully
+    assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - 16);
+    assertThat(
+            jdbc.queryForList(
+                """
+                SELECT version::int FROM flyway_schema_history
+                WHERE success AND version::int > 16 ORDER BY installed_rank
+                """,
+                Integer.class))
+        .containsExactlyElementsOf(IntStream.rangeClosed(17, LATEST_VERSION).boxed().toList());
+    // Then: every index Phase 5 adds is valid, and what it drops is gone
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE i.indisvalid AND c.relname IN ('idx_outbox_pending_due',
+                  'idx_outbox_inflight_expiry','idx_outbox_published_purge','idx_events_created_at',
+                  'idx_endpoints_deleted','idx_subscriptions_deleted','idx_deliveries_endpoint',
+                  'idx_subscriptions_endpoint','idx_fanout_rejections_time',
+                  'idx_fanout_rejections_event','idx_outbox_unpublished_created')
+                """,
+                Integer.class))
+        .isEqualTo(11);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT to_regclass('idx_outbox_claimable') IS NULL
+                  AND to_regclass('idx_deliveries_due_global') IS NULL
+                  AND to_regclass('project_dispatch_controls') IS NULL
+                  AND to_regclass('fanout_rejections') IS NOT NULL
+                """,
+                Boolean.class))
+        .isTrue();
+    // Then: V15's CHECK and V16's column and index were not rebuilt
+    assertThat(migratedObjects(jdbc)).isEqualTo(v15AndV16Objects);
+    // Then: the rows are untouched
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM deliveries WHERE project_id = ? AND id = ?",
+                String.class,
+                queued.project(),
+                queued.delivery()))
+        .isEqualTo("PENDING");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT status FROM outbox_messages WHERE project_id = ? ORDER BY status",
+                String.class,
+                queued.project()))
+        .containsExactly("IN_FLIGHT", "PENDING", "PUBLISHED");
+  }
+
+  /**
+   * V23 (remediation step R5.4b, finding F4) builds idx_outbox_unpublished_created in one
+   * transaction on outbox_messages alone: started while an ingestion transaction of the previous
+   * build holds an outbox write, it waits for that transaction (it needs the SHARE lock), and once
+   * the transaction commits both succeed, and the index is valid and partial on unpublished rows.
+   */
+  @Test
+  void
+      givenV22DatabaseAndOpenOutboxWrite_whenMigratingToV23_thenBothCommitAndIndexValidOnUnpublishedRows()
+          throws Exception {
+    // Given: a V22 database with a project, an unpublished and a published outbox row, and an open
+    // ingestion transaction of the previous build that has inserted an outbox row
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev23");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("22").load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/upgrade-v23");
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          published_at)
+        VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PENDING',NULL),
+               (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PUBLISHED',now())
+        """,
+        queued.project(),
+        queued.project());
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    MigrateResult result;
+    try (Connection writer = source.getConnection()) {
+      writer.setAutoCommit(false);
+      int writerPid = backendPid(writer);
+      assertThat(
+              PreviousBuildWrite.run(PreviousBuildWrite.INGESTION.second, writer, queued.project()))
+          .isOne();
+
+      // When: V23 starts and waits for that transaction, which then commits
+      migration = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      Poll.until(
+          Duration.ofSeconds(30),
+          "V23 waiting for the previous build's open outbox write",
+          () -> blockedBy(jdbc, writerPid));
+      writer.commit();
+      result = migration.get(60, TimeUnit.SECONDS);
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+
+    // Then: V23 ran alone and succeeded; the index is valid and partial on unpublished rows
+    assertThat(result.migrationsExecuted).isOne();
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(
+            jdbc.queryForMap(
+                """
+                SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS definition
+                FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE c.relname = 'idx_outbox_unpublished_created'
+                """))
+        .containsEntry("valid", true)
+        .hasEntrySatisfying(
+            "definition",
+            definition ->
+                assertThat(definition.toString())
+                    .contains("(created_at)")
+                    .contains("WHERE ((status)::text <> 'PUBLISHED'::text)"));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM outbox_messages WHERE project_id = ?",
+                Integer.class,
+                queued.project()))
+        .isEqualTo(3);
+  }
+
+  /**
+   * A Phase 5 index migration (V17, V19, V23) and a previous-build write that holds one of its
+   * tables longer than the migration's {@code lock_timeout} (5 s, CodeRabbit PR #32 X5). For V19
+   * the write holds {@code deliveries}, the fifth table it locks, so its earlier index builds and
+   * SHARE locks must roll back too; {@code earlierIndex} is one of them (or the migration's own
+   * index for V17 and V23).
+   */
+  private enum MigrationBehindLongWriter {
+    V17(16, PreviousBuildWrite.INGESTION.second, "idx_outbox_pending_due"),
+    V19(18, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_events_created_at"),
+    V23(22, PreviousBuildWrite.INGESTION.second, "idx_outbox_unpublished_created");
+
+    private final int base;
+    private final String write;
+    private final String earlierIndex;
+
+    MigrationBehindLongWriter(int base, String write, String earlierIndex) {
+      this.base = base;
+      this.write = write;
+      this.earlierIndex = earlierIndex;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(MigrationBehindLongWriter.class)
+  void givenWriteHeldBeyondLockTimeout_whenMigrating_thenFailsFastRollsBackAndRetrySucceeds(
+      MigrationBehindLongWriter migration) throws Exception {
+    // Given: a database one version before the migration, and an open previous-build write
+    // transaction on a table the migration locks, held until after the migration gave up
+    IsolatedDatabase database =
+        SharedContainers.newDatabase("locktimeout" + migration.name().toLowerCase());
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target(String.valueOf(migration.base)).load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/lock-timeout");
+    String target = String.valueOf(migration.base + 1);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> attempt = null;
+    Throwable failure;
+    Duration waited;
+    try (Connection writer = source.getConnection()) {
+      writer.setAutoCommit(false);
+      assertThat(PreviousBuildWrite.run(migration.write, writer, queued.project())).isOne();
+
+      // When: the migration runs while the write stays open
+      long started = System.nanoTime();
+      attempt =
+          executor.submit(
+              () -> Flyway.configure().dataSource(source).target(target).load().migrate());
+      Future<MigrateResult> running = attempt;
+      failure = catchFailure(() -> running.get(60, TimeUnit.SECONDS));
+      waited = Duration.ofNanos(System.nanoTime() - started);
+
+      // Then: the writer was never blocked by the failed migration and still commits
+      assertThatCode(writer::commit).doesNotThrowAnyException();
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), attempt);
+    }
+
+    // Then: the migration gave up on lock_timeout (55P03) after about 5 s, not after the writer
+    assertThat(failure).as("the migration fails instead of waiting for the writer").isNotNull();
+    assertThat(sqlStates(failure)).contains("55P03");
+    assertThat(waited).isBetween(Duration.ofSeconds(4), Duration.ofSeconds(30));
+    // Then: it rolled back completely: no history row, no index, not even an invalid one
+    assertThat(latestVersion(jdbc)).isEqualTo(migration.base);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE version = ?",
+                Integer.class,
+                target))
+        .isZero();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT to_regclass(?) IS NULL", Boolean.class, migration.earlierIndex))
+        .isTrue();
+
+    // When: the deployment is retried after the writer ended
+    MigrateResult retried = Flyway.configure().dataSource(source).target(target).load().migrate();
+
+    // Then
+    assertThat(retried.migrationsExecuted).isOne();
+    assertThat(latestVersion(jdbc)).isEqualTo(migration.base + 1);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE c.relname = ?
+                """,
+                Boolean.class,
+                migration.earlierIndex))
+        .isTrue();
+  }
+
+  /** The failure of {@code work}, or null when it returned normally. */
+  private static Throwable catchFailure(ThrowingWork work) {
+    try {
+      work.run();
+      return null;
+    } catch (Exception failure) {
+      return failure;
+    }
+  }
+
+  @FunctionalInterface
+  private interface ThrowingWork {
+    void run() throws Exception;
+  }
+
+  /** Every SQLSTATE in the cause chain of {@code failure}. */
+  private static List<String> sqlStates(Throwable failure) {
+    List<String> states = new ArrayList<>();
+    for (Throwable cause = failure; cause != null && states.size() < 16; cause = cause.getCause()) {
+      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+        states.add(sql.getSQLState());
+      }
+      if (cause.getCause() == cause) {
+        break;
+      }
+    }
+    return states;
+  }
+
+  @Test
+  void givenV4Database_whenMigratedToLatest_thenOutboxBatchIndexesExist() {
+    // Given: a V4 database with a pending and an in-flight outbox row
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev17");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("4").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          locked_by,locked_until)
+        VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PENDING',NULL,NULL),
+               (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','IN_FLIGHT','old-owner',
+                now() + interval '30 seconds')
+        """,
+        project,
+        project);
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: both batch indexes exist with their partial predicates
+    Map<String, String> indexes = outboxIndexes(jdbc);
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "idx_outbox_pending_due",
+            def ->
+                assertThat(def)
+                    .contains("(available_at, created_at)")
+                    .endsWith("WHERE ((status)::text = 'PENDING'::text)"))
+        .hasEntrySatisfying(
+            "idx_outbox_inflight_expiry",
+            def ->
+                assertThat(def)
+                    .contains("(locked_until)")
+                    .endsWith("WHERE ((status)::text = 'IN_FLIGHT'::text)"));
+    // Then: Release B (V18, remediation step R5.1b) dropped the previous claim index
+    assertThat(indexes).doesNotContainKey("idx_outbox_claimable");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM outbox_messages WHERE project_id=?", Integer.class, project))
+        .isEqualTo(2);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
+  void
+      givenV17DatabaseWithOutboxBacklog_whenMigratedToLatest_thenClaimableIndexDroppedAndRowsKept() {
+    // Given: a Release A (V17) database, which still has idx_outbox_claimable, with a legacy row
+    // PENDING and a version 2 row IN_FLIGHT
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev18");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("17").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    assertThat(outboxIndexes(jdbc))
+        .containsKeys(
+            "idx_outbox_claimable", "idx_outbox_pending_due", "idx_outbox_inflight_expiry");
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID legacy = UUID.randomUUID();
+    UUID thin = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    String legacyBody =
+        """
+        {"eventId":"%s","projectId":"%s","eventType":"upgrade.created",\
+        "createdAt":"2026-12-01T00:00:00Z","data":{"kept":true}}\
+        """
+            .formatted(UUID.randomUUID(), project);
+    String thinBody =
+        """
+        {"schemaVersion":2,"eventId":"%s","projectId":"%s","outboxId":"%s"}\
+        """
+            .formatted(UUID.randomUUID(), project, thin);
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          locked_by,locked_until)
+        VALUES (?,?,gen_random_uuid(),'EVENT_INGESTED',?::jsonb,'PENDING',NULL,NULL),
+               (?,?,gen_random_uuid(),'EVENT_INGESTED',?::jsonb,'IN_FLIGHT','release-a',
+                now() + interval '30 seconds')
+        """,
+        legacy,
+        project,
+        legacyBody,
+        thin,
+        project,
+        thinBody);
+
+    // When
+    MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: V18 to the latest version ran; on outbox_messages V18 dropped idx_outbox_claimable, V19
+    // added the purge index of remediation step R5.2 and V23 the unpublished-age index of R5.4b,
+    // and nothing else changed
+    assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - 17);
+    assertThat(outboxIndexes(jdbc))
+        .doesNotContainKey("idx_outbox_claimable")
+        .containsOnlyKeys(
+            "outbox_messages_pkey",
+            "idx_outbox_aggregate",
+            "idx_outbox_pending_due",
+            "idx_outbox_inflight_expiry",
+            "idx_outbox_published_purge",
+            "idx_outbox_unpublished_created");
+    // Then: the backlog is untouched, payloads and leases included
+    assertThat(
+            jdbc.queryForList(
+                "SELECT id, status, locked_by, payload::text AS payload FROM outbox_messages"
+                    + " WHERE project_id=? ORDER BY status",
+                project))
+        .satisfiesExactly(
+            row ->
+                assertThat(row)
+                    .containsEntry("id", thin)
+                    .containsEntry("status", "IN_FLIGHT")
+                    .containsEntry("locked_by", "release-a")
+                    .containsEntry(
+                        "payload",
+                        jdbc.queryForObject("SELECT ?::jsonb::text", String.class, thinBody)),
+            row ->
+                assertThat(row)
+                    .containsEntry("id", legacy)
+                    .containsEntry("status", "PENDING")
+                    .containsEntry(
+                        "payload",
+                        jdbc.queryForObject("SELECT ?::jsonb::text", String.class, legacyBody)));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
+  void givenReleaseBSchema_whenReleaseAMigrationSetMigrates_thenAppliedV18IgnoredAsFuture(
+      @TempDir Path releaseAMigrations) throws IOException {
+    // Given: a database migrated by this build (V18), and the migrations a Release A binary ships
+    // (V1 to V17; migrations are append-only, so these bytes equal Release A's)
+    IsolatedDatabase database = SharedContainers.newDatabase("rollbackv18");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).load().migrate();
+    assertThat(copyMigrationsUpTo(17, releaseAMigrations)).isEqualTo(17);
+    Flyway releaseA =
+        Flyway.configure()
+            .dataSource(source)
+            .locations("filesystem:" + releaseAMigrations)
+            .validateOnMigrate(true)
+            .load();
+
+    // When: what a Release A instance does at startup after a rollback (spring.flyway keeps
+    // Flyway's default ignore pattern "*:future"; application.yml sets validate-on-migrate)
+    ValidateResult validation = releaseA.validateWithResult();
+    MigrateResult migration = releaseA.migrate();
+
+    // Then: the applied V18 is a future migration, validation passes and nothing runs
+    assertThat(validation.validationSuccessful).isTrue();
+    assertThat(migration.success).isTrue();
+    assertThat(migration.migrationsExecuted).isZero();
+    assertThat(releaseA.info().all())
+        .filteredOn(info -> info.getVersion().getVersion().equals("18"))
+        .singleElement()
+        .extracting(MigrationInfo::getState)
+        .isEqualTo(MigrationState.FUTURE_SUCCESS);
+  }
+
+  @Test
+  void givenV4Database_whenMigratedToLatest_thenRetentionIndexesExist() {
+    // Given: a V4 database with an event, a published outbox row, a soft-deleted endpoint and a
+    // soft-deleted subscription
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev19");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("4").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update(
+        """
+        INSERT INTO events(id,project_id,event_type,payload,request_fingerprint)
+        VALUES (gen_random_uuid(),?,'upgrade.created','{}',?)
+        """,
+        project,
+        "a".repeat(64));
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          published_at)
+        VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PUBLISHED',now())
+        """,
+        project);
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,deleted_at)
+        VALUES (?,?,'https://8.8.8.8/upgrade-v19','',now())
+        """,
+        endpoint,
+        project);
+    jdbc.update(
+        """
+        INSERT INTO endpoint_subscriptions(id,endpoint_id,event_type,deleted_at)
+        VALUES (gen_random_uuid(),?,'upgrade.created',now())
+        """,
+        endpoint);
+
+    // When
+    Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: the retention indexes exist with their columns and partial predicates
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema()
+          AND tablename IN ('outbox_messages','events','endpoints','endpoint_subscriptions',
+                            'deliveries')
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    assertThat(indexes)
+        .hasEntrySatisfying(
+            "idx_outbox_published_purge",
+            def ->
+                assertThat(def)
+                    .contains("ON public.outbox_messages USING btree (published_at)")
+                    .endsWith("WHERE ((status)::text = 'PUBLISHED'::text)"))
+        .hasEntrySatisfying(
+            "idx_events_created_at",
+            def -> assertThat(def).endsWith("ON public.events USING btree (created_at)"))
+        .hasEntrySatisfying(
+            "idx_endpoints_deleted",
+            def ->
+                assertThat(def)
+                    .contains("ON public.endpoints USING btree (deleted_at)")
+                    .endsWith("WHERE (deleted_at IS NOT NULL)"))
+        .hasEntrySatisfying(
+            "idx_subscriptions_deleted",
+            def ->
+                assertThat(def)
+                    .contains("ON public.endpoint_subscriptions USING btree (deleted_at)")
+                    .endsWith("WHERE (deleted_at IS NOT NULL)"))
+        .hasEntrySatisfying(
+            "idx_deliveries_endpoint",
+            def ->
+                assertThat(def).endsWith("ON public.deliveries USING btree (endpoint_id, status)"))
+        .hasEntrySatisfying(
+            "idx_subscriptions_endpoint",
+            def ->
+                assertThat(def)
+                    .endsWith("ON public.endpoint_subscriptions USING btree (endpoint_id)"));
+    // Then: every index is valid and the rows are untouched
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT bool_and(i.indisvalid) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE c.relname IN ('idx_outbox_published_purge','idx_events_created_at',
+                  'idx_endpoints_deleted','idx_subscriptions_deleted','idx_deliveries_endpoint',
+                  'idx_subscriptions_endpoint')
+                """,
+                Boolean.class))
+        .isTrue();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM events", Integer.class)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM endpoint_subscriptions", Integer.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT max(version::int) FROM flyway_schema_history WHERE success", Integer.class))
+        .isEqualTo(LATEST_VERSION);
+  }
+
+  @Test
+  void givenV18Database_whenMigratedToLatest_thenDeprecatedControlTableAndUnusedDueIndexDropped() {
+    // Given: a V18 database (remediation step R5.1b) where project_dispatch_controls and
+    // idx_deliveries_due_global still exist, with a project control row and a queued delivery
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev21");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("18").load().migrate();
+    var jdbc = new JdbcTemplate(source);
+    var transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
+    UUID org = UUID.randomUUID();
+    UUID project = UUID.randomUUID();
+    UUID endpoint = UUID.randomUUID();
+    UUID event = UUID.randomUUID();
+    UUID delivery = UUID.randomUUID();
+    jdbc.update("INSERT INTO organizations(id,name) VALUES (?, 'upgrade')", org);
+    jdbc.update(
+        "INSERT INTO projects(id,organization_id,name,environment) VALUES (?,?,'upgrade','development')",
+        project,
+        org);
+    jdbc.update("INSERT INTO project_dispatch_controls(project_id) VALUES (?)", project);
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id,project_id,url,signing_secret_ciphertext,signing_secret_nonce,
+          signing_secret_key_version,enabled)
+        VALUES (?,?,'https://8.8.8.8/upgrade-v21','synthetic-ciphertext',?,'v1',true)
+        """,
+        endpoint,
+        project,
+        new byte[12]);
+    jdbc.update(
+        "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint) VALUES (?,?,'upgrade.created','{}',?)",
+        event,
+        project,
+        "a".repeat(64));
+    transactions.executeWithoutResult(status -> {
+      jdbc.update(
+          """
+          INSERT INTO deliveries(id,project_id,event_id,endpoint_id,destination_url,status,
+            attempt_count,next_attempt_at,cycle_number,cycle_attempt_count,cycle_started_at,
+            cycle_deadline,policy_version,max_attempts)
+          VALUES (?,?,?,?,'https://8.8.8.8/upgrade-v21','PENDING',0,now(),0,0,now(),
+            now() + interval '1 hour','v2',8)
+          """,
+          delivery,
+          project,
+          event,
+          endpoint);
+      jdbc.update(
+          """
+          INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,deadline,
+            policy_version,max_attempts)
+          VALUES (?,?,0,now(),now() + interval '1 hour','v2',8)
+          """,
+          project,
+          delivery);
+    });
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT to_regclass('idx_deliveries_due_global') IS NOT NULL", Boolean.class))
+        .isTrue();
+
+    // When
+    MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: V19 to V22 ran; the deprecated table and the unused index are gone, the queue stays
+    assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - 18);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT to_regclass('project_dispatch_controls') IS NULL"
+                    + " AND to_regclass('idx_deliveries_due_global') IS NULL",
+                Boolean.class))
+        .isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT to_regclass('idx_deliveries_endpoint_due') IS NOT NULL", Boolean.class))
+        .isTrue();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM deliveries WHERE project_id = ? AND id = ?",
+                String.class,
+                project,
+                delivery))
+        .isEqualTo("PENDING");
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM projects", Integer.class)).isEqualTo(1);
+  }
+
+  @Test
+  void givenLatestSchema_whenR51bMigrationSetMigrates_thenRetentionMigrationsIgnoredAsFuture(
+      @TempDir Path previousRelease) throws IOException {
+    // Given: a database migrated by this build (V22), and the migrations the previous build ships
+    // (V1 to V18, remediation step R5.1b)
+    IsolatedDatabase database = SharedContainers.newDatabase("rollbackv21");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).load().migrate();
+    assertThat(copyMigrationsUpTo(18, previousRelease)).isEqualTo(18);
+    Flyway previous =
+        Flyway.configure()
+            .dataSource(source)
+            .locations("filesystem:" + previousRelease)
+            .validateOnMigrate(true)
+            .load();
+
+    // When: what the previous build does at startup after a rollback
+    ValidateResult validation = previous.validateWithResult();
+    MigrateResult migration = previous.migrate();
+
+    // Then: V19 to V22 are future migrations; validation passes and nothing runs
+    assertThat(validation.validationSuccessful).isTrue();
+    assertThat(migration.migrationsExecuted).isZero();
+    assertThat(previous.info().all())
+        .filteredOn(info -> Integer.parseInt(info.getVersion().getVersion()) > 18)
+        .hasSize(LATEST_VERSION - 18)
+        .allSatisfy(info -> assertThat(info.getState()).isEqualTo(MigrationState.FUTURE_SUCCESS));
+  }
+
   @Test
   void givenLatestSchema_whenSigningSecretFormatWritten_thenDefaultsToOneAndOnlyAcceptsOneOrTwo() {
     // Given: an endpoint inserted without naming the format column
@@ -845,5 +1715,39 @@ class SchemaUpgradeIntegrationTest {
         .isEqualTo(
             "1 = AES-256-GCM, no AAD (legacy); 2 = AES-256-GCM with AAD bound to (project_id,"
                 + " endpoint_id)");
+  }
+
+  private static Map<String, String> outboxIndexes(JdbcTemplate jdbc) {
+    Map<String, String> indexes = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'outbox_messages'
+        """,
+        rs -> {
+          indexes.put(rs.getString("indexname"), rs.getString("indexdef"));
+        });
+    return indexes;
+  }
+
+  /** Copies the packaged migrations up to {@code maxVersion} into {@code target}. */
+  private static int copyMigrationsUpTo(int maxVersion, Path target) throws IOException {
+    int copied = 0;
+    for (Resource migration :
+        new PathMatchingResourcePatternResolver()
+            .getResources("classpath:db/migration/V*__*.sql")) {
+      String name = migration.getFilename();
+      Matcher version = MIGRATION_VERSION.matcher(name);
+      if (!version.matches()) {
+        throw new IllegalStateException("Unexpected migration file name " + name);
+      }
+      if (Integer.parseInt(version.group(1)) <= maxVersion) {
+        try (InputStream content = migration.getInputStream()) {
+          Files.copy(content, target.resolve(name));
+        }
+        copied++;
+      }
+    }
+    return copied;
   }
 }

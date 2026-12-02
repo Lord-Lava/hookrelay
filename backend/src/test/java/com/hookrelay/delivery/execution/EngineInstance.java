@@ -64,8 +64,9 @@ import tools.jackson.databind.json.JsonMapper;
  * exercised by the Compose smoke test (R7.3) and the game day (R9.2), not here.
  *
  * <p>There is no {@code @Scheduled}: the test drives the dispatcher's loops explicitly ({@link
- * #pollOnce()}, {@link #recoverOnce()}, {@link #expireOnce()}, or a {@link #startPolling}
- * fixed-delay loop), always on this instance's own scheduler thread {@code
+ * #pollOnce()}, {@link #recoverOnce()}, {@link #expireOnce()}, a {@link #startPolling} fixed-delay
+ * loop of single claims, or {@link #startDispatching()}, the production loop of
+ * completion-triggered rounds), always on this instance's own scheduler thread {@code
  * hookrelay-sched-<instanceId>}, as the application runs them on {@code hookrelay-sched-N}. The
  * interleaving of two instances is therefore decided by the test.
  *
@@ -91,6 +92,7 @@ final class EngineInstance implements AutoCloseable {
   private final SsrfSafeWebhookTransport http;
   private final ThreadRecordingTransport transport;
   private final ThreadPoolExecutor workerPool;
+  private final DeliveryDispatcherProperties dispatcherProperties;
   private final DeliveryDispatcher dispatcher;
   private final ExecutorService scheduler;
   private final List<Claim> claims = new CopyOnWriteArrayList<>();
@@ -144,6 +146,7 @@ final class EngineInstance implements AutoCloseable {
             transactionManager,
             transportProperties);
     DeliveryDispatcherProperties properties = settings.dispatcher(instanceId);
+    this.dispatcherProperties = properties;
     this.workerPool = production.deliveryWorkerExecutor(properties);
     LifecycleProperties lifecycle = new LifecycleProperties();
     lifecycle.setTimeoutPerShutdownPhase(settings.drainTimeout().plusSeconds(1));
@@ -195,7 +198,28 @@ final class EngineInstance implements AutoCloseable {
         });
   }
 
-  /** Ends the polling loop and waits until its last poll has returned. */
+  /**
+   * Runs the production dispatch loop until {@link #stopPolling()}: {@code dispatchRound} (a wait
+   * of at most {@code polling-interval - min-claim-interval} for an attempt finished since the
+   * previous claim, then a claim) on the scheduler thread with the fixed delay of {@code
+   * min-claim-interval}, exactly as the fixed-delay task of {@code
+   * DeliveryDispatcher.configureTasks} runs it in the application (remediation step R5.4b, finding
+   * F2).
+   */
+  void startDispatching() {
+    CountDownLatch stop = new CountDownLatch(1);
+    pollingStop = stop;
+    Duration fixedDelay = dispatcherProperties.minClaimInterval();
+    polling =
+        scheduler.submit(() -> {
+          do {
+            dispatcher.dispatchRound();
+          } while (!stop.await(fixedDelay.toNanos(), TimeUnit.NANOSECONDS));
+          return null;
+        });
+  }
+
+  /** Ends the polling or dispatching loop and waits until its last round has returned. */
   void stopPolling() {
     CountDownLatch stop = pollingStop;
     Future<?> loop = polling;
@@ -404,6 +428,8 @@ final class EngineInstance implements AutoCloseable {
    * @param responseTimeout transport per-read response timeout
    * @param totalTimeout transport total deadline per attempt
    * @param drainTimeout longest drain on {@link #close()}
+   * @param pollingInterval the dispatcher's {@code polling-interval}; null for the production
+   *     default (250 ms)
    */
   record Settings(
       int workers,
@@ -412,7 +438,8 @@ final class EngineInstance implements AutoCloseable {
       Duration claimLease,
       Duration responseTimeout,
       Duration totalTimeout,
-      Duration drainTimeout) {
+      Duration drainTimeout,
+      Duration pollingInterval) {
 
     static Settings defaults() {
       return new Settings(
@@ -422,7 +449,20 @@ final class EngineInstance implements AutoCloseable {
           Duration.ofSeconds(60),
           Duration.ofSeconds(5),
           Duration.ofSeconds(10),
-          Duration.ofSeconds(5));
+          Duration.ofSeconds(5),
+          null);
+    }
+
+    Settings withPollingInterval(Duration newPollingInterval) {
+      return new Settings(
+          workers,
+          maxConcurrentPerProject,
+          ratePerProjectPerSecond,
+          claimLease,
+          responseTimeout,
+          totalTimeout,
+          drainTimeout,
+          newPollingInterval);
     }
 
     Settings withWorkers(int newWorkers) {
@@ -433,7 +473,8 @@ final class EngineInstance implements AutoCloseable {
           claimLease,
           responseTimeout,
           totalTimeout,
-          drainTimeout);
+          drainTimeout,
+          pollingInterval);
     }
 
     Settings withRatePerProjectPerSecond(int newRate) {
@@ -444,7 +485,8 @@ final class EngineInstance implements AutoCloseable {
           claimLease,
           responseTimeout,
           totalTimeout,
-          drainTimeout);
+          drainTimeout,
+          pollingInterval);
     }
 
     Settings withTimeouts(Duration newResponseTimeout, Duration newTotalTimeout) {
@@ -455,13 +497,14 @@ final class EngineInstance implements AutoCloseable {
           claimLease,
           newResponseTimeout,
           newTotalTimeout,
-          drainTimeout);
+          drainTimeout,
+          pollingInterval);
     }
 
     DeliveryDispatcherProperties dispatcher(String instanceId) {
       return new DeliveryDispatcherProperties(
           true,
-          null,
+          pollingInterval,
           workers,
           claimLease,
           null,
@@ -469,7 +512,8 @@ final class EngineInstance implements AutoCloseable {
           ratePerProjectPerSecond,
           instanceId,
           0,
-          0);
+          0,
+          null);
     }
 
     /** Production transport defaults with these timeouts and a connection per worker. */
@@ -488,16 +532,20 @@ final class EngineInstance implements AutoCloseable {
       super(jdbc, transactions, retry);
     }
 
+    /** Records every claim: the dispatcher's, and the five-argument form, which delegates here. */
     @Override
     public List<Delivery> claimBatch(
         String owner,
         Duration lease,
         int free,
         int perProjectBatch,
-        Collection<UUID> saturatedProjects) {
+        Collection<UUID> saturatedProjects,
+        int widestClaim) {
       long start = System.nanoTime();
       List<Delivery> claimed =
-          recorded(() -> super.claimBatch(owner, lease, free, perProjectBatch, saturatedProjects));
+          recorded(() ->
+              super.claimBatch(
+                  owner, lease, free, perProjectBatch, saturatedProjects, widestClaim));
       claims.add(
           new Claim(
               owner,

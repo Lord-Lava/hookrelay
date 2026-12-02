@@ -15,7 +15,7 @@ run from the repository root, as in CI. `./gradlew check` needs Docker (Testcont
 | Layer | How | Example |
 |---|---|---|
 | Unit | JUnit 5 + Mockito (`@ExtendWith(MockitoExtension.class)`), no Spring, no I/O | `PublicInternetAddressPolicyTest`, `RetrySchedulerTest` |
-| Store/SQL | real PostgreSQL through `SharedContainers`, no Spring | `DeliveryStoreIntegrationTest`, `SchemaUpgradeIntegrationTest` |
+| Store/SQL | real PostgreSQL through `SharedContainers`, no Spring | `DeliveryStoreIntegrationTest`, `OutboxStoreIntegrationTest`, `SchemaUpgradeIntegrationTest` |
 | Spring integration | `extends AbstractHookRelayIntegrationTest` | `EndpointControllerIntegrationTest`, `FanoutIntegrationTest` |
 | HTTP | the Spring base plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` on the class | `HttpSecurityIntegrationTest` |
 | Delivery engine end to end | `extends AbstractDispatcherEnabledIntegrationTest`, `@Tag(Tags.E2E)`, plus `@SpringBootTest(webEnvironment = RANDOM_PORT)` to ingest over HTTP | `EndToEndDeliveryIntegrationTest` |
@@ -88,10 +88,12 @@ other's requests.
 
 The profile holds static, infrastructure-independent defaults: the synthetic all-zero signing key,
 `hookrelay.signing.key-version=v1`, outbox, fan-out and dispatcher disabled, fan-out cutoff
-2000-01-01, and a Hikari pool of at most 18 with 1 idle connection. The maximum is the largest
-connection budget a test context needs (dispatcher, fan-out and outbox enabled: 4 + 2 + 8 + 4, see
-`ConnectionBudgetValidator`); ruling X-22 approved 6, and remediation step R3.4 raised it when the
-startup budget check was added. Hikari opens connections beyond the idle one only on demand, and
+2000-01-01, and a Hikari pool of at most 19 with 1 idle connection. The maximum is the largest
+connection budget a test context needs (dispatcher, fan-out and outbox enabled: 5 + 2 + 8 + 4, see
+`ConnectionBudgetValidator`); ruling X-22 approved 6, remediation step R3.4 raised it to 18 when the
+startup budget check was added, and remediation step R5.2 to 19 for the fifth scheduler thread (the
+retention loop). The retention job stays disabled in the profile; tests that need it enable it or
+construct it. Hikari opens connections beyond the idle one only on demand, and
 contexts close after each class, so the shared server stays within its connection limit. Values that come from containers or the run stay in
 `@DynamicPropertySource`. The file is in the test source set and is never packaged in the boot jar.
 No production YAML file has a test profile.
@@ -224,12 +226,21 @@ Gradle task runs them:
 
 | Task | Runs | Floor |
 |---|---|---|
-| `./gradlew test` | every test except `@Tag(Tags.E2E)` (the fast loop) | at least 250 tests |
-| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 19 tests |
+| `./gradlew test` | every test except `@Tag(Tags.E2E)` and `@Tag(Tags.BENCH)` (the fast loop) | at least 250 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 21 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
+| `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 10 tests |
 
 `./gradlew test` alone does not run the end-to-end suite. Run `./gradlew check` before you report
 a change as verified.
+
+`Tags.BENCH` (`"bench"`) marks the capacity benchmarks of remediation steps R5.4 and R5.4b
+(`com.hookrelay.bench.*Benchmark` and `DispatchThroughputBenchmark`, which reuses the execution
+suite's `EngineInstance`). Their timings depend on the machine, so `check` excludes them; the
+`bench` task runs them on demand and in the nightly workflow, writes one JSON result per benchmark
+to `backend/build/reports/bench/` and is never up to date. The procedure and the approved targets
+are in [`docs/capacity/README.md`](capacity/README.md). The harness's own unit tests
+(`BenchmarkSupportTest`, `BenchSqlTest`, `ExplainClaimScriptTest`) are untagged and run in `test`.
 
 ## CI gates
 
@@ -239,8 +250,9 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 19). A task that ran fewer tests fails with
-  `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not exact counts.
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 21, `bench` 10). A task that ran fewer tests
+  fails with `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not
+  exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
   `./gradlew test --tests 'com.hookrelay.delivery.*'`) waives only the floor for that task; the
   skipped-test gate still applies. The waiver reads the task's own `--tests` filter after Gradle has

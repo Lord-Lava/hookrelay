@@ -1,13 +1,21 @@
 package com.hookrelay.delivery.messaging;
 
+import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.delivery.application.EventFanoutService;
+import com.hookrelay.delivery.application.EventNotification;
 import com.hookrelay.delivery.application.FanoutProperties;
 import com.hookrelay.delivery.application.RejectedNotification;
+import com.hookrelay.delivery.domain.FanoutRejection;
+import com.hookrelay.delivery.repository.FanoutStore;
 import com.rabbitmq.client.Channel;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.sql.SQLException;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -20,9 +28,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 import org.springframework.amqp.rabbit.listener.api.ChannelAwareMessageListener;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
@@ -34,13 +44,71 @@ import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.TransactionTimedOutException;
 
+/**
+ * The fan-out listener (ADR-013): a MANUAL-acknowledgement container that acknowledges a
+ * notification only after {@link EventFanoutService#process} committed. A failure is classified
+ * ({@link #classify}, remediation step R5.5, audit M-16):
+ *
+ * <ul>
+ *   <li>{@link FailureClass#INFRASTRUCTURE} (the database cannot be reached, is shutting down or
+ *       out of resources; a failed acknowledgement): the whole container pauses and restarts after
+ *       an exponential 1-60 s delay with jitter, leaving the message unacknowledged;
+ *   <li>{@link FailureClass#CONTENTION} (a lock, statement or transaction timeout, a deadlock):
+ *       this message alone is requeued ({@code basicNack} with requeue), the other consumers keep
+ *       running; after {@code contention-max-redeliveries} requeues on this instance it is rejected
+ *       as {@code CONTENTION_EXHAUSTED};
+ *   <li>{@link FailureClass#POISON} (anything else): rejected as {@code INVARIANT_FAILURE}.
+ * </ul>
+ *
+ * <p>Every reject first writes a {@code fanout_rejections} row ({@link
+ * FanoutStore#recordRejection}, committed in its own transaction); if that insert fails the message
+ * stays unacknowledged and the container pauses, so no rejected notification is left without a
+ * durable record (audit M-18). Logs and records carry reasons, IDs and exception class names, never
+ * payloads, broker bodies, SQL or exception messages.
+ *
+ * <p>Meters (provisional names; remediation step R6.1 owns the catalogue): {@code
+ * hookrelay.fanout.messages{outcome}} and {@code hookrelay.fanout.rejections{reason}}, both with
+ * bounded tags.
+ */
 @Slf4j
 @Component
 @ConditionalOnProperty(prefix = "hookrelay.fanout", name = "enabled", havingValue = "true")
 public final class FanoutConsumer implements ChannelAwareMessageListener, SmartLifecycle {
+
+  static final String MESSAGES_METRIC = "hookrelay.fanout.messages";
+  static final String REJECTIONS_METRIC = "hookrelay.fanout.rejections";
+
+  /** Most messages whose contention requeues one instance counts; the oldest is forgotten first. */
+  static final int MAX_TRACKED_REQUEUES = 10_000;
+
+  /** Bounds every cause walk, so a cyclic cause chain cannot loop forever. */
+  private static final int MAX_CAUSE_DEPTH = 16;
+
+  /** Lock timeout, deadlock, serialization failure, statement timeout. */
+  private static final Set<String> CONTENTION_STATES = Set.of("55P03", "40P01", "40001", "57014");
+
+  /** Administrator, crash and cannot-connect-now shutdowns. */
+  private static final Set<String> INFRASTRUCTURE_STATES = Set.of("57P01", "57P02", "57P03");
+
+  /** How a fan-out failure is handled. */
+  enum FailureClass {
+    /** The database or broker cannot serve any message: pause the container. */
+    INFRASTRUCTURE,
+    /** This message lost a race for a lock or time: requeue it, a bounded number of times. */
+    CONTENTION,
+    /** Retrying cannot change the outcome: reject the message with a durable record. */
+    POISON
+  }
+
   private final EventNotificationParser parser;
   private final EventFanoutService service;
+  private final FanoutStore store;
   private final MeterRegistry metrics;
+  private final int contentionMaxRedeliveries;
+  private final String instance = DeliveryDispatcherProperties.defaultInstanceId();
+  private final RequeueCounts requeues;
+  private final Map<FanoutRejection.Reason, Counter> rejections =
+      new EnumMap<>(FanoutRejection.Reason.class);
   private final SimpleMessageListenerContainer container;
   private final AtomicBoolean running = new AtomicBoolean();
   private final AtomicBoolean paused = new AtomicBoolean();
@@ -49,16 +117,50 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
       Executors.newSingleThreadScheduledExecutor(
           Thread.ofPlatform().name("fanout-recovery").daemon(true).factory());
 
+  @Autowired
   public FanoutConsumer(
       ConnectionFactory connectionFactory,
       EventNotificationParser parser,
       EventFanoutService service,
+      FanoutStore store,
       FanoutProperties properties,
       MeterRegistry metrics,
       @Value("${hookrelay.rabbitmq.queue}") String queue) {
+    this(
+        connectionFactory,
+        parser,
+        service,
+        store,
+        properties,
+        metrics,
+        queue,
+        MAX_TRACKED_REQUEUES);
+  }
+
+  /** Tracks at most {@code trackedRequeues} message IDs; tests use a small value. */
+  FanoutConsumer(
+      ConnectionFactory connectionFactory,
+      EventNotificationParser parser,
+      EventFanoutService service,
+      FanoutStore store,
+      FanoutProperties properties,
+      MeterRegistry metrics,
+      String queue,
+      int trackedRequeues) {
+    requeues = new RequeueCounts(trackedRequeues, () -> count("requeue_count_evicted"));
     this.parser = parser;
     this.service = service;
+    this.store = store;
     this.metrics = metrics;
+    contentionMaxRedeliveries = properties.contentionMaxRedeliveries();
+    for (FanoutRejection.Reason reason : FanoutRejection.Reason.values()) {
+      rejections.put(
+          reason,
+          Counter.builder(REJECTIONS_METRIC)
+              .description("Fan-out notifications rejected to the broker DLQ, by reason")
+              .tag("reason", reason.name())
+              .register(metrics));
+    }
     container = new SimpleMessageListenerContainer(connectionFactory);
     container.setQueueNames(queue);
     container.setConcurrentConsumers(properties.concurrency());
@@ -86,25 +188,27 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
     if (paused.get() || !running.get()) return;
     long tag = message.getMessageProperties().getDeliveryTag();
     try {
+      EventNotification notification = null;
       EventFanoutService.Result result;
       try {
-        result = service.process(parser.parse(message));
+        notification = parser.parse(message);
+        result = service.process(notification);
       } catch (RejectedNotification rejected) {
-        reject(channel, tag, rejected.reason().name());
+        reject(
+            channel,
+            message,
+            notification,
+            FanoutRejection.Reason.valueOf(rejected.reason().name()),
+            null);
         return;
       } catch (RuntimeException failure) {
-        if (retryable(failure)) {
-          count("transient_failure");
-          pause();
-        } else {
-          log.error(
-              "Fan-out persistence invariant failed ({})", failure.getClass().getSimpleName());
-          reject(channel, tag, "INVARIANT_FAILURE");
-        }
+        handleFailure(channel, message, notification, failure);
         return;
       }
       // process() owns its transaction; commit has succeeded before this network call.
       channel.basicAck(tag, false);
+      // Only after the acknowledgement succeeded: a failed one leaves the message unacknowledged.
+      requeues.forget(message.getMessageProperties().getMessageId());
       count(result == EventFanoutService.Result.CREATED ? "created" : "duplicate");
       failures.set(0);
     } catch (IOException acknowledgementFailure) {
@@ -113,34 +217,162 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
     }
   }
 
-  static boolean retryable(Throwable failure) {
-    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-      if (cause instanceof TransientDataAccessException
-          || cause instanceof RecoverableDataAccessException
-          || cause instanceof DataAccessResourceFailureException
-          || cause instanceof CannotCreateTransactionException
-          || cause instanceof TransactionSystemException
-          || cause instanceof TransactionTimedOutException) return true;
-      // Spring's default translator can leave PostgreSQL lock timeouts uncategorized.
-      if (cause instanceof SQLException sql) {
-        String state = sql.getSQLState();
-        if (state != null
-            && ((state.startsWith("08") || state.startsWith("53"))
-                || Set.of("40001", "40P01", "55P03", "57014", "57P01", "57P02", "57P03")
-                    .contains(state))) return true;
+  private void handleFailure(
+      Channel channel, Message message, EventNotification notification, RuntimeException failure)
+      throws IOException {
+    switch (classify(failure)) {
+      case INFRASTRUCTURE -> {
+        log.warn(
+            "Fan-out infrastructure failure ({}, SQLSTATE {}); pausing the consumer",
+            failure.getClass().getSimpleName(),
+            sqlState(failure));
+        count("transient_failure");
+        pause();
+      }
+      case CONTENTION -> {
+        String messageId = message.getMessageProperties().getMessageId();
+        int contended = requeues.increment(messageId);
+        if (contended > contentionMaxRedeliveries) {
+          // The count stays exhausted until the reject succeeded (reject() forgets it): a
+          // failed record or reject leaves the message unacknowledged, and its redelivery to this
+          // instance is rejected again instead of starting a fresh requeue budget.
+          log.warn(
+              "Fan-out contention outlasted {} requeues ({}, SQLSTATE {})",
+              contentionMaxRedeliveries,
+              failure.getClass().getSimpleName(),
+              sqlState(failure));
+          reject(
+              channel,
+              message,
+              notification,
+              FanoutRejection.Reason.CONTENTION_EXHAUSTED,
+              FanoutRejection.detailOf(failure));
+        } else {
+          // Requeue this message only; the wait that failed (lock_timeout) throttles the retry.
+          channel.basicNack(message.getMessageProperties().getDeliveryTag(), false, true);
+          count("contention_requeued");
+        }
+      }
+      case POISON -> {
+        log.error("Fan-out persistence invariant failed ({})", failure.getClass().getSimpleName());
+        reject(
+            channel,
+            message,
+            notification,
+            FanoutRejection.Reason.INVARIANT_FAILURE,
+            FanoutRejection.detailOf(failure));
       }
     }
-    return false;
   }
 
-  private void reject(Channel channel, long tag, String reason) throws IOException {
+  /**
+   * Classifies a fan-out failure. A PostgreSQL SQLSTATE anywhere in the cause chain decides first,
+   * because Spring's translation is coarser (it maps the whole class {@code 57}, including
+   * statement timeouts, to a resource failure): {@code 08*}, {@code 53*}, {@code 57P01}, {@code
+   * 57P02}, {@code 57P03} are infrastructure; {@code 40001}, {@code 40P01}, {@code 55P03}, {@code
+   * 57014} are contention. Otherwise the exception types decide: {@link
+   * CannotCreateTransactionException}, {@link DataAccessResourceFailureException}, {@link
+   * TransactionSystemException} and {@link IOException} are infrastructure; {@link
+   * TransientDataAccessException}, {@link RecoverableDataAccessException} and {@link
+   * TransactionTimedOutException} are contention. Everything else is poison.
+   */
+  static FailureClass classify(Throwable failure) {
+    int depth = 0;
+    for (Throwable cause = failure;
+        cause != null && depth < MAX_CAUSE_DEPTH;
+        cause = cause.getCause(), depth++) {
+      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+        String state = sql.getSQLState();
+        if (state.startsWith("08")
+            || state.startsWith("53")
+            || INFRASTRUCTURE_STATES.contains(state)) {
+          return FailureClass.INFRASTRUCTURE;
+        }
+        if (CONTENTION_STATES.contains(state)) {
+          return FailureClass.CONTENTION;
+        }
+      }
+    }
+    depth = 0;
+    for (Throwable cause = failure;
+        cause != null && depth < MAX_CAUSE_DEPTH;
+        cause = cause.getCause(), depth++) {
+      if (cause instanceof CannotCreateTransactionException
+          || cause instanceof DataAccessResourceFailureException
+          || cause instanceof TransactionSystemException
+          || cause instanceof IOException) {
+        return FailureClass.INFRASTRUCTURE;
+      }
+      if (cause instanceof TransientDataAccessException
+          || cause instanceof RecoverableDataAccessException
+          || cause instanceof TransactionTimedOutException) {
+        return FailureClass.CONTENTION;
+      }
+    }
+    return FailureClass.POISON;
+  }
+
+  /**
+   * Records the rejection, then rejects the message without requeue (to the broker DLQ) and forgets
+   * its contention count. A failed record leaves the message unacknowledged, its count untouched,
+   * and pauses the container: the reject happens on a later delivery, once the record can be
+   * written. A failed reject propagates its {@link IOException} (the caller pauses) and also keeps
+   * the count.
+   */
+  private void reject(
+      Channel channel,
+      Message message,
+      EventNotification notification,
+      FanoutRejection.Reason reason,
+      String detail)
+      throws IOException {
+    MessageProperties properties = message.getMessageProperties();
+    FanoutRejection rejection =
+        new FanoutRejection(
+            notification == null ? null : notification.projectId(),
+            notification == null ? null : notification.outboxId(),
+            notification == null ? null : notification.eventId(),
+            properties.getMessageId(),
+            reason,
+            detail,
+            message.getBody().length,
+            Boolean.TRUE.equals(properties.getRedelivered()),
+            instance);
+    try {
+      store.recordRejection(rejection);
+    } catch (RuntimeException recordFailure) {
+      log.warn(
+          "Fan-out rejection ({}) not recorded ({}, SQLSTATE {}); message left unacknowledged,"
+              + " pausing the consumer",
+          reason,
+          recordFailure.getClass().getSimpleName(),
+          sqlState(recordFailure));
+      count("rejection_record_failure");
+      pause();
+      return;
+    }
     log.warn("Fan-out notification rejected ({})", reason);
+    channel.basicReject(properties.getDeliveryTag(), false);
+    requeues.forget(properties.getMessageId());
     count("rejected");
-    channel.basicReject(tag, false);
+    rejections.get(reason).increment();
   }
 
   private void count(String outcome) {
-    metrics.counter("hookrelay.fanout.messages", "outcome", outcome).increment();
+    metrics.counter(MESSAGES_METRIC, "outcome", outcome).increment();
+  }
+
+  /** The SQLSTATE of the first {@link SQLException} in the cause chain, or {@code none}. */
+  private static String sqlState(Throwable failure) {
+    int depth = 0;
+    for (Throwable cause = failure;
+        cause != null && depth < MAX_CAUSE_DEPTH;
+        cause = cause.getCause(), depth++) {
+      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+        return sql.getSQLState();
+      }
+    }
+    return "none";
   }
 
   private void pause() {
@@ -213,5 +445,54 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
     running.set(false);
     recovery.shutdownNow();
     container.destroy();
+  }
+
+  /**
+   * Contention requeues per AMQP message ID on this instance, at most {@code capacity} IDs; when
+   * full, the ID tracked longest is forgotten and {@code onEviction} runs (the consumer counts
+   * {@code hookrelay.fanout.messages{outcome=requeue_count_evicted}}). The map bounds memory, not
+   * retries: an evicted message that is still contended starts a fresh budget on this instance, and
+   * a requeued message may reach another instance, which counts it separately. The bound on
+   * requeues is therefore {@code contention-max-redeliveries} per instance and per tracking period:
+   * eviction needs more than {@code capacity} distinct contended messages on one instance since the
+   * message was first counted, and a non-zero eviction count is the signal that this happened. A
+   * durable count (a quorum queue's {@code x-delivery-count} with a {@code delivery-limit}) is the
+   * recorded follow-up (ADR-013, R5.5 amendment).
+   */
+  static final class RequeueCounts {
+    private final int capacity;
+    private final Runnable onEviction;
+    private final Map<String, Integer> counts = new LinkedHashMap<>();
+
+    RequeueCounts(int capacity, Runnable onEviction) {
+      this.capacity = capacity;
+      this.onEviction = onEviction;
+    }
+
+    /** Counts one more contention failure of {@code messageId}; returns the new count. */
+    int increment(String messageId) {
+      int count;
+      boolean evicted;
+      synchronized (this) {
+        count = counts.merge(messageId, 1, Integer::sum);
+        evicted = counts.size() > capacity;
+        if (evicted) {
+          // Insertion order: the first key is the one tracked longest.
+          counts.remove(counts.keySet().iterator().next());
+        }
+      }
+      if (evicted) {
+        onEviction.run();
+      }
+      return count;
+    }
+
+    synchronized void forget(String messageId) {
+      counts.remove(messageId);
+    }
+
+    synchronized int size() {
+      return counts.size();
+    }
   }
 }

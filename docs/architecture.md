@@ -12,6 +12,8 @@ Events, idempotency fingerprints, outbox state, endpoint configuration, delivery
 
 The event row and outbox row are committed atomically. An outbox publisher claims one row at a time with `FOR UPDATE SKIP LOCKED`, sets an expiring lease, commits, publishes a persistent JSON AMQP message outside the transaction, waits for correlated publisher confirms, and marks the row published. A process crash after broker acceptance but before marking the row published can produce a duplicate. Consumers must deduplicate by stable event ID.
 
+**Amendment (remediation step R5.1a, 2026-12-01).** The publisher no longer claims one row at a time. It claims a batch of up to 25 due rows in `(available_at, created_at)` order with `FOR UPDATE SKIP LOCKED` through a matching partial index, commits, sends the batch on one channel with a correlated confirm per message, waits for all confirms against one deadline, and marks the confirmed rows in one statement under the same owner fence; expired leases are recovered by a separate statement. The guarantees above are unchanged: atomic event and outbox commit, no broker I/O inside a database transaction, at-least-once publication. ADR-021 records the design.
+
 ## ADR-004: At-least-once, not exactly-once
 
 The product contract will be at-least-once webhook delivery. Exactly-once delivery across an external HTTP receiver cannot be guaranteed. HookRelay exposes stable event IDs and recommends idempotent receiver handling.
@@ -23,6 +25,8 @@ The ingestion API resolves project and organization from the API key. The caller
 ## ADR-006: Keep broker DLQ separate from product DLQ
 
 The RabbitMQ dead-letter queue is for broker-level consumer rejection/expiry. The customer-visible delivery DLQ will be a PostgreSQL-backed domain feature that records final delivery failures, response metadata, replay state, and audit history.
+
+**Amendment (remediation step R5.2, 2026-12-01).** The broker DLQ is bounded by the RabbitMQ policy `hookrelay-dlq` (10,000 messages, oldest dropped first, 7-day message TTL; values approved by the maintainer on 2026-12-02), so it is not a durable record: fan-out rejections become durable PostgreSQL records in remediation step R5.5. ADR-021's addendum records the policy.
 
 ## ADR-007: Runtime and framework baseline
 
@@ -316,6 +320,28 @@ health probe paths. The streaming body cap applies to every request. Every 401 c
 requests to other Actuator paths, including metrics, info and Prometheus, now return 401 instead
 of 404; with a valid key they still return 404 because those endpoints are not exposed.
 
+**Amendment (remediation step R5.3, 2026-12-01; audit M-13).** Authentication no longer rewrites
+`api_keys.last_used_at` on every request. The write is conditional (`last_used_at IS NULL OR
+last_used_at < now() - hookrelay.auth.last-used-sampling-seconds`, default 60 s, approved by
+the maintainer on 2026-12-02 after R5.4 measured no p99 difference against 1 s at 500 events/s, 1 to
+3600) and keeps the `project_id` predicate, so a key's row gets at most one new version per
+sampling window; concurrent requests serialise on the row lock and every waiter re-checks the
+predicate against the committed version and writes nothing. `last_used_at` therefore means "last
+seen, to within one sampling window". Revocation stays per request: the key lookup's `revoked_at
+IS NULL` predicate runs on every request, and the write no longer doubles as a second revocation
+check, so a key revoked between one request's lookup and its write still completes that single
+request. The write is best-effort telemetry: a `DataAccessException` from it is counted in
+`hookrelay.auth.last_used_write_failures` and logged at WARN with the key id and exception class
+only, and the request proceeds. An in-memory identity cache (breaks per-request revocation across
+instances), an asynchronous batched writer (a thread, a queue and a loss window for an
+informational value) and `UPDATE ... RETURNING` (a same-value UPDATE still writes a new row
+version) were rejected. The project rate-limit UPSERT is unchanged: it is the correctness
+mechanism of the fixed window and costs one bounded row per project. The filter's 429 was
+reviewed against `ApiExceptionHandler`: both build the body with `Problems.of` (`type`, `title`,
+`status`, `detail`, `timestamp`) and send `Retry-After` (1 to the window length) and
+`Cache-Control: no-store` with `application/problem+json`; no change was needed, and
+`HttpSecurityIntegrationTest` now pins that contract.
+
 
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
 
@@ -411,6 +437,22 @@ or listener thread sleeps for backoff. Successful ACK resets recovery backoff. A
 between commit and ACK can redeliver, but the committed marker prevents new recipients.
 Bounded `hookrelay.fanout.messages{outcome=...}` counters report results without tenant,
 URL or event labels; diagnostics omit payloads and SQL exception messages.
+
+**Amendment (remediation step R5.1a, 2026-12-01).** The parser accepts versioned envelopes: the five-field body above (version 1, with or without `"schemaVersion": 1`) and the thin version 2 body `{schemaVersion, eventId, projectId, outboxId}`, whose `outboxId` must equal the AMQP message ID. For version 2 the type/time comparison is skipped; the scoped outbox-row match stays the identity check and type and time come from PostgreSQL as before. An unknown version is rejected as `UNSUPPORTED_SCHEMA_VERSION`. ADR-021 records the rollout rule.
+
+**Amendment (remediation step R5.1b, 2026-12-01).** Ingestion now writes the version 2 body, so the broker message carries identity only and the type/time comparison above applies only to five-field messages written before R5.1b (or after a rollback to R5.1a), which stay accepted. ADR-021 records the deployment gate and the rollback rules.
+
+**Amendment (remediation step R5.2, 2026-12-01): retention, idempotency window and broker bounds.** The last paragraph below no longer holds in two points. (1) A retention job now exists (`com.hookrelay.retention`, disabled by default): it deletes PUBLISHED outbox rows once their event has a fan-out, events past 30 days with their fan-out body, deliveries, cycles, attempts and outbox row, soft-deleted subscriptions and endpoints, and old audit rows. Its predicates keep everything this ADR relies on: the outbox row of an event without a fan-out stays (the scoped outbox-row match and `findPublishedWithoutSnapshot` need it), and an event whose outbox row is unpublished, whose fan-out is missing or whose deliveries are active is never deleted. A broker message that arrives after its outbox row was purged (a redelivery more than 24 hours after its fan-out committed) is acknowledged as a duplicate (`outcome=duplicate`), not rejected, when three conditions hold after the scoped outbox-row match failed: no outbox row with that ID exists in any project (an unscoped primary-key probe: an ID present anywhere, naming another event or under another project, is an identity mismatch; the probe reveals nothing, since every other outcome is a reject), the named event of the notification's project has a fan-out, and that event is older than one hour, the shortest `outbox-published-age` startup accepts (R1 deletes only rows published longer ago than that, and a row is published after its event was created, so a younger event's row cannot have been purged). `EventFanoutService` then returns `DUPLICATE` without writing anything (CodeRabbit PR #32 architecture finding; before, it was rejected as `UNKNOWN_IDENTITY` and ordinary redrive could not clear it). Any other unknown ID (fabricated or corrupted, or for an event younger than an hour) stays `UNKNOWN_IDENTITY`. Deleting an event frees its ingestion `Idempotency-Key`, so the published contract is: a key is honoured for 30 days after first acceptance. (2) The broker byte/overflow gate is met by RabbitMQ policies rather than queue arguments: `hookrelay-events` bounds `hookrelay.events.ingested.v1` with `max-length` 100,000 and `overflow=reject-publish`, so excess publishes are nacked and wait in the PostgreSQL outbox; `hookrelay-dlq` bounds the DLQ. The queue stays a classic queue (decision D-13, one node; a quorum queue needs a new queue name and a migration path, a pre-production decision). Legacy-message review and backlog decisions remain deployment gates. ADR-021's addendum records the rules, predicates, indexes and policies.
+
+**Amendment (remediation step R5.5, 2026-12-02): pause scope, durable rejection records, frozen-body check at ingestion, arbitrary-precision numbers.** Audit findings M-16 to M-19.
+
+1. *Pause scope.* The paragraph above on transient failures no longer holds as written: lock timeouts and deadlocks no longer pause the container. `FanoutConsumer.classify` sorts a failure into three classes. A PostgreSQL SQLSTATE anywhere in the cause chain decides first, because Spring's translation is coarser (it maps the whole SQLSTATE class `57`, statement timeouts included, to a resource failure); the exception types decide otherwise. **Infrastructure** covers `08*`, `53*`, `57P01`, `57P02`, `57P03`, `CannotCreateTransactionException`, `DataAccessResourceFailureException`, `TransactionSystemException`, `IOException` and a failed acknowledgement. It pauses the container exactly as before. **Contention** covers `40001`, `40P01`, `55P03`, `57014`, `TransientDataAccessException`, `RecoverableDataAccessException` and `TransactionTimedOutException`. It requeues only that message (`basicNack(tag, false, true)`, `outcome=contention_requeued`), so the other consumers and tenants keep flowing. Each instance counts requeues per AMQP message ID in a bounded in-memory map (10,000 IDs; the ID tracked longest is forgotten first, counted as `outcome=requeue_count_evicted`). A count is forgotten only after the message's acknowledgement or reject succeeded: when the `CONTENTION_EXHAUSTED` record or the reject itself fails, the message stays unacknowledged and its count stays exhausted, so its redelivery to the same instance is rejected again rather than given a fresh budget (CodeRabbit PR #32 X2). The map bounds memory, not retries: a still-contended message whose ID was evicted (which needs more than 10,000 distinct contended messages on one instance while it waits) starts a fresh budget there, and the eviction counter makes that visible. The durable alternative is the broker's own count, a quorum queue's `x-delivery-count` with a `delivery-limit`; the queue is a classic queue (decision D-13, amendment R5.2 above), so it is a recorded follow-up for the pre-production queue-type decision, not part of R5.5 (CodeRabbit PR #32 X3). After `hookrelay.fanout.contention-max-redeliveries` requeues (default 10, 1 to 100, approved by the maintainer on 2026-12-02), the next contention failure rejects the message as `CONTENTION_EXHAUSTED`. The bound holds per instance: a requeued message can reach another instance, which counts it again. Requeueing throttles itself, because every retry waits out the 2 s lock timeout (or the 10 s statement or transaction timeout) again; nothing sleeps. A delayed-retry queue (TTL plus a DLX back to the main exchange) is deferred until measurements ask for it. **Poison** is everything else and is rejected as `INVARIANT_FAILURE`, as before.
+2. *Durable rejection records.* Every reject now writes one `fanout_rejections` row (V22) first, in its own `REQUIRES_NEW` transaction (`FanoutStore.recordRejection`), and calls `basicReject` only after that commit. If the insert fails, the failure is treated as infrastructure: the container pauses and the message stays unacknowledged, so no reject goes unrecorded. If the reject itself fails after the commit, the redelivered message can leave a second row (at least once). A row holds what the notification named. `project_id`, `event_id` and `outbox_id` are NULL when the body could not be read; for `UNKNOWN_IDENTITY` they are the claimed, unverified values, and there are no foreign keys. The row also holds the AMQP message ID (kept only when it is a short safe token), the reason, an exception class name as `detail`, the body size, the redelivery flag, the consumer instance (`<hostname>-<pid>`) and `rejected_at`. It never holds a payload, broker body, SQL or exception message, and V22's CHECKs enforce these shapes. The table is operator data: no API reads it, and a future tenant view must filter by `project_id`. `hookrelay.fanout.rejections{reason}` counts rejects. Retention rule R7 deletes rows older than `hookrelay.retention.fanout-rejection-age` (30 days). The `CONTENTION_EXHAUSTED` and `INVARIANT_FAILURE` events keep their `events` row and PUBLISHED outbox row without a marker, so `findPublishedWithoutSnapshot` lists them; the README gives the manual re-publication procedure (an automated reconciler is out of scope).
+3. *Frozen body predicted at ingestion.* `com.hookrelay.common.FanoutBodyCodec` (ruling X-16) builds the body-v1 bytes from `payload::text` with the application's mapper. Fan-out and ingestion both call it. Ingestion's INSERT returns `payload::text`, so the check sees PostgreSQL's own plain-notation rendering of every number and is byte-exact with what fan-out will freeze. A newly inserted event whose body would exceed 270,336 bytes is refused with `413` (`PayloadTooLargeException`), and the transaction rolls back. An idempotent replay returns the original event without the check. A number whose plain notation has more than 1,000 digits (the mapper's `StreamReadConstraints` maximum, so fan-out could not read it back; beyond `numeric`'s range PostgreSQL could not even store it) is refused with `400`. The snapshot semantics above are unchanged: body and recipients are still captured under one snapshot at fan-out. `FanoutStore`'s size check stays as the hard invariant for rows stored before R5.5; such a row is rejected as `INVARIANT_FAILURE`, now with a durable record. The check runs in the write transaction on PostgreSQL's rendering, which is why it is byte-exact, and it stays the authority. Before the `INSERT`, the walk that enforces the 1,000-digit rule also sums a lower bound of the bytes every decimal number takes in the frozen body (`EventIngestionService.minimumBodyBytes`, computed from precision and scale, O(input), building no expanded string): PostgreSQL keeps the display scale `max(0, scale)` and prints plain notation, the mapper reads it back and writes `BigDecimal.toString()`, which is plain unless the adjusted exponent is below -6, where the bound takes the shorter of the plain and the exponent form. When that sum alone exceeds 270,336 bytes, the request is refused with the same `413` and detail before any statement runs (an idempotent repeat is first answered from the stored event, so a replay or a `409` is unchanged). Because the sum never exceeds the body the exact check measures, it refuses nothing that check would accept (`EventIngestionServiceTest`, and `EventIngestionIntegrationTest` against PostgreSQL's own rendering: 269 copies of `1e999` are accepted, 270 pass the bound and are refused by the exact check after the `INSERT`, 271 or more are refused before it). Reviewed for CodeRabbit PR #32: before this bound, a 262,144-byte `data` of `1e999` literals made each request read back and encode roughly 37 MB of digits, about 150 to 200 MB of transient heap, at most one per pooled connection (24 per instance with the defaults), several gigabytes per instance. A second cap closes the case the body bound cannot see (maintainer decision, 2026-12-02; a pre-beta client-visible contract change on the same footing as the 1,000-digit rule under ruling X-16): numbers of magnitude below 1e-6 are short in the body (`1E-999`) but PostgreSQL renders them in plain notation (`0.000...1`, 1,001 characters), and ingestion and fan-out read that rendering back. The same walk therefore also sums the length of PostgreSQL's `jsonb` text rendering of every number (`EventIngestionService.renderedBytes`: sign, integer digits including an exponent's zeros, and the decimal point with `max(0, scale)` fraction digits; zero is unsigned), from precision and scale only. When that sum exceeds 1,048,576 bytes (1 MiB, `MAX_RENDERED_NUMBER_BYTES`, a constant never below the body cap), the request is refused before any statement with `413` and `Event data numbers would expand beyond the 1048576-byte limit of their stored plain-notation rendering.` (same `PayloadTooLargeException` and problem type; idempotent repeats answered first, as above). `EventIngestionIntegrationTest` checks the computed length against PostgreSQL's own rendering for tiny, huge, negative, zero, fractional and integer literals; 1,047 copies of `1e-999` (1,048,047 characters) are accepted and 1,048 are refused with nothing stored. Worst case now (estimates from the sizes, not measurements): the rendered payload read back is at most 1 MiB of numbers plus the other data and `jsonb`'s separators, about 1.5 MB of text, and about 8 MB of transient heap per request (driver buffer, `String`, tree, encoded body); with at most one such request per pooled connection, about 200 MB per instance with the defaults (24 connections), and about 16 MB for the two fan-out consumers.
+4. *Arbitrary-precision numbers.* `spring.jackson.deserialization.use-big-decimal-for-floats: true` makes the auto-configured mapper read floats as `BigDecimal`, including into `JsonNode` trees: MVC request parsing, ingestion canonicalisation, the broker parser and fan-out. In Jackson 3.1.7, `BaseNodeDeserializer._fromFloat` uses an explicitly set `JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS` and otherwise falls back to the `DeserializationFeature`; `CanonicalNumberFormTest` pins this. Trailing zeros are kept (`STRIP_TRAILING_BIGDECIMAL_ZEROES` is off by default and stays off), and `BigDecimal.toString()` writes exponent forms. The idempotency fingerprint therefore changes for some float literals (README "Numbers in event data"). This is a one-time pre-beta change approved by ruling X-16: a retry straddling the deployment with such a literal returns `409` once.
+5. *Rollback.* V22 only adds a table; a previous build ignores it, and its Flyway reports V22 as a future migration. That build pauses the container on contention again and writes no records. Reverting the Jackson setting flips the affected fingerprints back, which opens the same one-time `409` window again. The ingestion check has no switch by design, because it only refuses events that fan-out could not process.
+
+**Approval (maintainer decisions, 2026-12-02; recorded by remediation step R5.4b).** The R5.5 defaults and contracts are approved as proposed: `contention-max-redeliveries` 10 (1 to 100, per instance); `hookrelay.retention.fanout-rejection-age` 30 days; a number whose plain notation has more than 1,000 digits is refused with `400` (a new client-visible, pre-beta contract); the one-time fingerprint change of some float literals (ruling X-16) stands. The README's manual re-publication procedure (set the PUBLISHED outbox row back to `PENDING` with `available_at = now()`), proven by `FanoutIntegrationTest`, is adopted as the runbook procedure; remediation step R8.6 moves it into the runbook unchanged.
 
 Fan-out is disabled by default and uses its own validated `hookrelay.fanout` properties.
 Activation requires both a reviewed-rollout flag and an explicit acceptance cutoff.
@@ -1123,6 +1165,154 @@ fenced), two-instance claim exclusivity and fairness over 400 deliveries, a cont
 the graceful drain and outbox progress while every worker is busy. Receiver duplicates are
 exactly the deliveries with an `UNKNOWN` attempt. Two separate JVMs are left to R7.3 and R9.2.
 
+### Amendment: fifth scheduler loop and dropped claim artifacts (remediation step R5.2, 2026-12-01)
+
+- **Scheduler pool.** `spring.task.scheduling.pool.size` is 5: the retention job (ADR-021
+  addendum) is the fifth `@Scheduled` loop, next to the outbox publisher, the dispatch poll, lease
+  recovery (which also runs endpoint reconciliation and the deleted-endpoint sweep) and horizon
+  expiry (ruling X-16). The rule stays one thread per loop: with `hookrelay.retention.enabled=true`
+  startup fails when the pool is smaller than the loops the instance runs
+  (`RetentionConfiguration`); `DeliveryTimingInvariants` keeps requiring 4 with the dispatcher. The
+  connection budget reserves one connection per scheduler thread, so its minimum with every
+  component on is 5 + 2 + 8 + 4 = 19 (the test profile's Hikari maximum is 19).
+- **`project_dispatch_controls` dropped** (V20, ruling X-12). It had no reader or writer since
+  R3.2. The builds that used it are older than R5.1a, so no supported rollback target needs it
+  (ADR-021, "Release B"). `DROP TABLE` takes ACCESS EXCLUSIVE on `projects` too (measured on
+  PostgreSQL 18.7), so V20 stands alone and sets a 5 s `lock_timeout`: rather than queue every
+  authenticated request behind a long transaction, the migration fails and the deploy is retried.
+- **`idx_deliveries_due_global` dropped** (V21, ruling X-12). The claim EXPLAIN gate, tightened to
+  require `idx_deliveries_endpoint_due` and to fail on any node that scans the global index, passed
+  on V18 while both indexes existed (custom and generic plans, 50,000 due rows); no other
+  statement used it except the read-only `listDue` diagnostic. V21 uses `DROP INDEX CONCURRENTLY`
+  like V18.
+
+### Amendment: completion-triggered claims and over-selected candidates (remediation step R5.4b, 2026-12-02)
+
+**Context.** R5.4's benchmark B4 measured two limits that the fair claim of R3.2 left in place.
+F2: the dispatcher claimed only on its fixed 250 ms delay, so one engine started fewer than
+`max-concurrent-claims / polling-interval` = 64 attempts per second however fast receivers
+answered (60.5/s with a 20 ms receiver; 60.0/s again on the commit before this step), and an
+endpoint's next delivery, which becomes claimable only when the previous attempt ends, waited up
+to a polling interval. F3: two engines whose claims ran at the same moment ranked the same oldest
+`free` candidates in statement 1; the second claim skip-locked all of them in statement 2 and came
+back empty although other projects had idle endpoints with due work, so a second engine added no
+capacity (61.9/s with two engines; 245 of 496 claims empty and 1,284 `ClaimFairness` violations in
+one 4,000-delivery run), and R3.5's fairness rule did not hold at 10 projects x 100 endpoints.
+
+**Decision.**
+
+1. **Completion-triggered claims (F2).** The scheduled loop is `DeliveryDispatcher.dispatchRound`,
+   run with a fixed delay of `min-claim-interval` (registered from the bound properties by
+   `DeliveryDispatcher.configureTasks`, so the scheduler uses exactly the record's value; the task
+   is the same `ScheduledMethodRunnable` an `@Scheduled` method gets, with the registrar's
+   observation registry, so it keeps Spring Boot's `tasks.scheduled.execution` observation and is
+   named `DeliveryDispatcher.dispatchRound` in the `scheduledtasks` endpoint). When
+   omitted, `min-claim-interval` defaults to 25 ms, or to `polling-interval` when that is shorter,
+   so a polling interval below 25 ms that was valid before the setting existed still starts; an
+   explicit value must be positive and at most `polling-interval`, otherwise startup fails
+   (CodeRabbit PR #32 X1). Each round: wait until a worker has reported
+   a finished attempt since the previous claim (`ClaimTrigger`), at most `polling-interval -
+   min-claim-interval`, then claim exactly as one poll did (`pollAndDispatch`: reserve the free
+   workers, `saturatedProjects`, `claimBatch`, `acquire`, submit). The first round after `start`
+   does not wait. A finished attempt frees a worker, its endpoint (one in flight per endpoint) and
+   an admission slot of its project, so the next claim starts as soon as an attempt finishes, at
+   the earliest `min-claim-interval` after the previous claim ended; every completion of that time
+   coalesces into the one next claim, which takes at most the workers free at that moment. A
+   completion while a claim runs is not seen by that claim and ends the next wait at once. The
+   wait also ends when a project that its start rate holds back may start again
+   (`DispatchControlService.untilRateAdmission`: when enough of its starts have left the one-second
+   window), because no finished attempt announces that: with every project at its rate the workers
+   run dry, and the next claim would otherwise wait for the polling interval. Concurrency
+   saturation needs no such wake-up; a finished attempt releases it.
+   With nothing finishing (idle, or every worker held by slow endpoints) the cadence is
+   `polling-interval`, as before, so the idle cost of the claim statement is unchanged. Only the
+   dispatch scheduler thread claims: `saturatedProjects`, the claim and `acquire` still never race
+   each other, the one-instance overshoot bound of decision 3 (claiming) is unchanged, and fencing
+   is untouched. The wait is a condition wait (never a sleep), bounded by one polling interval so
+   the scheduler's own lifecycle stop, which waits for running tasks, is never held longer, and it
+   ends at once when the dispatcher stops. A busy instance claims at most about once per
+   `min-claim-interval` plus the claim's duration (up to about 30 claims per second at the
+   default), the price of throughput; `min-claim-interval = polling-interval` turns the trigger off
+   (rollback lever). The scheduler pool, the connection budget and the timing invariants are
+   unchanged: the round runs on the dispatch thread and holds one connection at a time.
+2. **Over-selected candidates, first `free` lockable, a second round (F3).** Statement 1 returns
+   `DeliveryStore.CANDIDATE_OVERSELECTION` (4) times the fleet's widest claim as candidates (the
+   dispatcher passes its `max-concurrent-claims`, 16 by default, so 64), ranked as before (oldest
+   first, at most `perProjectBatch` per project). Statement 2 walks them in that order and locks the
+   control rows of the first `free` that it can (`ORDER BY candidate_rank LIMIT free FOR UPDATE OF
+   c SKIP LOCKED`: a skipped row does not count towards the limit), and only of candidates whose
+   endpoint has no `IN_PROGRESS` delivery and whose delivery is still queued on statement 2's fresh
+   snapshot, so an endpoint that another instance claimed and committed after statement 1 does not
+   waste a slot. Statement 3 still re-checks every predicate on its own snapshot. An endpoint whose
+   claim by another instance commits after statement 2's snapshot was taken, but before statement
+   2 reaches its control row, passes statement 2 (its row is unlocked by then) and is dropped by
+   statement 3, so it spends a slot; when statement 3 drops rows of a statement 2 that locked every
+   row it was asked for, statements 2 and 3 run again for the workers still free over the
+   candidates not locked yet. Each round locks at least one more candidate, and another round needs
+   a row that another instance committed in between, so the rounds end. A claim therefore never
+   claims more than `free` rows, takes the oldest available candidates, and, racing up to three
+   other instances' claims of at most the widest claim each, still fills its workers while due work
+   remains, also with one worker free against a claim of a whole pool. (Both refinements came from
+   the laptop measurements of this step: over-selecting four times the claim's own `free` leaves a
+   claim with one free worker only four candidates, which a simultaneous whole-pool claim can hold
+   entirely, shown by a deterministic store test; and statement 2 spent every slot of a claim on
+   endpoints the other engine had just committed in flight, so that one B4 contention poll with 14
+   free workers and 40 candidates claimed nothing, which `ClaimFairness` counted as 2 to 10
+   violations in two of three runs.) Randomising the tie-break was not needed and was rejected: it
+   gives up the oldest-first order without removing the in-phase collision.
+3. **Lock order of a claim.** Statement 2 now takes control rows in candidate order instead of
+   ascending `endpoint_id`. The canonical order of the table above stays for every transaction that
+   waits on control rows (endpoint mutations lock one; fan-out and the self-heal insert in
+   `endpoint_id` order); a claim never waits for one, and a `SKIP LOCKED` acquisition that never
+   waits cannot close a wait cycle, whatever its order. The rest of the claim's footprint is
+   unchanged.
+
+**Consequences.**
+
+- The "Consequences (claiming)" item on contention above is superseded: two claims that run at
+  the same moment take disjoint oldest candidates instead of one coming back empty, and a second
+  instance adds dispatch capacity, which the beta topology decision (ADR-024, remediation step
+  R8.3) can rely on when it sets the trigger for a second instance.
+- With 10 equally loaded projects the per-project start rate (20/s, per instance) caps one engine
+  at about 200 attempt starts per second, exactly the approved B4 target; the limit is approximate
+  (a project just below its limit can receive one more claim batch), and a second instance doubles
+  the ceiling. The admission bounds themselves are unchanged. Measured on the laptop of the
+  capacity document: one engine 188.3 deliveries per second (94 % of the ceiling; 60.0 on the
+  parent commit), two engines 363.2 (61.9), other tenants' p99 claim-to-attempt latency with one
+  endpoint sleeping 10 s 58.8 ms (279.8 ms). The maintainer stated the one-engine target against
+  the ceiling (`>= 90 %`, 180/s for B4) and set `>= 200/s` for two engines (ADR-021 addendum of
+  R5.4b, "Maintainer decisions on the R5.4b review"); both are met on the laptop.
+- Busy instances issue more claim statements (bounded above); idle instances issue as many as
+  before.
+
+**Verification.** `CompletionTriggeredDispatchIntegrationTest` (e2e, PostgreSQL and the loopback
+TLS receiver, the production loop through `EngineInstance.startDispatching`): ten serial deliveries
+of one endpoint with a 2 s polling interval are delivered in 0.3 to 0.6 s (the parent commit's
+polling cadence needed 18.2 s, red); two engines on 10 projects x 100 endpoints deliver 2,000 deliveries
+exactly once with INV-1 to INV-5 sampled, every claim within its free workers, its project batch
+and one row per endpoint, and zero `ClaimFairness` violations (parent: 284 violations and 104 empty
+claims of 254, red). `DeliveryStoreIntegrationTest`: a claim whose four oldest candidates are
+locked by another session claims the next four (parent: none, red); a claim after which another
+instance claimed and committed the four oldest between statements 1 and 2 claims the next four
+(parent: none, red); a claim with three free workers locks exactly three of eight lockable control
+rows; an `IN_PROGRESS` row committed after statement 2 still makes statement 3 skip the endpoint;
+when the four oldest locked candidates go in flight before statement 3, a second round claims the
+next four (without the round: none, red); a claim with one free worker, whose sixteen oldest
+candidates a whole-pool claim holds, claims the seventeenth when it over-selects against the
+widest claim (four times its own `free`: none, red). `DispatchControlServiceTest`: the wait until
+a project at its start rate may start again, from the injected clock (overshoot, several
+projects, the window's edge).
+`DeliveryClaimPlanIntegrationTest`: statement 1 with the over-selected limit keeps its plan (due
+index, no sort over the due set, 40 candidates for 10 projects x 4), and statement 2 is a
+`LockRows` under a `Limit` of 16 with index probes into `deliveries` only. `DeliveryDispatcherTest`
+and `ClaimTriggerTest` (unit): the first round after `start` claims without waiting, a completion
+since the previous claim ends the wait at once, completions coalesce into one claim of exactly the
+free workers, a completion while a claim runs is never lost, a project at its start rate ends the
+wait when its admission frees (without it: the one-hour polling wait, red), and the wait is
+bounded and ends with `stop`, after which the round claims nothing. `DispatchThroughputBenchmark`
+(B4 contention): zero `ClaimFairness` violations in every run (parent: 1,252 to 1,312 per run). The R3.5 suite (two-instance exclusivity, crash
+and fencing windows, slow-tenant isolation, total deadline, graceful drain) stays green.
+
 ## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
 
 **Status.** Accepted (remediation step R4.1, 2026-11-27). Decision D-04 of the remediation plan;
@@ -1736,3 +1926,656 @@ V9's index (`duplicate key value violates unique constraint "uq_delivery_cycle_r
 eight-thread test failed against a scratch variant with PR #19's order (6, 8 and 7 audit rows in
 three runs); with `uq_replay_audit_cycle` in place that same variant raised six unique violations
 that the outside catch resolved to repeats.
+
+## ADR-021: Outbox batching and envelope versioning
+
+**Status.** Accepted. Release A (remediation step R5.1a, 2026-12-01) and Release B (remediation
+step R5.1b, 2026-12-01), now two steps of one release (Phase 5; section "Release B", decisions 3
+and 4). Decision D-10 of the remediation plan; ruling X-16 (two releases, as designed). Audit
+findings H-12, L-07, L-08 and the producer part of M-14. Release B switches the producer to the
+version 2 envelope and drops `idx_outbox_claimable`; its deployment gate and rollback rules are in
+the section "Release B". The addendum "Retention, idempotency window and broker bounds"
+(remediation step R5.2) records the PUBLISHED purge of D-10 and the queue bounds.
+
+**Context.** The publisher claimed one row per statement, waited for one confirm per message and
+then slept for the 1 s poll interval, so one instance published fewer than 25 messages per second.
+The claim (`(PENDING and due) OR (IN_FLIGHT and expired) ORDER BY created_at LIMIT 1`) could not
+be served in index order by `idx_outbox_claimable`, so PostgreSQL sorted the whole due set for every
+claimed row: at 300,000 due rows a Seq Scan and an external merge sort of 11.7 MB, 43 ms per row
+(audit Appendix B); at 50,000 rows a Sort over a Seq Scan of all 50,000 rows (red run of
+`OutboxStoreIntegrationTest`). Nack, unroutable return and lease loss all ended as
+`publisher_IllegalStateException` with the cause unlogged. The AMQP body had no version, and the
+consumer rejects any other shape, so changing the body in a rolling deploy dead-letters messages.
+The one-row claim itself had replaced an earlier batch publisher that waited for confirms message by
+message, so the last rows of a batch could outlive their lease (code and stack audit of
+2026-11-13); this design waits once per batch and validates that the wait ends within the lease.
+
+**Decision.**
+
+1. **Two statements, each one index-ordered scan.** Lease recovery
+   (`OutboxStore.recoverExpiredLeases`) returns at most one batch of IN_FLIGHT rows with
+   `locked_until <= now()` to PENDING, in `locked_until` order through `idx_outbox_inflight_expiry
+   (locked_until) WHERE status = 'IN_FLIGHT'`, with `last_error = 'lease_expired'` and the old
+   `available_at`, so the rows are claimable at once. The claim (`OutboxStore.claimBatch`) selects
+   due PENDING rows `ORDER BY available_at, created_at LIMIT :batch FOR UPDATE SKIP LOCKED` through
+   `idx_outbox_pending_due (available_at, created_at) WHERE status = 'PENDING'` (V17). Ordering by
+   `available_at` first serves a retried row at its retry time. Both statements select inside a
+   `MATERIALIZED` CTE, so the locking scan runs exactly once before the UPDATE, and the UPDATE finds
+   the rows with `id = ANY (ARRAY(SELECT id FROM cte))` through the primary key. A join with the CTE
+   would be estimated at 10 % of the table in a generic plan (a `LIMIT` parameter) and hash-joined
+   over a sequential scan; the array form keeps the primary-key path in custom and generic plans
+   alike. The claim runs in a `REQUIRES_NEW` transaction and commits before any message is sent.
+2. **One channel, one deadline per batch.** The batch is sent inside
+   `RabbitTemplate.invoke`, which binds one channel for the callback: every row goes out with its
+   own `CorrelationData` (id = outbox id), then the publisher waits, still inside the callback, for
+   each confirm until one deadline `confirm-timeout-seconds` after the last send. The broker
+   confirms asynchronously, usually several messages per `basic.ack`, so a batch costs about one
+   confirm round trip instead of one per message. With publisher confirms Spring AMQP 4.1.2 closes
+   the dedicated channel physically and asynchronously after the callback (it waits up to the
+   connection factory's close timeout for any outstanding confirm); waiting inside the callback
+   keeps the channel open for the whole deadline. Channel churn is one channel per batch. Plain
+   `RabbitTemplate.send` calls were rejected for this loop: a cached channel with outstanding
+   confirms is held out of the cache until its acks arrive, so consecutive sends of one batch would
+   spread over several channels and could each wait for a `channel.open` round trip.
+3. **Classification and bounded reasons.** Each sent row is classified
+   (`OutboxPublisher.classify`): a returned message is `unroutable_return` (it names the cause even
+   if a confirm also arrived); no confirm by the deadline is `confirm_timeout`; a nack (or a channel
+   closed with confirms outstanding, which Spring reports as a nack) is `negative_confirm`. A send
+   that throws is `send_failed`, and the rows after it are not attempted (the broker is unreachable
+   or the channel is gone). An exception while obtaining the channel makes the whole batch
+   `send_failed`. These codes (`PublishFailure`) are stored in `last_error` (bounded, at most 100
+   characters by construction) and are the `reason` tag of `hookrelay.outbox.publish_failures`.
+   Each failed row logs one WARN line with the outbox id, the reason, the cause class and the
+   broker's diagnostics only: the nack reason, or the reply code, reply text, exchange and routing
+   key of a return, or the root cause class and message of a send failure. The message body,
+   headers and `ReturnedMessage.toString()` (which contains the body) are never logged. Database
+   exceptions are logged by class name only: a PostgreSQL error detail can contain the failing row,
+   payload included. The `Confirm` accessors `ack()` and `reason()` are used: `isAck()` and
+   `getReason()` are `@Deprecated(forRemoval = true, since = "4.0")` in spring-rabbit 4.1.2
+   (verified with `javap -v`).
+4. **Fenced batched mark.** `markPublished(ids, owner)` updates `WHERE id = ANY (?) AND status =
+   'IN_FLIGHT' AND locked_by = ?` and returns the ids it marked; the fence is the one the per-row
+   statement had. A confirmed id missing from the result lost its lease (lease recovery or another
+   owner took it); it is logged and counted as `lease_lost`, not released, and will be published
+   again. Failed rows are released one by one (`releaseForRetry`, fenced the same way) with the
+   existing exponential backoff (1 s doubling to `max-publish-backoff-seconds`, 20 % jitter). If a
+   release fails, the remaining rows are left to lease recovery. A release that updates no row lost
+   its lease the same way: the row keeps its broker-failure count and is also counted and logged as
+   `lease_lost`, and its failure line reports no retry delay (`retry=[none, lease lost]`). If the
+   mark itself fails, the rows the broker failed are still released with their backoff and reason,
+   then the mark exception ends the poll and the confirmed rows are published again after their
+   lease expires (CodeRabbit PR #32 M8, M10).
+5. **Poll loop.** A poll recovers expired leases once, then claims and publishes batches while the
+   previous batch was full and published at least one row, at most `max-batches-per-poll` (20)
+   batches, then samples the backlog when due. A send failure ends the poll after one batch, so an
+   unreachable broker costs one connection attempt and one batch of claims per poll; a batch that
+   published nothing (every row nacked, returned or timed out) ends it as well instead of cycling
+   the backlog through failures. `poll-interval` (1 s) is the pause between polls; one poll drains
+   up to 500 rows without pausing. The publisher refuses to run inside a database transaction.
+6. **Configuration.** `OutboxProperties` (`hookrelay.outbox.*`, unknown keys rejected) replaces
+   the `@Value` parameters and is bound and validated in every context by `OutboxConfiguration`,
+   also when the publisher is disabled: `1 <= batch-size <= 500`, `1 <= max-batches-per-poll <=
+   100`, `1 <= confirm-timeout-seconds <= 300`, `lease-seconds <= 3600` and `confirm-timeout-seconds
+   + 5 < lease-seconds`, so a batch always ends within its lease. The exchange and routing key stay
+   `hookrelay.rabbitmq.*` values shared with `RabbitMqConfiguration`.
+7. **Meters (provisional names; remediation step R6.1 owns the catalogue).**
+   `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` and
+   `hookrelay.outbox.oldest_pending_age_seconds` (renamed and redefined by R5.4b, see its
+   addendum) are gauges over the last sample (NaN before the
+   first). The sample is one statement on the outbox thread at the end of a poll, at most every
+   `metrics-sample-interval` (10 s): saturating counts (`LIMIT 100001` through the partial indexes,
+   so 100,001 means "more than 100,000") and `clock_timestamp() - min(available_at)` over PENDING
+   rows, floored at 0 (the first entry of `idx_outbox_pending_due`). `hookrelay.outbox.published`
+   counts marked rows, `hookrelay.outbox.publish_failures{reason}` the five reasons (registered at
+   startup), and the timer `hookrelay.outbox.batch` one send, confirm wait and mark. No tag carries
+   a tenant, event or outbox id. No fifth scheduled loop is added; the scheduler pool stays at four.
+8. **Envelope versioning, consumer first.** `EventNotificationParser` accepts three exact shapes:
+   the legacy five-field body (`eventId, projectId, eventType, createdAt, data`, read as version 1),
+   the same body with `"schemaVersion": 1`, and the thin version 2 body `{schemaVersion, eventId,
+   projectId, outboxId}` whose `outboxId` must equal the AMQP message id (`MALFORMED` otherwise).
+   The version is read first: any other integer is rejected as `UNSUPPORTED_SCHEMA_VERSION` whatever
+   the body holds, so a future shape is never mistaken for a malformed old one; a non-integer
+   version is `MALFORMED`. `EventNotification` carries `schemaVersion`; type and time are present
+   exactly for version 1. `EventFanoutService` compares them with the stored event only when
+   present; the scoped outbox-row match remains the identity check, and the frozen body is built
+   from PostgreSQL in every case. **Rollout rule:** a consumer that understands a new version is
+   deployed to every instance before any producer writes it. Release A shipped the tolerant
+   consumer with the producer unchanged (legacy body). Release B writes version 2 into
+   `outbox_messages.payload` and drops `idx_outbox_claimable`, and may be deployed only after
+   Release A runs on every instance (section "Release B").
+
+**Alternatives rejected.** Keeping the OR-ed statement with a pair of indexes: the union must still
+be sorted to honour `ORDER BY ... LIMIT`. A larger default batch: deferred to the R5.4 benchmark.
+Worker threads or several channels per batch: ordering and fencing complexity without a measured
+need. A header-based version: D-10 fixes the body field, which stays self-describing in the DLQ.
+Dropping `idx_outbox_claimable` in Release A: a rollback to the previous build would lose its index.
+`COALESCE(last_error, 'lease_expired')` on recovery: during IN_FLIGHT `last_error` holds the
+previous attempt's reason, so the expiry is recorded unconditionally as the latest failure.
+
+**Consequences and limits.**
+
+- Publication stays at least once. A confirm lost after the broker accepted a message, a mark that
+  failed, or a lease recovered under a slow owner publishes a row twice; consumers deduplicate.
+- Rows of one batch are sent in due order on one channel; HookRelay still promises no ordering.
+- A broker that blocks publishers (resource alarm) can block a send beyond the lease; the owner
+  fence keeps the mark correct and the row is published again.
+- During an outage every poll claims, fails and releases one batch (at most `batch-size` WARN lines
+  per poll), and those rows' `publish_attempts` grow; attempts are not capped.
+- The backlog counts saturate at 100,001 and the gauges are at most one sample interval old.
+
+**Rollback and rollout.** "Release A" and "Release B" are the historical names of remediation steps
+R5.1a and R5.1b. Both ship inside one release (Phase 5, PR #32), and no Release A artifact was ever
+deployed, so neither is a rollout or rollback target of its own (CodeRabbit PR #32 review). The
+upgrade paths and the rollback rules of that release are in section "Release B", decisions 3 and
+4.
+
+**Verification.** `OutboxStoreIntegrationTest` (PostgreSQL): the claim and recovery plans at
+50,000 rows have no Sort or Seq Scan in custom and generic plans (red on the previous statement:
+`Sort [outbox_messages.created_at]` over `Seq Scan on outbox_messages (50000.0 rows)`), batch
+semantics and due order, four concurrent owners with disjoint and complete batches, future rows,
+the fenced mark with a stolen lease, recovery and the backlog gauges with their exact names and
+tags. `OutboxIntegrationTest` (PostgreSQL and the RabbitMQ container): 200 rows published in one
+poll in eight batches with queue depth 200, `unroutable_return` from a real return,
+`negative_confirm` from a real nack (a `reject-publish` queue), `send_failed` with no second batch
+within the bound when the broker refuses connections, the WARN lines without payload, and the
+renamed store tests. `OutboxPublisherTest` (unit): the confirm deadline, classification, loop stop
+rules, lease loss and the transaction guard. `OutboxPropertiesBindingTest`: startup fails for
+every invalid value and for `confirm-timeout-seconds + 5 >= lease-seconds`.
+`EventNotificationParserTest`, `FanoutIntegrationTest` (a version 2 notification through the
+broker), `EventIngestionIntegrationTest` (Release A: no `schemaVersion` in the produced payload;
+Release B inverted it) and `SchemaUpgradeIntegrationTest` (V4 to V17: both indexes exist,
+`idx_outbox_claimable` retained; Release B checks the V17 state before V18).
+
+### Release B: version 2 producer and index drop (remediation step R5.1b, 2026-12-01)
+
+**Decision.**
+
+1. **Producer.** `EventIngestionService.accept` generates the outbox id before the insert and
+   writes `{"schemaVersion": 2, "eventId", "projectId", "outboxId"}` into
+   `outbox_messages.payload` in the request transaction. The publisher sends the stored payload
+   unchanged with the outbox id as the AMQP message id, so `outboxId` equals the message id the
+   parser checks. The event data is stored once, in `events.payload` (the frozen delivery body in
+   `event_fanouts` is a separate copy; retention is R5.2); the outbox row and the broker message
+   carry identity only, which is the producer part of M-14. Fan-out reads type, time and data from
+   PostgreSQL, as it always did (ADR-013).
+2. **Index drop.** `V18__drop_outbox_claimable_index.sql` runs `DROP INDEX CONCURRENTLY IF EXISTS
+   idx_outbox_claimable`. No statement of Release A or later uses the index: on scratch PostgreSQL
+   18.7 with 100,000 rows the plans of the claim, the lease recovery and the backlog sample were
+   identical with and without it, and every outbox write had to maintain it. The concurrent form
+   takes SHARE UPDATE EXCLUSIVE on `outbox_messages`, waits for the transactions that hold a lock
+   on it and blocks no new read or write; only the final catalog change locks the index itself.
+   Measured on the same scratch database with an open writer transaction: a new ingestion insert
+   completed in 1.8 ms while the concurrent drop waited, whereas a plain `DROP INDEX` queued an
+   ACCESS EXCLUSIVE lock and the same insert hit its 2 s statement timeout. Flyway 12.4.0's
+   PostgreSQL parser classifies `DROP INDEX CONCURRENTLY` as non-transactional, so this
+   single-statement migration runs outside a transaction without the "mixed" setting (V12).
+3. **Deployment gate (ruling X-16), as designed for two releases.** The procedure below was written
+   for R5.1a and R5.1b as separate releases. They ship in one release, so it applies only with a
+   reader-only build that does not exist (the "Reader first" follow-up below); the paths that apply
+   to this release follow it, and step 4's checks apply to every upgrade. Release B may be deployed
+   only when Release A or later runs
+   on every instance, in particular on every instance that consumes
+   `hookrelay.events.ingested.v1`. A consumer older than Release A rejects every version 2 message
+   as `MALFORMED` to the broker DLQ without requeue, so that event never fans out. Procedure:
+   1. Deploy Release A everywhere. Make sure no older image can start again: restart policies,
+      scaling and rollback targets must all point at Release A or later.
+   2. Confirm that every consumer on `hookrelay.events.ingested.v1` belongs to a Release A instance
+      (RabbitMQ management UI or `rabbitmqctl list_consumers`, matched to the running instances)
+      and that the DLQ receives no new rejections.
+   3. Deploy Release B. Its first instance runs V18.
+   4. Verify that rows written after the deploy carry version 2 (`SELECT payload->>'schemaVersion'
+      AS version, count(*) FROM outbox_messages WHERE created_at > :deployed_at GROUP BY 1`), that
+      `hookrelay.fanout.messages{outcome=rejected}` and the DLQ depth stay flat, and that
+      `hookrelay.outbox.backlog` drains.
+
+   Release A and Release B instances could run side by side during such a rollout: both
+   publishers send the stored payload unchanged, both consumers accept both shapes, and outbox rows
+   or queued messages of either shape drain in any order.
+
+   *Upgrading a running pre-Phase-5 fleet (CodeRabbit PR #32 architecture finding).* Phase 5 (PR
+   #32) ships the version 2 reader (R5.1a) and the version 2 writer (R5.1b) in one release, so a
+   build of it is a Release B build: it writes version 2 rows as soon as it serves ingestion
+   traffic. A running fleet older than R5.1a must therefore **not** be upgraded to it with a mixed
+   rolling deployment: an old consumer that receives a version 2 message rejects it as `MALFORMED`
+   without requeue, and so does an old instance brought back during a rollback. There is no
+   feature flag for the writer. The supported paths are:
+   - **Fresh install.** A new deployment has no older instance, row or message.
+   - **Stop, then start (the path for an existing fleet).** Stop the fan-out consumer of every
+     pre-Phase-5 instance (stop the instances, or set `hookrelay.fanout.enabled=false` and restart
+     them) before the first Phase 5 instance serves ingestion traffic, and keep every rollback target
+     at this release or later. The Phase 5 consumers accept the version 1 rows and queued messages
+     the old producers left behind. Old producers may keep running until they are replaced: their
+     version 1 rows are accepted, and only their consumers must be gone.
+   - **Reader first (hypothetical, R8.6 follow-up).** Deploy a reader-only build to every instance
+     first (steps 1 and 2 above), then this release. That would need a new build that carries
+     exactly this release's V1 to V17 bytes:
+     commit `e3e593d`, where R5.1a ended, has an earlier V17 (V17 was changed by remediation step
+     R5.R and by the PR #32 fixes), so a database it migrated fails this release's Flyway
+     validation. No such artifact exists today; building one is an R8.6 follow-up, needed only if a
+     zero-downtime upgrade of a live pre-Phase-5 fleet is ever required. No fleet is deployed yet.
+   - **Recovery.** If an old consumer rejected version 2 messages anyway, stop it, then return the
+     affected rows to the publisher with the README's re-publication procedure: retention rule R1
+     keeps every PUBLISHED outbox row whose event has no fan-out, and
+     `FanoutStore.findPublishedWithoutSnapshot` lists them per project. The broker DLQ is bounded
+     (10,000 messages, oldest dropped first), so the retained outbox rows, not the DLQ, are the
+     recovery source.
+4. **Rollback (rewritten after the CodeRabbit PR #32 review).**
+   - *Supported targets:* this release or a later one. There is no Release A artifact to roll back
+     to (decision 3), so no rollback stays inside Phase 5. Prefer fixing forward.
+   - *Back to `main` before Phase 5 (`b12a3c3`): unsafe while version 2 rows or messages exist.*
+     That build's binary runs on the V17 to V23 schema (its Flyway ignores the applied later
+     migrations as future ones, and its claim only loses the `idx_outbox_claimable` plan V18
+     dropped), but its consumer accepts only the five-field body: every version 2 row still in the
+     outbox or the queue is dead-lettered as `MALFORMED` and its event never fans out.
+   - *Emergency-only procedure, when fixing forward is impossible:* stop ingestion, so no new
+     version 2 row is written; let the Phase 5 consumers drain the outbox and the queue
+     (`hookrelay.outbox.backlog` at zero, queue depth zero, no new DLQ entries); only then switch to
+     the old build. Leftovers that an old consumer rejected anyway are recovered after rolling
+     forward again, by a Phase 5 consumer, from the retained rows: retention rule R1 keeps every
+     PUBLISHED outbox row whose event has no fan-out, `FanoutStore.findPublishedWithoutSnapshot`
+     lists them per project, and the README's re-publication procedure returns them to the
+     publisher. The broker DLQ is bounded (10,000 messages, oldest dropped first) and is not the
+     recovery source. The R8.6 runbook owns the exact procedure.
+
+**Consequences.**
+
+- Broker messages and DLQ entries no longer show the event type or data; an operator resolves them
+  from `events` by `projectId` and `eventId`. Payload data no longer passes through the broker.
+- An outbox payload is about 180 bytes whatever the event size, and outbox writes maintain one
+  index fewer.
+- The parser keeps accepting the five-field body (messages written by a pre-Phase-5 producer, for
+  example during a stop-then-start upgrade). Removing it needs a later release, once neither the outbox, the queue nor
+  the DLQ holds a version 1 message.
+
+**Verification (Release B).** `EventIngestionIntegrationTest`: the stored payload has exactly the
+four version 2 fields, `outboxId` is the row id and the event data is not copied.
+`FanoutIntegrationTest`: a backlog of 40 rows alternating the legacy and the version 2 body drains
+through the real publisher, RabbitMQ and the consumer into 40 fan-outs with no rejection and an
+empty DLQ; the tests that tamper with type, time or data build an explicit legacy body, and every
+other test consumes the producer's version 2 body, including the publisher-through-broker test.
+`SchemaUpgradeIntegrationTest`: V17 to V18 drops only `idx_outbox_claimable` and keeps the backlog;
+V4 to V18 has both batch indexes and no claim index; the Release A migration set (V1 to V17)
+validates and migrates nothing against a V18 database and reports V18 as `FUTURE_SUCCESS`. The plan
+tests in `OutboxStoreIntegrationTest` pass without the dropped index. Run against earlier builds,
+the new mixed-backlog and version 2 tests pass on Release A and fail on the build before it (20 of
+40 events fanned out, 21 `MALFORMED` rejections).
+
+### Addendum: retention, idempotency window and broker bounds (remediation step R5.2, 2026-12-01)
+
+**Status.** Accepted; the job ships disabled. Decision D-10 (purge PUBLISHED rows), rulings X-14
+and X-16; audit findings M-14, M-15 and M-26. Every numeric default below was approved by the
+maintainer as proposed on 2026-12-02 (section "Maintainer decisions" of the R5.4b addendum below).
+A backup (R8.5) must still exist before the job runs anywhere with customer data, because a deletion
+cannot be undone. ADR-013's amendment records what this changes for fan-out.
+
+**Context.** Nothing was ever deleted: PUBLISHED outbox rows, events, fan-out bodies, deliveries,
+cycles and attempts grew without bound, so did soft-deleted endpoints (with their signing-secret
+ciphertext) and subscriptions; an endpoint could have any number of subscriptions; the classic
+queue and its DLQ had no bound, while the default deployment publishes and does not consume. The
+Phase 3 plan had decided a 30-day retention without implementing it.
+
+**Decision.**
+
+1. **One job, six rules, in this order** (`RetentionJob`, `RetentionStore`, package
+   `com.hookrelay.retention`):
+
+   | Rule | Deletes | Selection (all ages against `statement_timestamp()`) | Index (V19) |
+   |---|---|---|---|
+   | R1 | PUBLISHED outbox rows | `status = 'PUBLISHED' AND published_at < now - outbox-published-age (24 h) AND EXISTS event_fanouts(project_id, aggregate_id)` | `idx_outbox_published_purge (published_at) WHERE status = 'PUBLISHED'` |
+   | R2 | events with replay-audit rows, attempts, cycles, deliveries, fan-out, outbox row | `created_at < now - event-retention (30 d)` and no block reason (below) | `idx_events_created_at (created_at)` |
+   | R3 | soft-deleted subscriptions | `deleted_at < now - deleted-row-age (30 d)` | `idx_subscriptions_deleted (deleted_at) WHERE deleted_at IS NOT NULL` |
+   | R4 | soft-deleted endpoints with their subscriptions and control row | `deleted_at < now - deleted-row-age` and no delivery and no `endpoint_audit_events` row references the endpoint | `idx_endpoints_deleted (deleted_at) WHERE deleted_at IS NOT NULL` |
+   | R5 | `endpoint_audit_events` | `created_at < now - audit-age (90 d)` | none (small table) |
+   | R6 | `delivery_replay_audit_events` | `created_at < now - audit-age` | none (small table) |
+
+   An event is kept, and its reason counted, when a delivery is `PENDING`, `RETRY_SCHEDULED` or
+   `IN_PROGRESS` (`active_deliveries`); when its outbox row is not PUBLISHED
+   (`unpublished_outbox`); when it has an outbox row but no fan-out (`missing_fanout`; an event
+   without an outbox row needs no proof); or when one of its deliveries has a replay-audit row
+   younger than `audit-age` (`young_replay_audit`). The last rule follows ruling X-14: the audit
+   foreign keys cascade from deliveries and cycles, so deleting such a delivery would delete audit
+   rows the plan keeps for 90 days. R1's fan-out predicate (ruling X-16) keeps the outbox row that
+   the consumer's identity check and `FanoutStore.findPublishedWithoutSnapshot` need until fan-out
+   is proven. R4 also respects the deleted-endpoint sweep (ADR-019), which reads `deleted_at` for 7
+   days: an endpoint with any delivery is kept, and `deleted-row-age` is at least 7 days.
+2. **Bounded, multi-instance batches.** Every batch is its own `REQUIRES_NEW`, READ COMMITTED
+   transaction with `SET LOCAL lock_timeout = '2s'` and `statement_timeout = '10s'` (and a 30 s
+   transaction timeout as backstop). The selection is `ORDER BY <age column> LIMIT :batch FOR
+   UPDATE SKIP LOCKED` through the rule's index, so two instances take disjoint batches and never
+   wait for each other's selections. A rule repeats while a batch came back full, or while R2's
+   delivery budget (below) left selected events for a later batch (CodeRabbit PR #32 M15), at most
+   `max-batches-per-run` (100) batches per rule and run, and stops when the thread is interrupted
+   (shutdown). R2 takes at most 50 events per transaction and only as many as keep the batch at
+   about `batch-size` deliveries (one event at least; an event has at most 1,000 deliveries).
+   Ages are compared with `statement_timestamp()`: like `clock_timestamp()` it is the database
+   clock, but it is stable within a statement and so can be an index condition (the rule of the
+   R3.3 addendum of ADR-017).
+3. **Explicit deletes in foreign-key order; cascades are a backstop.** R2 locks the deliveries of
+   the selected events in id order (`FOR UPDATE`, bounded by the lock timeout) before touching their
+   attempts and cycles, the canonical order of ADR-017, and re-checks under the lock both their
+   status and, in a new statement (so on a snapshot taken after the lock), whether any of them has
+   a replay-audit row younger than `audit-age`: an event with either is kept and counted as
+   race-blocked. The selection checked young audits on its own, earlier snapshot; a replay that
+   committed after it, whose delivery horizon expiry then made terminal again before the lock,
+   would otherwise pass the status re-check and lose its audit row with the event (ruling X-14,
+   CodeRabbit PR #32 X4). A replay that commits later waits for the delivery lock and then finds the
+   delivery gone. The re-check probes each locked delivery through an audit index (plan-tested);
+   then it deletes `delivery_replay_audit_events`, `delivery_attempts`, `delivery_cycles`,
+   `deliveries` (each restricted to terminal deliveries), `event_fanouts`, the PUBLISHED
+   `outbox_messages` row and `events`, all keyed by the selected `(project_id, event_id)` pairs. If
+   a delivery were still present, the events delete would fail on its foreign key and the whole
+   batch would roll back: the guards can only make a batch fail, never delete part of an event that
+   must stay. Concurrent writers cannot reopen such an event: fan-out needs the event row lock the
+   batch holds, replay refuses an event past the 30-day retention (ADR-020), and housekeeping,
+   cancellation and retargeting touch non-terminal deliveries only. R4 deletes the endpoint's
+   subscriptions (soft-deleted or not; an endpoint's deletion does not soft-delete them), its
+   control row and the row with its ciphertext. Each table's count goes to
+   `hookrelay.retention.deleted{table}`.
+4. **Planner fences, measured.** Written as plain `NOT EXISTS`, PostgreSQL 18.7 turned R2's tests
+   into anti-joins or hashed subplans that read every active delivery, every unpublished outbox row
+   or, with 40,000 replay-audit rows, every delivery (400,000 rows, 60 ms per batch, growing with
+   the table): it assumes every old event is probed, not the 50 the `LIMIT` reaches. The tests are
+   therefore one `CASE WHEN EXISTS (... OFFSET 0)` expression: `CASE` keeps them out of the join
+   tree, `OFFSET 0` keeps them from being hashed, and each is an index probe per candidate. The
+   same expression returns the block reason for the blocked sample. R4's two tests use the same
+   form. `RetentionPlanIntegrationTest` checks the R1, R2 and R4 plans in custom and generic mode
+   against 20,000 old events (5,000 blocked by young audits), a 5,000-row outbox backlog and
+   5,000 active deliveries: retention index in order, index probes only, no sequential scan or
+   hash over a large table.
+5. **Two foreign-key indexes (V19), measured.** Deleting an endpoints row fires the referential
+   checks of `deliveries.endpoint_id` (two foreign keys) and the cascade of
+   `endpoint_subscriptions.endpoint_id`; no index covered either column for all rows, so each was a
+   sequential scan. On scratch PostgreSQL 18.7 with 400,000 deliveries and 55,000 subscriptions,
+   deleting 50 unreferenced endpoints took 1,117 to 1,189 ms without indexes and 5.5 to 6.6 ms with
+   `idx_deliveries_endpoint` and `idx_subscriptions_endpoint (endpoint_id)`. They also serve R4's
+   "no delivery references the endpoint" probe. Every delivery insert maintains one more index;
+   the maintainer accepted that cost on 2026-12-02. `idx_deliveries_endpoint` is `(endpoint_id, status)`, not
+   `(endpoint_id)` (remediation step R5.R): with `endpoint_id` alone the planner moved endpoint
+   reconciliation (`RECONCILE_STALE_DESTINATIONS`, R4.2b) off `idx_deliveries_endpoint_active`
+   onto this index, which read every delivery of each changed endpoint and filtered out the
+   terminal ones, and `DeliveryHousekeepingPlanIntegrationTest` failed. With `status` as the second
+   key column the planner keeps `idx_deliveries_endpoint_active`, and a lookup of an endpoint's
+   non-terminal deliveries that does choose this index still reads only those rows through its
+   index condition. The foreign-key checks read the first column and cost the same with both
+   shapes (440,000 deliveries: 1.47 s without the index, 6.3 to 6.7 ms with either).
+6. **Blocked rows are counted, never deleted.** After the rules, two bounded samples look at the
+   oldest `batch-size` rows past their age: PUBLISHED outbox rows without a fan-out, and events
+   with their block reason. After a complete purge those rows are exactly the ones kept. The
+   counts go to `hookrelay.retention.blocked{reason}` once per run, so a persistent blocked row is
+   counted every run; R6.3 alerts on any increase and R8.6's runbook resolves it (republish,
+   reconcile, or drain the deliveries). A scan that must step over many blocked rows costs one
+   index probe per test and row and is bounded by the statement timeout.
+7. **Failures.** A rule that fails with a database error (`DataAccessException` or
+   `TransactionException`) is logged at WARN with the exception class and SQLSTATE only, never the
+   message (a PostgreSQL detail can contain row data), and the remaining rules and the samples
+   still run. Nothing else is caught. One INFO line per run lists the counts per table, reason and
+   rule and the failed rules; the timer `hookrelay.retention.run` measures the run. Meter names are
+   provisional (R6.1 owns the catalogue); every tag value is a closed set registered at startup.
+8. **Configuration and defaults.** `RetentionProperties` (`hookrelay.retention.*`, unknown keys
+   rejected) is bound and validated in every context by `RetentionConfiguration`, also when the job
+   is off; the job bean exists only with `enabled=true` (`RETENTION_ENABLED`, false in
+   `application.yml`, true in the local Compose stack). Invariants: `event-retention >= 30 d` (never
+   shorter than `DeliveryStore.EVENT_RETENTION`, the cap of every cycle deadline, so no event with
+   a deadline still ahead is deleted), `outbox-published-age >= 1 h`, `deleted-row-age >= 7 d`,
+   `audit-age > 0`, `1 <= batch-size <= 1000`, `1 <= max-batches-per-run <= 1000`, positive
+   `interval`. The SQL cutoffs use whole seconds, rounded up: a fractional age such as `1500ms`
+   keeps rows up to a second longer instead of deleting them, or treating an audit as old, before
+   the configured age (CodeRabbit PR #32 M14). `spring.task.scheduling.pool.size` is 5 (ADR-017 amendment); with the job enabled,
+   startup fails when the pool is below the loops the instance runs.
+9. **Idempotency window.** Deleting an event frees `uq_events_project_idempotency`. The published
+   contract (README, OpenAPI `Idempotency-Key`): an ingestion key is honoured for at least 30 days
+   after first acceptance, and becomes reusable only once the retention job has purged the event.
+   The job is disabled by default, runs every `interval`, and keeps an event a block reason holds,
+   so the event can outlive 30 days; until it is purged the same request still replays the
+   original event (or returns `409` for different content). After the purge the same request is a
+   new event (`202`, `Idempotent-Replayed: false`). (CodeRabbit PR #32 M4.) Protection beyond the retention period would need a tombstone ledger (not built).
+10. **Subscription cap.** `hookrelay.endpoints.max-subscriptions-per-endpoint` (default 100,
+    1 to 1000) is checked in `EndpointSubscriptionService.createOrUpdateSubscription` after the
+    endpoint row lock (`FOR UPDATE`, which every subscription create and delete of the endpoint
+    takes first) and after the idempotent-existing check; one more active subscription is
+    `SubscriptionCapacityException`, a `409` problem whose detail names only the limit.
+    Soft-deleted subscriptions do not count.
+11. **Broker bounds through policies, not queue arguments.** Queue arguments are immutable: adding
+    `x-max-length` to the declared `hookrelay.events.ingested.v1` would fail every existing broker's
+    declaration with `PRECONDITION_FAILED`. `config/rabbitmq/definitions.json` holds two policies:
+    `hookrelay-events` (`^hookrelay\.events\.ingested\.v1$`, `max-length` 100,000,
+    `overflow=reject-publish`) and `hookrelay-dlq` (`^hookrelay\.events\.ingested\.dlq$`,
+    `max-length` 10,000, `overflow=drop-head`, `message-ttl` 7 days). With publisher confirms the
+    publisher receives `basic.nack` for a rejected publish, records `negative_confirm` and backs off
+    (ADR-021 decision 3), so excess load stays in PostgreSQL, durable and visible in
+    `hookrelay.outbox.backlog`. There is no TTL on the main queue: expiring an accepted event is
+    data loss. The queue stays classic (D-13, one node; a quorum queue needs a new queue name and a
+    migration path, a pre-production decision). Delivery of the policies: Docker Compose runs the
+    one-shot `rabbitmq-definitions` service (the pinned RabbitMQ image's `rabbitmqadmin definitions
+    import` over the management API) and starts the backend only after it succeeded;
+    `scripts/verify-compose.py` applies the same policies with `rabbitmqctl set_policy`, asserts
+    them with `rabbitmqctl list_policies` and checks that both queues carry them; the beta host
+    applies the same file (R8.3); rollback is `rabbitmqctl clear_policy <name>`. Boot-time
+    `load_definitions` (the planned `config/rabbitmq/10-load-definitions.conf`) was tried and
+    rejected: with definitions configured RabbitMQ 4.4 logs "Will not seed default virtual host
+    and user: have definitions to load" and then refuses to boot ("Please create virtual host "/"
+    prior to importing definitions"); declaring the vhost would leave `RABBITMQ_DEFAULT_USER`
+    uncreated, and the user's password hash cannot be committed.
+12. **Publish-only instances are visible.** `PublishOnlyInstanceWarning` logs one WARN at startup
+    when `hookrelay.outbox.enabled=true` and `hookrelay.fanout.enabled=false`: unless another
+    instance consumes, the queue fills to its bound and accepted events wait in the outbox.
+    Refusing such an instance in production is R8.1.
+
+**Alternatives rejected.** Queue arguments (immutable, above). A quorum queue now (new queue and
+migration path; no benefit on one node). A TTL on the main queue (data loss). The planning
+document's 7-day outbox age instead of D-10's 24 hours: D-10 governs, the age is configurable, and
+the fan-out predicate makes 24 hours safe for both consumers of PUBLISHED rows. Cascade-driven
+deletion (`DELETE FROM events` alone): forbidden as authorization by the plan, and per-table
+counts are needed. An external scheduler (pg_cron, a Kubernetes CronJob): new infrastructure for a
+bounded in-process job. Cancelling active deliveries of old events: cycle deadlines are already
+capped at 30 days, so an event still active then is an incident (housekeeping is not running), not
+work for the purge.
+
+**Consequences and limits.**
+
+- With the job enabled, data past its age is gone for good, including from replay and the API;
+  backups must not outlive the published window (R8.5).
+- A deployment that publishes without any consumer never proves fan-out: R1 and R2 keep all its
+  rows and count them as `missing_fanout`, and the scans step over them (index probes, bounded by
+  the statement timeout). The WARN and the blocked counter make this visible.
+- A redelivered broker message whose outbox row was purged (more than 24 hours after its fan-out
+  committed) is acknowledged as a duplicate: before it rejects for an unknown identity, the
+  consumer checks that no outbox row with that ID exists in any project, that the named event has
+  a fan-out and that the event is older than the shortest `outbox-published-age` (1 h), so only an
+  ID retention can have purged is treated as completed work (ADR-013 R5.2 amendment).
+- `fanout_rejections` retention is rule R7 (added by R5.5: rows older than
+  `fanout-rejection-age`, 30 days, through `idx_fanout_rejections_time`); metric exposure is R6.1,
+  alerts R6.3, the "purge blocked" runbook R8.6.
+
+**Rollback.** Disable with `RETENTION_ENABLED=false` (no redeploy needed where the variable is
+mapped). V19 is additive; V20 and V21 drop artifacts no supported build uses. A previous build
+(R5.1b) validates against this schema: its Flyway reports V19 to V21 as future migrations
+(`SchemaUpgradeIntegrationTest`). Policies are removed with `rabbitmqctl clear_policy`; the
+subscription cap is raised with its property.
+
+**Rolling deployment (remediation step R5.R).** V19 builds its six indexes in one transaction and
+keeps each table's SHARE lock until it commits, so it follows PR #26's rule that no migration
+transaction may hold one table while it waits for another in an order the previous build reverses
+(review 2, issue 1). Its statements take the tables in the previous build's write order: `events`
+before `outbox_messages` (ingestion inserts the event, then its outbox row) and `endpoints` before
+`deliveries` (a URL change or a deletion). With `outbox_messages` first, an ingestion transaction
+that had inserted its event deadlocked with V19 (`40P01`, PostgreSQL 18.7);
+`SchemaUpgradeIntegrationTest` holds an ingestion and a URL-change transaction open across V19 and
+asserts that both sides commit. `CREATE INDEX IF NOT EXISTS` takes the table's SHARE lock even when
+the index exists, so after the out-of-band `CREATE INDEX CONCURRENTLY` procedure V19 still waits
+briefly for in-flight writes on each table, in that order. The other Phase 5 migrations lock at
+most one table that the previous build uses: V17 `outbox_messages`; V18 and V21 run `DROP INDEX
+CONCURRENTLY` on `outbox_messages` and `deliveries`; V20 takes `ACCESS EXCLUSIVE` on `projects`
+(bounded by its 5 s `lock_timeout`) and on `project_dispatch_controls`, which no build reads or
+writes; V22 creates a new table.
+
+**Verification.** `RetentionStoreIntegrationTest` (PostgreSQL): each rule's deletes and the rows it
+keeps, the four block reasons and their counters, PENDING and IN_FLIGHT outbox rows never deleted,
+the young replay audit kept and later purged, unreferenced endpoints gone with their ciphertext,
+2,800 eligible rows with batches of 100 stopping at 5 batches per rule (50 events per event batch),
+two jobs racing over 3,400 outbox rows, 400 events and 600 subscriptions with no error and every
+row deleted once, and a delivery row held
+by another session failing the event rule within its lock timeout (SQLSTATE `55P03` logged) while
+the later rules still run. `RetentionPlanIntegrationTest`: the plans above. `RetentionJobTest`
+(unit): stop rules, failure isolation, meters, SQLSTATE extraction. `RetentionPropertiesBindingTest`:
+every invariant, the packaged defaults (job off, scheduler pool 5 with the five loops listed) and
+the scheduler-thread rule. `RetentionHttpIntegrationTest`: a key reused after its event was purged
+is a new event over HTTP. `EndpointSubscriptionCapIntegrationTest`: the 409 problem with no row,
+one winner among four concurrent creates at 99, soft-deleted subscriptions not counted.
+`OutboxIntegrationTest`: without a policy three rows are all accepted (the red form of the test
+failed with "expected: 1 but was: 3"); with `max-length` 1 and `reject-publish` applied through
+`rabbitmqctl set_policy`, one row is PUBLISHED and two stay PENDING with `negative_confirm`; after
+`clear_policy` all three publish. `PublishOnlyInstanceWarningIntegrationTest`: the WARN.
+`SchemaUpgradeIntegrationTest`: V4 to V21 has the six indexes, V18 to V21 drops the table and the
+index and keeps the queue, and the R5.1b migration set accepts the V21 schema.
+
+### Addendum: adaptive cadence, unpublished age and failure log (remediation step R5.4b, 2026-12-02)
+
+**Status.** Accepted. Findings F1, F4 and F5 of the R5.4 capacity benchmarks
+([`docs/capacity/README.md`](capacity/README.md) section 8), implemented regression-first; the
+maintainer decisions of 2026-12-02 are recorded at the end of this addendum.
+
+**Context.** F1: decision 5 rested `poll-interval` (1 s) after every poll of at most
+`batch-size x max-batches-per-poll` (500) rows, so one instance drained at most about 490 rows per
+second (480.9 msg/s measured for 10,000 rows on the commit before this step) although the publisher
+reaches about 10,000 per second back to back; steady ingest above that rate grew the backlog without
+bound, and a 3-hour outage at 50 events/s took about 21.5 minutes to recover. F4:
+`oldest_pending_age_seconds` was `clock_timestamp() - min(available_at)` over PENDING rows, and every
+failed publish pushes `available_at` forward by its backoff, so during a broker outage the gauge fell
+back to the backoff (120 s after a 180 s outage, 0 when every row waits for its retry). F5: during an
+outage every poll released one batch with one WARN line per row (3,800 lines in the 3-minute drill,
+about 21 per second).
+
+**Decision.**
+
+1. **Adaptive round (F1).** `OutboxPublisher.scheduledPublish` runs one round: a poll, and then, while
+   the previous poll was saturated, the next poll at once instead of after `poll-interval`, at most
+   `hookrelay.outbox.max-immediate-polls` (default 4, 0 to 100) times. A poll is saturated when all
+   `max-batches-per-poll` batches came back full and every row was confirmed and marked: more due
+   rows are then almost certainly waiting. A poll that is not saturated (a short or empty batch, any
+   nack, return, confirm timeout, send failure or lost lease), that took `poll-interval` or longer
+   (the database or the broker is slow: resting then costs at most half the rate and relieves them),
+   that threw, or that was interrupted ends the round, and the scheduler's fixed delay applies. One
+   round therefore publishes at most `batch-size x max-batches-per-poll x (1 + max-immediate-polls)`
+   rows (2,500) and holds the outbox thread for at most about `1 + max-immediate-polls` polling
+   intervals, then rests. An idle, failing or slow publisher polls exactly as before. Every poll is
+   unchanged: its own claim transaction, sends and confirm waits outside any transaction, the fenced
+   batched mark, the at-least-once rules. `max-immediate-polls: 0` restores the fixed cadence
+   (rollback lever). Alternatives rejected: a dynamic `Trigger` (more machinery for the same
+   behaviour), polling while saturated without a cap (one instance could hold the broker and the
+   database at full duty cycle for the whole backlog), raising `batch-size` alone (the pause still
+   dominates whenever a poll is shorter than it).
+2. **Age of the oldest unpublished row (F4).** The backlog sample's age is now
+   `clock_timestamp() - min(created_at)` over rows that are not PUBLISHED (PENDING and IN_FLIGHT);
+   `created_at` never moves. V23 adds `idx_outbox_unpublished_created (created_at) WHERE status <>
+   'PUBLISHED'`, whose first entry is that minimum (one index probe whatever the backlog; without it
+   the minimum would read the whole unpublished set or the table with its PUBLISHED history). The
+   gauge is renamed from `hookrelay.outbox.oldest_pending_age_seconds` to
+   `hookrelay.outbox.oldest_unpublished_age_seconds` (maintainer decision of 2026-12-02: its
+   meaning changed and nothing consumed it yet), matching `BacklogSample`'s field
+   `oldestUnpublishedAgeSeconds`. V23 is a plain transactional `CREATE INDEX IF NOT EXISTS` like
+   V17: a `CREATE INDEX CONCURRENTLY` migration deadlocked with Flyway's own open transaction (its
+   PostgreSQL advisory lock), reproduced on PostgreSQL 18.7; the V23 header gives the out-of-band
+   concurrent procedure for a populated table.
+3. **Throttled failure log (F5).** Every row that is not published still increments
+   `hookrelay.outbox.publish_failures{reason}`. Its log line is a WARN for the first row of each
+   reason in a minute and DEBUG for the others, through `com.hookrelay.common.LogThrottle` (moved
+   from the delivery package, where PR #26 introduced it for lease-budget hand-backs). Each line ends
+   with `sameReasonNotLoggedAtWarn=<n>`: on a WARN line the exact number of rows of that reason
+   logged at DEBUG since the previous WARN line (the throttle counts under one lock, so no row is
+   counted twice or lost), 0 on a DEBUG line. A broker outage therefore logs at most one WARN line per
+   reason per minute instead of one per row. The ERROR when a release fails and the INFO and WARN
+   lines of lease recovery are unchanged.
+
+**Consequences.**
+
+- One instance drains about 2,400 rows per second on the laptop of the capacity document (10,000
+  rows in 4.1 s, 100,000 in 52 s on the production cadence; channel churn about 80 to 100 channels
+  per second during a drain), and steady ingest up to that rate keeps the backlog bounded. In the
+  shortened B5 drill (50 events/s, broker stopped 180 s) the backlog of about 9,000 rows was back
+  at its steady state within 10 s of the broker start, against 28 s on the parent commit, which
+  bounds the recovery from a 3-hour outage by about 10 minutes (target 20; parent about 23).
+- Decision 5's "one poll drains up to 500 rows" and the consequence "during an outage every poll
+  claims, fails and releases one batch (at most `batch-size` WARN lines per poll)" are superseded:
+  during an outage each poll still claims and releases one batch, but logs at most one WARN line per
+  reason per minute.
+- The age gauge keeps growing during an outage and is the signal R6.3 alerts on; it is 0 when every
+  row is published. In the drill it read 180 s at the end of the 180 s outage, where the
+  `available_at` age reached 120 s; the publisher logged 3 WARN lines instead of 4,500.
+
+**Verification.** `OutboxPublisherTest` (unit, controlled clock): three saturated polls run in one
+round and a fourth that finds nothing ends it (parent: one poll, red); the round ends at the cap, on a
+short batch, on one nacked row and on a poll that took the poll interval; `max-immediate-polls: 0`
+polls once; one WARN per reason per minute with the exact held-back count (75 failures: two WARN
+lines, the second reporting 49; parent: 25 WARN lines for 25 rows, red), one WARN per reason when two
+reasons fail in one batch. `OutboxIntegrationTest` (PostgreSQL and RabbitMQ): one scheduled round
+publishes 1,200 rows in 48 batches (parent: 500, red); the shared RabbitMQ container is paused while
+25 rows ten minutes old fail with `send_failed` (handshake timeout): the age gauge reads at least 600 s
+(parent: 0, red), one WARN line for the 25 rows, every failure counted; after the broker resumes the
+rows publish and the age is 0. `OutboxStoreIntegrationTest`: the age is that of the oldest unpublished
+row by creation, excluding PUBLISHED rows (parent: 10 s, red), also when every row waits for its retry
+(parent: 0, red), and the sample's age is one `Actual Rows: 1` probe of `idx_outbox_unpublished_created`
+at 50,000 PENDING and 50,000 PUBLISHED rows in custom and generic plans. `SchemaUpgradeIntegrationTest`:
+V22 to V23 with an open ingestion write of the previous build (both commit, index valid and partial).
+
+**Maintainer decisions (2026-12-02), recorded here.**
+
+- Every PROPOSED default and target of Phase 5 is approved as proposed: retention (events,
+  deliveries and attempts 30 days; published outbox rows 24 hours; soft-deleted rows 30 days; audits 90
+  days; batch 500, interval 10 minutes, at most 100 batches per run and rule, initial delay 2
+  minutes), outbox `batch-size` 25, `max-batches-per-poll` 20, `metrics-sample-interval` 10 s, auth
+  `last-used-sampling-seconds` 60, fan-out `contention-max-redeliveries` 10,
+  `fanout-rejection-age` 30 days, numbers beyond 1,000 digits refused with `400`, the R3.4 connection
+  budget (pool 24, Tomcat 48, connection timeout 2,000 ms, web floor 4, worker reserve
+  `min(workers, 8)`), the queue and DLQ bounds, and the R5.4 capacity targets, which are measured on the
+  reference environment: the GitHub-hosted ubuntu-24.04 runner of the nightly bench job. Laptop results
+  stay non-reference. The defaults introduced by R5.4b itself (`max-immediate-polls` 4,
+  `min-claim-interval` 25 ms) implement decisions F1 and F2 that the maintainer ordered; their values
+  are recorded with their measurements in the capacity document.
+- R5.1a: one channel per batch (measured 19.6 channels per second on the old production cadence, about
+  80 to 100 during an R5.4b drain, about 380 back to back at batch 25) is accepted; `publish_attempts`
+  stays uncapped during long broker outages.
+- R5.1b: V18's `DROP INDEX CONCURRENTLY` is accepted, the Release A before Release B deployment gate
+  stays procedural (R8.6 runbook), and the version 1 parser is kept until a later release proves that
+  the outbox, the queue and the DLQ hold no version 1 message.
+- R5.2: the two foreign-key indexes of V19, dropping `project_dispatch_controls` (V20) and
+  `idx_deliveries_due_global` (V21) now, the one-shot `rabbitmq-definitions` Compose service, retention
+  enabled in local Compose and disabled in tests, and `hookrelay.retention.blocked` as a counter are
+  accepted.
+- R5.3: the sampling rollback lever (`last-used-sampling-seconds: 1`, or the previous binary) is
+  accepted as documented. R5.5: see the approval paragraph of ADR-013's R5.5 amendment.
+- Benchmark results are committed as a compact summary per recording under `docs/capacity/results/`;
+  the full per-benchmark JSON is the nightly job's 90-day artifact.
+
+**Maintainer decisions on the R5.4b review (2026-12-02), recorded here.**
+
+- B4 one-engine target: stated against the workload's admission ceiling, `>= 90 %` of `projects x
+  rate-per-project-per-second` (180 deliveries/s for B4's 10 projects at 20/s); the two-engine target
+  is `>= 200` deliveries/s. A target equal to the ceiling cannot be met by any dispatcher, and raising
+  the per-project start rate to pass a benchmark would weaken tenant fairness.
+- The R5.4b defaults are approved: `hookrelay.outbox.max-immediate-polls` 4 (0 restores the fixed
+  cadence), `hookrelay.delivery.dispatcher.min-claim-interval` 25 ms (equal to `polling-interval`
+  turns the completion trigger off) and the claim's candidate over-selection of four times the
+  fleet's widest claim (64 by default). Fleets of more than four instances claiming at the same
+  moment are revisited with the beta topology (ADR-024, remediation step R8.3).
+- B5: the 180 s drill and its extrapolation (at most 10 minutes against the 20-minute target) are
+  accepted as Phase 5 evidence. The full 3-hour outage drill belongs to the staging game day
+  (remediation step R9.2), where bloat, memory and broker overflow at that backlog can be observed.
+- R8.6 runbook follow-ups recorded by the PR #32 review fixes: (1) the pre-Phase-5 fleet upgrade
+  (stop the old consumers before Phase 5 serves traffic, or a reader-only Release A build with this
+  release's V1 to V17 bytes first; section "Release B", step 3); (2) V17, V19 and V23 start with
+  `SET LOCAL lock_timeout = '5s'`: a migration that waits longer than that behind a writer fails
+  with SQLSTATE `55P03`, rolls back completely (no index, no history row, every lock released) and
+  startup stops; the runbook step is to find the blocking transaction (`pg_stat_activity`,
+  `pg_blocking_pids`), let it end and retry the deployment. `SchemaUpgradeIntegrationTest` proves
+  the timeout, the complete rollback and the retry for all three migrations.
+- V23's plain transactional `CREATE INDEX` is accepted: retention keeps `outbox_messages` small, so
+  the SHARE lock lasts milliseconds. For a populated table the R8.6 runbook builds the index out of
+  band with `CREATE INDEX CONCURRENTLY` and an `indisvalid` check first. R8.6 also evaluates
+  `spring.flyway.postgresql.transactional-lock: false` (session-level advisory lock, present in
+  Spring Boot 4.1.2), which would let a non-transactional migration build an index concurrently; it
+  changes the lock of every migration, so it is a separate decision.
+- The age gauge is renamed now to `hookrelay.outbox.oldest_unpublished_age_seconds`: its meaning
+  changed in R5.4b and nothing consumed it yet, so renaming later would break R6.3's alerts.
+- `.env.example` is corrected in place (the retention ages are approved); append-only applies to
+  applied Flyway migrations, not to configuration examples.

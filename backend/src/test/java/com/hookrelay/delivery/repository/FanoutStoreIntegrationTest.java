@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.hookrelay.delivery.domain.DeliveryPolicy;
+import com.hookrelay.delivery.domain.FanoutRejection;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -16,6 +17,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -168,6 +170,68 @@ class FanoutStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
                 Integer.class,
                 project))
         .isEqualTo(2);
+  }
+
+  // ==================== REJECTION RECORD TESTS (R5.5) ====================
+
+  @Test
+  void
+      givenCallerTransactionRolledBack_whenRecordRejection_thenRecordCommittedInItsOwnTransaction() {
+    // Given
+    FanoutRejection rejection =
+        new FanoutRejection(
+            project,
+            UUID.randomUUID(),
+            event,
+            "outbox-message-1",
+            FanoutRejection.Reason.INVARIANT_FAILURE,
+            IllegalStateException.class.getName(),
+            42,
+            true,
+            "host-1");
+
+    // When: the caller's transaction rolls back after the record was written
+    UUID id =
+        tx.execute(status -> {
+          UUID recorded = fanouts.recordRejection(rejection);
+          status.setRollbackOnly();
+          return recorded;
+        });
+
+    // Then: REQUIRES_NEW committed the record independently
+    assertThat(
+            jdbc.queryForMap(
+                """
+                SELECT project_id, event_id, message_id, reason, detail, body_bytes, redelivered,
+                  consumer_instance, rejected_at IS NOT NULL AS stamped
+                FROM fanout_rejections WHERE id = ?
+                """,
+                id))
+        .containsEntry("project_id", project)
+        .containsEntry("event_id", event)
+        .containsEntry("message_id", "outbox-message-1")
+        .containsEntry("reason", "INVARIANT_FAILURE")
+        .containsEntry("detail", "java.lang.IllegalStateException")
+        .containsEntry("body_bytes", 42)
+        .containsEntry("redelivered", true)
+        .containsEntry("consumer_instance", "host-1")
+        .containsEntry("stamped", true);
+  }
+
+  @ParameterizedTest(name = "{displayName} [{0}]")
+  @EnumSource(FanoutRejection.Reason.class)
+  void givenEveryRejectionReason_whenRecordRejection_thenAcceptedByTheSchema(
+      FanoutRejection.Reason reason) {
+    // When
+    UUID id =
+        fanouts.recordRejection(
+            new FanoutRejection(null, null, null, null, reason, null, 0, false, "host-1"));
+
+    // Then: the V22 CHECK admits every reason the consumer can write
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT reason FROM fanout_rejections WHERE id = ?", String.class, id))
+        .isEqualTo(reason.name());
   }
 
   // ==================== HELPERS ====================

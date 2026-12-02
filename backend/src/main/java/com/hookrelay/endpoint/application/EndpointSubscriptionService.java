@@ -19,19 +19,29 @@ public class EndpointSubscriptionService {
 
   private final WebhookEndpointRepository endpointRepository;
   private final EndpointSubscriptionRepository subscriptionRepository;
+  private final int maxSubscriptionsPerEndpoint;
 
   public EndpointSubscriptionService(
       WebhookEndpointRepository endpointRepository,
-      EndpointSubscriptionRepository subscriptionRepository) {
+      EndpointSubscriptionRepository subscriptionRepository,
+      EndpointProperties properties) {
     this.endpointRepository = endpointRepository;
     this.subscriptionRepository = subscriptionRepository;
+    this.maxSubscriptionsPerEndpoint = properties.maxSubscriptionsPerEndpoint();
   }
 
   /**
    * Creates or idempotently returns an existing subscription for the given endpoint and event type.
    * All operations are scoped to the authenticated project.
    *
+   * <p>A new subscription is refused when the endpoint already has {@code
+   * hookrelay.endpoints.max-subscriptions-per-endpoint} active ones (audit M-26); soft-deleted
+   * subscriptions do not count, and an existing one is still returned at the limit. The count runs
+   * after the endpoint row is locked {@code FOR UPDATE}, which every subscription create and delete
+   * of the endpoint takes first, so concurrent creates cannot both pass it.
+   *
    * @return the subscription and a flag indicating whether it was newly created
+   * @throws SubscriptionCapacityException when the endpoint is at its subscription limit
    */
   @Transactional
   public SubscriptionResult createOrUpdateSubscription(
@@ -53,6 +63,10 @@ public class EndpointSubscriptionService {
             .orElse(null);
     if (existing != null) {
       return new SubscriptionResult(toResponse(existing), false);
+    }
+    if (subscriptionRepository.countByEndpointIdAndProject(endpointId, projectId)
+        >= maxSubscriptionsPerEndpoint) {
+      throw new SubscriptionCapacityException(maxSubscriptionsPerEndpoint);
     }
 
     EndpointSubscription subscription =

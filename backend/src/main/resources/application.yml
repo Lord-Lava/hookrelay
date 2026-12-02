@@ -7,13 +7,15 @@ spring:
     password: ${SPRING_DATASOURCE_PASSWORD}
     hikari:
       # Connection budget (audit M-32; ConnectionBudgetValidator fails startup when it is not met).
-      # Starting values for the private beta, revisited by the R5.4 benchmark; not tuned.
+      # Approved by the maintainer on 2026-12-02 after the R5.4 benchmark (no 503 up to 1,000
+      # events/s); R5.4b's adaptive outbox round and completion-triggered claims still hold at most
+      # one connection per scheduler thread, so the budget is unchanged.
       #   component           threads                                   connections reserved
-      #   scheduler loops     spring.task.scheduling.pool.size (4)      4, one each
+      #   scheduler loops     spring.task.scheduling.pool.size (5)      5, one each
       #   fan-out listeners   hookrelay.fanout.concurrency (2)          2 (0 when fan-out is off)
       #   delivery workers    dispatcher.max-concurrent-claims (16)     min(workers, 8) (0 when off)
       #   HTTP requests       server.tomcat.threads.max (48)            web floor 4, then the rest
-      # maximum-pool-size >= 4 + 2 + 8 + 4 = 18 with every component on; 24 leaves 6 more for HTTP.
+      # maximum-pool-size >= 5 + 2 + 8 + 4 = 19 with every component on; 24 leaves 5 more for HTTP.
       maximum-pool-size: ${DB_POOL_MAX_SIZE:24}
       minimum-idle: ${DB_POOL_MIN_IDLE:2}
       # Longest wait for a pooled connection, in milliseconds (Hikari minimum 250). When it expires
@@ -40,6 +42,13 @@ spring:
       enabled: true
   jackson:
     default-property-inclusion: non_null
+    deserialization:
+      # Read JSON floating-point numbers as BigDecimal, also into JsonNode trees (Jackson 3.1.7
+      # falls back to this feature when JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS is not set):
+      # event data keeps every digit the client sent, end to end (remediation step R5.5, audit
+      # M-19). Changes the idempotency fingerprint of some float literals; see README "Numbers in
+      # event data". Do not enable trailing-zero stripping or plain BigDecimal writing.
+      use-big-decimal-for-floats: true
   lifecycle:
     # Graceful-shutdown budget per lifecycle phase. The web server and the delivery dispatcher
     # drain in the same phase; the dispatcher waits for in-flight attempts up to this value
@@ -48,11 +57,17 @@ spring:
   task:
     scheduling:
       pool:
-        # One thread per scheduled loop (outbox publisher, dispatcher poll, lease recovery,
-        # horizon expiry), so a slow loop never delays another. Endpoint reconciliation runs
-        # inside the lease-recovery loop, not on a thread of its own. With the dispatcher enabled,
-        # startup fails below 4.
-        size: 4
+        # One thread per scheduled loop, so a slow loop never delays another. The five loops:
+        #   1. outbox            OutboxPublisher.scheduledPublish
+        #   2. dispatch          DeliveryDispatcher.dispatchRound (a claim, then a wait of at
+        #                        most one polling interval for a finished attempt)
+        #   3. lease recovery    DeliveryDispatcher.recoverExpiredLeases (endpoint reconciliation
+        #                        and the deleted-endpoint sweep run inside this loop)
+        #   4. horizon expiry    DeliveryDispatcher.expireHorizon
+        #   5. retention         RetentionJob.scheduledRun
+        # Startup fails when the pool is below the loops this instance runs: 4 with the
+        # dispatcher enabled, plus 1 with hookrelay.retention.enabled=true.
+        size: 5
       thread-name-prefix: hookrelay-sched-
       shutdown:
         # Let a loop finish its current statement at shutdown instead of interrupting it.
@@ -96,6 +111,56 @@ hookrelay:
     accept-events-from: ${FANOUT_ACCEPT_EVENTS_FROM:}
     concurrency: ${FANOUT_CONCURRENCY:2}
     prefetch: ${FANOUT_PREFETCH:10}
+    # FanoutProperties (remediation step R5.5); the value is the record default (approved). A
+    # message whose fan-out failed on database contention (lock or statement timeout, deadlock) is
+    # requeued without pausing the consumer, at most this many times per instance (1 to 100);
+    # the next contention failure rejects it to the DLQ with a CONTENTION_EXHAUSTED record.
+    contention-max-redeliveries: 10
+  endpoints:
+    # EndpointProperties; the value below is the record default (approved, audit M-26). Most active
+    # subscriptions one endpoint may have (1 to 1000); one more is refused with 409. Soft-deleted
+    # subscriptions do not count. An unknown key under hookrelay.endpoints fails startup.
+    max-subscriptions-per-endpoint: 100
+  retention:
+    # RetentionProperties (ADR-021 addendum, ADR-013 amendment); the values below are the record
+    # defaults, approved by the maintainer on 2026-12-02. Take a backup (R8.5) before the job runs
+    # anywhere with customer data; deletion is irreversible. An invalid value
+    # or an unknown key under hookrelay.retention fails startup, also when the job is disabled.
+    # Off by default. When on, several instances may run it at once (FOR UPDATE SKIP LOCKED).
+    enabled: ${RETENTION_ENABLED:false}
+    # Pause between the end of one run and the start of the next, and the first run's delay.
+    interval: 10m
+    initial-delay: 2m
+    # Rows one selection statement handles (1 to 1000); the event rule takes at most 50 events
+    # (and about batch-size deliveries) per transaction. Each batch is its own transaction with
+    # lock_timeout 2s and statement_timeout 10s.
+    batch-size: 500
+    # Most batches each rule runs per run (1 to 1000); a rule stops earlier at a short batch.
+    max-batches-per-run: 100
+    # Events older than this are deleted with their deliveries, cycles, attempts, fan-out body and
+    # outbox row, unless a delivery is still active, the outbox row is unpublished, fan-out is not
+    # proven or a replay-audit row is younger than audit-age. At least 30d (the cycle-deadline
+    # cap). The ingestion Idempotency-Key is honoured at least this long (until the event is purged).
+    event-retention: 30d
+    # PUBLISHED outbox rows older than this are deleted once their event has a fan-out (D-10). At
+    # least 1h.
+    outbox-published-age: 24h
+    # Soft-deleted subscriptions, and soft-deleted endpoints that no delivery or audit row
+    # references, older than this are deleted (with the endpoint's signing-secret ciphertext). At
+    # least 7d, the deleted-endpoint sweep window.
+    deleted-row-age: 30d
+    # endpoint_audit_events and delivery_replay_audit_events older than this are deleted.
+    audit-age: 90d
+    # fanout_rejections rows (durable records of notifications fan-out rejected to the broker DLQ,
+    # remediation step R5.5) older than this are deleted. Positive.
+    fanout-rejection-age: 30d
+  auth:
+    # ApiKeyAuthService (remediation step R5.3, audit M-13); 60 is also the in-code default
+    # (approved after the R5.4 benchmark). api_keys.last_used_at is rewritten only when it is unset or
+    # older than this many seconds, so it means "last seen, to within this window" and each key's
+    # row gets at most one new version per window. Revocation is still checked on every request.
+    # 1 to 3600; another value fails startup. Set 1 to approximate the old per-request write.
+    last-used-sampling-seconds: 60
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}
@@ -108,14 +173,38 @@ hookrelay:
     requests: 10
     window-seconds: 60
   outbox:
+    # OutboxProperties (ADR-021); the values below are the record defaults. An invalid value or an
+    # unknown key under hookrelay.outbox fails startup, also when the publisher is disabled.
     enabled: true
     # Scheduled publisher polling. Disable only in tests that invoke the publisher directly.
     scheduling-enabled: true
+    # Pause between two scheduled rounds, in milliseconds. One poll publishes batch after batch
+    # without pausing while every batch comes back full, at most max-batches-per-poll batches.
     poll-interval: 1000
+    # Rows one claim leases and one batch publishes on one channel (1 to 500).
     batch-size: 25
+    # Most batches per poll (1 to 100); a poll handles at most batch-size x max-batches-per-poll
+    # rows (500 here). A poll also stops after a batch that published nothing or failed to send.
+    max-batches-per-poll: 20
+    # Adaptive cadence (remediation step R5.4b, finding F1): after a saturated poll (every one of
+    # the max-batches-per-poll batches full and published without a failure) the next poll starts
+    # at once instead of after poll-interval, at most this many times in a row (0 to 100); a poll
+    # that is not saturated, or that took poll-interval or longer, ends the round. A round
+    # publishes at most batch-size x max-batches-per-poll x (1 + max-immediate-polls) rows (2,500
+    # here) before it pauses. 0 restores one poll per poll-interval.
+    max-immediate-polls: 4
+    # Lease of a claimed row (at most 3600); must exceed confirm-timeout-seconds + 5 so a batch
+    # always ends within its lease. Rows of a crashed publisher are reclaimed after it expires.
     lease-seconds: 30
+    # The one deadline a batch waits for all of its publisher confirms (1 to 300 s).
     confirm-timeout-seconds: 5
+    # Cap of the exponential retry delay after a failed publish (1 to 3600 s).
     max-publish-backoff-seconds: 60
+    # Least time between two samples of the hookrelay.outbox.backlog and
+    # hookrelay.outbox.oldest_unpublished_age_seconds gauges, taken at the end of a poll. The age is
+    # measured from created_at of the oldest unpublished row, so it keeps growing during a broker
+    # outage (finding F4).
+    metrics-sample-interval: 10s
   delivery:
     dispatcher:
       # DeliveryDispatcherProperties; the values below are the record defaults.
@@ -126,8 +215,18 @@ hookrelay:
       # Lease owner written to claimed rows ([A-Za-z0-9._:-]{1,80}); blank means
       # <hostname>-<pid>. Set it to a stable, unique name per instance where possible.
       instance-id: ""
-      # Delay between two polls for due deliveries.
+      # Longest pause between two claims: the cadence while no attempt finishes (idle, or every
+      # worker busy on a slow endpoint), and how due work that no finished attempt announces is
+      # found. A project held back by its start rate shortens the pause to the moment it may start
+      # again.
       polling-interval: 250ms
+      # min-claim-interval (deliberately not set here): shortest pause between two claims
+      # (remediation step R5.4b, finding F2). A worker that finishes an attempt ends the pause
+      # early, but not before this much time has passed, so the completions of that time coalesce
+      # into one claim of every free worker. When omitted it defaults to 25 ms, or to
+      # polling-interval when that is shorter, so a shorter polling interval keeps working; an
+      # explicit value must be positive and at most polling-interval (startup fails otherwise),
+      # and equal to it turns the completion trigger off.
       # Delivery worker threads (delivery-worker-N): the most attempts this instance runs at
       # once. The poller claims only as many rows as there are free workers (maximum 1000).
       max-concurrent-claims: 16

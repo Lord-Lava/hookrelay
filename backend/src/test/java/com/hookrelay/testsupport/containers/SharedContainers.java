@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 import org.testcontainers.containers.Container.ExecResult;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * One PostgreSQL and one RabbitMQ container per test JVM, with per-context isolation.
@@ -102,7 +104,55 @@ public final class SharedContainers {
     return name;
   }
 
-  private static void rabbitmqctl(RabbitMQContainer broker, String... arguments) {
+  /**
+   * Applies a RabbitMQ policy to the queues of {@code vhost} whose names match {@code pattern}, as
+   * {@code rabbitmqctl set_policy} does on a deployed broker (config/rabbitmq/definitions.json).
+   * Testcontainers' {@link RabbitMQContainer} has no policy builder.
+   *
+   * @param definitionJson the policy definition as JSON, for example {@code {"max-length":1}}
+   */
+  public static void setQueuePolicy(
+      String vhost, String name, String pattern, String definitionJson) {
+    rabbitmqctl(
+        rabbitmq(),
+        "set_policy",
+        "-p",
+        vhost,
+        "--apply-to",
+        "queues",
+        "--priority",
+        "0",
+        name,
+        pattern,
+        definitionJson);
+  }
+
+  /** Removes the policy {@code name} of {@code vhost} ({@code rabbitmqctl clear_policy}). */
+  public static void clearPolicy(String vhost, String name) {
+    rabbitmqctl(rabbitmq(), "clear_policy", "-p", vhost, name);
+  }
+
+  /**
+   * The name of the policy the broker applies to {@code queue} in {@code vhost} at this moment, or
+   * an empty string when none applies. A policy change reaches a queue asynchronously; callers
+   * poll.
+   *
+   * @throws IllegalStateException when the queue does not exist
+   */
+  public static String queuePolicy(String vhost, String queue) {
+    String json =
+        rabbitmqctl(
+            rabbitmq(), "list_queues", "-p", vhost, "name", "policy", "--formatter", "json");
+    for (JsonNode row : JsonMapper.builder().build().readTree(json)) {
+      if (queue.equals(row.path("name").asString())) {
+        JsonNode policy = row.path("policy");
+        return policy.isString() ? policy.asString() : "";
+      }
+    }
+    throw new IllegalStateException("No queue " + queue + " in virtual host " + vhost);
+  }
+
+  private static String rabbitmqctl(RabbitMQContainer broker, String... arguments) {
     List<String> command = new ArrayList<>();
     command.add("rabbitmqctl");
     command.addAll(List.of(arguments));
@@ -125,6 +175,7 @@ public final class SharedContainers {
               + result.getStdout()
               + result.getStderr());
     }
+    return result.getStdout();
   }
 
   private static String uniqueName(String prefix) {

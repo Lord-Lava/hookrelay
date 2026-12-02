@@ -1,0 +1,31 @@
+# Capacity-benchmark overlay for docker-compose.yml (remediation step R5.4, docs/capacity/README.md).
+# Only for a disposable stack under its own project name, never with real data. From the
+# repository root:
+#   docker compose -p hookrelay-bench -f docker-compose.yml -f scripts/bench/compose.bench.yml \
+#     up -d --build --wait
+#   ...
+#   docker compose -p hookrelay-bench -f docker-compose.yml -f scripts/bench/compose.bench.yml \
+#     down --volumes
+# Differences from the local stack, each for measurement:
+# - Fan-out is on, so an accepted event goes through the outbox, RabbitMQ and fan-out. No endpoint
+#   is registered, so fan-out records zero recipients and nothing is delivered.
+# - The project request limit is raised. The default 1,000 requests per 60 s window (about 17/s)
+#   would turn a 100/s run into a measurement of the limiter. The limiter's UPSERT still runs on
+#   every request.
+# - The retention job is off, so it cannot run in the middle of a measurement.
+# - The connection-budget and auth-sampling settings are passed through with their application.yml
+#   defaults, so a run can vary them (R3.4, R5.3) without editing a file.
+# - HOOKRELAY_BENCH_IMAGE names the image; without --build an existing image of that name is used.
+services:
+  backend:
+    image: ${HOOKRELAY_BENCH_IMAGE:-hookrelay-backend:bench}
+    environment:
+      FANOUT_ENABLED: "true"
+      FANOUT_ROLLOUT_REVIEWED: "true"
+      FANOUT_ACCEPT_EVENTS_FROM: "2000-01-01T00:00:00Z"
+      PROJECT_REQUESTS_PER_WINDOW: ${BENCH_PROJECT_REQUESTS_PER_WINDOW:-1000000}
+      RETENTION_ENABLED: "false"
+      DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-24}
+      DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-2000}
+      HTTP_MAX_THREADS: ${HTTP_MAX_THREADS:-48}
+      HOOKRELAY_AUTH_LAST_USED_SAMPLING_SECONDS: ${BENCH_AUTH_LAST_USED_SAMPLING_SECONDS:-60}

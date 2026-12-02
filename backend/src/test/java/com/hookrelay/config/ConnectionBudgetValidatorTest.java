@@ -195,12 +195,17 @@ class ConnectionBudgetValidatorTest {
 
   private static FanoutProperties fanout(boolean enabled, int concurrency) {
     return new FanoutProperties(
-        enabled, enabled, enabled ? Instant.parse("2000-01-01T00:00:00Z") : null, concurrency, 10);
+        enabled,
+        enabled,
+        enabled ? Instant.parse("2000-01-01T00:00:00Z") : null,
+        concurrency,
+        10,
+        null);
   }
 
   private static DeliveryDispatcherProperties dispatcher(boolean enabled, int workers) {
     return new DeliveryDispatcherProperties(
-        enabled, null, workers, null, null, 0, 0, "test-instance", 0, 0);
+        enabled, null, workers, null, null, 0, 0, "test-instance", 0, 0, null);
   }
 
   private static TomcatServerProperties tomcat(int maxThreads) {

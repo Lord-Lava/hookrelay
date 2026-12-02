@@ -34,9 +34,9 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - `POST /v1/events` with payload validation and idempotency
 - Endpoint management: create/list/get/update/enable/disable, event-type subscriptions, and one-time signing-secret creation/rotation (`POST /v1/endpoints`, `GET /v1/endpoints`, `GET|PATCH|DELETE /v1/endpoints/{id}`, `POST /v1/endpoints/{id}/{enable|disable|rotate-secret}`, `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}`)
 - Manual replay of a dead-lettered delivery in a new audited cycle (`POST /v1/deliveries/{id}/replay`, ADR-020)
-- Transactional outbox with PostgreSQL row locking, one-at-a-time leases, persistent JSON AMQP messages, publisher confirms, and retry scheduling
+- Transactional outbox with index-ordered batch claims (`FOR UPDATE SKIP LOCKED`), expiring leases, persistent JSON AMQP messages, one confirm deadline per batch, fenced batched marking, bounded failure reasons, retry scheduling and backlog gauges (ADR-021)
 - Phase 3 Steps 1–2: delivery persistence and opt-in RabbitMQ fan-out with transactional subscription snapshots, duplicate handling and acknowledgement after commit (no dispatcher or outbound HTTP yet)
-- Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY` and timing settings in which an attempt ends before its lease, otherwise startup fails. Attempts run on a bounded worker pool (16 threads by default) with a total deadline of 10 s per attempt, each scheduled loop has its own thread, and shutdown drains in-flight attempts (ADR-017, [delivery engine section 7](docs/PHASE_3_DELIVERY_ENGINE.md))
+- Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY` and timing settings in which an attempt ends before its lease, otherwise startup fails. Attempts run on a bounded worker pool (16 threads by default) with a total deadline of 10 s per attempt, a finished attempt, or a project's start-rate window freeing up, starts the next claim at once instead of after the 250 ms polling interval (claims stay at least `min-claim-interval` apart: 25 ms by default, or the polling interval when that is shorter), each scheduled loop has its own thread, and shutdown drains in-flight attempts (ADR-017, [delivery engine section 7](docs/PHASE_3_DELIVERY_ENGINE.md))
 - HTTP admission controls: default-deny API-key authentication on every path except the three health probes, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
 - Local-only seed organization, project, and API key; the secret is not printed to logs
 - Actuator health endpoint and liveness/readiness probes, the only paths served without an API key (metrics/info/Prometheus are not exposed on the public listener)
@@ -196,6 +196,15 @@ docker compose down
 docker compose down -v
 ```
 
+## Capacity benchmarks
+
+`./gradlew bench` (from `backend/`, Docker required, never part of `check`) measures outbox
+drain, the outbox claim plan at 300,000 rows and dispatch throughput and isolation;
+`scripts/bench/ingest_load.py` measures HTTP ingest against a disposable Compose stack. The
+procedure, the targets (approved by the maintainer on 2026-12-02 and measured on the reference
+environment, the GitHub-hosted ubuntu-24.04 runner of the nightly bench job) and the recorded
+non-reference results are in [docs/capacity/README.md](docs/capacity/README.md).
+
 ## API contract
 
 ### `POST /v1/events`
@@ -220,8 +229,12 @@ Rules:
 - `eventType` must be lowercase and match `[a-z0-9]+([._-][a-z0-9]+)*` (maximum 128 characters).
 - `data` must be a JSON object (not an array or scalar).
 - The serialized `data` object is limited to 256 KiB (262,144 UTF-8 bytes); the HTTP request body is independently capped at 264 KiB (270,336 bytes) while it is read, before JSON parsing. Exceeding either limit returns `413` with a problem body.
+- The delivered body (`eventId`, `eventType`, `createdAt`, `data`) is limited to 270,336 bytes. It is built from the stored `data`, and PostgreSQL renders numbers in plain notation (`1e300` becomes 301 digits), so a small request can produce a large body. Ingestion builds that body exactly as fan-out will and refuses the event with `413` (`Event data would exceed the 270336-byte delivery body limit after canonical numeric expansion.`) when it is too large; nothing is stored. When the expanded numbers alone already exceed the limit, the same `413` is returned before the event is written, so such a request does no database work; an idempotent repeat of an accepted event is still answered from the stored event.
+- The numbers of one event may take at most 1 MiB (1,048,576 bytes) as PostgreSQL renders them in plain notation, which is what ingestion and fan-out read back; `1e-999` is delivered as `1E-999` but rendered with 1,001 characters. Beyond that the event is refused with `413` (`Event data numbers would expand beyond the 1048576-byte limit of their stored plain-notation rendering.`) before anything is written. This is a pre-beta contract change approved by the maintainer on 2026-12-02. See [Numbers in event data](#numbers-in-event-data).
+- A number whose plain notation has more than 1,000 digits (for example `1e1000`, `1e-1001`) returns `400`: fan-out could not read it back, and beyond 131,072 integer or 16,383 fraction digits PostgreSQL could not store it.
 - Strings and object keys anywhere in `data` must not contain a NUL character (`\u0000`); such a request returns `400`.
-- Idempotency is scoped to a project. Replaying a key with a different request fingerprint returns `409`.
+- Idempotency is scoped to a project. Replaying a key with a different request fingerprint returns `409`. The fingerprint covers the event type and the canonical form of `data` (keys sorted, numbers as described under [Numbers in event data](#numbers-in-event-data)), so a retry must resend the same numeric literals.
+- An `Idempotency-Key` is honoured for at least 30 days after the event was first accepted, the event retention period (`hookrelay.retention.event-retention`). It becomes reusable only once the retention job has deleted the event (the job is disabled by default, and a later run or a block reason can keep the event longer); until then the same request replays the original event. Once the event is deleted, the key is free: the same request is accepted as a new event with `Idempotent-Replayed: false`. See [Data retention](#data-retention-and-broker-bounds).
 - The endpoint persists the event and an outbox message in one database transaction.
 
 Response (`202 Accepted`):
@@ -233,6 +246,24 @@ Response (`202 Accepted`):
   "status": "ACCEPTED"
 }
 ```
+
+#### Numbers in event data
+
+Numbers keep every digit the client sent, end to end. The request is parsed with arbitrary precision (`spring.jackson.deserialization.use-big-decimal-for-floats: true`; remediation step R5.5), so a float is a `BigDecimal`, never a `double`; PostgreSQL stores it as `numeric`, and the delivered body is written from that value. `1234567890.123456789012345` arrives as `1234567890.123456789012345` (a double would keep `1234567890.1234567`).
+
+The idempotency fingerprint is `sha256(eventType + "\n" + canonicalData)`, where `canonicalData` is the JSON of `data` with keys sorted and each float written as `BigDecimal.toString()` of the parsed literal. Trailing zeros are kept and exponent forms are normalized:
+
+| Literal in the request | Fingerprinted as | Stored by PostgreSQL | Delivered as |
+|---|---|---|---|
+| `1.10` | `1.10` | `1.10` | `1.10` |
+| `1e2` | `1E+2` | `100` | `100` |
+| `0.0000001` | `1E-7` | `0.0000001` | `1E-7` |
+| `-0.0` | `0.0` | `0.0` | `0.0` |
+| `100` | `100` | `100` | `100` |
+
+So `1.10` and `1.1`, or `1e2` and `100`, are different content: reusing an `Idempotency-Key` with the other spelling returns `409`. Spellings with the same `BigDecimal` (`1e2` and `1E+2`, `0.0000001` and `1e-7`) are the same content. Integer-only payloads are fingerprinted exactly as before.
+
+One-time change (approved before beta, ruling X-16 of the remediation plan): builds before R5.5 parsed floats as doubles and fingerprinted, for example, `1.10` as `1.1`, `1e2` as `100.0` and numbers with more than 17 significant digits rounded. An idempotent retry that straddles the deployment and carries such a float literal returns `409` once instead of `202` with `Idempotent-Replayed: true`. Payloads whose `BigDecimal` and `double` forms agree (`0.1`, `2.5`) and integer-only payloads are unaffected. Reverting the setting flips the fingerprints back and opens the same window again.
 
 ### `POST /v1/deliveries/{deliveryId}/replay`
 
@@ -273,6 +304,10 @@ Response (`202 Accepted` for a new cycle, `200 OK` for a repeat):
 
 Missing, malformed, revoked, or unknown API keys return `401 Unauthorized`. Each request is scoped to the project associated with its key. There is no client-supplied tenant/project ID.
 
+Revocation is checked on every request: a key with `revoked_at` set is rejected by the key lookup itself. `api_keys.last_used_at` is sampled rather than written per request: it is set on a key's first use and rewritten only when it is older than `hookrelay.auth.last-used-sampling-seconds` (default 60, 1 to 3600), so it reads as "last seen, to within one sampling window" and each key's row is rewritten at most once per window. The write is best-effort: if it fails, the request still authenticates, the failure is counted in `hookrelay.auth.last_used_write_failures` and a WARN log names the key id (never key material).
+
+A project over its request allowance gets `429 Too Many Requests` with `Retry-After` (seconds, 1 to `hookrelay.rate-limit.window-seconds`), `Cache-Control: no-store` and an `application/problem+json` body of the shape described under Error responses.
+
 ### Error responses
 
 Errors are RFC 9457 `application/problem+json` documents with `type` (`about:blank`), `title`, `status`, `detail` and `timestamp`; bean-validation failures add an `errors` object keyed by field. Client-error details are fixed sentences that do not reflect free-form request content; a `404` may name the endpoint ID or event type it could not find, both validated first. For an authenticated request, unknown routes return `404`, unsupported methods `405` (with `Allow`), unsupported content types `415` and path or query values of the wrong type (for example a non-UUID endpoint ID) `400`. An unexpected server error returns `500` with the generic detail `An unexpected error occurred`; the cause is logged, never returned.
@@ -286,7 +321,7 @@ Endpoints are destination webhook URLs owned by the authenticated project. All w
 - `GET|PATCH|DELETE /v1/endpoints/{id}` — tenant-scoped; returns 404 for unknown or other-project endpoints (never leaks existence). A `PATCH` that changes `url` also retargets the endpoint's pending, scheduled and in-flight deliveries to the new URL; attempts already sent keep their history (ADR-019). A `DELETE` soft-deletes the endpoint and cancels its pending and scheduled deliveries (`ENDPOINT_DELETED`); an attempt already in flight completes and is recorded as delivered or cancelled. It answers 503 with `Retry-After` when it cannot get its locks within 5 seconds (ADR-019).
 - `POST /v1/endpoints/{id}/enable|disable` — toggles delivery; enabling requires a configured signing secret. Disabling pauses the endpoint's queued deliveries without stopping their retry horizon, so one that reaches it while disabled is dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`; enabling resumes them without resetting attempt budgets (ADR-019).
 - `POST /v1/endpoints/{id}/rotate-secret` — immediately replaces the webhook signing secret, returns it once, and appends an immutable `SECRET_ROTATED` audit row. Prior ciphertext remains decryptable via the retained key version.
-- `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}` — subscribe/unsubscribe the endpoint to an event type; concurrent identical creates collapse to one subscription.
+- `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}` — subscribe/unsubscribe the endpoint to an event type; concurrent identical creates collapse to one subscription. An endpoint may have at most 100 active subscriptions (`hookrelay.endpoints.max-subscriptions-per-endpoint`, 1 to 1000); one more returns `409`, while an existing one is still returned with `200`. Unsubscribed (soft-deleted) subscriptions do not count.
 
 Concurrent requests sharing an idempotency key or subscription are resolved to a single durable record at the database level.
 
@@ -325,7 +360,100 @@ These keys are not secrets. An invalid value, or an unknown key under `hookrelay
 
 ### Ingestion and transactional outbox
 
-The request transaction writes `events` and `outbox_messages`. The publisher claims one row at a time in a short transaction using `FOR UPDATE SKIP LOCKED`, sets an expiring lease, commits, publishes a persistent JSON message outside the transaction, waits for RabbitMQ publisher confirmation, and marks the row published. This avoids claiming a large batch whose early leases could expire while later messages wait for confirms. A process crash after broker acceptance but before the database marks the row published can still produce a duplicate. Consumers must be idempotent using the stable `eventId`.
+The request transaction writes `events` and `outbox_messages`. The publisher (ADR-021 in [`docs/architecture.md`](docs/architecture.md)) runs one round every `hookrelay.outbox.poll-interval` (1 s). A round is one poll, and while each poll is saturated (every one of its `max-batches-per-poll` batches came back full and was published without a single failure), up to `max-immediate-polls` (4) further polls at once instead of after the pause; a poll that is not saturated, or that took `poll-interval` or longer because the database or broker is slow, ends the round. A round therefore publishes up to 2,500 rows before it pauses, and an idle or failing publisher polls once per second as before. A poll first returns rows whose lease expired (a crashed publisher's rows) to `PENDING` with `last_error = 'lease_expired'`, then publishes batch after batch:
+
+1. Claim up to `batch-size` (25) due `PENDING` rows in `(available_at, created_at)` order with `FOR UPDATE SKIP LOCKED`, lease them to this instance for `lease-seconds` (30) and commit. The claim reads the partial index `idx_outbox_pending_due` in index order, so its cost does not grow with the backlog.
+2. Outside any database transaction, send every row of the batch as a persistent JSON message on one channel, each with a correlated publisher confirm, then wait for all confirms against one deadline of `confirm-timeout-seconds` (5).
+3. Mark the confirmed rows `PUBLISHED` in one statement fenced on `status = 'IN_FLIGHT' AND locked_by = <this instance>`. A row another owner took in the meantime is not marked, is logged as `lease_lost` and is published again. If the mark statement fails, the rows of step 4 are still released before the failure ends the poll.
+4. Release every other row to `PENDING` with exponential backoff (at most `max-publish-backoff-seconds`) and one of the bounded reasons in `last_error`: `negative_confirm` (broker nack), `unroutable_return` (no queue bound to the routing key), `confirm_timeout`, `send_failed` (no connection or channel; the rest of the batch is not attempted). Each such row is counted in `hookrelay.outbox.publish_failures{reason}` and logged with the outbox ID, the reason, the cause class, the broker's reply and the retry (`retry=[<n> s]`, or `retry=[none, lease lost]` with an extra `lease_lost` count when another owner took the row first), never the payload: at WARN for the first row of each reason in a minute, at DEBUG otherwise, and each WARN line ends with `sameReasonNotLoggedAtWarn=<n>`, the exact number of rows of that reason logged at DEBUG since the previous WARN line. A broker outage therefore logs a few WARN lines per minute, not one per row.
+
+The poll repeats while a batch came back full and published at least one row, at most `max-batches-per-poll` (20) times, so one poll publishes up to 500 rows; a send failure ends the poll after one batch. `confirm-timeout-seconds + 5` must stay below `lease-seconds`, so a batch always ends within its lease; startup fails otherwise. A crash after the broker accepted a message but before the row was marked produces a duplicate. Consumers must be idempotent using the stable `eventId`.
+
+The publisher registers `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` (counts saturate above 100,000), `hookrelay.outbox.oldest_unpublished_age_seconds` (seconds since the oldest unpublished row, `PENDING` or `IN_FLIGHT`, was created; it keeps growing during a broker outage, because it does not use the retry time a failed publish pushes forward), `hookrelay.outbox.published`, `hookrelay.outbox.publish_failures{reason}` and the timer `hookrelay.outbox.batch`. The two gauges are sampled at the end of a poll at most every `metrics-sample-interval` (10 s). They are not exposed on the public listener (remediation step R6.1 adds a private metrics endpoint).
+
+The AMQP envelope is versioned (ADR-021). Ingestion writes the version 2 body `{"schemaVersion": 2, "eventId", "projectId", "outboxId"}` into the outbox row, and the publisher sends it with the outbox ID as the AMQP message ID; the event data is stored once, in `events`, and fan-out reads type, time and data from there. The consumer also accepts the five-field body (`eventId`, `projectId`, `eventType`, `createdAt`, `data`, read as version 1) that earlier builds wrote, with or without `"schemaVersion": 1`, and rejects an unknown `schemaVersion` to the broker DLQ as `UNSUPPORTED_SCHEMA_VERSION`.
+
+Upgrade and rollback: a build older than remediation step R5.1a rejects the version 2 body as malformed. R5.1a (the tolerant reader) and R5.1b (the version 2 writer, and V18, which drops `idx_outbox_claimable` with `DROP INDEX CONCURRENTLY`) are steps of one release, Phase 5; "Release A" and "Release B" in ADR-021 are their historical names, not separate artifacts. Upgrading means a fresh install, or, for a running pre-Phase-5 fleet, stop then start: stop the fan-out consumers of every old instance before the first Phase 5 instance serves ingestion traffic (old producers may run until replaced; their version 1 rows are accepted). A mixed rolling deployment is not supported, and there is no feature flag for the version 2 writer. Supported rollback targets are this release or later; prefer fixing forward. Rolling back to the pre-Phase-5 build is unsafe while version 2 rows or messages exist (its consumer rejects them as `MALFORMED`, although its binary runs on the V17 to V23 schema); in an emergency, stop ingestion and let the Phase 5 consumers drain the outbox and the queue first, and recover any leftovers after rolling forward from the retained PUBLISHED outbox rows without a fan-out, not from the bounded DLQ. ADR-021 (section "Release B", decisions 3 and 4) lists the procedures.
+
+Migrations V17, V19 and V23 build indexes under SHARE locks and start with `SET LOCAL lock_timeout = '5s'`: if a long-running writer holds one of their tables, the migration fails with SQLSTATE `55P03` after 5 s instead of queueing every later writer behind it, rolls back completely and stops startup; retry the deployment once that transaction has ended.
+
+| Key | Default | Unit and bounds |
+|---|---|---|
+| `hookrelay.outbox.poll-interval` | `1000` | Milliseconds between two rounds; positive and at most 106,751 days (a `long` nanosecond count). |
+| `hookrelay.outbox.batch-size` | `25` | Rows per claim and per batch; 1 to 500. |
+| `hookrelay.outbox.max-batches-per-poll` | `20` | Batches per poll; 1 to 100. |
+| `hookrelay.outbox.max-immediate-polls` | `4` | Polls a round starts at once after a saturated poll; 0 to 100. `0` restores one poll per `poll-interval`. |
+| `hookrelay.outbox.lease-seconds` | `30` | Lease of a claimed row; at most 3600 and greater than `confirm-timeout-seconds + 5`. |
+| `hookrelay.outbox.confirm-timeout-seconds` | `5` | One confirm deadline per batch; 1 to 300. |
+| `hookrelay.outbox.max-publish-backoff-seconds` | `60` | Cap of the retry delay after a failed publish; 1 to 3600. |
+| `hookrelay.outbox.metrics-sample-interval` | `10s` | Least time between two backlog samples; positive and at most 106,751 days. |
+
+These keys are not secrets. An invalid value, or an unknown key under `hookrelay.outbox`, stops the application at startup, also when the publisher is disabled. The defaults were approved by the maintainer on 2026-12-02 (`max-immediate-polls` was added by remediation step R5.4b; see [docs/capacity/README.md](docs/capacity/README.md) for the measured drain rates).
+
+### Data retention and broker bounds
+
+A retention job (ADR-021 addendum in [`docs/architecture.md`](docs/architecture.md)) deletes data past its age in bounded batches. It is **disabled by default** (`hookrelay.retention.enabled`, `RETENTION_ENABLED`; the local Compose stack enables it). Every age below was **approved** by the maintainer on 2026-12-02; deletion is irreversible, so take a backup (R8.5) before the job runs anywhere with customer data. When enabled it runs every `interval` on its own scheduler thread (`spring.task.scheduling.pool.size` is 5: outbox, dispatch, lease recovery, horizon expiry, retention), on any number of instances at once.
+
+| Rule | Deletes | Default age | Never deletes |
+|---|---|---|---|
+| Published outbox | `PUBLISHED` outbox rows | `outbox-published-age` 24 h after publication | `PENDING` or `IN_FLIGHT` rows; a row whose event has no fan-out yet |
+| Events | the event with its deliveries, cycles, attempts, replay-audit rows, fan-out body and outbox row | `event-retention` 30 days after acceptance | an event with a pending, scheduled or in-progress delivery, an unpublished outbox row, a published row without fan-out, or a replay-audit row younger than `audit-age` |
+| Subscriptions | soft-deleted subscriptions | `deleted-row-age` 30 days after deletion | active subscriptions |
+| Endpoints | soft-deleted endpoints with their signing-secret ciphertext, subscriptions and dispatch control row | `deleted-row-age` 30 days after deletion | an endpoint that a delivery or a security audit row still references |
+| Audits | `endpoint_audit_events`, `delivery_replay_audit_events` | `audit-age` 90 days | younger rows |
+| Fan-out rejections | `fanout_rejections` records (see [Fan-out operations](#fan-out-operations)) | `fanout-rejection-age` 30 days | younger rows |
+
+Each batch is one transaction of at most `batch-size` (500) rows, or 50 events with about `batch-size` deliveries, with a 2 s lock timeout and a 10 s statement timeout; each rule runs at most `max-batches-per-run` (100) batches per run. Rows another instance holds are skipped. Rows kept past their age are counted in `hookrelay.retention.blocked{reason}` (`active_deliveries`, `unpublished_outbox`, `missing_fanout`, `young_replay_audit`); they need an operator, not more time. Deletions are counted in `hookrelay.retention.deleted{table}`, and each run logs one INFO summary. A rule that fails with a database error is logged with its SQLSTATE and the other rules still run.
+
+| Key | Default | Bounds |
+|---|---|---|
+| `hookrelay.retention.enabled` | `false` (`RETENTION_ENABLED`) | |
+| `hookrelay.retention.interval` | `10m` | positive |
+| `hookrelay.retention.initial-delay` | `2m` | not negative |
+| `hookrelay.retention.batch-size` | `500` | 1 to 1000 |
+| `hookrelay.retention.max-batches-per-run` | `100` | 1 to 1000, per rule |
+| `hookrelay.retention.event-retention` | `30d` | at least 30 days (the cap of every delivery cycle deadline) |
+| `hookrelay.retention.outbox-published-age` | `24h` | at least 1 hour |
+| `hookrelay.retention.deleted-row-age` | `30d` | at least 7 days (the deleted-endpoint sweep window) |
+| `hookrelay.retention.audit-age` | `90d` | positive |
+| `hookrelay.retention.fanout-rejection-age` | `30d` | positive |
+
+An invalid value, or an unknown key under `hookrelay.retention`, stops the application at startup, also when the job is disabled.
+
+The RabbitMQ queue and DLQ are bounded by policies in [`config/rabbitmq/definitions.json`](config/rabbitmq/definitions.json), never by queue arguments (an existing queue's arguments cannot change): `hookrelay-events` holds at most 100,000 messages on `hookrelay.events.ingested.v1` with `overflow=reject-publish`, so the broker nacks further publishes and the outbox keeps those rows `PENDING` with `last_error = 'negative_confirm'` until there is room; there is no TTL on that queue. `hookrelay-dlq` holds at most 10,000 messages on the DLQ, drops the oldest first and expires them after 7 days. The limits were approved on 2026-12-02. Docker Compose imports the file through the one-shot `rabbitmq-definitions` service before the backend starts; on any other broker apply the same policies (`rabbitmqctl set_policy`, as `scripts/verify-compose.py` does) and remove one with `rabbitmqctl clear_policy <name>`. An instance with the outbox enabled and fan-out disabled logs a WARN at startup: unless another instance consumes the queue, it fills up to its bound.
+
+### Fan-out operations
+
+The fan-out consumer (ADR-013 in [`docs/architecture.md`](docs/architecture.md)) turns each broker notification into deliveries in one PostgreSQL transaction and acknowledges the message only after that commit. A failure is handled by its class (remediation step R5.5):
+
+- **Infrastructure** (PostgreSQL unreachable, shutting down or out of resources: SQLSTATE `08*`, `53*`, `57P01`-`57P03`; a transaction that cannot start or commit; a failed acknowledgement): the whole consumer pauses, leaving the message unacknowledged, and restarts after 1 to 60 s with jitter. Counted as `hookrelay.fanout.messages{outcome=transient_failure}`.
+- **Contention** (a 2 s lock timeout, a statement or transaction timeout, a deadlock: `55P03`, `57014`, `40P01`, `40001`): only that message is requeued (`outcome=contention_requeued`); the other consumers and tenants keep flowing, and each retry first waits out the timeout again. After `hookrelay.fanout.contention-max-redeliveries` (default 10, 1 to 100, approved) requeues on one instance, the next contention failure rejects the message as `CONTENTION_EXHAUSTED`. The count is kept in memory per instance (at most 10,000 message IDs; an eviction is counted as `outcome=requeue_count_evicted`), and it is forgotten only once the acknowledgement or reject has succeeded, so a failed rejection record keeps the message exhausted.
+- **Anything else** is rejected as `INVARIANT_FAILURE`; retrying cannot change it.
+
+Every rejected notification (also `MALFORMED`, `TOO_LARGE`, `UNKNOWN_IDENTITY`, `METADATA_MISMATCH`, `HISTORICAL_EVENT`, `UNSUPPORTED_SCHEMA_VERSION`) goes to the broker DLQ, which is bounded and drops its oldest messages, and leaves a durable row in `fanout_rejections` that is written and committed before the reject. If that row cannot be written, the message stays unacknowledged and the consumer pauses (`outcome=rejection_record_failure`), so no reject goes unrecorded. Rejections are counted in `hookrelay.fanout.rejections{reason}`. A row holds the IDs the notification named (`project_id`, `event_id` and `outbox_id` are empty when its body could not be read, and are the claimed, unverified values for `UNKNOWN_IDENTITY`), the AMQP message ID, the reason, an exception class name in `detail` (never a message, SQL or payload), the broker body size, the redelivery flag, the consumer instance and `rejected_at`. The table is operator data: no API exposes it, and every query must name the project when one is known:
+
+```sql
+-- Recent rejections, newest first
+SELECT rejected_at, reason, project_id, event_id, outbox_id, message_id, detail, redelivered
+FROM fanout_rejections WHERE rejected_at > now() - interval '1 day' ORDER BY rejected_at DESC LIMIT 100;
+
+-- One project's events whose notification was rejected
+SELECT event_id, reason, detail, rejected_at FROM fanout_rejections
+WHERE project_id = '<project id>' ORDER BY rejected_at DESC LIMIT 100;
+```
+
+Reconciliation: `FanoutStore.findPublishedWithoutSnapshot(projectId, limit)` lists a project's events whose outbox row was published more than 60 seconds ago but that have no fan-out (at most 100 IDs, a 5 s query limit); it never republishes. Until an operator API exists, run the same query in `psql`:
+
+```sql
+SELECT e.id FROM events e WHERE e.project_id = '<project id>'
+  AND EXISTS (SELECT 1 FROM outbox_messages o WHERE o.project_id = e.project_id
+    AND o.aggregate_id = e.id AND o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED'
+    AND o.published_at < clock_timestamp() - interval '60 seconds')
+  AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = e.project_id AND f.event_id = e.id)
+ORDER BY e.created_at, e.id LIMIT 100;
+```
+
+An event found there whose rejection was `CONTENTION_EXHAUSTED`, or an `INVARIANT_FAILURE` whose cause is fixed, can be fanned out again by returning its outbox row to the publisher (`UPDATE outbox_messages SET status = 'PENDING', available_at = now(), published_at = NULL WHERE project_id = '<project id>' AND aggregate_id = '<event id>' AND status = 'PUBLISHED'`); fan-out is idempotent, so an event that already has a fan-out is acknowledged as a duplicate. There is no automatic re-fan-out; remediation step R8.6 owns the runbook.
 
 ### Tenant isolation
 
@@ -340,7 +468,7 @@ Before onboarding real customers, implement and review:
 3. Customer-visible delivery history/DLQ read APIs and batch replay (single-delivery manual replay with its audit trail is implemented, ADR-020).
 4. API-key creation/rotation/revocation management, organization membership, dashboard authentication, authorization, and audit logs.
 5. Secret encryption with KMS/envelope encryption (the migration reserves a ciphertext column for endpoint signing secrets).
-6. Payload retention/deletion policies, data export, privacy controls, backup/restore and disaster-recovery procedures.
+6. Backups before the retention job is enabled with customer data (its periods were approved on 2026-12-02; the job exists and is disabled by default), data export, privacy controls, backup/restore and disaster-recovery procedures.
 7. Distributed rate limiting, quotas, abuse protection, observability alerts, and load/chaos testing.
 8. TLS termination, private networking, managed database/broker, non-default credentials, secret manager, and container image scanning.
 

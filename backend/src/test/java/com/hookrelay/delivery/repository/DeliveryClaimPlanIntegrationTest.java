@@ -12,25 +12,32 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.support.SqlArrayValue;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * EXPLAIN gate for claim statement 1 (remediation step R3.2, criterion H5; audit M-11).
+ * EXPLAIN gate for claim statements 1 and 2 (remediation step R3.2, criterion H5; audit M-11;
+ * remediation step R5.4b, finding F3).
  *
  * <p>Seeds 50,000 due deliveries on 1,000 endpoints of 10 projects, runs {@code EXPLAIN (ANALYZE,
  * BUFFERS, FORMAT JSON)} of {@link DeliveryStore#CLAIM_CANDIDATES} as a prepared statement with
  * both a custom and a generic plan, and asserts that a due index is scanned and that no sort takes
- * in the whole due set (measured as the rows its children emit, not its own output). A second test
- * proves that this gate rejects the plan the statement gets without its indexes. The plan JSON is
- * written to {@code build/reports/claim-plan/} as review evidence; execution time is logged, never
- * asserted.
+ * in the whole due set (measured as the rows its children emit, not its own output). The limit is
+ * the over-selected one the store passes for sixteen free workers ({@value
+ * DeliveryStore#CANDIDATE_OVERSELECTION} x 16). A second test proves that this gate rejects the
+ * plan the statement gets without its indexes; a third explains statement 2 over those candidates.
+ * The plan JSON is written to {@code build/reports/claim-plan/} as review evidence; execution time
+ * is logged, never asserted.
  */
 class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
@@ -40,8 +47,18 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
   private static final int ENDPOINTS_PER_PROJECT = 100;
   private static final int EVENTS_PER_PROJECT = 50;
   private static final int DUE_ROWS = PROJECTS * ENDPOINTS_PER_PROJECT * EVENTS_PER_PROJECT;
-  private static final Set<String> DUE_INDEXES =
-      Set.of("idx_deliveries_endpoint_due", "idx_deliveries_due_global");
+  private static final int FREE = 16;
+  private static final int PER_PROJECT = 4;
+  private static final int CANDIDATE_LIMIT = DeliveryStore.CANDIDATE_OVERSELECTION * FREE;
+
+  /**
+   * The due index statement 1 reads. Ruling X-12: of the two V12 due indexes the planner used only
+   * this one, so remediation step R5.2 dropped {@code idx_deliveries_due_global} (V21); the
+   * assertion below that no node scans it was green on V18, while it still existed.
+   */
+  private static final Set<String> DUE_INDEXES = Set.of("idx_deliveries_endpoint_due");
+
+  private static final String DROPPED_GLOBAL_DUE_INDEX = "idx_deliveries_due_global";
   private static final Path PLAN_DIRECTORY = Path.of("build", "reports", "claim-plan");
 
   // ==================== PLAN SHAPE TESTS ====================
@@ -59,7 +76,8 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
                 Integer.class))
         .isEqualTo(DUE_ROWS);
 
-    // When: statement 1 for sixteen free workers, four per project, no saturated project
+    // When: statement 1 for sixteen free workers (over-selected), four per project, no saturated
+    // project
     String planJson = explainCandidates(planCacheMode);
 
     // Then
@@ -78,9 +96,54 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
             .toList(),
         sortRows(nodes));
 
-    assertThat(explain.path("Plan").path("Actual Rows").asDouble()).isEqualTo(16.0);
+    // Ten projects of at most four heads each: 40 candidates, below the limit of 64
+    assertThat(explain.path("Plan").path("Actual Rows").asDouble())
+        .isEqualTo((double) Math.min(CANDIDATE_LIMIT, PROJECTS * PER_PROJECT));
     assertThat(nodes).anyMatch(this::isDueIndexScan);
+    assertThat(nodes)
+        .noneMatch(n -> n.path("Index Name").asString().equals(DROPPED_GLOBAL_DUE_INDEX));
     assertNoSortReadsTheDueSet(nodes);
+  }
+
+  @ParameterizedTest(name = "plan_cache_mode={0}")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void
+      givenOverSelectedCandidates_whenExplainLockStatement_thenLocksFreeRowsInCandidateOrderWithoutScanningDeliveries(
+          String planCacheMode) throws SQLException, IOException {
+    // Given: the backlog and the candidates statement 1 returns for sixteen free workers
+    seedDueBacklog();
+    List<Map<String, Object>> candidates =
+        jdbc.queryForList(
+            DeliveryStore.CLAIM_CANDIDATES,
+            new SqlArrayValue("uuid", new Object[0]),
+            PER_PROJECT,
+            CANDIDATE_LIMIT);
+    assertThat(candidates).hasSize(PROJECTS * PER_PROJECT);
+
+    // When: statement 2 over them, inside a rolled-back transaction (it takes row locks)
+    String planJson = explainLock(planCacheMode, candidates);
+
+    // Then: sixteen control rows locked through LockRows under the limit; the in-flight and
+    // still-queued checks are index probes, never a scan of deliveries
+    JsonNode explain = JsonMapper.builder().build().readTree(planJson).get(0);
+    List<JsonNode> nodes = new ArrayList<>();
+    collect(explain.path("Plan"), nodes);
+    Files.createDirectories(PLAN_DIRECTORY);
+    Files.writeString(PLAN_DIRECTORY.resolve("lock-" + planCacheMode + ".json"), planJson);
+    log.info(
+        "claim lock plan ({}): execution {} ms, nodes {}",
+        planCacheMode,
+        explain.path("Execution Time").asDouble(),
+        nodes.stream()
+            .map(n -> n.path("Node Type").asString() + "/" + n.path("Index Name").asString())
+            .toList());
+    assertThat(explain.path("Plan").path("Node Type").asString()).isEqualTo("Limit");
+    assertThat(explain.path("Plan").path("Actual Rows").asDouble()).isEqualTo((double) FREE);
+    assertThat(nodes).anyMatch(n -> n.path("Node Type").asString().equals("LockRows"));
+    assertThat(nodes)
+        .noneMatch(n ->
+            n.path("Node Type").asString().equals("Seq Scan")
+                && n.path("Relation Name").asString().equals("deliveries"));
   }
 
   // ==================== GATE SENSITIVITY TESTS ====================
@@ -214,11 +277,59 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
       }
       try (ResultSet plan =
           statement.executeQuery(
-              "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE claim_candidates('{}', 4, 16)")) {
+              "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE claim_candidates('{}', "
+                  + PER_PROJECT
+                  + ", "
+                  + CANDIDATE_LIMIT
+                  + ")")) {
         assertThat(plan.next()).isTrue();
         return plan.getString(1);
       }
     }
+  }
+
+  /**
+   * Prepares statement 2 as the store issues it and explains one execution for {@code candidates}
+   * under {@code planCacheMode}, in a transaction that is rolled back afterwards. The arrays are
+   * literals built from generated UUIDs, never from input.
+   */
+  private String explainLock(String planCacheMode, List<Map<String, Object>> candidates)
+      throws SQLException {
+    String prepared = DeliveryStore.LOCK_ENDPOINT_CONTROLS;
+    for (int parameter = 1; parameter <= 4; parameter++) {
+      prepared = prepared.replaceFirst("\\?", "\\$" + parameter);
+    }
+    assertThat(prepared).doesNotContain("?");
+    try (Connection connection = source.getConnection();
+        Statement statement = connection.createStatement()) {
+      connection.setAutoCommit(false);
+      try {
+        statement.execute("PREPARE lock_controls(uuid[], uuid[], uuid[], integer) AS " + prepared);
+        statement.execute("SET LOCAL plan_cache_mode = " + planCacheMode);
+        try (ResultSet plan =
+            statement.executeQuery(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE lock_controls("
+                    + uuidArrayLiteral(candidates, "project_id")
+                    + ", "
+                    + uuidArrayLiteral(candidates, "endpoint_id")
+                    + ", "
+                    + uuidArrayLiteral(candidates, "id")
+                    + ", "
+                    + FREE
+                    + ")")) {
+          assertThat(plan.next()).isTrue();
+          return plan.getString(1);
+        }
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
+  private static String uuidArrayLiteral(List<Map<String, Object>> rows, String column) {
+    return rows.stream()
+        .map(row -> UUID.fromString(row.get(column).toString()).toString())
+        .collect(Collectors.joining(",", "'{", "}'::uuid[]"));
   }
 
   private boolean isDueIndexScan(JsonNode node) {

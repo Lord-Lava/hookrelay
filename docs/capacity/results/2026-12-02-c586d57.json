@@ -1,0 +1,611 @@
+{
+  "schemaVersion": 2,
+  "format": "summary (full per-benchmark files: the nightly job artifact)",
+  "label": "non-reference: implementer's laptop (Apple M4 Pro, 14 cores, 48 GiB; Docker Desktop VM 14 CPUs, 7.7 GiB); remediation step R5.4b after: c586d57; B5 drill against an image of c586d57",
+  "collectedAt": "2026-12-02T13:29:41.696691+00:00",
+  "commits": [
+    {"sha": "16b0c8cd3ff5b00d3d7131a83d16a41f90bcc084", "trackedChanges": "uncommitted changes present"},
+    {"sha": "c586d5777a0594baa50e1ce6423e50f3bbeef104", "trackedChanges": "none"}
+  ],
+  "machine": {
+    "cpu": {"model": "Apple M4 Pro", "logicalCores": 14, "architecture": "aarch64"},
+    "memoryGiB": 48.0,
+    "os": {"name": "Mac OS X", "version": "27.2.1"},
+    "docker": {"serverVersion": "29.9.3", "operatingSystem": "Docker Desktop", "cpus": "14", "memoryGiB": 7.7},
+    "ci": {"githubActions": false, "runnerOs": "none"},
+    "benchmarkJvm": {
+      "jdk": {"version": "25.0.2", "runtimeVersion": "25.0.2", "vendor": "Homebrew", "vm": "OpenJDK 64-Bit Server VM"},
+      "maxHeapGiB": 2.0,
+      "containerImages": ["postgres:18.7-alpine", "rabbitmq:4.4.0-management"]
+    },
+    "loadGenerator": {"python": "3.14.7", "os": {"name": "Darwin", "release": "27.2.0", "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O"}}
+  },
+  "targetsStatus": "APPROVED by the HookRelay maintainer on 2026-12-02 (ruling X-16); every target applies to the reference environment: the GitHub-hosted ubuntu-24.04 runner of the nightly bench job",
+  "referenceEnvironment": "GitHub-hosted ubuntu-24.04 runner, nightly bench job",
+  "scenarios": {
+    "broker-outage-drill": {
+      "benchmark": "broker-outage-drill",
+      "description": "B5 shortened: 50 events/s, RabbitMQ stopped for 180 s instead of 600 s (remediation step R5.4b, after)",
+      "measuredCommit": "c586d57",
+      "measuredImage": "hookrelay-bench:r54b-after (host-built jar of c586d57, local runtime-stage image)",
+      "events": [
+        "2026-12-02T13:21:28Z stop rabbitmq",
+        "2026-12-02T13:24:28Z start rabbitmq",
+        "2026-12-02T13:24:28Z rabbitmq started",
+        "2026-12-02T13:27:01Z load finished"
+      ],
+      "steadyStateNotPublished": 47,
+      "peakNotPublished": 8978,
+      "peakAt": "2026-12-02T13:24:27Z",
+      "oldestUnpublishedAgeAtPeakSeconds": 180,
+      "ageFromAvailableAtAtPeakSeconds": 120,
+      "backToSteadyStateAt": "2026-12-02T13:24:38Z",
+      "secondsFromBrokerStartToSteadyState": 10.0,
+      "grossDrainRowsPerSecondLowerBound": 946.3,
+      "samplingIntervalSeconds": 5,
+      "generatorStatusHistogram": {"202": 19500},
+      "generatorErrorCount": 0,
+      "generatorServerErrors": 0,
+      "generatorLatencyP99Ms": 11.785,
+      "readinessAlways200": true,
+      "warnLinesOutboxRowNotPublished": 3,
+      "warnLineDetail": "one WARN line per minute for reason send_failed, reporting sameReasonNotLoggedAtWarn=0, 924 and 1,499; every failure counted in hookrelay.outbox.publish_failures",
+      "errorLinesInBackendLog": 0,
+      "afterDrill": {"events": 19500, "eventsWithoutFanout": 0, "unpublishedOutboxRows": 0},
+      "extrapolation": {
+        "outage": "3 h at 50 events/s = 540,000 rows",
+        "formula": "rate x outage / (gross drain - rate)",
+        "recoveryMinutesAtGrossDrainLowerBound": 10.0
+      }
+    },
+    "claim-plan-300k-custom": {
+      "benchmark": "claim-plan-300k-custom",
+      "description": "B2: outbox batch claim explained at 300,000 due rows",
+      "metric": "executionTimeP50Ms",
+      "unit": "ms",
+      "datasetSize": 300000,
+      "median": 0.467,
+      "p50": 0.459,
+      "p95": 0.554,
+      "p99": 0.599,
+      "samplesMetric": "executionTimeMs",
+      "configuration": {"batchSize": 25, "planCacheMode": "force_custom_plan", "payloadBytes": 1024},
+      "spreadPercent": 10.493,
+      "min": 0.431,
+      "max": 0.48,
+      "measuredRuns": [{"value": 0.431}, {"value": 0.48}, {"value": 0.467}],
+      "floor": {
+        "description": "no Sort node, no Seq Scan of outbox_messages, 0 temp written blocks, Index Scan of idx_outbox_pending_due",
+        "comparison": "==",
+        "limit": 0.0,
+        "observed": 0.0,
+        "met": true
+      },
+      "targets": [{"target": "claim execution p50 <= 2 ms at 300,000 due rows", "status": "APPROVED"}]
+    },
+    "claim-plan-300k-generic": {
+      "benchmark": "claim-plan-300k-generic",
+      "description": "B2: outbox batch claim explained at 300,000 due rows",
+      "metric": "executionTimeP50Ms",
+      "unit": "ms",
+      "datasetSize": 300000,
+      "median": 0.464,
+      "p50": 0.465,
+      "p95": 0.588,
+      "p99": 0.645,
+      "samplesMetric": "executionTimeMs",
+      "configuration": {"batchSize": 25, "planCacheMode": "force_generic_plan", "payloadBytes": 1024},
+      "spreadPercent": 6.681,
+      "min": 0.457,
+      "max": 0.488,
+      "measuredRuns": [{"value": 0.488}, {"value": 0.457}, {"value": 0.464}],
+      "floor": {
+        "description": "no Sort node, no Seq Scan of outbox_messages, 0 temp written blocks, Index Scan of idx_outbox_pending_due",
+        "comparison": "==",
+        "limit": 0.0,
+        "observed": 0.0,
+        "met": true
+      },
+      "targets": [{"target": "claim execution p50 <= 2 ms at 300,000 due rows", "status": "APPROVED"}]
+    },
+    "dispatch-isolation": {
+      "benchmark": "dispatch-isolation",
+      "description": "B4 isolation: 1,000 deliveries at 40/s while one endpoint of one project sleeps 10 s; value = p99 of the other nine projects",
+      "metric": "otherTenantsClaimToAttemptP99Ms",
+      "unit": "ms",
+      "datasetSize": 1000,
+      "median": 58.767,
+      "p50": 25.173,
+      "p95": 43.37,
+      "p99": 65.924,
+      "samplesMetric": "claimToAttemptMs",
+      "latencyDefinition": "delivery_attempts.started_at (attempt 1) - deliveries.next_attempt_at when due",
+      "configuration": {
+        "engines": 1,
+        "projects": 10,
+        "endpointsPerProject": 100,
+        "receiverDelayMs": 20,
+        "workersPerEngine": 16,
+        "maxConcurrentPerProject": 4,
+        "ratePerProjectPerSecond": 20,
+        "pollingIntervalMs": 250,
+        "minClaimIntervalMs": 25,
+        "admissionCeilingPerEngine": "200 attempt starts/s (projects x rate)"
+      },
+      "spreadPercent": 12.269,
+      "min": 58.714,
+      "max": 65.924,
+      "measuredRuns": [
+        {
+          "value": 58.767,
+          "secondsToLastDelivered": 25.041,
+          "claims": 692,
+          "emptyClaims": 7,
+          "handBacks": 0,
+          "receiverDuplicates": 1,
+          "attemptOutcomes": {"RETRYABLE_FAILURE/TIMEOUT": 5, "SUCCEEDED/-": 999},
+          "claimStatementP99Ms": 7.51
+        },
+        {
+          "value": 58.714,
+          "secondsToLastDelivered": 25.026,
+          "claims": 688,
+          "emptyClaims": 13,
+          "handBacks": 0,
+          "receiverDuplicates": 1,
+          "attemptOutcomes": {"RETRYABLE_FAILURE/TIMEOUT": 5, "SUCCEEDED/-": 999},
+          "claimStatementP99Ms": 6.795
+        },
+        {
+          "value": 65.924,
+          "secondsToLastDelivered": 25.004,
+          "claims": 672,
+          "emptyClaims": 22,
+          "handBacks": 0,
+          "receiverDuplicates": 1,
+          "attemptOutcomes": {"RETRYABLE_FAILURE/TIMEOUT": 5, "SUCCEEDED/-": 999},
+          "claimStatementP99Ms": 7.633
+        }
+      ],
+      "floor": {
+        "description": "other tenants' p99 claim-to-attempt latency <= 2 s while one endpoint sleeps 10 s",
+        "comparison": "<=",
+        "limit": 2000.0,
+        "observed": 58.767,
+        "met": true
+      },
+      "targets": [{"target": "other tenants' p99 claim-to-attempt latency <= 1 s", "status": "APPROVED"}]
+    },
+    "dispatch-throughput-10k": {
+      "benchmark": "dispatch-throughput-10k",
+      "description": "B4: 10,000 due deliveries over 1,000 endpoints of 10 projects, one engine",
+      "metric": "deliveriesPerSecond",
+      "unit": "deliveries/s",
+      "datasetSize": 10000,
+      "median": 188.265,
+      "p50": 27269.761,
+      "p95": 49097.732,
+      "p99": 51544.222,
+      "samplesMetric": "claimToAttemptMs",
+      "latencyDefinition": "delivery_attempts.started_at (attempt 1) - deliveries.next_attempt_at when due",
+      "configuration": {
+        "engines": 1,
+        "projects": 10,
+        "endpointsPerProject": 100,
+        "receiverDelayMs": 20,
+        "workersPerEngine": 16,
+        "maxConcurrentPerProject": 4,
+        "ratePerProjectPerSecond": 20,
+        "pollingIntervalMs": 250,
+        "minClaimIntervalMs": 25,
+        "admissionCeilingPerEngine": "200 attempt starts/s (projects x rate)"
+      },
+      "spreadPercent": 5.643,
+      "min": 179.55,
+      "max": 190.174,
+      "measuredRuns": [
+        {
+          "value": 179.55,
+          "secondsToLastDelivered": 55.695,
+          "claims": 1425,
+          "emptyClaims": 152,
+          "handBacks": 0,
+          "receiverDuplicates": 0,
+          "attemptOutcomes": {"SUCCEEDED/-": 10000},
+          "fairness": {"pollsWithCapacity": 437, "excusedContentionSkips": 0, "violations": 0, "pollsWithViolationsThatClaimedNothing": 0},
+          "claimStatementP99Ms": 19.94
+        },
+        {
+          "value": 188.265,
+          "secondsToLastDelivered": 53.117,
+          "claims": 1425,
+          "emptyClaims": 128,
+          "handBacks": 0,
+          "receiverDuplicates": 0,
+          "attemptOutcomes": {"SUCCEEDED/-": 10000},
+          "fairness": {"pollsWithCapacity": 469, "excusedContentionSkips": 0, "violations": 0, "pollsWithViolationsThatClaimedNothing": 0},
+          "claimStatementP99Ms": 10.345
+        },
+        {
+          "value": 190.174,
+          "secondsToLastDelivered": 52.583,
+          "claims": 1403,
+          "emptyClaims": 131,
+          "handBacks": 0,
+          "receiverDuplicates": 0,
+          "attemptOutcomes": {"SUCCEEDED/-": 10000},
+          "fairness": {"pollsWithCapacity": 444, "excusedContentionSkips": 0, "violations": 0, "pollsWithViolationsThatClaimedNothing": 0},
+          "claimStatementP99Ms": 8.994
+        }
+      ],
+      "floor": {"description": ">= 50 deliveries/s to DELIVERED", "comparison": ">=", "limit": 50.0, "observed": 188.265, "met": true},
+      "targets": [{"target": ">= 200 deliveries/s on the reference environment", "status": "APPROVED"}]
+    },
+    "dispatch-two-instances": {
+      "benchmark": "dispatch-two-instances",
+      "description": "B4 contention: 4,000 due deliveries, two engines in one JVM sharing PostgreSQL",
+      "metric": "deliveriesPerSecond",
+      "unit": "deliveries/s",
+      "datasetSize": 4000,
+      "median": 363.214,
+      "p50": 5711.513,
+      "p95": 10053.75,
+      "p99": 10461.377,
+      "samplesMetric": "claimToAttemptMs",
+      "latencyDefinition": "delivery_attempts.started_at (attempt 1) - deliveries.next_attempt_at when due",
+      "configuration": {
+        "engines": 2,
+        "projects": 10,
+        "endpointsPerProject": 100,
+        "receiverDelayMs": 20,
+        "workersPerEngine": 16,
+        "maxConcurrentPerProject": 4,
+        "ratePerProjectPerSecond": 20,
+        "pollingIntervalMs": 250,
+        "minClaimIntervalMs": 25,
+        "admissionCeilingPerEngine": "200 attempt starts/s (projects x rate)"
+      },
+      "spreadPercent": 7.482,
+      "min": 347.223,
+      "max": 374.398,
+      "measuredRuns": [
+        {
+          "value": 374.398,
+          "secondsToLastDelivered": 10.684,
+          "claims": 605,
+          "emptyClaims": 66,
+          "handBacks": 0,
+          "receiverDuplicates": 0,
+          "attemptOutcomes": {"SUCCEEDED/-": 4000},
+          "fairness": {"pollsWithCapacity": 272, "excusedContentionSkips": 10, "violations": 0, "pollsWithViolationsThatClaimedNothing": 0},
+          "claimStatementP99Ms": 11.722
+        },
+        {
+          "value": 363.214,
+          "secondsToLastDelivered": 11.013,
+          "claims": 594,
+          "emptyClaims": 75,
+          "handBacks": 0,
+          "receiverDuplicates": 0,
+          "attemptOutcomes": {"SUCCEEDED/-": 4000},
+          "fairness": {"pollsWithCapacity": 242, "excusedContentionSkips": 38, "violations": 0, "pollsWithViolationsThatClaimedNothing": 0},
+          "claimStatementP99Ms": 15.0
+        },
+        {
+          "value": 347.223,
+          "secondsToLastDelivered": 11.52,
+          "claims": 595,
+          "emptyClaims": 92,
+          "handBacks": 0,
+          "receiverDuplicates": 0,
+          "attemptOutcomes": {"SUCCEEDED/-": 4000},
+          "fairness": {"pollsWithCapacity": 225, "excusedContentionSkips": 20, "violations": 0, "pollsWithViolationsThatClaimedNothing": 0},
+          "claimStatementP99Ms": 15.968
+        }
+      ]
+    },
+    "outbox-drain-100k": {
+      "benchmark": "outbox-drain-100k",
+      "description": "B1: 100,000-row backlog drained by one publisher, polls back to back (warm-up: 10,000 rows)",
+      "metric": "drainSeconds",
+      "unit": "s",
+      "datasetSize": 100000,
+      "median": 11.221,
+      "p50": 54.991,
+      "p95": 62.14,
+      "p99": 75.056,
+      "samplesMetric": "pollMs",
+      "medianMessagesPerSecond": 8911.862,
+      "configuration": {
+        "cadence": "back-to-back (next poll starts when the previous returns)",
+        "batchSize": 25,
+        "maxBatchesPerPoll": 20,
+        "maxImmediatePolls": "n/a (back to back)",
+        "pollIntervalMs": 1000,
+        "payloadBytes": 1024
+      },
+      "spreadPercent": 2.42,
+      "min": 11.064,
+      "max": 11.336,
+      "measuredRuns": [
+        {
+          "value": 11.336,
+          "messagesPerSecond": 8821.65,
+          "polls": 200,
+          "batches": 4000,
+          "channelsOpenedPerSecond": 352.866,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 11.221,
+          "messagesPerSecond": 8911.848,
+          "polls": 200,
+          "batches": 4000,
+          "channelsOpenedPerSecond": 356.474,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 11.064,
+          "messagesPerSecond": 9038.128,
+          "polls": 200,
+          "batches": 4000,
+          "channelsOpenedPerSecond": 361.525,
+          "publishFailures": 0.0
+        }
+      ]
+    },
+    "outbox-drain-100k-scheduled": {
+      "benchmark": "outbox-drain-100k-scheduled",
+      "description": "B1: 100,000-row backlog drained by one publisher on the production schedule (warm-up: 10,000 rows)",
+      "metric": "drainSeconds",
+      "unit": "s",
+      "datasetSize": 100000,
+      "median": 51.849,
+      "p50": 308.791,
+      "p95": 350.882,
+      "p99": 405.57,
+      "samplesMetric": "roundMs",
+      "medianMessagesPerSecond": 1928.678,
+      "configuration": {
+        "cadence": "scheduled (adaptive rounds, fixed delay = poll-interval after each, as @Scheduled)",
+        "batchSize": 25,
+        "maxBatchesPerPoll": 20,
+        "maxImmediatePolls": 4,
+        "pollIntervalMs": 1000,
+        "payloadBytes": 1024
+      },
+      "spreadPercent": 1.783,
+      "min": 51.303,
+      "max": 52.228,
+      "measuredRuns": [
+        {
+          "value": 51.303,
+          "messagesPerSecond": 1949.185,
+          "rounds": 40,
+          "batches": 4000,
+          "channelsOpenedPerSecond": 77.967,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 51.849,
+          "messagesPerSecond": 1928.682,
+          "rounds": 40,
+          "batches": 4000,
+          "channelsOpenedPerSecond": 77.147,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 52.228,
+          "messagesPerSecond": 1914.685,
+          "rounds": 40,
+          "batches": 4000,
+          "channelsOpenedPerSecond": 76.587,
+          "publishFailures": 0.0
+        }
+      ],
+      "targets": [{"target": "100,000 rows in <= 200 s on the reference environment", "status": "APPROVED"}]
+    },
+    "outbox-drain-10k": {
+      "benchmark": "outbox-drain-10k",
+      "description": "B1: 10,000-row backlog drained by one publisher on the production schedule",
+      "metric": "drainSeconds",
+      "unit": "s",
+      "datasetSize": 10000,
+      "median": 4.149,
+      "p50": 276.541,
+      "p95": 306.957,
+      "p99": 306.957,
+      "samplesMetric": "roundMs",
+      "medianMessagesPerSecond": 2410.219,
+      "configuration": {
+        "cadence": "scheduled (adaptive rounds, fixed delay = poll-interval after each, as @Scheduled)",
+        "batchSize": 25,
+        "maxBatchesPerPoll": 20,
+        "maxImmediatePolls": 4,
+        "pollIntervalMs": 1000,
+        "payloadBytes": 1024
+      },
+      "spreadPercent": 1.443,
+      "min": 4.133,
+      "max": 4.193,
+      "measuredRuns": [
+        {
+          "value": 4.149,
+          "messagesPerSecond": 2410.046,
+          "rounds": 4,
+          "batches": 400,
+          "channelsOpenedPerSecond": 96.402,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 4.133,
+          "messagesPerSecond": 2419.626,
+          "rounds": 4,
+          "batches": 400,
+          "channelsOpenedPerSecond": 96.785,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 4.193,
+          "messagesPerSecond": 2385.07,
+          "rounds": 4,
+          "batches": 400,
+          "channelsOpenedPerSecond": 95.403,
+          "publishFailures": 0.0
+        }
+      ],
+      "floor": {"description": "10,000 rows drained in <= 60 s (>= 167 msg/s)", "comparison": "<=", "limit": 60.0, "observed": 4.149, "met": true},
+      "targets": [{"target": ">= 500 msg/s (10,000 rows in <= 20 s) on the reference environment", "status": "APPROVED"}]
+    },
+    "outbox-drain-10k-back-to-back-batch-100": {
+      "benchmark": "outbox-drain-10k-back-to-back-batch-100",
+      "description": "B1 variant: publisher capability without the poll pause, batch-size 100",
+      "metric": "drainSeconds",
+      "unit": "s",
+      "datasetSize": 10000,
+      "median": 0.588,
+      "p50": 124.792,
+      "p95": 144.77,
+      "p99": 144.77,
+      "samplesMetric": "pollMs",
+      "medianMessagesPerSecond": 17006.803,
+      "configuration": {
+        "cadence": "back-to-back (next poll starts when the previous returns)",
+        "batchSize": 100,
+        "maxBatchesPerPoll": 20,
+        "maxImmediatePolls": "n/a (back to back)",
+        "pollIntervalMs": 1000,
+        "payloadBytes": 1024
+      },
+      "spreadPercent": 14.251,
+      "min": 0.588,
+      "max": 0.671,
+      "measuredRuns": [
+        {
+          "value": 0.588,
+          "messagesPerSecond": 17006.004,
+          "polls": 5,
+          "batches": 100,
+          "channelsOpenedPerSecond": 170.06,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 0.671,
+          "messagesPerSecond": 14892.912,
+          "polls": 5,
+          "batches": 100,
+          "channelsOpenedPerSecond": 148.929,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 0.588,
+          "messagesPerSecond": 17016.694,
+          "polls": 5,
+          "batches": 100,
+          "channelsOpenedPerSecond": 170.167,
+          "publishFailures": 0.0
+        }
+      ]
+    },
+    "outbox-drain-10k-back-to-back-batch-25": {
+      "benchmark": "outbox-drain-10k-back-to-back-batch-25",
+      "description": "B1 variant: publisher capability without the poll pause, batch-size 25",
+      "metric": "drainSeconds",
+      "unit": "s",
+      "datasetSize": 10000,
+      "median": 0.96,
+      "p50": 47.094,
+      "p95": 58.483,
+      "p99": 65.129,
+      "samplesMetric": "pollMs",
+      "medianMessagesPerSecond": 10416.667,
+      "configuration": {
+        "cadence": "back-to-back (next poll starts when the previous returns)",
+        "batchSize": 25,
+        "maxBatchesPerPoll": 20,
+        "maxImmediatePolls": "n/a (back to back)",
+        "pollIntervalMs": 1000,
+        "payloadBytes": 1024
+      },
+      "spreadPercent": 9.362,
+      "min": 0.952,
+      "max": 1.042,
+      "measuredRuns": [
+        {
+          "value": 0.952,
+          "messagesPerSecond": 10499.585,
+          "polls": 20,
+          "batches": 400,
+          "channelsOpenedPerSecond": 419.983,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 0.96,
+          "messagesPerSecond": 10412.177,
+          "polls": 20,
+          "batches": 400,
+          "channelsOpenedPerSecond": 416.487,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 1.042,
+          "messagesPerSecond": 9593.859,
+          "polls": 20,
+          "batches": 400,
+          "channelsOpenedPerSecond": 383.754,
+          "publishFailures": 0.0
+        }
+      ]
+    },
+    "outbox-drain-10k-back-to-back-batch-500": {
+      "benchmark": "outbox-drain-10k-back-to-back-batch-500",
+      "description": "B1 variant: publisher capability without the poll pause, batch-size 500",
+      "metric": "drainSeconds",
+      "unit": "s",
+      "datasetSize": 10000,
+      "median": 0.428,
+      "p50": 426.254,
+      "p95": 431.396,
+      "p99": 431.396,
+      "samplesMetric": "pollMs",
+      "medianMessagesPerSecond": 23364.486,
+      "configuration": {
+        "cadence": "back-to-back (next poll starts when the previous returns)",
+        "batchSize": 500,
+        "maxBatchesPerPoll": 20,
+        "maxImmediatePolls": "n/a (back to back)",
+        "pollIntervalMs": 1000,
+        "payloadBytes": 1024
+      },
+      "spreadPercent": 1.41,
+      "min": 0.427,
+      "max": 0.433,
+      "measuredRuns": [
+        {
+          "value": 0.433,
+          "messagesPerSecond": 23102.431,
+          "polls": 1,
+          "batches": 20,
+          "channelsOpenedPerSecond": 46.205,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 0.427,
+          "messagesPerSecond": 23428.762,
+          "polls": 1,
+          "batches": 20,
+          "channelsOpenedPerSecond": 46.858,
+          "publishFailures": 0.0
+        },
+        {
+          "value": 0.428,
+          "messagesPerSecond": 23380.617,
+          "polls": 1,
+          "batches": 20,
+          "channelsOpenedPerSecond": 46.761,
+          "publishFailures": 0.0
+        }
+      ]
+    }
+  }
+}

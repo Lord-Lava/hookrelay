@@ -16,13 +16,21 @@ import static org.mockito.Mockito.when;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
+import com.hookrelay.testsupport.concurrency.BoundedShutdown;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
+import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -30,6 +38,7 @@ import java.util.function.ToIntBiFunction;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -40,15 +49,17 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 
 /**
  * Pure unit tests for {@link DeliveryDispatcher}: the claim budget, the per-project admission
  * around the batch claim, the hand-off to the worker pool, the {@code WORKER_SATURATED} hand-back,
- * the control-row self-heal and endpoint reconciliation on the recovery tick, the bounded
- * housekeeping batches (which take no admission) and the stop flag. The executor is a stub: {@link
- * #held} keeps submitted attempts until a test runs them, {@link Runnable#run} runs them inline.
- * Real threads, PostgreSQL and TLS are covered by {@code DeliveryExecutionIsolationIntegrationTest}
- * and {@code DeliveryDispatcherLifecycleIntegrationTest}; claim fairness and exclusivity by {@code
+ * the completion-triggered dispatch round (remediation step R5.4b, finding F2), the control-row
+ * self-heal and endpoint reconciliation on the recovery tick, the bounded housekeeping batches
+ * (which take no admission) and the stop flag. The executor is a stub: {@link #held} keeps
+ * submitted attempts until a test runs them, {@link Runnable#run} runs them inline. Real threads,
+ * PostgreSQL and TLS are covered by {@code DeliveryExecutionIsolationIntegrationTest} and {@code
+ * DeliveryDispatcherLifecycleIntegrationTest}; claim fairness and exclusivity by {@code
  * DeliveryStoreIntegrationTest}.
  */
 @ExtendWith(MockitoExtension.class)
@@ -58,6 +69,10 @@ class DeliveryDispatcherTest {
   private static final Duration LEASE = Duration.ofSeconds(60);
   private static final Duration DRAIN_TIMEOUT = Duration.ofSeconds(5);
   private static final int PER_PROJECT = 4;
+
+  /** The dispatchers' {@code max-concurrent-claims}, passed to every claim as its widest claim. */
+  private static final int WIDEST_CLAIM = 4;
+
   private static final int RATE_PER_PROJECT = 20;
   private static final int DEFAULT_BATCH = 500;
   private static final int SMALL_BATCH = 10;
@@ -68,7 +83,7 @@ class DeliveryDispatcherTest {
   @Mock private DispatchControlService dispatchControl;
 
   private final DeliveryDispatcherProperties properties =
-      new DeliveryDispatcherProperties(true, null, 4, LEASE, null, 0, 0, INSTANCE_ID, 0, 0);
+      new DeliveryDispatcherProperties(true, null, 4, LEASE, null, 0, 0, INSTANCE_ID, 0, 0, null);
   private final List<Runnable> held = new ArrayList<>();
   private final Executor holding = held::add;
   private final UUID projectId = UUID.randomUUID();
@@ -93,7 +108,7 @@ class DeliveryDispatcherTest {
     dispatcher.pollAndDispatch();
 
     // Then: the second claim asks for the one free worker
-    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 1, PER_PROJECT, Set.of());
+    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 1, PER_PROJECT, Set.of(), WIDEST_CLAIM);
     assertThat(held).hasSize(3);
   }
 
@@ -108,7 +123,8 @@ class DeliveryDispatcherTest {
     dispatcher.pollAndDispatch();
 
     // Then: the second poll neither asks for admission nor claims
-    verify(deliveryStore, times(1)).claimBatch(any(), any(), anyInt(), anyInt(), anyCollection());
+    verify(deliveryStore, times(1))
+        .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());
     verify(dispatchControl, times(1)).saturatedProjects(anyInt(), anyInt());
     verifyNoMoreInteractions(deliveryStore);
     assertThat(dispatcher.inFlight()).isEqualTo(2);
@@ -137,7 +153,7 @@ class DeliveryDispatcherTest {
     dispatcher.pollAndDispatch();
 
     // Then
-    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of());
+    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM);
     verify(dispatchControl, never()).acquire(any());
     assertThat(dispatcher.inFlight()).isZero();
   }
@@ -156,7 +172,8 @@ class DeliveryDispatcherTest {
     dispatcher.pollAndDispatch();
 
     // Then: the per-project limits reach the claim as projects to skip and as the batch cap
-    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(saturatedProject));
+    verify(deliveryStore)
+        .claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(saturatedProject), WIDEST_CLAIM);
   }
 
   @Test
@@ -211,7 +228,7 @@ class DeliveryDispatcherTest {
   void givenClaimThrows_whenPoll_thenWorkersReturnedAndNothingSubmitted() {
     // Given
     DeliveryDispatcher dispatcher = started(holding, 4);
-    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of()))
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM))
         .thenThrow(new IllegalStateException("database unavailable"));
 
     // When
@@ -221,6 +238,213 @@ class DeliveryDispatcherTest {
     assertThat(held).isEmpty();
     verify(dispatchControl, never()).acquire(any());
     assertThat(dispatcher.inFlight()).isZero();
+  }
+
+  // ==================== COMPLETION TRIGGER TESTS ====================
+
+  @Test
+  @Timeout(value = 10, unit = TimeUnit.SECONDS)
+  void
+      givenStartedDispatcher_whenFirstDispatchRound_thenClaimsWithoutWaitingForThePollingInterval() {
+    // Given: a polling interval of one hour; the test times out long before it
+    DeliveryDispatcher dispatcher = startedWithPolling(Duration.ofHours(1));
+
+    // When
+    dispatcher.dispatchRound();
+
+    // Then: the first round after start claims for every free worker at once
+    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM);
+  }
+
+  @Test
+  @Timeout(value = 10, unit = TimeUnit.SECONDS)
+  void givenAttemptsFinishedSinceTheLastClaim_whenDispatchRound_thenOneClaimTakesEveryFreeWorker() {
+    // Given: a polling interval of one hour; four held attempts, three of which then finish
+    DeliveryDispatcher dispatcher = startedWithPolling(Duration.ofHours(1));
+    claimReturns(4, claimed(4));
+    dispatcher.dispatchRound();
+    held.subList(0, 3).forEach(Runnable::run);
+
+    // When
+    dispatcher.dispatchRound();
+
+    // Then: the three completions coalesced into one prompt claim for exactly the free workers
+    verify(deliveryStore).claimBatch(INSTANCE_ID, LEASE, 3, PER_PROJECT, Set.of(), WIDEST_CLAIM);
+    verify(deliveryStore, times(2))
+        .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());
+    assertThat(dispatcher.inFlight()).isEqualTo(1);
+  }
+
+  @Test
+  @Timeout(value = 10, unit = TimeUnit.SECONDS)
+  void givenWorkerFinishesWhileARoundClaims_whenNextDispatchRound_thenClaimsWithoutWaiting() {
+    // Given: a polling interval of one hour and two held attempts; one finishes, so the next
+    // round claims at once, and the other finishes while that round's claim runs
+    DeliveryDispatcher dispatcher = startedWithPolling(Duration.ofHours(1));
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM))
+        .thenReturn(claimed(2))
+        .thenReturn(List.of());
+    dispatcher.dispatchRound();
+    held.getFirst().run();
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 3, PER_PROJECT, Set.of(), WIDEST_CLAIM))
+        .thenAnswer(invocation -> {
+          held.get(1).run();
+          return List.of();
+        });
+    dispatcher.dispatchRound();
+
+    // When: this round would wait an hour if the completion during the claim had been lost
+    dispatcher.dispatchRound();
+
+    // Then: the third claim followed at once, for all four workers
+    verify(deliveryStore, times(2))
+        .claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM);
+    verify(deliveryStore, times(3))
+        .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());
+    assertThat(dispatcher.inFlight()).isZero();
+  }
+
+  @Test
+  void givenNoAttemptFinishes_whenDispatchRound_thenWaitsPollingMinusMinimumIntervalThenClaims() {
+    // Given: polling interval 40 ms and the default minimum of 25 ms, so the wait is 15 ms; the
+    // first round after start has claimed
+    DeliveryDispatcher dispatcher = startedWithPolling(Duration.ofMillis(40));
+    dispatcher.dispatchRound();
+
+    // When
+    long start = System.nanoTime();
+    dispatcher.dispatchRound();
+    Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+    // Then: the bounded wait, then one more claim
+    verify(deliveryStore, times(2))
+        .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());
+    assertThat(elapsed)
+        .isGreaterThanOrEqualTo(Duration.ofMillis(15))
+        .isLessThan(Duration.ofSeconds(2));
+  }
+
+  @Test
+  @Timeout(value = 10, unit = TimeUnit.SECONDS)
+  void givenProjectHeldBackByItsStartRate_whenDispatchRound_thenWaitsOnlyUntilItsAdmissionFrees() {
+    // Given: a polling interval of one hour, the first round has claimed, and a project at its
+    // start rate may start again in 30 ms
+    DeliveryDispatcher dispatcher = startedWithPolling(Duration.ofHours(1));
+    dispatcher.dispatchRound();
+    when(dispatchControl.untilRateAdmission(RATE_PER_PROJECT))
+        .thenReturn(Optional.of(Duration.ofMillis(30)));
+
+    // When
+    long start = System.nanoTime();
+    dispatcher.dispatchRound();
+    Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+
+    // Then: the round claimed again once the admission freed, not after the polling interval
+    verify(deliveryStore, times(2))
+        .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());
+    assertThat(elapsed).isGreaterThanOrEqualTo(Duration.ofMillis(30));
+  }
+
+  @Test
+  void givenRoundWaitingForAFinishedAttempt_whenDispatcherStops_thenRoundEndsWithoutClaiming()
+      throws Exception {
+    // Given: a polling interval of one hour; on the loop thread the first round claims, then the
+    // second waits for a finished attempt
+    DeliveryDispatcher dispatcher = startedWithPolling(Duration.ofHours(1));
+    CountDownLatch claimed = new CountDownLatch(1);
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM))
+        .thenAnswer(invocation -> {
+          claimed.countDown();
+          return List.of();
+        });
+    ExecutorService loop = Executors.newSingleThreadExecutor();
+    Future<?> rounds = null;
+    try {
+      rounds =
+          loop.submit(() -> {
+            dispatcher.dispatchRound();
+            dispatcher.dispatchRound();
+          });
+      assertThat(claimed.await(5, TimeUnit.SECONDS)).as("the first round claimed").isTrue();
+
+      // When
+      dispatcher.stop();
+
+      // Then: the second round ends with the stop, not after the polling interval, and claims
+      // nothing whether it was already waiting or not
+      rounds.get(5, TimeUnit.SECONDS);
+      assertThat(dispatcher.isRunning()).isFalse();
+      verify(deliveryStore, times(1))
+          .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());
+    } finally {
+      BoundedShutdown.stopOrFail(loop, Duration.ofSeconds(5), rounds);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      nullValues = "null",
+      value = {"PT0.25S, null, PT0.025S", "PT0.01S, null, PT0.01S", "PT0.25S, PT0.04S, PT0.04S"})
+  void givenClaimIntervals_whenConfigureTasks_thenDispatchRoundRunsWithTheBoundMinimumAsFixedDelay(
+      Duration pollingInterval, Duration minClaimInterval, Duration expectedDelay) {
+    // Given: an omitted minimum defaults to the shorter of 25 ms and the polling interval
+    DeliveryDispatcher dispatcher =
+        new DeliveryDispatcher(
+            deliveryStore,
+            deliveryWorker,
+            dispatchControl,
+            new DeliveryDispatcherProperties(
+                true, pollingInterval, 4, LEASE, null, 0, 0, INSTANCE_ID, 0, 0, minClaimInterval),
+            holding,
+            4,
+            DRAIN_TIMEOUT);
+    ScheduledTaskRegistrar registrar = new ScheduledTaskRegistrar();
+
+    // When
+    dispatcher.configureTasks(registrar);
+
+    // Then: the scheduler's delay is the record's value, not a placeholder default
+    assertThat(registrar.getFixedDelayTaskList())
+        .singleElement()
+        .satisfies(task -> {
+          assertThat(task.getIntervalDuration()).isEqualTo(expectedDelay);
+          assertThat(task.getInitialDelayDuration()).isZero();
+        });
+  }
+
+  @Test
+  void givenObservationRegistry_whenRegisteredDispatchRoundRuns_thenObservedAsScheduledMethod() {
+    // Given: the registry Spring Boot's scheduling configurer sets, here after configureTasks ran
+    DeliveryDispatcher dispatcher = dispatcher(holding, 4);
+    ScheduledTaskRegistrar registrar = new ScheduledTaskRegistrar();
+    dispatcher.configureTasks(registrar);
+    List<String> observed = new ArrayList<>();
+    ObservationRegistry observations = ObservationRegistry.create();
+    observations
+        .observationConfig()
+        .observationHandler(
+            new ObservationHandler<>() {
+              @Override
+              public void onStart(Observation.Context context) {
+                observed.add(context.getName());
+              }
+
+              @Override
+              public boolean supportsContext(Observation.Context context) {
+                return true;
+              }
+            });
+    registrar.setObservationRegistry(observations);
+    Runnable round = registrar.getFixedDelayTaskList().getFirst().getRunnable();
+
+    // When: the stopped dispatcher's round returns at once
+    round.run();
+
+    // Then: the method name and observation an @Scheduled method gets (the task wraps the
+    // ScheduledMethodRunnable to track its outcome and delegates toString to it)
+    assertThat(round.toString()).endsWith("DeliveryDispatcher.dispatchRound");
+    assertThat(observed).containsExactly("tasks.scheduled.execution");
+    verifyNoInteractions(deliveryStore);
   }
 
   // ==================== REJECTION TESTS ====================
@@ -465,6 +689,8 @@ class DeliveryDispatcherTest {
         Arguments.of(
             "pollAndDispatch", (Consumer<DeliveryDispatcher>) DeliveryDispatcher::pollAndDispatch),
         Arguments.of(
+            "dispatchRound", (Consumer<DeliveryDispatcher>) DeliveryDispatcher::dispatchRound),
+        Arguments.of(
             "recoverExpiredLeases",
             (Consumer<DeliveryDispatcher>) DeliveryDispatcher::recoverExpiredLeases),
         Arguments.of(
@@ -481,7 +707,7 @@ class DeliveryDispatcherTest {
     DeliveryDispatcher dispatcher = started(Runnable::run, 4);
     List<Delivery> due = claimed(2);
     CountDownLatch drained = new CountDownLatch(1);
-    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of()))
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM))
         .thenAnswer(invocation -> {
           dispatcher.stop(drained::countDown);
           return due;
@@ -495,7 +721,8 @@ class DeliveryDispatcherTest {
     for (Delivery delivery : due) {
       verify(deliveryWorker).process(projectId, delivery.id(), delivery.leaseToken());
     }
-    verify(deliveryStore, times(1)).claimBatch(any(), any(), anyInt(), anyInt(), anyCollection());
+    verify(deliveryStore, times(1))
+        .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());
     assertThat(drained.await(5, TimeUnit.SECONDS)).as("drain callback").isTrue();
     assertThat(dispatcher.isRunning()).isFalse();
     assertThat(dispatcher.inFlight()).isZero();
@@ -517,7 +744,8 @@ class DeliveryDispatcherTest {
     assertThat(dispatcher.isRunning()).isFalse();
     assertThat(drained.getCount()).isEqualTo(1);
     dispatcher.pollAndDispatch();
-    verify(deliveryStore, times(1)).claimBatch(any(), any(), anyInt(), anyInt(), anyCollection());
+    verify(deliveryStore, times(1))
+        .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());
     held.getFirst().run();
     assertThat(drained.await(5, TimeUnit.SECONDS)).as("drain callback").isTrue();
   }
@@ -598,6 +826,29 @@ class DeliveryDispatcherTest {
     return dispatcher;
   }
 
+  /**
+   * A started dispatcher over the holding executor with four workers, {@code pollingInterval} and
+   * the default {@code min-claim-interval} (25 ms, or the polling interval when that is shorter).
+   */
+  private DeliveryDispatcher startedWithPolling(Duration pollingInterval) {
+    Duration minimum =
+        pollingInterval.compareTo(Duration.ofMillis(25)) < 0
+            ? pollingInterval
+            : Duration.ofMillis(25);
+    DeliveryDispatcher dispatcher =
+        new DeliveryDispatcher(
+            deliveryStore,
+            deliveryWorker,
+            dispatchControl,
+            new DeliveryDispatcherProperties(
+                true, pollingInterval, 4, LEASE, null, 0, 0, INSTANCE_ID, 0, 0, minimum),
+            holding,
+            4,
+            DRAIN_TIMEOUT);
+    dispatcher.start();
+    return dispatcher;
+  }
+
   /** A started dispatcher with batches of {@value #SMALL_BATCH}, {@value #MAX_BATCHES} per tick. */
   private DeliveryDispatcher startedHousekeeping() {
     DeliveryDispatcher dispatcher =
@@ -606,7 +857,7 @@ class DeliveryDispatcherTest {
             deliveryWorker,
             dispatchControl,
             new DeliveryDispatcherProperties(
-                true, null, 4, LEASE, null, 0, 0, INSTANCE_ID, SMALL_BATCH, MAX_BATCHES),
+                true, null, 4, LEASE, null, 0, 0, INSTANCE_ID, SMALL_BATCH, MAX_BATCHES, null),
             holding,
             4,
             DRAIN_TIMEOUT);
@@ -616,7 +867,7 @@ class DeliveryDispatcherTest {
 
   /** The claim for {@code free} rows (no saturated project) returns {@code claimed}. */
   private void claimReturns(int free, List<Delivery> claimed) {
-    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, free, PER_PROJECT, Set.of()))
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, free, PER_PROJECT, Set.of(), WIDEST_CLAIM))
         .thenReturn(claimed);
   }
 

@@ -1,4 +1,4 @@
-package com.hookrelay.delivery.application;
+package com.hookrelay.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
