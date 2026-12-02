@@ -201,7 +201,7 @@ hookrelay:
     # Cap of the exponential retry delay after a failed publish (1 to 3600 s).
     max-publish-backoff-seconds: 60
     # Least time between two samples of the hookrelay.outbox.backlog and
-    # hookrelay.outbox.oldest_pending_age_seconds gauges, taken at the end of a poll. The age is
+    # hookrelay.outbox.oldest_unpublished_age_seconds gauges, taken at the end of a poll. The age is
     # measured from created_at of the oldest unpublished row, so it keeps growing during a broker
     # outage (finding F4).
     metrics-sample-interval: 10s

@@ -113,7 +113,9 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
                 1,
                 runs)
             .floor(floor)
-            .target(">= 200 deliveries/s on the reference environment")
+            .target(
+                ">= 90 % of the admission ceiling, projects x rate-per-project-per-second"
+                    + " (180 deliveries/s here), on the reference environment")
             .write();
     log.info(
         "R5.4 B4 throughput: median {} deliveries/s, floor met {}, {}",
@@ -201,6 +203,7 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
                 4_000,
                 2,
                 runs)
+            .target(">= 200 deliveries/s on the reference environment")
             .write();
     log.info("R5.4 B4 two instances: median {} deliveries/s, {}", summary.median(), file);
     assertThat(summary.measuredRuns()).isEqualTo(BenchmarkSupport.MEASURED_RUNS);

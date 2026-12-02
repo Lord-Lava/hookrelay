@@ -407,7 +407,7 @@ class OutboxStoreIntegrationTest {
     assertThat(sample.oldestUnpublishedAgeSeconds()).isBetween(150.0, 210.0);
     assertThat(gauge(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isEqualTo(4.0);
     assertThat(gauge(registry, OutboxPublisher.BACKLOG_METRIC, "IN_FLIGHT")).isEqualTo(2.0);
-    assertThat(registry.get(OutboxPublisher.OLDEST_PENDING_AGE_METRIC).gauge().value())
+    assertThat(registry.get(OutboxPublisher.OLDEST_UNPUBLISHED_AGE_METRIC).gauge().value())
         .isCloseTo(sample.oldestUnpublishedAgeSeconds(), within(0.001));
     // Then: exactly the catalogued meters, with bounded tags only
     assertThat(registry.getMeters())
@@ -415,7 +415,7 @@ class OutboxStoreIntegrationTest {
         .containsExactlyInAnyOrder(
             "hookrelay.outbox.backlog{status=PENDING}",
             "hookrelay.outbox.backlog{status=IN_FLIGHT}",
-            "hookrelay.outbox.oldest_pending_age_seconds{}",
+            "hookrelay.outbox.oldest_unpublished_age_seconds{}",
             "hookrelay.outbox.published{}",
             "hookrelay.outbox.publish_failures{reason=negative_confirm}",
             "hookrelay.outbox.publish_failures{reason=unroutable_return}",

@@ -187,7 +187,7 @@ bench_compose exec -T postgres psql -U hookrelay -d hookrelay -At -c \
 ```
 
 The expected `0` holds once fan-out has caught up. `outbox_backlog.sql` reports the age of the
-oldest unpublished row from `created_at`, which `hookrelay.outbox.oldest_pending_age_seconds`
+oldest unpublished row from `created_at`, which `hookrelay.outbox.oldest_unpublished_age_seconds`
 reports too since R5.4b, so it grows with the outage. Recovery from an outage of length T at
 ingest rate r takes `r * T / (d - r)` seconds, where d is the gross drain rate;
 `hookrelay.outbox.backlog` replaces the SQL sample once R6.1 exposes the metric.
@@ -302,9 +302,9 @@ run after the Phase 5 changes reach `main`.
 | B1 outbox drain, 10,000 rows, one instance | <= 60 s (>= 167 msg/s) | >= 500 msg/s (<= 20 s); 100,000 rows <= 200 s | APPROVED | HookRelay maintainer (engineering), product sign-off | 4.15 s, 2,410 msg/s; 100,000 rows in 51.8 s | Floor and targets met on the laptop (they were missed by construction before F1) |
 | B2 claim at 300,000 due rows | no Sort or Seq Scan, 0 temp blocks | execution p50 <= 2 ms | APPROVED | HookRelay maintainer (engineering) | 0.47 ms custom, 0.46 ms generic | Floor and target met |
 | B3 ingest, 1 KiB, one instance | >= 100 events/s with p99 <= 250 ms and 0 `5xx` | >= 200 events/s with p99 <= 100 ms | APPROVED | HookRelay maintainer (engineering), product sign-off | not measured again (R5.4: 200/s at p99 4 ms) | Floor and target met for HTTP in R5.4; the outbox now drains about 2,400 rows/s on one instance (B1), so the R5.4 outbox limit of about 480 events/s no longer applies |
-| B4 dispatch, 1,000 endpoints, 20 ms receiver | >= 50 deliveries/s | >= 200 deliveries/s | APPROVED | HookRelay maintainer (engineering), product sign-off | one engine 188.3 deliveries/s; two engines 363.2 deliveries/s | Floor met. With one engine the target is the workload's admission ceiling and cannot be exceeded (section 8); maintainer decision requested on how to state it |
+| B4 dispatch, 1,000 endpoints, 20 ms receiver | >= 50 deliveries/s | one engine >= 90 % of the admission ceiling `projects x rate-per-project-per-second` (180 deliveries/s for B4); two engines >= 200 deliveries/s | APPROVED | HookRelay maintainer (engineering), product sign-off | one engine 188.3 deliveries/s (94 % of 200/s); two engines 363.2 deliveries/s | Floor and targets met on the laptop. The one-engine target is stated against the ceiling because no dispatcher can exceed it (section 8) |
 | B4 isolation, one endpoint sleeping 10 s | other tenants' p99 claim-to-attempt <= 2 s | <= 1 s | APPROVED | HookRelay maintainer (engineering) | 58.8 ms | Floor and target met |
-| B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | APPROVED | HookRelay maintainer (engineering), product sign-off | drill extrapolation: at most 10.0 min (gross drain >= 946/s), plus at most the 60 s publish backoff of the oldest rows; R5.4b before: 22.9 min | Floor and target met on the laptop by extrapolation (missed before F1); a full 10-minute drill on the reference stack is still to be recorded |
+| B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | APPROVED | HookRelay maintainer (engineering), product sign-off | drill extrapolation: at most 10.0 min (gross drain >= 946/s), plus at most the 60 s publish backoff of the oldest rows; R5.4b before: 22.9 min | Floor and target met on the laptop by extrapolation (missed before F1); accepted as Phase 5 evidence by the maintainer. The full 3-hour drill is part of the staging game day (R9.2) |
 
 The approval also covers the defaults earlier steps asked R5.4 to measure (section 7). The master
 plan is frozen for the remediation programme, so its open-decisions list is not edited here; the
@@ -371,19 +371,18 @@ on one instance against Testcontainers RabbitMQ.
   milliseconds each, so a freed window is used a little late). No dispatcher can sustain more than
   the ceiling (the per-instance limit is approximate, but only by
   the one claim batch a project just below its limit can still receive). Two engines, whose
-  admission is per instance, deliver 363.2/s. Options for the maintainer: (a) state the
-  one-engine target relative to the ceiling, for example `>= 90 %` of `projects x
-  rate-per-project-per-second` (180/s for B4, met at 188.3/s), and keep `>= 200/s` for two
-  engines (met at 363.2/s); (b) keep `>= 200/s` for one engine and change B4's workload so that
-  admission is not the limit (for example 20 projects x 50 endpoints, ceiling 400/s); (c) raise
-  the default `rate-per-project-per-second`, a product decision about tenant fairness.
+  admission is per instance, deliver 363.2/s. The maintainer stated the one-engine target as
+  `>= 90 %` of `projects x rate-per-project-per-second` (180/s for B4, met at 188.3/s) and the
+  two-engine target as `>= 200/s` (met at 363.2/s). Changing B4's workload would only move the
+  ceiling, and raising the default start rate would weaken tenant fairness, so both were rejected.
 - **F3, claim contention between engines: fixed.** Statement 1 over-selects four times the fleet's
   widest claim, statement 2 locks the first `free` lockable candidates in rank order, and a second
   round of statements 2 and 3 replaces rows that statement 3 had to drop because another instance
   committed them in flight in between (ADR-017 amendment). B4 two engines: 61.9 to 363.2
   deliveries/s; `ClaimFairness` violations 0 in every run (1,252 to 1,312 before), and R3.5's rule
   holds at 10 projects x 100 endpoints (`CompletionTriggeredDispatchIntegrationTest`).
-- **F4, outbox age gauge during an outage: fixed.** `oldest_pending_age_seconds` is measured from
+- **F4, outbox age gauge during an outage: fixed.** The age gauge, renamed from
+  `oldest_pending_age_seconds` to `hookrelay.outbox.oldest_unpublished_age_seconds`, is measured from
   `created_at` over every unpublished row (`PENDING` or `IN_FLIGHT`), served by the partial index
   of V23. B5: 180 s at the peak of a 180 s outage, where the old
   `available_at` age stayed at 120 s; `OutboxIntegrationTest` pauses the shared RabbitMQ container

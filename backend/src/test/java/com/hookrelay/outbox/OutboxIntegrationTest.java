@@ -444,7 +444,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
       // When: one poll during the outage, then a backlog sample
       int published = publisher.publishPendingMessages();
       publisher.sampleBacklog();
-      ageDuringOutage = registry.get(OutboxPublisher.OLDEST_PENDING_AGE_METRIC).gauge().value();
+      ageDuringOutage = registry.get(OutboxPublisher.OLDEST_UNPUBLISHED_AGE_METRIC).gauge().value();
 
       // Then: nothing was published, every row is waiting for its retry, the age is measured from
       // creation (an age from available_at would read 0 now: every row's retry lies ahead)
@@ -481,7 +481,8 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
       publisher.sampleBacklog();
 
       // Then: drained, and the age is back to zero; still one WARN line in total
-      assertThat(registry.get(OutboxPublisher.OLDEST_PENDING_AGE_METRIC).gauge().value()).isZero();
+      assertThat(registry.get(OutboxPublisher.OLDEST_UNPUBLISHED_AGE_METRIC).gauge().value())
+          .isZero();
       assertThat(gaugeValue(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isZero();
       assertThat(registry.get(OutboxPublisher.PUBLISHED_METRIC).counter().count()).isEqualTo(25.0);
       assertThat(warnings()).hasSize(1);

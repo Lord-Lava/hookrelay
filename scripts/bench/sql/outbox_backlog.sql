@@ -1,6 +1,6 @@
 -- One sample of the outbox backlog for the broker-outage drill (remediation step R5.4, B5): the
 -- rows not yet published and the age of the oldest of them since it was created (the age the
--- hookrelay.outbox.oldest_pending_age_seconds gauge reports since remediation step R5.4b; an age
+-- hookrelay.outbox.oldest_unpublished_age_seconds gauge reports since remediation step R5.4b; an age
 -- from available_at falls back to the retry backoff during an outage, finding F4). Repeat it every
 -- few seconds while the broker is stopped and after it is started again; the drain ends when
 -- not_published returns to its steady-state value (0 to a few batches). hookrelay.outbox.backlog

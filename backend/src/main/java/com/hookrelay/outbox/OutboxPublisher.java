@@ -80,7 +80,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class OutboxPublisher {
 
   static final String BACKLOG_METRIC = "hookrelay.outbox.backlog";
-  static final String OLDEST_PENDING_AGE_METRIC = "hookrelay.outbox.oldest_pending_age_seconds";
+  static final String OLDEST_UNPUBLISHED_AGE_METRIC =
+      "hookrelay.outbox.oldest_unpublished_age_seconds";
   static final String PUBLISHED_METRIC = "hookrelay.outbox.published";
   static final String PUBLISH_FAILURES_METRIC = "hookrelay.outbox.publish_failures";
   static final String BATCH_METRIC = "hookrelay.outbox.batch";
@@ -164,7 +165,7 @@ public class OutboxPublisher {
     registerBacklogGauge(meterRegistry, "PENDING", BacklogSample::pending);
     registerBacklogGauge(meterRegistry, "IN_FLIGHT", BacklogSample::inFlight);
     Gauge.builder(
-            OLDEST_PENDING_AGE_METRIC,
+            OLDEST_UNPUBLISHED_AGE_METRIC,
             lastSample,
             sample -> value(sample, BacklogSample::oldestUnpublishedAgeSeconds))
         .description(

@@ -1,7 +1,8 @@
 -- Index for the age of the oldest unpublished outbox row (remediation step R5.4b, finding F4;
 -- ADR-021 addendum "Throughput follow-ups").
 --
--- The publisher's backlog sample reports hookrelay.outbox.oldest_pending_age_seconds. It was
+-- The publisher's backlog sample reports the age gauge (oldest_pending_age_seconds before R5.4b,
+-- hookrelay.outbox.oldest_unpublished_age_seconds since). It was
 -- clock_timestamp() - min(available_at) over PENDING rows, but every failed publish pushes a row's
 -- available_at forward by its backoff, so during a broker outage the gauge fell back to the
 -- backoff instead of growing with the outage (120 s after a 180 s outage in the R5.4 drill). The

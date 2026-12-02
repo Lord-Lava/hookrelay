@@ -1271,8 +1271,9 @@ one 4,000-delivery run), and R3.5's fairness rule did not hold at 10 projects x 
   the ceiling. The admission bounds themselves are unchanged. Measured on the laptop of the
   capacity document: one engine 188.3 deliveries per second (94 % of the ceiling; 60.0 on the
   parent commit), two engines 363.2 (61.9), other tenants' p99 claim-to-attempt latency with one
-  endpoint sleeping 10 s 58.8 ms (279.8 ms); how to state the one-engine target against the
-  ceiling is a maintainer decision (docs/capacity/README.md, section 8).
+  endpoint sleeping 10 s 58.8 ms (279.8 ms). The maintainer stated the one-engine target against
+  the ceiling (`>= 90 %`, 180/s for B4) and set `>= 200/s` for two engines (ADR-021 addendum of
+  R5.4b, "Maintainer decisions on the R5.4b review"); both are met on the laptop.
 - Busy instances issue more claim statements (bounded above); idle instances issue as many as
   before.
 
@@ -2006,7 +2007,8 @@ message, so the last rows of a batch could outlive their lease (code and stack a
    `hookrelay.rabbitmq.*` values shared with `RabbitMqConfiguration`.
 7. **Meters (provisional names; remediation step R6.1 owns the catalogue).**
    `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` and
-   `hookrelay.outbox.oldest_pending_age_seconds` are gauges over the last sample (NaN before the
+   `hookrelay.outbox.oldest_pending_age_seconds` (renamed and redefined by R5.4b, see its
+   addendum) are gauges over the last sample (NaN before the
    first). The sample is one statement on the outbox thread at the end of a poll, at most every
    `metrics-sample-interval` (10 s): saturating counts (`LIMIT 100001` through the partial indexes,
    so 100,001 means "more than 100,000") and `clock_timestamp() - min(available_at)` over PENDING
@@ -2403,8 +2405,9 @@ about 21 per second).
    `created_at` never moves. V23 adds `idx_outbox_unpublished_created (created_at) WHERE status <>
    'PUBLISHED'`, whose first entry is that minimum (one index probe whatever the backlog; without it
    the minimum would read the whole unpublished set or the table with its PUBLISHED history). The
-   gauge keeps its provisional name `hookrelay.outbox.oldest_pending_age_seconds` ("pending" in the
-   sense of not yet published; R6.1's catalogue may rename it), and `BacklogSample`'s field is
+   gauge is renamed from `hookrelay.outbox.oldest_pending_age_seconds` to
+   `hookrelay.outbox.oldest_unpublished_age_seconds` (maintainer decision of 2026-12-02: its
+   meaning changed and nothing consumed it yet), matching `BacklogSample`'s field
    `oldestUnpublishedAgeSeconds`. V23 is a plain transactional `CREATE INDEX IF NOT EXISTS` like
    V17: a `CREATE INDEX CONCURRENTLY` migration deadlocked with Flyway's own open transaction (its
    PostgreSQL advisory lock), reproduced on PostgreSQL 18.7; the V23 header gives the out-of-band
@@ -2478,3 +2481,28 @@ V22 to V23 with an open ingestion write of the previous build (both commit, inde
   accepted as documented. R5.5: see the approval paragraph of ADR-013's R5.5 amendment.
 - Benchmark results are committed as a compact summary per recording under `docs/capacity/results/`;
   the full per-benchmark JSON is the nightly job's 90-day artifact.
+
+**Maintainer decisions on the R5.4b review (2026-12-02), recorded here.**
+
+- B4 one-engine target: stated against the workload's admission ceiling, `>= 90 %` of `projects x
+  rate-per-project-per-second` (180 deliveries/s for B4's 10 projects at 20/s); the two-engine target
+  is `>= 200` deliveries/s. A target equal to the ceiling cannot be met by any dispatcher, and raising
+  the per-project start rate to pass a benchmark would weaken tenant fairness.
+- The R5.4b defaults are approved: `hookrelay.outbox.max-immediate-polls` 4 (0 restores the fixed
+  cadence), `hookrelay.delivery.dispatcher.min-claim-interval` 25 ms (equal to `polling-interval`
+  turns the completion trigger off) and the claim's candidate over-selection of four times the
+  fleet's widest claim (64 by default). Fleets of more than four instances claiming at the same
+  moment are revisited with the beta topology (ADR-024, remediation step R8.3).
+- B5: the 180 s drill and its extrapolation (at most 10 minutes against the 20-minute target) are
+  accepted as Phase 5 evidence. The full 3-hour outage drill belongs to the staging game day
+  (remediation step R9.2), where bloat, memory and broker overflow at that backlog can be observed.
+- V23's plain transactional `CREATE INDEX` is accepted: retention keeps `outbox_messages` small, so
+  the SHARE lock lasts milliseconds. For a populated table the R8.6 runbook builds the index out of
+  band with `CREATE INDEX CONCURRENTLY` and an `indisvalid` check first. R8.6 also evaluates
+  `spring.flyway.postgresql.transactional-lock: false` (session-level advisory lock, present in
+  Spring Boot 4.1.2), which would let a non-transactional migration build an index concurrently; it
+  changes the lock of every migration, so it is a separate decision.
+- The age gauge is renamed now to `hookrelay.outbox.oldest_unpublished_age_seconds`: its meaning
+  changed in R5.4b and nothing consumed it yet, so renaming later would break R6.3's alerts.
+- `.env.example` is corrected in place (the retention ages are approved); append-only applies to
+  applied Flyway migrations, not to configuration examples.
