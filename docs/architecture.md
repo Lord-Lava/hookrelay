@@ -342,6 +342,21 @@ reviewed against `ApiExceptionHandler`: both build the body with `Problems.of` (
 `Cache-Control: no-store` with `application/problem+json`; no change was needed, and
 `HttpSecurityIntegrationTest` now pins that contract.
 
+**Amendment (remediation step R6.1, 2026-12-02; decision D-11, ADR-022).** Actuator moves to a
+private management listener: `management.server.port` 9090 (`MANAGEMENT_SERVER_PORT`) bound to
+`management.server.address` 127.0.0.1 by default (`MANAGEMENT_SERVER_ADDRESS`; the container image
+sets 0.0.0.0 and Compose never publishes the port). It serves `health` (with details and
+components, ruling X-17), `prometheus` and `info` (build coordinates only), without credentials.
+Spring Boot runs the management endpoints in a child context that registers no application filter
+and no API controller, so the management port serves nothing else (`/v1/...` and every unexposed
+Actuator endpoint answer 404 there), and the public listener serves no Actuator path at all. The
+earlier rule stands in its intent: metrics are never exposed on the public listener, and project
+API keys are not management credentials. The management port has no authentication of its own;
+its access control is the network (a non-published port on a private network, and the R8.3 network
+policy). Spring Security on the management port was rejected for the beta (decision D-07); revisit
+with dashboard users. Same-port exposure behind API keys was rejected: API keys are tenant
+credentials. `ManagementExposureIntegrationTest` and `scripts/verify-compose.py` verify both
+listeners.
 
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
 
@@ -667,6 +682,17 @@ and the 401 headers. `HttpSecurityIntegrationTest` sends the adversarial matrix 
 through `RawHttpClient` to the embedded server under the context path `/relay`.
 `scripts/verify-compose.py` asserts 401 and the challenge headers for `/actuator/metrics`
 against the built image.
+
+**Amendment (remediation step R6.1, 2026-12-02; ruling X-07).** Actuator moved to the private
+management port (ADR-011 amendment, ADR-022), so the application port's allowlist is removed, as
+the consequences above announced: `AdmissionPath` no longer has an unauthenticated probe set, and
+the authentication filter has no exemption at all. Every request to the application port,
+including `GET` and `HEAD` on the three former health probe paths, answers 401 without a valid
+key; with a key, every `/actuator/...` path answers 404. Contract change: a load balancer or
+uptime probe must use `/actuator/health/liveness` or `/actuator/health/readiness` on the
+management port (R8.2 points the container `HEALTHCHECK` there). `AdmissionPathTest` lost its
+allowlist test; `HttpSecurityIntegrationTest` now asserts 401 with the challenge headers for the
+former probe paths and 404 with a key.
 
 ## ADR-017: Delivery execution model and claiming
 
@@ -2579,3 +2605,119 @@ V22 to V23 with an open ingestion write of the previous build (both commit, inde
   changed in R5.4b and nothing consumed it yet, so renaming later would break R6.3's alerts.
 - `.env.example` is corrected in place (the retention ages are approved); append-only applies to
   applied Flyway migrations, not to configuration examples.
+
+## ADR-022: Observability stack — metrics catalogue, bounded tags and a private management port
+
+**Status:** accepted (remediation step R6.1, 2026-12-02). Addresses the metrics part of audit
+finding M-01 and gives visibility to L-07 and M-18; decision D-11 of the remediation plan; number
+pre-assigned by ruling X-15. Health groups and structured logging are R6.2; dashboards, alert
+rules and runbooks are R6.3.
+
+**Context.** Before this step the application had one counter of its own, no scrape path, and no
+backlog, age, delivery outcome, retry, dead-letter, lease, worker-saturation or rate-limit metric.
+Remediation steps R1.5 and R5.1 to R5.5 then added meters with provisional names. Operators need
+one catalogue whose names stay stable once alerts depend on them, and whose series cannot grow
+with tenants.
+
+**Decision.**
+
+1. **Private management listener.** Actuator serves `health`, `prometheus` and `info` on
+   `management.server.port` 9090, bound to 127.0.0.1 by default and to 0.0.0.0 in the container;
+   the public listener serves no Actuator path (ADR-011 and ADR-016 amendments). The port is never
+   published; its access control is the network (R8.3).
+2. **One catalogue.** `docs/observability.md` lists every `hookrelay.*` meter with its type, tags,
+   emission site and use; `com.hookrelay.common.metrics.HookRelayMeters` holds the same names as
+   constants (`METER_NAMES`). Names have the form `hookrelay.<area>.<thing>`; counters name what
+   they count and timers what they time, without units; a gauge of a time declares base unit
+   seconds or ends in `_seconds`. A new meter is added to both in the same change, with a test.
+3. **Bounded tags by construction.** Tag keys: `outcome`, `status_class`, `error_code`, `reason`,
+   `loop`, `status`, `operation`, `table`, plus the common `application`. Every value is an enum
+   constant, a fixed code or a `HookRelayMeters` normaliser result (`statusClass`: `1xx` to `5xx`
+   or `none`; `errorCode`: a vocabulary code, `other` or `none`). Never an identifier, URL, host,
+   key, exception message or customer string. The error-code vocabulary is ruling X-04's union
+   plus PR #26's `LEASE_BUDGET_EXHAUSTED` (27 codes), pinned by `HookRelayMetersTest` against the
+   code constants and the transport's classification. `MetricsConfiguration` adds Micrometer
+   `maximumAllowableTags` backstops (64 `error_code`, 32 `reason`, 8 `status_class` values) per
+   catalogue meter name, because one such filter keeps one set of observed values and the
+   catalogue's `reason` vocabularies together exceed 32.
+4. **Emission rules.** Meters are updated in memory after the store call returns and outside its
+   transaction: ingestion outcomes after the transaction completes (`TransactionSynchronization`),
+   fan-out recipients after the commit, the worker's attempt counter and timer in a `finally`
+   after the finish transaction (also when finishing failed), housekeeping dead letters and
+   cancellations from the typed per-batch result `DeliveryStore.HousekeepingBatch` after each
+   batch committed. No lease or fencing path runs a meter update that can throw, and no gauge runs
+   SQL when scraped. An endpoint deletion's own cancellations (inside the request transaction) are
+   not counted in `hookrelay.delivery.terminal`; the deleted-endpoint sweep's are.
+5. **Queue gauges from a sampler.** `DeliveryQueueMetricsSampler` (dispatcher enabled and
+   `hookrelay.metrics.sampler.enabled`) owns one daemon thread, `metrics-sampler`, so the
+   scheduler pool of the loops is untouched, and runs one parameterless statement every
+   `hookrelay.metrics.sampler.interval` (30 s, 1 s to 10 min) in a read-only transaction with
+   `SET LOCAL statement_timeout = '2s'`. Counts saturate at 100,001 (`LIMIT`); ages use the
+   database's `statement_timestamp()` (stable within the statement, so the due predicate stays an
+   index condition, unlike `clock_timestamp()`). `due` and its age probe `idx_deliveries_endpoint_due`
+   once per enabled, undeleted endpoint, the claim's access path; a disabled endpoint's queued rows
+   count in `queued` only. Dead letters are read through the new partial index
+   `idx_deliveries_dead_lettered` (V24): the count reads only dead letters, the oldest is the
+   index's first entry. A failed sample is counted (`hookrelay.metrics.sampler.failures`), logged
+   with class names only, and leaves the gauges at their last values;
+   `hookrelay.metrics.sampler.last_success` shows their age. The sampler's connection is not a
+   reservation of the connection budget (`ConnectionBudgetValidator`, remediation step R3.4,
+   `docs/PHASE_3_DELIVERY_ENGINE.md` section 8): it holds one for at most two
+   seconds per interval, and a pool timeout only fails that sample.
+6. **Broker connectivity.** `BrokerConnectionMetrics`, a `ConnectionListener` on the
+   `CachingConnectionFactory`, keeps `hookrelay.broker.connected` at 1 while the shared connection
+   is open. With `rabbitmq.connections` and the outbox gauges it replaces the RabbitMQ health
+   indicator for alerting (R6.2 removes the indicator from readiness).
+7. **Runtime binders.** The delivery worker pool is bound with `ExecutorServiceMetrics` as a
+   `MeterBinder` bean (`name=delivery-worker`); `ExecutorServiceMetrics.monitor` was rejected
+   because it wraps the executor and would change the bean the dispatcher injects. The webhook
+   client's connection pool gauges keep the names of Micrometer's
+   `PoolingHttpClientConnectionManagerMetricsBinder` (`httpcomponents.httpclient.pool.*`,
+   `httpclient=webhook`) but are registered by `SsrfSafeWebhookTransport` itself, because
+   Micrometer 1.17 deprecated its Apache HttpClient 5 instrumentation. Tomcat meters need
+   `server.tomcat.mbeanregistry.enabled: true`; HikariCP, JVM, process, Logback, RabbitMQ client
+   and `http.server.requests` meters are Spring Boot's.
+8. **No renames, no duplicate facts.** Meters that earlier steps already emit keep their names
+   where they carry the planned fact (the reconciliation table in `docs/observability.md`):
+   `hookrelay.outbox.published` and `hookrelay.outbox.publish_failures{reason}` are the planned
+   `hookrelay.outbox.publish{outcome}`; `hookrelay.fanout.rejections{reason}` carries the reason
+   the plan put on `hookrelay.fanout.messages`, which therefore gets no `reason` tag; the outbox
+   age gauge stays `hookrelay.outbox.oldest_unpublished_age_seconds` (maintainer decision of
+   2026-12-02). Additions to the plan: `hookrelay.auth.requests{outcome=unavailable}` (the 503 of
+   database unavailability at admission) and `hookrelay.delivery.fenced{operation=release_preflight}`.
+   The retention job is not a `hookrelay.scheduler.loop` member: its `hookrelay.retention.run`
+   timer already measures each run.
+9. **No tracing platform** (decision D-11). Prometheus pull from the private port is the only
+   export.
+
+**Consequences.**
+
+- Contract change: the former health-probe exemption of the public listener is gone (ADR-016
+  amendment). Probes, Compose verification and the Postman collections use the management port.
+- Cost: one bounded statement per interval per dispatching instance; the values are fleet-wide,
+  so dashboards aggregate them with `max`. V24 adds one index entry per dead letter.
+- The due probe reads the `endpoints` rows of enabled, undeleted endpoints on every sample, as the
+  claim does; with the endpoint cap of 1,000 per project this stays a small read.
+- Histograms are enabled for `hookrelay.delivery.attempt.duration` (with SLO buckets 250 ms, 1 s,
+  3 s, 5 s and 10 s) and `http.server.requests` only.
+
+**Alternatives rejected.** Same-port exposure behind API keys (tenant credentials are not operator
+credentials); Spring Security on the management port (deferred by D-07); OTLP push or an
+OpenTelemetry collector (D-11); gauges that run SQL on scrape (database load would follow the
+number of scrapers, and scrape latency would include query time); per-tenant or per-endpoint tags
+(unbounded and a cross-tenant side channel); no dead-letter index (a perpetual scan of the
+delivery history every 30 s).
+
+**Rollback.** `management.endpoints.web.exposure.include=health` and
+`management.prometheus.metrics.export.enabled=false` stop the exposure; `hookrelay.metrics.sampler.enabled=false`
+stops the sampler. V24 is forward-only and harmless to an older build, which only maintains the
+index on writes.
+
+**Verification.** `ManagementExposureIntegrationTest` (both listeners and the cardinality gate over
+the application's registry), the e2e scrape in `EndToEndDeliveryIntegrationTest`,
+`DeliveryQueueStatisticsIntegrationTest` (counts, saturation, statement timeout and the plan gate),
+`DeliveryQueueMetricsSamplerIntegrationTest`, the emission-site tests in
+`DeliveryWorkerIntegrationTest`, `FanoutIntegrationTest`, `OutboxIntegrationTest` and
+`DeliveryDispatcherTest`, `HookRelayMetersTest`, `MetricsConfigurationTest`,
+`SchemaUpgradeIntegrationTest` (V24 against an open previous-build write) and
+`scripts/verify-compose.py` against the built image.

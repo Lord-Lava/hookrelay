@@ -23,10 +23,11 @@ info:
     the event, after which the same key is accepted as a new event.
     Replays have their own quota (default 10 per 60 seconds per project) on top of the
     request quota. Limits can be changed by deployment configuration.
-    Admission is default-deny: every path except GET and HEAD on /actuator/health,
-    /actuator/health/liveness and /actuator/health/readiness requires X-Api-Key, and a
-    request path that is not canonical (empty or dot segments, encoded separators or
-    control characters, malformed escapes) is rejected with 400 before authentication.
+    Admission is default-deny: every path requires X-Api-Key, and a request path that is
+    not canonical (empty or dot segments, encoded separators or control characters,
+    malformed escapes) is rejected with 400 before authentication. This listener serves
+    no Actuator path (401 without a key, 404 with one); health probes, metrics and build
+    info are served on a private management listener that is not part of this API.
     Errors are RFC 9457 application/problem+json documents with type, title, status,
     detail and timestamp. Client-error details are fixed sentences that do not reflect
     free-form request content (a 404 may name the validated endpoint ID or event type);

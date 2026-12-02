@@ -37,9 +37,9 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - Transactional outbox with index-ordered batch claims (`FOR UPDATE SKIP LOCKED`), expiring leases, persistent JSON AMQP messages, one confirm deadline per batch, fenced batched marking, bounded failure reasons, retry scheduling and backlog gauges (ADR-021)
 - Phase 3 Steps 1–2: delivery persistence and opt-in RabbitMQ fan-out with transactional subscription snapshots, duplicate handling and acknowledgement after commit (no dispatcher or outbound HTTP yet)
 - Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY` and timing settings in which an attempt ends before its lease, otherwise startup fails. Attempts run on a bounded worker pool (16 threads by default) with a total deadline of 10 s per attempt, a finished attempt, or a project's start-rate window freeing up, starts the next claim at once instead of after the 250 ms polling interval (claims stay at least `min-claim-interval` apart: 25 ms by default, or the polling interval when that is shorter), each scheduled loop has its own thread, and shutdown drains in-flight attempts (ADR-017, [delivery engine section 7](docs/PHASE_3_DELIVERY_ENGINE.md))
-- HTTP admission controls: default-deny API-key authentication on every path except the three health probes, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
+- HTTP admission controls: default-deny API-key authentication on every path of the public listener, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
 - Local-only seed organization, project, and API key; the secret is not printed to logs
-- Actuator health endpoint and liveness/readiness probes, the only paths served without an API key (metrics/info/Prometheus are not exposed on the public listener)
+- Actuator health, liveness and readiness probes, Prometheus metrics and build info on a private management listener (port 9090, loopback by default, never published by Compose); the public listener serves no Actuator path. The metrics catalogue and tag policy are in [`docs/observability.md`](docs/observability.md) (ADR-022)
 - Spotless Java formatting, legacy-import guard, OWASP Dependency-Check, Gradle dependency locking, dependency verification metadata, and CycloneDX SBOM generation
 
 Pinned Gradle plugin versions live in `backend/gradle/libs.versions.toml`; Spring runtime libraries are governed by the Spring Boot 4.1.2 BOM.
@@ -107,17 +107,20 @@ Services:
 | Service | Address |
 |---|---|
 | Backend | http://localhost:8080 |
-| Health | http://localhost:8080/actuator/health |
-| Liveness probe | http://localhost:8080/actuator/health/liveness |
-| Readiness probe | http://localhost:8080/actuator/health/readiness |
+| Management (health, probes, Prometheus, info) | `backend:9090` on the Compose network only; not published to the host |
 | PostgreSQL | localhost:5432 |
 | RabbitMQ AMQP | localhost:5672 |
 | RabbitMQ management | http://localhost:15672 |
 
-Admission on the backend port is default-deny. Only `GET` and `HEAD` on the three health paths
-above (exact match: no trailing slash, no other Actuator path) are served without an API key.
-Every other path answers 401 without a valid `X-Api-Key`, including `/actuator/metrics`, which is
-not exposed and answers 404 with a key.
+Admission on the backend port is default-deny: every path answers 401 without a valid
+`X-Api-Key`. The backend port serves no Actuator path; with a key, any `/actuator/...` path
+answers 404. Health (`/actuator/health`, `/actuator/health/liveness`,
+`/actuator/health/readiness`), `/actuator/prometheus` and `/actuator/info` are served without
+credentials on the private management listener (`MANAGEMENT_SERVER_PORT`, default 9090;
+`MANAGEMENT_SERVER_ADDRESS`, default `127.0.0.1`, set to `0.0.0.0` by the container image).
+Compose does not publish that port: reach it from a container on the Compose network as
+`backend:9090`, or, when the backend runs outside a container, on `127.0.0.1:9090`. Never publish
+it; it has no authentication of its own (ADR-011, ADR-022, [`docs/observability.md`](docs/observability.md)).
 
 Database connections and request threads follow a documented budget (Hikari pool
 `DB_POOL_MAX_SIZE`, default 24; `DB_CONNECTION_TIMEOUT_MS`, default 2000; Tomcat threads
@@ -369,7 +372,7 @@ The request transaction writes `events` and `outbox_messages`. The publisher (AD
 
 The poll repeats while a batch came back full and published at least one row, at most `max-batches-per-poll` (20) times, so one poll publishes up to 500 rows; a send failure ends the poll after one batch. `confirm-timeout-seconds + 5` must stay below `lease-seconds`, so a batch always ends within its lease; startup fails otherwise. A crash after the broker accepted a message but before the row was marked produces a duplicate. Consumers must be idempotent using the stable `eventId`.
 
-The publisher registers `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` (counts saturate above 100,000), `hookrelay.outbox.oldest_unpublished_age_seconds` (seconds since the oldest unpublished row, `PENDING` or `IN_FLIGHT`, was created; it keeps growing during a broker outage, because it does not use the retry time a failed publish pushes forward), `hookrelay.outbox.published`, `hookrelay.outbox.publish_failures{reason}` and the timer `hookrelay.outbox.batch`. The two gauges are sampled at the end of a poll at most every `metrics-sample-interval` (10 s). They are not exposed on the public listener (remediation step R6.1 adds a private metrics endpoint).
+The publisher registers `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` (counts saturate above 100,000), `hookrelay.outbox.oldest_unpublished_age_seconds` (seconds since the oldest unpublished row, `PENDING` or `IN_FLIGHT`, was created; it keeps growing during a broker outage, because it does not use the retry time a failed publish pushes forward), `hookrelay.outbox.published`, `hookrelay.outbox.publish_failures{reason}` and the timer `hookrelay.outbox.batch`. The two gauges are sampled at the end of a poll at most every `metrics-sample-interval` (10 s). They are served with every other meter on the private management listener (`/actuator/prometheus` on port 9090, [`docs/observability.md`](docs/observability.md)).
 
 The AMQP envelope is versioned (ADR-021). Ingestion writes the version 2 body `{"schemaVersion": 2, "eventId", "projectId", "outboxId"}` into the outbox row, and the publisher sends it with the outbox ID as the AMQP message ID; the event data is stored once, in `events`, and fan-out reads type, time and data from there. The consumer also accepts the five-field body (`eventId`, `projectId`, `eventType`, `createdAt`, `data`, read as version 1) that earlier builds wrote, with or without `"schemaVersion": 1`, and rejects an unknown `schemaVersion` to the broker DLQ as `UNSUPPORTED_SCHEMA_VERSION`.
 
