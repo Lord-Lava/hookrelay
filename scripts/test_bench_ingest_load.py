@@ -10,6 +10,7 @@ import io
 import json
 import socket
 import socketserver
+import ssl
 import tempfile
 import threading
 import unittest
@@ -213,6 +214,42 @@ class ReportTest(unittest.TestCase):
                 missing = ingest_load.main(['--base', server.base, '--key-env', 'BENCH_TEST_KEY',
                                             '--rate', '20', '--duration', '0.2', '--out', str(out)])
             self.assertEqual(missing, 2)
+
+    def test_plain_http_to_a_non_loopback_host_is_rejected_before_any_request(self):
+        for base in ('http://192.168.1.50:8080', 'http://10.0.0.7', 'http://backend:8080',
+                     'http://bench.example.com', 'http://[2001:db8::1]:8080',
+                     'http://localhost.example.com:8080', 'http://[::ffff:192.168.1.50]'):
+            with self.subTest(base=base), self.assertRaises(ValueError):
+                ingest_load.Target.parse(base)
+        with unittest.mock.patch.object(ingest_load.Sender, 'send') as send, \
+                tempfile.TemporaryDirectory() as directory, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            status = ingest_load.main(['--base', 'http://192.168.1.50:8080', '--key', API_KEY,
+                                       '--rate', '20', '--duration', '0.2',
+                                       '--out', str(Path(directory) / 'ingest.json')])
+        self.assertEqual(status, 2)
+        send.assert_not_called()
+        self.assertIn('https://', stderr.getvalue())
+        self.assertNotIn(API_KEY, stderr.getvalue())
+
+    def test_plain_http_to_loopback_and_https_anywhere_are_accepted(self):
+        for base, label in (('http://127.0.0.1:8080', 'http://127.0.0.1:8080'),
+                            ('http://127.10.0.1:8080', 'http://127.10.0.1:8080'),
+                            ('http://localhost:8080', 'http://localhost:8080'),
+                            ('http://LOCALHOST', 'http://localhost:80'),
+                            ('http://[::1]:8080', 'http://::1:8080'),
+                            ('https://192.168.1.50:8443', 'https://192.168.1.50:8443'),
+                            ('https://bench.example.com', 'https://bench.example.com:443')):
+            with self.subTest(base=base):
+                self.assertEqual(ingest_load.Target.parse(base).label(), label)
+
+    def test_https_connections_verify_certificate_and_host_name(self):
+        connection = ingest_load.Target.parse('https://bench.example.com').connect(5)
+        try:
+            self.assertEqual(connection._context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(connection._context.check_hostname)
+        finally:
+            connection.close()
 
     def test_base_url_with_query_is_rejected(self):
         with self.assertRaises(ValueError):

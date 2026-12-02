@@ -12,7 +12,9 @@ counted as errors by exception type. The report records the environment fingerpr
 operating system, Python, Docker engine, commit) and never contains the API key.
 
 Use it only against a disposable stack (docs/capacity/README.md), never against a shared or
-production deployment. Standard library only (Python 3.11+).
+production deployment. Plain http:// is accepted only for a loopback host (localhost, 127.0.0.0/8,
+::1), the documented Compose stack: every request carries X-Api-Key, so a remote target must be
+https:// (certificate and host name verified). Standard library only (Python 3.11+).
 
 Example:
   python3 scripts/bench/ingest_load.py --base http://127.0.0.1:8080 \\
@@ -22,10 +24,12 @@ Example:
 import argparse
 import concurrent.futures
 import http.client
+import ipaddress
 import json
 import math
 import os
 import platform
+import ssl
 import subprocess
 import sys
 import threading
@@ -94,6 +98,17 @@ def event_body(event_type, payload_bytes, sequence):
     return json.dumps({'eventType': event_type, 'data': data}, separators=(',', ':')).encode()
 
 
+def is_loopback(host):
+    """Whether `host` is literally loopback: `localhost` or a loopback IP address. Names are not
+    resolved, so a name that merely resolves to a loopback address does not count."""
+    if host.lower() == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 @dataclass(frozen=True)
 class Target:
     scheme: str
@@ -108,6 +123,10 @@ class Target:
             raise ValueError('--base must be an http:// or https:// URL with a host')
         if parts.query or parts.fragment:
             raise ValueError('--base must not carry a query or fragment')
+        if parts.scheme == 'http' and not is_loopback(parts.hostname):
+            # Every request carries the API key: never send it in cleartext off this machine.
+            raise ValueError('--base must be https:// unless the host is loopback '
+                             '(localhost, 127.0.0.0/8 or ::1)')
         port = parts.port or (443 if parts.scheme == 'https' else 80)
         return Target(parts.scheme, parts.hostname, port, parts.path.rstrip('/'))
 
@@ -116,9 +135,12 @@ class Target:
         return f'{self.scheme}://{self.host}:{self.port}'
 
     def connect(self, timeout):
-        factory = (http.client.HTTPSConnection if self.scheme == 'https'
-                   else http.client.HTTPConnection)
-        return factory(self.host, self.port, timeout=timeout)
+        if self.scheme == 'https':
+            # The platform's default trust store, certificate and host name verified (explicit,
+            # so no interpreter-wide default can turn verification off for the API key's sake).
+            return http.client.HTTPSConnection(self.host, self.port, timeout=timeout,
+                                               context=ssl.create_default_context())
+        return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
 
 
 @dataclass(frozen=True)
@@ -367,7 +389,11 @@ def main(argv=None):
     if not api_key:
         print('ingest_load: no API key (empty --key or unset --key-env variable)', file=sys.stderr)
         return 2
-    target = Target.parse(args.base)
+    try:
+        target = Target.parse(args.base)
+    except ValueError as invalid:
+        print(f'ingest_load: {invalid}', file=sys.stderr)
+        return 2
     configuration = {
         'target': target.label(),
         'endpoint': EVENTS_PATH,

@@ -43,7 +43,10 @@ bench_compose down --volumes
 
 `--key "$HOOKRELAY_DEV_API_KEY"` works too, but puts the key in the process list; `--key-env`
 reads it from the environment. The report records the target as `scheme://host:port` only and
-never contains the key.
+never contains the key. Every request carries the key in `X-Api-Key`, so `--base` must be
+`https://` (certificate and host name verified) unless its host is loopback (`localhost`,
+`127.0.0.0/8` or `::1`, the Compose stack above); a plain `http://` URL to any other host is
+refused before a request is sent.
 
 Options: `--rate` (offered requests per second), `--duration` (seconds per measured run),
 `--concurrency` (worker threads, one keep-alive connection each, default 32), `--payload-bytes`
