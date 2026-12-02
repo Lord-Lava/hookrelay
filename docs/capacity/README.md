@@ -104,14 +104,27 @@ request limit (the default of 1,000 requests per 60 s, about 17/s, would otherwi
 above that rate into a measurement of the limiter; the limiter's UPSERT still runs on every
 request) and turns the retention job off.
 
+The stack's credentials are generated once and written, with the `bench_compose` helper, to a
+file outside the repository that only you can read. Every shell that drives the stack (the three
+terminals of B5 too) sources that file, so all of them use the same credentials; a new shell does
+not inherit exported variables or shell functions from another one.
+
 ```bash
-export SIGNING_ENCRYPTION_KEY="$(openssl rand -base64 32)"
-export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
-export RABBITMQ_DEFAULT_PASS="$(openssl rand -hex 24)"
-export HOOKRELAY_DEV_API_KEY="hr_live_benchkey_$(openssl rand -hex 24)"
-bench_compose() {
-  docker compose -p hookrelay-bench -f docker-compose.yml -f scripts/bench/compose.bench.yml "$@"
-}
+# Once, in the first shell: generate the credentials and the helper
+(umask 077 && {
+  printf "export SIGNING_ENCRYPTION_KEY='%s'\n" "$(openssl rand -base64 32)"
+  printf "export POSTGRES_PASSWORD='%s'\n" "$(openssl rand -hex 24)"
+  printf "export RABBITMQ_DEFAULT_PASS='%s'\n" "$(openssl rand -hex 24)"
+  printf "export HOOKRELAY_DEV_API_KEY='hr_live_benchkey_%s'\n" "$(openssl rand -hex 24)"
+  printf '%s\n' 'bench_compose() {' \
+    '  docker compose -p hookrelay-bench -f docker-compose.yml -f scripts/bench/compose.bench.yml "$@"' \
+    '}'
+} > "${TMPDIR:-/tmp}/hookrelay-bench.env")
+
+# In this shell and in every other one that drives the stack, from the repository root
+. "${TMPDIR:-/tmp}/hookrelay-bench.env"
+
+# Once: start the stack
 bench_compose up -d --build --wait
 
 # The floor rate and the target rate: warm-up plus three 60 s runs each.
@@ -147,15 +160,21 @@ bench_compose exec -T postgres psql -U hookrelay -d hookrelay -v ON_ERROR_STOP=1
 bench_compose exec -T postgres psql -U hookrelay -d hookrelay -v ON_ERROR_STOP=1 -At \
   -f - < scripts/bench/sql/explain_claim.sql
 bench_compose down --volumes
+rm -f "${TMPDIR:-/tmp}/hookrelay-bench.env"
 ```
 
 ### B5: broker-outage recovery drill
 
-On a fresh `bench_compose up -d --build --wait` stack. Terminal 1 offers 50 events/s for 20
-minutes; terminal 2 samples the backlog every 5 s; terminal 3 stops and starts the broker and
-notes the times.
+On a fresh `bench_compose up -d --build --wait` stack, set up as in B3. Terminal 1 offers 50
+events/s for 20 minutes; terminal 2 samples the backlog every 5 s; terminal 3 stops and starts the
+broker and notes the times. Each terminal starts in the repository root and first sources the
+stack's file, so it has `bench_compose` and the stack's credentials (the generator reads the API
+key from `HOOKRELAY_DEV_API_KEY`; Compose needs the passwords and the signing key).
 
 ```bash
+# Every terminal, first
+. "${TMPDIR:-/tmp}/hookrelay-bench.env"
+
 # Terminal 1
 python3 scripts/bench/ingest_load.py --base http://127.0.0.1:8080 \
   --key-env HOOKRELAY_DEV_API_KEY --rate 50 --concurrency 16 --duration 1200 \
@@ -186,7 +205,8 @@ bench_compose exec -T postgres psql -U hookrelay -d hookrelay -At -c \
    WHERE f.project_id = e.project_id AND f.event_id = e.id)"
 ```
 
-The expected `0` holds once fan-out has caught up. `outbox_backlog.sql` reports the age of the
+The expected `0` holds once fan-out has caught up. Remove the stack as in B3
+(`bench_compose down --volumes`, then the credentials file). `outbox_backlog.sql` reports the age of the
 oldest unpublished row from `created_at`, which `hookrelay.outbox.oldest_unpublished_age_seconds`
 reports too since R5.4b, so it grows with the outage. Recovery from an outage of length T at
 ingest rate r takes `r * T / (d - r)` seconds, where d is the gross drain rate;
@@ -234,6 +254,14 @@ commit `5040eec`) and [`results/2026-12-02-c586d57.json`](results/2026-12-02-c58
 `c586d57`, the application code of R5.4b), both without tracked changes, the same day, the same
 scenarios. B3 was not measured again: R5.4b does not change the ingest path, and its outbox
 effect shows in B1 and B5.
+
+Both files record each target as it was worded when it was measured. For B4 with one engine that
+was `>= 200 deliveries/s`, which the after file shows as `APPROVED` (the approval of that day) and
+which 188.3/s misses. The maintainer later restated that target against the admission ceiling:
+`>= 90 %` of `projects x rate-per-project-per-second`, 180 deliveries/s for B4 (sections 5 and 8).
+The approved targets are the ones of section 5; the `>= 200 deliveries/s` one-engine wording in
+these two recordings is historical, and the recordings are kept as measured rather than
+rewritten. The two-engine target, `>= 200 deliveries/s`, is unchanged.
 
 | Benchmark (median of three runs) | Before (`5040eec`) | After (`c586d57`) | Notes |
 |---|---|---|---|
