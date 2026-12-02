@@ -732,6 +732,88 @@ class SchemaUpgradeIntegrationTest {
     assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
   }
 
+  /**
+   * The previous build's write transactions that change two of the tables V19 indexes, in the order
+   * they write them: ingestion inserts the event and then its outbox row ({@code
+   * EventIngestionService.accept}); a URL change or a deletion updates the endpoint and then its
+   * deliveries ({@code EndpointService}). V19 builds its indexes in one transaction and keeps the
+   * SHARE lock of every table it has passed while it waits for the next one, so it must take the
+   * tables in the same order (remediation step R5.R, after the rule of PR #26 review 2, issue 1).
+   */
+  private enum PreviousBuildWrite {
+    INGESTION(
+        "INSERT INTO events(id,project_id,event_type,payload,request_fingerprint)"
+            + " VALUES (gen_random_uuid(),?,'rolling.created','{}',repeat('a',64))",
+        "INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload)"
+            + " VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}')"),
+    ENDPOINT_URL_CHANGE(
+        "UPDATE endpoints SET updated_at = now() WHERE project_id = ?",
+        "UPDATE deliveries SET updated_at = now() WHERE project_id = ?");
+
+    private final String first;
+    private final String second;
+
+    PreviousBuildWrite(String first, String second) {
+      this.first = first;
+      this.second = second;
+    }
+
+    /** Runs one of the two statements for {@code project}; returns the rows it wrote. */
+    private static int run(String sql, Connection connection, UUID project) throws SQLException {
+      try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        statement.setObject(1, project);
+        return statement.executeUpdate();
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(PreviousBuildWrite.class)
+  void
+      givenPreviousBuildWriteHoldingItsFirstTable_whenMigratingFromV18_thenBothCommitWithoutDeadlock(
+          PreviousBuildWrite previous) throws Exception {
+    // Given: a V18 database (before the retention indexes) with a queued delivery, and an open
+    // write transaction of the previous build that has written the first of its two tables
+    IsolatedDatabase database = SharedContainers.newDatabase("rollingv19" + previous.ordinal());
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("18").load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/rolling-v19");
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    try (Connection writer = source.getConnection()) {
+      writer.setAutoCommit(false);
+      int writerPid = backendPid(writer);
+      assertThat(PreviousBuildWrite.run(previous.first, writer, queued.project())).isOne();
+
+      // When: the migrations start and wait for that transaction, which then writes its second
+      // table and commits
+      migration = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      Poll.until(
+          Duration.ofSeconds(30),
+          "a migration waiting for the previous build's write transaction",
+          () -> blockedBy(jdbc, writerPid));
+      Future<MigrateResult> running = migration;
+
+      // Then: neither side is chosen as a deadlock victim; both commit
+      assertThatCode(
+              () -> {
+                assertThat(PreviousBuildWrite.run(previous.second, writer, queued.project()))
+                    .isOne();
+                writer.commit();
+              })
+          .as("the previous build's write transaction commits")
+          .doesNotThrowAnyException();
+      assertThatCode(() -> running.get(60, TimeUnit.SECONDS))
+          .as("the migrations commit")
+          .doesNotThrowAnyException();
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+  }
+
   private static int backendPid(Connection connection) throws SQLException {
     try (PreparedStatement statement = connection.prepareStatement("SELECT pg_backend_pid()");
         ResultSet rows = statement.executeQuery()) {

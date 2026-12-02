@@ -34,10 +34,24 @@
 -- 50 unreferenced endpoints took 1.47 s without the index and 6.3 to 6.7 ms with either shape).
 --
 -- Locks taken. Each CREATE INDEX is an ordinary transactional build. It holds a SHARE lock on its
--- table (outbox_messages, events, endpoints, endpoint_subscriptions, deliveries) until this
+-- table (events, outbox_messages, endpoints, endpoint_subscriptions, deliveries) until this
 -- migration commits: reads continue, but every INSERT, UPDATE and DELETE on those tables waits, so
 -- event ingestion, the outbox publisher, fan-out, claims and endpoint writes stall for the
 -- duration of the builds.
+--
+-- Lock order (rolling deployment; the rule of PR #26 review 2, issue 1, applied in remediation
+-- step R5.R). This one transaction keeps the SHARE lock of every table it has passed while it
+-- waits for the next one, and the previous build keeps writing during a rolling deployment. A
+-- previous-build transaction that writes two of these tables in the opposite order would therefore
+-- deadlock with it. The statements below take the tables in the order the previous build writes
+-- them: ingestion inserts the event, then its outbox row (EventIngestionService.accept), so events
+-- comes before outbox_messages; a URL change or a deletion updates the endpoint, then its
+-- deliveries (EndpointService), so endpoints comes before deliveries. No previous-build
+-- transaction writes these tables in another order; reads, row locks (FOR UPDATE, FOR SHARE) and
+-- foreign-key checks take locks that SHARE does not conflict with. With outbox_messages first, an
+-- ingestion transaction that had inserted its event deadlocked with this migration every time
+-- (scratch PostgreSQL 18.7, 3 of 3 runs, PostgreSQL aborted either side; SchemaUpgradeIntegrationTest
+-- reproduces it); in this order both commit. Do not reorder the statements.
 --
 -- Why a plain build is acceptable now. There is no production deployment; Compose and CI databases
 -- are disposable and small, so the SHARE locks are held for milliseconds. A developer database
@@ -48,20 +62,25 @@
 -- band with CREATE INDEX CONCURRENTLY, using exactly the names, columns and predicates below,
 -- while the application runs; check pg_index.indisvalid for every one (a failed concurrent build
 -- leaves an INVALID index that IF NOT EXISTS would keep silently: drop it and build it again);
--- then run this migration, where IF NOT EXISTS makes each statement a no-op. This migration
--- contains no CONCURRENTLY statement: Flyway 12.4.0 (community) refuses to mix a non-transactional
--- statement with transactional ones unless the "mixed" setting is enabled (see V12).
+-- then run this migration, where IF NOT EXISTS skips each build. It does not skip the lock: CREATE
+-- INDEX IF NOT EXISTS still takes the table's SHARE lock before it finds the index (measured on
+-- PostgreSQL 18.7, remediation step R5.R), so the migration still waits briefly for the writes in
+-- flight on each table and holds the five locks until it commits, in the order above. This
+-- migration contains no CONCURRENTLY statement: Flyway 12.4.0 (community) refuses to mix a
+-- non-transactional statement with transactional ones unless the "mixed" setting is enabled (see
+-- V12).
 --
 -- Rollback. Additive. A previous build ignores the indexes; every write maintains them.
+
+-- Rule R2: events past the retention period, oldest first, across every project. Before
+-- outbox_messages: see "Lock order" above.
+CREATE INDEX IF NOT EXISTS idx_events_created_at
+    ON events (created_at);
 
 -- Rule R1: PUBLISHED outbox rows, oldest publication first.
 CREATE INDEX IF NOT EXISTS idx_outbox_published_purge
     ON outbox_messages (published_at)
     WHERE status = 'PUBLISHED';
-
--- Rule R2: events past the retention period, oldest first, across every project.
-CREATE INDEX IF NOT EXISTS idx_events_created_at
-    ON events (created_at);
 
 -- Rule R4: soft-deleted endpoints, oldest deletion first.
 CREATE INDEX IF NOT EXISTS idx_endpoints_deleted

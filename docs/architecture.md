@@ -2205,6 +2205,22 @@ mapped). V19 is additive; V20 and V21 drop artifacts no supported build uses. A 
 (`SchemaUpgradeIntegrationTest`). Policies are removed with `rabbitmqctl clear_policy`; the
 subscription cap is raised with its property.
 
+**Rolling deployment (remediation step R5.R).** V19 builds its six indexes in one transaction and
+keeps each table's SHARE lock until it commits, so it follows PR #26's rule that no migration
+transaction may hold one table while it waits for another in an order the previous build reverses
+(review 2, issue 1). Its statements take the tables in the previous build's write order: `events`
+before `outbox_messages` (ingestion inserts the event, then its outbox row) and `endpoints` before
+`deliveries` (a URL change or a deletion). With `outbox_messages` first, an ingestion transaction
+that had inserted its event deadlocked with V19 (`40P01`, PostgreSQL 18.7);
+`SchemaUpgradeIntegrationTest` holds an ingestion and a URL-change transaction open across V19 and
+asserts that both sides commit. `CREATE INDEX IF NOT EXISTS` takes the table's SHARE lock even when
+the index exists, so after the out-of-band `CREATE INDEX CONCURRENTLY` procedure V19 still waits
+briefly for in-flight writes on each table, in that order. The other Phase 5 migrations lock at
+most one table that the previous build uses: V17 `outbox_messages`; V18 and V21 run `DROP INDEX
+CONCURRENTLY` on `outbox_messages` and `deliveries`; V20 takes `ACCESS EXCLUSIVE` on `projects`
+(bounded by its 5 s `lock_timeout`) and on `project_dispatch_controls`, which no build reads or
+writes; V22 creates a new table.
+
 **Verification.** `RetentionStoreIntegrationTest` (PostgreSQL): each rule's deletes and the rows it
 keeps, the four block reasons and their counters, PENDING and IN_FLIGHT outbox rows never deleted,
 the young replay audit kept and later purged, unreferenced endpoints gone with their ciphertext,

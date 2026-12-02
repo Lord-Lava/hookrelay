@@ -24,7 +24,11 @@
 -- below out of band with CREATE INDEX CONCURRENTLY, using exactly the names, columns and
 -- predicates below, while the application runs; check pg_index.indisvalid for both (a failed
 -- concurrent build leaves an INVALID index that IF NOT EXISTS would keep silently: drop it and
--- build it again); then run this migration, where IF NOT EXISTS makes each statement a no-op.
+-- build it again); then run this migration, where IF NOT EXISTS skips each build. It still takes
+-- the SHARE lock on outbox_messages before it finds the index (measured on PostgreSQL 18.7,
+-- remediation step R5.R), so it waits briefly for the writes in flight and holds the lock until it
+-- commits, which takes milliseconds. Only outbox_messages is locked, so the migration cannot
+-- deadlock with the previous build's transactions (the rule of PR #26 review 2, issue 1).
 -- This migration contains no CONCURRENTLY statement: Flyway 12.4.0 (community) refuses to mix a
 -- non-transactional statement with transactional ones unless the "mixed" setting is enabled, and
 -- per-script executeInTransaction=false is read only from a V<n>__<name>.sql.conf file (see V12).
