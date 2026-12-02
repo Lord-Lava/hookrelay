@@ -84,7 +84,7 @@ services:
       SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER:-hookrelay}
       SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS:-local_only_change_me}
       HOOKRELAY_DEV_API_KEY: ${HOOKRELAY_DEV_API_KEY:-hr_live_localdev_development_only_change_me}
-      # Local only: the retention job deletes data past its PROPOSED ages (application.yml).
+      # Local only: the retention job deletes data past its approved ages (application.yml).
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
     ports:
       - "127.0.0.1:8080:8080"

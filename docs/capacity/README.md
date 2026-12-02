@@ -1,36 +1,47 @@
-# Capacity benchmarks and PROPOSED targets
+# Capacity benchmarks and approved targets
 
-Remediation step R5.4 (audit H-12, H-03, section J P0-3 and P1-8, section K). This document is the
-procedure for measuring HookRelay's throughput-critical paths, the targets they are measured
-against, and the first recorded results.
+Remediation steps R5.4 (audit H-12, H-03, section J P0-3 and P1-8, section K) and R5.4b (findings
+F1 to F5 of R5.4, maintainer decisions of 2026-12-02). This document is the procedure for
+measuring HookRelay's throughput-critical paths, the targets they are measured against, and the
+recorded results.
 
-> **Every target in this document is PROPOSED. None is approved.** The approval owner is the
-> HookRelay maintainer (engineering), with product sign-off, in the R5.4 pull request (ruling
-> X-16). Until then only the lenient **floors** gate automation, in the nightly `bench` job.
+> **The targets in section 5 are APPROVED.** On 2026-12-02 the HookRelay maintainer approved the
+> targets and defaults that R5.4 had proposed (approval owner per ruling X-16: the maintainer for
+> engineering, with product sign-off). Every target applies to the **reference environment**
+> (section 2): the GitHub-hosted `ubuntu-24.04` runner of the nightly `bench` job. Only the
+> lenient **floors** gate automation.
 >
-> **The first results are non-reference.** They were measured on the implementer's laptop
-> (section 4). They show that the procedure works and where the structural limits are; they are
-> not evidence of production capacity, and no host sizing may be derived from them.
+> **Every result recorded so far is non-reference.** They were measured on the implementer's
+> laptop (section 4). They show that the procedure works, where the structural limits are and what
+> R5.4b changed; they are not evidence of production capacity, and no host sizing may be derived
+> from them. The first reference result is the first nightly `bench` run after the Phase 5 changes
+> reach `main`.
 
 ## 1. What is measured
 
 | ID | Path | Harness | Fixed dataset | Automated gate (floor) |
 |---|---|---|---|---|
-| B1 | Outbox drain, one instance | `OutboxDrainBenchmark` (PostgreSQL and RabbitMQ in Testcontainers) | 10,000 due PENDING rows, 1 KiB payloads, no consumer; variants: 10,000 rows with polls back to back at batch size 25, 100 and 500; 100,000 rows back to back | median drain of 10,000 rows on the production cadence <= 60 s |
+| B1 | Outbox drain, one instance | `OutboxDrainBenchmark` (PostgreSQL and RabbitMQ in Testcontainers) | 10,000 due PENDING rows, 1 KiB payloads, no consumer, on the production cadence (the scheduled round); 100,000 rows on the production cadence (R5.4b); variants: 10,000 rows with polls back to back at batch size 25, 100 and 500; 100,000 rows back to back | median drain of 10,000 rows on the production cadence <= 60 s |
 | B2 | Outbox claim plan at scale | `ClaimPlanBenchmark` (PostgreSQL) | 300,000 due rows (the audit's dataset); 20 `EXPLAIN (ANALYZE, BUFFERS)` per run, custom and generic plan | no Sort node, no Seq Scan of `outbox_messages`, 0 temp written blocks, Index Scan of `idx_outbox_pending_due` |
 | B3 | HTTP ingest, one instance | `scripts/bench/ingest_load.py` against a disposable Compose stack | open loop, 1 KiB `data`, unique `Idempotency-Key` per request, 60 s per run | none in CI; the operator checks the floor in section 5 |
-| B4 | Dispatch throughput and slow-tenant isolation | `DispatchThroughputBenchmark` (PostgreSQL, loopback TLS receiver, the R3.5 engine harness) | 10 projects x 100 endpoints, receiver answers `200` after 20 ms; 10,000 due deliveries; isolation: 1,000 deliveries arriving at 40/s while one endpoint answers after 10 s; contention: 4,000 deliveries, two engines | median >= 50 deliveries/s; other tenants' median p99 claim-to-attempt latency <= 2 s |
-| B5 | Broker-outage recovery drill | manual, disposable Compose stack | ingest at 50 events/s, RabbitMQ stopped for 10 minutes | none (manual) |
+| B4 | Dispatch throughput and slow-tenant isolation | `DispatchThroughputBenchmark` (PostgreSQL, loopback TLS receiver, the R3.5 engine harness running the production loop `dispatchRound`) | 10 projects x 100 endpoints, receiver answers `200` after 20 ms; 10,000 due deliveries; isolation: 1,000 deliveries arriving at 40/s while one endpoint answers after 10 s; contention: 4,000 deliveries, two engines | median >= 50 deliveries/s; other tenants' median p99 claim-to-attempt latency <= 2 s |
+| B5 | Broker-outage recovery drill | manual, disposable Compose stack | ingest at 50 events/s, RabbitMQ stopped for 10 minutes (recorded runs: 180 s) | none (manual) |
 
 B1, B2 and B4 are JUnit classes tagged `bench` (`Tags.BENCH`). `./gradlew check` never runs them;
 `./gradlew bench` runs only them (section 3). The harness's own unit tests run in `check`.
 
 ## 2. Method
 
+- **Reference environment.** The targets of section 5 apply to the GitHub-hosted `ubuntu-24.04`
+  runner of the nightly `bench` job (`.github/workflows/nightly.yml`, scheduled and manual
+  dispatch only), with the Temurin JDK and the container images that job pins. A result from any
+  other machine is labelled `non-reference: <machine>` and never compared with a target as if it
+  were the reference; its value is the comparison with other results of the same machine (before
+  and after a change). Shared runners are noisy, which is why only the lenient floors fail the job.
 - **Run plan.** Every benchmark runs one warm-up, whose result is discarded, and then three
   measured runs. The **median** of the three is the reported value; the result file also records
   every run, the minimum, the maximum and the spread. Warm-ups use the same workload, except B1's
-  100,000-row benchmark and B4's throughput and contention benchmarks, whose warm-ups use 10,000
+  100,000-row benchmarks and B4's throughput and contention benchmarks, whose warm-ups use 10,000
   rows and 1,000 deliveries; the result file says which.
 - **Percentiles** are nearest-rank: the smallest observed sample such that at least p % of the
   samples are at most that value. No interpolation, so every percentile is an observed sample.
@@ -46,7 +57,8 @@ B1, B2 and B4 are JUnit classes tagged `bench` (`Tags.BENCH`). `./gradlew check`
   queue. B4 runs R3.5's invariant sampler (INV-1 to INV-5, every 500 ms) and checks after each
   run that the engines raised nothing, that webhook HTTP ran on delivery-worker threads only, that
   no delivery recorded two successes and that every delivery the receiver saw twice has an attempt
-  that did not succeed.
+  that did not succeed; the throughput and contention runs also evaluate R3.5's `ClaimFairness`
+  rule over every claim.
 - **Latency definitions.** B3 latency runs from each request's *scheduled* send time to its
   response (open loop: waiting for a free connection counts). B4's claim-to-attempt latency is
   `delivery_attempts.started_at` of attempt 1 minus the delivery's `next_attempt_at` when it was
@@ -62,7 +74,7 @@ Requirements: Docker Engine or Docker Desktop with at least 4 CPUs and 8 GB for 
 the Gradle toolchain accepts (Java 25), Python 3.11 or later, `openssl`, and free local ports
 5432, 5672, 15672 and 8080 for B3 and B5. Nothing else is installed.
 
-### B1, B2 and B4 (about 20 minutes on the laptop of section 4)
+### B1, B2 and B4 (about 10 minutes on the laptop of section 4)
 
 ```bash
 cd backend
@@ -80,9 +92,10 @@ One benchmark class at a time:
 
 Each benchmark writes `build/reports/bench/<name>.json` (B2 also the last plan as
 `<name>-plan.json`) and fails only when its floor is missed, after writing the file. The task is
-never up to date, so a repeated invocation measures again. The nightly workflow
-(`.github/workflows/nightly.yml`, scheduled and manual dispatch only) runs the same task and
-uploads `build/reports/bench/` and the bench JUnit XML.
+never up to date, so a repeated invocation measures again. The nightly workflow runs the same
+task on the reference environment, writes the compact summary of "Recording a result" and uploads
+`build/reports/bench/`, the summary and the bench JUnit XML as the `bench-reports` artifact, kept
+90 days.
 
 ### B3: ingest against a disposable Compose stack
 
@@ -120,7 +133,8 @@ python3 scripts/bench/ingest_load.py --base http://127.0.0.1:8080 \
 The single-run form `--rate 100 --duration 60` (no warm-up, one run) is the quick check. To vary
 the connection budget or the auth sampling window, restart the backend with, for example,
 `DB_POOL_MAX_SIZE=12 bench_compose up -d --wait backend` or
-`BENCH_AUTH_LAST_USED_SAMPLING_SECONDS=1 bench_compose up -d --wait backend`.
+`BENCH_AUTH_LAST_USED_SAMPLING_SECONDS=1 bench_compose up -d --wait backend`. To measure an image
+built elsewhere, set `HOOKRELAY_BENCH_IMAGE` and leave out `--build`.
 
 The claim plan can also be checked by hand on this stack (B2 manual form): stop the backend so
 nothing publishes the seeded rows, seed and explain, then remove the stack.
@@ -162,8 +176,9 @@ date -u; bench_compose start rabbitmq
 Record: the steady-state backlog before the outage (a poll interval's worth of rows), the peak,
 the time from `start` until `not_published` is back at its steady-state value, the drain rate
 (`(peak - steady) / drain time`, which is the net drain; add the ingest rate for the gross rate),
-the generator's status histogram (every response must be `202`), and that every event has a
-fan-out record:
+the generator's status histogram (every response must be `202`), the number of
+`Outbox row not published` lines the backend logged at WARN during the outage
+(`bench_compose logs backend`), and that every event has a fan-out record:
 
 ```bash
 bench_compose exec -T postgres psql -U hookrelay -d hookrelay -At -c \
@@ -171,8 +186,10 @@ bench_compose exec -T postgres psql -U hookrelay -d hookrelay -At -c \
    WHERE f.project_id = e.project_id AND f.event_id = e.id)"
 ```
 
-The expected `0` holds once fan-out has caught up. Recovery from an outage of length T at ingest
-rate r takes `r * T / (d - r)` seconds, where d is the gross drain rate;
+The expected `0` holds once fan-out has caught up. `outbox_backlog.sql` reports the age of the
+oldest unpublished row from `created_at`, which `hookrelay.outbox.oldest_pending_age_seconds`
+reports too since R5.4b, so it grows with the outage. Recovery from an outage of length T at
+ingest rate r takes `r * T / (d - r)` seconds, where d is the gross drain rate;
 `hookrelay.outbox.backlog` replaces the SQL sample once R6.1 exposes the metric.
 
 ### Recording a result
@@ -183,24 +200,72 @@ python3 scripts/bench/collect_results.py --reports backend/build/reports/bench \
   --out "docs/capacity/results/$(date -u +%Y-%m-%d)-$(git rev-parse --short=7 HEAD).json"
 ```
 
-The file name is the UTC date of the measurement and the measured commit. The release process
-records one result per release candidate on the reference environment (labelled `reference`);
-other recordings are labelled `non-reference` with the machine. Results are not recorded per
-pull request.
+The file name is the UTC date of the measurement and the measured commit. The committed file is a
+compact summary (`schemaVersion` 2, a few tens of kilobytes): per scenario the median, the spread,
+each measured run's value and key details (claims, empty claims, rounds, channels per second,
+fairness counts, status histograms), the nearest-rank p50/p95/p99 of the pooled samples, the
+throughput, the floor and the targets with their status; plus one machine description, the
+measured commits with their tracked-changes state and the label. Raw EXPLAIN dumps, per-sample
+timelines and the repeated environment blocks are not committed: the nightly job keeps the full
+per-benchmark files as its 90-day artifact, and `--full-out <file>` writes the full collection of
+a local run next to the summary. `--summarise <full file>` converts a full collection
+(`schemaVersion` 1) into the summary; a recording made before the approval keeps the status it was
+made under as `targetsStatusAtRecording`.
 
-## 4. First results (non-reference)
+The release process records one summary per release candidate from the reference environment
+(labelled `reference: ...`, taken from the nightly artifact); other recordings are labelled
+`non-reference` with the machine. Results are not recorded per pull request.
 
-Recorded in [`results/2026-12-01-d68b276.json`](results/2026-12-01-d68b276.json), measured on
-commit `d68b276` with no tracked changes. The application code under test is unchanged by this
-step.
+## 4. Results (non-reference)
 
-**Environment.** Apple M4 Pro, 14 cores, 48 GiB, macOS 27.2.1; Docker Desktop 29.9.3 whose VM
-gives the containers 14 CPUs and 7.7 GiB; PostgreSQL `postgres:18.7-alpine` and RabbitMQ
-`rabbitmq:4.4.0-management`. B1, B2 and B4 ran in Gradle's test JVM (Homebrew OpenJDK 25.0.2,
-`-Xmx2g`); the loopback TLS receiver of B4 runs in that JVM too and competes with the engine for
-its CPU. B3 and B5 ran against the backend image built from the same commit with the local
-substitute for `docker build backend` (the runtime stage of `backend/Dockerfile`, Temurin JRE
-25.0.5, `-XX:MaxRAMPercentage=75.0`); the load generator ran on the same laptop.
+All recordings so far were made on the same laptop. **Environment.** Apple M4 Pro, 14 cores, 48
+GiB, macOS 27.2.1; Docker Desktop 29.9.3 whose VM gives the containers 14 CPUs and 7.7 GiB;
+PostgreSQL `postgres:18.7-alpine` and RabbitMQ `rabbitmq:4.4.0-management`. B1, B2 and B4 ran in
+Gradle's test JVM (Homebrew OpenJDK 25.0.2, `-Xmx2g`); the loopback TLS receiver of B4 runs in that
+JVM too and competes with the engine for its CPU. B3 and B5 ran against backend images built from
+the measured commit with the local substitute for `docker build backend` (the runtime stage of
+`backend/Dockerfile`, Temurin JRE 25.0.5, `-XX:MaxRAMPercentage=75.0`); the load generator ran on
+the same laptop.
+
+### 4.1 Remediation step R5.4b, before and after
+
+Recorded in [`results/2026-12-02-5040eec.json`](results/2026-12-02-5040eec.json) (before: the parent
+commit `5040eec`) and [`results/2026-12-02-c586d57.json`](results/2026-12-02-c586d57.json) (after:
+`c586d57`, the application code of R5.4b), both without tracked changes, the same day, the same
+scenarios. B3 was not measured again: R5.4b does not change the ingest path, and its outbox
+effect shows in B1 and B5.
+
+| Benchmark (median of three runs) | Before (`5040eec`) | After (`c586d57`) | Notes |
+|---|---|---|---|
+| B1 10,000 rows, production cadence | 20.79 s (481 msg/s) | **4.15 s (2,410 msg/s)** | F1: 4 rounds instead of 20 polls; spread 1.4 %; batch p99 3.5 ms (9.0 ms before) |
+| B1 100,000 rows, production cadence | not a scenario before; 208 s at 481 msg/s | **51.8 s (1,929 msg/s)** | 40 rounds of 2,500 rows; 77 channels opened per second |
+| B1 10,000 rows, back to back, batch 25 / 100 / 500 | 0.92 / 0.52 / 0.39 s | 0.96 / 0.59 / 0.43 s | the publisher itself is unchanged (10,417, 17,007 and 23,364 msg/s after) |
+| B1 100,000 rows, back to back | 10.08 s (9,923 msg/s) | 11.22 s (8,912 msg/s) | unchanged code path; run-to-run noise of this laptop |
+| B2 claim at 300,000 due rows, custom / generic plan | 0.42 / 0.47 ms | 0.47 / 0.46 ms | execution p50; same plan shape, no Sort, no Seq Scan, 0 temp blocks |
+| B4 10,000 deliveries, one engine | 60.0 deliveries/s | **188.3 deliveries/s** | F2: about 1,420 claims of 7 rows instead of 625 of 16; claim statement p50 4.2 ms (12.1 ms); 94 % of the admission ceiling of 200/s (section 8) |
+| B4 isolation, other tenants' p99 claim-to-attempt | 279.8 ms | **58.8 ms** | p50 25 ms (148 ms); the slow tenant's other endpoints p99 54 to 67 ms (280 ms); slow endpoint: 5 `TIMEOUT` attempts per run |
+| B4 two engines, 4,000 deliveries | 61.9 deliveries/s | **363.2 deliveries/s** | F3: 66 to 92 of about 600 claims empty (242 to 245 of about 494 before); `ClaimFairness` violations 0 in every run including the warm-up (1,252 to 1,312 per run before) |
+| B5 drill: 50 events/s, broker stopped 180 s | back to steady state 28 s after the broker start; peak 9,093 rows | **back to steady state within 10 s** of the broker start; peak 8,978 rows | gross drain >= 374/s before and >= 946/s after (from the start to steady state, 5 s sampling); 4,500 WARN lines before, 3 after (F5); oldest unpublished age at the peak 182 s and 180 s by `created_at`, against 121 s and 120 s by `available_at` (F4) |
+
+B5 detail. Both drills ran on fresh `hookrelay-bench` stacks with the backend images built from
+the measured commits (the load generator and the sampler ran from the working tree at `16b0c8c`,
+with documentation changes uncommitted; the summaries list that commit too). Every one of the
+19,500 requests was answered `202` (generator p99 14.3 ms before, 11.8 ms after), readiness was
+`200` in every sample, no ERROR line was logged, and after each drill every event had its fan-out
+record and no outbox row was left unpublished. Before, the outbox drained 394 rows/s net (444/s
+gross) between the samples 6 s and 23 s after the start, as in R5.4 (420/s net); after, the sample
+4 s after the start still held 4,243 rows and the one 10 s after held 15, so the drain is only
+bounded from below. Before, the publisher logged one WARN line per failed row (4,500 in 180 s);
+after, three: one per minute for `send_failed`, reporting `sameReasonNotLoggedAtWarn` 0, 924 and
+1,499, every failure still counted. The `created_at` age grew with the outage (180 s at the peak);
+the `available_at` age that the gauge reported before R5.4b reached only 120 s, two thirds of the
+outage.
+
+### 4.2 First results (remediation step R5.4, `d68b276`)
+
+Recorded in [`results/2026-12-01-d68b276.json`](results/2026-12-01-d68b276.json) (converted to the
+summary format by R5.4b), measured on commit `d68b276` with no tracked changes, when the targets
+were still proposed.
 
 | Benchmark | Median (three runs) | Spread | Notes |
 |---|---|---|---|
@@ -218,31 +283,33 @@ substitute for `docker build backend` (the runtime stage of `backend/Dockerfile`
 | B3 probe at 1,000/s, 30 s | 999.7/s, latency p99 4.2 ms | | all `202`, no `503`; 15,419 rows left, lag p99 33.8 s |
 | B4 10,000 deliveries, one engine | **60.5 deliveries/s** | 1.4 % | 625 claims of 16 rows; claim statement p50 6 to 12 ms; no retry, no duplicate |
 | B4 isolation, other tenants' p99 | **271 ms** | 2.5 % | p50 138 ms; the slow tenant's other endpoints p99 260 to 281 ms; slow endpoint: 5 `TIMEOUT` attempts per run |
-| B4 two engines, 4,000 deliveries | 63.8 deliveries/s | 64 % | runs: 63.2, 63.8 and 104.0/s; 222 to 232 of about 480 claims came back empty in the slow runs (section 8, F3) |
+| B4 two engines, 4,000 deliveries | 63.8 deliveries/s | 64 % | runs: 63.2, 63.8 and 104.0/s; 222 to 232 of about 480 claims came back empty in the slow runs (F3) |
 | B5 drill, shortened: 50 events/s, broker stopped 180 s | **back to steady state 25 s after the broker start** | | peak 8,994 rows; net drain 420 rows/s (470/s gross); 19,500 of 19,500 answered `202` (p99 15.0 ms); readiness `200` throughout; every event has its fan-out record |
 
 Auth sampling (R5.3) at 500/s with one key, three 30 s runs each: p99 3.4 to 3.8 ms with
 `last-used-sampling-seconds=1` and 3.3 to 4.2 ms with 60. No difference is measurable at this
 rate; both settings bound the `api_keys` write to at most one per key per second.
 
-## 5. PROPOSED targets
+## 5. Approved targets
 
 Floors gate the `bench` task (B1, B2, B4) or are checked by the operator (B3, B5). Targets apply
-to the reference environment, which the maintainer defines when approving them.
+to the reference environment. Approved by the HookRelay maintainer on 2026-12-02 (engineering,
+with product sign-off where the column says so); the reference measurement is the first nightly
+run after the Phase 5 changes reach `main`.
 
-| Path | Floor | PROPOSED target | Status | Approval owner | Non-reference measurement | Assessment |
+| Path | Floor | Target | Status | Approval owner | Non-reference measurement (R5.4b, after) | Assessment |
 |---|---|---|---|---|---|---|
-| B1 outbox drain, 10,000 rows, one instance | <= 60 s (>= 167 msg/s) | >= 500 msg/s (<= 20 s); 100,000 rows <= 200 s | PROPOSED | HookRelay maintainer (engineering), product sign-off | 20.35 s, 491 msg/s | Floor met. Target missed on the production cadence by design (F1); the publisher itself reaches 9,434 msg/s |
-| B2 claim at 300,000 due rows | no Sort or Seq Scan, 0 temp blocks | execution p50 <= 2 ms | PROPOSED | HookRelay maintainer (engineering) | 0.45 ms custom, 0.42 ms generic | Floor and target met |
-| B3 ingest, 1 KiB, one instance | >= 100 events/s with p99 <= 250 ms and 0 `5xx` | >= 200 events/s with p99 <= 100 ms | PROPOSED | HookRelay maintainer (engineering), product sign-off | 200/s at p99 4 ms; 1,000/s at p99 4 ms | Floor and target met for HTTP; above about 480/s the outbox backlog grows (F1) |
-| B4 dispatch, 1,000 endpoints, 20 ms receiver | >= 50 deliveries/s | >= 200 deliveries/s | PROPOSED | HookRelay maintainer (engineering), product sign-off | 60.5 deliveries/s | Floor met with 21 % margin; target unreachable with the defaults (F2) |
-| B4 isolation, one endpoint sleeping 10 s | other tenants' p99 claim-to-attempt <= 2 s | <= 1 s | PROPOSED | HookRelay maintainer (engineering) | 271 ms | Floor and target met |
-| B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | PROPOSED | HookRelay maintainer (engineering), product sign-off | 21.5 min, extrapolated from the drill's net drain of 420 rows/s | Floor met; target narrowly missed on the production cadence (F1) |
+| B1 outbox drain, 10,000 rows, one instance | <= 60 s (>= 167 msg/s) | >= 500 msg/s (<= 20 s); 100,000 rows <= 200 s | APPROVED | HookRelay maintainer (engineering), product sign-off | 4.15 s, 2,410 msg/s; 100,000 rows in 51.8 s | Floor and targets met on the laptop (they were missed by construction before F1) |
+| B2 claim at 300,000 due rows | no Sort or Seq Scan, 0 temp blocks | execution p50 <= 2 ms | APPROVED | HookRelay maintainer (engineering) | 0.47 ms custom, 0.46 ms generic | Floor and target met |
+| B3 ingest, 1 KiB, one instance | >= 100 events/s with p99 <= 250 ms and 0 `5xx` | >= 200 events/s with p99 <= 100 ms | APPROVED | HookRelay maintainer (engineering), product sign-off | not measured again (R5.4: 200/s at p99 4 ms) | Floor and target met for HTTP in R5.4; the outbox now drains about 2,400 rows/s on one instance (B1), so the R5.4 outbox limit of about 480 events/s no longer applies |
+| B4 dispatch, 1,000 endpoints, 20 ms receiver | >= 50 deliveries/s | >= 200 deliveries/s | APPROVED | HookRelay maintainer (engineering), product sign-off | one engine 188.3 deliveries/s; two engines 363.2 deliveries/s | Floor met. With one engine the target is the workload's admission ceiling and cannot be exceeded (section 8); maintainer decision requested on how to state it |
+| B4 isolation, one endpoint sleeping 10 s | other tenants' p99 claim-to-attempt <= 2 s | <= 1 s | APPROVED | HookRelay maintainer (engineering) | 58.8 ms | Floor and target met |
+| B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | APPROVED | HookRelay maintainer (engineering), product sign-off | drill extrapolation: at most 10.0 min (gross drain >= 946/s), plus at most the 60 s publish backoff of the oldest rows; R5.4b before: 22.9 min | Floor and target met on the laptop by extrapolation (missed before F1); a full 10-minute drill on the reference stack is still to be recorded |
 
-The approval also covers the PROPOSED defaults earlier steps asked this step to measure
-(section 7). The approval, or changed numbers, is recorded in this table and in the R5.4 pull
-request; the master plan is frozen for the remediation programme, so its open-decisions list is
-not edited here.
+The approval also covers the defaults earlier steps asked R5.4 to measure (section 7). The master
+plan is frozen for the remediation programme, so its open-decisions list is not edited here; the
+decisions are recorded in `docs/architecture.md` (ADR-021 addendum of R5.4b, "Maintainer
+decisions").
 
 ## 6. Evaluation of the audit's "10,000 rows in 60 seconds"
 
@@ -251,90 +318,103 @@ on one instance against Testcontainers RabbitMQ.
 
 - **Feasibility.** 60 s means 167 msg/s. The batched publisher of R5.1 needs one claim
   transaction, 25 publishes, one confirm wait and one fenced `UPDATE ... ANY(?)` per batch of 25,
-  and measured 1.7 ms per batch here (p50), 9,434 msg/s when polls run back to back. On the
-  production cadence, one poll publishes at most `batch-size x max-batches-per-poll` = 500 rows
-  and then rests `poll-interval` = 1 s, so one instance drains at most `500 / (1 s + poll time)`,
-  measured 491 msg/s. The floor is about 3 times below the production cadence and about 55 times
-  below the publisher's capability: a safe automated gate on shared CI runners, far too lenient
-  as a product target.
+  about 1.7 ms per batch here (p50), about 10,000 msg/s when polls run back to back. Until R5.4b,
+  one poll published at most `batch-size x max-batches-per-poll` = 500 rows and then rested
+  `poll-interval` = 1 s, so one instance drained at most `500 / (1 s + poll time)`, measured 481
+  to 491 msg/s. Since R5.4b a saturated poll is followed at once by up to `max-immediate-polls`
+  (4) more, so a round publishes up to 2,500 rows before the pause: measured 2,410 msg/s. The floor
+  stays about 14 times below the production cadence: a safe automated gate on shared CI runners,
+  far too lenient as a product target.
 - **Business relevance.** Drain rate matters for recovery, not for steady state: at steady ingest
   the outbox lag is bounded by the poll interval (measured p99 1.0 s at 100 and 200 events/s). A
   backlog drains only while the drain rate d exceeds the ingest rate r, in `backlog / (d - r)`. A
   3-hour outage at 50 events/s leaves 540,000 rows. At the floor (167 msg/s) recovery takes 77
-  minutes; at the production cadence measured here (the drill drained 420 rows/s net) about
-  21.5 minutes; at the publisher's back-to-back capability under a minute. The same arithmetic
-  bounds steady ingest: above about 480 events/s per instance the backlog grows without bound,
-  which the 500/s and 1,000/s probes showed (section 4).
-- **Recommendation.** Keep 10,000 rows in <= 60 s as the automated floor; propose >= 500 msg/s
-  as the target, which needs the adaptive trigger of finding F1 (the production cadence cannot
-  reach it on any hardware); revisit both when the beta ingest expectation is known
+  minutes; at the old production cadence (the R5.4 drill drained 420 rows/s net) about 21.5
+  minutes; since R5.4b at most 10 minutes by the drill's lower bound
+  (946 rows/s gross), and about 4 minutes at B1's production-cadence rate of 2,410 rows/s, plus at
+  most `max-publish-backoff-seconds` (60 s) until the last released rows are due again. The same
+  arithmetic bounds steady ingest: one instance keeps the backlog bounded up to about 2,400 events/s
+  (481 before R5.4b, which the R5.4 probes at 500/s and 1,000/s showed).
+- **Decision.** 10,000 rows in <= 60 s stays the automated floor and >= 500 msg/s is the approved
+  target (maintainer, 2026-12-02); revisit both when the beta ingest expectation is known
   (`HOOKRELAY_OVERVIEW.md` states none).
 
-## 7. PROPOSED defaults of earlier steps
+## 7. Defaults of earlier steps (approved 2026-12-02)
 
-| Default (step) | Measured | Observation | Decision needed |
+| Default (step) | Measured | Observation | Status |
 |---|---|---|---|
-| `outbox.batch-size` 25, `max-batches-per-poll` 20 (R5.1a) | B1 | Batch 25 costs 1.7 ms; 100 and 500 raise the back-to-back rate to 18,018 and 23,202 msg/s. On the production cadence neither value changes the drain rate as much as the pause does (F1) | approve, or raise together with an adaptive trigger |
-| Channel churn, one channel per batch (R5.1a) | B1 | 19.6 channels per second on the production cadence at saturation; 368 to 389 per second back to back at batch 25, 45 to 47 at batch 500 | accept, or tie to the batch size |
-| `metrics-sample-interval` 10 s (R5.1a) | not measured | the sample runs once per poll at most | approve as is |
-| Hikari pool 24, Tomcat 48, connection timeout 2,000 ms, web floor 4 (R3.4) | B3 probes | no `503` up to 1,000 events/s with the dispatcher off; ingest p99 4 ms | approve for ingest; the worker reserve `min(workers, 8)` was not exercised (the Compose stack has no dispatcher), so measure it with R7.3's receiver |
-| `auth.last-used-sampling-seconds` 60 (R5.3) | B3 at 500/s | no measurable p99 difference against 1 s | approve 60 (fewer row versions, same latency) |
-| Retention batch size, max batches per run, `idx_deliveries_endpoint` write cost, queue `max-length` 100,000 against broker memory (R5.2) | not measured | outside B1 to B5 | measure in a follow-up before the beta |
+| `outbox.batch-size` 25, `max-batches-per-poll` 20 (R5.1a) | B1 | Batch 25 costs about 1.7 ms; 100 and 500 raise the back-to-back rate to about 17,000 and 23,000 msg/s. With the adaptive round of R5.4b the production cadence reaches 2,410 msg/s at batch 25 | approved as proposed |
+| `outbox.max-immediate-polls` 4 (R5.4b, finding F1) | B1, B5 | A round of up to 5 polls (2,500 rows) before the 1 s pause; 0 restores the old cadence (rollback lever). The value bounds a round to about 5 x the poll time, so the scheduler's lifecycle stop never waits long for it | engineering default implementing the ordered F1; recorded for the maintainer (see the R5.4b report) |
+| Channel churn, one channel per batch (R5.1a) | B1 | about 96 channels per second on the production cadence at saturation since R5.4b (19.6 before), 77 per second for 100,000 rows; about 420 per second back to back at batch 25, 46 at batch 500 | accepted (maintainer, 2026-12-02) |
+| `metrics-sample-interval` 10 s (R5.1a) | not measured | the sample runs once per poll at most, as one index probe since V23 | approved as proposed |
+| `dispatcher.min-claim-interval` 25 ms (R5.4b, finding F2) | B4 | Claims follow finished attempts (and freed start-rate windows) at once but at least 25 ms apart: about 27 claims per second on a busy engine, as many as before when idle; equal to `polling-interval` turns the trigger off (rollback lever) | engineering default implementing the ordered F2; recorded for the maintainer (see the R5.4b report) |
+| Hikari pool 24, Tomcat 48, connection timeout 2,000 ms, web floor 4 (R3.4) | B3 probes | no `503` up to 1,000 events/s with the dispatcher off; ingest p99 4 ms. The completion-triggered claim still holds one connection at a time on the dispatch thread, so the budget is unchanged | approved as proposed; the worker reserve `min(workers, 8)` was not exercised by the Compose stack (no dispatcher), so R7.3's receiver measures it |
+| `auth.last-used-sampling-seconds` 60 (R5.3) | B3 at 500/s | no measurable p99 difference against 1 s | approved as proposed |
+| Retention batch size, max batches per run, `idx_deliveries_endpoint` write cost, queue `max-length` 100,000 against broker memory (R5.2) | not measured | outside B1 to B5 | approved as proposed; measure in a follow-up before the beta |
 | `RECONCILE_STALE_DESTINATIONS` at scale (R4.2, R4.4) | not measured | outside B1 to B5 | measure in a follow-up |
 
-## 8. Findings for the owning steps
+## 8. Findings of R5.4 and what R5.4b did with them
 
-Performance defects are reported, not fixed here.
-
-- **F1, outbox cadence (owner: the R5.1 line, follow-up step).** On the production cadence one
-  instance drains at most `batch-size x max-batches-per-poll / (poll-interval + poll time)`,
-  491 msg/s here, although the publisher reaches 9,434 msg/s back to back at the same batch size.
-  The PROPOSED >= 500 msg/s target is therefore unreachable by construction, recovery from a
-  3-hour outage takes about 21.5 minutes instead of about one, and steady ingest above about 480
-  events/s per instance grows the backlog without bound (1,000/s for 30 s left 15,419 rows and
-  33.8 s of lag). R5.1a deferred the adaptive trigger to this step: skip the `poll-interval` pause
-  after a saturated poll (every batch full), keep it when the backlog is empty.
-- **F2, dispatch cadence (owner: R3.1/R3.2 line, follow-up step).** One engine claims at most
-  `max-concurrent-claims` (16) rows per poll and polls on a fixed 250 ms delay, so it starts fewer
-  than 64 attempts per second however fast receivers answer; measured 60.5/s with a 20 ms
-  receiver, 21 % above the floor and far below the PROPOSED 200/s. Options: claim again as soon as
-  workers free up, or size the worker pool and polling interval against the connection budget.
-- **F3, claim contention between engines (owner: R3.2, with R3.5's fairness rule).** Two engines
-  rank the same oldest `free` candidates in statement 1, so the second of two overlapping claims
-  skip-locks all of them in statement 2 and comes back empty although other projects have idle
-  endpoints with due work. With both poll loops in phase (the in-JVM setup starts them together;
-  nothing in the fixed-delay design pulls real instances apart), 222 to 232 of about 480 claims per
-  run came back empty and two engines delivered 63/s, no more than one; R3.5's `ClaimFairness`
-  flags every such poll as a violation (S6's zero-violation result does not hold at 10 projects x
-  100 endpoints). Safety is unaffected: no duplicate, no invariant violation. Options:
-  over-select candidates in statement 1 (for example `LIMIT 4 x free`) and lock the first `free`
-  that are free, or randomise the tie-break per instance. ADR-024's "second instance" trigger
-  depends on this.
-- **F4, outbox age gauge during an outage (owner: R6.1/R6.3).** `oldest_pending_age_seconds` is
-  measured from `available_at`, which every failed publish pushes forward by its backoff, so it
-  under-reports during a broker outage (B5: 120 s after a 180 s outage). Alert on the backlog
-  count, or add an age from `created_at`.
-- **F5, outage log volume (owner: R6.x logging).** Each poll during an outage releases one batch
-  with one WARN line per row: 3,800 lines in the 3-minute drill (21 per second), so about 230,000
-  in a 3-hour outage. Aggregate or rate-limit them.
-- **F6, readiness during an outage (R6.2, confirmation).** Readiness stayed `200` throughout the
-  drill and ingest answered `202` throughout, as D-11 intends.
+- **F1, outbox cadence: fixed.** A scheduled round now polls again at once while each poll is
+  saturated, at most `max-immediate-polls` (4) further polls; a slow poll (`poll-interval` or
+  longer), a short batch or a failed row ends the round, and an idle or failing publisher polls
+  once per second as before (ADR-021 addendum of R5.4b). B1: 481 to 2,410 msg/s; 100,000 rows in
+  51.8 s.
+- **F2, dispatch cadence: fixed.** The dispatch loop waits for a finished attempt since the
+  previous claim (or for a start-rate window to free up), at most `polling-interval -
+  min-claim-interval`, and claims at once, at least `min-claim-interval` (25 ms) after the previous
+  claim (ADR-017 amendment). B4 one engine: 60.0 to 188.3 deliveries/s. **The B4 target equals
+  the workload's admission ceiling.** Each of B4's 10 projects may start at most
+  `rate-per-project-per-second` (20) attempts per second on one instance, so one engine can start
+  at most 200 per second, exactly the target; the measured 188.3/s is 94 % of that ceiling (the
+  remaining 6 % was not broken down further; claims are at least 25 ms apart and take a few
+  milliseconds each, so a freed window is used a little late). No dispatcher can sustain more than
+  the ceiling (the per-instance limit is approximate, but only by
+  the one claim batch a project just below its limit can still receive). Two engines, whose
+  admission is per instance, deliver 363.2/s. Options for the maintainer: (a) state the
+  one-engine target relative to the ceiling, for example `>= 90 %` of `projects x
+  rate-per-project-per-second` (180/s for B4, met at 188.3/s), and keep `>= 200/s` for two
+  engines (met at 363.2/s); (b) keep `>= 200/s` for one engine and change B4's workload so that
+  admission is not the limit (for example 20 projects x 50 endpoints, ceiling 400/s); (c) raise
+  the default `rate-per-project-per-second`, a product decision about tenant fairness.
+- **F3, claim contention between engines: fixed.** Statement 1 over-selects four times the fleet's
+  widest claim, statement 2 locks the first `free` lockable candidates in rank order, and a second
+  round of statements 2 and 3 replaces rows that statement 3 had to drop because another instance
+  committed them in flight in between (ADR-017 amendment). B4 two engines: 61.9 to 363.2
+  deliveries/s; `ClaimFairness` violations 0 in every run (1,252 to 1,312 before), and R3.5's rule
+  holds at 10 projects x 100 endpoints (`CompletionTriggeredDispatchIntegrationTest`).
+- **F4, outbox age gauge during an outage: fixed.** `oldest_pending_age_seconds` is measured from
+  `created_at` over every unpublished row (`PENDING` or `IN_FLIGHT`), served by the partial index
+  of V23. B5: 180 s at the peak of a 180 s outage, where the old
+  `available_at` age stayed at 120 s; `OutboxIntegrationTest` pauses the shared RabbitMQ container
+  and asserts the growth.
+- **F5, outage log volume: fixed.** A publish failure logs at WARN at most once per reason per
+  minute, each WARN line ending with the exact number of rows of that reason logged at DEBUG since
+  the previous one, and every failure is still counted in `hookrelay.outbox.publish_failures`.
+  B5: 3 WARN lines in a 180 s outage instead of 4,500.
+- **F6, readiness during an outage (R6.2, confirmation).** Readiness stayed `200` throughout both
+  drills and ingest answered `202` throughout, as D-11 intends.
 
 ## 9. Limitations
 
-- One laptop, one invocation of each benchmark set (B1 twice). The B3 probes at 500/s and
-  1,000/s, the near-limit payload run and the drill are single measurements; the sampling
-  comparison has three runs per setting.
+- One laptop. Each benchmark set ran once per commit for the recorded results (the R5.4b B4
+  numbers were also measured during development, within a few per cent of the recorded ones); the
+  B3 probes of R5.4, the near-limit payload run and the drills are single measurements.
 - B4's engines are in-process instances of the production classes (no Spring context, no HTTP
   ingress), use the execution suite's one-second retry step, and share the JVM with the receiver.
   Two-JVM evidence comes from R7.3 and R9.2.
-- B5 was run shortened (3 minutes instead of 10) to validate the procedure; section 6
-  extrapolates with the measured drain rate.
-- `docker build backend` cannot run on the implementer's machine; the image under test was built
-  from the host-built jar with the same runtime stage. CI builds the real Dockerfile.
+- B5 was run shortened (3 minutes instead of 10); section 6 extrapolates with the measured drain
+  rate.
+- `docker build backend` cannot run on the implementer's machine; the images under test were
+  built from host-built jars with the same runtime stage. CI builds the real Dockerfile.
+- No reference result exists yet; the targets are therefore not yet verified on the reference
+  environment.
 
 ## 10. Rollback
 
-The harness changes no application code. Removing the `bench` task, the `bench` job of
+The harness changes no application code; removing the `bench` task, the `bench` job of
 `.github/workflows/nightly.yml`, `scripts/bench/` and the benchmark classes rolls it back
-completely.
+completely. The R5.4b behaviour has configuration levers that need no redeploy of code:
+`hookrelay.outbox.max-immediate-polls: 0` restores one poll per `poll-interval`, and
+`hookrelay.delivery.dispatcher.min-claim-interval` equal to `polling-interval` turns the
+completion trigger off. The V23 index is only maintained, never required, by the previous build.

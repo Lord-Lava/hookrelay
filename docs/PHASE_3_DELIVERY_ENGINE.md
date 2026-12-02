@@ -460,7 +460,7 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
   step R5.2, ADR-021 addendum; disabled by default) a thread each (`hookrelay-sched-1` to `-5`).
   Every loop uses `fixedDelay`, so a loop never overlaps itself, and a slow loop cannot delay
   another one.
-- **No HTTP on a scheduler thread.** `DeliveryDispatcher.pollAndDispatch` only claims. Each claimed
+- **No HTTP on a scheduler thread.** `DeliveryDispatcher.dispatchRound` and `pollAndDispatch` only claim. Each claimed
   delivery is handed to the delivery worker pool: `max-concurrent-claims` platform threads named
   `delivery-worker-N` (default 16), so up to 16 attempts really run at once per instance.
 - **Claim budget.** Each poll reserves the free workers, `min(max-concurrent-claims, workers -
@@ -469,6 +469,15 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
   waits in PostgreSQL, not in memory, and no lease is taken for work that cannot start. The pool's hand-off queue holds as many tasks as the pool has
   threads, so a submission is never rejected; the rejection branch (hand-back with
   `WORKER_SATURATED`) is kept as a guard.
+- **Completion-triggered claims (remediation step R5.4b, ADR-017 amendment).** The scheduled loop
+  `dispatchRound` waits until a worker has finished an attempt since the previous claim, at most
+  `polling-interval - min-claim-interval` and no longer than until a project held back by its start
+  rate may start again, then claims once; its fixed delay is `min-claim-interval` (25 ms). A
+  finished attempt therefore starts the next claim at once, but never sooner than
+  `min-claim-interval` after the previous one, and the completions of that time coalesce into one
+  claim of every free worker. With nothing finishing and no project at its start rate, the cadence
+  stays `polling-interval`. The over-selected candidates of statement 1 (four per free worker) let two
+  instances that claim at the same moment take disjoint oldest candidates.
 - **Total deadline.** `total-timeout` (default 10 s) bounds every attempt from the moment the
   request is handed to the HTTP client. A watchdog thread (`webhook-deadline`) calls
   `HttpPost.abort()` when it expires, which closes the connection whatever phase is blocked:
@@ -673,7 +682,8 @@ Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.deliver
 |---|---|---|
 | `hookrelay.delivery.dispatcher.enabled` | `false` | Operator switch; `application.yml` binds it to `DELIVERY_DISPATCHER_ENABLED` |
 | `hookrelay.delivery.dispatcher.instance-id` | `<hostname>-<pid>` | Lease owner of claimed rows, `[A-Za-z0-9._:-]{1,80}` |
-| `hookrelay.delivery.dispatcher.polling-interval` | `250ms` | Delay between two polls for due deliveries |
+| `hookrelay.delivery.dispatcher.polling-interval` | `250ms` | Longest pause between two claims: the cadence while no attempt finishes |
+| `hookrelay.delivery.dispatcher.min-claim-interval` | `25ms` | Shortest pause between two claims; a finished attempt ends the pause early, not before this (positive, at most `polling-interval`; equal to it turns the completion trigger off) |
 | `hookrelay.delivery.dispatcher.max-concurrent-claims` | `16` | Delivery worker threads and the most attempts in flight per instance |
 | `hookrelay.delivery.dispatcher.lease-duration` | `60s` | Lease of a claimed delivery (1 s to 5 min) |
 | `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Delay between lease-recovery ticks (each followed by endpoint reconciliation) and between horizon-expiry ticks |
@@ -782,8 +792,10 @@ or exception messages. Ingestion durability is unchanged: a 503 means nothing wa
 client retries. The signing-unavailable 503 now also carries `Retry-After: 5` and `Cache-Control:
 no-store`.
 
-These numbers are starting points for the private beta, not tuned values; the capacity benchmark
-(remediation step R5.4) revisits them. Environment variables change them without a rebuild.
+The maintainer approved these numbers on 2026-12-02 as the private-beta budget; the capacity
+benchmarks (remediation steps R5.4 and R5.4b, docs/capacity/README.md) did not require a change,
+and the completion-triggered claim of R5.4b still holds one connection at a time on the dispatch
+thread. Environment variables change them without a rebuild.
 
 Saturation behaviour. With every worker busy, the poller claims nothing until a worker is free;
 due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant holds at most

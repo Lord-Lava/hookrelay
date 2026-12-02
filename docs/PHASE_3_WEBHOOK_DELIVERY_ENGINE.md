@@ -1566,7 +1566,8 @@ retention would require an additional tombstone ledger migration. Receiver dedup
 and backup deletion expectations must reflect the published retention window.
 
 **Implementation note (remediation step R5.2, 2026-12-01).** The bounded retention job now
-exists (`com.hookrelay.retention`, disabled by default, every age still proposed); the
+exists (`com.hookrelay.retention`, disabled by default, every age then still proposed and
+approved by the maintainer on 2026-12-02, recorded by remediation step R5.4b); the
 30-day ingestion idempotency window is published in the README and OpenAPI. Two choices
 differ from the text above: PUBLISHED outbox rows are deleted after 24 hours once their
 event has a fan-out (decision D-10 instead of 7 days), and active deliveries of an event
