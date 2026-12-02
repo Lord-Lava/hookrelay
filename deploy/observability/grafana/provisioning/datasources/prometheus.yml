@@ -1,0 +1,15 @@
+# Grafana datasource of the Compose "observability" profile (remediation step R6.3).
+# The dashboards of deploy/observability/grafana/dashboards reference it by uid "prometheus".
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # The scrape interval: $__rate_interval is then at least four scrapes (1 minute).
+      timeInterval: 15s
+      httpMethod: POST

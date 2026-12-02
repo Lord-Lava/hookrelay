@@ -1,0 +1,37 @@
+# Prometheus of the Compose "observability" profile (remediation step R6.3, ADR-022).
+# Local and beta only. It runs on the Compose network hookrelay, where the backend's private
+# management port is reachable as backend:9090; that port is never published (ruling X-07).
+# Mounted read-only; the lifecycle API is off, so a change takes effect after a restart:
+#   docker compose --profile observability restart prometheus
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: hookrelay-backend
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["backend:9090"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # RabbitMQ's rabbitmq_prometheus plugin, enabled by default in the rabbitmq:4.4.1-management
+  # image (verified with rabbitmq-plugins list). The detailed endpoint with the
+  # queue_coarse_metrics family renders rabbitmq_detailed_queue_messages_ready and
+  # rabbitmq_detailed_queue_messages_unacked per queue. Port 15692 is not published.
+  - job_name: rabbitmq
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics]
+    static_configs:
+      - targets: ["rabbitmq:15692"]

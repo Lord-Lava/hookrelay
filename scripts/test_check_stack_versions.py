@@ -65,7 +65,11 @@ STACK_ROWS = {
     'RabbitMQ AMQP client': '5.34.0',
     'Apache HttpClient 5': '5.6.5',
     'Trivy': '0.76.2',
+    'Prometheus': 'v3.16.0',
+    'Grafana': '13.3.2',
+    'Alertmanager': 'v0.35.1',
 }
+DIGEST = 'sha256:' + '0' * 64
 
 
 def table(header, rows):
@@ -92,7 +96,10 @@ class CheckStackVersionsTest(unittest.TestCase):
             'scripts/scan-containers.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
                                   '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
-                                  '  backend:\n    url: jdbc:postgresql://postgres:5432/db\n',
+                                  '  backend:\n    url: jdbc:postgresql://postgres:5432/db\n'
+                                  f'  prometheus:\n    image: prom/prometheus:v3.16.0@{DIGEST}\n'
+                                  f'  grafana:\n    image: grafana/grafana:13.3.2@{DIGEST}\n'
+                                  f'  alertmanager:\n    image: prom/alertmanager:v0.35.1@{DIGEST}\n',
             'scripts/verify-compose.py': "{'image': 'postgres:18.7-alpine'}\n"
                                          "{'image': 'rabbitmq:4.4.0-management'}\n",
             'backend/src/test/java/com/hookrelay/testsupport/containers/SharedContainers.java':
@@ -246,6 +253,27 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(failures))
         self.assertIn('documented "Kafka" 4.1.0 has no machine source', failures[0])
+
+    def test_given_observability_image_without_digest_when_compared_then_fails(self):
+        # Given
+        self.write({'docker-compose.yml': (f'grafana/grafana:13.3.2@{DIGEST}', 'grafana/grafana:13.3.2')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertIn('docker-compose.yml: no Grafana version found', failures)
+
+    def test_given_observability_doc_row_differs_when_compared_then_fails(self):
+        # Given
+        self.write({'docs/stack-versions.md': ('| Prometheus | v3.16.0 |', '| Prometheus | v3.15.1 |')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertTrue(any('Prometheus documented 3.15.1, build uses 3.16.0' in failure
+                            for failure in failures), failures)
 
     def test_given_missing_machine_source_when_compared_then_fails(self):
         # Given
