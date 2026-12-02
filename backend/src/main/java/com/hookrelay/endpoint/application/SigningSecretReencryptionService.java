@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -81,6 +82,28 @@ public class SigningSecretReencryptionService {
       ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED
       """;
 
+  // Fleet-wide read-only verification scan of every nondeleted signed endpoint.
+  private static final String SELECT_ALL_SIGNED =
+      """
+      SELECT id, project_id, signing_secret_ciphertext, signing_secret_nonce,
+             signing_secret_key_version, signing_secret_format
+      FROM endpoints
+      WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL
+        AND id > ?
+      ORDER BY id LIMIT ?
+      """;
+
+  private static final RowMapper<PendingRow> ENDPOINT_ROW_MAPPER =
+      (rs, rowNum) ->
+          new PendingRow(
+              rs.getObject("id", UUID.class),
+              rs.getObject("project_id", UUID.class),
+              new EncryptedSecret(
+                  rs.getString("signing_secret_ciphertext"),
+                  rs.getBytes("signing_secret_nonce"),
+                  rs.getString("signing_secret_key_version"),
+                  rs.getInt("signing_secret_format")));
+
   // Tenant predicate plus a compare-and-set fence on the values the job read and decrypted.
   private static final String UPDATE_CIPHERTEXT =
       """
@@ -109,6 +132,46 @@ public class SigningSecretReencryptionService {
     return reencryptPending(DEFAULT_BATCH_SIZE);
   }
 
+  /** Runs {@link #verifyAll(int)} with {@value #DEFAULT_BATCH_SIZE} rows per batch. */
+  public VerifyReport verifyAll() {
+    return verifyAll(DEFAULT_BATCH_SIZE);
+  }
+
+  /**
+   * Read-only verification across every nondeleted signed endpoint in keyset batches of at most
+   * {@code batchSize} rows, without locking or writing. Reports exact failure count and the first
+   * {@value #MAX_REPORTED_IDS} undecryptable endpoint ids in id order.
+   *
+   * @param batchSize rows per batch, 1 to {@value #MAX_BATCH_SIZE}
+   * @throws IllegalArgumentException when {@code batchSize} is out of range
+   * @throws SigningUnavailableException when no encryption key is configured
+   */
+  public VerifyReport verifyAll(int batchSize) {
+    requireValidBatchSize(batchSize);
+    requireConfigured();
+    int scanned = 0;
+    int undecryptableCount = 0;
+    // Bounded: only the first MAX_REPORTED_IDS ids are kept, however many rows fail.
+    List<UUID> undecryptableIds = new ArrayList<>();
+    UUID cursor = CURSOR_START;
+    while (true) {
+      List<PendingRow> rows =
+          jdbcTemplate.query(SELECT_ALL_SIGNED, ENDPOINT_ROW_MAPPER, cursor, batchSize);
+      scanned += rows.size();
+      for (PendingRow row : rows) {
+        if (!canDecrypt(row)) {
+          undecryptableCount++;
+          appendBoundedId(undecryptableIds, row.id());
+        }
+      }
+      if (rows.size() < batchSize) {
+        break;
+      }
+      cursor = rows.getLast().id();
+    }
+    return new VerifyReport(scanned, undecryptableCount, undecryptableIds);
+  }
+
   /**
    * Re-encrypts every pending row, one transaction per batch of at most {@code batchSize} rows.
    *
@@ -120,16 +183,12 @@ public class SigningSecretReencryptionService {
    * @throws DataAccessException when a write fails (its batch rolls back; earlier batches stay)
    */
   public Report reencryptPending(int batchSize) {
-    if (batchSize < 1 || batchSize > MAX_BATCH_SIZE) {
-      throw new IllegalArgumentException("batchSize must be between 1 and " + MAX_BATCH_SIZE);
-    }
+    requireValidBatchSize(batchSize);
     if (TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalStateException(
           "Re-encryption commits per batch and must not join a caller's transaction");
     }
-    if (!signingSecretService.isConfigured()) {
-      throw new SigningUnavailableException();
-    }
+    requireConfigured();
     Target target =
         new Target(signingSecretService.currentFormat(), signingSecretService.currentKeyVersion());
     int scanned = 0;
@@ -145,10 +204,7 @@ public class SigningSecretReencryptionService {
       reencrypted += batch.reencrypted();
       undecryptableCount += batch.undecryptable().size();
       for (UUID id : batch.undecryptable()) {
-        if (undecryptableIds.size() >= MAX_REPORTED_IDS) {
-          break;
-        }
-        undecryptableIds.add(id);
+        appendBoundedId(undecryptableIds, id);
       }
       if (batch.scanned() < batchSize) {
         break;
@@ -158,19 +214,29 @@ public class SigningSecretReencryptionService {
     return new Report(scanned, reencrypted, undecryptableCount, undecryptableIds);
   }
 
+  private void requireValidBatchSize(int batchSize) {
+    if (batchSize < 1 || batchSize > MAX_BATCH_SIZE) {
+      throw new IllegalArgumentException("batchSize must be between 1 and " + MAX_BATCH_SIZE);
+    }
+  }
+
+  private void requireConfigured() {
+    if (!signingSecretService.isConfigured()) {
+      throw new SigningUnavailableException();
+    }
+  }
+
+  private static void appendBoundedId(List<UUID> target, UUID id) {
+    if (target.size() < MAX_REPORTED_IDS) {
+      target.add(id);
+    }
+  }
+
   private BatchResult reencryptBatch(Target target, UUID after, int batchSize) {
     List<PendingRow> rows =
         jdbcTemplate.query(
             SELECT_PENDING,
-            (rs, rowNum) ->
-                new PendingRow(
-                    rs.getObject("id", UUID.class),
-                    rs.getObject("project_id", UUID.class),
-                    new EncryptedSecret(
-                        rs.getString("signing_secret_ciphertext"),
-                        rs.getBytes("signing_secret_nonce"),
-                        rs.getString("signing_secret_key_version"),
-                        rs.getInt("signing_secret_format"))),
+            ENDPOINT_ROW_MAPPER,
             target.format(),
             target.keyVersion(),
             after,
@@ -188,6 +254,28 @@ public class SigningSecretReencryptionService {
     }
     UUID lastId = rows.isEmpty() ? after : rows.getLast().id();
     return new BatchResult(rows.size(), reencrypted, undecryptable, lastId);
+  }
+
+  /**
+   * Decrypts the row with its stored key version and format and discards the plaintext immediately.
+   * Logs per-row failures at WARN without plaintext, ciphertext or exception message.
+   */
+  private boolean canDecrypt(PendingRow row) {
+    SecretBinding binding = new SecretBinding(row.projectId(), row.id());
+    try {
+      signingSecretService.decrypt(row.stored(), binding);
+      return true;
+    } catch (RuntimeException exception) {
+      // Never log the exception or its message (not guaranteed free of ciphertext); key version is
+      // sanitised via loggableKeyVersion.
+      log.warn(
+          "Signing secret verification failed for endpoint {} (key version {}, format {}, {})",
+          row.id(),
+          loggableKeyVersion(row.stored().keyVersion()),
+          row.stored().format(),
+          exception.getClass().getName());
+      return false;
+    }
   }
 
   /**
@@ -275,6 +363,20 @@ public class SigningSecretReencryptionService {
   public record Report(
       int scanned, int reencrypted, int undecryptable, List<UUID> undecryptableEndpointIds) {
     public Report {
+      undecryptableEndpointIds = List.copyOf(undecryptableEndpointIds);
+    }
+  }
+
+  /**
+   * Outcome of one read-only verification run.
+   *
+   * @param scanned nondeleted signed rows checked
+   * @param undecryptable rows that could not be decrypted (exact count)
+   * @param undecryptableEndpointIds ids of the first {@value #MAX_REPORTED_IDS} undecryptable rows
+   *     in id order
+   */
+  public record VerifyReport(int scanned, int undecryptable, List<UUID> undecryptableEndpointIds) {
+    public VerifyReport {
       undecryptableEndpointIds = List.copyOf(undecryptableEndpointIds);
     }
   }

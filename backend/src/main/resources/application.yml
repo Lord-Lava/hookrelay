@@ -227,6 +227,8 @@ hookrelay:
     # One-shot startup job: re-encrypts legacy (format 1) ciphertexts and ciphertexts under a
     # retired key with the current key. Enable on one instance after a key rotation.
     reencrypt-on-startup: ${SIGNING_REENCRYPT_ON_STARTUP:false}
+    # Read-only startup check: decrypts every active signed endpoint and logs failures.
+    verify-on-startup: ${SIGNING_VERIFY_ON_STARTUP:false}
 
 logging:
   level:

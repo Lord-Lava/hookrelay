@@ -154,8 +154,11 @@ causes the following:
   undecryptable; if both builds use the same `SIGNING_KEY_VERSION`, the damaged row still carries
   `signing_secret_format = 2` and the current `signing_secret_key_version`, so the job's pending
   query (`signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM <current>`)
-  skips it and reports `undecryptable = 0`. The customer has already received the new secret, and
-  the only repair is another rotation through this build, which issues a different secret.
+  skips it and reports `undecryptable = 0`. Read-only verification (`SIGNING_VERIFY_ON_STARTUP=true`,
+  calling `SigningSecretReencryptionService.verifyAll`) decrypts every active row regardless of
+  format or key version and names every damaged endpoint directly without touching the database.
+  The customer has already received the new secret, and the only repair is another rotation through
+  this build, which issues a different secret.
 
 Endpoints that an old instance creates are written as format 1, which this build reads and the
 re-encryption job migrates; they need no action.
@@ -183,14 +186,22 @@ re-encryption job is off: until then no format-2 row exists, and this build read
 If an overlap has already happened:
 
 1. Stop every old instance at once.
-2. Run the re-encryption job on one instance of this build (`SIGNING_REENCRYPT_ON_STARTUP=true`,
-   then back to `false`) to migrate remaining format-1 rows and read its report for any listed
-   undecryptable endpoint IDs. Do not rely on this report alone to find damaged format-2 rows if
-   both builds used the same `SIGNING_KEY_VERSION`, because `SELECT_PENDING` excludes current-key
-   format-2 rows without attempting decryption.
-3. Find any damaged current-key format-2 rows that the pending report skipped:
-   - List every nondeleted endpoint rotated during the overlap window (and any endpoint already
-     failing preflight with `SIGNING_UNAVAILABLE` in `deliveries` or `DeliveryWorker` WARN logs):
+2. On one instance of this build, run read-only secret verification with
+   `SIGNING_VERIFY_ON_STARTUP=true` (you may set `SIGNING_REENCRYPT_ON_STARTUP=true` in the same
+   startup to migrate remaining format-1 rows first; `SigningSecretVerificationRunner` is ordered
+   after `SigningSecretReencryptionRunner`). Read the exact verification summary line in the startup
+   log:
+   - Healthy fleet: `Signing secret verification finished: scanned=<N>, undecryptable=0`
+   - Damaged rows found: `Signing secret verification finished: scanned=<N>, undecryptable=<M>, first undecryptable endpoint ids=[...]; rotate these endpoints' secrets`
+   Each failing row also emits a WARN line:
+   `Signing secret verification failed for endpoint <id> (key version <version>, format <format>, <exception>)`
+   (Use those per-row WARN lines if more than 100 endpoints fail and exceed the summary's first
+   100 IDs.)
+3. Fallbacks (use only if startup verification could not complete—for instance if it logged
+   `Signing secret verification stopped (<exception>)`—or to cross-check deliveries already stuck):
+   - List every nondeleted endpoint rotated during the overlap window (note this over-reports healthy
+     rotations too, so do not rotate blindly if verification succeeded) and any endpoint failing
+     preflight with `SIGNING_UNAVAILABLE`:
 
      ```sql
      SELECT DISTINCT e.id, e.project_id, e.signing_secret_format, e.signing_secret_key_version,
@@ -208,16 +219,16 @@ If an overlap has already happened:
        AND last_error_code = 'SIGNING_UNAVAILABLE';
      ```
 
-   - Alternatively, to make the re-encryption job decrypt-check every nondeleted row (including
+   - Alternatively, to make `reencryptPending` decrypt-check every nondeleted row (including
      current-key format-2 rows), follow the ADR-010 key-rotation procedure with a new
-     `SIGNING_KEY_VERSION` (retaining the previous key under `hookrelay.signing.decryption-keys`):
-     every row under the previous key version is then selected and any damaged row is listed as
-     undecryptable.
-4. Rotate the secret of every listed/damaged endpoint (from step 2 and step 3; when unsure whether a
-   format-2 row rotated during the overlap came from an old or new instance, verify it with a key
-   version bump first or rotate it directly) through this build and tell the endpoint's owner that
-   the secret changed again. Deliveries waiting with `SIGNING_UNAVAILABLE` are sent with the new
-   secret on their next try.
+     `SIGNING_KEY_VERSION` (retaining the previous key under `hookrelay.signing.decryption-keys`).
+4. Rotate the secret of **only** the undecryptable endpoints listed in step 2 (or confirmed via a
+   fallback in step 3) through this build and tell each endpoint's owner that the secret changed
+   again. Deliveries waiting with `SIGNING_UNAVAILABLE` are sent with the new secret on their next
+   try.
+5. Re-run one instance with `SIGNING_VERIFY_ON_STARTUP=true` until its log confirms
+   `Signing secret verification finished: scanned=<N>, undecryptable=0`, then set
+   `SIGNING_VERIFY_ON_STARTUP=false` and `SIGNING_REENCRYPT_ON_STARTUP=false`.
 
 ### B. V14 on a populated `delivery_cycles`: both index steps are mandatory
 
@@ -468,8 +479,9 @@ WHERE deleted_at IS NULL
 
 - After the re-encryption job, the ADR-010 count of rows not yet in format 2 under the current key
   version is zero, apart from rows the report lists as undecryptable, which need a rotation. If an
-  overlap occurred under the same `SIGNING_KEY_VERSION`, also confirm step 3 of section A found no
-  unrepaired current-key format-2 rows from the overlap window.
+  overlap occurred, also confirm `SIGNING_VERIFY_ON_STARTUP=true` logs
+  `Signing secret verification finished: scanned=<N>, undecryptable=0`, then reset both flags to
+  `false`.
 - No instance of a build older than V13 is running. How to list running instances depends on the
   host; procedure completed by R8.6.
 

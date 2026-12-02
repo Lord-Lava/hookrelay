@@ -198,6 +198,23 @@ it logs an ERROR with the exception class, committed batches stay re-encrypted a
 resumes. There is no scheduled re-encryption: it would occupy a scheduler thread and hide operator
 intent.
 
+**Read-only verification mode.** `SigningSecretReencryptionService.verifyAll(batchSize)` (1 to 500,
+default 100) checks every nondeleted signed endpoint (`WHERE deleted_at IS NULL AND
+signing_secret_nonce IS NOT NULL`) in keyset batches by `id` without taking row locks (`FOR UPDATE`)
+or writing to the database. `SELECT_PENDING` filters out rows whose `signing_secret_format = 2` and
+`signing_secret_key_version` matches the current key, so a damaged current-key format-2 row
+(written, for example, by a pre-V13 build rotating an existing format-2 endpoint under the same
+`SIGNING_KEY_VERSION`) looks already migrated to `reencryptPending` even though decryption fails.
+`verifyAll` closes that blind spot by calling `decrypt` on every row with its `(project_id, id)`
+binding, discarding every plaintext immediately, logging any failure at WARN with endpoint id,
+sanitised key version (`loggableKeyVersion`), stored format, and exception class only, and returning
+`VerifyReport(scanned, undecryptable, undecryptableEndpointIds)` (exact count and up to 100 ids in
+cursor order). `SigningSecretVerificationRunner` runs `verifyAll()` once after startup—explicitly
+ordered after `SigningSecretReencryptionRunner` when both flags are set—when
+`hookrelay.signing.verify-on-startup` is `true` (`SIGNING_VERIFY_ON_STARTUP`, default `false`),
+never fails startup, and logs INFO on zero failures, WARN with ids plus a rotation hint otherwise,
+or ERROR with the exception class only on failure.
+
 **Operator procedure** (mechanism only; remediation step R8.4 writes the rotation runbook):
 
 1. Deploy this build on every instance and verify it. Endpoints created or rotated from now on are
@@ -211,14 +228,19 @@ intent.
 3. Start one instance with `SIGNING_REENCRYPT_ON_STARTUP=true` and read the report in its log.
    If the log shows `Signing secret re-encryption stopped at endpoint <id>`, the run stopped on a
    failed write: fix the cause (usually database availability) and run it again.
-4. Confirm that nothing is left:
+4. Confirm that nothing is left pending:
    `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL
    AND (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM '<new version>')`.
    Rows the job skipped because they were locked need another run; undecryptable rows (listed in
    the WARN lines and the report) need a secret rotation (`POST /v1/endpoints/{id}/rotate-secret`),
    which also works for a disabled endpoint such as a legacy row without a key version.
-5. Set `SIGNING_REENCRYPT_ON_STARTUP` back to `false`. Only then remove the old key from the
-   keyring. Backups taken before the migration still need the old key, as stated above.
+5. Start one instance with `SIGNING_VERIFY_ON_STARTUP=true` and confirm `undecryptable=0` in its
+   log (`Signing secret verification finished: scanned=<N>, undecryptable=0`), proving every active
+   row actually decrypts regardless of stored format or key version. Rotate any endpoint listed at
+   WARN and re-verify until `undecryptable=0`.
+6. Set `SIGNING_REENCRYPT_ON_STARTUP` and `SIGNING_VERIFY_ON_STARTUP` back to `false`. Only then
+   remove the old key from the keyring. Backups taken before the migration still need the old key,
+   as stated above.
 
 **Rollback.** V13 is additive with a default, so the previous build runs against the new schema as
 long as no format-2 row exists. Once any format-2 row exists (an endpoint created or rotated by

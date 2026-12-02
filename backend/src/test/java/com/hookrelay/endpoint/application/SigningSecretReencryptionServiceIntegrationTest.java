@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.endpoint.application.SigningSecretReencryptionService.Report;
+import com.hookrelay.endpoint.application.SigningSecretReencryptionService.VerifyReport;
 import com.hookrelay.security.AesGcmSigningSecretService;
 import com.hookrelay.security.SigningProperties;
 import com.hookrelay.security.SigningSecretService;
@@ -845,6 +846,156 @@ class SigningSecretReencryptionServiceIntegrationTest {
     // When / Then
     assertThatThrownBy(job::reencryptPending).isInstanceOf(SigningUnavailableException.class);
     assertThat(pendingCount()).isEqualTo(1);
+  }
+
+  // ==================== VERIFICATION TESTS ====================
+
+  @Test
+  void givenDamagedCurrentKeyFormatTwoRow_whenVerifyAll_thenReportedWhilePendingSkipsIt(
+      CapturedOutput output) {
+    // Given: a damaged current-key format-2 row (format-1 ciphertext relabelled as format 2) next
+    // to a healthy format-2 row
+    UUID damaged = UUID.randomUUID();
+    UUID healthy = UUID.randomUUID();
+    EncryptedSecret unbound = LegacyFormatCipher.encrypt(KEY_V2, "v2", PLAINTEXT);
+    EncryptedSecret relabelled =
+        new EncryptedSecret(
+            unbound.ciphertext(),
+            unbound.nonce(),
+            unbound.keyVersion(),
+            SigningSecretService.FORMAT_BOUND);
+    insertEndpoint(projectId, damaged, relabelled, null);
+    insertEndpoint(
+        projectId, healthy, currentService.encrypt(PLAINTEXT, binding(projectId, healthy)), null);
+    StoredRow damagedBefore = row(damaged);
+    StoredRow healthyBefore = row(healthy);
+
+    // When
+    Report pendingReport = reencryption.reencryptPending();
+    VerifyReport verifyReport = reencryption.verifyAll();
+
+    // Then: reencryptPending skips the damaged row; verifyAll scans both, reports only damaged,
+    // writes nothing, and logs no secrets
+    assertThat(pendingReport).isEqualTo(new Report(0, 0, 0, List.of()));
+    assertThat(verifyReport).isEqualTo(new VerifyReport(2, 1, List.of(damaged)));
+    assertThat(row(damaged)).usingRecursiveComparison().isEqualTo(damagedBefore);
+    assertThat(row(healthy)).usingRecursiveComparison().isEqualTo(healthyBefore);
+    assertThat(output.getOut())
+        .contains(damaged.toString())
+        .contains("v2")
+        .contains("format 2")
+        .contains(IllegalStateException.class.getName())
+        .doesNotContain(healthy.toString())
+        .doesNotContain(PLAINTEXT)
+        .doesNotContain(relabelled.ciphertext())
+        .doesNotContain(KEY_V2);
+  }
+
+  @Test
+  void givenHealthyCurrentAndRetiredKeyRows_whenVerifyAll_thenZeroUndecryptableAndNoWrites() {
+    // Given: a current-key format-2 row and a legacy format-1 row under the retired key v1
+    UUID current = UUID.randomUUID();
+    UUID retired = UUID.randomUUID();
+    insertEndpoint(
+        projectId, current, currentService.encrypt(PLAINTEXT, binding(projectId, current)), null);
+    insertEndpoint(projectId, retired, LegacyFormatCipher.encrypt(KEY_V1, "v1", PLAINTEXT), null);
+    StoredRow currentBefore = row(current);
+    StoredRow retiredBefore = row(retired);
+
+    // When
+    VerifyReport report = reencryption.verifyAll();
+
+    // Then
+    assertThat(report).isEqualTo(new VerifyReport(2, 0, List.of()));
+    assertThat(row(current)).usingRecursiveComparison().isEqualTo(currentBefore);
+    assertThat(row(retired)).usingRecursiveComparison().isEqualTo(retiredBefore);
+  }
+
+  @Test
+  void givenSoftDeletedAndUnsignedRows_whenVerifyAll_thenExcludedFromScan() {
+    // Given
+    UUID deleted = UUID.randomUUID();
+    UUID unsigned = UUID.randomUUID();
+    EncryptedSecret unbound = LegacyFormatCipher.encrypt(KEY_V2, "v9", PLAINTEXT);
+    insertEndpoint(projectId, deleted, unbound, SEEDED_AT);
+    jdbc.update(
+        """
+        INSERT INTO endpoints(id, project_id, url, signing_secret_ciphertext, enabled,
+                              created_at, updated_at)
+        VALUES (?, ?, ?, '', false, ?, ?)
+        """,
+        unsigned,
+        projectId,
+        "https://8.8.8.8/unsigned/" + unsigned,
+        Timestamp.from(SEEDED_AT),
+        Timestamp.from(SEEDED_AT));
+
+    // When
+    VerifyReport report = reencryption.verifyAll();
+
+    // Then
+    assertThat(report).isEqualTo(new VerifyReport(0, 0, List.of()));
+  }
+
+  @Test
+  void givenMoreUndecryptableRowsThanBatchAndIdCap_whenVerifyAll_thenExactCountAndCappedIds() {
+    // Given: 120 damaged current-key format-2 rows scanned in batches of 30
+    List<Object[]> inserts = new ArrayList<>();
+    for (int i = 0; i < 120; i++) {
+      EncryptedSecret unbound = LegacyFormatCipher.encrypt(KEY_V2, "v2", PLAINTEXT);
+      EncryptedSecret damaged =
+          new EncryptedSecret(
+              unbound.ciphertext(),
+              unbound.nonce(),
+              unbound.keyVersion(),
+              SigningSecretService.FORMAT_BOUND);
+      inserts.add(insertArguments(projectId, UUID.randomUUID(), damaged, null));
+    }
+    jdbc.batchUpdate(INSERT_ENDPOINT, inserts);
+    List<UUID> firstInCursorOrder =
+        jdbc.queryForList(
+            "SELECT id FROM endpoints ORDER BY id LIMIT ?",
+            UUID.class,
+            SigningSecretReencryptionService.MAX_REPORTED_IDS);
+
+    // When
+    VerifyReport report = reencryption.verifyAll(30);
+
+    // Then
+    assertThat(report.scanned()).isEqualTo(120);
+    assertThat(report.undecryptable()).isEqualTo(120);
+    assertThat(report.undecryptableEndpointIds())
+        .hasSize(SigningSecretReencryptionService.MAX_REPORTED_IDS)
+        .isEqualTo(firstInCursorOrder);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, -1, 501})
+  void givenBatchSizeOutOfRange_whenVerifyAll_thenRejected(int batchSize) {
+    // Given
+    insertEndpoint(
+        projectId, UUID.randomUUID(), LegacyFormatCipher.encrypt(KEY_V1, "v1", PLAINTEXT), null);
+
+    // When / Then
+    assertThatThrownBy(() -> reencryption.verifyAll(batchSize))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void givenUnconfiguredSigningService_whenVerifyAll_thenSigningUnavailable() {
+    // Given
+    AesGcmSigningSecretService unconfigured = new AesGcmSigningSecretService("", "v1");
+    unconfigured.afterPropertiesSet();
+    SigningSecretReencryptionService job = jobUsing(unconfigured);
+    UUID endpointId = UUID.randomUUID();
+    insertEndpoint(
+        projectId,
+        endpointId,
+        currentService.encrypt(PLAINTEXT, binding(projectId, endpointId)),
+        null);
+
+    // When / Then
+    assertThatThrownBy(job::verifyAll).isInstanceOf(SigningUnavailableException.class);
   }
 
   // ==================== HELPERS ====================

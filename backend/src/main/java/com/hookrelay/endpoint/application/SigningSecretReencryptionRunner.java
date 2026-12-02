@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 /**
@@ -15,8 +16,11 @@ import org.springframework.stereotype.Component;
  * never stops the application: every committed batch stays re-encrypted and the next run resumes.
  */
 @Component
+@Order(SigningSecretReencryptionRunner.ORDER)
 @ConditionalOnProperty(name = "hookrelay.signing.reencrypt-on-startup", havingValue = "true")
 public class SigningSecretReencryptionRunner implements ApplicationRunner {
+
+  static final int ORDER = 0;
 
   private static final Logger log = LoggerFactory.getLogger(SigningSecretReencryptionRunner.class);
 

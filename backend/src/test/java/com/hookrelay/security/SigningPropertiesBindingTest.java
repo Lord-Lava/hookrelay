@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 
 import com.hookrelay.endpoint.application.SigningSecretReencryptionRunner;
 import com.hookrelay.endpoint.application.SigningSecretReencryptionService;
+import com.hookrelay.endpoint.application.SigningSecretVerificationRunner;
 import com.hookrelay.security.SigningSecretService.EncryptedSecret;
 import com.hookrelay.security.SigningSecretService.SecretBinding;
 import java.io.IOException;
@@ -19,6 +20,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.Banner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
@@ -27,6 +29,7 @@ import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.annotation.AnnotationAwareOrderComparator;
 import org.springframework.core.env.MutablePropertySources;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.PropertySourcesPropertyResolver;
@@ -57,7 +60,8 @@ class SigningPropertiesBindingTest {
 
   private final ApplicationContextRunner runnerContext =
       new ApplicationContextRunner()
-          .withUserConfiguration(SigningSecretReencryptionRunner.class)
+          .withUserConfiguration(
+              SigningSecretReencryptionRunner.class, SigningSecretVerificationRunner.class)
           .withBean(
               SigningSecretReencryptionService.class,
               () -> mock(SigningSecretReencryptionService.class));
@@ -240,6 +244,72 @@ class SigningPropertiesBindingTest {
           assertThat(resolved).isEqualTo("false");
           assertThat(context).doesNotHaveBean(SigningSecretReencryptionRunner.class);
         });
+  }
+
+  // ==================== VERIFICATION RUNNER TESTS ====================
+
+  @ParameterizedTest(name = "verify-on-startup={0} -> runner present: {1}")
+  @CsvSource({"<absent>, false", "false, false", "true, true"})
+  void givenVerifyOnStartupProperty_whenBound_thenRunnerBeanPresentOnlyWhenTrue(
+      String value, boolean expectedPresent) {
+    // Given
+    ApplicationContextRunner context =
+        "<absent>".equals(value)
+            ? runnerContext
+            : runnerContext.withPropertyValues("hookrelay.signing.verify-on-startup=" + value);
+
+    // When
+    context.run(started -> {
+      // Then
+      assertThat(started).hasNotFailed();
+      if (expectedPresent) {
+        assertThat(started).hasSingleBean(SigningSecretVerificationRunner.class);
+      } else {
+        assertThat(started).doesNotHaveBean(SigningSecretVerificationRunner.class);
+      }
+    });
+  }
+
+  @Test
+  void givenPackagedApplicationYaml_whenVerifyVariableUnset_thenVerificationRunnerAbsent() {
+    // Given
+    List<PropertySource<?>> packaged = load(new ClassPathResource("application.yml"));
+    MutablePropertySources sources = new MutablePropertySources();
+    packaged.forEach(sources::addLast);
+    String resolved =
+        new PropertySourcesPropertyResolver(sources)
+            .getProperty("hookrelay.signing.verify-on-startup");
+
+    // When
+    runnerContext
+        .withPropertyValues("hookrelay.signing.verify-on-startup=" + resolved)
+        .run(context -> {
+          // Then
+          assertThat(resolved).isEqualTo("false");
+          assertThat(context).doesNotHaveBean(SigningSecretVerificationRunner.class);
+        });
+  }
+
+  @Test
+  void givenBothRunnersEnabled_whenOrdered_thenVerificationRunsAfterReencryption() {
+    // Given
+    ApplicationContextRunner context =
+        runnerContext.withPropertyValues(
+            "hookrelay.signing.reencrypt-on-startup=true",
+            "hookrelay.signing.verify-on-startup=true");
+
+    // When
+    context.run(started -> {
+      // Then
+      assertThat(started).hasNotFailed();
+      List<ApplicationRunner> runners =
+          new ArrayList<>(started.getBeansOfType(ApplicationRunner.class).values());
+      AnnotationAwareOrderComparator.sort(runners);
+      assertThat(runners)
+          .extracting(Object::getClass)
+          .containsExactly(
+              SigningSecretReencryptionRunner.class, SigningSecretVerificationRunner.class);
+    });
   }
 
   // ==================== HELPERS ====================
