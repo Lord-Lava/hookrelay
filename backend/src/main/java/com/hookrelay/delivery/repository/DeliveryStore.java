@@ -944,11 +944,8 @@ public class DeliveryStore {
       var locked = lockDelivery(projectId, id);
       if (locked.isEmpty()) return AttemptStart.NOT_STARTED;
       Delivery d = locked.get();
-      Instant now = now();
-      if (!owns(d, token, now)
-          || !d.cycleDeadline().isAfter(now)
-          || d.cycleAttemptCount() >= d.maxAttempts()
-          || !endpointActive(d)) return AttemptStart.NOT_STARTED;
+      if (!tokenMatches(d, token) || d.cycleAttemptCount() >= d.maxAttempts() || !endpointActive(d))
+        return AttemptStart.NOT_STARTED;
       if (jdbc.queryForObject(
               """
               SELECT count(*) FROM delivery_attempts WHERE project_id=? AND delivery_id=? AND outcome='STARTED'
@@ -957,6 +954,12 @@ public class DeliveryStore {
               projectId,
               id)
           != 0) return AttemptStart.NOT_STARTED;
+      // Read the DB clock after the endpoint and attempt-row queries so their latency cannot make
+      // the budget check stale; caller leaseBudget already includes LEASE_SAFETY_MARGIN for the
+      // subsequent INSERT/UPDATE/commit before dispatch.
+      Instant now = now();
+      if (!d.leaseExpiresAt().isAfter(now) || !d.cycleDeadline().isAfter(now))
+        return AttemptStart.NOT_STARTED;
       if (d.leaseExpiresAt().isBefore(now.plus(leaseBudget))) {
         Instant dueAt = now.plus(LEASE_BUDGET_HAND_BACK_DELAY);
         if (dueAt.isAfter(d.cycleDeadline())) dueAt = d.cycleDeadline();
@@ -1824,11 +1827,14 @@ public class DeliveryStore {
     return jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
   }
 
-  private static boolean owns(Delivery d, UUID token, Instant now) {
+  private static boolean tokenMatches(Delivery d, UUID token) {
     return d.status() == DeliveryStatus.IN_PROGRESS
         && token != null
-        && token.equals(d.leaseToken())
-        && d.leaseExpiresAt().isAfter(now);
+        && token.equals(d.leaseToken());
+  }
+
+  private static boolean owns(Delivery d, UUID token, Instant now) {
+    return tokenMatches(d, token) && d.leaseExpiresAt().isAfter(now);
   }
 
   private static void checkLease(String owner, Duration lease) {

@@ -14,7 +14,9 @@ import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.delivery.application.DeliveryWorker;
 import com.hookrelay.delivery.application.DispatchControlService;
 import com.hookrelay.delivery.domain.AttemptOutcome;
+import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;
+import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.domain.DeliveryPolicy;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.testsupport.concurrency.Races;
@@ -483,6 +485,73 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(deliveries.cycles(project, d.id(), 100, 0).getFirst().terminalStatus())
         .isEqualTo(DeliveryStatus.DEAD_LETTERED);
     assertThat(deliveries.claim(project, d.id(), "exhausted", Duration.ofSeconds(60))).isEmpty();
+  }
+
+  @Test
+  void givenSlowStartedAttemptCheck_whenRemainingLeaseDropsBelowBudget_thenClaimHandedBack() {
+    // Given: a 10 s claim with 9 s attempt budget (1 s headroom before preflight queries),
+    // stalled 1.5 s on the started-attempt check so ~8.5 s remain on the DB clock afterward
+    Delivery claimed =
+        deliveries
+            .claim(project, create().id(), "test-worker", Duration.ofSeconds(10))
+            .orElseThrow();
+    DeliveryStore delayedStore = storeWithDelayDuringStartedAttemptQuery(1.5);
+
+    // When
+    AttemptStart result =
+        delayedStore.startAttempt(
+            project, claimed.id(), claimed.leaseToken(), Duration.ofSeconds(9));
+
+    // Then: startAttempt reads the DB clock after the delay and hands the claim back
+    assertThat(result)
+        .isInstanceOfSatisfying(
+            AttemptStart.LeaseBudgetExhausted.class,
+            exhausted -> {
+              assertThat(exhausted.leaseLeft()).isPositive().isLessThan(Duration.ofSeconds(9));
+              assertThat(exhausted.leaseBudget()).isEqualTo(Duration.ofSeconds(9));
+            });
+    Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(row.lastErrorCode()).isEqualTo(DeliveryErrorCodes.LEASE_BUDGET_EXHAUSTED);
+    assertThat(row.attemptCount()).isZero();
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0)).isEmpty();
+  }
+
+  @Test
+  void givenSlowStartedAttemptCheck_whenLeaseExpiresDuringCheck_thenNotStarted() {
+    // Given: a 1 s claim whose lease expires during the 1.5 s started-attempt query
+    Delivery claimed =
+        deliveries
+            .claim(project, create().id(), "test-worker", Duration.ofSeconds(1))
+            .orElseThrow();
+    DeliveryStore delayedStore = storeWithDelayDuringStartedAttemptQuery(1.5);
+
+    // When
+    AttemptStart result =
+        delayedStore.startAttempt(
+            project, claimed.id(), claimed.leaseToken(), Duration.ofSeconds(5));
+
+    // Then: expired claims are refused as NOT_STARTED rather than handed back as budget exhausted
+    assertThat(result).isEqualTo(AttemptStart.NOT_STARTED);
+    Delivery row = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(row.status()).isEqualTo(DeliveryStatus.IN_PROGRESS);
+    assertThat(row.leaseToken()).isEqualTo(claimed.leaseToken());
+    assertThat(row.attemptCount()).isZero();
+    assertThat(deliveries.attempts(project, claimed.id(), 100, 0)).isEmpty();
+  }
+
+  private DeliveryStore storeWithDelayDuringStartedAttemptQuery(double delaySeconds) {
+    JdbcTemplate delayedJdbc =
+        new JdbcTemplate(source) {
+          @Override
+          public <T> T queryForObject(String sql, Class<T> requiredType, Object... args) {
+            if (sql.contains("FROM delivery_attempts") && sql.contains("outcome='STARTED'")) {
+              super.queryForObject("SELECT pg_sleep(?)", Object.class, delaySeconds);
+            }
+            return super.queryForObject(sql, requiredType, args);
+          }
+        };
+    return new DeliveryStore(delayedJdbc, tx, retryScheduler);
   }
 
   @Test
@@ -971,15 +1040,14 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   @CsvSource({"live, release, SIGNING_UNAVAILABLE", "expired, recovery, LEASE_EXPIRED"})
   void givenConcurrentReleaseAndRecovery_whenRaced_thenExactlyOneTransitionWins(
       String lease, String expectedWinner, String expectedReason) throws Exception {
-    // Given: a claim whose lease is live (only the release is eligible) or has just expired (only
-    // recovery is eligible); no attempt was started
+    // Given: a claim whose lease is pinned live (+1 h) or expired (-1 s) on the DB clock; no
+    // attempt was started
     Delivery claimed = claim(create().id());
-    if (lease.equals("expired")) {
-      jdbc.update(
-          "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
-          project,
-          claimed.id());
-    }
+    jdbc.update(
+        "UPDATE deliveries SET lease_expires_at=clock_timestamp() + ?::interval WHERE project_id=? AND id=?",
+        lease.equals("live") ? "1 hour" : "-1 second",
+        project,
+        claimed.id());
     Instant retryAt = Instant.now().plusSeconds(60).truncatedTo(ChronoUnit.MICROS);
     AtomicInteger racer = new AtomicInteger();
 
