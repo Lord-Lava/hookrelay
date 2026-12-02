@@ -29,6 +29,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
@@ -962,7 +963,8 @@ class SchemaUpgradeIntegrationTest {
   // ==================== PHASE 5 MIGRATION TESTS (V17 TO V22) ====================
 
   @Test
-  void givenV16DatabaseWithLiveRows_whenMigratedToLatest_thenV17ToV22RunAndRowsAndV16ObjectsKept() {
+  void
+      givenV16DatabaseWithLiveRows_whenMigratedToLatest_thenEveryLaterMigrationRunsAndRowsAndV16ObjectsKept() {
     // Given: a database at V16, the last migration before Phase 5 (remediation step R5.R rebased
     // Phase 5 onto PR #26), with a queued delivery, a project control row and outbox rows in each
     // status, and the objects Phase 5 drops
@@ -1001,16 +1003,16 @@ class SchemaUpgradeIntegrationTest {
     // When
     MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
 
-    // Then: exactly V17 to V22 ran, in order and successfully
+    // Then: exactly V17 to the latest version ran, in order and successfully
     assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - 16);
     assertThat(
             jdbc.queryForList(
                 """
-                SELECT version FROM flyway_schema_history
+                SELECT version::int FROM flyway_schema_history
                 WHERE success AND version::int > 16 ORDER BY installed_rank
                 """,
-                String.class))
-        .containsExactly("17", "18", "19", "20", "21", "22");
+                Integer.class))
+        .containsExactlyElementsOf(IntStream.rangeClosed(17, LATEST_VERSION).boxed().toList());
     // Then: every index Phase 5 adds is valid, and what it drops is gone
     assertThat(
             jdbc.queryForObject(
