@@ -57,8 +57,10 @@ public class EventFanoutService {
               notification.projectId(),
               notification.outboxId(),
               notification.eventId());
-      if (matched != 1)
+      if (matched != 1) {
+        if (isCompletedFanoutOfPurgedOutboxRow(notification)) return Result.DUPLICATE;
         throw new RejectedNotification(RejectedNotification.Reason.UNKNOWN_IDENTITY);
+      }
       var events =
           jdbc.query(
               """
@@ -93,6 +95,29 @@ public class EventFanoutService {
           notification.projectId(), notification.eventId(), event.type(), body, policies.current());
       return Result.CREATED;
     });
+  }
+
+  /**
+   * A late redelivery after retention rule R1 purged the PUBLISHED outbox row of a fanned-out
+   * event: the project has no outbox row with the notification's ID any more, and the event it
+   * names has a committed fan-out. That is completed work, so it is acknowledged as a duplicate
+   * instead of being rejected as {@code UNKNOWN_IDENTITY}; nothing is written. Both probes are
+   * scoped to the notification's project (primary-key probes), so a notification naming another
+   * tenant's IDs still finds neither and is rejected. An outbox row with this ID that names a
+   * different event is a mismatch, not a purge, and stays {@code UNKNOWN_IDENTITY}.
+   */
+  private boolean isCompletedFanoutOfPurgedOutboxRow(EventNotification notification) {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            """
+            SELECT NOT EXISTS (SELECT 1 FROM outbox_messages WHERE project_id=? AND id=?)
+              AND EXISTS (SELECT 1 FROM event_fanouts WHERE project_id=? AND event_id=?)
+            """,
+            Boolean.class,
+            notification.projectId(),
+            notification.outboxId(),
+            notification.projectId(),
+            notification.eventId()));
   }
 
   private record StoredEvent(String type, String payload, Instant createdAt) {}

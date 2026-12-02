@@ -435,6 +435,34 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   @Test
+  void givenFannedOutEventWithPurgedOutboxRow_whenLateRedelivery_thenAcknowledgedAsDuplicate() {
+    // Given: a fanned-out event whose PUBLISHED outbox row retention rule R1 has since deleted
+    UUID event = event();
+    endpoint(project, "test.created", true, false);
+    Message message = notification(event);
+    assertThat(service.process(parser.parse(message))).isEqualTo(EventFanoutService.Result.CREATED);
+    jdbc.update(
+        "DELETE FROM outbox_messages WHERE project_id=? AND aggregate_id=?", project, event);
+    var foreign = (ObjectNode) mapper.readTree(message.getBody());
+    foreign.put("projectId", foreignProject.toString());
+
+    // When: the broker redelivers the notification late
+    EventFanoutService.Result result = service.process(parser.parse(message));
+
+    // Then: completed work is a duplicate, not UNKNOWN_IDENTITY, and nothing new is written
+    assertThat(result).isEqualTo(EventFanoutService.Result.DUPLICATE);
+    assertThat(count("deliveries")).isEqualTo(1);
+    assertThat(count("event_fanouts")).isEqualTo(1);
+    // Then: the same IDs claimed for another project still find nothing there
+    assertThatThrownBy(() ->
+            service.process(
+                parser.parse(
+                    new Message(
+                        mapper.writeValueAsBytes(foreign), message.getMessageProperties()))))
+        .hasMessage("UNKNOWN_IDENTITY");
+  }
+
+  @Test
   void
       givenPublishedEventWithoutFanout_whenOutboxRowReturnedToPublisher_thenFannedOutAndReconciled() {
     // Given: an event whose notification was published two minutes ago and rejected (no fan-out),
@@ -1053,6 +1081,58 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
             assertThat(row)
                 .containsEntry("reason", "MALFORMED")
                 .containsEntry("redelivered", true));
+  }
+
+  @Test
+  void
+      givenExhaustedContentionAndRejectionInsertFails_whenRedelivered_thenCountStaysExhaustedAndNotRequeuedAgain()
+          throws Exception {
+    // Given: a consumer that requeues a contended message at most once, an event whose row stays
+    // locked throughout, and fanout_rejections refusing every insert (CodeRabbit PR #32 X2)
+    UUID event = event();
+    endpoint(project, "test.created", true, false);
+    Message message = notification(event);
+    consumer =
+        new FanoutConsumer(
+            connections,
+            parser,
+            service,
+            fanouts,
+            withContentionMaxRedeliveries(1),
+            metrics,
+            QUEUE);
+    jdbc.execute(
+        "ALTER TABLE fanout_rejections ADD CONSTRAINT test_refuse_records CHECK (body_bytes < 0)"
+            + " NOT VALID");
+    try (Connection blocking = lockEvent(project, event)) {
+      try {
+        consumer.start();
+
+        // When: one requeue, then the exhausted second failure cannot be recorded (the consumer
+        // pauses with the message unacked) and the restarted consumer receives it again
+        send(message);
+        await()
+            .atMost(Duration.ofSeconds(40))
+            .untilAsserted(
+                () -> assertThat(outcomes("rejection_record_failure")).isGreaterThanOrEqualTo(2));
+
+        // Then: the redelivery was still exhausted, so it was not requeued a second time
+        assertThat(outcomes("contention_requeued")).isEqualTo(1);
+        assertThat(outcomes("rejected")).isZero();
+        assertThat(admin.getQueueInfo(DLQ).getMessageCount()).isZero();
+      } finally {
+        jdbc.execute("ALTER TABLE fanout_rejections DROP CONSTRAINT test_refuse_records");
+      }
+
+      // Then: once a record can be written, the next redelivery is rejected without a requeue
+      awaitDlq(1);
+      assertThat(outcomes("contention_requeued")).isEqualTo(1);
+      blocking.rollback();
+    }
+    assertThat(rejections())
+        .singleElement()
+        .satisfies(row -> assertThat(row).containsEntry("reason", "CONTENTION_EXHAUSTED"));
+    assertThat(fanouts.find(project, event)).isEmpty();
   }
 
   @Test

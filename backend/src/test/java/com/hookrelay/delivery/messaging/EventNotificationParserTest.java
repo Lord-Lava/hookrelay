@@ -13,6 +13,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -167,7 +168,7 @@ class EventNotificationParserTest {
   @Test
   void givenRepeatedContention_whenIncrement_thenCountsPerMessageUntilForgotten() {
     // Given
-    var counts = new FanoutConsumer.RequeueCounts(10);
+    var counts = new FanoutConsumer.RequeueCounts(10, () -> {});
 
     // When
     counts.increment("a");
@@ -185,7 +186,8 @@ class EventNotificationParserTest {
   @Test
   void givenCapacityReached_whenNewMessageCounted_thenLongestTrackedMessageForgotten() {
     // Given: capacity 3, filled with a, b, c; b counted again (insertion order is unchanged)
-    var counts = new FanoutConsumer.RequeueCounts(3);
+    var evictions = new AtomicInteger();
+    var counts = new FanoutConsumer.RequeueCounts(3, evictions::incrementAndGet);
     counts.increment("a");
     counts.increment("b");
     counts.increment("c");
@@ -194,7 +196,8 @@ class EventNotificationParserTest {
     // When
     counts.increment("d");
 
-    // Then: a was tracked longest and is forgotten; b keeps its count
+    // Then: a was tracked longest and is forgotten, which is reported once; b keeps its count
+    assertThat(evictions).hasValue(1);
     assertThat(counts.size()).isEqualTo(3);
     assertThat(counts.increment("a")).isEqualTo(1);
     assertThat(counts.increment("c")).isEqualTo(2);

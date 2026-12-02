@@ -105,7 +105,8 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
   private final MeterRegistry metrics;
   private final int contentionMaxRedeliveries;
   private final String instance = DeliveryDispatcherProperties.defaultInstanceId();
-  private final RequeueCounts requeues = new RequeueCounts(MAX_TRACKED_REQUEUES);
+  private final RequeueCounts requeues =
+      new RequeueCounts(MAX_TRACKED_REQUEUES, () -> count("requeue_count_evicted"));
   private final Map<FanoutRejection.Reason, Counter> rejections =
       new EnumMap<>(FanoutRejection.Reason.class);
   private final SimpleMessageListenerContainer container;
@@ -183,6 +184,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
       }
       // process() owns its transaction; commit has succeeded before this network call.
       channel.basicAck(tag, false);
+      // Only after the acknowledgement succeeded: a failed one leaves the message unacknowledged.
       requeues.forget(message.getMessageProperties().getMessageId());
       count(result == EventFanoutService.Result.CREATED ? "created" : "duplicate");
       failures.set(0);
@@ -208,7 +210,9 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
         String messageId = message.getMessageProperties().getMessageId();
         int contended = requeues.increment(messageId);
         if (contended > contentionMaxRedeliveries) {
-          requeues.forget(messageId);
+          // The count stays exhausted until the reject succeeded (reject() forgets it): a
+          // failed record or reject leaves the message unacknowledged, and its redelivery to this
+          // instance is rejected again instead of starting a fresh requeue budget.
           log.warn(
               "Fan-out contention outlasted {} requeues ({}, SQLSTATE {})",
               contentionMaxRedeliveries,
@@ -286,9 +290,11 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
   }
 
   /**
-   * Records the rejection, then rejects the message without requeue (to the broker DLQ). A failed
-   * record leaves the message unacknowledged and pauses the container: the reject happens on a
-   * later delivery, once the record can be written.
+   * Records the rejection, then rejects the message without requeue (to the broker DLQ) and forgets
+   * its contention count. A failed record leaves the message unacknowledged, its count untouched,
+   * and pauses the container: the reject happens on a later delivery, once the record can be
+   * written. A failed reject propagates its {@link IOException} (the caller pauses) and also keeps
+   * the count.
    */
   private void reject(
       Channel channel,
@@ -324,6 +330,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
     }
     log.warn("Fan-out notification rejected ({})", reason);
     channel.basicReject(properties.getDeliveryTag(), false);
+    requeues.forget(properties.getMessageId());
     count("rejected");
     rejections.get(reason).increment();
   }
@@ -419,23 +426,40 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
 
   /**
    * Contention requeues per AMQP message ID on this instance, at most {@code capacity} IDs; when
-   * full, the ID tracked longest is forgotten. A requeued message may reach another instance, which
-   * counts it separately, so the fleet-wide bound is the per-instance bound times the instances.
+   * full, the ID tracked longest is forgotten and {@code onEviction} runs (the consumer counts
+   * {@code hookrelay.fanout.messages{outcome=requeue_count_evicted}}). The map bounds memory, not
+   * retries: an evicted message that is still contended starts a fresh budget on this instance, and
+   * a requeued message may reach another instance, which counts it separately. The bound on
+   * requeues is therefore {@code contention-max-redeliveries} per instance and per tracking period:
+   * eviction needs more than {@code capacity} distinct contended messages on one instance since the
+   * message was first counted, and a non-zero eviction count is the signal that this happened. A
+   * durable count (a quorum queue's {@code x-delivery-count} with a {@code delivery-limit}) is the
+   * recorded follow-up (ADR-013, R5.5 amendment).
    */
   static final class RequeueCounts {
     private final int capacity;
+    private final Runnable onEviction;
     private final Map<String, Integer> counts = new LinkedHashMap<>();
 
-    RequeueCounts(int capacity) {
+    RequeueCounts(int capacity, Runnable onEviction) {
       this.capacity = capacity;
+      this.onEviction = onEviction;
     }
 
     /** Counts one more contention failure of {@code messageId}; returns the new count. */
-    synchronized int increment(String messageId) {
-      int count = counts.merge(messageId, 1, Integer::sum);
-      if (counts.size() > capacity) {
-        // Insertion order: the first key is the one tracked longest.
-        counts.remove(counts.keySet().iterator().next());
+    int increment(String messageId) {
+      int count;
+      boolean evicted;
+      synchronized (this) {
+        count = counts.merge(messageId, 1, Integer::sum);
+        evicted = counts.size() > capacity;
+        if (evicted) {
+          // Insertion order: the first key is the one tracked longest.
+          counts.remove(counts.keySet().iterator().next());
+        }
+      }
+      if (evicted) {
+        onEviction.run();
       }
       return count;
     }
