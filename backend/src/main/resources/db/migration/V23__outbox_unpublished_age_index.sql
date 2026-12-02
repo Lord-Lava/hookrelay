@@ -1,0 +1,48 @@
+-- Index for the age of the oldest unpublished outbox row (remediation step R5.4b, finding F4;
+-- ADR-021 addendum "Throughput follow-ups").
+--
+-- The publisher's backlog sample reports hookrelay.outbox.oldest_pending_age_seconds. It was
+-- clock_timestamp() - min(available_at) over PENDING rows, but every failed publish pushes a row's
+-- available_at forward by its backoff, so during a broker outage the gauge fell back to the
+-- backoff instead of growing with the outage (120 s after a 180 s outage in the R5.4 drill). The
+-- sample now reads clock_timestamp() - min(created_at) over the rows that are not PUBLISHED;
+-- created_at never moves. This partial index serves that minimum as its first entry, one probe
+-- whatever the backlog, and holds only unpublished rows (PENDING and IN_FLIGHT; PUBLISHED is the
+-- only other status, V1), so it stays as small as the backlog. Without it the minimum would read
+-- every unpublished row, or the whole table with up to 24 hours of PUBLISHED rows, on each sample.
+-- Write cost: one entry per inserted row and per claim or release of an unpublished row.
+--
+-- Locks taken. CREATE INDEX is an ordinary transactional build. It holds a SHARE lock on
+-- outbox_messages until this migration commits: reads continue, but every INSERT, UPDATE and
+-- DELETE on outbox_messages waits, so event ingestion (which inserts the outbox row in the request
+-- transaction) and the publisher stall for the duration of the build. Only outbox_messages is
+-- locked, so the migration cannot deadlock with the previous build's transactions (the rule of
+-- PR #26 review 2, issue 1).
+--
+-- Why a plain build is acceptable now. There is no production deployment; Compose and CI
+-- databases are disposable and their outbox tables are small, so the SHARE lock is held for
+-- milliseconds.
+--
+-- Why not CREATE INDEX CONCURRENTLY in this file. It would be Flyway 12.4.0's only kind of
+-- non-transactional statement here, but it waits for every transaction of the database that is
+-- older than the build, and Flyway keeps a transaction open on a second connection for its
+-- PostgreSQL advisory lock (flyway.postgresql.transactional.lock, true by default): the build waits
+-- for Flyway, which waits for the build (reproduced on PostgreSQL 18.7 in remediation step R5.4b:
+-- the CREATE INDEX CONCURRENTLY session waited on a virtualxid lock of Flyway's idle-in-transaction
+-- session for more than ten minutes). DROP INDEX CONCURRENTLY (V18, V21) waits only for
+-- transactions that lock its table and is not affected.
+--
+-- Populated outbox_messages table (procedure for the R8.6 runbook, ruling X-13). Build the index
+-- out of band with CREATE INDEX CONCURRENTLY, using exactly the name, column and predicate below,
+-- while the application runs; check pg_index.indisvalid (a failed concurrent build leaves an
+-- INVALID index that IF NOT EXISTS would keep silently: drop it with DROP INDEX CONCURRENTLY and
+-- build it again); then run this migration, where IF NOT EXISTS skips the build. It still takes the
+-- SHARE lock on outbox_messages before it finds the index, so it waits briefly for the writes in
+-- flight and holds the lock until it commits, which takes milliseconds.
+--
+-- Rollback. The previous build never reads the index; it only maintains it on writes, so a
+-- rollback needs no schema change. Forward-only otherwise.
+
+CREATE INDEX IF NOT EXISTS idx_outbox_unpublished_created
+    ON outbox_messages (created_at)
+    WHERE status <> 'PUBLISHED';

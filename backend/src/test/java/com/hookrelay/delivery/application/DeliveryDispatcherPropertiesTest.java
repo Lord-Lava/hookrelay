@@ -3,6 +3,7 @@ package com.hookrelay.delivery.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,8 +13,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 /**
- * Pure unit tests for the lease-owner rule and the housekeeping batch bounds of {@link
- * DeliveryDispatcherProperties}.
+ * Pure unit tests for the lease-owner rule, the housekeeping batch bounds and the claim intervals
+ * (remediation step R5.4b) of {@link DeliveryDispatcherProperties}.
  */
 @ExtendWith(MockitoExtension.class)
 class DeliveryDispatcherPropertiesTest {
@@ -104,12 +105,50 @@ class DeliveryDispatcherPropertiesTest {
         .hasMessageContaining("max-batches-per-tick");
   }
 
+  // ==================== CLAIM INTERVAL TESTS ====================
+
+  @Test
+  void givenUnsetClaimIntervals_whenCreated_thenPollingTwoHundredFiftyAndMinimumTwentyFiveMillis() {
+    // When
+    DeliveryDispatcherProperties properties = properties("node-1");
+
+    // Then
+    assertThat(properties.pollingInterval()).isEqualTo(Duration.ofMillis(250));
+    assertThat(properties.minClaimInterval()).isEqualTo(Duration.ofMillis(25));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"PT0.001S", "PT0.025S", "PT0.25S"})
+  void givenMinimumWithinPollingInterval_whenCreated_thenKept(String minimum) {
+    // When: up to and including the polling interval (equal turns the trigger off)
+    DeliveryDispatcherProperties properties = claimIntervals(Duration.parse(minimum));
+
+    // Then
+    assertThat(properties.minClaimInterval()).isEqualTo(Duration.parse(minimum));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"PT0S", "PT-0.001S", "PT0.251S"})
+  void givenMinimumNotPositiveOrAbovePollingInterval_whenCreated_thenRejectedNamingTheKey(
+      String minimum) {
+    // When / Then
+    assertThatThrownBy(() -> claimIntervals(Duration.parse(minimum)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("hookrelay.delivery.dispatcher.min-claim-interval");
+  }
+
+  private static DeliveryDispatcherProperties claimIntervals(Duration minimum) {
+    return new DeliveryDispatcherProperties(
+        true, Duration.ofMillis(250), 0, null, null, 0, 0, "node-1", 0, 0, minimum);
+  }
+
   private static DeliveryDispatcherProperties housekeeping(int batchSize, int maxBatches) {
     return new DeliveryDispatcherProperties(
-        true, null, 0, null, null, 0, 0, "node-1", batchSize, maxBatches);
+        true, null, 0, null, null, 0, 0, "node-1", batchSize, maxBatches, null);
   }
 
   private static DeliveryDispatcherProperties properties(String instanceId) {
-    return new DeliveryDispatcherProperties(true, null, 0, null, null, 0, 0, instanceId, 0, 0);
+    return new DeliveryDispatcherProperties(
+        true, null, 0, null, null, 0, 0, instanceId, 0, 0, null);
   }
 }

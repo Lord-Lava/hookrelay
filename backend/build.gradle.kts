@@ -202,7 +202,7 @@ tasks.test {
 val e2eTest = tasks.register<Test>("e2eTest") {
     description = "Runs the e2e-tagged tests that need the loopback TLS receiver and Docker."
     group = "verification"
-    extra["minimumTestCount"] = 19
+    extra["minimumTestCount"] = 21
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform {
@@ -214,12 +214,12 @@ val e2eTest = tasks.register<Test>("e2eTest") {
 // Capacity benchmarks (remediation step R5.4, docs/capacity/README.md). Never part of check: the
 // timings depend on the machine, so only the nightly workflow and manual runs execute them. Each
 // benchmark writes one JSON result into build/reports/bench; the floors they assert are lenient by
-// design and every target is PROPOSED until the maintainer approves it.
+// design. The approved targets apply to the reference environment (the nightly job's runner).
 val benchReportDirectory = layout.buildDirectory.dir("reports/bench")
 tasks.register<Test>("bench") {
     description = "Runs the bench-tagged capacity benchmarks (Docker required; never part of check)."
     group = "verification"
-    extra["minimumTestCount"] = 9
+    extra["minimumTestCount"] = 10
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform {

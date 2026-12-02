@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.common.LogThrottle;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;

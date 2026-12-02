@@ -14,7 +14,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param contentionMaxRedeliveries how often one instance requeues a message whose fan-out failed
  *     on database contention (a lock or statement timeout, a deadlock) before it rejects it as
  *     {@code CONTENTION_EXHAUSTED}; 1 to {@value #MAX_CONTENTION_REDELIVERIES}, default {@value
- *     #DEFAULT_CONTENTION_MAX_REDELIVERIES} (PROPOSED, remediation step R5.5)
+ *     #DEFAULT_CONTENTION_MAX_REDELIVERIES} (remediation step R5.5; approved 2026-12-02)
  */
 @ConfigurationProperties("hookrelay.fanout")
 public record FanoutProperties(

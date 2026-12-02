@@ -61,11 +61,13 @@ import org.springframework.test.context.DynamicPropertySource;
  * left. The publisher's settings are {@link OutboxProperties#defaults()} unless a benchmark varies
  * one.
  *
- * <p>Two cadences. {@code scheduled} is the production loop: {@code @Scheduled(fixedDelay)}
- * semantics, one poll, then {@code poll-interval} (1 s) of rest, emulated with {@link
+ * <p>Two cadences. {@code scheduled} is the production loop: {@link
+ * OutboxPublisher#scheduledPublish()} under {@code @Scheduled(fixedDelay)} semantics, one round (a
+ * poll, and up to {@code max-immediate-polls} more at once while each poll is saturated,
+ * remediation step R5.4b), then {@code poll-interval} (1 s) of rest, emulated with {@link
  * ScheduledExecutorService#scheduleWithFixedDelay} exactly as Spring's scheduler runs it. {@code
  * back-to-back} starts the next poll as soon as the previous one returns: the publisher's own
- * capability, which an adaptive trigger (skip the pause after a saturated poll) could approach.
+ * capability, the bound of the adaptive round.
  */
 @Tag(Tags.BENCH)
 @Timeout(value = 60, unit = TimeUnit.MINUTES)
@@ -137,11 +139,7 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
                 Cadence.SCHEDULED,
                 runs)
             .floor(floor)
-            .proposedTarget(">= 500 msg/s (10,000 rows in <= 20 s) on the reference environment")
-            .finding(
-                "On the production cadence one poll publishes at most batch-size x"
-                    + " max-batches-per-poll = 500 rows and then rests poll-interval = 1 s, so the"
-                    + " drain rate is below 500 / (1 s + poll time) msg/s whatever the hardware.")
+            .target(">= 500 msg/s (10,000 rows in <= 20 s) on the reference environment")
             .write();
     log.info(
         "R5.4 B1 outbox-drain-10k: median {} s, floor met {}, {}",
@@ -164,7 +162,7 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
           int batchSize) throws Exception {
     // Given: the production settings with this batch size
     OutboxProperties properties =
-        new OutboxProperties(true, false, null, batchSize, null, null, null, null, null);
+        new OutboxProperties(true, false, null, batchSize, null, null, null, null, null, null);
 
     // When: polls run back to back (no poll-interval pause)
     List<Run> runs =
@@ -183,6 +181,36 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
                 runs)
             .write();
     log.info("R5.4 B1 back-to-back batch {}: median {} s, {}", batchSize, summary.median(), file);
+    assertThat(summary.measuredRuns()).isEqualTo(BenchmarkSupport.MEASURED_RUNS);
+  }
+
+  @Test
+  void
+      givenHundredThousandPendingRows_whenDrainedOnTheProductionCadence_thenRateRecordedAgainstTarget()
+          throws Exception {
+    // Given: 100,000 due PENDING rows per measured run (the warm-up drains 10,000), production
+    // settings
+    OutboxProperties properties = OutboxProperties.defaults();
+
+    // When: the production loop of adaptive rounds drains the backlog
+    List<Run> runs =
+        BenchmarkSupport.measure((index, warmup) ->
+            drain(warmup ? TEN_THOUSAND : HUNDRED_THOUSAND, properties, Cadence.SCHEDULED));
+
+    // Then: informational; the approved target is 100,000 rows in <= 200 s
+    Summary summary = BenchmarkSupport.summarise(runs);
+    Path file =
+        report(
+                "outbox-drain-100k-scheduled",
+                "B1: 100,000-row backlog drained by one publisher on the production schedule"
+                    + " (warm-up: 10,000 rows)",
+                HUNDRED_THOUSAND,
+                properties,
+                Cadence.SCHEDULED,
+                runs)
+            .target("100,000 rows in <= 200 s on the reference environment")
+            .write();
+    log.info("R5.4b B1 outbox-drain-100k-scheduled: median {} s, {}", summary.median(), file);
     assertThat(summary.measuredRuns()).isEqualTo(BenchmarkSupport.MEASURED_RUNS);
   }
 
@@ -207,11 +235,6 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
                 properties,
                 Cadence.BACK_TO_BACK,
                 runs)
-            .proposedTarget("100,000 rows in <= 200 s on the reference environment")
-            .finding(
-                "On the production cadence (1 s pause after every poll of at most 500 rows) 100,000"
-                    + " rows need at least 200 polls and therefore more than 200 s; this run omits"
-                    + " the pause and measures the publisher itself.")
             .write();
     log.info("R5.4 B1 outbox-drain-100k: median {} s, {}", summary.median(), file);
     assertThat(summary.measuredRuns()).isEqualTo(BenchmarkSupport.MEASURED_RUNS);
@@ -263,7 +286,7 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
     details.put("rows", rows);
     details.put("drainSeconds", BenchmarkSupport.round(seconds));
     details.put("messagesPerSecond", BenchmarkSupport.round(rows / seconds));
-    details.put("polls", pollMillis.size());
+    details.put(cadence == Cadence.SCHEDULED ? "rounds" : "polls", pollMillis.size());
     details.put("batches", batches.count());
     details.put("channelsOpenedPerSecond", BenchmarkSupport.round(batches.count() / seconds));
     details.put("batchTimer", batchTimer(batches));
@@ -273,7 +296,10 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
     return new RunResult(seconds, List.copyOf(pollMillis), details);
   }
 
-  /** The production loop: a poll, then {@code pollInterval} of rest, until the backlog is gone. */
+  /**
+   * The production loop: a scheduled round ({@link OutboxPublisher#scheduledPublish()}), then
+   * {@code pollInterval} of rest, until the backlog is gone. Each sample is one round.
+   */
   private long drainOnSchedule(
       OutboxPublisher publisher, Duration pollInterval, List<Double> pollMillis) throws Exception {
     CompletableFuture<Long> drained = new CompletableFuture<>();
@@ -287,7 +313,7 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
               return;
             }
             try {
-              pollMillis.add(timedPoll(publisher));
+              pollMillis.add(timedRound(publisher));
               if (!backlogRemains()) {
                 drained.complete(System.nanoTime());
               }
@@ -313,6 +339,12 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
       assertThat(System.nanoTime()).as("drain within %s", DRAIN_BOUND).isLessThan(deadline);
     } while (backlogRemains());
     return System.nanoTime();
+  }
+
+  private static double timedRound(OutboxPublisher publisher) {
+    long start = System.nanoTime();
+    publisher.scheduledPublish();
+    return (System.nanoTime() - start) / 1e6;
   }
 
   private static double timedPoll(OutboxPublisher publisher) {
@@ -345,13 +377,16 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
         .configuration("payloadBytes", PAYLOAD_BYTES)
         .configuration("batchSize", properties.batchSize())
         .configuration("maxBatchesPerPoll", properties.maxBatchesPerPoll())
+        .configuration(
+            "maxImmediatePolls",
+            cadence == Cadence.SCHEDULED ? properties.maxImmediatePolls() : "n/a (back to back)")
         .configuration("pollIntervalMs", properties.pollInterval().toMillis())
         .configuration("leaseSeconds", properties.leaseSeconds())
         .configuration("confirmTimeoutSeconds", properties.confirmTimeoutSeconds())
         .configuration("publishers", 1)
         .configuration("consumer", "none (fan-out off, no queue length policy)")
         .configuration("queue", QUEUE + " (classic, durable, persistent messages)")
-        .runs(runs, "pollMs")
+        .runs(runs, cadence == Cadence.SCHEDULED ? "roundMs" : "pollMs")
         .derived("medianMessagesPerSecond", BenchmarkSupport.round(datasetSize / summary.median()));
   }
 
@@ -411,7 +446,7 @@ class OutboxDrainBenchmark extends AbstractHookRelayIntegrationTest {
   }
 
   private enum Cadence {
-    SCHEDULED("scheduled (fixed delay = poll-interval, as @Scheduled)"),
+    SCHEDULED("scheduled (adaptive rounds, fixed delay = poll-interval after each, as @Scheduled)"),
     BACK_TO_BACK("back-to-back (next poll starts when the previous returns)");
 
     private final String label;

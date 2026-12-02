@@ -52,8 +52,13 @@ import org.slf4j.LoggerFactory;
  * scripted path per endpoint) with {@code 200} after {@value #RECEIVER_DELAY_MILLIS} ms. Every
  * attempt opens a new TLS connection, as production does. Engines use the production dispatcher
  * defaults ({@link Settings#defaults()}: 16 workers, 4 per project, 20 starts per project per
- * second, 5 s response and 10 s total timeout) and poll on the production fixed delay of 250 ms.
- * The receiver runs in the benchmark JVM and competes with the engine for its CPU.
+ * second, 5 s response and 10 s total timeout) and run the production dispatch loop ({@link
+ * EngineInstance#startDispatching()}: completion-triggered rounds, remediation step R5.4b, with the
+ * production polling interval of 250 ms and minimum claim interval of 25 ms). With 10 projects the
+ * per-project start rate caps one engine at about 10 x 20 = 200 attempt starts per second (the
+ * limit is approximate: a claim can take a project's batch of 4 just below its limit), which the
+ * reports record as {@code admissionCeilingPerEngine}. The receiver runs in the benchmark JVM and
+ * competes with the engine for its CPU.
  *
  * <p>Latency is the spec's claim-to-attempt latency: first attempt {@code started_at} minus the
  * delivery's due time ({@code next_attempt_at} before it was claimed), both on the database clock.
@@ -70,6 +75,8 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
   private static final Duration SLOW_RECEIVER_DELAY = Duration.ofSeconds(10);
   private static final Duration POLLING_INTERVAL =
       Settings.defaults().dispatcher("probe").pollingInterval();
+  private static final Duration MIN_CLAIM_INTERVAL =
+      Settings.defaults().dispatcher("probe").minClaimInterval();
   private static final Duration SAMPLER_INTERVAL = Duration.ofMillis(500);
   private static final Duration RUN_BOUND = Duration.ofMinutes(10);
   private static final Duration DRAIN_BOUND = Duration.ofSeconds(30);
@@ -106,11 +113,7 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
                 1,
                 runs)
             .floor(floor)
-            .proposedTarget(">= 200 deliveries/s on the reference environment")
-            .finding(
-                "The dispatcher claims at most max-concurrent-claims (16) rows per poll and polls"
-                    + " on a fixed 250 ms delay, so one engine starts fewer than 16 / 0.25 s = 64"
-                    + " attempts per second however fast the receivers answer.")
+            .target(">= 200 deliveries/s on the reference environment")
             .write();
     log.info(
         "R5.4 B4 throughput: median {} deliveries/s, floor met {}, {}",
@@ -156,7 +159,7 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
             .configuration("slowEndpointDelayMs", SLOW_RECEIVER_DELAY.toMillis())
             .configuration("arrivalsPerSecond", ISOLATION_ARRIVALS_PER_SECOND)
             .floor(floor)
-            .proposedTarget("other tenants' p99 claim-to-attempt latency <= 1 s")
+            .target("other tenants' p99 claim-to-attempt latency <= 1 s")
             .write();
     log.info(
         "R5.4 B4 isolation: median p99 {} ms, floor met {}, {}",
@@ -198,11 +201,6 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
                 4_000,
                 2,
                 runs)
-            .finding(
-                "Both engines rank the same oldest max-concurrent-claims candidates in statement 1,"
-                    + " so the second of two overlapping claims can skip-lock all of them in"
-                    + " statement 2 and claim nothing while other projects have idle endpoints"
-                    + " with due work; ClaimFairness reports those polls as violations.")
             .write();
     log.info("R5.4 B4 two instances: median {} deliveries/s, {}", summary.median(), file);
     assertThat(summary.measuredRuns()).isEqualTo(BenchmarkSupport.MEASURED_RUNS);
@@ -237,7 +235,7 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
     Instant startedAt = scenario.databaseNow();
     long startedNanos = System.nanoTime();
     try (InvariantSampler sampler = InvariantSampler.start(jdbc, pools, SAMPLER_INTERVAL)) {
-      engines.forEach(engine -> engine.startPolling(POLLING_INTERVAL));
+      engines.forEach(EngineInstance::startDispatching);
       Poll.until(
           RUN_BOUND,
           PROBE_INTERVAL,
@@ -586,6 +584,11 @@ class DispatchThroughputBenchmark extends AbstractExecutionIntegrationTest {
         .configuration("maxConcurrentPerProject", settings.maxConcurrentPerProject())
         .configuration("ratePerProjectPerSecond", settings.ratePerProjectPerSecond())
         .configuration("pollingIntervalMs", POLLING_INTERVAL.toMillis())
+        .configuration("minClaimIntervalMs", MIN_CLAIM_INTERVAL.toMillis())
+        .configuration("dispatchLoop", "production dispatchRound (completion-triggered claims)")
+        .configuration(
+            "admissionCeilingPerEngine",
+            PROJECTS * settings.ratePerProjectPerSecond() + " attempt starts/s (projects x rate)")
         .configuration("responseTimeoutMs", settings.responseTimeout().toMillis())
         .configuration("totalTimeoutMs", settings.totalTimeout().toMillis())
         .configuration("retrySchedule", "1 s (execution-suite RetryScheduler)")

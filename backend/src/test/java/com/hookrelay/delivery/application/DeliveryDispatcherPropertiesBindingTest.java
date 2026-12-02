@@ -2,6 +2,7 @@ package com.hookrelay.delivery.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -76,6 +77,41 @@ class DeliveryDispatcherPropertiesBindingTest {
               context.getBean(DeliveryDispatcherProperties.class);
           assertThat(properties.housekeepingBatchSize()).isEqualTo(200);
           assertThat(properties.maxBatchesPerTick()).isEqualTo(7);
+        });
+  }
+
+  // ==================== CLAIM INTERVAL KEY TESTS ====================
+
+  @Test
+  void givenClaimIntervalKeys_whenBinding_thenBound() {
+    runner
+        .withPropertyValues(
+            "hookrelay.delivery.dispatcher.polling-interval=500ms",
+            "hookrelay.delivery.dispatcher.min-claim-interval=40ms",
+            "hookrelay.delivery.dispatcher.instance-id=node-1")
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+          DeliveryDispatcherProperties properties =
+              context.getBean(DeliveryDispatcherProperties.class);
+          assertThat(properties.pollingInterval()).isEqualTo(Duration.ofMillis(500));
+          assertThat(properties.minClaimInterval()).isEqualTo(Duration.ofMillis(40));
+        });
+  }
+
+  @Test
+  void givenMinimumAbovePollingInterval_whenBinding_thenStartupFailsNamingTheKey() {
+    runner
+        .withPropertyValues(
+            "hookrelay.delivery.dispatcher.polling-interval=100ms",
+            "hookrelay.delivery.dispatcher.min-claim-interval=101ms",
+            "hookrelay.delivery.dispatcher.instance-id=node-1")
+        .run(context -> {
+          // Then
+          assertThat(context).hasFailed();
+          assertThat(context)
+              .getFailure()
+              .hasStackTraceContaining("hookrelay.delivery.dispatcher.min-claim-interval");
         });
   }
 

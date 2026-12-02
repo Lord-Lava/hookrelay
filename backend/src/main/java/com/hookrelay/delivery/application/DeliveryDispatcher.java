@@ -34,6 +34,20 @@ import org.springframework.stereotype.Component;
  * the reservations it did not use and submits each claimed delivery to the worker pool. When every
  * worker is busy the poller claims nothing, so due work waits in PostgreSQL, not in memory.
  *
+ * <p>Completion-triggered claims (remediation step R5.4b, finding F2). The scheduled loop is {@link
+ * #dispatchRound}: a wait that ends when a worker finished an attempt since the previous claim
+ * ({@link ClaimTrigger}) or after {@code pollingInterval - minClaimInterval}, then one claim; the
+ * scheduler's fixed delay of {@code minClaimInterval} separates two rounds. A finished attempt
+ * frees a worker, its endpoint (one in flight per endpoint) and an admission slot of its project,
+ * so the next claim starts as soon as an attempt finishes, at the earliest {@code minClaimInterval}
+ * after the previous claim, instead of up to {@code pollingInterval} later; completions in between
+ * coalesce into that one claim, which never takes more rows than there are free workers. A project
+ * held back by its start rate ends the wait when its admission frees up ({@link
+ * DispatchControlService#untilRateAdmission}). With nothing finishing and no project at its rate
+ * (idle, or every worker on a slow endpoint) the cadence is {@code pollingInterval} as before. The
+ * claim, admission and fencing rules are those of a single poll; only the scheduler thread claims,
+ * so {@code saturatedProjects}, the claim and {@code acquire} still never race each other.
+ *
  * <p>Fairness and admission (audits H-09, M-12, M-30). The claim takes the head delivery of each
  * endpoint, at most one in flight per endpoint fleet-wide, at most {@code maxConcurrentPerProject}
  * per project per claim, oldest first. Projects that {@link DispatchControlService} reports
@@ -87,6 +101,7 @@ public class DeliveryDispatcher implements SmartLifecycle {
   private final Duration drainTimeout;
 
   private final AtomicInteger inFlight = new AtomicInteger();
+  private final ClaimTrigger claimTrigger = new ClaimTrigger();
   private final ReentrantLock drainLock = new ReentrantLock();
   private final Condition drained = drainLock.newCondition();
   private volatile boolean running;
@@ -134,10 +149,43 @@ public class DeliveryDispatcher implements SmartLifecycle {
   }
 
   /**
-   * Claims due deliveries up to the number of free workers in one fair claim and submits each to
-   * the worker pool. Called on a fixed delay; never performs HTTP itself.
+   * The scheduled dispatch loop: a wait until a worker finished an attempt since the previous
+   * claim, at most {@code pollingInterval - minClaimInterval} and no longer than until a project
+   * held back by its start rate may start again, then one claim ({@link #pollAndDispatch}); the
+   * fixed delay of {@code minClaimInterval} precedes the next round, so two claims start at least
+   * that far apart. The first round after {@link #start()} does not wait. The wait is bounded, so
+   * the scheduler's own shutdown never waits longer than one polling interval for this loop, and it
+   * ends at once when the dispatcher stops. Never performs HTTP itself.
    */
-  @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.polling-interval:250ms}")
+  @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.min-claim-interval:25ms}")
+  public void dispatchRound() {
+    if (!running) {
+      return;
+    }
+    claimTrigger.awaitWorkerFreed(longestWait());
+    claimTrigger.claimStarting();
+    pollAndDispatch();
+  }
+
+  /**
+   * The bound of a round's wait: {@code pollingInterval - minClaimInterval}, or less when a project
+   * held back by its start rate may start again sooner ({@link
+   * DispatchControlService#untilRateAdmission}), so that its next claim does not wait for the
+   * polling interval either.
+   */
+  private Duration longestWait() {
+    Duration polling = properties.pollingInterval().minus(properties.minClaimInterval());
+    return dispatchControl
+        .untilRateAdmission(properties.ratePerProjectPerSecond())
+        .filter(untilAdmission -> untilAdmission.compareTo(polling) < 0)
+        .orElse(polling);
+  }
+
+  /**
+   * Claims due deliveries up to the number of free workers in one fair claim and submits each to
+   * the worker pool: one claim of {@link #dispatchRound}, also called directly by tests that drive
+   * claims one at a time. Never performs HTTP itself.
+   */
   public void pollAndDispatch() {
     if (!running) {
       return;
@@ -157,7 +205,8 @@ public class DeliveryDispatcher implements SmartLifecycle {
               properties.leaseDuration(),
               free,
               properties.maxConcurrentPerProject(),
-              saturated);
+              saturated,
+              properties.maxConcurrentClaims());
     } catch (RuntimeException e) {
       log.warn("Delivery claim failed: {}", e.getMessage(), e);
       returnWorkers(free);
@@ -328,10 +377,14 @@ public class DeliveryDispatcher implements SmartLifecycle {
     }
   }
 
-  /** One claimed delivery is done: returns its project admission and its worker. */
+  /**
+   * One claimed delivery is done: returns its project admission and its worker, and wakes the
+   * dispatch loop so that the freed worker is claimed for promptly.
+   */
   private void finished(UUID projectId) {
     dispatchControl.release(projectId);
     returnWorkers(1);
+    claimTrigger.workerFreed();
   }
 
   /** Returns {@code count} reserved workers and wakes the drain when none is left. */
@@ -352,6 +405,7 @@ public class DeliveryDispatcher implements SmartLifecycle {
   public void start() {
     drainLock.lock();
     try {
+      claimTrigger.open();
       running = true;
     } finally {
       drainLock.unlock();
@@ -407,6 +461,7 @@ public class DeliveryDispatcher implements SmartLifecycle {
     } finally {
       drainLock.unlock();
     }
+    claimTrigger.close();
   }
 
   private void awaitDrained() {

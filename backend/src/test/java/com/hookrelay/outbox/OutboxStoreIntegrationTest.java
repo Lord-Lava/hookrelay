@@ -59,6 +59,9 @@ class OutboxStoreIntegrationTest {
   /** The recovery statement's only placeholder: batch size. */
   private static final List<String> RECOVERY_ARGUMENTS = List.of("25");
 
+  /** The backlog sample's placeholders: the two count caps. */
+  private static final List<String> SAMPLE_ARGUMENTS = List.of("100001", "100001");
+
   private DriverManagerDataSource source;
   private JdbcTemplate jdbc;
   private OutboxStore store;
@@ -353,16 +356,23 @@ class OutboxStoreIntegrationTest {
 
   @Test
   void givenBacklogOfPendingAndInFlightRows_whenSampleBacklog_thenGaugesReportCountsAndOldestAge() {
-    // Given: four PENDING rows (three due, the oldest due two minutes ago, one waiting for its
-    // retry), two IN_FLIGHT rows and two PUBLISHED rows
+    // Given: four PENDING rows (three due, one created 150 s ago and waiting for its retry in an
+    // hour), two IN_FLIGHT rows (one created 140 s ago) and two PUBLISHED rows created two hours
+    // ago; every other row was created 10 s ago
     List<UUID> rows = seedDuePending(8);
-    jdbc.update("UPDATE outbox_messages SET available_at = now() - interval '10 seconds'");
     jdbc.update(
-        "UPDATE outbox_messages SET available_at = now() - interval '120 seconds' WHERE id = ?",
-        rows.get(0));
+        "UPDATE outbox_messages SET created_at = now() - interval '10 seconds',"
+            + " available_at = now() - interval '10 seconds'");
     jdbc.update(
-        "UPDATE outbox_messages SET available_at = now() + interval '1 hour' WHERE id = ?",
+        "UPDATE outbox_messages SET created_at = now() - interval '150 seconds',"
+            + " available_at = now() + interval '1 hour' WHERE id = ?",
         rows.get(3));
+    jdbc.update(
+        "UPDATE outbox_messages SET created_at = now() - interval '140 seconds' WHERE id = ?",
+        rows.get(4));
+    jdbc.update(
+        "UPDATE outbox_messages SET created_at = now() - interval '2 hours' WHERE id = ANY (?)",
+        uuids(rows.subList(6, 8)));
     jdbc.update(
         """
         UPDATE outbox_messages SET status = 'IN_FLIGHT', locked_by = 'owner-a',
@@ -390,14 +400,15 @@ class OutboxStoreIntegrationTest {
     // When
     BacklogSample sample = publisher.sampleBacklog();
 
-    // Then: the store sample and the gauges agree with the seeded rows
+    // Then: the store sample and the gauges agree with the seeded rows; the age is that of the
+    // oldest unpublished row by creation (the one waiting for its retry), published rows excluded
     assertThat(sample.pending()).isEqualTo(4);
     assertThat(sample.inFlight()).isEqualTo(2);
-    assertThat(sample.oldestPendingAgeSeconds()).isBetween(120.0, 180.0);
+    assertThat(sample.oldestUnpublishedAgeSeconds()).isBetween(150.0, 210.0);
     assertThat(gauge(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isEqualTo(4.0);
     assertThat(gauge(registry, OutboxPublisher.BACKLOG_METRIC, "IN_FLIGHT")).isEqualTo(2.0);
     assertThat(registry.get(OutboxPublisher.OLDEST_PENDING_AGE_METRIC).gauge().value())
-        .isCloseTo(sample.oldestPendingAgeSeconds(), within(0.001));
+        .isCloseTo(sample.oldestUnpublishedAgeSeconds(), within(0.001));
     // Then: exactly the catalogued meters, with bounded tags only
     assertThat(registry.getMeters())
         .extracting(meter -> meter.getId().getName() + tags(meter))
@@ -412,6 +423,56 @@ class OutboxStoreIntegrationTest {
             "hookrelay.outbox.publish_failures{reason=send_failed}",
             "hookrelay.outbox.publish_failures{reason=lease_lost}",
             "hookrelay.outbox.batch{}");
+  }
+
+  /**
+   * Finding F4 (remediation step R5.4b): during a broker outage every claimed row is released with
+   * its backoff, so every PENDING row's {@code available_at} lies in the future. The age must still
+   * be the time since the oldest of them was created.
+   */
+  @Test
+  void
+      givenEveryPendingRowWaitingForItsRetry_whenSampleBacklog_thenAgeMeasuredFromOldestCreation() {
+    // Given: three rows created five minutes ago whose failed publishes pushed their retry ahead
+    seedDuePending(3);
+    jdbc.update(
+        "UPDATE outbox_messages SET created_at = now() - interval '5 minutes',"
+            + " available_at = now() + interval '30 seconds', publish_attempts = 4,"
+            + " last_error = 'send_failed'");
+
+    // When
+    BacklogSample sample = store.backlogSample();
+
+    // Then
+    assertThat(sample.pending()).isEqualTo(3);
+    assertThat(sample.oldestUnpublishedAgeSeconds()).isBetween(300.0, 360.0);
+  }
+
+  @ParameterizedTest(name = "{displayName} [plan_cache_mode={0}]")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void
+      givenFiftyThousandPendingRowsAndPublishedHistory_whenExplainBacklogSample_thenAgeIsOneProbeOfTheUnpublishedIndex(
+          String planCacheMode) throws SQLException, IOException {
+    // Given: 50,000 PENDING rows and as many PUBLISHED rows, fresh statistics
+    seedDuePending(2 * DUE_ROWS);
+    jdbc.update(
+        "UPDATE outbox_messages SET status = 'PUBLISHED', published_at = now()"
+            + " WHERE id IN (SELECT id FROM outbox_messages ORDER BY created_at LIMIT ?)",
+        DUE_ROWS);
+    jdbc.execute("ANALYZE outbox_messages");
+
+    // When
+    String planJson =
+        explain(OutboxStore.backlogSampleStatement(), SAMPLE_ARGUMENTS, planCacheMode);
+
+    // Then: the minimum created_at is the first entry of idx_outbox_unpublished_created
+    Files.createDirectories(PLAN_DIRECTORY);
+    Files.writeString(PLAN_DIRECTORY.resolve("sample-" + planCacheMode + ".json"), planJson);
+    List<JsonNode> nodes = planNodes(planJson);
+    assertThat(nodes)
+        .filteredOn(node -> isIndexScanUsing(node, "idx_outbox_unpublished_created"))
+        .singleElement()
+        .satisfies(probe -> assertThat(probe.path("Actual Rows").asDouble()).isEqualTo(1.0));
   }
 
   @Test

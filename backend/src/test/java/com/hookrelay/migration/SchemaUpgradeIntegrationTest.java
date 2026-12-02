@@ -51,7 +51,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 22;
+  private static final int LATEST_VERSION = 23;
 
   private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
@@ -1022,10 +1022,10 @@ class SchemaUpgradeIntegrationTest {
                   'idx_outbox_inflight_expiry','idx_outbox_published_purge','idx_events_created_at',
                   'idx_endpoints_deleted','idx_subscriptions_deleted','idx_deliveries_endpoint',
                   'idx_subscriptions_endpoint','idx_fanout_rejections_time',
-                  'idx_fanout_rejections_event')
+                  'idx_fanout_rejections_event','idx_outbox_unpublished_created')
                 """,
                 Integer.class))
-        .isEqualTo(10);
+        .isEqualTo(11);
     assertThat(
             jdbc.queryForObject(
                 """
@@ -1052,6 +1052,80 @@ class SchemaUpgradeIntegrationTest {
                 String.class,
                 queued.project()))
         .containsExactly("IN_FLIGHT", "PENDING", "PUBLISHED");
+  }
+
+  /**
+   * V23 (remediation step R5.4b, finding F4) builds idx_outbox_unpublished_created in one
+   * transaction on outbox_messages alone: started while an ingestion transaction of the previous
+   * build holds an outbox write, it waits for that transaction (it needs the SHARE lock), and once
+   * the transaction commits both succeed, and the index is valid and partial on unpublished rows.
+   */
+  @Test
+  void
+      givenV22DatabaseAndOpenOutboxWrite_whenMigratingToV23_thenBothCommitAndIndexValidOnUnpublishedRows()
+          throws Exception {
+    // Given: a V22 database with a project, an unpublished and a published outbox row, and an open
+    // ingestion transaction of the previous build that has inserted an outbox row
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev23");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("22").load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/upgrade-v23");
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          published_at)
+        VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PENDING',NULL),
+               (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PUBLISHED',now())
+        """,
+        queued.project(),
+        queued.project());
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    MigrateResult result;
+    try (Connection writer = source.getConnection()) {
+      writer.setAutoCommit(false);
+      int writerPid = backendPid(writer);
+      assertThat(
+              PreviousBuildWrite.run(PreviousBuildWrite.INGESTION.second, writer, queued.project()))
+          .isOne();
+
+      // When: V23 starts and waits for that transaction, which then commits
+      migration = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      Poll.until(
+          Duration.ofSeconds(30),
+          "V23 waiting for the previous build's open outbox write",
+          () -> blockedBy(jdbc, writerPid));
+      writer.commit();
+      result = migration.get(60, TimeUnit.SECONDS);
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+
+    // Then: V23 ran alone and succeeded; the index is valid and partial on unpublished rows
+    assertThat(result.migrationsExecuted).isOne();
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(
+            jdbc.queryForMap(
+                """
+                SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS definition
+                FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE c.relname = 'idx_outbox_unpublished_created'
+                """))
+        .containsEntry("valid", true)
+        .hasEntrySatisfying(
+            "definition",
+            definition ->
+                assertThat(definition.toString())
+                    .contains("(created_at)")
+                    .contains("WHERE ((status)::text <> 'PUBLISHED'::text)"));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM outbox_messages WHERE project_id = ?",
+                Integer.class,
+                queued.project()))
+        .isEqualTo(3);
   }
 
   @Test
@@ -1161,8 +1235,9 @@ class SchemaUpgradeIntegrationTest {
     // When
     MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
 
-    // Then: V18 to V22 ran; on outbox_messages V18 dropped idx_outbox_claimable and V19 added the
-    // purge index of remediation step R5.2, and nothing else changed
+    // Then: V18 to the latest version ran; on outbox_messages V18 dropped idx_outbox_claimable, V19
+    // added the purge index of remediation step R5.2 and V23 the unpublished-age index of R5.4b,
+    // and nothing else changed
     assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - 17);
     assertThat(outboxIndexes(jdbc))
         .doesNotContainKey("idx_outbox_claimable")
@@ -1171,7 +1246,8 @@ class SchemaUpgradeIntegrationTest {
             "idx_outbox_aggregate",
             "idx_outbox_pending_due",
             "idx_outbox_inflight_expiry",
-            "idx_outbox_published_purge");
+            "idx_outbox_published_purge",
+            "idx_outbox_unpublished_created");
     // Then: the backlog is untouched, payloads and leases included
     assertThat(
             jdbc.queryForList(

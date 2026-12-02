@@ -697,7 +697,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               old.queryForObject(
                   "SELECT max(version::int) FROM flyway_schema_history WHERE success",
                   Integer.class))
-          .isEqualTo(existingHistory ? 7 : 22);
+          .isEqualTo(existingHistory ? 7 : 23);
     } finally {
       jdbc.execute("DROP SCHEMA " + legacy + " CASCADE");
     }
@@ -1540,16 +1540,17 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(claimed).extracting(Delivery::id).containsExactlyInAnyOrderElementsOf(foreignDue);
   }
 
-  @ParameterizedTest(name = "free={0} perProjectBatch={1}")
-  @CsvSource({"0, 4", "1001, 4", "16, 0", "16, 1001"})
+  @ParameterizedTest(name = "free={0} perProjectBatch={1} widestClaim={2}")
+  @CsvSource({"0, 4, 16", "1001, 4, 1001", "16, 0, 16", "16, 1001, 16", "16, 4, 15", "16, 4, 1001"})
   void givenOutOfRangeBatch_whenClaimBatch_thenRejectedWithoutClaiming(
-      int free, int perProjectBatch) {
+      int free, int perProjectBatch, int widestClaim) {
     // Given
     Delivery d = create();
 
-    // When / Then
-    assertThatThrownBy(
-            () -> deliveries.claimBatch("batch-node", LEASE, free, perProjectBatch, Set.of()))
+    // When / Then: a widest claim below the claim's own free workers is rejected too
+    assertThatThrownBy(() ->
+            deliveries.claimBatch(
+                "batch-node", LEASE, free, perProjectBatch, Set.of(), widestClaim))
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(deliveries.find(project, d.id()).orElseThrow().status())
         .isEqualTo(DeliveryStatus.PENDING);
@@ -3681,6 +3682,249 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     return row;
   }
 
+  // ==================== CLAIM CONTENTION TESTS ====================
+
+  /**
+   * Finding F3 (remediation step R5.4b): a claim that runs while another instance's claim holds the
+   * control rows of the oldest candidates takes the next oldest instead of coming back empty. The
+   * held rows stand for that other claim (a session holding them {@code FOR UPDATE}, as its
+   * statement 2 does until commit).
+   */
+  @Test
+  void givenOldestCandidatesHeldByAConcurrentClaim_whenClaimBatch_thenNextOldestEndpointsClaimed()
+      throws Exception {
+    // Given: eight endpoints with one due delivery each, in due order; another session holds the
+    // control rows of the four oldest
+    List<UUID> endpoints = endpoints(project, 8);
+    List<UUID> due = fanOut(project, endpoints);
+    dueInListOrder(due);
+    List<Delivery> claimed;
+    try (Connection holder = source.getConnection()) {
+      holder.setAutoCommit(false);
+      for (UUID held : endpoints.subList(0, 4)) {
+        lockControlRow(holder, project, held);
+      }
+
+      // When: a claim with four free workers, which must skip and not wait
+      claimed =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(2),
+              () -> deliveries.claimBatch("second-node", LEASE, 4, 16, Set.of()));
+      holder.commit();
+    }
+
+    // Then: the four next oldest, in due order
+    assertThat(claimed).extracting(Delivery::id).containsExactlyElementsOf(due.subList(4, 8));
+    assertThat(endpointsWithTwoInFlight()).isEmpty();
+  }
+
+  /**
+   * Finding F3, the slots of statement 2: the four oldest candidates' endpoints go in flight after
+   * statement 2 locked their control rows, as when another instance's claim of them committed after
+   * statement 2's snapshot and just before it reached the rows. Statement 3 drops all four; the
+   * claim then runs statements 2 and 3 again for its four free workers and takes the next four
+   * instead of coming back empty.
+   */
+  @Test
+  void
+      givenLockedOldestCandidatesGoInFlightBeforeStatementThree_whenClaimBatch_thenNextOldestClaimedInASecondRound() {
+    // Given: eight endpoints with one due delivery each, in due order
+    List<UUID> endpoints = endpoints(project, 8);
+    List<UUID> due = fanOut(project, endpoints);
+    dueInListOrder(due);
+
+    // When: after the first statement 2 locked the four oldest control rows, a session that
+    // bypasses them commits those four deliveries IN_PROGRESS
+    List<Delivery> claimed =
+        deliveries.claimBatch(
+            "first-node",
+            LEASE,
+            4,
+            16,
+            Set.of(),
+            () -> {},
+            () ->
+                CompletableFuture.runAsync(
+                        () -> {
+                          for (UUID taken : due.subList(0, 4)) {
+                            assertThat(
+                                    jdbc.update(
+                                        """
+                                        UPDATE deliveries SET status='IN_PROGRESS', next_attempt_at=NULL,
+                                          lease_owner='bypassing-node', lease_token=gen_random_uuid(),
+                                          lease_expires_at=now() + interval '1 minute'
+                                        WHERE project_id=? AND id=?
+                                        """,
+                                        project,
+                                        taken))
+                                .isOne();
+                          }
+                        })
+                    .orTimeout(10, TimeUnit.SECONDS)
+                    .join());
+
+    // Then: the four next oldest, in due order, and never two in flight on one endpoint
+    assertThat(claimed).extracting(Delivery::id).containsExactlyElementsOf(due.subList(4, 8));
+    assertThat(endpointsWithTwoInFlight()).isEmpty();
+  }
+
+  /**
+   * Finding F3, the widest claim: a claim with one free worker runs while another instance's claim
+   * of its whole pool (sixteen workers) holds the control rows of the sixteen oldest candidates.
+   * Over-selecting four times the claim's own free workers (four candidates, all held) comes back
+   * empty; four times the fleet's widest claim reaches past them.
+   */
+  @Test
+  void
+      givenWidestClaimHoldsTheOldestCandidates_whenClaimBatchWithOneFreeWorker_thenNextOldestClaimed()
+          throws Exception {
+    // Given: twenty endpoints with one due delivery each, in due order; another session holds the
+    // control rows of the sixteen oldest, as a concurrent claim of sixteen rows does until commit
+    List<UUID> endpoints = endpoints(project, 20);
+    List<UUID> due = fanOut(project, endpoints);
+    dueInListOrder(due);
+    List<Delivery> claimed;
+    try (Connection holder = source.getConnection()) {
+      holder.setAutoCommit(false);
+      for (UUID held : endpoints.subList(0, 16)) {
+        lockControlRow(holder, project, held);
+      }
+
+      // When: one free worker, in a fleet whose widest claim takes sixteen rows
+      claimed =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(2),
+              () -> deliveries.claimBatch("second-node", LEASE, 1, 20, Set.of(), 16));
+      holder.commit();
+    }
+
+    // Then: the seventeenth oldest
+    assertThat(claimed).extracting(Delivery::id).containsExactly(due.get(16));
+    assertThat(endpointsWithTwoInFlight()).isEmpty();
+  }
+
+  /**
+   * Finding F3: another instance claims and commits the oldest candidates between this claim's
+   * statement 1 and statement 2. Statement 2 must pass over those endpoints (now in flight) and
+   * lock the next oldest, instead of locking the released control rows and having statement 3 drop
+   * every one of them.
+   */
+  @Test
+  void
+      givenAnotherInstanceClaimedTheOldestCandidatesAfterStatementOne_whenClaimBatch_thenNextOldestClaimed() {
+    // Given: eight endpoints with one due delivery each, in due order, and a second store
+    List<UUID> endpoints = endpoints(project, 8);
+    List<UUID> due = fanOut(project, endpoints);
+    dueInListOrder(due);
+    DeliveryStore otherInstance = new DeliveryStore(jdbc, tx, retryScheduler);
+    AtomicReference<List<Delivery>> otherClaim = new AtomicReference<>();
+
+    // When: after statement 1 ranked all eight, the other instance claims four on its own
+    // connection and commits; then this claim locks and claims
+    List<Delivery> claimed =
+        deliveries.claimBatch(
+            "first-node",
+            LEASE,
+            4,
+            16,
+            Set.of(),
+            () ->
+                otherClaim.set(
+                    CompletableFuture.supplyAsync(
+                            () -> otherInstance.claimBatch("second-node", LEASE, 4, 16, Set.of()))
+                        .orTimeout(10, TimeUnit.SECONDS)
+                        .join()));
+
+    // Then: the other instance took the four oldest, this claim the four after them
+    assertThat(otherClaim.get())
+        .extracting(Delivery::id)
+        .containsExactlyElementsOf(due.subList(0, 4));
+    assertThat(claimed).extracting(Delivery::id).containsExactlyElementsOf(due.subList(4, 8));
+    assertThat(endpointsWithTwoInFlight()).isEmpty();
+  }
+
+  @Test
+  void
+      givenMoreLockableCandidatesThanFree_whenClaimBatch_thenControlRowsOfOnlyFreeCandidatesLocked() {
+    // Given: eight endpoints with one due delivery each, in due order
+    List<UUID> endpoints = endpoints(project, 8);
+    List<UUID> due = fanOut(project, endpoints);
+    dueInListOrder(due);
+    List<UUID> lockedDuringClaim = new ArrayList<>();
+
+    // When: a claim with three free workers; after its statement 2 another session probes every
+    // control row with SKIP LOCKED
+    List<Delivery> claimed =
+        deliveries.claimBatch(
+            "batch-node",
+            LEASE,
+            3,
+            16,
+            Set.of(),
+            () -> {},
+            () ->
+                CompletableFuture.runAsync(() ->
+                        endpoints.stream()
+                            .filter(endpoint -> !controlRowFreeForAnotherSession(project, endpoint))
+                            .forEach(lockedDuringClaim::add))
+                    .orTimeout(10, TimeUnit.SECONDS)
+                    .join());
+
+    // Then: the over-selected candidates were walked in due order and only three rows locked
+    assertThat(lockedDuringClaim).containsExactlyElementsOf(endpoints.subList(0, 3));
+    assertThat(claimed).extracting(Delivery::id).containsExactlyElementsOf(due.subList(0, 3));
+  }
+
+  /**
+   * Statement 3's fresh snapshot stays the last line of defence (ADR-017): a delivery of the
+   * endpoint that became {@code IN_PROGRESS} after statement 2 locked the control row, here written
+   * by a session that bypasses the control row, makes statement 3 claim nothing for the endpoint.
+   */
+  @Test
+  void
+      givenInFlightCommittedAfterControlRowLocked_whenClaimBatch_thenStatementThreeSkipsTheEndpoint() {
+    // Given: one endpoint with its head and a second due row
+    List<UUID> endpoints = endpoints(project, 1);
+    UUID second = fanOut(project, endpoints).getFirst();
+    UUID head = fanOut(project, endpoints).getFirst();
+    jdbc.update(
+        "UPDATE deliveries SET next_attempt_at=next_attempt_at-interval '1 minute'"
+            + " WHERE project_id=? AND id=?",
+        project,
+        head);
+
+    // When: between statements 2 and 3 another session commits the second row IN_PROGRESS
+    List<Delivery> claimed =
+        deliveries.claimBatch(
+            "first-node",
+            LEASE,
+            16,
+            16,
+            Set.of(),
+            () -> {},
+            () ->
+                CompletableFuture.runAsync(() ->
+                        assertThat(
+                                jdbc.update(
+                                    """
+                                    UPDATE deliveries SET status='IN_PROGRESS', next_attempt_at=NULL,
+                                      lease_owner='bypassing-node', lease_token=gen_random_uuid(),
+                                      lease_expires_at=now() + interval '1 minute'
+                                    WHERE project_id=? AND id=?
+                                    """,
+                                    project,
+                                    second))
+                            .isOne())
+                    .orTimeout(10, TimeUnit.SECONDS)
+                    .join());
+
+    // Then
+    assertThat(claimed).isEmpty();
+    assertThat(deliveries.find(project, head).orElseThrow().status())
+        .isEqualTo(DeliveryStatus.PENDING);
+    assertThat(endpointsWithTwoInFlight()).isEmpty();
+  }
+
   // ==================== CLAIM TEST HELPERS ====================
 
   /** Inserts {@code count} enabled endpoints of {@code projectId}; returns their ids. */
@@ -3716,6 +3960,33 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
                 eventId,
                 recipient))
         .toList();
+  }
+
+  /** Makes the deliveries due one second apart in list order, the first the oldest. */
+  private void dueInListOrder(List<UUID> ids) {
+    for (int index = 0; index < ids.size(); index++) {
+      jdbc.update(
+          "UPDATE deliveries SET next_attempt_at = now() - (? * interval '1 second')"
+              + " WHERE project_id = ? AND id = ?",
+          ids.size() - index,
+          project,
+          ids.get(index));
+    }
+  }
+
+  /** Locks one control row {@code FOR UPDATE} in {@code holder}'s open transaction. */
+  private static void lockControlRow(Connection holder, UUID projectId, UUID endpointId)
+      throws Exception {
+    try (PreparedStatement lock =
+        holder.prepareStatement(
+            "SELECT endpoint_id FROM endpoint_dispatch_controls"
+                + " WHERE project_id=? AND endpoint_id=? FOR UPDATE")) {
+      lock.setObject(1, projectId);
+      lock.setObject(2, endpointId);
+      try (ResultSet locked = lock.executeQuery()) {
+        assertThat(locked.next()).as("control row of %s locked", endpointId).isTrue();
+      }
+    }
   }
 
   /** Completes a claimed delivery successfully, so its endpoint's next row becomes the head. */

@@ -7,8 +7,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * shown; an invalid value or an unknown key under the prefix fails startup.
  *
  * @param maxSubscriptionsPerEndpoint most active (not soft-deleted) subscriptions one endpoint may
- *     have (default 100, PROPOSED), 1 to {@value #MAX_SUBSCRIPTIONS_PER_ENDPOINT}; one more is
- *     refused with {@code 409}
+ *     have (default 100, approved 2026-12-02), 1 to {@value #MAX_SUBSCRIPTIONS_PER_ENDPOINT}; one
+ *     more is refused with {@code 409}
  */
 @ConfigurationProperties(prefix = "hookrelay.endpoints", ignoreUnknownFields = false)
 public record EndpointProperties(Integer maxSubscriptionsPerEndpoint) {

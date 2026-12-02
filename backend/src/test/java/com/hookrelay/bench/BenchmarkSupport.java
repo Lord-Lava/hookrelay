@@ -52,8 +52,21 @@ public final class BenchmarkSupport {
   /** Measured runs; their median is the reported value. */
   public static final int MEASURED_RUNS = 3;
 
-  /** Status of every target until the maintainer approves it (ruling X-16). */
-  public static final String PROPOSED = "PROPOSED";
+  /**
+   * Status of every target: the maintainer approved the targets proposed by remediation step R5.4
+   * on 2026-12-02 (ruling X-16), measured on the reference environment.
+   */
+  public static final String APPROVED = "APPROVED";
+
+  /** Who approved the targets, and when. */
+  public static final String APPROVED_BY = "HookRelay maintainer, 2026-12-02 (ruling X-16)";
+
+  /**
+   * The environment every target refers to: the GitHub-hosted ubuntu-24.04 runner of the nightly
+   * bench job. Results from any other machine are labelled non-reference.
+   */
+  public static final String REFERENCE_ENVIRONMENT =
+      "GitHub-hosted ubuntu-24.04 runner, nightly bench job (.github/workflows/nightly.yml)";
 
   /** System property naming the result directory. */
   public static final String REPORT_DIRECTORY_PROPERTY = "hookrelay.bench.report-dir";

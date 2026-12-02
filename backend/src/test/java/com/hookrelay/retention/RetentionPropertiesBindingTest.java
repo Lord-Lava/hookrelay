@@ -113,7 +113,7 @@ class RetentionPropertiesBindingTest {
   // ==================== JOB WIRING TESTS ====================
 
   @Test
-  void givenNoRetentionProperties_whenContextStarts_thenDisabledWithProposedDefaultsAndNoJob() {
+  void givenNoRetentionProperties_whenContextStarts_thenDisabledWithApprovedDefaultsAndNoJob() {
     // When
     retentionContext.run(context -> {
       // Then

@@ -97,8 +97,11 @@ public class OutboxStore {
       """;
 
   /**
-   * Saturating counts through the two partial indexes, and the wait of the oldest due row: the
-   * minimum {@code available_at} is the first entry of {@code idx_outbox_pending_due}.
+   * Saturating counts through the two partial indexes, and the age of the oldest unpublished row:
+   * the minimum {@code created_at} of the PENDING and IN_FLIGHT rows is the first entry of {@code
+   * idx_outbox_unpublished_created} (V23), one index probe whatever the backlog. The age is not
+   * taken from {@code available_at}: every failed publish pushes that forward by its backoff, so
+   * during a broker outage it reported minutes for rows that had waited much longer (finding F4).
    */
   private static final String BACKLOG_SAMPLE_SQL =
       """
@@ -109,8 +112,8 @@ public class OutboxStore {
               SELECT 1 FROM outbox_messages WHERE status = 'IN_FLIGHT' LIMIT ?) in_flight)
               AS in_flight,
           (SELECT GREATEST(0, COALESCE(
-                  extract(epoch FROM clock_timestamp() - min(available_at)), 0))
-              FROM outbox_messages WHERE status = 'PENDING') AS oldest_pending_age_seconds
+                  extract(epoch FROM clock_timestamp() - min(created_at)), 0))
+              FROM outbox_messages WHERE status <> 'PUBLISHED') AS oldest_unpublished_age_seconds
       """;
 
   private static final Comparator<ClaimedRow> CLAIM_ORDER =
@@ -134,6 +137,11 @@ public class OutboxStore {
   /** The recovery statement exactly as {@link #recoverExpiredLeases} issues it. */
   static String recoveryStatement() {
     return RECOVER_EXPIRED_LEASES_SQL;
+  }
+
+  /** The backlog sample exactly as {@link #backlogSample} issues it (for the plan test). */
+  static String backlogSampleStatement() {
+    return BACKLOG_SAMPLE_SQL;
   }
 
   /**
@@ -205,7 +213,9 @@ public class OutboxStore {
     return jdbcTemplate.update(RELEASE_FOR_RETRY_SQL, delaySeconds, reason.code(), id, owner) == 1;
   }
 
-  /** Samples the backlog: saturating PENDING and IN_FLIGHT counts and the oldest due row's wait. */
+  /**
+   * Samples the backlog: saturating PENDING and IN_FLIGHT counts and the oldest unpublished age.
+   */
   public BacklogSample backlogSample() {
     return jdbcTemplate.queryForObject(
         BACKLOG_SAMPLE_SQL,
@@ -213,7 +223,7 @@ public class OutboxStore {
             new BacklogSample(
                 rs.getLong("pending"),
                 rs.getLong("in_flight"),
-                rs.getDouble("oldest_pending_age_seconds")),
+                rs.getDouble("oldest_unpublished_age_seconds")),
         BACKLOG_COUNT_CAP + 1,
         BACKLOG_COUNT_CAP + 1);
   }

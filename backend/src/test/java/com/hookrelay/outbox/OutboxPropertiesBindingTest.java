@@ -72,6 +72,8 @@ class OutboxPropertiesBindingTest {
         "batch-size=501",
         "max-batches-per-poll=0",
         "max-batches-per-poll=101",
+        "max-immediate-polls=-1",
+        "max-immediate-polls=101",
         "confirm-timeout-seconds=0",
         "confirm-timeout-seconds=301",
         "lease-seconds=3601",
@@ -106,6 +108,7 @@ class OutboxPropertiesBindingTest {
             "poll-interval",
             "batch-size",
             "max-batches-per-poll",
+            "max-immediate-polls",
             "lease-seconds",
             "confirm-timeout-seconds",
             "max-publish-backoff-seconds",
@@ -137,6 +140,7 @@ class OutboxPropertiesBindingTest {
       assertThat(properties).isEqualTo(OutboxProperties.defaults());
       assertThat(properties.batchSize()).isEqualTo(25);
       assertThat(properties.maxBatchesPerPoll()).isEqualTo(20);
+      assertThat(properties.maxImmediatePolls()).isEqualTo(4);
       assertThat(properties.leaseSeconds()).isEqualTo(30);
       assertThat(properties.confirmTimeoutSeconds()).isEqualTo(5);
       assertThat(properties.pollInterval()).isEqualTo(Duration.ofSeconds(1));

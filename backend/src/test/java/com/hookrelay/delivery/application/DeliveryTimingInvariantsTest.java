@@ -84,7 +84,7 @@ class DeliveryTimingInvariantsTest {
     // Given: every record default, and the application.yml scheduler size
     DeliveryTimingInvariants invariants =
         new DeliveryTimingInvariants(
-            new DeliveryDispatcherProperties(null, null, 0, null, null, 0, 0, "node-1", 0, 0),
+            new DeliveryDispatcherProperties(null, null, 0, null, null, 0, 0, "node-1", 0, 0, null),
             new WebhookTransportProperties(null, null, null, 0, 0, 0, null, null),
             scheduling(4),
             POOL_WAIT);
@@ -258,7 +258,7 @@ class DeliveryTimingInvariantsTest {
 
     // Then: 21 s + 8 s, leaving 31 s of the default 60 s lease
     assertThat(minimum).isEqualTo(Duration.ofSeconds(29));
-    assertThat(new DeliveryDispatcherProperties(null, null, 0, null, null, 0, 0, "n", 0, 0))
+    assertThat(new DeliveryDispatcherProperties(null, null, 0, null, null, 0, 0, "n", 0, 0, null))
         .extracting(DeliveryDispatcherProperties::leaseDuration)
         .isEqualTo(minimum.plusSeconds(31));
   }
@@ -345,7 +345,7 @@ class DeliveryTimingInvariantsTest {
 
   private static DeliveryDispatcherProperties dispatcher(int maxConcurrentClaims, String lease) {
     return new DeliveryDispatcherProperties(
-        true, null, maxConcurrentClaims, duration(lease), null, 0, 0, "node-1", 0, 0);
+        true, null, maxConcurrentClaims, duration(lease), null, 0, 0, "node-1", 0, 0, null);
   }
 
   private static WebhookTransportProperties transport(

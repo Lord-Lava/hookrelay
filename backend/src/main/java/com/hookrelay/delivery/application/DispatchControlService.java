@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,6 +35,9 @@ import org.springframework.stereotype.Service;
  * can therefore be claimed one whole per-project batch more, so at most {@code 2 x
  * maxConcurrentPerProject - 1} of its attempts run on one instance (ADR-017). The former {@code
  * tryAcquire}, which had no production caller since R3.3, was removed after the PR #26 review.
+ * Before it waits for the next claim, the dispatcher asks {@link #untilRateAdmission} when a
+ * project held back by its start rate may start again, so that it claims then instead of after its
+ * polling interval (remediation step R5.4b, finding F2).
  *
  * <p>Thread safety (audit L-11): the dispatcher's poller acquires while delivery workers release
  * from their own threads, so every read-modify-write runs under one {@link ReentrantLock}. The
@@ -92,6 +96,49 @@ public class DispatchControlService {
         }
       }
       return Set.copyOf(saturated);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * How long until a project that {@link #saturatedProjects} reports for its start rate may start
+   * again on this instance: the time until enough of its starts have left the one-second window for
+   * it to be below {@code ratePerProjectPerSecond}, the shortest over every such project, and never
+   * negative. Concurrency saturation is not considered: a finished attempt releases it and wakes
+   * the dispatcher by itself. Prunes start times older than the window.
+   *
+   * @return empty when no project is at its start rate
+   */
+  public Optional<Duration> untilRateAdmission(int ratePerProjectPerSecond) {
+    if (ratePerProjectPerSecond < 1) {
+      throw new IllegalArgumentException("ratePerProjectPerSecond must be positive");
+    }
+    lock.lock();
+    try {
+      Instant now = clock.instant();
+      Instant cutoff = now.minus(RATE_WINDOW);
+      Instant earliest = null;
+      for (Deque<Instant> recorded : projectStartTimes.values()) {
+        Deque<Instant> starts = prune(recorded, cutoff);
+        if (starts.size() < ratePerProjectPerSecond) {
+          continue;
+        }
+        Instant admission =
+            starts.stream()
+                .skip(starts.size() - ratePerProjectPerSecond)
+                .findFirst()
+                .orElseThrow()
+                .plus(RATE_WINDOW);
+        if (earliest == null || admission.isBefore(earliest)) {
+          earliest = admission;
+        }
+      }
+      if (earliest == null) {
+        return Optional.empty();
+      }
+      Duration until = Duration.between(now, earliest);
+      return Optional.of(until.isNegative() ? Duration.ZERO : until);
     } finally {
       lock.unlock();
     }

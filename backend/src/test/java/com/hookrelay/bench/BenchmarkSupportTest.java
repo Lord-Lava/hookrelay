@@ -228,7 +228,7 @@ class BenchmarkSupportTest {
             .configuration("batchSize", 25)
             .runs(runs, "batchMs")
             .floor(Floor.atMost("<= 60 s", 60, 2))
-            .proposedTarget(">= 500 msg/s");
+            .target(">= 500 msg/s");
 
     // When
     Path file = report.write(directory, Map.of("cpu", Map.of("model", "test")));
@@ -244,8 +244,10 @@ class BenchmarkSupportTest {
     assertThat(json.path("runs")).hasSize(4);
     assertThat(json.path("runs").get(0).path("warmup").asBoolean()).isTrue();
     assertThat(json.path("floor").path("met").asBoolean()).isTrue();
-    assertThat(json.path("targets").get(0).path("status").asString()).isEqualTo("PROPOSED");
-    assertThat(json.path("targets").get(0).path("approvalOwner").asString()).isNotBlank();
+    assertThat(json.path("targets").get(0).path("status").asString()).isEqualTo("APPROVED");
+    assertThat(json.path("targets").get(0).path("approvedBy").asString()).contains("2026-12-02");
+    assertThat(json.path("targets").get(0).path("referenceEnvironment").asString())
+        .contains("ubuntu-24.04");
     assertThat(json.path("environment").path("cpu").path("model").asString()).isEqualTo("test");
   }
 

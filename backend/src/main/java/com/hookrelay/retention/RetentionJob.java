@@ -28,8 +28,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * exception class and SQLSTATE, and the remaining rules still run; nothing else is swallowed.
  *
  * <p>The job is a bean only when {@code hookrelay.retention.enabled=true} (disabled by default;
- * every age is PROPOSED until product and privacy approve it). Several instances may run it at
- * once: every selection skips rows another instance holds. It makes no network call.
+ * every age was approved by the maintainer on 2026-12-02). Several instances may run it at once:
+ * every selection skips rows another instance holds. It makes no network call.
  *
  * <p>Meters (provisional names; remediation step R6.1 owns the catalogue): {@code
  * hookrelay.retention.deleted{table}}, {@code hookrelay.retention.blocked{reason}} and the timer

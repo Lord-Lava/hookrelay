@@ -205,7 +205,7 @@ class ConnectionBudgetValidatorTest {
 
   private static DeliveryDispatcherProperties dispatcher(boolean enabled, int workers) {
     return new DeliveryDispatcherProperties(
-        enabled, null, workers, null, null, 0, 0, "test-instance", 0, 0);
+        enabled, null, workers, null, null, 0, 0, "test-instance", 0, 0, null);
   }
 
   private static TomcatServerProperties tomcat(int maxThreads) {

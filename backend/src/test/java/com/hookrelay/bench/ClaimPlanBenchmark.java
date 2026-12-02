@@ -150,7 +150,7 @@ class ClaimPlanBenchmark {
               .derived(
                   "auditBaseline", "Seq Scan + external merge sort (11,768 kB), 43 ms per claim")
               .floor(floor)
-              .proposedTarget("claim execution p50 <= 2 ms at 300,000 due rows")
+              .target("claim execution p50 <= 2 ms at 300,000 due rows")
               .write();
       log.info(
           "R5.4 B2 {}: median p50 {} ms, offending {}, temp blocks {}, {}",

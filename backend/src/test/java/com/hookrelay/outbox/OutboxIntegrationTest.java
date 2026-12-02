@@ -7,6 +7,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.github.dockerjava.api.DockerClient;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -40,6 +41,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.rabbitmq.RabbitMQContainer;
 
 /**
  * The outbox publisher against real PostgreSQL and the real RabbitMQ broker (ADR-021, remediation
@@ -77,6 +80,7 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
   private UUID projectId;
   private final String lockOwner = "test-lock-owner";
   private ListAppender<ILoggingEvent> publisherLogs;
+  private Level previousPublisherLevel;
 
   @BeforeEach
   void seedDatabase() {
@@ -99,12 +103,18 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
 
     publisherLogs = new ListAppender<>();
     publisherLogs.start();
-    ((Logger) LoggerFactory.getLogger(OutboxPublisher.class)).addAppender(publisherLogs);
+    Logger publisherLogger = (Logger) LoggerFactory.getLogger(OutboxPublisher.class);
+    previousPublisherLevel = publisherLogger.getLevel();
+    // Rows held back from WARN (finding F5) are logged at DEBUG; the tests read both levels.
+    publisherLogger.setLevel(Level.DEBUG);
+    publisherLogger.addAppender(publisherLogs);
   }
 
   @AfterEach
   void cleanupDatabase() {
-    ((Logger) LoggerFactory.getLogger(OutboxPublisher.class)).detachAppender(publisherLogs);
+    Logger publisherLogger = (Logger) LoggerFactory.getLogger(OutboxPublisher.class);
+    publisherLogger.detachAppender(publisherLogs);
+    publisherLogger.setLevel(previousPublisherLevel);
     publisherLogs.stop();
 
     jdbcTemplate.update("DELETE FROM delivery_attempts");
@@ -227,9 +237,10 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(published).isZero();
     assertReleased(rows, "unroutable_return");
     assertThat(failures(registry, "unroutable_return")).isEqualTo(3.0);
-    // Then: one WARN per row with the broker's reply, never the payload
-    List<String> warnings = warnings();
-    assertThat(warnings)
+    // Then: one line per row with the broker's reply, never the payload; the first at WARN, the
+    // others of the same reason at DEBUG (finding F5)
+    assertThat(warnings()).hasSize(1);
+    assertThat(failureLines())
         .hasSize(3)
         .allSatisfy(line ->
             assertThat(line)
@@ -281,7 +292,8 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
       assertReleased(nacked, "negative_confirm");
       assertThat(rows).containsAll(nacked);
       assertThat(failures(registry, "negative_confirm")).isEqualTo(2.0);
-      assertThat(warnings())
+      assertThat(warnings()).hasSize(1);
+      assertThat(failureLines())
           .hasSize(2)
           .allSatisfy(line ->
               assertThat(line)
@@ -311,7 +323,8 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     refused.setPublisherReturns(true);
     RabbitTemplate unreachable = new RabbitTemplate(refused);
     unreachable.setMandatory(true);
-    OutboxProperties properties = new OutboxProperties(true, false, null, 25, 20, 30, 5, 60, null);
+    OutboxProperties properties =
+        new OutboxProperties(true, false, null, 25, 20, null, 30, 5, 60, null);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     OutboxPublisher publisher = publisher(unreachable, properties, registry, ROUTING_KEY);
 
@@ -337,7 +350,8 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
                   new SqlArrayValue("uuid", rows.subList(25, 60).toArray())))
           .isEqualTo(35);
       assertThat(failures(registry, "send_failed")).isEqualTo(25.0);
-      assertThat(warnings())
+      assertThat(warnings()).singleElement().asString().endsWith("sameReasonNotLoggedAtWarn=0");
+      assertThat(failureLines())
           .hasSize(25)
           .allSatisfy(line ->
               assertThat(line)
@@ -348,6 +362,133 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
           .info("R5.1a refused-broker poll returned in {} ms", elapsed.toMillis());
     } finally {
       refused.destroy();
+    }
+  }
+
+  // ==================== ADAPTIVE ROUND TESTS ====================
+
+  /**
+   * Finding F1 (remediation step R5.4b): one scheduled round drains a backlog of several polls
+   * without the poll-interval pause between them, so the drain rate is no longer capped at {@code
+   * batch-size x max-batches-per-poll} rows per {@code poll-interval}.
+   */
+  @Test
+  void
+      givenBacklogOfThreePolls_whenOneScheduledRound_thenEveryRowPublishedWithoutWaitingForThePollInterval() {
+    // Given: 1,200 due rows; the production defaults (25 x 20 = 500 rows per poll)
+    Set<UUID> outboxIds = new HashSet<>(insertDueRows(1_200, "{\"seed\":\"round\"}"));
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OutboxPublisher publisher =
+        publisher(rabbitTemplate, OutboxProperties.defaults(), registry, ROUTING_KEY);
+
+    // When: what the scheduler runs once, before it rests poll-interval
+    publisher.scheduledPublish();
+
+    // Then: the three polls of one round published every row once, in 48 batches of 25
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED'", Integer.class))
+        .isEqualTo(1_200);
+    assertThat(registry.get(OutboxPublisher.BATCH_METRIC).timer().count()).isEqualTo(48);
+    assertThat(registry.get(OutboxPublisher.PUBLISHED_METRIC).counter().count()).isEqualTo(1_200.0);
+    RabbitAdmin admin = new RabbitAdmin(connectionFactory);
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(
+            () -> assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1_200));
+    assertThat(outboxIds).hasSize(1_200);
+  }
+
+  // ==================== BROKER OUTAGE TESTS ====================
+
+  /**
+   * Findings F4 and F5 (remediation step R5.4b) against a real broker outage: the shared RabbitMQ
+   * container is paused (frozen, its port still accepts TCP but the broker never answers) while a
+   * publisher with its own connection factory polls. Every row of the batch fails and is released
+   * with its backoff, which pushes {@code available_at} forward; the age gauge must still report
+   * how long the oldest row has waited since it was created, and the 25 failures must log one WARN
+   * line, not 25, while every one is counted. After the broker resumes, the backlog drains and the
+   * age falls back to zero. The container is always resumed, also after a failed assertion.
+   */
+  @Test
+  void
+      givenBrokerPaused_whenBacklogFailsToPublish_thenAgeGrowsFromCreationOneWarnLineAndDrainedAfterResume()
+          throws Exception {
+    // Given: 25 rows (one batch) created ten minutes ago and due since then
+    List<UUID> rows = insertDueRows(25, "{\"seed\":\"outage\"}");
+    jdbcTemplate.update(
+        "UPDATE outbox_messages SET created_at = now() - interval '10 minutes',"
+            + " available_at = now() - interval '10 minutes'");
+    RabbitMQContainer broker = SharedContainers.rabbitmq();
+    CachingConnectionFactory outageFactory =
+        new CachingConnectionFactory(broker.getHost(), broker.getAmqpPort());
+    outageFactory.setUsername(broker.getAdminUsername());
+    outageFactory.setPassword(broker.getAdminPassword());
+    outageFactory.setVirtualHost(connectionFactory.getVirtualHost());
+    outageFactory.setConnectionTimeout(1000);
+    outageFactory.getRabbitConnectionFactory().setHandshakeTimeout(1000);
+    outageFactory.getRabbitConnectionFactory().setChannelRpcTimeout(2000);
+    outageFactory.setPublisherConfirmType(CachingConnectionFactory.ConfirmType.CORRELATED);
+    outageFactory.setPublisherReturns(true);
+    RabbitTemplate template = new RabbitTemplate(outageFactory);
+    template.setMandatory(true);
+    OutboxProperties properties =
+        new OutboxProperties(true, false, null, 25, 20, null, 30, 1, 60, null);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OutboxPublisher publisher = publisher(template, properties, registry, ROUTING_KEY);
+    DockerClient docker = DockerClientFactory.instance().client();
+
+    double ageDuringOutage;
+    docker.pauseContainerCmd(broker.getContainerId()).exec();
+    try {
+      // When: one poll during the outage, then a backlog sample
+      int published = publisher.publishPendingMessages();
+      publisher.sampleBacklog();
+      ageDuringOutage = registry.get(OutboxPublisher.OLDEST_PENDING_AGE_METRIC).gauge().value();
+
+      // Then: nothing was published, every row is waiting for its retry, the age is measured from
+      // creation (an age from available_at would read 0 now: every row's retry lies ahead)
+      assertThat(published).isZero();
+      assertReleased(rows, "send_failed");
+      assertThat(ageDuringOutage).isGreaterThanOrEqualTo(600.0);
+      assertThat(gaugeValue(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isEqualTo(25.0);
+      // Then: every failure counted, one WARN line for the 25, the others at DEBUG
+      assertThat(failures(registry, "send_failed")).isEqualTo(25.0);
+      assertThat(warnings())
+          .singleElement()
+          .asString()
+          .contains("reason=send_failed")
+          .endsWith("sameReasonNotLoggedAtWarn=0");
+      assertThat(failureLines()).hasSize(25);
+    } finally {
+      docker.unpauseContainerCmd(broker.getContainerId()).exec();
+    }
+
+    try {
+      // When: the broker is back; the publisher polls until the rows' backoff has passed
+      await()
+          .atMost(Duration.ofSeconds(30))
+          .pollInterval(Duration.ofMillis(250))
+          .ignoreExceptions()
+          .untilAsserted(() -> {
+            publisher.publishPendingMessages();
+            assertThat(
+                    jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM outbox_messages WHERE status <> 'PUBLISHED'",
+                        Integer.class))
+                .isZero();
+          });
+      publisher.sampleBacklog();
+
+      // Then: drained, and the age is back to zero; still one WARN line in total
+      assertThat(registry.get(OutboxPublisher.OLDEST_PENDING_AGE_METRIC).gauge().value()).isZero();
+      assertThat(gaugeValue(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isZero();
+      assertThat(registry.get(OutboxPublisher.PUBLISHED_METRIC).counter().count()).isEqualTo(25.0);
+      assertThat(warnings()).hasSize(1);
+      LoggerFactory.getLogger(OutboxIntegrationTest.class)
+          .info("R5.4b broker-outage age during outage {} s", ageDuringOutage);
+    } finally {
+      outageFactory.destroy();
     }
   }
 
@@ -610,6 +751,10 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
   }
 
+  private static double gaugeValue(SimpleMeterRegistry registry, String name, String status) {
+    return registry.get(name).tag("status", status).gauge().value();
+  }
+
   private static double failures(SimpleMeterRegistry registry, String reason) {
     return registry
         .get(OutboxPublisher.PUBLISH_FAILURES_METRIC)
@@ -622,6 +767,14 @@ class OutboxIntegrationTest extends AbstractHookRelayIntegrationTest {
     return publisherLogs.list.stream()
         .filter(event -> event.getLevel() == Level.WARN)
         .map(ILoggingEvent::getFormattedMessage)
+        .toList();
+  }
+
+  /** Every "not published" line of the publisher, at WARN or DEBUG, in order. */
+  private List<String> failureLines() {
+    return publisherLogs.list.stream()
+        .map(ILoggingEvent::getFormattedMessage)
+        .filter(line -> line.startsWith("Outbox row not published"))
         .toList();
   }
 

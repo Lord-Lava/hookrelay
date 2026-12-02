@@ -6,7 +6,10 @@ package com.hookrelay.outbox;
  *
  * @param pending rows in status {@code PENDING}, due or waiting for their retry time
  * @param inFlight rows in status {@code IN_FLIGHT} (claimed, lease not yet released)
- * @param oldestPendingAgeSeconds seconds since the earliest {@code available_at} of a PENDING row
- *     (how long the oldest due row has waited), 0 when no PENDING row is due
+ * @param oldestUnpublishedAgeSeconds seconds since the oldest unpublished row ({@code PENDING} or
+ *     {@code IN_FLIGHT}) was created, 0 when every row is published. Measured from {@code
+ *     created_at}, which never moves: a failed publish pushes {@code available_at} forward by its
+ *     backoff, so an age from {@code available_at} reset during a broker outage (remediation step
+ *     R5.4b, finding F4)
  */
-public record BacklogSample(long pending, long inFlight, double oldestPendingAgeSeconds) {}
+public record BacklogSample(long pending, long inFlight, double oldestUnpublishedAgeSeconds) {}

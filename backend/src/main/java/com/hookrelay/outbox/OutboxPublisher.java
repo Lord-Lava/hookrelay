@@ -1,5 +1,6 @@
 package com.hookrelay.outbox;
 
+import com.hookrelay.common.LogThrottle;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -7,6 +8,7 @@ import io.micrometer.core.instrument.Timer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
@@ -19,6 +21,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import java.util.function.ToDoubleFunction;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.AmqpException;
@@ -30,6 +33,7 @@ import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.connection.CorrelationData.Confirm;
 import org.springframework.amqp.rabbit.core.RabbitOperations;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataAccessException;
@@ -47,6 +51,21 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * release the others for a retry with a bounded reason code. The loop continues only while the
  * batch was full and published at least one row; a send failure ends the poll after one batch. No
  * database transaction is open while a message is sent or a confirm is awaited.
+ *
+ * <p>Adaptive cadence (remediation step R5.4b, finding F1). The scheduled entry point runs a round:
+ * one poll, and then, while each poll was saturated (all {@code max-batches-per-poll} batches came
+ * back full and every row was confirmed and marked), the next poll at once instead of after {@code
+ * poll-interval}, at most {@code max-immediate-polls} times. A poll that was not saturated, that
+ * took {@code poll-interval} or longer (the database or the broker is slow), that failed or that
+ * was interrupted ends the round, so the fixed pause applies again. An idle or failing publisher
+ * therefore polls exactly as before, and a backlog drains up to {@code 1 + max-immediate-polls}
+ * polls per pause.
+ *
+ * <p>Failure logging (finding F5). Every row that is not published increments {@code
+ * hookrelay.outbox.publish_failures{reason}}. Its log line is a WARN for the first row of each
+ * reason in {@link #FAILURE_WARN_INTERVAL}, carrying the exact number of rows of that reason logged
+ * at DEBUG since the previous WARN, and DEBUG otherwise, so a broker outage logs a few lines per
+ * minute instead of one per row.
  *
  * <p>Delivery is at least once: a row whose confirm was lost, or whose mark failed, is published
  * again; consumers deduplicate.
@@ -66,6 +85,9 @@ public class OutboxPublisher {
   static final String PUBLISH_FAILURES_METRIC = "hookrelay.outbox.publish_failures";
   static final String BATCH_METRIC = "hookrelay.outbox.batch";
 
+  /** Shortest time between two WARN lines for rows not published with the same reason. */
+  static final Duration FAILURE_WARN_INTERVAL = Duration.ofMinutes(1);
+
   private static final int MAX_DETAIL_LENGTH = 200;
 
   private final OutboxStore outboxStore;
@@ -77,10 +99,14 @@ public class OutboxPublisher {
   private final Duration confirmTimeout;
   private final Counter publishedCounter;
   private final Map<PublishFailure, Counter> failureCounters = new EnumMap<>(PublishFailure.class);
+  private final Map<PublishFailure, LogThrottle> failureWarnings =
+      new EnumMap<>(PublishFailure.class);
   private final Timer batchTimer;
+  private final LongSupplier nanoTime;
   private final AtomicReference<BacklogSample> lastSample = new AtomicReference<>();
   private volatile long lastSampleNanos;
 
+  @Autowired
   public OutboxPublisher(
       OutboxStore outboxStore,
       RabbitTemplate rabbitTemplate,
@@ -88,6 +114,30 @@ public class OutboxPublisher {
       MeterRegistry meterRegistry,
       @Value("${hookrelay.rabbitmq.exchange}") String exchange,
       @Value("${hookrelay.rabbitmq.routing-key}") String routingKey) {
+    this(
+        outboxStore,
+        rabbitTemplate,
+        properties,
+        meterRegistry,
+        exchange,
+        routingKey,
+        System::nanoTime);
+  }
+
+  /**
+   * As the public constructor, with {@code nanoTime} as the monotonic clock of the round's
+   * slow-poll rule, the failure-log throttle and the sample interval; unit tests pass a controlled
+   * clock.
+   */
+  OutboxPublisher(
+      OutboxStore outboxStore,
+      RabbitTemplate rabbitTemplate,
+      OutboxProperties properties,
+      MeterRegistry meterRegistry,
+      String exchange,
+      String routingKey,
+      LongSupplier nanoTime) {
+    this.nanoTime = nanoTime;
     this.outboxStore = outboxStore;
     this.rabbitTemplate = rabbitTemplate;
     this.properties = properties;
@@ -99,6 +149,7 @@ public class OutboxPublisher {
             .description("Outbox rows confirmed by the broker and marked published")
             .register(meterRegistry);
     for (PublishFailure failure : PublishFailure.values()) {
+      failureWarnings.put(failure, new LogThrottle(FAILURE_WARN_INTERVAL, nanoTime));
       failureCounters.put(
           failure,
           Counter.builder(PUBLISH_FAILURES_METRIC)
@@ -115,22 +166,49 @@ public class OutboxPublisher {
     Gauge.builder(
             OLDEST_PENDING_AGE_METRIC,
             lastSample,
-            sample -> value(sample, BacklogSample::oldestPendingAgeSeconds))
-        .description("Seconds the oldest due PENDING outbox row has waited (NaN before a sample)")
+            sample -> value(sample, BacklogSample::oldestUnpublishedAgeSeconds))
+        .description(
+            "Seconds since the oldest unpublished (PENDING or IN_FLIGHT) outbox row was created"
+                + " (NaN before a sample)")
         .register(meterRegistry);
   }
 
   /**
-   * Scheduled entry point. Gated by {@code hookrelay.outbox.scheduling-enabled} so integration
-   * tests can disable automatic execution while invoking {@link #publishPendingMessages()}
-   * deterministically.
+   * Scheduled entry point: one round ({@link #publishRound()}). Gated by {@code
+   * hookrelay.outbox.scheduling-enabled} so integration tests can disable automatic execution while
+   * invoking {@link #publishPendingMessages()} deterministically. {@code fixedDelay}: the pause of
+   * {@code poll-interval} starts when the round returns.
    */
   @Scheduled(fixedDelayString = "${hookrelay.outbox.poll-interval:1000}")
   public void scheduledPublish() {
     if (!properties.schedulingEnabled()) {
       return;
     }
-    publishPendingMessages();
+    publishRound();
+  }
+
+  /**
+   * One round of the adaptive cadence: a poll, then up to {@code max-immediate-polls} further polls
+   * at once while the previous one was saturated and took less than {@code poll-interval}. An
+   * exception of a poll ends the round and propagates.
+   *
+   * @return the number of rows published by every poll of the round
+   */
+  int publishRound() {
+    long slowPoll = properties.pollInterval().toNanos();
+    int published = 0;
+    for (int immediate = 0; ; immediate++) {
+      long started = nanoTime.getAsLong();
+      PollResult result = poll();
+      published += result.published();
+      boolean slow = nanoTime.getAsLong() - started >= slowPoll;
+      if (!result.saturated()
+          || slow
+          || immediate >= properties.maxImmediatePolls()
+          || Thread.currentThread().isInterrupted()) {
+        return published;
+      }
+    }
   }
 
   /**
@@ -140,6 +218,10 @@ public class OutboxPublisher {
    * @return the number of rows published (confirmed and marked) by this poll
    */
   public int publishPendingMessages() {
+    return poll().published();
+  }
+
+  private PollResult poll() {
     if (TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalStateException(
           "The outbox publisher must not run inside a database transaction");
@@ -149,6 +231,7 @@ public class OutboxPublisher {
       log.warn("Outbox lease recovery returned {} expired rows to PENDING", recovered);
     }
     int published = 0;
+    int fullBatches = 0;
     for (int batch = 0; batch < properties.maxBatchesPerPoll(); batch++) {
       List<OutboxMessage> claimed =
           outboxStore.claimBatch(lockOwner, properties.leaseSeconds(), properties.batchSize());
@@ -157,22 +240,26 @@ public class OutboxPublisher {
       }
       BatchResult result = publishBatch(claimed);
       published += result.published();
+      boolean full = claimed.size() == properties.batchSize();
+      if (full && result.published() == claimed.size()) {
+        fullBatches++;
+      }
       if (result.sendFailed()
           || result.published() == 0
-          || claimed.size() < properties.batchSize()
+          || !full
           || Thread.currentThread().isInterrupted()) {
         break;
       }
     }
     sampleBacklogIfDue();
-    return published;
+    return new PollResult(published, fullBatches == properties.maxBatchesPerPoll());
   }
 
   /** Samples the backlog now and updates the gauges. Runs on the caller's thread. */
   BacklogSample sampleBacklog() {
     BacklogSample sample = outboxStore.backlogSample();
     lastSample.set(sample);
-    lastSampleNanos = System.nanoTime();
+    lastSampleNanos = nanoTime.getAsLong();
     return sample;
   }
 
@@ -295,9 +382,10 @@ public class OutboxPublisher {
     for (UUID id : acknowledged) {
       if (!markedIds.contains(id)) {
         failureCounters.get(PublishFailure.LEASE_LOST).increment();
-        log.warn(
+        logFailure(
+            PublishFailure.LEASE_LOST,
             "Outbox row not marked published: outboxId={} reason={}; another owner holds it and"
-                + " it will be published again",
+                + " it will be published again; sameReasonNotLoggedAtWarn={}",
             id,
             PublishFailure.LEASE_LOST.code());
       }
@@ -323,8 +411,10 @@ public class OutboxPublisher {
               releaseFailure.getClass().getSimpleName());
         }
       }
-      log.warn(
-          "Outbox row not published: outboxId={} reason={} cause={} detail=[{}] retryInSeconds={}",
+      logFailure(
+          row.reason(),
+          "Outbox row not published: outboxId={} reason={} cause={} detail=[{}] retryInSeconds={}"
+              + " sameReasonNotLoggedAtWarn={}",
           row.message().id(),
           row.reason().code(),
           row.cause(),
@@ -333,8 +423,25 @@ public class OutboxPublisher {
     }
   }
 
+  /**
+   * Logs one row that was not published: at WARN for the first row of {@code reason} in {@link
+   * #FAILURE_WARN_INTERVAL}, at DEBUG otherwise. The last placeholder of {@code message} receives
+   * the exact number of rows of {@code reason} logged at DEBUG since the previous WARN (0 on a
+   * DEBUG line); the counter of the reason counts every row either way.
+   */
+  private void logFailure(PublishFailure reason, String message, Object... arguments) {
+    long heldBack = failureWarnings.get(reason).tryPass();
+    Object[] withCount = Arrays.copyOf(arguments, arguments.length + 1);
+    withCount[arguments.length] = Math.max(heldBack, 0);
+    if (heldBack == LogThrottle.HELD_BACK) {
+      log.debug(message, withCount);
+    } else {
+      log.warn(message, withCount);
+    }
+  }
+
   private void sampleBacklogIfDue() {
-    long sinceLast = System.nanoTime() - lastSampleNanos;
+    long sinceLast = nanoTime.getAsLong() - lastSampleNanos;
     if (lastSample.get() != null && sinceLast < properties.metricsSampleInterval().toNanos()) {
       return;
     }
@@ -427,6 +534,14 @@ public class OutboxPublisher {
 
   /** What one poll learns from one batch. */
   private record BatchResult(int published, boolean sendFailed) {}
+
+  /**
+   * What a round learns from one poll.
+   *
+   * @param saturated every one of the {@code max-batches-per-poll} batches was full and published
+   *     completely, so more due rows are likely waiting
+   */
+  private record PollResult(int published, boolean saturated) {}
 
   private record Sent(OutboxMessage message, CorrelationData correlation) {}
 

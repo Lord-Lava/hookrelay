@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -46,11 +47,18 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Claiming. {@link #claimBatch} runs three statements in one READ COMMITTED transaction: (1)
  * select the head delivery of every endpoint with due work, at most {@code perProjectBatch} per
- * project, oldest first; (2) lock those endpoints' {@code endpoint_dispatch_controls} rows {@code
- * FOR UPDATE SKIP LOCKED}, which is the fleet-wide per-endpoint exclusion; (3) claim the heads
- * whose control row this transaction locked with one fenced {@code UPDATE ... RETURNING}. Statement
- * 3 is separate from statement 2 so that it runs with a fresh snapshot and sees an {@code
- * IN_PROGRESS} row that another instance committed after statement 1.
+ * project, oldest first, {@value #CANDIDATE_OVERSELECTION} times as many as the widest claim of the
+ * fleet takes; (2) lock, in that order, the {@code endpoint_dispatch_controls} rows of the first
+ * {@code free} candidates whose row no other transaction holds and whose endpoint has nothing in
+ * flight ({@code FOR UPDATE SKIP LOCKED} with a {@code LIMIT}), which is the fleet-wide
+ * per-endpoint exclusion; (3) claim the heads whose control row this transaction locked with one
+ * fenced {@code UPDATE ... RETURNING}. Statement 3 is separate from statement 2 so that it runs
+ * with a fresh snapshot and sees an {@code IN_PROGRESS} row that another instance committed after
+ * statement 2 started; when it drops such rows from a statement 2 that was not short, statements 2
+ * and 3 run again for the workers still free over the remaining candidates. The over-selection lets
+ * a claim that runs at the same moment as other instances' claims take the next oldest candidates
+ * instead of skipping the same ones and coming back empty, however few workers it has free
+ * (remediation step R5.4b, finding F3).
  *
  * <p>Housekeeping. {@link #recoverExpiredLeases(int)} and {@link #expireHorizons(int)} process at
  * most one batch of rows per call, selected with {@code FOR UPDATE SKIP LOCKED}, so they never wait
@@ -67,18 +75,20 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Canonical lock order: {@code endpoint_dispatch_controls} rows (ascending {@code endpoint_id})
  * → {@code endpoints} → {@code deliveries} → {@code delivery_attempts} → {@code delivery_cycles}.
- * Claims never wait on a control row (they skip it) and never lock an {@code endpoints} row. Every
- * other single-row mutation locks exactly one {@code deliveries} row ({@code FOR UPDATE}), checks
- * its fences in Java against the database clock and then writes that delivery's attempt and cycle
- * rows; endpoint state is read without a lock. Housekeeping batches lock their delivery rows with
- * {@code SKIP LOCKED} and then write those rows' attempts and cycles; endpoint reconciliation also
- * share-locks each selected row's {@code endpoints} row with {@code SKIP LOCKED} in the same
- * statement, so it never waits and never writes a URL that a concurrent edit superseded. An
- * endpoint URL change or deletion waits for its endpoint's control row, then for the {@code
- * endpoints} row (its caller's lock), and then locks delivery rows with {@code SKIP LOCKED}, so it
- * never waits for a worker. A replay locks the delivery's {@code endpoints} row {@code FOR SHARE},
- * then the delivery row {@code FOR UPDATE}, and then inserts the new cycle and the audit row; it
- * never takes a control row. No method reads or writes the deprecated {@code
+ * Claims never wait on a control row (they skip it) and never lock an {@code endpoints} row; they
+ * take their control rows in candidate order rather than by {@code endpoint_id}, which is safe
+ * because a {@code SKIP LOCKED} acquisition never waits and so cannot close a wait cycle (ADR-017,
+ * R5.4b amendment). Every other single-row mutation locks exactly one {@code deliveries} row
+ * ({@code FOR UPDATE}), checks its fences in Java against the database clock and then writes that
+ * delivery's attempt and cycle rows; endpoint state is read without a lock. Housekeeping batches
+ * lock their delivery rows with {@code SKIP LOCKED} and then write those rows' attempts and cycles;
+ * endpoint reconciliation also share-locks each selected row's {@code endpoints} row with {@code
+ * SKIP LOCKED} in the same statement, so it never waits and never writes a URL that a concurrent
+ * edit superseded. An endpoint URL change or deletion waits for its endpoint's control row, then
+ * for the {@code endpoints} row (its caller's lock), and then locks delivery rows with {@code SKIP
+ * LOCKED}, so it never waits for a worker. A replay locks the delivery's {@code endpoints} row
+ * {@code FOR SHARE}, then the delivery row {@code FOR UPDATE}, and then inserts the new cycle and
+ * the audit row; it never takes a control row. No method reads or writes the deprecated {@code
  * project_dispatch_controls} table.
  *
  * <p>Endpoint lifecycle (ADR-019). {@code destination_url} is the URL the delivery's current cycle
@@ -105,6 +115,18 @@ public class DeliveryStore {
 
   /** Most rows one claim may return; the dispatcher asks for at most its free workers. */
   static final int MAX_CLAIM_BATCH = 1000;
+
+  /**
+   * Statement 1 selects this many times the widest claim of the fleet as candidates (finding F3):
+   * {@code widestClaim}, the most rows one claim of any instance takes, which the dispatcher passes
+   * as its {@code max-concurrent-claims}. Statement 2 then locks only the first {@code free} of
+   * them that it can. A claim racing up to three ({@code CANDIDATE_OVERSELECTION - 1}) other
+   * instances' claims, which hold at most {@code widestClaim} control rows each, therefore still
+   * fills its {@code free} workers while due work remains, also when it has one worker free and
+   * they have all of theirs. The over-selection costs only the ranking of a few more heads: the
+   * statement probes every active endpoint's head whatever its limit.
+   */
+  static final int CANDIDATE_OVERSELECTION = 4;
 
   /** Most endpoint control rows one {@link #ensureControlRows()} call inserts. */
   static final int CONTROL_HEAL_BATCH = 1000;
@@ -204,11 +226,12 @@ public class DeliveryStore {
    * Statement 1: the claim candidates. Package-private for the EXPLAIN plan test.
    *
    * <p>Parameters: saturated project ids ({@code uuid[]}, never null), {@code perProjectBatch},
-   * {@code limit}. For every enabled, nondeleted endpoint whose project is not saturated and that
-   * has no {@code IN_PROGRESS} delivery, the lateral probe picks its head: the oldest delivery by
-   * {@code (next_attempt_at, created_at, id)} that is due, inside its cycle deadline and below its
-   * attempt budget. The heads are ranked per project, at most {@code perProjectBatch} per project
-   * survive, and the oldest {@code limit} of those are returned.
+   * {@code limit} ({@value #CANDIDATE_OVERSELECTION} x {@code widestClaim}). For every enabled,
+   * nondeleted endpoint whose project is not saturated and that has no {@code IN_PROGRESS}
+   * delivery, the lateral probe picks its head: the oldest delivery by {@code (next_attempt_at,
+   * created_at, id)} that is due, inside its cycle deadline and below its attempt budget. The heads
+   * are ranked per project, at most {@code perProjectBatch} per project survive, and the oldest
+   * {@code limit} of those are returned, oldest first.
    *
    * <p>This is the specified {@code DISTINCT ON (endpoint_id)} selection written as a loose index
    * scan: every endpoint-level predicate (endpoint active, project not saturated, nothing in
@@ -275,17 +298,34 @@ public class DeliveryStore {
       """;
 
   /**
-   * Statement 2: the fleet-wide per-endpoint exclusion. Locks the candidates' control rows in
-   * {@code endpoint_id} order and skips rows another transaction holds; the locks last until
-   * commit.
+   * Statement 2: the fleet-wide per-endpoint exclusion. Package-private for the EXPLAIN plan test.
+   *
+   * <p>Parameters: the candidates' project ids, endpoint ids and delivery ids ({@code uuid[]}, in
+   * candidate order) and {@code free}. Walks the candidates oldest first and locks the control rows
+   * of the first {@code free} whose row no other transaction holds ({@code SKIP LOCKED} under a
+   * {@code LIMIT}: a skipped row does not count towards it) and whose endpoint has nothing in
+   * flight and candidate is still queued on this statement's fresh snapshot: an instance whose
+   * claim committed since statement 1 has made those endpoints busy, and locking them would only
+   * waste slots that statement 3 then drops. The locks last until commit. Candidate order instead
+   * of {@code endpoint_id} order is safe because the statement never waits for a lock.
    */
-  private static final String LOCK_ENDPOINT_CONTROLS =
+  static final String LOCK_ENDPOINT_CONTROLS =
       """
       SELECT c.project_id, c.endpoint_id
-      FROM endpoint_dispatch_controls c
-      JOIN unnest(?::uuid[], ?::uuid[]) AS s(project_id, endpoint_id)
-        ON s.project_id = c.project_id AND s.endpoint_id = c.endpoint_id
-      ORDER BY c.endpoint_id
+      FROM unnest(?::uuid[], ?::uuid[], ?::uuid[])
+        WITH ORDINALITY AS s(project_id, endpoint_id, delivery_id, candidate_rank)
+      JOIN endpoint_dispatch_controls c
+        ON c.project_id = s.project_id AND c.endpoint_id = s.endpoint_id
+      WHERE NOT EXISTS (
+          SELECT 1 FROM deliveries x
+          WHERE x.project_id = s.project_id AND x.endpoint_id = s.endpoint_id
+            AND x.status = 'IN_PROGRESS')
+        AND EXISTS (
+          SELECT 1 FROM deliveries d
+          WHERE d.project_id = s.project_id AND d.id = s.delivery_id
+            AND d.status IN ('PENDING','RETRY_SCHEDULED'))
+      ORDER BY s.candidate_rank
+      LIMIT ?
       FOR UPDATE OF c SKIP LOCKED
       """;
 
@@ -797,13 +837,33 @@ public class DeliveryStore {
    * claimed in due order (its head first). At most {@code perProjectBatch} deliveries of one
    * project are returned. Projects in {@code saturatedProjects} (the caller's approximate,
    * per-instance admission view) are skipped. Endpoints whose control row another transaction holds
-   * are skipped for this call; the call never waits for them.
+   * are skipped for this call; the call never waits for them. Statement 1 over-selects {@value
+   * #CANDIDATE_OVERSELECTION} x {@code widestClaim} candidates, so that claims of other instances
+   * running at the same moment do not leave this one empty (finding F3).
    *
    * @param owner lease owner written to the rows, {@code [A-Za-z0-9._:-]{1,80}}
    * @param lease lease length, whole seconds from 1 s to 5 min
    * @param free most rows to claim, 1 to {@value #MAX_CLAIM_BATCH}
    * @param perProjectBatch most rows of one project, 1 to {@value #MAX_CLAIM_BATCH}
    * @param saturatedProjects projects to skip; may be empty, never null
+   * @param widestClaim the most rows one claim of any instance takes ({@code
+   *     max-concurrent-claims}, configured alike across the fleet), {@code free} to {@value
+   *     #MAX_CLAIM_BATCH}
+   */
+  public List<Delivery> claimBatch(
+      String owner,
+      Duration lease,
+      int free,
+      int perProjectBatch,
+      Collection<UUID> saturatedProjects,
+      int widestClaim) {
+    return claim(
+        owner, lease, free, perProjectBatch, saturatedProjects, widestClaim, () -> {}, () -> {});
+  }
+
+  /**
+   * {@link #claimBatch(String, Duration, int, int, Collection, int)} for a fleet whose widest claim
+   * takes {@code free} rows.
    */
   public List<Delivery> claimBatch(
       String owner,
@@ -811,13 +871,13 @@ public class DeliveryStore {
       int free,
       int perProjectBatch,
       Collection<UUID> saturatedProjects) {
-    return claimBatch(owner, lease, free, perProjectBatch, saturatedProjects, () -> {});
+    return claimBatch(owner, lease, free, perProjectBatch, saturatedProjects, free);
   }
 
   /**
    * {@link #claimBatch(String, Duration, int, int, Collection)} with a test hook that runs inside
    * the claim transaction after statement 1 and before statement 2. Tests only; production code
-   * calls the public overload.
+   * calls the public overloads.
    */
   List<Delivery> claimBatch(
       String owner,
@@ -826,12 +886,43 @@ public class DeliveryStore {
       int perProjectBatch,
       Collection<UUID> saturatedProjects,
       Runnable afterCandidates) {
+    return claim(
+        owner, lease, free, perProjectBatch, saturatedProjects, free, afterCandidates, () -> {});
+  }
+
+  /**
+   * {@link #claimBatch(String, Duration, int, int, Collection, Runnable)} with a second test hook
+   * that runs inside the claim transaction after the first statement 2 (the control rows are
+   * locked) and before statement 3. Tests only.
+   */
+  List<Delivery> claimBatch(
+      String owner,
+      Duration lease,
+      int free,
+      int perProjectBatch,
+      Collection<UUID> saturatedProjects,
+      Runnable afterCandidates,
+      Runnable afterLocks) {
+    return claim(
+        owner, lease, free, perProjectBatch, saturatedProjects, free, afterCandidates, afterLocks);
+  }
+
+  private List<Delivery> claim(
+      String owner,
+      Duration lease,
+      int free,
+      int perProjectBatch,
+      Collection<UUID> saturatedProjects,
+      int widestClaim,
+      Runnable afterCandidates,
+      Runnable afterLocks) {
     checkLease(owner, lease);
     if (free < 1
         || free > MAX_CLAIM_BATCH
         || perProjectBatch < 1
-        || perProjectBatch > MAX_CLAIM_BATCH)
-      throw new IllegalArgumentException("Invalid claim batch");
+        || perProjectBatch > MAX_CLAIM_BATCH
+        || widestClaim < free
+        || widestClaim > MAX_CLAIM_BATCH) throw new IllegalArgumentException("Invalid claim batch");
     Objects.requireNonNull(saturatedProjects, "saturatedProjects");
     UUID[] saturated = saturatedProjects.toArray(UUID[]::new);
     for (UUID projectId : saturated) Objects.requireNonNull(projectId, "saturated project id");
@@ -842,9 +933,9 @@ public class DeliveryStore {
               (rs, row) -> candidate(rs),
               uuidArray(saturated),
               perProjectBatch,
-              free);
+              widestClaim * CANDIDATE_OVERSELECTION);
       afterCandidates.run();
-      return lockAndClaim(candidates, owner, lease);
+      return lockAndClaim(candidates, free, owner, lease, afterLocks);
     });
   }
 
@@ -858,7 +949,7 @@ public class DeliveryStore {
     return transactions.execute(tx -> {
       List<Candidate> candidates =
           jdbc.query(CLAIM_CANDIDATE_ROW, (rs, row) -> candidate(rs), projectId, id);
-      return lockAndClaim(candidates, owner, lease).stream().findFirst();
+      return lockAndClaim(candidates, 1, owner, lease, () -> {}).stream().findFirst();
     });
   }
 
@@ -885,11 +976,50 @@ public class DeliveryStore {
         CONTROL_HEAL_BATCH);
   }
 
-  /** Statements 2 and 3 of a claim, in the caller's transaction; keeps the candidates' order. */
-  private List<Delivery> lockAndClaim(List<Candidate> candidates, String owner, Duration lease) {
+  /**
+   * Statements 2 and 3 of a claim, in the caller's transaction: locks the control rows of at most
+   * {@code free} candidates and claims those; keeps the candidates' order.
+   *
+   * <p>Statement 2 evaluates "nothing in flight" on its snapshot, so it can lock the control row of
+   * an endpoint whose claim by another instance committed after that snapshot was taken and just
+   * before this statement reached the row; statement 3, on a fresh snapshot, then drops the
+   * candidate, and the slot it took is lost although further candidates may be lockable (finding
+   * F3: with the other instance's claim taking the same oldest candidates, a claim could come back
+   * empty). So when statement 3 drops rows of a statement 2 that locked every row it was asked for,
+   * both run again for the workers still free, over the candidates not locked yet. Each round locks
+   * at least one more candidate, and another round needs a row that another instance committed in
+   * between, so the rounds end. {@code afterLocks} runs once, after the first statement 2.
+   */
+  private List<Delivery> lockAndClaim(
+      List<Candidate> candidates, int free, String owner, Duration lease, Runnable afterLocks) {
     if (candidates.isEmpty()) return List.of();
     CLAIMABLE.forEach(status -> status.requireTransitionTo(DeliveryStatus.IN_PROGRESS));
-    List<EndpointKey> locked =
+    List<Delivery> claimed = new ArrayList<>();
+    List<Candidate> remaining = candidates;
+    Runnable hook = afterLocks;
+    while (claimed.size() < free && !remaining.isEmpty()) {
+      int wanted = free - claimed.size();
+      Set<EndpointKey> locked = lockControlRows(remaining, wanted);
+      hook.run();
+      hook = () -> {};
+      List<Candidate> lockedCandidates =
+          remaining.stream().filter(c -> locked.contains(c.endpoint())).toList();
+      if (lockedCandidates.isEmpty()) break;
+      List<Delivery> round = claimLocked(lockedCandidates, owner, lease);
+      claimed.addAll(round);
+      boolean statementThreeDropped = round.size() < lockedCandidates.size();
+      if (!statementThreeDropped || locked.size() < wanted) break;
+      remaining = remaining.stream().filter(c -> !locked.contains(c.endpoint())).toList();
+    }
+    Map<UUID, Integer> order = new HashMap<>();
+    for (int index = 0; index < candidates.size(); index++)
+      order.put(candidates.get(index).id(), index);
+    return claimed.stream().sorted(Comparator.comparing(d -> order.get(d.id()))).toList();
+  }
+
+  /** Statement 2: locks the control rows of the first {@code wanted} lockable candidates. */
+  private Set<EndpointKey> lockControlRows(List<Candidate> candidates, int wanted) {
+    return new HashSet<>(
         jdbc.query(
             LOCK_ENDPOINT_CONTROLS,
             (rs, row) ->
@@ -897,23 +1027,20 @@ public class DeliveryStore {
                     rs.getObject("project_id", UUID.class),
                     rs.getObject("endpoint_id", UUID.class)),
             uuidArray(candidates.stream().map(Candidate::projectId).toArray(UUID[]::new)),
-            uuidArray(candidates.stream().map(Candidate::endpointId).toArray(UUID[]::new)));
-    Set<EndpointKey> lockedEndpoints = new HashSet<>(locked);
-    List<Candidate> claimable =
-        candidates.stream().filter(c -> lockedEndpoints.contains(c.endpoint())).toList();
-    if (claimable.isEmpty()) return List.of();
-    List<Delivery> claimed =
-        jdbc.query(
-            CLAIM_UPDATE,
-            (rs, row) -> delivery(rs),
-            owner,
-            lease.toSeconds(),
-            uuidArray(claimable.stream().map(Candidate::projectId).toArray(UUID[]::new)),
-            uuidArray(claimable.stream().map(Candidate::id).toArray(UUID[]::new)));
-    Map<UUID, Integer> order = new HashMap<>();
-    for (int index = 0; index < claimable.size(); index++)
-      order.put(claimable.get(index).id(), index);
-    return claimed.stream().sorted(Comparator.comparing(d -> order.get(d.id()))).toList();
+            uuidArray(candidates.stream().map(Candidate::endpointId).toArray(UUID[]::new)),
+            uuidArray(candidates.stream().map(Candidate::id).toArray(UUID[]::new)),
+            wanted));
+  }
+
+  /** Statement 3: claims the heads whose control row this transaction locked, fenced. */
+  private List<Delivery> claimLocked(List<Candidate> locked, String owner, Duration lease) {
+    return jdbc.query(
+        CLAIM_UPDATE,
+        (rs, row) -> delivery(rs),
+        owner,
+        lease.toSeconds(),
+        uuidArray(locked.stream().map(Candidate::projectId).toArray(UUID[]::new)),
+        uuidArray(locked.stream().map(Candidate::id).toArray(UUID[]::new)));
   }
 
   // ==================== WORKER MUTATIONS ====================

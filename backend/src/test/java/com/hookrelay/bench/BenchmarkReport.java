@@ -19,8 +19,8 @@ import java.util.Map;
  * measured {@code median} with its {@code summary}, the nearest-rank {@code p50}/{@code p95}/{@code
  * p99} of the pooled per-item samples ({@code samplesMetric} names them), every {@code run}
  * (warm-up included and flagged), values derived from the median, the {@code floor} that gates the
- * benchmark, the {@code targets} (all PROPOSED), {@code findings}, the time span and the {@link
- * BenchmarkSupport#environment() environment fingerprint}.
+ * benchmark, the {@code targets} (approved, each with its reference environment), {@code findings},
+ * the time span and the {@link BenchmarkSupport#environment() environment fingerprint}.
  */
 public final class BenchmarkReport {
 
@@ -118,12 +118,16 @@ public final class BenchmarkReport {
     return this;
   }
 
-  /** A target for the reference environment; always {@value BenchmarkSupport#PROPOSED}. */
-  public BenchmarkReport proposedTarget(String description) {
+  /**
+   * An approved target ({@value BenchmarkSupport#APPROVED}, {@value BenchmarkSupport#APPROVED_BY});
+   * it applies to {@value BenchmarkSupport#REFERENCE_ENVIRONMENT}.
+   */
+  public BenchmarkReport target(String description) {
     Map<String, Object> target = new LinkedHashMap<>();
     target.put("target", description);
-    target.put("status", BenchmarkSupport.PROPOSED);
-    target.put("approvalOwner", "HookRelay maintainer (engineering), with product sign-off");
+    target.put("status", BenchmarkSupport.APPROVED);
+    target.put("approvedBy", BenchmarkSupport.APPROVED_BY);
+    target.put("referenceEnvironment", BenchmarkSupport.REFERENCE_ENVIRONMENT);
     targets.add(target);
     return this;
   }
