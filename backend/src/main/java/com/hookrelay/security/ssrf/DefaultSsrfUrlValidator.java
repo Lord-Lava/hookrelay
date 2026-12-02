@@ -62,7 +62,9 @@ public class DefaultSsrfUrlValidator implements SsrfUrlValidator {
     // the original IPv6 spelling before that conversion can hide its address family.
     try {
       InetAddress literal = InetAddress.ofLiteral(host);
-      if (host.contains(":") && literal instanceof Inet4Address) reject();
+      if (host.contains(":") && literal instanceof Inet4Address) {
+        throw new SsrfAddressRejectedException(SsrfAddressClass.RESERVED);
+      }
       addressPolicy.validate(literal);
       return;
     } catch (IllegalArgumentException exception) {

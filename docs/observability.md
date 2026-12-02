@@ -271,7 +271,7 @@ D-11):
 | `logging.structured.format.console` (`LOGGING_STRUCTURED_FORMAT_CONSOLE`) | `ecs` | The console format. An empty value prints Spring Boot's human-readable pattern instead; the `local` profile (Compose, IDE runs) sets it empty. Never empty in production (R8.1 enforces it). |
 | `logging.structured.ecs.service.name` | `hookrelay-api` | `service.name` |
 | `logging.structured.ecs.service.environment` (`HOOKRELAY_ENVIRONMENT`) | `local` | `service.environment`: the deployment (`local`, `staging`, `production`) |
-| `logging.structured.ecs.service.node-name` | `${HOSTNAME}` | `service.node.name`: the container's hostname, empty outside a container |
+| `logging.structured.ecs.service.node-name` | `${HOSTNAME}` | `service.node.name`: the container's hostname. Outside a container `HOSTNAME` is usually unset and Boot 4.1.2 still writes an empty `"service":{"node":{}}` object (it always writes `node` and omits only the empty `name`); this is harmless and expected |
 | `logging.structured.json.stacktrace.max-length`, `.root` | `8192`, `last` | `error.stack_trace` is cut after 8,192 characters and prints the root cause last |
 
 `service.version` is the jar manifest's `Implementation-Version` (Spring Boot's
@@ -324,7 +324,7 @@ ones. Only UUIDs, integers, enum names and the fixed loop names go into the MDC.
 | INFO | `Delivery attempt finished` | `outcome`, `httpStatus`, `durationMs`, `errorCode`, `status` (after the transition), `nextAttemptAt` | `DeliveryWorker`, after the result is stored |
 | WARN | `Attempt start rejected; lease no longer owned or the delivery no longer allows an attempt (...)` | none | `DeliveryWorker`, `startAttempt` started nothing |
 | WARN | `Attempt result rejected by fencing; remote call may have succeeded` | `outcome`, `httpStatus`, `errorCode` | `DeliveryWorker`, `finishAttempt` was fenced |
-| WARN | `Destination rejected by SSRF policy` | `errorCode=SSRF_REJECTED`, `addressClass` (`url_policy`, `unspecified`, `loopback`, `link_local`, `multicast`, `private`, `reserved`) | `SsrfSafeWebhookTransport` at delivery time |
+| WARN | `Destination rejected by SSRF policy` | `errorCode=SSRF_REJECTED`, `addressClass`: `unspecified`, `loopback`, `link_local` (including 169.254.169.254), `multicast`, `private` or `reserved` for a rejected IP-literal host or DNS answer (IPv4-mapped IPv6 literals are `reserved`); `url_policy` for a scheme, port, credential, fragment or host-name rule | `SsrfSafeWebhookTransport` at delivery time, only for failures classified `SSRF_REJECTED`: a DNS failure is a retryable `DNS_*` error and is not logged as an SSRF rejection |
 | INFO | `Housekeeping batch committed` | `job`, `rows`, `deadLettered` (reason counts) | `DeliveryDispatcher`, each non-empty housekeeping batch |
 | DEBUG | `Delivery claim` | `claimed`, `freeSlots` | `DeliveryDispatcher`, each claim |
 | DEBUG | `Outbox message confirmed` | `outboxId` | `OutboxPublisher`, each confirmed row |
@@ -350,7 +350,9 @@ log statements that mention `destinationUrl`.
 
 The `local` profile sets `logging.structured.format.console` empty, so `docker compose up` and IDE
 runs print Spring Boot's pattern, with the MDC entries and key-value pairs in brackets between the
-thread and the logger (`logging.pattern.correlation`):
+thread and the logger. `logging.pattern.correlation` is used here purely as a pattern slot for
+`%mdc` and `%kvp`; it carries no trace or span identifiers and no tracing is enabled (Micrometer
+Tracing remains rejected, ADR-022):
 
 ```text
 2026-12-02T18:00:04.165Z  INFO 1 --- [hookrelay-api] [nio-8080-exec-6] [projectId=22222222-2222-4222-8222-222222222222, requestId=057e94c9-253b-46c7-a533-9d1dfbff9f95] [eventId="b0ae77f9-963f-493b-b224-b638260124ef" duplicate="false" payloadBytes="18"] c.h.e.application.EventIngestionService  : Event accepted

@@ -3,7 +3,9 @@ package com.hookrelay.delivery.transport;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.security.ssrf.DnsResolver;
+import com.hookrelay.security.ssrf.SsrfAddressClass;
 import com.hookrelay.security.ssrf.SsrfAddressPolicy;
+import com.hookrelay.security.ssrf.SsrfAddressRejectedException;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import io.micrometer.core.instrument.Gauge;
@@ -12,7 +14,6 @@ import io.micrometer.core.instrument.binder.MeterBinder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Inet4Address;
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -126,7 +127,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   /** Transport sanity bound for {@code Retry-After}; the retry policy clamps further. */
   private static final Duration MAX_RETRY_AFTER = Duration.ofHours(24);
 
-  /** Address class of a rejection by the URL validator (scheme, port, credentials or host). */
+  /** Logged class of a rejection by a URL rule (scheme, port, credentials, fragment, host name). */
   static final String URL_POLICY = "url_policy";
 
   private static final int MAX_DELTA_SECONDS_DIGITS = 19;
@@ -304,12 +305,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       throws TransportException {
     try {
       // Defense in depth: validate URL at delivery time too.
-      try {
-        urlValidator.validate(url);
-      } catch (SsrfValidationException e) {
-        logSsrfRejection(URL_POLICY);
-        throw e;
-      }
+      urlValidator.validate(url);
 
       // Resolve DNS at connection time. Every resolved address must pass the public-address
       // policy before we connect. This prevents DNS rebinding: we never re-resolve the hostname.
@@ -331,12 +327,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       }
       // Validate every DNS answer; a single unsafe address rejects the hostname entirely.
       for (InetAddress address : addresses) {
-        try {
-          addressPolicy.validate(address);
-        } catch (SsrfValidationException e) {
-          logSsrfRejection(addressClass(address));
-          throw e;
-        }
+        addressPolicy.validate(address);
       }
 
       // Pin the connection to the first validated address. The route target is the IP literal,
@@ -370,7 +361,12 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
 
       return executeWithinDeadline(target, httpPost, context);
     } catch (SsrfValidationException e) {
-      throw TransportException.classify("URL validation failed: " + e.getMessage(), e);
+      TransportException failure =
+          TransportException.classify("URL validation failed: " + e.getMessage(), e);
+      if (TransportException.SSRF_REJECTED.equals(failure.failureCategory())) {
+        logSsrfRejection(rejectionClass(e));
+      }
+      throw failure;
     } catch (UnknownHostException e) {
       throw TransportException.classify("Unable to resolve endpoint hostname", e);
     } catch (SSLException e) {
@@ -385,7 +381,9 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   /**
    * Logs an SSRF rejection at delivery time (ADR-022) with the class of the rejected address only:
    * never the URL, host name or IP address, which are customer data and could reveal internal
-   * topology. The delivery's identifiers are in the worker's MDC.
+   * topology. The delivery's identifiers are in the worker's MDC. Called only for failures that
+   * classify as {@code SSRF_REJECTED}: a resolver failure the validator wraps is a retryable {@code
+   * DNS_*} failure, not a policy decision, and is not logged here.
    */
   private static void logSsrfRejection(String addressClass) {
     log.atWarn()
@@ -396,29 +394,14 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   }
 
   /**
-   * The class of an address the SSRF policy rejected, for logs: {@code unspecified}, {@code
-   * loopback}, {@code link_local} (including the cloud metadata address 169.254.169.254), {@code
-   * multicast}, {@code private} (RFC 1918 and IPv6 unique local {@code fc00::/7}) or {@code
-   * reserved} (every other special-use or non-global range).
+   * The class to log for a rejection: the {@link SsrfAddressClass} of a rejected literal host or
+   * DNS answer (from the validator or from the connection-time check), else {@value #URL_POLICY}
+   * for a scheme, port, credential, fragment or host-name rule.
    */
-  static String addressClass(InetAddress address) {
-    if (address.isAnyLocalAddress()) {
-      return "unspecified";
-    }
-    if (address.isLoopbackAddress()) {
-      return "loopback";
-    }
-    if (address.isLinkLocalAddress()) {
-      return "link_local";
-    }
-    if (address.isMulticastAddress()) {
-      return "multicast";
-    }
-    if (address.isSiteLocalAddress()
-        || (address instanceof Inet6Address && (address.getAddress()[0] & 0xfe) == 0xfc)) {
-      return "private";
-    }
-    return "reserved";
+  static String rejectionClass(SsrfValidationException rejection) {
+    return rejection instanceof SsrfAddressRejectedException addressRejection
+        ? addressRejection.addressClass().label()
+        : URL_POLICY;
   }
 
   /**

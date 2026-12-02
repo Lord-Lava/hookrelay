@@ -16,7 +16,9 @@ public interface SsrfAddressPolicy {
    * Validates a literal or resolved destination address.
    *
    * @param address the address to check
-   * @throws SsrfValidationException if the address is not an allowed destination
+   * @throws SsrfValidationException if the address is not an allowed destination; implementations
+   *     throw {@link SsrfAddressRejectedException} for a non-null address so that delivery-time
+   *     logs can name its {@link SsrfAddressClass}
    */
   void validate(InetAddress address);
 

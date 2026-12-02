@@ -11,6 +11,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
 import com.hookrelay.security.ssrf.DnsResolver;
 import com.hookrelay.security.ssrf.PublicInternetAddressPolicy;
 import com.hookrelay.security.ssrf.SsrfAddressPolicy;
@@ -18,6 +19,7 @@ import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.io.EOFException;
 import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.UUID;
 import javax.net.ssl.SSLHandshakeException;
@@ -136,32 +138,6 @@ class SsrfSafeWebhookTransportTest {
 
   // ==================== SSRF REJECTION LOGGING TESTS ====================
 
-  @ParameterizedTest
-  @CsvSource({
-    "0.0.0.0, unspecified",
-    "127.0.0.1, loopback",
-    "::1, loopback",
-    "169.254.169.254, link_local",
-    "fe80::1, link_local",
-    "224.0.0.1, multicast",
-    "10.1.2.3, private",
-    "192.168.0.10, private",
-    "fd00::5, private",
-    "100.64.0.1, reserved",
-    "192.0.2.10, reserved",
-    "2001:db8::1, reserved"
-  })
-  void givenRejectedAddress_whenClassified_thenBoundedClassOnly(String literal, String expected) {
-    // Given
-    InetAddress address = InetAddress.ofLiteral(literal);
-
-    // When
-    String addressClass = SsrfSafeWebhookTransport.addressClass(address);
-
-    // Then
-    assertThat(addressClass).isEqualTo(expected);
-  }
-
   @Test
   void givenPrivateDnsAnswerAtDeliveryTime_whenSend_thenWarnCarriesAddressClassButNoUrlOrAddress()
       throws Exception {
@@ -220,6 +196,88 @@ class SsrfSafeWebhookTransportTest {
     } finally {
       releaseTransportLogs(logs);
     }
+  }
+
+  // ==================== PRODUCTION VALIDATOR WIRING TESTS ====================
+
+  @ParameterizedTest
+  @CsvSource({
+    "https://rebound.example/hook, 10.1.2.3, 10.1.2.3, private",
+    "https://rebound.example/hook, 169.254.169.254, 169.254.169.254, link_local",
+    "https://rebound.example/hook, ::1, '::1', loopback",
+    "https://rebound.example/hook, 224.0.0.1, 224.0.0.1, multicast",
+    "https://rebound.example/hook, 100.64.0.1, 100.64.0.1, reserved",
+    "https://10.0.0.7/hook, , 10.0.0.7, private",
+    "https://[fe80::1]/hook, , fe80, link_local",
+    "https://[::ffff:10.0.0.7]/hook, , 10.0.0.7, reserved",
+    "https://localhost/hook, , localhost, url_policy",
+    "https://hooks.example:8443/hook, , hooks.example, url_policy"
+  })
+  void givenProductionValidatorRejectingDestination_whenSend_thenWarnCarriesAddressClassOnly(
+      String url, String dnsAnswer, String sensitiveFragment, String expectedClass) {
+    // Given: the production validator and policy, sharing the transport's resolver
+    DnsResolver resolver = host -> new InetAddress[] {InetAddress.ofLiteral(dnsAnswer)};
+    var transport = productionWiredTransport(resolver);
+    ListAppender<ILoggingEvent> logs = captureTransportLogs();
+    try {
+      // When
+      assertThatThrownBy(() -> transport.send(url, new byte[0]))
+          .isInstanceOfSatisfying(
+              TransportException.class,
+              failure -> assertThat(failure.failureCategory()).isEqualTo("SSRF_REJECTED"));
+
+      // Then: one WARN with the bounded class; never the URL, host name or address
+      assertThat(logs.list).hasSize(1);
+      ILoggingEvent warning = logs.list.getFirst();
+      assertThat(warning.getLevel()).isEqualTo(Level.WARN);
+      assertThat(warning.getFormattedMessage()).isEqualTo("Destination rejected by SSRF policy");
+      assertThat(warning.getKeyValuePairs())
+          .extracting(pair -> pair.key + "=" + pair.value)
+          .containsExactly("errorCode=SSRF_REJECTED", "addressClass=" + expectedClass);
+      assertThat(warning.toString() + warning.getKeyValuePairs())
+          .doesNotContain(url)
+          .doesNotContain(sensitiveFragment);
+    } finally {
+      releaseTransportLogs(logs);
+    }
+  }
+
+  @Test
+  void givenDnsFailureInProductionValidator_whenSend_thenRetryableDnsFailureWithoutSsrfWarn() {
+    // Given: the resolver the production validator uses cannot resolve the host
+    DnsResolver resolver =
+        host -> {
+          throw new UnknownHostException(host);
+        };
+    var transport = productionWiredTransport(resolver);
+    ListAppender<ILoggingEvent> logs = captureTransportLogs();
+    try {
+      // When
+      assertThatThrownBy(() -> transport.send("https://flaky-dns.example/hook", new byte[0]))
+          .isInstanceOfSatisfying(
+              TransportException.class,
+              failure -> {
+                // Then: classified as a retryable DNS failure ...
+                assertThat(failure.failureCategory()).isEqualTo("DNS_FAILURE");
+                assertThat(failure.isPermanent()).isFalse();
+              });
+
+      // ... and never reported as an SSRF rejection
+      assertThat(logs.list)
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .doesNotContain("Destination rejected by SSRF policy");
+    } finally {
+      releaseTransportLogs(logs);
+    }
+  }
+
+  private SsrfSafeWebhookTransport productionWiredTransport(DnsResolver resolver) {
+    return new SsrfSafeWebhookTransport(
+        httpClient,
+        new DefaultSsrfUrlValidator(resolver, addressPolicy),
+        resolver,
+        addressPolicy,
+        properties);
   }
 
   private static ListAppender<ILoggingEvent> captureTransportLogs() {
