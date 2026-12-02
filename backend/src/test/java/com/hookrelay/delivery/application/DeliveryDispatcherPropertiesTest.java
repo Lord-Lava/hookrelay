@@ -118,6 +118,20 @@ class DeliveryDispatcherPropertiesTest {
   }
 
   @ParameterizedTest
+  @CsvSource({"PT0.01S, PT0.01S", "PT0.025S, PT0.025S", "PT0.026S, PT0.025S", "PT1S, PT0.025S"})
+  void givenOmittedMinimum_whenCreated_thenDefaultsToShorterOfTwentyFiveMillisAndPollingInterval(
+      String pollingInterval, String expectedMinimum) {
+    // When: a polling interval below 25 ms was valid before min-claim-interval existed
+    DeliveryDispatcherProperties properties =
+        new DeliveryDispatcherProperties(
+            true, Duration.parse(pollingInterval), 0, null, null, 0, 0, "node-1", 0, 0, null);
+
+    // Then
+    assertThat(properties.pollingInterval()).isEqualTo(Duration.parse(pollingInterval));
+    assertThat(properties.minClaimInterval()).isEqualTo(Duration.parse(expectedMinimum));
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"PT0.001S", "PT0.025S", "PT0.25S"})
   void givenMinimumWithinPollingInterval_whenCreated_thenKept(String minimum) {
     // When: up to and including the polling interval (equal turns the trigger off)

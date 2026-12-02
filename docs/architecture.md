@@ -1202,7 +1202,12 @@ one 4,000-delivery run), and R3.5's fairness rule did not hold at 10 projects x 
 **Decision.**
 
 1. **Completion-triggered claims (F2).** The scheduled loop is `DeliveryDispatcher.dispatchRound`,
-   `@Scheduled(fixedDelay = min-claim-interval)` (default 25 ms): wait until a worker has reported
+   run with a fixed delay of `min-claim-interval` (registered from the bound properties by
+   `DeliveryDispatcher.configureTasks`, so the scheduler uses exactly the record's value). When
+   omitted, `min-claim-interval` defaults to 25 ms, or to `polling-interval` when that is shorter,
+   so a polling interval below 25 ms that was valid before the setting existed still starts; an
+   explicit value must be positive and at most `polling-interval`, otherwise startup fails
+   (CodeRabbit PR #32 X1). Each round: wait until a worker has reported
    a finished attempt since the previous claim (`ClaimTrigger`), at most `polling-interval -
    min-claim-interval`, then claim exactly as one poll did (`pollAndDispatch`: reserve the free
    workers, `saturatedProjects`, `claimBatch`, `acquire`, submit). The first round after `start`

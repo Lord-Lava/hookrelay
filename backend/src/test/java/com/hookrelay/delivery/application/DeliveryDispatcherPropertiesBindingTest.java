@@ -2,12 +2,23 @@ package com.hookrelay.delivery.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.MutablePropertySources;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.io.ClassPathResource;
 
 /**
  * Binding rules of {@link DeliveryDispatcherProperties} through Spring Boot's real configuration
@@ -16,6 +27,9 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
  * R3.2 must fail startup instead of being ignored.
  */
 class DeliveryDispatcherPropertiesBindingTest {
+
+  private static final String MIN_CLAIM_INTERVAL =
+      "hookrelay.delivery.dispatcher.min-claim-interval";
 
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner().withUserConfiguration(BindingConfiguration.class);
@@ -113,6 +127,65 @@ class DeliveryDispatcherPropertiesBindingTest {
               .getFailure()
               .hasStackTraceContaining("hookrelay.delivery.dispatcher.min-claim-interval");
         });
+  }
+
+  @Test
+  void givenShortPollingIntervalAndOmittedMinimum_whenBinding_thenMinimumFollowsPollingInterval() {
+    runner
+        .withPropertyValues(
+            "hookrelay.delivery.dispatcher.polling-interval=10ms",
+            "hookrelay.delivery.dispatcher.instance-id=node-1")
+        .run(context -> {
+          // Then: a 10 ms polling interval, valid before min-claim-interval existed, still starts
+          assertThat(context).hasNotFailed();
+          DeliveryDispatcherProperties properties =
+              context.getBean(DeliveryDispatcherProperties.class);
+          assertThat(properties.pollingInterval()).isEqualTo(Duration.ofMillis(10));
+          assertThat(properties.minClaimInterval()).isEqualTo(Duration.ofMillis(10));
+        });
+  }
+
+  @ParameterizedTest
+  @CsvSource({"'', 250, 25", "10ms, 10, 10"})
+  void givenPackagedApplicationYml_whenBindingWithPollingInterval_thenMinimumTakesTheRecordDefault(
+      String pollingInterval, long expectedPollingMillis, long expectedMinimumMillis) {
+    // Given: the packaged file leaves min-claim-interval unset, so the record default applies
+    List<PropertySource<?>> packaged = packagedApplicationYml();
+    assertThat(packaged)
+        .as("application.yml must not pin %s", MIN_CLAIM_INTERVAL)
+        .noneSatisfy(source -> assertThat(source.containsProperty(MIN_CLAIM_INTERVAL)).isTrue());
+    Map<String, Object> overrides = new HashMap<>();
+    overrides.put("hookrelay.delivery.dispatcher.instance-id", "node-1");
+    if (!pollingInterval.isEmpty()) {
+      overrides.put("hookrelay.delivery.dispatcher.polling-interval", pollingInterval);
+    }
+
+    // When
+    runner
+        .withInitializer(context -> {
+          MutablePropertySources sources = context.getEnvironment().getPropertySources();
+          packaged.forEach(sources::addFirst);
+          sources.addFirst(new MapPropertySource("overrides", overrides));
+        })
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+          DeliveryDispatcherProperties properties =
+              context.getBean(DeliveryDispatcherProperties.class);
+          assertThat(properties.pollingInterval())
+              .isEqualTo(Duration.ofMillis(expectedPollingMillis));
+          assertThat(properties.minClaimInterval())
+              .isEqualTo(Duration.ofMillis(expectedMinimumMillis));
+        });
+  }
+
+  private static List<PropertySource<?>> packagedApplicationYml() {
+    try {
+      return new YamlPropertySourceLoader()
+          .load("packaged-application-yml", new ClassPathResource("application.yml"));
+    } catch (IOException exception) {
+      throw new UncheckedIOException(exception);
+    }
   }
 
   /**

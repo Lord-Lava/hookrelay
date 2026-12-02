@@ -472,7 +472,8 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
 - **Completion-triggered claims (remediation step R5.4b, ADR-017 amendment).** The scheduled loop
   `dispatchRound` waits until a worker has finished an attempt since the previous claim, at most
   `polling-interval - min-claim-interval` and no longer than until a project held back by its start
-  rate may start again, then claims once; its fixed delay is `min-claim-interval` (25 ms). A
+  rate may start again, then claims once; its fixed delay is `min-claim-interval` (25 ms, or
+  `polling-interval` when that is shorter and the setting is omitted). A
   finished attempt therefore starts the next claim at once, but never sooner than
   `min-claim-interval` after the previous one, and the completions of that time coalesce into one
   claim of every free worker. With nothing finishing and no project at its start rate, the cadence
@@ -684,7 +685,7 @@ Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.deliver
 | `hookrelay.delivery.dispatcher.enabled` | `false` | Operator switch; `application.yml` binds it to `DELIVERY_DISPATCHER_ENABLED` |
 | `hookrelay.delivery.dispatcher.instance-id` | `<hostname>-<pid>` | Lease owner of claimed rows, `[A-Za-z0-9._:-]{1,80}` |
 | `hookrelay.delivery.dispatcher.polling-interval` | `250ms` | Longest pause between two claims: the cadence while no attempt finishes |
-| `hookrelay.delivery.dispatcher.min-claim-interval` | `25ms` | Shortest pause between two claims; a finished attempt ends the pause early, not before this (positive, at most `polling-interval`; equal to it turns the completion trigger off) |
+| `hookrelay.delivery.dispatcher.min-claim-interval` | `25ms`, or `polling-interval` when that is shorter (not set in `application.yml`) | Shortest pause between two claims; a finished attempt ends the pause early, not before this (an explicit value must be positive and at most `polling-interval`, otherwise startup fails; equal to it turns the completion trigger off) |
 | `hookrelay.delivery.dispatcher.max-concurrent-claims` | `16` | Delivery worker threads and the most attempts in flight per instance |
 | `hookrelay.delivery.dispatcher.lease-duration` | `60s` | Lease of a claimed delivery (1 s to 5 min) |
 | `hookrelay.delivery.dispatcher.recovery-interval` | `5s` | Delay between lease-recovery ticks (each followed by endpoint reconciliation) and between horizon-expiry ticks |

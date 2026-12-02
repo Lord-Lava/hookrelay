@@ -45,12 +45,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param maxBatchesPerTick most batches one housekeeping job runs per tick (default 20, at most
  *     100), so a tick handles at most {@code housekeepingBatchSize x maxBatchesPerTick} rows per
  *     job and the rest waits for the next tick
- * @param minClaimInterval shortest pause between two claims (default 25 ms), positive and at most
- *     {@code pollingInterval}: a worker that finishes an attempt ends the pause early, but not
- *     before this much time has passed since the previous claim, so the completions of that time
- *     coalesce into one claim of every free worker and an instance claims at most about once per
- *     {@code minClaimInterval} plus the claim's own duration. Equal to {@code pollingInterval} it
- *     turns the completion trigger off (remediation step R5.4b, finding F2)
+ * @param minClaimInterval shortest pause between two claims (default 25 ms, or {@code
+ *     pollingInterval} when that is shorter, so a polling interval below 25 ms that was valid
+ *     before this setting existed still starts), positive and at most {@code pollingInterval}; an
+ *     explicit value above {@code pollingInterval} fails startup: a worker that finishes an attempt
+ *     ends the pause early, but not before this much time has passed since the previous claim, so
+ *     the completions of that time coalesce into one claim of every free worker and an instance
+ *     claims at most about once per {@code minClaimInterval} plus the claim's own duration. Equal
+ *     to {@code pollingInterval} it turns the completion trigger off (remediation step R5.4b,
+ *     finding F2)
  */
 @ConfigurationProperties(prefix = "hookrelay.delivery.dispatcher", ignoreUnknownFields = false)
 public record DeliveryDispatcherProperties(
@@ -73,6 +76,8 @@ public record DeliveryDispatcherProperties(
 
   private static final int MAX_BATCHES_PER_TICK = 100;
 
+  private static final Duration DEFAULT_MIN_CLAIM_INTERVAL = Duration.ofMillis(25);
+
   public DeliveryDispatcherProperties {
     enabled = enabled == null ? false : enabled;
     pollingInterval = pollingInterval == null ? Duration.ofMillis(250) : pollingInterval;
@@ -84,7 +89,8 @@ public record DeliveryDispatcherProperties(
     instanceId = instanceId == null || instanceId.isBlank() ? defaultInstanceId() : instanceId;
     housekeepingBatchSize = housekeepingBatchSize <= 0 ? 500 : housekeepingBatchSize;
     maxBatchesPerTick = maxBatchesPerTick <= 0 ? 20 : maxBatchesPerTick;
-    minClaimInterval = minClaimInterval == null ? Duration.ofMillis(25) : minClaimInterval;
+    minClaimInterval =
+        minClaimInterval == null ? defaultMinClaimInterval(pollingInterval) : minClaimInterval;
 
     if (pollingInterval.isNegative()
         || pollingInterval.isZero()
@@ -122,6 +128,16 @@ public record DeliveryDispatcherProperties(
       throw new IllegalArgumentException(
           "hookrelay.delivery.dispatcher.instance-id must match [A-Za-z0-9._:-]{1,80}");
     }
+  }
+
+  /**
+   * The default of an omitted {@code min-claim-interval}: 25 ms, or {@code pollingInterval} when
+   * that is shorter.
+   */
+  private static Duration defaultMinClaimInterval(Duration pollingInterval) {
+    return pollingInterval.compareTo(DEFAULT_MIN_CLAIM_INTERVAL) < 0
+        ? pollingInterval
+        : DEFAULT_MIN_CLAIM_INTERVAL;
   }
 
   /**

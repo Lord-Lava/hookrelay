@@ -202,8 +202,9 @@ final class EngineInstance implements AutoCloseable {
    * Runs the production dispatch loop until {@link #stopPolling()}: {@code dispatchRound} (a wait
    * of at most {@code polling-interval - min-claim-interval} for an attempt finished since the
    * previous claim, then a claim) on the scheduler thread with the fixed delay of {@code
-   * min-claim-interval}, exactly as the application's {@code @Scheduled(fixedDelay)} runs it
-   * (remediation step R5.4b, finding F2).
+   * min-claim-interval}, exactly as the fixed-delay task of {@code
+   * DeliveryDispatcher.configureTasks} runs it in the application (remediation step R5.4b, finding
+   * F2).
    */
   void startDispatching() {
     CountDownLatch stop = new CountDownLatch(1);

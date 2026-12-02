@@ -22,6 +22,8 @@ import org.springframework.boot.autoconfigure.context.LifecycleProperties;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.annotation.SchedulingConfigurer;
+import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 import org.springframework.stereotype.Component;
 
 /**
@@ -77,7 +79,7 @@ import org.springframework.stereotype.Component;
 @Slf4j
 @Component
 @ConditionalOnProperty(name = "hookrelay.delivery.dispatcher.enabled", havingValue = "true")
-public class DeliveryDispatcher implements SmartLifecycle {
+public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer {
 
   /** Reason code of a claim handed back because no worker could take it. */
   static final String WORKER_SATURATED = DeliveryErrorCodes.WORKER_SATURATED;
@@ -155,9 +157,9 @@ public class DeliveryDispatcher implements SmartLifecycle {
    * fixed delay of {@code minClaimInterval} precedes the next round, so two claims start at least
    * that far apart. The first round after {@link #start()} does not wait. The wait is bounded, so
    * the scheduler's own shutdown never waits longer than one polling interval for this loop, and it
-   * ends at once when the dispatcher stops. Never performs HTTP itself.
+   * ends at once when the dispatcher stops. Never performs HTTP itself. Scheduled by {@link
+   * #configureTasks}.
    */
-  @Scheduled(fixedDelayString = "${hookrelay.delivery.dispatcher.min-claim-interval:25ms}")
   public void dispatchRound() {
     if (!running) {
       return;
@@ -165,6 +167,18 @@ public class DeliveryDispatcher implements SmartLifecycle {
     claimTrigger.awaitWorkerFreed(longestWait());
     claimTrigger.claimStarting();
     pollAndDispatch();
+  }
+
+  /**
+   * Schedules {@link #dispatchRound} with a fixed delay of the bound {@code minClaimInterval}, on
+   * the same scheduler as the {@code @Scheduled} loops. Registered here rather than with
+   * {@code @Scheduled} so the delay is the record's value, including its default for an omitted
+   * setting (25 ms, or {@code pollingInterval} when that is shorter), which a property placeholder
+   * cannot compute.
+   */
+  @Override
+  public void configureTasks(ScheduledTaskRegistrar registrar) {
+    registrar.addFixedDelayTask(this::dispatchRound, properties.minClaimInterval());
   }
 
   /**

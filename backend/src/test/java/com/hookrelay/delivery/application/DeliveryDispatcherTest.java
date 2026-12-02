@@ -46,6 +46,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 
 /**
  * Pure unit tests for {@link DeliveryDispatcher}: the claim budget, the per-project admission
@@ -375,6 +376,37 @@ class DeliveryDispatcherTest {
     } finally {
       BoundedShutdown.stopOrFail(loop, Duration.ofSeconds(5), rounds);
     }
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      nullValues = "null",
+      value = {"PT0.25S, null, PT0.025S", "PT0.01S, null, PT0.01S", "PT0.25S, PT0.04S, PT0.04S"})
+  void givenClaimIntervals_whenConfigureTasks_thenDispatchRoundRunsWithTheBoundMinimumAsFixedDelay(
+      Duration pollingInterval, Duration minClaimInterval, Duration expectedDelay) {
+    // Given: an omitted minimum defaults to the shorter of 25 ms and the polling interval
+    DeliveryDispatcher dispatcher =
+        new DeliveryDispatcher(
+            deliveryStore,
+            deliveryWorker,
+            dispatchControl,
+            new DeliveryDispatcherProperties(
+                true, pollingInterval, 4, LEASE, null, 0, 0, INSTANCE_ID, 0, 0, minClaimInterval),
+            holding,
+            4,
+            DRAIN_TIMEOUT);
+    ScheduledTaskRegistrar registrar = new ScheduledTaskRegistrar();
+
+    // When
+    dispatcher.configureTasks(registrar);
+
+    // Then: the scheduler's delay is the record's value, not a placeholder default
+    assertThat(registrar.getFixedDelayTaskList())
+        .singleElement()
+        .satisfies(task -> {
+          assertThat(task.getIntervalDuration()).isEqualTo(expectedDelay);
+          assertThat(task.getInitialDelayDuration()).isZero();
+        });
   }
 
   // ==================== REJECTION TESTS ====================

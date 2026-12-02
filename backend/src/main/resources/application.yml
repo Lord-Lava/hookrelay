@@ -220,11 +220,13 @@ hookrelay:
       # found. A project held back by its start rate shortens the pause to the moment it may start
       # again.
       polling-interval: 250ms
-      # Shortest pause between two claims (remediation step R5.4b, finding F2): a worker that
-      # finishes an attempt ends the pause early, but not before this much time has passed, so the
-      # completions of that time coalesce into one claim of every free worker. Positive and at most
-      # polling-interval; equal to it turns the completion trigger off.
-      min-claim-interval: 25ms
+      # min-claim-interval (deliberately not set here): shortest pause between two claims
+      # (remediation step R5.4b, finding F2). A worker that finishes an attempt ends the pause
+      # early, but not before this much time has passed, so the completions of that time coalesce
+      # into one claim of every free worker. When omitted it defaults to 25 ms, or to
+      # polling-interval when that is shorter, so a shorter polling interval keeps working; an
+      # explicit value must be positive and at most polling-interval (startup fails otherwise),
+      # and equal to it turns the completion trigger off.
       # Delivery worker threads (delivery-worker-N): the most attempts this instance runs at
       # once. The poller claims only as many rows as there are free workers (maximum 1000).
       max-concurrent-claims: 16
