@@ -136,5 +136,21 @@ jobs:
           queries: security-extended
       - name: Compile for CodeQL
         working-directory: backend
-        run: ./gradlew --no-daemon clean classes
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon clean classes 2>&1 | tee "$RUNNER_TEMP/gradle-codeql.log"; then
+              exit 0
+            fi
+            if ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/gradle-codeql.log"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Gradle dependency resolution still received HTTP 429 after $attempt attempts."
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Gradle dependency resolution received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/3)."
+            sleep "$delay"
+          done
       - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
