@@ -25,7 +25,7 @@ real infrastructure, never against mocks of the component under test.
 
 ## Shared infrastructure and isolation
 
-`SharedContainers` starts one `postgres:18.7-alpine` and one `rabbitmq:4.4.0-management` container
+`SharedContainers` starts one `postgres:18.7-alpine` and one `rabbitmq:4.4.1-management` container
 per test JVM, lazily, on first use. The image tags are defined there and nowhere else. The
 containers are not managed by the Testcontainers JUnit extension: do not declare container fields
 in test classes. The Testcontainers Ryuk sidecar removes the containers when the JVM exits.

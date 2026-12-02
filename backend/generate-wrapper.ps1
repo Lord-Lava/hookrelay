@@ -9,7 +9,9 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 }
 
 docker run --rm -v "${BackendDir}:/workspace" -w /workspace $GradleImage `
-    gradle --no-daemon wrapper --gradle-version 9.9.3 --distribution-type bin `
+    gradle --no-daemon wrapper --gradle-version 9.9.3 `
+    --gradle-distribution-url "https://downloads.gradle.org/distributions/gradle-9.9.3-bin.zip" `
+    --distribution-type bin `
     --gradle-distribution-sha256-sum $DistributionSha256
 if ($LASTEXITCODE -ne 0) { throw "Gradle Wrapper generation failed." }
 

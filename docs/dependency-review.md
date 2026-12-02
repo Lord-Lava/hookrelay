@@ -12,8 +12,8 @@ Official migration/release evidence:
 - https://github.com/testcontainers/testcontainers-java/releases/tag/2.0.5
 - https://java.testcontainers.org/modules/databases/postgres/
 - https://java.testcontainers.org/modules/rabbitmq/
-- https://docs.gradle.org/9.9.1/userguide/dependency_locking.html
-- https://docs.gradle.org/9.9.1/userguide/dependency_verification.html
+- https://docs.gradle.org/9.9.3/userguide/dependency_locking.html
+- https://docs.gradle.org/9.9.3/userguide/dependency_verification.html
 
 Build-plugin classpath locking is now enabled in addition to application locking.
 The Docker build copies all three lockfiles and verification metadata. It packages

@@ -71,17 +71,17 @@
     <cve>CVE-2026-54428</cve>
   </suppress>
 
-  <!-- Gradle 9.9.1 (approved baseline, AGENTS.md 2) bundles Kotlin 1.9.10; there is no
+  <!-- Gradle 9.9.3 (approved baseline, AGENTS.md 2) bundles Kotlin 1.9.10; there is no
        independent Kotlin upgrade path without upgrading Gradle. CVE-2026-53914 requires
        build-cache metadata poisoning; builds run in isolated CI with locked dependencies. -->
   <suppress until="2027-02-20">
-    <notes>Build environment only: Kotlin stdlib bundled by Gradle 9.9.1 (the approved baseline). No independent Kotlin upgrade path without a Gradle upgrade. CVE-2026-53914 requires build-cache metadata poisoning; builds run in isolated CI with locked, verified dependencies. Not part of the deployed application. Owner: platform engineering. Review: 2027-02-20.</notes>
+    <notes>Build environment only: Kotlin stdlib bundled by Gradle 9.9.3 (the approved baseline). No independent Kotlin upgrade path without a Gradle upgrade. CVE-2026-53914 requires build-cache metadata poisoning; builds run in isolated CI with locked, verified dependencies. Not part of the deployed application. Owner: platform engineering. Review: 2027-02-20.</notes>
     <sha1>bc5bfc2690338defd5195b05c57562f2194eeb10</sha1>
     <cve>CVE-2026-53914</cve>
     <cve>CVE-2020-29582</cve>
   </suppress>
   <suppress until="2027-02-20">
-    <notes>Build environment only: Kotlin stdlib bundled by Gradle 9.9.1 (the approved baseline). No independent Kotlin upgrade path without a Gradle upgrade. CVE-2026-53914 requires build-cache metadata poisoning; builds run in isolated CI with locked, verified dependencies. Not part of the deployed application. Owner: platform engineering. Review: 2027-02-20.</notes>
+    <notes>Build environment only: Kotlin stdlib bundled by Gradle 9.9.3 (the approved baseline). No independent Kotlin upgrade path without a Gradle upgrade. CVE-2026-53914 requires build-cache metadata poisoning; builds run in isolated CI with locked, verified dependencies. Not part of the deployed application. Owner: platform engineering. Review: 2027-02-20.</notes>
     <sha1>c7510d64a83411a649c76f2778304ddf71d7437b</sha1>
     <cve>CVE-2026-53914</cve>
     <cve>CVE-2020-29582</cve>

@@ -26,7 +26,7 @@ The RabbitMQ dead-letter queue is for broker-level consumer rejection/expiry. Th
 
 ## ADR-007: Runtime and framework baseline
 
-Use Java 25 LTS, Spring Boot 4.1.2, Gradle 9.9.1, PostgreSQL 18.7, and RabbitMQ 4.4.0 (verified 2026-11-13). Compile and run with the same Java major version. Spring Boot's BOM owns the versions of Spring Framework, Jackson, Micrometer, Flyway, pgJDBC, and other managed dependencies. See `docs/stack-versions.md` for current patch-level evidence, build plugins, checksums, and official references. Update deliberately after compatibility review and all checks.
+Use Java 25 LTS, Spring Boot 4.1.2, Gradle 9.9.3, PostgreSQL 18.7, and RabbitMQ 4.4.1 (initial baseline verified 2026-11-13). Compile and run with the same Java major version. Spring Boot's BOM owns the versions of Spring Framework, Jackson, Micrometer, Flyway, pgJDBC, and other managed dependencies. See `docs/stack-versions.md` for current patch-level evidence, build plugins, checksums, and official references. Update deliberately after compatibility review and all checks.
 
 ## ADR-008: Registration DNS policy and transaction boundaries
 

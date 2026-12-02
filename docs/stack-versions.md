@@ -49,7 +49,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 
 - Spring Boot 4.1.2 supports Java 17 through 27 and supports Gradle 8.14+ (8.x line) or Gradle 9.x. Gradle 8.13 is below Spring Boot's supported Gradle 8 minimum.
 - Gradle 9.9.3 supports running on Java 25.
-- Gradle 9.9.x includes fixes for three disclosed Gradle security issues from 9.9.1.
+- Gradle 9.9.1 and later include fixes for three disclosed Gradle security issues.
 - PostgreSQL 18.7 was released on 2026-11-12; the official PostgreSQL 18.7 Alpine image tag is available.
 - RabbitMQ 4.4.1 is the current RabbitMQ 4.4.x patch release.
 - Next.js 16.4.6 is the current stable release at review date; 16.5 canary builds are previews and are not used.

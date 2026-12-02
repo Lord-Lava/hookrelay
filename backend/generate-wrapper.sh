@@ -23,6 +23,7 @@ docker run --rm \
   "$GRADLE_IMAGE" \
   gradle --no-daemon wrapper \
     --gradle-version "$GRADLE_VERSION" \
+    --gradle-distribution-url "https://downloads.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" \
     --distribution-type bin \
     --gradle-distribution-sha256-sum "$DISTRIBUTION_SHA256"
 
