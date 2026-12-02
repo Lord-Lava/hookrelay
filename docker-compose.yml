@@ -48,7 +48,7 @@ services:
     # 7-day message TTL). Policies, not queue arguments: arguments of an existing queue cannot
     # change. Not loaded at boot (load_definitions): RabbitMQ 4.4 then skips creating the default
     # user and virtual host. Remove a policy with: rabbitmqctl clear_policy hookrelay-events
-    image: rabbitmq:4.4.0-management
+    image: rabbitmq:4.4.1-management
     restart: "no"
     entrypoint: ["/bin/sh", "-c"]
     command:

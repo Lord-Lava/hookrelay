@@ -30,7 +30,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.1-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Run the capacity benchmarks
         working-directory: backend

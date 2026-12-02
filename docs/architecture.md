@@ -2288,7 +2288,7 @@ Phase 3 plan had decided a 30-day retention without implementing it.
     them with `rabbitmqctl list_policies` and checks that both queues carry them; the beta host
     applies the same file (R8.3); rollback is `rabbitmqctl clear_policy <name>`. Boot-time
     `load_definitions` (the planned `config/rabbitmq/10-load-definitions.conf`) was tried and
-    rejected: with definitions configured RabbitMQ 4.4.0 logs "Will not seed default virtual host
+    rejected: with definitions configured RabbitMQ 4.4 logs "Will not seed default virtual host
     and user: have definitions to load" and then refuses to boot ("Please create virtual host "/"
     prior to importing definitions"); declaring the vhost would leave `RABBITMQ_DEFAULT_USER`
     uncreated, and the user's password hash cannot be committed.
