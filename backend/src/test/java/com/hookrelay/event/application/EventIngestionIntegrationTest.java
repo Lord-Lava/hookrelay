@@ -576,6 +576,71 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
         .isEqualByComparingTo(new BigDecimal(literal));
   }
 
+  // ==================== RENDERED NUMBER CAP (1 MiB) ====================
+
+  @Test
+  void givenTinyNumbersRenderedBeyondOneMebibyte_whenAccept_thenRefusedAndNothingPersisted() {
+    // Given: 1,048 copies of 1e-999, a 6-byte body each but 1,001 characters each as PostgreSQL
+    // renders them: 1,049,048 characters
+    CreateEventRequest request = numbers(1048, "1e-999");
+
+    // When / Then
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, request, null))
+        .isInstanceOf(PayloadTooLargeException.class)
+        .hasMessage(EventIngestionService.RENDERED_NUMBERS_DETAIL);
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenTinyNumbersRenderedJustUnderOneMebibyte_whenAccept_thenAcceptedAndFannedOut() {
+    // Given: 1,047 copies render to 1,048,047 characters, within 1 MiB; the body is about 7 KB
+    CreateEventRequest request = numbers(1047, "1e-999");
+
+    // When
+    EventIngestionService.AcceptedEvent accepted =
+        eventIngestionService.accept(projectId, request, null);
+
+    // Then: stored, and its frozen body is the short exponent form
+    byte[] body = fanOut(accepted.eventId());
+    assertThat(body.length).isLessThan(10_000);
+    assertThat(new String(body, StandardCharsets.UTF_8)).contains("1E-999,1E-999");
+  }
+
+  @ParameterizedTest(name = "{displayName} [{0}]")
+  @ValueSource(
+      strings = {
+        "1e-999",
+        "1e-7",
+        "1e999",
+        "1.5e300",
+        "-1e999",
+        "-1e-9",
+        "-12.50",
+        "0",
+        "0e5",
+        "0.000",
+        "-0.0",
+        "0.0015",
+        "123.456e-2",
+        "1.50",
+        "7",
+        "-42",
+        "123456789012345678901234567890"
+      })
+  void givenLiteral_whenStored_thenRenderedBytesEqualsPostgresJsonbRendering(String literal) {
+    // Given: PostgreSQL's own jsonb text rendering of the stored number
+    UUID event = eventIngestionService.accept(projectId, amount(literal), null).eventId();
+    String stored = storedPayload(event);
+    String rendered = stored.substring("{\"amount\": ".length(), stored.length() - 1);
+
+    // When
+    long length =
+        EventIngestionService.renderedBytes(objectMapper.readTree(literal).decimalValue());
+
+    // Then
+    assertThat(length).isEqualTo(rendered.length());
+  }
+
   // ==================== ARBITRARY-PRECISION NUMBERS (R5.5) ====================
 
   @Test
@@ -659,10 +724,15 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   /** {@code {"n":[1e999,...]}} with {@code copies} numbers. */
   private CreateEventRequest numbers(int copies) {
+    return numbers(copies, "1e999");
+  }
+
+  /** {@code {"n":[literal,...]}} with {@code copies} numbers. */
+  private CreateEventRequest numbers(int copies, String literal) {
     return new CreateEventRequest(
         "payment.succeeded",
         objectMapper.readTree(
-            "{\"n\":[" + String.join(",", Collections.nCopies(copies, "1e999")) + "]}"));
+            "{\"n\":[" + String.join(",", Collections.nCopies(copies, literal)) + "]}"));
   }
 
   private CreateEventRequest amount(String literal) {

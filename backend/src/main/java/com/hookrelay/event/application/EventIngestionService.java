@@ -50,6 +50,24 @@ public class EventIngestionService {
               rs.getTimestamp("created_at").toInstant(),
               rs.getString("request_fingerprint").trim());
 
+  /**
+   * Most bytes PostgreSQL's {@code jsonb} text rendering may give the numbers of one event's data
+   * (1 MiB; maintainer decision 2026-12-02, a pre-beta contract change like the 1,000-digit rule
+   * under ruling X-16). Ingestion and fan-out read that rendering back, so this bounds their work
+   * also for numbers the frozen body writes short ({@code 1e-999} renders as 1,001 characters but
+   * is delivered as {@code 1E-999}). Never below {@link FanoutBodyCodec#MAX_BODY_BYTES}.
+   */
+  static final long MAX_RENDERED_NUMBER_BYTES = 1_048_576;
+
+  /**
+   * Detail of the 413 for data whose numbers PostgreSQL would render beyond {@link
+   * #MAX_RENDERED_NUMBER_BYTES}.
+   */
+  static final String RENDERED_NUMBERS_DETAIL =
+      "Event data numbers would expand beyond the "
+          + MAX_RENDERED_NUMBER_BYTES
+          + "-byte limit of their stored plain-notation rendering.";
+
   /** Detail of the 413 for data whose frozen fan-out body would exceed its cap. */
   static final String EXPANDED_BODY_DETAIL =
       "Event data would exceed the "
@@ -83,7 +101,8 @@ public class EventIngestionService {
     validateIdempotencyKey(idempotencyKey);
 
     JsonNode canonicalData = canonicalize(request.data());
-    long minimumBodyBytes = requireStorableValues(canonicalData);
+    NumberSizes numbers = new NumberSizes();
+    requireStorableValues(canonicalData, numbers);
     String payloadJson = writeJson(canonicalData);
     if (payloadJson.getBytes(StandardCharsets.UTF_8).length > maxPayloadBytes) {
       throw new PayloadTooLargeException(
@@ -91,13 +110,18 @@ public class EventIngestionService {
     }
 
     String fingerprint = ApiKeyAuthService.sha256(request.eventType() + "\n" + payloadJson);
-    if (minimumBodyBytes > FanoutBodyCodec.MAX_BODY_BYTES) {
-      // The numbers alone would exceed the frozen body's cap: refuse before the INSERT, so
-      // PostgreSQL never renders, and this request never reads back, the expanded payload. An
-      // idempotent replay is still answered from the stored event (it was accepted earlier).
+    String tooLarge =
+        numbers.minimumBodyBytes > FanoutBodyCodec.MAX_BODY_BYTES
+            ? EXPANDED_BODY_DETAIL
+            : numbers.renderedBytes > MAX_RENDERED_NUMBER_BYTES ? RENDERED_NUMBERS_DETAIL : null;
+    if (tooLarge != null) {
+      // The numbers alone would exceed the frozen body's cap, or their stored rendering would
+      // exceed its own cap: refuse before the INSERT, so PostgreSQL never renders, and this
+      // request never reads back, the expanded payload. An idempotent replay is still answered
+      // from the stored event (it was accepted earlier).
       return findExistingIfAny(projectId, idempotencyKey)
           .map(existing -> replayOf(existing, fingerprint))
-          .orElseThrow(() -> new PayloadTooLargeException(EXPANDED_BODY_DETAIL));
+          .orElseThrow(() -> new PayloadTooLargeException(tooLarge));
     }
     UUID eventId = UUID.randomUUID();
     List<InsertedEvent> inserted =
@@ -244,12 +268,11 @@ public class EventIngestionService {
    *       could not even be stored.
    * </ul>
    *
-   * @return a lower bound of the bytes the decimal numbers of {@code node} take in the frozen
-   *     fan-out body ({@link #minimumBodyBytes}), summed in the same walk; O(input), and nothing
-   *     proportional to the expansion is built
+   * <p>In the same walk, O(input) and building nothing proportional to the expansion, every number
+   * adds to {@code sizes}: {@link #minimumBodyBytes} for the decimal numbers, and {@link
+   * #renderedBytes} for every number (integers render as their own digits).
    */
-  private long requireStorableValues(JsonNode node) {
-    long minimumBodyBytes = 0;
+  private void requireStorableValues(JsonNode node, NumberSizes sizes) {
     if (node.isString()) {
       requireNoNullByte(node.asString());
     } else if (node.isBigDecimal()) {
@@ -257,18 +280,43 @@ public class EventIngestionService {
       if (plainDigits(value) > maxNumberDigits) {
         throw new InvalidRequestException(numberDetail);
       }
-      minimumBodyBytes = minimumBodyBytes(value);
+      sizes.minimumBodyBytes += minimumBodyBytes(value);
+      sizes.renderedBytes += renderedBytes(value);
+    } else if (node.isNumber()) {
+      sizes.renderedBytes += renderedBytes(node.decimalValue());
     } else if (node.isObject()) {
       for (Map.Entry<String, JsonNode> property : node.properties()) {
         requireNoNullByte(property.getKey());
-        minimumBodyBytes += requireStorableValues(property.getValue());
+        requireStorableValues(property.getValue(), sizes);
       }
     } else if (node.isArray()) {
       for (JsonNode element : node) {
-        minimumBodyBytes += requireStorableValues(element);
+        requireStorableValues(element, sizes);
       }
     }
-    return minimumBodyBytes;
+  }
+
+  /** The two per-event sums {@link #requireStorableValues} collects. */
+  private static final class NumberSizes {
+    private long minimumBodyBytes;
+    private long renderedBytes;
+  }
+
+  /**
+   * The length of PostgreSQL's {@code jsonb} text rendering of {@code value}, from precision and
+   * scale only: {@code numeric} keeps the display scale {@code max(0, scale)} and prints plain
+   * notation, so the length is the sign, the integer digits (at least the one {@code 0}; an
+   * exponent's zeros included) and, with a positive display scale, the decimal point and that many
+   * fraction digits. Zero has no sign ({@code -0.0} renders as {@code 0.0}).
+   */
+  static long renderedBytes(BigDecimal value) {
+    boolean zero = value.signum() == 0;
+    long sign = value.signum() < 0 ? 1 : 0;
+    long precision = value.precision();
+    long scale = value.scale();
+    long displayScale = Math.max(0, scale);
+    long integerDigits = zero ? 1 : Math.max(1, precision - scale);
+    return sign + integerDigits + (displayScale > 0 ? 1 + displayScale : 0);
   }
 
   /**
@@ -288,8 +336,7 @@ public class EventIngestionService {
     long precision = value.precision();
     long scale = value.scale();
     long displayScale = Math.max(0, scale);
-    long integerDigits = zero ? 1 : Math.max(1, precision - scale);
-    long plain = sign + integerDigits + (displayScale > 0 ? 1 + displayScale : 0);
+    long plain = renderedBytes(value);
     long adjustedExponent = zero ? -displayScale : precision - 1 - scale;
     if (adjustedExponent >= -6) {
       return plain;
