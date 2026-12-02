@@ -152,6 +152,66 @@ class CollectResultsTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertFalse(self.out().exists())
 
+    def test_ingest_runs_keep_the_declared_metric_and_jvm_runs_keep_value(self):
+        ingest = {'benchmark': 'ingest', 'metric': 'achievedRate', 'unit': 'responses/s',
+                  'median': 99.5, 'environment': {**ENVIRONMENT, 'python': '3.13'},
+                  'runs': [{'index': 0, 'warmup': True, 'achievedRate': 10.0},
+                           {'index': 1, 'warmup': False, 'achievedRate': 99.5,
+                            'acceptedRate': 60.0, 'statusHistogram': {'202': 60, '429': 40}},
+                           {'index': 2, 'warmup': False, 'achievedRate': 99.7,
+                            'acceptedRate': 99.7}]}
+        self.write('ingest.json', ingest)
+        self.write('outbox-drain-10k.json', DRAIN)
+
+        status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
+                               '--out', str(self.out()))
+
+        self.assertEqual(status, 0)
+        scenarios = json.loads(self.out().read_text(encoding='utf-8'))['scenarios']
+        self.assertEqual(scenarios['ingest']['measuredRuns'],
+                         [{'acceptedRate': 60.0, 'achievedRate': 99.5},
+                          {'acceptedRate': 99.7, 'achievedRate': 99.7}])
+        drain_runs = scenarios['outbox-drain-10k']['measuredRuns']
+        self.assertEqual([run['value'] for run in drain_runs], [4.0, 4.1, 4.3])
+        self.assertTrue(all('drainSeconds' not in run for run in drain_runs))
+
+    def test_raw_samples_of_the_full_artifact_stay_out_of_the_summary(self):
+        drain = json.loads(json.dumps(DRAIN))
+        for run in drain['runs']:
+            run['rawSamples'] = [1.5, 2.5, 3.5]
+        self.write('outbox-drain-10k.json', drain)
+
+        status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
+                               '--out', str(self.out()), '--full-out', str(self.out('full.json')))
+
+        self.assertEqual(status, 0)
+        self.assertNotIn('rawSamples', self.out().read_text(encoding='utf-8'))
+        full = json.loads(self.out('full.json').read_text(encoding='utf-8'))
+        self.assertEqual(full['results']['outbox-drain-10k']['runs'][1]['rawSamples'],
+                         [1.5, 2.5, 3.5])
+
+    def test_same_sha_with_conflicting_tracked_changes_keeps_both_states(self):
+        clean = {**DRAIN, 'benchmark': 'a-clean'}
+        dirty = {**DRAIN, 'benchmark': 'b-dirty', 'environment': {
+            **ENVIRONMENT, 'commit': {'sha': 'a' * 40,
+                                      'trackedChanges': 'uncommitted changes present'}}}
+        other = {**DRAIN, 'benchmark': 'c-other', 'environment': {
+            **ENVIRONMENT, 'commit': {'sha': 'c' * 40, 'trackedChanges': 'none'}}}
+        self.write('a-clean.json', clean)
+        self.write('b-dirty.json', dirty)
+        self.write('c-other.json', other)
+
+        status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
+                               '--out', str(self.out()))
+
+        self.assertEqual(status, 0)
+        summary = json.loads(self.out().read_text(encoding='utf-8'))
+        self.assertEqual(summary['commits'], [
+            {'sha': 'a' * 40, 'trackedChanges': 'conflicting',
+             'trackedChangesByScenario': {'a-clean': 'none',
+                                          'b-dirty': 'uncommitted changes present'}},
+            {'sha': 'c' * 40, 'trackedChanges': 'none'}])
+
     def test_render_puts_short_values_on_one_line_and_stays_valid_json(self):
         value = {'short': [1, 2, 3], 'long': ['x' * 80, 'y' * 80]}
 

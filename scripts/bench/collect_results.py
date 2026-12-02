@@ -109,8 +109,7 @@ def summarise(full, label=None):
         'format': 'summary (full per-benchmark files: the nightly job artifact)',
         'label': label or full.get('label'),
         'collectedAt': full.get('collectedAt'),
-        'commits': [{'sha': sha, 'trackedChanges': tracked}
-                    for sha, tracked in sorted(commit_states(environments).items())],
+        'commits': commit_states(results),
         'machine': machine(environments),
         'targetsStatus': TARGETS_STATUS,
     }
@@ -123,12 +122,30 @@ def summarise(full, label=None):
     return summary
 
 
-def commit_states(environments):
-    states = {}
-    for environment in environments:
+def commit_states(results):
+    """One entry per measured commit SHA with its tracked-changes state, sorted by SHA.
+
+    When the results of one SHA disagree (a clean and a dirty tree measured under the same commit),
+    the entry says `conflicting` and keeps every scenario's own state, so neither measurement is
+    described as the other.
+    """
+    by_sha = {}
+    for name, report in sorted(results.items()):
+        environment = report.get('environment')
+        if not isinstance(environment, dict):
+            continue
         commit = environment.get('commit', {})
-        states.setdefault(commit.get('sha', 'unavailable'), commit.get('trackedChanges', 'unknown'))
-    return states
+        by_sha.setdefault(commit.get('sha', 'unavailable'), {})[name] = \
+            commit.get('trackedChanges', 'unknown')
+    entries = []
+    for sha, scenarios in sorted(by_sha.items()):
+        states = set(scenarios.values())
+        if len(states) == 1:
+            entries.append({'sha': sha, 'trackedChanges': states.pop()})
+        else:
+            entries.append({'sha': sha, 'trackedChanges': 'conflicting',
+                            'trackedChangesByScenario': scenarios})
+    return entries
 
 
 def machine(environments):
@@ -187,7 +204,7 @@ def scenario(report):
         summary['min'] = spread.get('min')
         summary['max'] = spread.get('max')
     measured = [run for run in report['runs'] if isinstance(run, dict) and not run.get('warmup')]
-    summary['measuredRuns'] = [run_details(run) for run in measured]
+    summary['measuredRuns'] = [run_details(run, report.get('metric')) for run in measured]
     if isinstance(report.get('floor'), dict):
         summary['floor'] = {key: report['floor'].get(key)
                             for key in ('description', 'comparison', 'limit', 'observed', 'met')}
@@ -199,8 +216,12 @@ def scenario(report):
     return summary
 
 
-def run_details(run):
+def run_details(run, metric=None):
+    """A measured run's key details. A run without `value` (ingest_load.py's runs) keeps the field
+    its report names as `metric` (for B3 `achievedRate`), the run's primary result."""
     details = {key: run[key] for key in RUN_FIELDS if key in run}
+    if 'value' not in run and isinstance(metric, str) and metric in run:
+        details[metric] = run[metric]
     if isinstance(run.get('fairness'), dict):
         details['fairness'] = {key: run['fairness'][key] for key in FAIRNESS_FIELDS
                                if key in run['fairness']}
