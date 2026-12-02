@@ -1,0 +1,78 @@
+# Database outage and connection-pool exhaustion
+
+First-response runbook for a PostgreSQL that is lost, slow or out of connections (remediation step
+R6.3 stub; R8.6 completes the procedure). One runbook covers pool exhaustion and a lost database
+because the symptoms overlap.
+
+## Trigger
+
+- `HookRelayDbPoolPending`: threads have waited for a pooled connection for 5 minutes.
+- `HookRelayDbPoolTimeouts`: a connection request timed out (`DB_CONNECTION_TIMEOUT_MS`, default
+  2,000 ms); the request was answered 503 with `Retry-After`.
+- `HookRelayApiKeyUsageWriteFailing`: the sampled `api_keys.last_used_at` write has failed for
+  15 minutes (the table is not writable; authentication still works).
+- Symptoms: readiness (`/actuator/health/readiness` on port 9090) answers 503 with `db` `DOWN`;
+  `HookRelayApi5xxRatio`; fan-out paused.
+
+## Severity
+
+Critical for timeouts or readiness 503: no event can be accepted, and every background loop fails.
+Warning for pending threads or failing usage writes.
+
+## Diagnosis
+
+```promql
+hikaricp_connections_active
+hikaricp_connections_pending
+hikaricp_connections_max
+increase(hikaricp_connections_timeout_total[15m])
+sum by (outcome) (rate(hookrelay_auth_requests_total[5m]))
+increase(hookrelay_auth_last_used_write_failures_total[1h])
+```
+
+From inside the Compose network:
+
+```shell
+docker compose ps postgres
+docker compose exec -T postgres pg_isready -U hookrelay -d hookrelay
+docker compose exec -T postgres wget -q -O - http://backend:9090/actuator/health/readiness
+docker compose logs --since 30m --tail 200 postgres
+```
+
+Connections, long transactions and locks:
+
+```sql
+SELECT state, wait_event_type, count(*) FROM pg_stat_activity WHERE datname = 'hookrelay' GROUP BY state, wait_event_type ORDER BY count(*) DESC;
+SELECT pid, now() - xact_start AS transaction_age, state, wait_event_type, left(query, 80) AS query FROM pg_stat_activity WHERE datname = 'hookrelay' AND xact_start IS NOT NULL ORDER BY xact_start LIMIT 10;
+SELECT relation::regclass AS relation, mode, granted, count(*) FROM pg_locks WHERE relation IS NOT NULL GROUP BY relation, mode, granted ORDER BY count(*) DESC LIMIT 20;
+SELECT setting AS max_connections FROM pg_settings WHERE name = 'max_connections';
+```
+
+## Actions
+
+1. PostgreSQL down: start it (`docker compose up -d postgres`); the backend reconnects on its own,
+   readiness returns to 200 and the fan-out consumer resumes.
+2. A long transaction or lock holder outside HookRelay (a manual session): end that session with
+   `SELECT pg_cancel_backend(12345);` for the pid found above, then `pg_terminate_backend` if it does
+   not stop. Never terminate HookRelay's own sessions blindly; restart the instance instead.
+3. Pool exhausted by load: the budget is fixed by `DB_POOL_MAX_SIZE` (default 24) and validated at
+   startup (docs/PHASE_3_DELIVERY_ENGINE.md section 8). Add an instance only if PostgreSQL's
+   `max_connections` has room for another pool.
+4. Disk full on the database: follow [disk-full.md](disk-full.md).
+
+Procedure completed by R8.6 (failover, restore: [restore-from-backup.md](restore-from-backup.md)).
+
+## Verification
+
+- `hikaricp_connections_pending` is 0, the timeout counter stops increasing and the alerts resolve.
+- Readiness answers 200 and `hookrelay_events_ingested_total{outcome="created"}` increases.
+
+## Rollback
+
+Restarts need no rollback. A changed pool size is reverted to the previous value with a restart.
+Procedure completed by R8.6.
+
+## Escalation
+
+Escalate to the HookRelay maintainer immediately when PostgreSQL does not start, when data
+corruption is suspected, or when a restore may be needed. The paging route is defined by R8.6.

@@ -1,0 +1,356 @@
+# promtool unit tests of deploy/alerts/hookrelay.rules.yml (remediation step R6.3).
+# Run: promtool test rules deploy/alerts/tests/hookrelay.rules.test.yml (pinned Prometheus image,
+# see .github/workflows/verify.yml). Test names follow givenX_whenY_thenZ.
+rule_files:
+  - ../hookrelay.rules.yml
+evaluation_interval: 15s
+tests:
+  - name: givenBackendTargetDownForThreeMinutes_whenEvaluated_thenHookRelayTargetDownFires
+    interval: 15s
+    input_series:
+      - series: 'up{instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HookRelayTargetDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: HookRelayTargetDown
+        exp_alerts:
+          - exp_labels:
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              severity: "critical"
+            exp_annotations:
+              summary: "HookRelay backend scrape target is down"
+              description: "Prometheus has not scraped the backend management port (backend:9090) for 2 minutes. The instance is down or restarting, or its management listener is unreachable."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/backend-down.md"
+  - name: givenBrokerConnectedZeroForThreeMinutes_whenEvaluated_thenHookRelayBrokerDisconnectedFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_broker_connected{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HookRelayBrokerDisconnected
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              severity: "critical"
+            exp_annotations:
+              summary: "HookRelay backend has no RabbitMQ connection"
+              description: "The backend has had no open RabbitMQ connection for 2 minutes. Ingestion still commits events to the PostgreSQL outbox, but nothing is published or fanned out until the broker is back."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-outage.md"
+  - name: givenOutboxOldestAgeAboveNineHundredSeconds_whenEvaluated_thenCriticalFiresAndWarningFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_outbox_oldest_unpublished_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '1000+15x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HookRelayOutboxBacklogAgeCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Outbox rows wait longer than 15 minutes to be published"
+              description: "The oldest unpublished outbox row is older than 900 seconds and has been for 5 minutes. Webhook delivery of accepted events is delayed by at least that long."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md"
+      - eval_time: 6m
+        alertname: HookRelayOutboxBacklogAgeWarning
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Outbox rows wait longer than 2 minutes to be published"
+              description: "The oldest unpublished outbox row is older than 120 seconds (about 100 publisher poll intervals) and has been for 5 minutes. Accepted events are durable but not yet published."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md"
+  - name: givenDispatchLagAboveThreeHundredSeconds_whenEvaluated_thenCriticalFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_delivery_due_oldest_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '400+15x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Due deliveries wait longer than 5 minutes"
+              description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md"
+      - eval_time: 6m
+        alertname: HookRelayDispatchLagWarning
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Due deliveries wait longer than 1 minute"
+              description: "The oldest due delivery of an enabled endpoint has been due for more than 60 seconds, for 5 minutes. Dispatch is behind or stalled."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md"
+  - name: givenWorkerRejectionIncrease_whenEvaluated_thenCriticalFiresImmediately
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_dispatcher_rejections_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="WORKER_SATURATED"}'
+        values: '0 0 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: HookRelayWorkerRejection
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: HookRelayWorkerRejection
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              reason: "WORKER_SATURATED"
+              severity: "critical"
+            exp_annotations:
+              summary: "The delivery worker pool refused a claim"
+              description: "The dispatcher handed back a claim the worker pool refused (WORKER_SATURATED). The dispatcher reserves workers before claiming, so this is an invariant breach."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md"
+  - name: givenHikariTimeoutIncrease_whenEvaluated_thenCriticalFires
+    interval: 15s
+    input_series:
+      - series: 'hikaricp_connections_timeout_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", pool="HikariPool-1"}'
+        values: '0 0 0 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HookRelayDbPoolTimeouts
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              pool: "HikariPool-1"
+              severity: "critical"
+            exp_annotations:
+              summary: "Database connection requests time out"
+              description: "A request for a pooled PostgreSQL connection timed out in the last 5 minutes. Requests answer 503 and background work fails until connections are available."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md"
+  - name: givenLoopNotYetTickedAfterStartup_whenEvaluated_thenSchedulerLoopStalledDoesNotFire
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_scheduler_loop_last_success_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", loop="dispatch"}'
+        values: '0x60'
+      - series: 'process_start_time_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '500x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HookRelaySchedulerLoopStalled
+        exp_alerts: []
+  - name: givenLoopStalledAfterStartup_whenEvaluated_thenHookRelaySchedulerLoopStalledFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_scheduler_loop_last_success_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", loop="dispatch"}'
+        values: '0x60'
+      - series: 'process_start_time_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '500x60'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HookRelaySchedulerLoopStalled
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              loop: "dispatch"
+              severity: "critical"
+            exp_annotations:
+              summary: "A scheduled loop has not completed a tick for 2 minutes"
+              description: "The loop named by the loop label has not finished a tick without failure for more than 120 seconds on an instance that has been up longer than that. Every loop ticks at least every 5 seconds."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md"
+  - name: givenFanoutRejectionIncrease_whenEvaluated_thenHookRelayFanoutRejectedFiresWithReason
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_fanout_rejections_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="CONTENTION_EXHAUSTED"}'
+        values: '0 0 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HookRelayFanoutRejected
+        exp_alerts:
+          - exp_labels:
+              reason: "CONTENTION_EXHAUSTED"
+              severity: "warning"
+            exp_annotations:
+              summary: "The fan-out consumer rejected notifications"
+              description: "Fan-out rejected at least one notification in the last 15 minutes (reason label). Each rejection is recorded in fanout_rejections and the message goes to the broker DLQ."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md"
+  - name: givenFinishAttemptFenced_whenEvaluated_thenHookRelayDeliveryResultFencedFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_delivery_fenced_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", operation="finish_attempt"}'
+        values: '0 0 0 1 1 1 1 1'
+      - series: 'hookrelay_delivery_fenced_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", operation="start_attempt"}'
+        values: '0 0 0 5 5 5 5 5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HookRelayDeliveryResultFenced
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "A delivery attempt result was refused by fencing"
+              description: "In the last 15 minutes an attempt finished after its lease was lost. The remote call may have succeeded and the delivery will be sent again (at-least-once)."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md"
+  - name: givenHealthySeries_whenEvaluated_thenNoAlertFires
+    interval: 15s
+    input_series:
+      - series: 'up{instance="backend:9090", job="hookrelay-backend"}'
+        values: '1x120'
+      - series: 'hookrelay_broker_connected{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '1x120'
+      - series: 'hookrelay_outbox_oldest_unpublished_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x120'
+      - series: 'hookrelay_outbox_publish_failures_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="send_failed"}'
+        values: '0x120'
+      - series: 'hookrelay_outbox_published_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0+10x120'
+      - series: 'hookrelay_fanout_paused{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x120'
+      - series: 'hookrelay_fanout_rejections_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="MALFORMED"}'
+        values: '0x120'
+      - series: 'hookrelay_fanout_messages_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="created"}'
+        values: '0+10x120'
+      - series: 'hookrelay_fanout_messages_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="rejection_record_failure"}'
+        values: '0x120'
+      - series: 'rabbitmq_detailed_queue_messages_ready{instance="rabbitmq:15692", job="rabbitmq", queue="hookrelay.events.ingested.dlq", vhost="/"}'
+        values: '0x120'
+      - series: 'hookrelay_delivery_due_oldest_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '5x120'
+      - series: 'hookrelay_scheduler_loop_last_success_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", loop="dispatch"}'
+        values: '0+15x120'
+      - series: 'hookrelay_metrics_sampler_last_success_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0+15x120'
+      - series: 'process_start_time_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x120'
+      - series: 'hookrelay_delivery_leases_recovered_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x120'
+      - series: 'hookrelay_delivery_fenced_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", operation="finish_attempt"}'
+        values: '0x120'
+      - series: 'executor_active_threads{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", name="delivery-worker"}'
+        values: '4x120'
+      - series: 'executor_pool_max_threads{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", name="delivery-worker"}'
+        values: '16x120'
+      - series: 'hookrelay_dispatcher_rejections_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="WORKER_SATURATED"}'
+        values: '0x120'
+      - series: 'hookrelay_delivery_attempt_duration_seconds_bucket{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", le="0.25", outcome="SUCCEEDED"}'
+        values: '0+10x120'
+      - series: 'hookrelay_delivery_attempt_duration_seconds_bucket{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", le="1.0", outcome="SUCCEEDED"}'
+        values: '0+10x120'
+      - series: 'hookrelay_delivery_attempt_duration_seconds_bucket{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", le="+Inf", outcome="SUCCEEDED"}'
+        values: '0+10x120'
+      - series: 'hookrelay_delivery_terminal_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="none", status="DELIVERED"}'
+        values: '0+10x120'
+      - series: 'hookrelay_delivery_terminal_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", reason="HTTP_4XX", status="DEAD_LETTERED"}'
+        values: '0+1x120'
+      - series: 'hookrelay_delivery_dead_lettered_oldest_age_seconds{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '3600x120'
+      - series: 'hikaricp_connections_pending{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", pool="HikariPool-1"}'
+        values: '0x120'
+      - series: 'hikaricp_connections_timeout_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", pool="HikariPool-1"}'
+        values: '0x120'
+      - series: 'hookrelay_auth_last_used_write_failures_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x120'
+      - series: 'http_server_requests_seconds_count{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", method="POST", outcome="SUCCESS", status="202", uri="/v1/events"}'
+        values: '0+10x120'
+      - series: 'http_server_requests_seconds_count{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/events"}'
+        values: '0x120'
+      - series: 'logback_events_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", level="error"}'
+        values: '0x120'
+      - series: 'hookrelay_auth_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="unauthenticated"}'
+        values: '0+1x120'
+      - series: 'jvm_memory_used_bytes{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", area="heap", id="G1 Old Gen"}'
+        values: '100000000x120'
+      - series: 'jvm_memory_used_bytes{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", area="heap", id="G1 Eden Space"}'
+        values: '50000000x120'
+      - series: 'jvm_memory_max_bytes{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", area="heap", id="G1 Old Gen"}'
+        values: '1000000000x120'
+      - series: 'jvm_memory_max_bytes{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", area="heap", id="G1 Eden Space"}'
+        values: '-1x120'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: HookRelayTargetDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayBrokerDisconnected
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayOutboxBacklogAgeWarning
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayOutboxBacklogAgeCritical
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayOutboxPublishFailureRatio
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayFanoutPaused
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayFanoutRejected
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayFanoutRejectionRecordFailure
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayBrokerDlqNotEmpty
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayDispatchLagWarning
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayDispatchLagCritical
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelaySchedulerLoopStalled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayMetricsSamplerFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayLeaseExpiryStorm
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayDeliveryResultFenced
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayWorkerSaturated
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayWorkerRejection
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayAttemptLatencyP95High
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayDeadLetterRatio
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayDeadLetterAge
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayDbPoolPending
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayDbPoolTimeouts
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayApiKeyUsageWriteFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayApi5xxRatio
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayErrorLogRate
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayAuthFailureSpike
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayJvmHeapHigh
+        exp_alerts: []

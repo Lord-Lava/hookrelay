@@ -1,0 +1,63 @@
+# JVM resources
+
+First-response runbook for heap, garbage collection, thread and file-descriptor pressure of the
+backend (remediation step R6.3 stub; R8.6 completes the procedure).
+
+## Trigger
+
+- `HookRelayJvmHeapHigh`: more than 90 % of the maximum heap in use for 10 minutes.
+- Symptoms: long GC pauses, an exit through `-XX:+ExitOnOutOfMemoryError` (the container restarts),
+  `HookRelayTargetDown` after an out-of-memory exit.
+
+## Severity
+
+Warning. An out-of-memory exit restarts the instance; in-flight claims are recovered after their
+lease, so deliveries are delayed and may be sent twice, not lost.
+
+## Diagnosis
+
+```promql
+sum by (instance) (jvm_memory_used_bytes{area="heap"}) / sum by (instance) (jvm_memory_max_bytes{area="heap"} > 0)
+max by (instance, gc) (jvm_gc_pause_seconds_max)
+sum by (instance) (rate(jvm_gc_pause_seconds_sum[5m]))
+jvm_threads_live_threads
+process_files_open_files / process_files_max_files
+process_cpu_usage
+```
+
+The heap maximum is 75 % of the container's memory limit (`-XX:MaxRAMPercentage=75.0` in the
+image).
+
+```shell
+docker stats --no-stream
+docker compose logs --since 1h backend | grep -E "OutOfMemoryError|Terminating due to java.lang.OutOfMemoryError" | tail -5
+```
+
+```sql
+SELECT count(*) FROM deliveries WHERE status = 'IN_PROGRESS';
+```
+
+## Actions
+
+1. Raise the container's memory limit (the heap follows it), then restart the instance.
+2. Heap grows with in-flight work: compare with the worker and pool panels; lower concurrency
+   instead of raising memory without limit ([worker-saturation.md](worker-saturation.md)).
+3. File descriptors near the limit: check the webhook HTTP pool and Tomcat connection counts before
+   raising `ulimit`.
+
+Procedure completed by R8.6 (heap dump procedure and its handling as sensitive data).
+
+## Verification
+
+- Heap use stays under 90 % after the next full GC and the alert resolves; no restarts in
+  `changes(process_start_time_seconds[1h])`.
+
+## Rollback
+
+Restore the previous memory limit and restart. Procedure completed by R8.6.
+
+## Escalation
+
+Escalate to the HookRelay maintainer when heap use grows steadily without load growth (a possible
+leak) or when instances restart for memory more than once a day. The paging route is defined by
+R8.6.
