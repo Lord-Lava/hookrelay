@@ -11,11 +11,7 @@ recorded results.
 > (section 2): the GitHub-hosted `ubuntu-24.04` runner of the nightly `bench` job. Only the
 > lenient **floors** gate automation.
 >
-> **Every result recorded so far is non-reference.** They were measured on the implementer's
-> laptop (section 4). They show that the procedure works, where the structural limits are and what
-> R5.4b changed; they are not evidence of production capacity, and no host sizing may be derived
-> from them. The first reference result is the first nightly `bench` run after the Phase 5 changes
-> reach `main`.
+> **Reference results (B1, B2, B4) are recorded for `main` at `80496c8`** (section 4.0, nightly run `46956926980`); every target on the `bench` suite is met on the reference environment. The earlier laptop recordings (sections 4.1 and 4.2) are non-reference: they show that the procedure works, where the structural limits are and what R5.4b changed, and no host sizing may be derived from them. B3 and B5 have non-reference laptop measurements only.
 
 ## 1. What is measured
 
@@ -239,9 +235,30 @@ The release process records one summary per release candidate from the reference
 (labelled `reference: ...`, taken from the nightly artifact); other recordings are labelled
 `non-reference` with the machine. Results are not recorded per pull request.
 
-## 4. Results (non-reference)
+## 4. Results
 
-All recordings so far were made on the same laptop. **Environment.** Apple M4 Pro, 14 cores, 48
+### 4.0 Reference results (`main` @ `80496c8`, nightly run `46956926980`)
+
+Recorded in [`results/2026-12-02-80496c8.json`](results/2026-12-02-80496c8.json) from the manual
+`workflow_dispatch` run of `.github/workflows/nightly.yml` on `main` (`80496c8`, `trackedChanges:
+none`). **Environment.** GitHub-hosted `ubuntu-24.04` runner (Ubuntu `24.04.5 LTS`, Linux `7.0.0-1018-aws`,
+Intel Xeon 6975P-C, 4 cores, `15.3` GiB; Docker `28.0.4`); Eclipse Temurin JDK `25.0.5+8`, `-Xmx2g`;
+PostgreSQL `postgres:18.7-alpine` and RabbitMQ `rabbitmq:4.4.1-management`.
+
+| Benchmark (median of three runs) | Result (`80496c8`) | Spread | Floor / target status |
+|---|---|---|---|
+| B1 10,000 rows, production cadence | **4.122 s (2,426 msg/s)** | 1.1 % | Floor (`<= 60 s`) and target (`>= 500 msg/s`, `<= 20 s`) met |
+| B1 100,000 rows, production cadence | **50.757 s (1,970 msg/s)** | 0.8 % | Target (`<= 200 s`) met |
+| B1 10,000 rows, back to back, batch 25 / 100 / 500 | 1.126 / 0.648 / 0.499 s | 10.9 / 1.1 / 2.8 % | 8,881 / 15,432 / 20,040 msg/s (capability) |
+| B1 100,000 rows, back to back | 12.049 s (8,299 msg/s) | 6.2 % | capability baseline |
+| B2 claim at 300,000 due rows, custom / generic plan | **0.802 / 0.788 ms** | 7.9 / 6.6 % | Floor (`no Sort`, `no Seq Scan`, `0 temp blocks`) and target (`<= 2 ms`) met |
+| B4 10,000 deliveries, one engine | **195.89 deliveries/s** | 3.8 % | Floor (`>= 50/s`) and target (`>= 180/s`, `90 %` of 200/s ceiling) met; `0` fairness violations |
+| B4 isolation, other tenants' p99 claim-to-attempt | **250.951 ms** | 12.8 % | Pooled p50 `26.7 ms`; floor (`<= 2 s`) and target (`<= 1 s`) met |
+| B4 two engines, 4,000 deliveries | **327.595 deliveries/s** | 1.8 % | Target (`>= 200/s`) met |
+
+### Non-reference laptop recordings
+
+All recordings in 4.1 and 4.2 were made on the same laptop. **Environment.** Apple M4 Pro, 14 cores, 48
 GiB, macOS 27.2.1; Docker Desktop 29.9.3 whose VM gives the containers 14 CPUs and 7.7 GiB;
 PostgreSQL `postgres:18.7-alpine` and RabbitMQ `rabbitmq:4.4.0-management`. B1, B2 and B4 ran in
 Gradle's test JVM (Homebrew OpenJDK 25.0.2, `-Xmx2g`); the loopback TLS receiver of B4 runs in that
@@ -330,11 +347,11 @@ run after the Phase 5 changes reach `main`.
 
 | Path | Floor | Target | Status | Approval owner | Non-reference measurement (R5.4b, after) | Assessment |
 |---|---|---|---|---|---|---|
-| B1 outbox drain, 10,000 rows, one instance | <= 60 s (>= 167 msg/s) | >= 500 msg/s (<= 20 s); 100,000 rows <= 200 s | APPROVED | HookRelay maintainer (engineering), product sign-off | 4.15 s, 2,410 msg/s; 100,000 rows in 51.8 s | Floor and targets met on the laptop (they were missed by construction before F1) |
-| B2 claim at 300,000 due rows | no Sort or Seq Scan, 0 temp blocks | execution p50 <= 2 ms | APPROVED | HookRelay maintainer (engineering) | 0.47 ms custom, 0.46 ms generic | Floor and target met |
-| B3 ingest, 1 KiB, one instance | >= 100 events/s with p99 <= 250 ms and 0 `5xx` | >= 200 events/s with p99 <= 100 ms | APPROVED | HookRelay maintainer (engineering), product sign-off | not measured again (R5.4: 200/s at p99 4 ms) | Floor and target met for HTTP in R5.4; the outbox now drains about 2,400 rows/s on one instance (B1), so the R5.4 outbox limit of about 480 events/s no longer applies |
-| B4 dispatch, 1,000 endpoints, 20 ms receiver | >= 50 deliveries/s | one engine >= 90 % of the admission ceiling `projects x rate-per-project-per-second` (180 deliveries/s for B4); two engines >= 200 deliveries/s | APPROVED | HookRelay maintainer (engineering), product sign-off | one engine 188.3 deliveries/s (94 % of 200/s); two engines 363.2 deliveries/s | Floor and targets met on the laptop. The one-engine target is stated against the ceiling because no dispatcher can exceed it (section 8) |
-| B4 isolation, one endpoint sleeping 10 s | other tenants' p99 claim-to-attempt <= 2 s | <= 1 s | APPROVED | HookRelay maintainer (engineering) | 58.8 ms | Floor and target met |
+| B1 outbox drain, 10,000 rows, one instance | <= 60 s (>= 167 msg/s) | >= 500 msg/s (<= 20 s); 100,000 rows <= 200 s | APPROVED | HookRelay maintainer (engineering), product sign-off | 4.15 s, 2,410 msg/s; 100,000 rows in 51.8 s | Reference (`80496c8`): **4.122 s (2,426 msg/s)** and **50.757 s** for 100,000 rows. Floor and targets met |
+| B2 claim at 300,000 due rows | no Sort or Seq Scan, 0 temp blocks | execution p50 <= 2 ms | APPROVED | HookRelay maintainer (engineering) | 0.47 ms custom, 0.46 ms generic | Reference (`80496c8`): **0.802 ms** custom, **0.788 ms** generic. Floor and target met |
+| B3 ingest, 1 KiB, one instance | >= 100 events/s with p99 <= 250 ms and 0 `5xx` | >= 200 events/s with p99 <= 100 ms | APPROVED | HookRelay maintainer (engineering), product sign-off | not measured again (R5.4: 200/s at p99 4 ms) | Floor and target met on laptop in R5.4; the outbox drains ~2,426 rows/s on one instance in B1 (`80496c8`). Compose ingest stays a manual check |
+| B4 dispatch, 1,000 endpoints, 20 ms receiver | >= 50 deliveries/s | one engine >= 90 % of the admission ceiling `projects x rate-per-project-per-second` (180 deliveries/s for B4); two engines >= 200 deliveries/s | APPROVED | HookRelay maintainer (engineering), product sign-off | one engine 188.3 deliveries/s (94 % of 200/s); two engines 363.2 deliveries/s | Reference (`80496c8`): **195.89 deliveries/s** one engine (`98 %` of 200/s ceiling), **327.595 deliveries/s** two engines. Floor and targets met |
+| B4 isolation, one endpoint sleeping 10 s | other tenants' p99 claim-to-attempt <= 2 s | <= 1 s | APPROVED | HookRelay maintainer (engineering) | 58.8 ms | Reference (`80496c8`): **250.951 ms** p99. Floor and target met |
 | B5 recovery, 3 h outage at 50 events/s (540,000 rows) | drains within 60 min | <= 20 min | APPROVED | HookRelay maintainer (engineering), product sign-off | drill extrapolation: at most 10.0 min (gross drain >= 946/s), plus at most the 60 s publish backoff of the oldest rows; R5.4b before: 22.9 min | Floor and target met on the laptop by extrapolation (missed before F1); accepted as Phase 5 evidence by the maintainer. The full 3-hour drill is part of the staging game day (R9.2) |
 
 The approval also covers the defaults earlier steps asked R5.4 to measure (section 7). The master
@@ -437,8 +454,9 @@ on one instance against Testcontainers RabbitMQ.
   rate.
 - `docker build backend` cannot run on the implementer's machine; the images under test were
   built from host-built jars with the same runtime stage. CI builds the real Dockerfile.
-- No reference result exists yet; the targets are therefore not yet verified on the reference
-  environment.
+- Reference results cover the automated `bench` scenarios (B1, B2 and B4 at `main` `80496c8`,
+  nightly run `46956926980`); B3 and B5 remain manual Compose measurements on a single laptop because
+  the nightly job does not stand up a Compose stack.
 
 ## 10. Rollback
 
