@@ -17,9 +17,9 @@ Verified against official release and compatibility sources on **2026-11-13**. S
 
 - Java: Eclipse Temurin 25.0.5+8 (LTS)
 - Spring Boot: 4.1.2 (latest stable; Boot 4.2.0-RC2 is a preview and is not used)
-- Gradle: 9.9.1 (latest stable on review date; Gradle 8.13 is not supported by Boot 4.1.2)
+- Gradle: 9.9.3 (latest 9.9.x patch; Gradle 8.13 is not supported by Boot 4.1.2)
 - PostgreSQL: 18.7
-- RabbitMQ: 4.4.0
+- RabbitMQ: 4.4.1
 - Next.js: 16.4.6 planned; frontend scaffold not yet created
 - Node.js: 26.13.0 LTS planned for the frontend
 
@@ -27,9 +27,9 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 
 ## Included in this starter
 
-- Java 25 / Spring Boot 4.1.2 backend built with Gradle Kotlin DSL 9.9.1
+- Java 25 / Spring Boot 4.1.2 backend built with Gradle Kotlin DSL 9.9.3
 - PostgreSQL 18.7 with Flyway migrations
-- RabbitMQ 4.4.0 with durable exchange, ingestion queue, and broker-level dead-letter queue
+- RabbitMQ 4.4.1 with durable exchange, ingestion queue, and broker-level dead-letter queue
 - Project-scoped API key authentication (`X-Api-Key`)
 - `POST /v1/events` with payload validation and idempotency
 - Endpoint management: create/list/get/update/enable/disable, event-type subscriptions, and one-time signing-secret creation/rotation (`POST /v1/endpoints`, `GET /v1/endpoints`, `GET|PATCH|DELETE /v1/endpoints/{id}`, `POST /v1/endpoints/{id}/{enable|disable|rotate-secret}`, `PUT|DELETE /v1/endpoints/{id}/subscriptions/{eventType}`)
@@ -56,7 +56,7 @@ Fan-out is disabled by default. See [Step 2 rollout and verification](docs/PHASE
 
 ## Generate the Gradle Wrapper (one time)
 
-Do not run `gradle` from your PATH. A machine may have Gradle 8.13 or another version installed; that is not the project build version. The committed `gradle-wrapper.properties` pins Gradle 9.9.1 and its distribution checksum.
+Do not run `gradle` from your PATH. A machine may have Gradle 8.13 or another version installed; that is not the project build version. The committed `gradle-wrapper.properties` pins Gradle 9.9.3 and its distribution checksum.
 
 Linux/macOS (from repository root):
 
@@ -70,9 +70,9 @@ Windows PowerShell (from repository root):
 .\backend\generate-wrapper.ps1
 ```
 
-The script uses the official `gradle:9.9.1-jdk25` image, generates the Wrapper launchers/JAR, and verifies the Wrapper JAR SHA-256. Commit these generated files (`backend/gradlew`, `backend/gradlew.bat`, and `backend/gradle/wrapper/gradle-wrapper.jar`).
+The script uses the official `gradle:9.9.3-jdk25` image, generates the Wrapper launchers/JAR, and verifies the Wrapper JAR SHA-256. Commit these generated files (`backend/gradlew`, `backend/gradlew.bat`, and `backend/gradle/wrapper/gradle-wrapper.jar`).
 
-The Wrapper launchers/JAR are not included in this source archive because the artifact-generation environment did not have Gradle or Docker installed. The exact Wrapper properties and a checksum-verifying bootstrap script are included. Generate the Wrapper before building the Docker image. The previous archive omitted the Wrapper launcher/JAR, so invoking `gradle` directly could pick up a machine-wide Gradle 8.13 installation. This revision pins Gradle 9.9.1 and makes the Docker build invoke the repository Wrapper from a JDK-only image; after generating and committing the Wrapper files, it cannot silently select a different system Gradle version.
+The Wrapper launchers/JAR are not included in this source archive because the artifact-generation environment did not have Gradle or Docker installed. The exact Wrapper properties and a checksum-verifying bootstrap script are included. Generate the Wrapper before building the Docker image. The previous archive omitted the Wrapper launcher/JAR, so invoking `gradle` directly could pick up a machine-wide Gradle 8.13 installation. This revision pins Gradle 9.9.3 and makes the Docker build invoke the repository Wrapper from a JDK-only image; after generating and committing the Wrapper files, it cannot silently select a different system Gradle version.
 
 ## Build and test
 
@@ -80,7 +80,7 @@ After generating and committing the Wrapper:
 
 ```bash
 cd backend
-./gradlew --version        # must report Gradle 9.9.1
+./gradlew --version        # must report Gradle 9.9.3
 ./gradlew spotlessApply    # format the existing source tree once before the first check
 ./gradlew clean check bootJar
 ./gradlew securityAudit    # NVD_API_KEY is read by the Dependency-Check configuration

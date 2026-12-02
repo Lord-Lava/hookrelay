@@ -57,7 +57,7 @@ def main():
                     'environment': {'POSTGRES_DB': 'hookrelay', 'POSTGRES_USER': 'hookrelay', 'POSTGRES_PASSWORD': password},
                     'healthcheck': {'test': ['CMD-SHELL', 'pg_isready -U hookrelay -d hookrelay'], 'interval': '2s', 'timeout': '3s', 'retries': 30}},
                 'rabbitmq': {
-                    'image': 'rabbitmq:4.4.0-management',
+                    'image': 'rabbitmq:4.4.1-management',
                     'environment': {'RABBITMQ_DEFAULT_USER': 'hookrelay', 'RABBITMQ_DEFAULT_PASS': password},
                     'healthcheck': {'test': ['CMD', 'rabbitmq-diagnostics', '-q', 'ping'], 'interval': '5s', 'timeout': '5s', 'retries': 30}},
                 'backend': {

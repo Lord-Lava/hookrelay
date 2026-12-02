@@ -33,7 +33,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.1-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Build, test and generate SBOM
         working-directory: backend
@@ -129,7 +129,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25.0.5+8'
-      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: java-kotlin
           build-mode: manual
@@ -153,4 +153,4 @@ jobs:
             echo "Gradle dependency resolution received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/3)."
             sleep "$delay"
           done
-      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
