@@ -233,7 +233,7 @@ Rules:
 - A number whose plain notation has more than 1,000 digits (for example `1e1000`, `1e-1001`) returns `400`: fan-out could not read it back, and beyond 131,072 integer or 16,383 fraction digits PostgreSQL could not store it.
 - Strings and object keys anywhere in `data` must not contain a NUL character (`\u0000`); such a request returns `400`.
 - Idempotency is scoped to a project. Replaying a key with a different request fingerprint returns `409`. The fingerprint covers the event type and the canonical form of `data` (keys sorted, numbers as described under [Numbers in event data](#numbers-in-event-data)), so a retry must resend the same numeric literals.
-- An `Idempotency-Key` is honoured for 30 days after the event was first accepted, the event retention period (`hookrelay.retention.event-retention`). Once the retention job has deleted the event, the key is free: the same request is accepted as a new event with `Idempotent-Replayed: false`. See [Data retention](#data-retention-and-broker-bounds).
+- An `Idempotency-Key` is honoured for at least 30 days after the event was first accepted, the event retention period (`hookrelay.retention.event-retention`). It becomes reusable only once the retention job has deleted the event (the job is disabled by default, and a later run or a block reason can keep the event longer); until then the same request replays the original event. Once the event is deleted, the key is free: the same request is accepted as a new event with `Idempotent-Replayed: false`. See [Data retention](#data-retention-and-broker-bounds).
 - The endpoint persists the event and an outbox message in one database transaction.
 
 Response (`202 Accepted`):

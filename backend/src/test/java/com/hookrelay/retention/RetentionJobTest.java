@@ -116,6 +116,28 @@ class RetentionJobTest {
     assertThat(run.deletedFrom(RetentionTable.EVENTS)).isEqualTo(99);
   }
 
+  @Test
+  void givenShortSelectionTruncatedByDeliveryBudget_whenRunOnce_thenEventRuleContinues() {
+    // Given: the first event batch selected 49 events but its delivery budget took only 25; the
+    // second takes the other 24 without truncation
+    RetentionJob job = job(500, 100);
+    when(store.purgePublishedOutbox(OUTBOX_AGE, 500))
+        .thenReturn(full(RetentionTable.OUTBOX_MESSAGES, 0));
+    when(store.purgeEvents(EVENT_RETENTION, AUDIT_AGE, 500))
+        .thenReturn(
+            new BatchResult(49, Map.of(RetentionTable.EVENTS, 25), 0, true),
+            new BatchResult(24, Map.of(RetentionTable.EVENTS, 24), 0, false));
+    stubEmpty(500);
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then: a truncated batch does not end the rule; the untruncated short one does
+    assertThat(run.batches()).containsEntry(RetentionRule.EVENTS, 2);
+    assertThat(run.deletedFrom(RetentionTable.EVENTS)).isEqualTo(49);
+    verify(store, times(2)).purgeEvents(EVENT_RETENTION, AUDIT_AGE, 500);
+  }
+
   // ==================== FAILURE ISOLATION TESTS ====================
 
   @Test

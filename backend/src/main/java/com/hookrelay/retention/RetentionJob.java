@@ -149,8 +149,9 @@ public class RetentionJob {
   }
 
   /**
-   * Runs batches of one rule until a batch selected fewer than {@code limit} rows, {@code
-   * max-batches-per-run} batches ran or the thread is interrupted (shutdown).
+   * Runs batches of one rule until a batch selected fewer than {@code limit} rows and its delivery
+   * budget did not truncate the selection, {@code max-batches-per-run} batches ran or the thread is
+   * interrupted (shutdown).
    */
   private void rule(
       Tally tally, RetentionRule rule, int limit, IntFunction<BatchResult> purgeBatch) {
@@ -161,13 +162,16 @@ public class RetentionJob {
         batches++;
         result.deleted().forEach(tally::addDeleted);
         if (result.raceBlocked() > 0) {
-          // Counted by the blocked sample below; seen here only if a delivery reopened under lock.
+          // Counted by the blocked sample below; seen here only if a delivery reopened or a replay
+          // committed between the selection and the lock.
           log.warn(
-              "Retention rule {} kept {} selected events that had an active delivery under lock",
+              "Retention rule {} kept {} selected events that had an active delivery or a young"
+                  + " replay audit under lock",
               rule.code(),
               result.raceBlocked());
         }
-        if (result.selected() < limit) {
+        // A short selection ends the rule, unless the delivery budget left selected events over.
+        if (result.selected() < limit && !result.budgetTruncated()) {
           break;
         }
       }

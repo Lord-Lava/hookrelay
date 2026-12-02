@@ -16,9 +16,9 @@ info:
     Acceptance is durable and asynchronous, with at-least-once publishing. Idempotency
     keys are project-scoped; identical logical requests replay the original event and
     conflicting reuse returns 409; replay idempotency keys are scoped to the delivery instead.
-    An event Idempotency-Key is honoured for 30 days after the event was first accepted (the
-    event retention period); once the retention job has deleted the event, the same key is
-    accepted as a new event.
+    An event Idempotency-Key is honoured for at least 30 days after the event was first accepted
+    (the event retention period); it becomes reusable only once the retention job has deleted
+    the event, after which the same key is accepted as a new event.
     Replays have their own quota (default 10 per 60 seconds per project) on top of the
     request quota. Limits can be changed by deployment configuration.
     Admission is default-deny: every path except GET and HEAD on /actuator/health,
@@ -44,8 +44,8 @@ paths:
           name: Idempotency-Key
           required: false
           description: >-
-            Project-scoped key that makes the request idempotent. Honoured for 30 days after the
-            first acceptance: within that window a repeat with the same event type and data returns
+            Project-scoped key that makes the request idempotent. Honoured for at least 30 days
+            after the first acceptance: within that window a repeat with the same event type and data returns
             the original event with Idempotent-Replayed true, and different content returns 409.
             Data is compared in canonical form (keys sorted, each float as its arbitrary-precision
             decimal), so 1.10 and 1.1 are different content: resend the same numeric literals.

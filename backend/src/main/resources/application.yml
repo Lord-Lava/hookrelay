@@ -140,7 +140,7 @@ hookrelay:
     # Events older than this are deleted with their deliveries, cycles, attempts, fan-out body and
     # outbox row, unless a delivery is still active, the outbox row is unpublished, fan-out is not
     # proven or a replay-audit row is younger than audit-age. At least 30d (the cycle-deadline
-    # cap). The ingestion Idempotency-Key is honoured for this long.
+    # cap). The ingestion Idempotency-Key is honoured at least this long (until the event is purged).
     event-retention: 30d
     # PUBLISHED outbox rows older than this are deleted once their event has a fan-out (D-10). At
     # least 1h.

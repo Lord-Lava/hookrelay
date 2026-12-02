@@ -1,6 +1,7 @@
 package com.hookrelay.retention;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -20,6 +21,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -274,6 +279,137 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(second.deletedFrom(RetentionTable.EVENTS)).isEqualTo(1);
     assertThat(second.deletedFrom(RetentionTable.DELIVERY_REPLAY_AUDIT_EVENTS)).isEqualTo(1);
     assertThat(second.blockedBy(BlockedReason.YOUNG_REPLAY_AUDIT)).isZero();
+  }
+
+  @Test
+  void
+      givenReplayCommittedAfterSelectionAndBeforeDeliveryLock_whenPurgeEvents_thenEventAndYoungAuditKept()
+          throws Exception {
+    // Given: a 31-day-old event with only terminal deliveries and no replay audit, so the
+    // candidate query selects it; a second session (the replay) holds one delivery FOR UPDATE
+    SeededEvent replayed =
+        fixtures.event(
+            project,
+            liveEndpoint,
+            days(31),
+            Outbox.PUBLISHED,
+            true,
+            List.of("DEAD_LETTERED", "DELIVERED"));
+    UUID delivery = replayed.deliveries().getFirst();
+    UUID audit = UUID.randomUUID();
+    BatchResult result;
+    try (Connection replay = source.getConnection();
+        ExecutorService purge = Executors.newSingleThreadExecutor()) {
+      replay.setAutoCommit(false);
+      try (PreparedStatement lock =
+          replay.prepareStatement(
+              "SELECT id FROM deliveries WHERE project_id = ? AND id = ? FOR UPDATE")) {
+        lock.setObject(1, project);
+        lock.setObject(2, delivery);
+        try (ResultSet locked = lock.executeQuery()) {
+          assertThat(locked.next()).isTrue();
+        }
+      }
+      Future<BatchResult> batch =
+          purge.submit(() -> store.purgeEvents(EVENT_RETENTION, AUDIT_AGE, 500));
+      // The purge has selected the event and now waits for the delivery lock (2 s lock timeout)
+      await()
+          .atMost(Duration.ofSeconds(2))
+          .pollInterval(Duration.ofMillis(20))
+          .until(() ->
+              jdbc.queryForObject(
+                      """
+                      SELECT count(*) FROM pg_stat_activity
+                      WHERE datname = current_database() AND wait_event_type = 'Lock'
+                        AND query LIKE '%FOR UPDATE OF d%'
+                      """,
+                      Integer.class)
+                  == 1);
+
+      // When: the replay commits its cycle and audit row, its delivery terminal again (as after
+      // horizon expiry), between the purge's selection and its delivery lock
+      try (PreparedStatement cycle =
+              replay.prepareStatement(
+                  """
+                  INSERT INTO delivery_cycles(project_id,delivery_id,cycle_number,started_at,
+                    deadline,policy_version,max_attempts,terminal_status,terminal_at,replay_key,
+                    replay_fingerprint,actor_api_key_id,reason)
+                  VALUES (?,?,1,now(),now() + interval '1 hour','v2',8,'DEAD_LETTERED',now(),'late-replay',?,?,
+                    'manual-replay')
+                  """);
+          PreparedStatement auditRow =
+              replay.prepareStatement(
+                  """
+                  INSERT INTO delivery_replay_audit_events(id,project_id,delivery_id,
+                    previous_cycle_number,new_cycle_number,actor_api_key_id,replay_fingerprint,
+                    action,created_at)
+                  VALUES (?,?,?,0,1,?,?,'REPLAYED',now())
+                  """)) {
+        cycle.setObject(1, project);
+        cycle.setObject(2, delivery);
+        cycle.setString(3, "c".repeat(64));
+        cycle.setObject(4, apiKey);
+        cycle.executeUpdate();
+        auditRow.setObject(1, audit);
+        auditRow.setObject(2, project);
+        auditRow.setObject(3, delivery);
+        auditRow.setObject(4, apiKey);
+        auditRow.setString(5, "c".repeat(64));
+        auditRow.executeUpdate();
+      }
+      replay.commit();
+      result = batch.get(10, TimeUnit.SECONDS);
+    }
+
+    // Then: the re-check under the lock sees the young audit row and keeps event and audit
+    assertThat(result.selected()).isEqualTo(1);
+    assertThat(result.raceBlocked()).isEqualTo(1);
+    assertThat(result.deleted()).isEmpty();
+    assertIntact(replayed);
+    assertThat(fixtures.exists("delivery_replay_audit_events", "id", audit)).isTrue();
+  }
+
+  @Test
+  void givenFractionalAuditAge_whenPurgeReplayAudits_thenAuditYoungerThanTheAgeKept() {
+    // Given: an audit-age of 1.5 s and a replay-audit row 1.1 s old (whole seconds would cut at 1
+    // s)
+    SeededEvent event =
+        fixtures.event(
+            project, liveEndpoint, days(1), Outbox.PUBLISHED, true, List.of("DEAD_LETTERED"));
+    UUID audit =
+        fixtures.replayAudit(
+            project, event.deliveries().getFirst(), apiKey, Duration.ofMillis(1100));
+
+    // When
+    BatchResult result = store.purgeReplayAuditEvents(Duration.ofMillis(1500), 500);
+
+    // Then: the row is not deleted before its configured age
+    assertThat(result.selected()).isZero();
+    assertThat(fixtures.exists("delivery_replay_audit_events", "id", audit)).isTrue();
+  }
+
+  @Test
+  void givenDeliveryBudgetTruncatesAShortSelection_whenRunOnce_thenRuleContinuesWithinTheRun() {
+    // Given: batches of 10 rows and five eligible events of three terminal deliveries each, so a
+    // batch selects all five (fewer than its limit of 10) but its delivery budget admits only three
+    for (int index = 0; index < 5; index++) {
+      fixtures.event(
+          project,
+          liveEndpoint,
+          days(31),
+          Outbox.PUBLISHED,
+          true,
+          List.of("DELIVERED", "DEAD_LETTERED", "CANCELLED"));
+    }
+    RetentionJob bounded = new RetentionJob(store, properties(10, 5), registry);
+
+    // When
+    RetentionRun run = bounded.runOnce();
+
+    // Then: the truncated batch did not end the rule; one run purged all five events
+    assertThat(run.deletedFrom(RetentionTable.EVENTS)).isEqualTo(5);
+    assertThat(run.batches()).containsEntry(RetentionRule.EVENTS, 2);
+    assertThat(oldEventCount()).isZero();
   }
 
   // ==================== SOFT-DELETE RULE TESTS ====================

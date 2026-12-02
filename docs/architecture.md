@@ -2198,7 +2198,8 @@ Phase 3 plan had decided a 30-day retention without implementing it.
    transaction with `SET LOCAL lock_timeout = '2s'` and `statement_timeout = '10s'` (and a 30 s
    transaction timeout as backstop). The selection is `ORDER BY <age column> LIMIT :batch FOR
    UPDATE SKIP LOCKED` through the rule's index, so two instances take disjoint batches and never
-   wait for each other's selections. A rule repeats while a batch came back full, at most
+   wait for each other's selections. A rule repeats while a batch came back full, or while R2's
+   delivery budget (below) left selected events for a later batch (CodeRabbit PR #32 M15), at most
    `max-batches-per-run` (100) batches per rule and run, and stops when the thread is interrupted
    (shutdown). R2 takes at most 50 events per transaction and only as many as keep the batch at
    about `batch-size` deliveries (one event at least; an event has at most 1,000 deliveries).
@@ -2207,7 +2208,14 @@ Phase 3 plan had decided a 30-day retention without implementing it.
    R3.3 addendum of ADR-017).
 3. **Explicit deletes in foreign-key order; cascades are a backstop.** R2 locks the deliveries of
    the selected events in id order (`FOR UPDATE`, bounded by the lock timeout) before touching their
-   attempts and cycles, the canonical order of ADR-017, and re-checks their status under the lock;
+   attempts and cycles, the canonical order of ADR-017, and re-checks under the lock both their
+   status and, in a new statement (so on a snapshot taken after the lock), whether any of them has
+   a replay-audit row younger than `audit-age`: an event with either is kept and counted as
+   race-blocked. The selection checked young audits on its own, earlier snapshot; a replay that
+   committed after it, whose delivery horizon expiry then made terminal again before the lock,
+   would otherwise pass the status re-check and lose its audit row with the event (ruling X-14,
+   CodeRabbit PR #32 X4). A replay that commits later waits for the delivery lock and then finds the
+   delivery gone. The re-check probes each locked delivery through an audit index (plan-tested);
    then it deletes `delivery_replay_audit_events`, `delivery_attempts`, `delivery_cycles`,
    `deliveries` (each restricted to terminal deliveries), `event_fanouts`, the PUBLISHED
    `outbox_messages` row and `events`, all keyed by the selected `(project_id, event_id)` pairs. If
@@ -2266,12 +2274,17 @@ Phase 3 plan had decided a 30-day retention without implementing it.
    shorter than `DeliveryStore.EVENT_RETENTION`, the cap of every cycle deadline, so no event with
    a deadline still ahead is deleted), `outbox-published-age >= 1 h`, `deleted-row-age >= 7 d`,
    `audit-age > 0`, `1 <= batch-size <= 1000`, `1 <= max-batches-per-run <= 1000`, positive
-   `interval`. `spring.task.scheduling.pool.size` is 5 (ADR-017 amendment); with the job enabled,
+   `interval`. The SQL cutoffs use whole seconds, rounded up: a fractional age such as `1500ms`
+   keeps rows up to a second longer instead of deleting them, or treating an audit as old, before
+   the configured age (CodeRabbit PR #32 M14). `spring.task.scheduling.pool.size` is 5 (ADR-017 amendment); with the job enabled,
    startup fails when the pool is below the loops the instance runs.
 9. **Idempotency window.** Deleting an event frees `uq_events_project_idempotency`. The published
-   contract (README, OpenAPI `Idempotency-Key`): an ingestion key is honoured for 30 days after
-   first acceptance; afterwards the same request is a new event (`202`, `Idempotent-Replayed:
-   false`). Protection beyond the retention period would need a tombstone ledger (not built).
+   contract (README, OpenAPI `Idempotency-Key`): an ingestion key is honoured for at least 30 days
+   after first acceptance, and becomes reusable only once the retention job has purged the event.
+   The job is disabled by default, runs every `interval`, and keeps an event a block reason holds,
+   so the event can outlive 30 days; until it is purged the same request still replays the
+   original event (or returns `409` for different content). After the purge the same request is a
+   new event (`202`, `Idempotent-Replayed: false`). (CodeRabbit PR #32 M4.) Protection beyond the retention period would need a tombstone ledger (not built).
 10. **Subscription cap.** `hookrelay.endpoints.max-subscriptions-per-endpoint` (default 100,
     1 to 1000) is checked in `EndpointSubscriptionService.createOrUpdateSubscription` after the
     endpoint row lock (`FOR UPDATE`, which every subscription create and delete of the endpoint

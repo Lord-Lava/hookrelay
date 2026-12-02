@@ -8,7 +8,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * Retention job settings ({@code hookrelay.retention.*}; ADR-021 addendum, ADR-013 amendment). A
  * null value takes the default shown; an invalid value or an unknown key under the prefix fails
  * startup, also when the job is disabled. Every age was approved by the maintainer as proposed on
- * 2026-12-02; a backup (R8.5) must exist before the job runs anywhere with customer data.
+ * 2026-12-02; a backup (R8.5) must exist before the job runs anywhere with customer data. The ages
+ * are applied in whole seconds, rounded up, so a fractional age never deletes a row early.
  *
  * @param enabled whether the job runs (default {@code false}); read by the job bean's condition,
  *     bound here so the key is validated with the others

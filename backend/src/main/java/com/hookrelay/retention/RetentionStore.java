@@ -203,6 +203,30 @@ public class RetentionStore {
       FOR UPDATE OF d
       """;
 
+  /**
+   * Rule R2, step 3: of the selected events, those with a delivery whose replay-audit row is
+   * younger than the audit age, read after step 2 locked their deliveries (ruling X-14). The
+   * candidate query checked this on its own snapshot; a replay that committed after that snapshot
+   * and whose delivery horizon expiry made terminal again before the lock passes step 2. This
+   * statement takes a new snapshot after the lock, so it sees every replay committed before the
+   * lock, and a later replay waits for the delivery lock and then finds the delivery deleted. Each
+   * delivery is probed through an audit index on {@code (project_id, delivery_id, ...)} ({@code
+   * OFFSET 0} keeps the test from being hashed, as in {@link #EVENT_BLOCK_REASON}). Placeholders:
+   * projects, events, audit age in seconds.
+   */
+  private static final String FIND_EVENTS_WITH_YOUNG_REPLAY_AUDIT =
+      """
+      SELECT DISTINCT d.project_id, d.event_id
+      FROM deliveries d
+      JOIN unnest(?::uuid[], ?::uuid[]) AS x(project_id, event_id)
+        ON d.project_id = x.project_id AND d.event_id = x.event_id
+      WHERE EXISTS (
+          SELECT 1 FROM delivery_replay_audit_events a
+          WHERE a.project_id = d.project_id AND a.delivery_id = d.id
+            AND a.created_at > statement_timestamp() - (? * interval '1 second')
+          OFFSET 0)
+      """;
+
   private static final String DELETE_EVENT_REPLAY_AUDITS =
       """
       DELETE FROM delivery_replay_audit_events a
@@ -402,6 +426,11 @@ public class RetentionStore {
     return EVENT_CANDIDATES;
   }
 
+  /** Rule R2's under-lock replay-audit re-check exactly as it is issued (for the plan test). */
+  static String youngReplayAuditRecheckStatement() {
+    return FIND_EVENTS_WITH_YOUNG_REPLAY_AUDIT;
+  }
+
   /** Rule R4's selection exactly as it is issued (for the plan test). */
   static String endpointCandidateStatement() {
     return ENDPOINT_CANDIDATES;
@@ -433,9 +462,14 @@ public class RetentionStore {
    * the batch at {@code batch} deliveries (one event is always taken: an event has at most 1,000
    * deliveries, the fan-out cap).
    *
+   * <p>After the deliveries are locked, the selected events are checked again for an active
+   * delivery and for a replay-audit row younger than {@code auditAge}; either keeps the event.
+   *
    * @return {@link BatchResult#selected()} counts the events selected; {@link
-   *     BatchResult#raceBlocked()} the selected events that had gained an active delivery by the
-   *     time their deliveries were locked and are kept
+   *     BatchResult#raceBlocked()} the selected events that had gained an active delivery or a
+   *     young replay-audit row by the time their deliveries were locked and are kept; {@link
+   *     BatchResult#budgetTruncated()} whether the delivery budget left selected events for a later
+   *     batch
    */
   public BatchResult purgeEvents(Duration retention, Duration auditAge, int batch) {
     checkBatch(batch);
@@ -456,9 +490,10 @@ public class RetentionStore {
         return BatchResult.empty();
       }
       List<EventCandidate> doomed = withinDeliveryBudget(candidates, batch);
-      Set<RowKey> active = lockDeliveriesAndFindActive(doomed);
+      Set<RowKey> kept = lockDeliveriesAndFindActive(doomed);
+      kept.addAll(findEventsWithYoungReplayAudit(doomed, auditAge));
       List<EventCandidate> deletable =
-          doomed.stream().filter(event -> !active.contains(event.key())).toList();
+          doomed.stream().filter(event -> !kept.contains(event.key())).toList();
       Map<RetentionTable, Integer> deleted = new EnumMap<>(RetentionTable.class);
       if (!deletable.isEmpty()) {
         SqlArrayValue projects = uuids(deletable.stream().map(EventCandidate::projectId));
@@ -478,7 +513,8 @@ public class RetentionStore {
             RetentionTable.OUTBOX_MESSAGES, jdbc.update(DELETE_EVENT_OUTBOX, projects, events));
         deleted.put(RetentionTable.EVENTS, jdbc.update(DELETE_EVENTS, projects, events));
       }
-      return new BatchResult(candidates.size(), deleted, active.size());
+      return new BatchResult(
+          candidates.size(), deleted, kept.size(), doomed.size() < candidates.size());
     });
   }
 
@@ -627,12 +663,35 @@ public class RetentionStore {
     return active;
   }
 
+  /**
+   * The events of {@code events} with a replay-audit row younger than {@code auditAge}, read under
+   * the delivery locks {@link #lockDeliveriesAndFindActive} took in this transaction.
+   */
+  private Set<RowKey> findEventsWithYoungReplayAudit(
+      List<EventCandidate> events, Duration auditAge) {
+    return new HashSet<>(
+        jdbc.query(
+            FIND_EVENTS_WITH_YOUNG_REPLAY_AUDIT,
+            (rs, row) ->
+                new RowKey(
+                    rs.getObject("project_id", UUID.class), rs.getObject("event_id", UUID.class)),
+            uuids(events.stream().map(EventCandidate::projectId)),
+            uuids(events.stream().map(EventCandidate::id)),
+            seconds(auditAge)));
+  }
+
   private static SqlArrayValue uuids(Stream<UUID> values) {
     return new SqlArrayValue("uuid", values.toArray());
   }
 
-  private static long seconds(Duration age) {
-    return age.toSeconds();
+  /**
+   * {@code age} in whole seconds for the SQL cutoffs, rounded up: a fractional age (for example
+   * {@code 1500ms}) keeps rows up to a second longer rather than deleting them, or treating an
+   * audit as old, before the configured age. Whole-second ages are unchanged.
+   */
+  static long seconds(Duration age) {
+    long whole = age.toSeconds();
+    return age.toNanosPart() == 0 ? whole : whole + 1;
   }
 
   private static void checkBatch(int batch) {
@@ -648,12 +707,24 @@ public class RetentionStore {
    * @param selected rows (for the event and endpoint rules: events and endpoints) the selection
    *     returned; a batch with fewer than its limit was the last one
    * @param deleted rows deleted per table
-   * @param raceBlocked selected events kept because they had an active delivery under the lock
+   * @param raceBlocked selected events kept because they had an active delivery or a young
+   *     replay-audit row under the lock
+   * @param budgetTruncated whether the event rule's delivery budget left some selected events to a
+   *     later batch, so a short selection does not mean the rule is done
    */
-  public record BatchResult(int selected, Map<RetentionTable, Integer> deleted, int raceBlocked) {
+  public record BatchResult(
+      int selected,
+      Map<RetentionTable, Integer> deleted,
+      int raceBlocked,
+      boolean budgetTruncated) {
 
     public BatchResult {
       deleted = Map.copyOf(deleted);
+    }
+
+    /** A batch whose selection was not truncated by a delivery budget. */
+    public BatchResult(int selected, Map<RetentionTable, Integer> deleted, int raceBlocked) {
+      this(selected, deleted, raceBlocked, false);
     }
 
     static BatchResult empty() {

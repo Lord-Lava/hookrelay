@@ -253,6 +253,42 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   @ParameterizedTest(name = "plan_cache_mode={0}")
   @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void givenSelectedEvents_whenExplainYoungReplayAuditRecheck_thenPerDeliveryAuditIndexProbes(
+      String planCacheMode) throws SQLException, IOException {
+    // Given: a full batch of 50 selected events, the oldest ones, which carry young replay audits
+    List<String> events =
+        jdbc.queryForList(
+            "SELECT id::text FROM events WHERE project_id = ? AND event_type = 'plan.created'"
+                + " ORDER BY created_at LIMIT 50",
+            String.class,
+            project);
+    String eventArray = "'{" + String.join(",", events) + "}'";
+    String projectArray =
+        "'{" + String.join(",", events.stream().map(e -> project.toString()).toList()) + "}'";
+
+    // When: rule R2's re-check under the delivery locks, with the default audit age
+    JsonNode explain =
+        explain(
+            "events-replay-audit-recheck-" + planCacheMode,
+            planCacheMode,
+            RetentionStore.youngReplayAuditRecheckStatement(),
+            "uuid[], uuid[], bigint",
+            projectArray + ", " + eventArray + ", 7776000");
+
+    // Then: all 50 found; deliveries probed per event and audit rows per delivery through an
+    // index on (project_id, delivery_id, ...), nothing scanned or hashed whole
+    List<JsonNode> nodes = nodes(explain);
+    assertThat(explain.path("Plan").path("Actual Rows").asDouble()).isEqualTo(50.0);
+    assertThat(nodes).anyMatch(n -> isIndexScan(n, "deliveries_event_id_endpoint_id_key"));
+    assertThat(nodes)
+        .filteredOn(n -> n.path("Relation Name").asString().equals("delivery_replay_audit_events"))
+        .isNotEmpty()
+        .allSatisfy(n -> assertThat(n.path("Node Type").asString()).startsWith("Index"));
+    assertNoWholeTableWork(nodes);
+  }
+
+  @ParameterizedTest(name = "plan_cache_mode={0}")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
   void givenDeletedEndpoints_whenExplainEndpointCandidates_thenDeletedIndexAndDeliveryProbes(
       String planCacheMode) throws SQLException, IOException {
     // When: rule R4 with the default age and a batch of 500
