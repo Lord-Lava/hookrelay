@@ -110,8 +110,9 @@ terminals of B5 too) sources that file, so all of them use the same credentials;
 not inherit exported variables or shell functions from another one.
 
 ```bash
-# Once, in the first shell: generate the credentials and the helper
-(umask 077 && {
+# Once, in the first shell: generate the credentials and the helper in an exclusive 0600 file
+BENCH_ENV="$(mktemp "${TMPDIR:-/tmp}/hookrelay-bench.env.XXXXXX")"
+{
   printf "export SIGNING_ENCRYPTION_KEY='%s'\n" "$(openssl rand -base64 32)"
   printf "export POSTGRES_PASSWORD='%s'\n" "$(openssl rand -hex 24)"
   printf "export RABBITMQ_DEFAULT_PASS='%s'\n" "$(openssl rand -hex 24)"
@@ -119,10 +120,12 @@ not inherit exported variables or shell functions from another one.
   printf '%s\n' 'bench_compose() {' \
     '  docker compose -p hookrelay-bench -f docker-compose.yml -f scripts/bench/compose.bench.yml "$@"' \
     '}'
-} > "${TMPDIR:-/tmp}/hookrelay-bench.env")
+} > "$BENCH_ENV"
+printf 'Credentials file: %s\n' "$BENCH_ENV"
 
-# In this shell and in every other one that drives the stack, from the repository root
-. "${TMPDIR:-/tmp}/hookrelay-bench.env"
+# In this shell and in every other one that drives the stack (after setting
+# BENCH_ENV=<path printed above> in each new shell), from the repository root
+. "$BENCH_ENV"
 
 # Once: start the stack
 bench_compose up -d --build --wait
@@ -160,7 +163,7 @@ bench_compose exec -T postgres psql -U hookrelay -d hookrelay -v ON_ERROR_STOP=1
 bench_compose exec -T postgres psql -U hookrelay -d hookrelay -v ON_ERROR_STOP=1 -At \
   -f - < scripts/bench/sql/explain_claim.sql
 bench_compose down --volumes
-rm -f "${TMPDIR:-/tmp}/hookrelay-bench.env"
+rm -f "$BENCH_ENV"
 ```
 
 ### B5: broker-outage recovery drill
@@ -172,8 +175,8 @@ stack's file, so it has `bench_compose` and the stack's credentials (the generat
 key from `HOOKRELAY_DEV_API_KEY`; Compose needs the passwords and the signing key).
 
 ```bash
-# Every terminal, first
-. "${TMPDIR:-/tmp}/hookrelay-bench.env"
+# Every terminal, first (in other shells, set BENCH_ENV=<path printed by mktemp above>)
+. "$BENCH_ENV"
 
 # Terminal 1
 python3 scripts/bench/ingest_load.py --base http://127.0.0.1:8080 \
