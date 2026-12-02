@@ -2779,3 +2779,40 @@ empty afterwards, the fencing WARN), `FanoutIntegrationTest` (the listener's MDC
 each message), `OutboxPublisherTest`, `SsrfSafeWebhookTransportTest`, `LogContextTest`, and
 `scripts/verify-compose.py` (the `X-Request-Id` of the 202, the readiness components on 9090 and
 plain-text lines under the local profile).
+
+### Amendment: dashboards, alert rules, the Compose observability profile and runbooks (remediation step R6.3, 2026-12-02)
+
+Addresses the operational part of audit finding M-01 and the missing runbooks of audit section H
+(decision D-11, ruling X-17).
+
+**Decision.** An opt-in Compose profile `observability` runs Prometheus v3.16.0, Alertmanager
+v0.35.1 and Grafana 13.3.2, each pinned by tag and digest, on the existing `hookrelay` network:
+Prometheus scrapes `backend:9090` and `rabbitmq:15692`, and its ports (9091 for Prometheus, 9093,
+3000) are published on loopback only, so the management port stays private. Alert rules live in
+Git (`deploy/alerts/hookrelay.rules.yml`, 27 rules, each with a `severity` label and a
+`runbook_url` annotation) and are unit-tested with `promtool test rules`; provisioning and the
+three dashboards (`deploy/observability/`) carry no template variable bound to tenant data and
+aggregate fleet-wide sampled gauges with `max`. Alertmanager ships with one placeholder receiver
+and no inhibition, so R8.6 changes only `deploy/observability/alertmanager.yml` to add routing.
+`docs/runbooks/README.md` declares the canonical set of 23 runbooks, the seven-section schema
+(Trigger, Severity, Diagnosis, Actions, Verification, Rollback, Escalation) and the
+alert-to-runbook mapping; R6.3 adds 20 stubs to the existing deployment runbook, R8.6 completes
+them and R8.4 adds two. `scripts/verify-observability.py` runs the profile from the resolved
+`docker-compose.yml` against the built image in CI and evaluates every rule, panel expression and
+runbook PromQL line; `scripts/test_verify_observability.py` cross-checks rules, runbooks,
+dashboards and configuration without Docker.
+
+**Alternatives rejected.** A separate Compose file for the stack (it would duplicate the network
+and drift from the backend definition); Grafana-managed alerting (state in Grafana's database,
+not reviewable or testable in Git); receivers and routes in this step (deployment decisions of
+R8.6); dashboards without a query check (a panel whose PromQL fails silently is worse than none);
+`latest` tags (AGENTS.md 13).
+
+**Consequences.** Alert expressions depend on the catalogue names: a rename of a catalogue meter
+must update `deploy/alerts/`, the dashboards and the runbooks in the same change, and the smoke
+fails when a rule reads a metric that is not emitted. Thresholds are beta defaults
+(`docs/observability.md`, "Alerts and thresholds"). The three images are operator tooling, not
+shipped artefacts, and are not scanned by `scripts/scan-containers.sh` (R8.2 decides).
+
+**Rollback.** Leave out `--profile observability`; the application is unaffected and the three
+volumes hold no product data.

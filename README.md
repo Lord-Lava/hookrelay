@@ -112,6 +112,21 @@ Services:
 | PostgreSQL | localhost:5432 |
 | RabbitMQ AMQP | localhost:5672 |
 | RabbitMQ management | http://localhost:15672 |
+| Prometheus (observability profile) | http://localhost:9091 |
+| Grafana (observability profile) | http://localhost:3000 (login `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`) |
+| Alertmanager (observability profile) | http://localhost:9093 |
+
+The last three run only with the opt-in observability profile, which adds Prometheus (scraping
+`backend:9090` on the Compose network), Alertmanager (a placeholder receiver only) and Grafana with
+three provisioned dashboards, all on loopback ports:
+
+```bash
+docker compose --profile observability up --build
+```
+
+Alert rules are in [`deploy/alerts/`](deploy/alerts/hookrelay.rules.yml) and each links a runbook in
+[`docs/runbooks/`](docs/runbooks/README.md); [`docs/observability.md`](docs/observability.md)
+describes the profile, the dashboards and the alert thresholds.
 
 Admission on the backend port is default-deny: every path answers 401 without a valid
 `X-Api-Key`. The backend port serves no Actuator path; with a key, any `/actuator/...` path

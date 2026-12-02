@@ -7,9 +7,10 @@ meter. `com.hookrelay.common.metrics.HookRelayMeters` holds the same names as co
 the two in step (see [Verification](#verification)).
 
 The [health probes](#health-probes) and the [log format, correlation identifiers and the
-never-logged list](#logs) are remediation step R6.2. Dashboards, alert rules, the Compose
-observability profile and runbooks are remediation step R6.3. There is no tracing platform
-(decision D-11).
+never-logged list](#logs) are remediation step R6.2. The [Compose observability
+profile](#running-the-observability-profile), the [dashboards](#dashboards), the [alert
+rules](#alerts-and-thresholds) and the [runbooks](runbooks/README.md) are remediation step R6.3.
+There is no tracing platform (decision D-11).
 
 ## Where metrics are served
 
@@ -37,11 +38,13 @@ Actuator runs on a private management listener, separate from the public API lis
   are never accepted as management credentials.
 
 Prometheus scrape configuration for a scraper on the same private network as the backend
-container (the Compose network `hookrelay`, where the service name resolves):
+container (the Compose network `hookrelay`, where the service name resolves); the [observability
+profile](#running-the-observability-profile) uses exactly this job, and the alert rules select it by
+`job="hookrelay-backend"`:
 
 ```yaml
 scrape_configs:
-  - job_name: hookrelay
+  - job_name: hookrelay-backend
     metrics_path: /actuator/prometheus
     scrape_interval: 15s
     static_configs:
@@ -364,6 +367,168 @@ pairs have no brackets there.)
 Set `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs` to get JSON under the local profile too, or an empty
 value to get the pattern under any other profile.
 
+## Running the observability profile
+
+`docker-compose.yml` has an opt-in profile `observability` with Prometheus, Alertmanager and Grafana
+(remediation step R6.3, ruling X-17). `docker compose up` is unchanged; the profile adds the stack:
+
+```bash
+docker compose --profile observability up --build
+```
+
+| Service | Address (host) | Inside the Compose network | Configuration |
+|---|---|---|---|
+| Prometheus | http://localhost:9091 | `prometheus:9090` | `deploy/observability/prometheus/prometheus.yml`, rules `deploy/alerts/*.yml`, retention 7 days |
+| Alertmanager | http://localhost:9093 | `alertmanager:9093` | `deploy/observability/alertmanager.yml` |
+| Grafana | http://localhost:3000 | `grafana:3000` | `deploy/observability/grafana/provisioning`, dashboards `deploy/observability/grafana/dashboards` |
+
+- Every port is published on `127.0.0.1` only. Prometheus uses host port 9091 so it is never
+  confused with the backend's private management port 9090, which stays unpublished: Prometheus
+  scrapes `backend:9090` on the Compose network. RabbitMQ's metrics port 15692 is not published
+  either.
+- Scrape jobs (15 s): `hookrelay-backend` (`/actuator/prometheus` on `backend:9090`), `prometheus`
+  (itself) and `rabbitmq` (`rabbitmq:15692`, `/metrics/detailed?family=queue_coarse_metrics`).
+  The `rabbitmq_prometheus` plugin is enabled by default in `rabbitmq:4.4.1-management`
+  (`rabbitmq-plugins list` shows `[E*] rabbitmq_prometheus 4.4.1`), so no `enabled_plugins` file is
+  mounted. The detailed endpoint renders per-queue series as `rabbitmq_detailed_queue_messages_ready`
+  and `rabbitmq_detailed_queue_messages_unacked`.
+- Grafana's admin login is `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` (`.env.example`;
+  local-only defaults like the other credentials of the file). Sign-up, anonymous access, usage
+  reporting, update checks, the news feed and plugin downloads at startup are off; the minimum
+  dashboard refresh is 15 s. Dashboards are provisioned read-only (`allowUiUpdates: false`): change
+  the JSON in Git.
+- Alertmanager has exactly one receiver, `placeholder`, without integrations, and no inhibition
+  rules: alerts are visible in Prometheus (http://localhost:9091/alerts) and in Alertmanager, and
+  page nobody. Remediation step R8.6 adds receivers, routes by the `severity` label and inhibition.
+  Gossip is off (`--cluster.listen-address=`; a single instance).
+- Prometheus's lifecycle API is off (`--no-web.enable-lifecycle`; `POST /-/reload` answers 403).
+  After changing a rule or the configuration run
+  `docker compose --profile observability restart prometheus`.
+- Rollback: the profile is opt-in, so leaving out `--profile observability` (or removing the three
+  services) changes nothing for the application. The volumes `prometheus_data`,
+  `alertmanager_data` and `grafana_data` hold no product data and can be dropped.
+- Shared hosts: the profile is local and beta tooling. Exposing Grafana beyond loopback (behind
+  Caddy or an SSH tunnel) is remediation step R8.3.
+
+### Pinned images
+
+Checked on 2026-12-02 against the official GitHub release pages; digests resolved with
+`docker buildx imagetools inspect` (multi-platform index digests). They are operator tooling, not
+shipped artefacts (`docs/dependency-review.md`), and `scripts/check-stack-versions.py` keeps them in
+step with [stack-versions.md](stack-versions.md).
+
+| Image | Release | Digest |
+|---|---|---|
+| `prom/prometheus:v3.16.0` | [v3.16.0](https://github.com/prometheus/prometheus/releases/tag/v3.16.0), 2026-11-05; latest stable (v3.17.0-rc.0 is a release candidate) | `sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` |
+| `prom/alertmanager:v0.35.1` | [v0.35.1](https://github.com/prometheus/alertmanager/releases/tag/v0.35.1), 2026-11-24; latest stable | `sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36` |
+| `grafana/grafana:13.3.2` | [v13.3.2](https://github.com/grafana/grafana/releases/tag/v13.3.2), 2026-11-24; latest 13.3 patch, two CVE fixes over 13.3.1 | `sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101` |
+
+The same Prometheus and Alertmanager images supply `promtool` (3.16.0) and `amtool` (0.35.1) to CI;
+`python3 scripts/verify-observability.py --print-image prometheus` prints the pinned reference.
+Digest refresh is manual until remediation step R8.7 adds automated image-update pull requests.
+
+## Dashboards
+
+Three dashboards, provisioned into the Grafana folder "HookRelay" from
+`deploy/observability/grafana/dashboards/`. Every panel uses the datasource uid `prometheus`, every
+range is `$__rate_interval` (at least four 15 s scrapes), and no dashboard has a template variable:
+nothing is bound to tenant, project, endpoint, event or delivery identifiers. Sampled, fleet-wide
+gauges are aggregated with `max`.
+
+| Uid | Title | Panels |
+|---|---|---|
+| `hookrelay-pipeline` | HookRelay / Pipeline | ingest rate by outcome; API responses by status; authentication outcomes; outbox backlog by status; oldest unpublished age; publish outcomes (published, failures by reason); broker connected; fan-out paused; fan-out messages by outcome and rejections by reason; deliveries queued, due and in progress; dispatch lag; attempts by outcome; attempt latency p50, p95, p99; terminal transitions by status and reason; dead-lettered count; oldest dead letter age; retention deleted and kept rows |
+| `hookrelay-delivery-engine` | HookRelay / Delivery engine | loop tick duration (mean and max) by loop; loop failures; time since last successful tick; claimed deliveries; worker rejections; delivery worker threads (active and max); worker queue; webhook HTTP connection pool (leased, available, pending, max); attempts by error code (top 10); retries by error code; fenced operations; leases recovered, lease budget exhausted and preflight failures; queue sampler failures and age |
+| `hookrelay-runtime` | HookRelay / Runtime | heap used and max; GC pauses (max and mean); live threads; process CPU; open files; database connection pool; database connection timeouts; Tomcat request threads; ERROR and WARN log lines; RabbitMQ client connections and channels; broker queues (ready and unacknowledged of `hookrelay.events.ingested.v1` and `.dlq`); scrape health |
+
+Two planned panels use other statistics because the meters have no histogram: loop durations show
+mean and maximum instead of p95 (`hookrelay.scheduler.loop.duration` keeps no buckets), and GC pauses
+show maximum and mean instead of p99 (Spring Boot publishes `jvm.gc.pause` without a histogram).
+The JVM heap maximum excludes the G1 regions that report `-1`.
+
+## Alerts and thresholds
+
+`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 27 alerting rules. Every rule has the
+label `severity` (`critical`, `warning` or `info`; the policy is in
+[runbooks/README.md](runbooks/README.md)) and the annotations `summary`, `description` and
+`runbook_url`, which links a runbook of `docs/runbooks/` on `main`. Alert labels carry only
+`severity` and bounded series labels (`instance`, `job`, `loop`, `reason`, `pool`), never tenant
+data. `deploy/alerts/tests/hookrelay.rules.test.yml` holds the `promtool test rules` scenarios.
+
+Thresholds are beta defaults, to be revisited with production traffic (R9.2 game day):
+
+| Alert | Expression (abridged) | For | Severity | Reasoning |
+|---|---|---|---|---|
+| `HookRelayTargetDown` | `up{job="hookrelay-backend"} == 0` | 2m | critical | eight missed scrapes; longer than a restart |
+| `HookRelayBrokerDisconnected` | `hookrelay_broker_connected == 0` | 2m | critical | replaces the RabbitMQ health indicator (R6.2); reconnects normally take seconds |
+| `HookRelayOutboxBacklogAgeWarning` | `max(hookrelay_outbox_oldest_unpublished_age_seconds) > 120` | 5m | warning | 120 s is about 100 times the 1 s publisher poll interval |
+| `HookRelayOutboxBacklogAgeCritical` | same, `> 900` | 5m | critical | 15 minutes of delivery delay for every accepted event |
+| `HookRelayOutboxPublishFailureRatio` | failures / (failures + published) over 5m `> 0.1` | 10m | warning | isolated `confirm_timeout`s are normal; a tenth is not |
+| `HookRelayFanoutPaused` | `hookrelay_fanout_paused == 1` | 5m | warning | the consumer retries itself with 1 to 60 s backoff; 5 minutes means it does not recover |
+| `HookRelayFanoutRejected` | `sum by (reason) (increase(hookrelay_fanout_rejections_total[15m])) > 0` | none | warning | every rejection is an event without deliveries (R5.5 asks to alert on any) |
+| `HookRelayFanoutRejectionRecordFailure` | `increase(hookrelay_fanout_messages_total{outcome="rejection_record_failure"}[15m]) > 0` | none | warning | a rejection without its durable record (R5.5) |
+| `HookRelayBrokerDlqNotEmpty` | `rabbitmq_detailed_queue_messages_ready{queue="hookrelay.events.ingested.dlq"} > 0` | 10m | warning | the DLQ drops its head at 10,000 messages |
+| `HookRelayDispatchLagWarning` | `max(hookrelay_delivery_due_oldest_age_seconds) > 60` | 5m | warning | a due delivery is normally claimed within the 250 ms polling interval |
+| `HookRelayDispatchLagCritical` | same, `> 300` | 5m | critical | beyond the 60 s lease plus recovery interval: not a crashed instance |
+| `HookRelaySchedulerLoopStalled` | `time() - hookrelay_scheduler_loop_last_success_seconds > 120`, for instances up longer than 120 s | none | critical | every loop ticks at least every 5 s |
+| `HookRelayMetricsSamplerFailing` | `time() - hookrelay_metrics_sampler_last_success_seconds > 300`, for instances up longer than 300 s | none | warning | ten missed 30 s samples; queue alerts read stale values |
+| `HookRelayLeaseExpiryStorm` | `sum(increase(hookrelay_delivery_leases_recovered_total[15m])) > 10` | none | warning | a crash recovers the claims of one instance once; repeated recovery is a pattern |
+| `HookRelayDeliveryResultFenced` | `sum(increase(hookrelay_delivery_fenced_total{operation="finish_attempt"}[15m])) > 0` | none | warning | a result after a lost lease means a possible duplicate send |
+| `HookRelayWorkerSaturated` | active / max threads of `delivery-worker` `> 0.9` | 10m | warning | sustained, not a burst |
+| `HookRelayWorkerRejection` | `increase(hookrelay_dispatcher_rejections_total[5m]) > 0` | none | critical | impossible by construction (decision D-01) |
+| `HookRelayAttemptLatencyP95High` | p95 of `hookrelay_delivery_attempt_duration_seconds_bucket` `> 5` | 15m | warning | 5 s is an SLO bucket boundary of the timer |
+| `HookRelayDeadLetterRatio` | dead-lettered / terminal over 30m `> 0.2` | 15m | warning | one in five deliveries failing for good |
+| `HookRelayDeadLetterAge` | `max(hookrelay_delivery_dead_lettered_oldest_age_seconds) > 86400` | 1h | info | weekly dead-letter review |
+| `HookRelayDbPoolPending` | `hikaricp_connections_pending > 0` | 5m | warning | waits are normally shorter than one scrape |
+| `HookRelayDbPoolTimeouts` | `increase(hikaricp_connections_timeout_total[5m]) > 0` | none | critical | each timeout is a 503 or a failed background step |
+| `HookRelayApiKeyUsageWriteFailing` | `sum(increase(hookrelay_auth_last_used_write_failures_total[15m])) > 0` | 15m | warning | sustained failure means an unwritable `api_keys` table (R5.3) |
+| `HookRelayApi5xxRatio` | 5xx / all of `http_server_requests_seconds_count` over 5m `> 0.05` | 5m | critical | one in twenty requests failing |
+| `HookRelayErrorLogRate` | `sum(rate(logback_events_total{level="error"}[5m])) > 0.5` | 10m | warning | one ERROR line every two seconds, sustained |
+| `HookRelayAuthFailureSpike` | `sum(rate(hookrelay_auth_requests_total{outcome="unauthenticated"}[5m])) > 5` | 10m | warning | a stale client sends a few per second at most |
+| `HookRelayJvmHeapHigh` | heap used / heap max (regions with a maximum) per instance `> 0.9` | 10m | warning | sustained after collections |
+
+Notes on the rule set:
+
+- Names are the rendered names of the catalogue above, verified against a real scrape of the
+  backend image with the dispatcher and fan-out enabled; the smoke asserts that every metric a rule
+  reads is emitted, except `hookrelay_delivery_terminal_total` and
+  `hookrelay_delivery_attempt_duration_seconds_bucket`, which are registered on the first attempt
+  (`EndToEndDeliveryIntegrationTest` asserts them after a delivery).
+- The plan's names were reconciled with the emitted ones: `hookrelay_outbox_oldest_unpublished_age_seconds`
+  (renamed by the maintainer on 2026-12-02), `hookrelay_outbox_publish_failures_total{reason}` with
+  `hookrelay_outbox_published_total` instead of `hookrelay_outbox_publish_total{outcome}`,
+  `hookrelay_fanout_rejections_total{reason}` for rejections, and
+  `rabbitmq_detailed_queue_messages_ready` (the detailed endpoint's name) instead of
+  `rabbitmq_queue_messages_ready`.
+- The two loop and sampler rules ignore instances that started less than the threshold ago: the
+  last-success gauges are 0 until the first tick, which would otherwise fire at every start.
+- Three rules extend the plan's 24, from the notes of earlier steps: `HookRelayFanoutRejectionRecordFailure`
+  (R5.5), `HookRelayDeliveryResultFenced` (the fenced counter of R6.1) and
+  `HookRelayApiKeyUsageWriteFailing` (R5.3).
+- Not alerted yet: `hookrelay_retention_blocked_total` (some reasons are expected, a threshold needs
+  a maintainer decision), retention rule failures (no counter exists) and
+  `hookrelay_delivery_preflight_failures_total` (registered on first use, so `increase` misses the
+  first failure); the dashboards show them.
+
+Validation (also in CI, with the pinned images):
+
+```bash
+P=$(python3 scripts/verify-observability.py --print-image prometheus)
+A=$(python3 scripts/verify-observability.py --print-image alertmanager)
+docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$P" check rules /alerts/hookrelay.rules.yml
+docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$P" test rules /alerts/tests/hookrelay.rules.test.yml
+docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/cfg:ro" "$A" check-config /cfg/alertmanager.yml
+python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 scripts/verify-observability.py --image hookrelay-review:local
+```
+
+`scripts/verify-observability.py` resolves `docker-compose.yml` with the profile, runs it as a
+disposable project (generated credentials, project-scoped volumes, ephemeral loopback ports, the
+image under test), ingests one event and checks the scrape targets, the ingest sample, every rule
+(loaded, evaluated, severity, existing runbook), Alertmanager (ready, only the placeholder receiver,
+active in Prometheus), the three provisioned dashboards, every panel expression and every PromQL
+line of the runbooks. It always tears the project down.
+
 ## Verification
 
 - `HealthGroupsIntegrationTest` (real PostgreSQL, RabbitMQ address refusing connections): readiness
@@ -397,3 +562,8 @@ value to get the pattern under any other profile.
   to `backend/build/reports/queue-sample-plan/`.
 - `HookRelayMetersTest` pins the error-code vocabulary against the code constants;
   `MetricsConfigurationTest` the tag-value backstops.
+- Observability profile (R6.3): `promtool check rules`, `promtool test rules` and
+  `promtool check config` with the pinned Prometheus image, `amtool check-config` with the pinned
+  Alertmanager image, `scripts/test_verify_observability.py` (rule, runbook, dashboard and
+  configuration cross-checks without Docker) and `scripts/verify-observability.py` (the profile
+  against the built image), all in the CI `build` job.

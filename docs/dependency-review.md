@@ -129,3 +129,22 @@ Lockfile and verification-metadata changes are limited to `amqp-client`
 5.31.0 → 5.34.0 (and its recorded SHA-256). See `verify-dependency-provenance.py`
 for the provenance check procedure; 1,104 committed artifact entries matched official
 sources after this change.
+
+## Operator tooling images — 2026-12-02 (remediation step R6.3)
+
+The Compose `observability` profile adds `prom/prometheus:v3.16.0`, `prom/alertmanager:v0.35.1` and
+`grafana/grafana:13.3.2`, each pinned by tag and multi-platform index digest in
+`docker-compose.yml` (digests and release pages in `docs/observability.md`, "Pinned images";
+versions in `docs/stack-versions.md`, enforced by `scripts/check-stack-versions.py`). CI also uses
+the Prometheus and Alertmanager images for `promtool` and `amtool`.
+
+- They are operator tooling, not shipped artefacts: no HookRelay image or jar contains them, they
+  run only with `--profile observability`, publish loopback ports only, and hold no product data.
+  No Gradle dependency, lockfile entry or verification-metadata entry changed.
+- They are not scanned by `scripts/scan-containers.sh`; whether operator images are scanned is
+  remediation step R8.2's decision. They are not "verified clean".
+- Selection: the latest stable release of each on 2026-12-02 (Prometheus 3.17.0 was only a release
+  candidate; Grafana 13.3.2 fixes two CVEs of 13.3.1). Grafana runs with plugin preinstallation,
+  update checks, usage reporting, the news feed, sign-up and anonymous access disabled.
+- Updates: digests are refreshed by hand until remediation step R8.7 adds automated image-update
+  pull requests; re-check release notes and re-run the observability smoke with every change.
