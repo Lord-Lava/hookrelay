@@ -476,8 +476,9 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
   finished attempt therefore starts the next claim at once, but never sooner than
   `min-claim-interval` after the previous one, and the completions of that time coalesce into one
   claim of every free worker. With nothing finishing and no project at its start rate, the cadence
-  stays `polling-interval`. The over-selected candidates of statement 1 (four per free worker) let two
-  instances that claim at the same moment take disjoint oldest candidates.
+  stays `polling-interval`. The over-selected candidates of statement 1 (four times the fleet's
+  widest claim, `max-concurrent-claims`: 64 by default) let two instances that claim at the same
+  moment take disjoint oldest candidates.
 - **Total deadline.** `total-timeout` (default 10 s) bounds every attempt from the moment the
   request is handed to the HTTP client. A watchdog thread (`webhook-deadline`) calls
   `HttpPost.abort()` when it expires, which closes the connection whatever phase is blocked:
