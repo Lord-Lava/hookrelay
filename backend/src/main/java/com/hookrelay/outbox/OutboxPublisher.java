@@ -291,10 +291,22 @@ public class OutboxPublisher {
       // No channel could be obtained or used: nothing of this batch is known to be sent.
       send = BatchSend.unsent(rows, channelFailure);
     }
-    List<UUID> marked =
-        send.acknowledged().isEmpty()
-            ? List.of()
-            : outboxStore.markPublished(send.acknowledged(), lockOwner);
+    List<UUID> marked;
+    try {
+      marked =
+          send.acknowledged().isEmpty()
+              ? List.of()
+              : outboxStore.markPublished(send.acknowledged(), lockOwner);
+    } catch (RuntimeException markFailure) {
+      // The rows the broker failed are known; release them with their backoff and reason even
+      // though marking the confirmed ones failed. The confirmed rows are left to lease recovery.
+      try {
+        release(send.failed());
+      } catch (RuntimeException releaseFailure) {
+        markFailure.addSuppressed(releaseFailure);
+      }
+      throw markFailure;
+    }
     reportLostLeases(send.acknowledged(), marked);
     release(send.failed());
     publishedCounter.increment(marked.size());
@@ -382,29 +394,42 @@ public class OutboxPublisher {
     Set<UUID> markedIds = new HashSet<>(marked);
     for (UUID id : acknowledged) {
       if (!markedIds.contains(id)) {
-        failureCounters.get(PublishFailure.LEASE_LOST).increment();
-        logFailure(
-            PublishFailure.LEASE_LOST,
-            "Outbox row not marked published: outboxId={} reason={}; another owner holds it and"
-                + " it will be published again; sameReasonNotLoggedAtWarn={}",
-            id,
-            PublishFailure.LEASE_LOST.code());
+        reportLostLease(id);
       }
     }
   }
 
+  /** Counts and logs a row this publisher could neither mark nor release: another owner has it. */
+  private void reportLostLease(UUID id) {
+    failureCounters.get(PublishFailure.LEASE_LOST).increment();
+    logFailure(
+        PublishFailure.LEASE_LOST,
+        "Outbox row lease lost: outboxId={} reason={}; another owner holds it and it will be"
+            + " published again; sameReasonNotLoggedAtWarn={}",
+        id,
+        PublishFailure.LEASE_LOST.code());
+  }
+
   /**
-   * Releases each failed row for a retry with backoff. When a release fails (the database is
-   * unavailable) the remaining rows are left to lease recovery.
+   * Releases each failed row for a retry with backoff. The row's broker failure is counted either
+   * way. When a release fails (the database is unavailable) the remaining rows are left to lease
+   * recovery; when it updates no row, another owner holds the lease, which is counted and logged as
+   * {@code lease_lost} and no retry delay is reported.
    */
   private void release(List<Failed> failed) {
     boolean storeAvailable = true;
     for (Failed row : failed) {
       failureCounters.get(row.reason()).increment();
       long delay = retryDelaySeconds(row.message().publishAttempts());
+      String retry = "lease recovery";
       if (storeAvailable) {
         try {
-          outboxStore.releaseForRetry(row.message().id(), lockOwner, delay, row.reason());
+          if (outboxStore.releaseForRetry(row.message().id(), lockOwner, delay, row.reason())) {
+            retry = delay + " s";
+          } else {
+            retry = "none, lease lost";
+            reportLostLease(row.message().id());
+          }
         } catch (DataAccessException releaseFailure) {
           storeAvailable = false;
           log.error(
@@ -414,13 +439,13 @@ public class OutboxPublisher {
       }
       logFailure(
           row.reason(),
-          "Outbox row not published: outboxId={} reason={} cause={} detail=[{}] retryInSeconds={}"
+          "Outbox row not published: outboxId={} reason={} cause={} detail=[{}] retry=[{}]"
               + " sameReasonNotLoggedAtWarn={}",
           row.message().id(),
           row.reason().code(),
           row.cause(),
           row.detail(),
-          delay);
+          retry);
     }
   }
 

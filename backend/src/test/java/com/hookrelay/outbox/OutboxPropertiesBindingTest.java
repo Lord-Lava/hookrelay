@@ -95,6 +95,38 @@ class OutboxPropertiesBindingTest {
         });
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"poll-interval", "metrics-sample-interval"})
+  void givenIntervalBeyondNanosecondRange_whenContextStarts_thenStartupFailsNamingTheKey(
+      String key) {
+    // When: 365,000 days do not fit the long nanosecond count the publisher measures with
+    outboxContext
+        .withPropertyValues(PREFIX + key + "=365000d")
+        .run(context -> {
+          // Then: refused at startup, not by the first round or poll that converts it
+          assertThat(context).hasFailed();
+          assertThat(messageChain(context.getStartupFailure()))
+              .contains(
+                  PREFIX
+                      + key
+                      + " must be at most "
+                      + OutboxProperties.MAX_INTERVAL_DAYS
+                      + " days");
+        });
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"poll-interval", "metrics-sample-interval"})
+  void givenIntervalAtNanosecondRangeLimit_whenContextStarts_thenStarts(String key) {
+    // When
+    outboxContext
+        .withPropertyValues(PREFIX + key + "=" + OutboxProperties.MAX_INTERVAL_DAYS + "d")
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+        });
+  }
+
   // ==================== PACKAGED CONFIGURATION TESTS ====================
 
   @Test

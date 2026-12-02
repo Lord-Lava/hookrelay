@@ -363,8 +363,8 @@ The request transaction writes `events` and `outbox_messages`. The publisher (AD
 
 1. Claim up to `batch-size` (25) due `PENDING` rows in `(available_at, created_at)` order with `FOR UPDATE SKIP LOCKED`, lease them to this instance for `lease-seconds` (30) and commit. The claim reads the partial index `idx_outbox_pending_due` in index order, so its cost does not grow with the backlog.
 2. Outside any database transaction, send every row of the batch as a persistent JSON message on one channel, each with a correlated publisher confirm, then wait for all confirms against one deadline of `confirm-timeout-seconds` (5).
-3. Mark the confirmed rows `PUBLISHED` in one statement fenced on `status = 'IN_FLIGHT' AND locked_by = <this instance>`. A row another owner took in the meantime is not marked, is logged as `lease_lost` and is published again.
-4. Release every other row to `PENDING` with exponential backoff (at most `max-publish-backoff-seconds`) and one of the bounded reasons in `last_error`: `negative_confirm` (broker nack), `unroutable_return` (no queue bound to the routing key), `confirm_timeout`, `send_failed` (no connection or channel; the rest of the batch is not attempted). Each such row is counted in `hookrelay.outbox.publish_failures{reason}` and logged with the outbox ID, the reason, the cause class and the broker's reply, never the payload: at WARN for the first row of each reason in a minute, at DEBUG otherwise, and each WARN line ends with `sameReasonNotLoggedAtWarn=<n>`, the exact number of rows of that reason logged at DEBUG since the previous WARN line. A broker outage therefore logs a few WARN lines per minute, not one per row.
+3. Mark the confirmed rows `PUBLISHED` in one statement fenced on `status = 'IN_FLIGHT' AND locked_by = <this instance>`. A row another owner took in the meantime is not marked, is logged as `lease_lost` and is published again. If the mark statement fails, the rows of step 4 are still released before the failure ends the poll.
+4. Release every other row to `PENDING` with exponential backoff (at most `max-publish-backoff-seconds`) and one of the bounded reasons in `last_error`: `negative_confirm` (broker nack), `unroutable_return` (no queue bound to the routing key), `confirm_timeout`, `send_failed` (no connection or channel; the rest of the batch is not attempted). Each such row is counted in `hookrelay.outbox.publish_failures{reason}` and logged with the outbox ID, the reason, the cause class, the broker's reply and the retry (`retry=[<n> s]`, or `retry=[none, lease lost]` with an extra `lease_lost` count when another owner took the row first), never the payload: at WARN for the first row of each reason in a minute, at DEBUG otherwise, and each WARN line ends with `sameReasonNotLoggedAtWarn=<n>`, the exact number of rows of that reason logged at DEBUG since the previous WARN line. A broker outage therefore logs a few WARN lines per minute, not one per row.
 
 The poll repeats while a batch came back full and published at least one row, at most `max-batches-per-poll` (20) times, so one poll publishes up to 500 rows; a send failure ends the poll after one batch. `confirm-timeout-seconds + 5` must stay below `lease-seconds`, so a batch always ends within its lease; startup fails otherwise. A crash after the broker accepted a message but before the row was marked produces a duplicate. Consumers must be idempotent using the stable `eventId`.
 
@@ -378,14 +378,14 @@ Migrations V17, V19 and V23 build indexes under SHARE locks and start with `SET 
 
 | Key | Default | Unit and bounds |
 |---|---|---|
-| `hookrelay.outbox.poll-interval` | `1000` | Milliseconds between two rounds; positive. |
+| `hookrelay.outbox.poll-interval` | `1000` | Milliseconds between two rounds; positive and at most 106,751 days (a `long` nanosecond count). |
 | `hookrelay.outbox.batch-size` | `25` | Rows per claim and per batch; 1 to 500. |
 | `hookrelay.outbox.max-batches-per-poll` | `20` | Batches per poll; 1 to 100. |
 | `hookrelay.outbox.max-immediate-polls` | `4` | Polls a round starts at once after a saturated poll; 0 to 100. `0` restores one poll per `poll-interval`. |
 | `hookrelay.outbox.lease-seconds` | `30` | Lease of a claimed row; at most 3600 and greater than `confirm-timeout-seconds + 5`. |
 | `hookrelay.outbox.confirm-timeout-seconds` | `5` | One confirm deadline per batch; 1 to 300. |
 | `hookrelay.outbox.max-publish-backoff-seconds` | `60` | Cap of the retry delay after a failed publish; 1 to 3600. |
-| `hookrelay.outbox.metrics-sample-interval` | `10s` | Least time between two backlog samples; positive. |
+| `hookrelay.outbox.metrics-sample-interval` | `10s` | Least time between two backlog samples; positive and at most 106,751 days. |
 
 These keys are not secrets. An invalid value, or an unknown key under `hookrelay.outbox`, stops the application at startup, also when the publisher is disabled. The defaults were approved by the maintainer on 2026-12-02 (`max-immediate-polls` was added by remediation step R5.4b; see [docs/capacity/README.md](docs/capacity/README.md) for the measured drain rates).
 

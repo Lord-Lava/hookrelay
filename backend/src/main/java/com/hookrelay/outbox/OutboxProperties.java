@@ -12,7 +12,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param schedulingEnabled whether the scheduled loop polls (default {@code true}); tests that call
  *     {@link OutboxPublisher#publishPendingMessages()} directly turn it off
  * @param pollInterval pause between two scheduled rounds (default 1 s); a plain number is
- *     milliseconds
+ *     milliseconds; positive and at most about 292 years (a {@code long} nanosecond count)
  * @param batchSize rows one claim leases and one batch publishes (default 25), 1 to {@value
  *     OutboxStore#MAX_BATCH}
  * @param maxBatchesPerPoll most batches one poll publishes while every batch comes back full
@@ -32,7 +32,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param maxPublishBackoffSeconds cap of the retry delay after a failed publish (default 60), 1 to
  *     3600
  * @param metricsSampleInterval least time between two backlog samples (default 10 s); a sample runs
- *     at the end of a poll, on the publisher's thread
+ *     at the end of a poll, on the publisher's thread; positive and at most about 292 years
  */
 @ConfigurationProperties(prefix = "hookrelay.outbox", ignoreUnknownFields = false)
 public record OutboxProperties(
@@ -51,6 +51,9 @@ public record OutboxProperties(
   public static final int LEASE_MARGIN_SECONDS = 5;
 
   private static final int MAX_BATCHES_PER_POLL = 100;
+
+  /** Whole days that always fit a {@code long} nanosecond count (about 292 years). */
+  static final long MAX_INTERVAL_DAYS = Duration.ofNanos(Long.MAX_VALUE).toDays();
 
   /** Upper bound of {@code max-immediate-polls}. */
   public static final int MAX_IMMEDIATE_POLLS = 100;
@@ -72,6 +75,8 @@ public record OutboxProperties(
       throw new IllegalArgumentException(
           "hookrelay.outbox.poll-interval and metrics-sample-interval must be positive");
     }
+    requireNanosecondRange(pollInterval, "poll-interval");
+    requireNanosecondRange(metricsSampleInterval, "metrics-sample-interval");
     if (batchSize < 1 || batchSize > OutboxStore.MAX_BATCH) {
       throw new IllegalArgumentException(
           "hookrelay.outbox.batch-size must be from 1 to " + OutboxStore.MAX_BATCH);
@@ -104,6 +109,20 @@ public record OutboxProperties(
   /** The defaults of every setting. */
   public static OutboxProperties defaults() {
     return new OutboxProperties(null, null, null, null, null, null, null, null, null, null);
+  }
+
+  /**
+   * The publisher measures both intervals in {@code long} nanoseconds, which hold about 292 years;
+   * a longer value (for example {@code 365000d}) would make every round, or every poll after a
+   * sample, throw instead of failing startup.
+   */
+  private static void requireNanosecondRange(Duration interval, String key) {
+    try {
+      interval.toNanos();
+    } catch (ArithmeticException overflow) {
+      throw new IllegalArgumentException(
+          "hookrelay.outbox." + key + " must be at most " + MAX_INTERVAL_DAYS + " days", overflow);
+    }
   }
 
   private static boolean isPositive(Duration duration) {

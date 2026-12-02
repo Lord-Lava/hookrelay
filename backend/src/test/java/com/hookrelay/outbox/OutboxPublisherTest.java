@@ -47,6 +47,7 @@ import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.connection.CorrelationData.Confirm;
 import org.springframework.amqp.rabbit.core.RabbitOperations.OperationsCallback;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
@@ -268,6 +269,63 @@ class OutboxPublisherTest {
   }
 
   @Test
+  void
+      givenMarkFailsAfterAckAndNack_whenPublishBatch_thenNackedRowStillReleasedAndMarkFailurePropagates() {
+    // Given: of two rows the first is confirmed and the second nacked; marking the first fails
+    OutboxPublisher publisher = publisher(25, 5);
+    List<OutboxMessage> rows = rows(2);
+    when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
+    runCallbacksOnTemplate();
+    AtomicLong sends = new AtomicLong();
+    doAnswer(
+            call -> {
+              CorrelationData correlation = call.getArgument(3);
+              correlation.getFuture().complete(new Confirm(sends.incrementAndGet() == 1, "nack"));
+              return null;
+            })
+        .when(rabbitTemplate)
+        .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
+    TransientDataAccessResourceException markFailure =
+        new TransientDataAccessResourceException("mark failed");
+    when(store.markPublished(any(), anyString())).thenThrow(markFailure);
+    releaseSucceeds();
+
+    // When / Then: the mark failure propagates, but the nacked row was released with its reason
+    assertThatThrownBy(publisher::publishPendingMessages).isSameAs(markFailure);
+    verify(store)
+        .releaseForRetry(
+            eq(rows.get(1).id()), anyString(), anyLong(), eq(PublishFailure.NEGATIVE_CONFIRM));
+    verify(store, never()).releaseForRetry(eq(rows.get(0).id()), anyString(), anyLong(), any());
+    assertThat(failures("negative_confirm")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenReleaseUpdatesNoRow_whenPublishBatch_thenLeaseLostReportedAndNoRetryDelayLogged() {
+    // Given: a nacked row whose lease another publisher took before the release
+    OutboxPublisher publisher = publisher(25, 5);
+    List<OutboxMessage> rows = rows(1);
+    when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
+    runCallbacksOnTemplate();
+    confirmEverySend(false);
+    when(store.releaseForRetry(any(), anyString(), anyLong(), any())).thenReturn(false);
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+
+    // When
+    publisher.publishPendingMessages();
+
+    // Then: the broker failure keeps its count, the lost lease is counted separately, and the
+    // failure line reports no retry delay
+    assertThat(failures("negative_confirm")).isEqualTo(1.0);
+    assertThat(failures("lease_lost")).isEqualTo(1.0);
+    assertThat(lines(Level.WARN))
+        .filteredOn(line -> line.startsWith("Outbox row not published"))
+        .singleElement()
+        .satisfies(line -> assertThat(line).contains("retry=[none, lease lost]"));
+    assertThat(lines(Level.WARN))
+        .anySatisfy(line -> assertThat(line).startsWith("Outbox row lease lost"));
+  }
+
+  @Test
   void givenActiveTransaction_whenPublishPendingMessages_thenRefusedBeforeAnyClaimOrSend() {
     // Given
     OutboxPublisher publisher = publisher(25, 5);
@@ -393,9 +451,10 @@ class OutboxPublisherTest {
   @Test
   void
       givenFullBatchFailsWithOneReason_whenPublishedTwiceAMinuteApart_thenOneWarnPerMinuteWithExactHeldBackCount() {
-    // Given: a broker that refuses every send, and 25 due rows per poll
+    // Given: a broker that refuses every send, and 25 due rows per poll, each released for retry
     OutboxPublisher publisher = publisher(25, 5);
     when(store.claimBatch(anyString(), eq(30), eq(25))).thenAnswer(call -> rows(25));
+    releaseSucceeds();
     when(rabbitTemplate.invoke(any()))
         .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
     when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
@@ -426,6 +485,7 @@ class OutboxPublisherTest {
     // Given: of 4 rows the first two are nacked, the other two get no confirm before the deadline
     OutboxPublisher publisher = publisher(25, 1);
     when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows(4));
+    releaseSucceeds();
     runCallbacksOnTemplate();
     AtomicLong sends = new AtomicLong();
     doAnswer(
@@ -453,6 +513,11 @@ class OutboxPublisherTest {
   }
 
   // ==================== HELPERS ====================
+
+  /** Every release for retry updates its row (this publisher still holds the lease). */
+  private void releaseSucceeds() {
+    when(store.releaseForRetry(any(), anyString(), anyLong(), any())).thenReturn(true);
+  }
 
   /**
    * A scheduled publisher (scheduling enabled, 1 s poll interval) with batch size 2, 20 batches per

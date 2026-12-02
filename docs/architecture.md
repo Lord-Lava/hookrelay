@@ -1995,8 +1995,12 @@ message, so the last rows of a batch could outlive their lease (code and stack a
    owner took it); it is logged and counted as `lease_lost`, not released, and will be published
    again. Failed rows are released one by one (`releaseForRetry`, fenced the same way) with the
    existing exponential backoff (1 s doubling to `max-publish-backoff-seconds`, 20 % jitter). If a
-   release fails, the remaining rows are left to lease recovery. If the mark itself fails, the
-   exception ends the poll and the confirmed rows are published again after their lease expires.
+   release fails, the remaining rows are left to lease recovery. A release that updates no row lost
+   its lease the same way: the row keeps its broker-failure count and is also counted and logged as
+   `lease_lost`, and its failure line reports no retry delay (`retry=[none, lease lost]`). If the
+   mark itself fails, the rows the broker failed are still released with their backoff and reason,
+   then the mark exception ends the poll and the confirmed rows are published again after their
+   lease expires (CodeRabbit PR #32 M8, M10).
 5. **Poll loop.** A poll recovers expired leases once, then claims and publishes batches while the
    previous batch was full and published at least one row, at most `max-batches-per-poll` (20)
    batches, then samples the backlog when due. A send failure ends the poll after one batch, so an
