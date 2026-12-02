@@ -1,4 +1,4 @@
-# Observability: metrics catalogue and the private management port
+# Observability: metrics catalogue, health probes and logs
 
 This document is the metrics catalogue of HookRelay (remediation step R6.1, ADR-022 in
 [architecture.md](architecture.md)). It lists every `hookrelay.*` meter, the runtime meters
@@ -6,9 +6,10 @@ Spring Boot and Micrometer add, the tag policy that keeps every series bounded, 
 meter. `com.hookrelay.common.metrics.HookRelayMeters` holds the same names as constants; tests keep
 the two in step (see [Verification](#verification)).
 
-Health groups, structured logging and correlation identifiers are remediation step R6.2.
-Dashboards, alert rules, the Compose observability profile and runbooks are remediation step R6.3.
-There is no tracing platform (decision D-11).
+The [health probes](#health-probes) and the [log format, correlation identifiers and the
+never-logged list](#logs) are remediation step R6.2. Dashboards, alert rules, the Compose
+observability profile and runbooks are remediation step R6.3. There is no tracing platform
+(decision D-11).
 
 ## Where metrics are served
 
@@ -49,6 +50,34 @@ scrape_configs:
 
 Outside a container the listener binds loopback, so a local scrape is
 `curl -s http://127.0.0.1:9090/actuator/prometheus`.
+
+## Health probes
+
+The probes are served on the management listener only (`probes.add-additional-paths` stays false,
+so the public listener has no `/livez` or `/readyz`). Remediation step R6.2 fixed their semantics
+(audit M-02, decision D-11, ruling X-17):
+
+| Probe (port 9090) | Components | 503 when | Consumer |
+|---|---|---|---|
+| `/actuator/health/readiness` | `readinessState`, `db` | the application refuses traffic (`OUT_OF_SERVICE`, also while a graceful shutdown drains) or PostgreSQL does not answer the pool's validation (`DOWN`) | load balancer, Caddy (R8.3), Compose smoke |
+| `/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself `BROKEN` | container restart policy (R8.2 `HEALTHCHECK`) |
+| `/actuator/health` (aggregate) | `db`, `diskSpace`, `livenessState`, `ping`, `readinessState`, `ssl` | any component is down | operators |
+
+- RabbitMQ is in none of them: `management.health.rabbit.enabled` is `false`. During a broker
+  outage the API keeps accepting events into the outbox, so taking instances out of rotation would
+  turn a degraded broker into a full outage. Broker connectivity is the gauge
+  `hookrelay.broker.connected` with `rabbitmq_connections`, and the outbox gauges show the backlog
+  that builds up (R6.3 alerts on them).
+- `management.endpoint.health.validate-group-membership` is `true`: a group that names an
+  indicator that does not exist fails startup.
+- Readiness consults PostgreSQL through the connection pool. A database that accepts TCP but never
+  answers (a frozen host, a network black hole) can hold a probe until the pool's
+  `validation-timeout` (3 s) or, for a connection used within the last 500 ms, until the probe's
+  own client timeout; probe consumers must set a timeout (Docker's `HEALTHCHECK --timeout`,
+  Caddy's health-check timeout) and treat it as a failure. `HealthGroupsIntegrationTest` measured
+  503 about 14 s after freezing PostgreSQL with a 10 s probe timeout (one probe held, the next
+  answered 503), and 200 again within a second of resuming it.
+- Liveness never checks a dependency, so a database or broker outage never restarts containers.
 
 ## Catalogue
 
@@ -231,8 +260,122 @@ Any other code is reported as `other`; a missing code as `none`.
 6. Add a row to the catalogue above and a test that asserts the meter, with its tags, after the
    behaviour it measures.
 
+## Logs
+
+Console logs are Spring Boot's built-in Elastic Common Schema (ECS 8.11) format, one JSON object
+per line, without any extra dependency or `logback-spring.xml` (remediation step R6.2, decision
+D-11):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `logging.structured.format.console` (`LOGGING_STRUCTURED_FORMAT_CONSOLE`) | `ecs` | The console format. An empty value prints Spring Boot's human-readable pattern instead; the `local` profile (Compose, IDE runs) sets it empty. Never empty in production (R8.1 enforces it). |
+| `logging.structured.ecs.service.name` | `hookrelay-api` | `service.name` |
+| `logging.structured.ecs.service.environment` (`HOOKRELAY_ENVIRONMENT`) | `local` | `service.environment`: the deployment (`local`, `staging`, `production`) |
+| `logging.structured.ecs.service.node-name` | `${HOSTNAME}` | `service.node.name`: the container's hostname, empty outside a container |
+| `logging.structured.json.stacktrace.max-length`, `.root` | `8192`, `last` | `error.stack_trace` is cut after 8,192 characters and prints the root cause last |
+
+`service.version` is the jar manifest's `Implementation-Version` (Spring Boot's
+`spring.application.version`); it is absent when the application runs from classes, as in tests.
+
+A line looks like this (an accepted event, captured by `StructuredLoggingIntegrationTest`; wrapped here):
+
+```json
+{"@timestamp":"2026-12-02T17:30:26.034146Z","log":{"level":"INFO",
+ "logger":"com.hookrelay.event.application.EventIngestionService"},
+ "process":{"pid":79633,"thread":{"name":"http-nio-auto-5-exec-5"}},
+ "service":{"name":"hookrelay-api","environment":"local","node":{}},"message":"Event accepted",
+ "projectId":"489c39d4-ff28-47ca-adfb-14caae6e4d09","requestId":"test-req-001",
+ "eventId":"fb920752-591d-4736-9092-7938c7152ab9","duplicate":false,"payloadBytes":14,
+ "ecs":{"version":"8.11"}}
+```
+
+Fields: `@timestamp`, `log.level`, `log.logger`, `process.pid`, `process.thread.name`, `service.*`,
+`message`, `error.type`, `error.message` and `error.stack_trace` (when a line carries an
+exception), `ecs.version`, then every MDC entry and every SLF4J key-value pair of the line as a
+top-level field. Messages are fixed texts; the variable facts of the new lines are key-value pairs,
+so a log pipeline can filter on them without parsing.
+
+### Correlation identifiers (MDC)
+
+| Key | Set on | Set by | Value |
+|---|---|---|---|
+| `requestId` | every request thread, for the whole request | `RequestIdFilter` | the client's `X-Request-Id` when it matches `[A-Za-z0-9._:-]{1,64}`, otherwise a random UUID; echoed in the `X-Request-Id` response header of every answer, including the 400, 401, 413, 429 and 503 problems of the admission filters |
+| `projectId` | request threads after authentication; worker, fan-out | `ApiKeyAuthenticationFilter`, `DeliveryDispatcher`, `FanoutConsumer` | UUID |
+| `eventId` | worker, fan-out | `DeliveryDispatcher`, `FanoutConsumer` | UUID |
+| `deliveryId`, `endpointId` | worker | `DeliveryDispatcher` (each task submitted to the worker pool) | UUID |
+| `attempt`, `cycle` | worker, once the attempt started | `DeliveryWorker` | integers: lifetime attempt number, cycle number |
+| `outboxId` | publisher (each failed row), fan-out | `OutboxPublisher`, `FanoutConsumer` | UUID |
+| `loop` | scheduler and sampler threads | each loop body | `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry`, `retention`, `metrics_sampler` |
+
+The keys are set through `com.hookrelay.common.logging.LogContext`, which restores exactly the
+keys it set when it closes. Pooled threads clear the whole MDC when a task ends: each delivery
+worker task and each fan-out message ends with `MDC.clear()`, so no identifier of one task
+appears on a line of the next (`DeliveryWorkerIntegrationTest` proves it on the same thread). On
+request threads `RequestIdFilter` and `ApiKeyAuthenticationFilter` remove their keys in `finally`.
+For a fan-out notification that is rejected, the identifiers are the ones it claims, not verified
+ones. Only UUIDs, integers, enum names and the fixed loop names go into the MDC.
+
+### Lines added by R6.2
+
+| Level | Message | Key-value pairs | Where |
+|---|---|---|---|
+| INFO | `Event accepted` | `eventId`, `duplicate`, `payloadBytes` | `EventIngestionService`, after the commit |
+| INFO | `Idempotency conflict` | `eventId` (of the stored event), `payloadBytes` | `EventIngestionService`, before the 409 |
+| INFO | `Delivery attempt finished` | `outcome`, `httpStatus`, `durationMs`, `errorCode`, `status` (after the transition), `nextAttemptAt` | `DeliveryWorker`, after the result is stored |
+| WARN | `Attempt start rejected; lease no longer owned or the delivery no longer allows an attempt (...)` | none | `DeliveryWorker`, `startAttempt` started nothing |
+| WARN | `Attempt result rejected by fencing; remote call may have succeeded` | `outcome`, `httpStatus`, `errorCode` | `DeliveryWorker`, `finishAttempt` was fenced |
+| WARN | `Destination rejected by SSRF policy` | `errorCode=SSRF_REJECTED`, `addressClass` (`url_policy`, `unspecified`, `loopback`, `link_local`, `multicast`, `private`, `reserved`) | `SsrfSafeWebhookTransport` at delivery time |
+| INFO | `Housekeeping batch committed` | `job`, `rows`, `deadLettered` (reason counts) | `DeliveryDispatcher`, each non-empty housekeeping batch |
+| DEBUG | `Delivery claim` | `claimed`, `freeSlots` | `DeliveryDispatcher`, each claim |
+| DEBUG | `Outbox message confirmed` | `outboxId` | `OutboxPublisher`, each confirmed row |
+
+The outbox publisher's failure WARN keeps its throttle (one WARN per reason per minute, the rest
+at DEBUG, remediation step R5.4b) and now carries `outboxId` in the MDC and, for a failed send, the
+exception as `error.*`. Volume: one INFO line per accepted event and one per attempt;
+`logging.level.com.hookrelay.event=WARN` or
+`logging.level.com.hookrelay.delivery.application.DeliveryWorker=WARN` silence them where that is
+too much.
+
+### Never logged
+
+Destination URLs, host names and resolved IP addresses of endpoints, request and response bodies
+(event data, webhook payloads, receiver responses), headers, API keys, signing secrets, the
+signing encryption key, idempotency keys, event types and exception messages that can embed any of
+them (the worker and the sampler log exception class names only). `StructuredLoggingIntegrationTest`
+asserts that neither the API key, the endpoint's signing secret, the signing encryption key nor the
+endpoint URL appears in the captured output, and the step's verification greps the main sources for
+log statements that mention `destinationUrl`.
+
+### Human-readable lines
+
+The `local` profile sets `logging.structured.format.console` empty, so `docker compose up` and IDE
+runs print Spring Boot's pattern, with the MDC entries and key-value pairs in brackets between the
+thread and the logger (`logging.pattern.correlation`):
+
+```text
+2026-12-02T18:00:04.165Z  INFO 1 --- [hookrelay-api] [nio-8080-exec-6] [projectId=22222222-2222-4222-8222-222222222222, requestId=057e94c9-253b-46c7-a533-9d1dfbff9f95] [eventId="b0ae77f9-963f-493b-b224-b638260124ef" duplicate="false" payloadBytes="18"] c.h.e.application.EventIngestionService  : Event accepted
+```
+
+(captured from the Compose smoke's backend container; lines without MDC entries or key-value
+pairs have no brackets there.)
+
+Set `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs` to get JSON under the local profile too, or an empty
+value to get the pattern under any other profile.
+
 ## Verification
 
+- `HealthGroupsIntegrationTest` (real PostgreSQL, RabbitMQ address refusing connections): readiness
+  200 with exactly `readinessState` and `db`, the aggregate 200 without `rabbit`, liveness 200 with
+  `livenessState` and `ping` only, readiness 503 `OUT_OF_SERVICE` while refusing traffic, and 503
+  with PostgreSQL frozen (Docker pause) while liveness stays 200, recovering after the unpause.
+- `RequestIdFilterIntegrationTest` and `RequestIdFilterTest`: the `X-Request-Id` contract (echo,
+  replacement, 401 and 413). `StructuredLoggingIntegrationTest`: ECS JSON lines, the correlation
+  fields on `Event accepted`, and no secret material. `DeliveryWorkerIntegrationTest`: the worker's
+  MDC through the dispatcher's task, an empty MDC on the pooled thread afterwards, the fencing WARN.
+  `FanoutIntegrationTest`: the listener's MDC and an empty thread MDC after a message.
+  `OutboxPublisherTest`: `outboxId` and the exception on the throttled failure WARN.
+  `SsrfSafeWebhookTransportTest`: the SSRF WARN carries the address class, never the host or IP.
+  `LogContextTest`: scope semantics.
 - `ManagementExposureIntegrationTest` (real PostgreSQL and RabbitMQ, dispatcher, fan-out and outbox
   enabled): the scrape on the management port, the health probes and info there, 404 for API and
   unexposed paths there, no Actuator path on the public listener, and the cardinality gate: every

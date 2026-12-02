@@ -39,7 +39,8 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY` and timing settings in which an attempt ends before its lease, otherwise startup fails. Attempts run on a bounded worker pool (16 threads by default) with a total deadline of 10 s per attempt, a finished attempt, or a project's start-rate window freeing up, starts the next claim at once instead of after the 250 ms polling interval (claims stay at least `min-claim-interval` apart: 25 ms by default, or the polling interval when that is shorter), each scheduled loop has its own thread, and shutdown drains in-flight attempts (ADR-017, [delivery engine section 7](docs/PHASE_3_DELIVERY_ENGINE.md))
 - HTTP admission controls: default-deny API-key authentication on every path of the public listener, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
 - Local-only seed organization, project, and API key; the secret is not printed to logs
-- Actuator health, liveness and readiness probes, Prometheus metrics and build info on a private management listener (port 9090, loopback by default, never published by Compose); the public listener serves no Actuator path. The metrics catalogue and tag policy are in [`docs/observability.md`](docs/observability.md) (ADR-022)
+- Actuator health, liveness and readiness probes, Prometheus metrics and build info on a private management listener (port 9090, loopback by default, never published by Compose); the public listener serves no Actuator path. Readiness is the application's readiness state plus PostgreSQL, liveness never checks a dependency, and no health check depends on RabbitMQ. The metrics catalogue and tag policy are in [`docs/observability.md`](docs/observability.md) (ADR-022)
+- Console logs in Spring Boot's Elastic Common Schema JSON format (plain text under the `local` profile), with `requestId`, `projectId`, `eventId`, `deliveryId`, `attempt` and the other correlation identifiers on every line, and an `X-Request-Id` header on every response ([`docs/observability.md`](docs/observability.md), "Logs")
 - Spotless Java formatting, legacy-import guard, OWASP Dependency-Check, Gradle dependency locking, dependency verification metadata, and CycloneDX SBOM generation
 
 Pinned Gradle plugin versions live in `backend/gradle/libs.versions.toml`; Spring runtime libraries are governed by the Spring Boot 4.1.2 BOM.
@@ -121,6 +122,22 @@ credentials on the private management listener (`MANAGEMENT_SERVER_PORT`, defaul
 Compose does not publish that port: reach it from a container on the Compose network as
 `backend:9090`, or, when the backend runs outside a container, on `127.0.0.1:9090`. Never publish
 it; it has no authentication of its own (ADR-011, ADR-022, [`docs/observability.md`](docs/observability.md)).
+
+Probe URLs (management port only):
+
+| Probe | URL | Components | 503 when |
+|---|---|---|---|
+| Readiness | `http://backend:9090/actuator/health/readiness` | `readinessState`, `db` | shutting down (`OUT_OF_SERVICE`) or PostgreSQL unreachable |
+| Liveness | `http://backend:9090/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself broken |
+| Aggregate | `http://backend:9090/actuator/health` | `db`, `diskSpace`, `livenessState`, `ping`, `readinessState`, `ssl` | any of them is down |
+
+RabbitMQ is deliberately in none of them (audit M-02): during a broker outage the API keeps
+accepting events into the outbox, and `hookrelay_broker_connected` plus the outbox backlog gauges
+report the outage instead. Give every probe consumer a timeout and treat a timeout as a failure.
+
+Logs: outside the `local` profile the console prints one Elastic Common Schema JSON object per line
+(`LOGGING_STRUCTURED_FORMAT_CONSOLE`, default `ecs`; `HOOKRELAY_ENVIRONMENT` names the deployment
+in `service.environment`). The `local` profile, which Compose uses, prints human-readable lines.
 
 Database connections and request threads follow a documented budget (Hikari pool
 `DB_POOL_MAX_SIZE`, default 24; `DB_CONNECTION_TIMEOUT_MS`, default 2000; Tomcat threads
@@ -302,6 +319,14 @@ Response (`202 Accepted` for a new cycle, `200 OK` for a repeat):
   "replayedAt": "2026-12-01T10:15:30.123456Z"
 }
 ```
+
+### Request IDs
+
+Every response carries `X-Request-Id`. A client may send its own `X-Request-Id` of 1 to 64
+characters from `A-Z a-z 0-9 . _ : -`; it is echoed unchanged and appears as `requestId` on every
+log line of the request. Any other value, or none, is replaced by a random UUID (the client's value
+is neither echoed nor logged). The header is present on every answer, including the 400, 401, 413,
+429 and 503 problems that are returned before the request reaches the API.
 
 ### Authentication failures
 

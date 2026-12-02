@@ -2721,3 +2721,59 @@ the application's registry), the e2e scrape in `EndToEndDeliveryIntegrationTest`
 `DeliveryDispatcherTest`, `HookRelayMetersTest`, `MetricsConfigurationTest`,
 `SchemaUpgradeIntegrationTest` (V24 against an open previous-build write) and
 `scripts/verify-compose.py` against the built image.
+
+### Amendment: health semantics, structured logs and correlation identifiers (remediation step R6.2, 2026-12-02)
+
+Addresses audit finding M-02 and the logs part of M-01 (decision D-11, ruling X-17).
+
+**Health semantics.** Readiness is the group `readinessState,db` and liveness the group
+`livenessState,ping` (`management.endpoint.health.group.*`, with
+`validate-group-membership: true`, so a misspelt indicator fails startup). The RabbitMQ health
+indicator is disabled (`management.health.rabbit.enabled: false`), so neither probe nor the
+aggregate `/actuator/health` depends on the broker: before this step a broker outage turned the
+aggregate `DOWN` (503) while the API still accepted events into the outbox, and readiness did not
+consult the database at all. `readinessState` stays in readiness so that a graceful shutdown
+(`server.shutdown: graceful`) answers 503 `OUT_OF_SERVICE` while in-flight work drains; liveness
+never checks a dependency, so a dependency outage never restarts containers. Broker visibility is
+`hookrelay.broker.connected`, `rabbitmq_connections` and the outbox gauges (decision 6 above). The
+probes stay on the management port only (`probes.add-additional-paths: false`). A database that
+accepts TCP but never answers can hold a readiness probe until the probe consumer's timeout, so
+every consumer sets one and counts it as a failure.
+
+**Structured logs.** The console uses Spring Boot's built-in ECS format
+(`logging.structured.format.console: ${LOGGING_STRUCTURED_FORMAT_CONSOLE:ecs}`, with
+`service.name`, `service.environment` from `HOOKRELAY_ENVIRONMENT` and `service.node.name` from
+`HOSTNAME`, stack traces cut at 8,192 characters with the root cause last); no dependency and no
+`logback-spring.xml`. The `local` profile sets the format empty for human-readable lines and shows
+the MDC and key-value pairs through `logging.pattern.correlation`. Logstash/GELF encoders, a JSON
+encoder dependency and Micrometer Tracing correlation were rejected (no tracing platform, D-11).
+
+**Correlation identifiers.** `RequestIdFilter` (order `HIGHEST_PRECEDENCE + 5`, before the
+admission filters of ADR-016) accepts a client `X-Request-Id` matching `[A-Za-z0-9._:-]{1,64}`,
+otherwise generates a UUID, puts it in the MDC as `requestId` and echoes it on every response,
+including the 401, 413 and 429 problems. `ApiKeyAuthenticationFilter` adds `projectId` after
+authentication and removes it with the tenant context. `LogContext` (`common.logging`) is the
+scope type of the other keys: `DeliveryDispatcher` wraps each worker task in `projectId`,
+`deliveryId`, `eventId` and `endpointId` and ends it with an unconditional `MDC.clear()` (the
+worker pool's threads are pooled); `DeliveryWorker` adds `attempt` and `cycle` once the attempt
+started; `FanoutConsumer` sets `outboxId`, `projectId` and `eventId` after parsing and clears the
+MDC after each message; `OutboxPublisher` sets `outboxId` on each failure line; each scheduler loop
+and the sampler set `loop`. A `TaskDecorator` was rejected: the worker pool is a plain
+`ThreadPoolExecutor`, and an explicit wrapper that sets and clears per task is simpler and tested.
+Only identifiers, integers, enum names and fixed loop names go into the MDC; destination URLs,
+bodies, headers, API keys, secrets and exception messages that can embed them are never logged.
+The new lines (`Event accepted`, `Delivery attempt finished`, the fencing and SSRF WARNs, the
+housekeeping batch INFO) and the field list are in `docs/observability.md` ("Logs").
+
+**Rollback.** Configuration only for health and format: reverting the `management.endpoint.health`
+and `management.health.rabbit` keys restores the previous probes, and
+`LOGGING_STRUCTURED_FORMAT_CONSOLE=` (empty) switches to plain text without a rebuild. The MDC code
+is additive.
+
+**Verification.** `HealthGroupsIntegrationTest` (RabbitMQ unreachable; PostgreSQL frozen with a
+Docker pause; `REFUSING_TRAFFIC`), `RequestIdFilterIntegrationTest`, `RequestIdFilterTest`,
+`StructuredLoggingIntegrationTest`, `DeliveryWorkerIntegrationTest` (MDC on the worker thread and
+empty afterwards, the fencing WARN), `FanoutIntegrationTest` (the listener's MDC, cleared after
+each message), `OutboxPublisherTest`, `SsrfSafeWebhookTransportTest`, `LogContextTest`, and
+`scripts/verify-compose.py` (the `X-Request-Id` of the 202, the readiness components on 9090 and
+plain-text lines under the local profile).

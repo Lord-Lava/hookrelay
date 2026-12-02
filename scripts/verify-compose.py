@@ -123,8 +123,17 @@ def main():
             # no HTTP client).
             in_network = run('exec', '-T', 'postgres', 'wget', '-q', '-O', '-',
                              'http://backend:9090/actuator/health/readiness', capture_output=True).stdout
-            assert json.loads(in_network)['status'] == 'UP', in_network
-            print('Compose management port: readiness reachable as backend:9090 on the Compose network.', flush=True)
+            readiness = json.loads(in_network)
+            assert readiness['status'] == 'UP', in_network
+            # Health semantics (R6.2, audit M-02): readiness is the readiness state plus PostgreSQL,
+            # and no health response depends on RabbitMQ.
+            assert set(readiness.get('components', {})) == {'readinessState', 'db'}, in_network
+            status, _, aggregate = fetch('GET', management + '/actuator/health')
+            aggregate = json.loads(aggregate)
+            assert status == 200 and 'db' in aggregate['components'], aggregate
+            assert 'rabbit' not in aggregate['components'], aggregate
+            print('Compose management port: readiness reachable as backend:9090 on the Compose network;'
+                  ' readiness components ' + ', '.join(sorted(readiness['components'])) + '; no rabbit component.', flush=True)
             apply_and_assert_queue_policies(run)
             sql = f"""
 INSERT INTO projects(id,organization_id,name,environment)
@@ -141,8 +150,10 @@ VALUES ('{uuid.uuid4()}','{project_b}','Verification B','verifybb','{hashlib.sha
             assert request('GET', path, key_b)[0] == 404
             if args.fanout:
                 assert request('PUT', path + '/subscriptions/test.compose', key_a)[0] in (200, 201)
-            status, _, accepted = request('POST', '/v1/events', key_a, {'eventType':'test.compose','data':{'synthetic':True}})
+            status, headers, accepted = request('POST', '/v1/events', key_a, {'eventType':'test.compose','data':{'synthetic':True}})
             assert status == 202
+            # Every response carries a request ID (R6.2); without a client value it is a UUID.
+            assert uuid.UUID(headers['X-Request-Id']).version == 4, headers['X-Request-Id']
             if args.fanout:
                 # The Compose stack has no webhook receiver, so this smoke stops at a committed
                 # PENDING delivery. Executed delivery is proven by the backend's
@@ -170,6 +181,7 @@ AND d.endpoint_id='{endpoint_id}' AND f.recipient_count=1 AND d.status='PENDING'
                 status, headers, _ = request('GET', actuator)
                 assert status == 401 and headers['WWW-Authenticate'] == 'ApiKey realm="hookrelay"', (actuator, status)
                 assert headers['Cache-Control'] == 'no-store'
+                assert headers['X-Request-Id'], actuator
                 assert request('GET', actuator, key_a)[0] == 404, actuator
             # The management listener serves Prometheus and nothing of the API.
             assert fetch('GET', management + '/v1/endpoints', key_a)[0] == 404
@@ -184,7 +196,15 @@ AND d.endpoint_id='{endpoint_id}' AND f.recipient_count=1 AND d.status='PENDING'
                 if line.startswith(('hookrelay_events_ingested_total{', 'hookrelay_fanout_messages_total{')):
                     print('scrape: ' + line, flush=True)
             assert request('DELETE', path, key_a)[0] == 204
-            print('Compose image smoke: readiness, auth, signing, tenant isolation, ingestion, private management port and Prometheus scrape passed.', flush=True)
+            # The local profile prints human-readable lines (R6.2), with the MDC in brackets.
+            logs = run('logs', '--no-color', '--no-log-prefix', 'backend', capture_output=True).stdout.splitlines()
+            assert logs and not any(line.lstrip().startswith('{') for line in logs), logs[:5]
+            assert any('Event accepted' in line and 'requestId=' in line and 'projectId=' in line for line in logs), \
+                'no plain-text "Event accepted" line with requestId and projectId'
+            assert not any(key_a in line or key_b in line for line in logs), 'an API key was logged'
+            for line in logs[:5]:
+                print('backend log: ' + line[:200], flush=True)
+            print('Compose image smoke: readiness, auth, signing, tenant isolation, ingestion, private management port, Prometheus scrape and plain-text local logs passed.', flush=True)
             if args.newman:
                 newman = shutil.which(args.newman)
                 if not newman:
