@@ -94,6 +94,7 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   private FanoutConsumer consumer;
   private SimpleMeterRegistry metrics;
   private ListAppender<ILoggingEvent> consumerLogs;
+  private boolean brokerInitialized;
   private UUID project;
   private UUID foreignProject;
 
@@ -101,6 +102,7 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   void setup() {
     admin = new RabbitAdmin(connections);
     admin.initialize();
+    brokerInitialized = true;
     admin.purgeQueue(QUEUE);
     admin.purgeQueue(DLQ);
     metrics = new SimpleMeterRegistry();
@@ -129,16 +131,28 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
       // Criterion of remediation step R5.5: every body this class froze is the codec's output
       assertEveryFrozenBodyIsCodecOutput();
     } finally {
-      ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).detachAppender(consumerLogs);
-      consumerLogs.stop();
+      // Undo only what setup reached, so a setup failure stays the reported one
+      if (consumerLogs != null) {
+        ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).detachAppender(consumerLogs);
+        consumerLogs.stop();
+      }
       deleteEverything();
     }
   }
 
   private void deleteEverything() {
-    admin.purgeQueue(QUEUE);
-    admin.purgeQueue(DLQ);
-    metrics.close();
+    try {
+      if (brokerInitialized) {
+        admin.purgeQueue(QUEUE);
+        admin.purgeQueue(DLQ);
+      }
+    } finally {
+      if (metrics != null) metrics.close();
+      deleteRows();
+    }
+  }
+
+  private void deleteRows() {
     for (String table :
         List.of(
             "fanout_rejections",
@@ -212,12 +226,23 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   /** A second session holding the event row {@code FOR UPDATE}; close or commit to release. */
   private Connection lockEvent(UUID owner, UUID id) throws SQLException {
     Connection blocking = source.getConnection();
-    blocking.setAutoCommit(false);
-    try (var lock =
-        blocking.prepareStatement("SELECT id FROM events WHERE project_id=? AND id=? FOR UPDATE")) {
-      lock.setObject(1, owner);
-      lock.setObject(2, id);
-      lock.executeQuery().close();
+    try {
+      blocking.setAutoCommit(false);
+      try (var lock =
+          blocking.prepareStatement(
+              "SELECT id FROM events WHERE project_id=? AND id=? FOR UPDATE")) {
+        lock.setObject(1, owner);
+        lock.setObject(2, id);
+        lock.executeQuery().close();
+      }
+    } catch (SQLException | RuntimeException failure) {
+      // The caller owns the connection only once the lock is held
+      try {
+        blocking.close();
+      } catch (SQLException closeFailure) {
+        failure.addSuppressed(closeFailure);
+      }
+      throw failure;
     }
     return blocking;
   }
@@ -264,6 +289,16 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
         .tag("reason", reason.name())
         .counter()
         .count();
+  }
+
+  /**
+   * The listener increments the reason counter after {@code basicReject}, so neither the DLQ depth
+   * nor the rejection row synchronizes with it: wait for the counter itself.
+   */
+  private void awaitRejectionCount(FanoutRejection.Reason reason, int expected) {
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() -> assertThat(rejectionCount(reason)).isEqualTo(expected));
   }
 
   private void assertEveryFrozenBodyIsCodecOutput() {
@@ -964,7 +999,10 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
 
       // Then: three requeues, then the fourth contention failure dead-letters it
       awaitDlq(1);
-      assertThat(outcomes("contention_requeued")).isEqualTo(3);
+      // Each requeue is counted after its basicNack, so wait for the counter too
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .untilAsserted(() -> assertThat(outcomes("contention_requeued")).isEqualTo(3));
       assertThat(outcomes("transient_failure")).isZero();
       assertThat(queue().getConsumerCount()).isEqualTo(properties.concurrency());
       blocking.rollback();
@@ -983,7 +1021,7 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
               .containsEntry("redelivered", true);
           assertThat((String) row.get("consumer_instance")).matches("[A-Za-z0-9._:-]{1,80}");
         });
-    assertThat(rejectionCount(FanoutRejection.Reason.CONTENTION_EXHAUSTED)).isEqualTo(1);
+    awaitRejectionCount(FanoutRejection.Reason.CONTENTION_EXHAUSTED, 1);
     // The event keeps its row and outbox row and has no fan-out: reconciliation can find it
     assertThat(fanouts.find(project, event)).isEmpty();
     assertThat(count("events")).isEqualTo(1);
@@ -1164,7 +1202,7 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
                 .containsEntry("message_id", outboxId)
                 .containsEntry("detail", null)
                 .containsEntry("redelivered", false));
-    assertThat(rejectionCount(FanoutRejection.Reason.HISTORICAL_EVENT)).isEqualTo(1);
+    awaitRejectionCount(FanoutRejection.Reason.HISTORICAL_EVENT, 1);
     assertThat(count("event_fanouts")).isZero();
   }
 
@@ -1197,7 +1235,7 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
                 .containsEntry("detail", IllegalArgumentException.class.getName())
                 .containsEntry("event_id", event)
                 .containsEntry("project_id", project));
-    assertThat(rejectionCount(FanoutRejection.Reason.INVARIANT_FAILURE)).isEqualTo(1);
+    awaitRejectionCount(FanoutRejection.Reason.INVARIANT_FAILURE, 1);
     assertThat(count("event_fanouts")).isZero();
     assertThat(count("deliveries")).isZero();
   }
@@ -1288,8 +1326,8 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
         .filteredOn(row -> "METADATA_MISMATCH".equals(row.get("reason")))
         .singleElement()
         .satisfies(row -> assertThat(row).containsEntry("project_id", project));
-    assertThat(rejectionCount(FanoutRejection.Reason.MALFORMED)).isEqualTo(2);
-    assertThat(rejectionCount(FanoutRejection.Reason.UNKNOWN_IDENTITY)).isEqualTo(2);
+    awaitRejectionCount(FanoutRejection.Reason.MALFORMED, 2);
+    awaitRejectionCount(FanoutRejection.Reason.UNKNOWN_IDENTITY, 2);
     // Then: no payload, broker body or SQL in the rows or in the consumer's log lines
     List<String> markers = List.of("trusted", "not json", "endpointId", "test.wrong", "SELECT");
     for (Map<String, Object> row : rows)

@@ -1,14 +1,17 @@
 package com.hookrelay.delivery.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.hookrelay.testsupport.concurrency.BoundedShutdown;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -50,19 +53,23 @@ class ClaimTriggerTest {
   @Test
   @Timeout(value = 5, unit = TimeUnit.SECONDS)
   void givenWaitingLoop_whenAWorkerFrees_thenWaitEndsWithTrue() throws Exception {
-    // Given: a loop waiting on its own thread after a claim
+    // Given: a loop parked in its wait on its own thread after a claim
     ClaimTrigger trigger = new ClaimTrigger();
     trigger.claimStarting();
-    CountDownLatch waiting = new CountDownLatch(1);
+    AtomicReference<Thread> loopThread = new AtomicReference<>();
+    CountDownLatch started = new CountDownLatch(1);
     ExecutorService loop = Executors.newSingleThreadExecutor();
     Future<Boolean> wait = null;
     try {
       wait =
           loop.submit(() -> {
-            waiting.countDown();
+            loopThread.set(Thread.currentThread());
+            started.countDown();
             return trigger.awaitWorkerFreed(HOUR);
           });
-      assertThat(waiting.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+      // The loop is blocked in the wait, so the event below must wake it (not pre-empt it)
+      awaitParkedInWait(loopThread.get());
 
       // When
       trigger.workerFreed();
@@ -145,16 +152,20 @@ class ClaimTriggerTest {
     // Given
     ClaimTrigger trigger = new ClaimTrigger();
     trigger.claimStarting();
-    CountDownLatch waiting = new CountDownLatch(1);
+    AtomicReference<Thread> loopThread = new AtomicReference<>();
+    CountDownLatch started = new CountDownLatch(1);
     ExecutorService loop = Executors.newSingleThreadExecutor();
     Future<Boolean> wait = null;
     try {
       wait =
           loop.submit(() -> {
-            waiting.countDown();
+            loopThread.set(Thread.currentThread());
+            started.countDown();
             return trigger.awaitWorkerFreed(HOUR);
           });
-      assertThat(waiting.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+      // The loop is blocked in the wait, so the event below must wake it (not pre-empt it)
+      awaitParkedInWait(loopThread.get());
 
       // When
       trigger.close();
@@ -164,6 +175,25 @@ class ClaimTriggerTest {
     } finally {
       BoundedShutdown.stopOrFail(loop, Duration.ofSeconds(5), wait);
     }
+  }
+
+  // ==================== HELPERS ====================
+
+  /**
+   * Waits, bounded, until {@code thread} is parked in the timed condition wait of {@link
+   * ClaimTrigger#awaitWorkerFreed}. Before it parks the thread can only block on the lock, which is
+   * an untimed park, so {@code TIMED_WAITING} inside that method means the loop is waiting.
+   */
+  private static void awaitParkedInWait(Thread thread) {
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .pollInterval(Duration.ofMillis(5))
+        .until(() ->
+            thread.getState() == Thread.State.TIMED_WAITING
+                && Arrays.stream(thread.getStackTrace())
+                    .anyMatch(frame ->
+                        frame.getClassName().equals(ClaimTrigger.class.getName())
+                            && frame.getMethodName().equals("awaitWorkerFreed")));
   }
 
   @Test
