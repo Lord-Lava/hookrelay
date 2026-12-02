@@ -959,6 +959,99 @@ class SchemaUpgradeIntegrationTest {
   /** The ids of a delivery seeded by {@link #seedQueuedDelivery}. */
   private record QueuedDelivery(UUID project, UUID endpoint, UUID delivery) {}
 
+  // ==================== PHASE 5 MIGRATION TESTS (V17 TO V22) ====================
+
+  @Test
+  void givenV16DatabaseWithLiveRows_whenMigratedToLatest_thenV17ToV22RunAndRowsAndV16ObjectsKept() {
+    // Given: a database at V16, the last migration before Phase 5 (remediation step R5.R rebased
+    // Phase 5 onto PR #26), with a queued delivery, a project control row and outbox rows in each
+    // status, and the objects Phase 5 drops
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev16chain");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("16").load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/upgrade-v16");
+    jdbc.update("INSERT INTO project_dispatch_controls(project_id) VALUES (?)", queued.project());
+    jdbc.update(
+        """
+        INSERT INTO outbox_messages(id,project_id,aggregate_id,message_type,payload,status,
+          locked_by,locked_until,published_at)
+        VALUES (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PENDING',NULL,NULL,
+                NULL),
+               (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','IN_FLIGHT','v16-owner',
+                now() + interval '30 seconds',NULL),
+               (gen_random_uuid(),?,gen_random_uuid(),'EVENT_INGESTED','{}','PUBLISHED',NULL,NULL,
+                now())
+        """,
+        queued.project(),
+        queued.project(),
+        queued.project());
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT to_regclass('idx_outbox_claimable') IS NOT NULL
+                  AND to_regclass('idx_deliveries_due_global') IS NOT NULL
+                  AND to_regclass('project_dispatch_controls') IS NOT NULL
+                """,
+                Boolean.class))
+        .isTrue();
+    MigratedObjects v15AndV16Objects = migratedObjects(jdbc);
+
+    // When
+    MigrateResult result = Flyway.configure().dataSource(source).load().migrate();
+
+    // Then: exactly V17 to V22 ran, in order and successfully
+    assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - 16);
+    assertThat(
+            jdbc.queryForList(
+                """
+                SELECT version FROM flyway_schema_history
+                WHERE success AND version::int > 16 ORDER BY installed_rank
+                """,
+                String.class))
+        .containsExactly("17", "18", "19", "20", "21", "22");
+    // Then: every index Phase 5 adds is valid, and what it drops is gone
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE i.indisvalid AND c.relname IN ('idx_outbox_pending_due',
+                  'idx_outbox_inflight_expiry','idx_outbox_published_purge','idx_events_created_at',
+                  'idx_endpoints_deleted','idx_subscriptions_deleted','idx_deliveries_endpoint',
+                  'idx_subscriptions_endpoint','idx_fanout_rejections_time',
+                  'idx_fanout_rejections_event')
+                """,
+                Integer.class))
+        .isEqualTo(10);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT to_regclass('idx_outbox_claimable') IS NULL
+                  AND to_regclass('idx_deliveries_due_global') IS NULL
+                  AND to_regclass('project_dispatch_controls') IS NULL
+                  AND to_regclass('fanout_rejections') IS NOT NULL
+                """,
+                Boolean.class))
+        .isTrue();
+    // Then: V15's CHECK and V16's column and index were not rebuilt
+    assertThat(migratedObjects(jdbc)).isEqualTo(v15AndV16Objects);
+    // Then: the rows are untouched
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM deliveries WHERE project_id = ? AND id = ?",
+                String.class,
+                queued.project(),
+                queued.delivery()))
+        .isEqualTo("PENDING");
+    assertThat(
+            jdbc.queryForList(
+                "SELECT status FROM outbox_messages WHERE project_id = ? ORDER BY status",
+                String.class,
+                queued.project()))
+        .containsExactly("IN_FLIGHT", "PENDING", "PUBLISHED");
+  }
+
   @Test
   void givenV4Database_whenMigratedToLatest_thenOutboxBatchIndexesExist() {
     // Given: a V4 database with a pending and an in-flight outbox row
