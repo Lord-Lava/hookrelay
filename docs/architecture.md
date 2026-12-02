@@ -1927,7 +1927,8 @@ that the outside catch resolved to repeats.
 ## ADR-021: Outbox batching and envelope versioning
 
 **Status.** Accepted. Release A (remediation step R5.1a, 2026-12-01) and Release B (remediation
-step R5.1b, 2026-12-01). Decision D-10 of the remediation plan; ruling X-16 (two releases). Audit
+step R5.1b, 2026-12-01), now two steps of one release (Phase 5; section "Release B", decisions 3
+and 4). Decision D-10 of the remediation plan; ruling X-16 (two releases, as designed). Audit
 findings H-12, L-07, L-08 and the producer part of M-14. Release B switches the producer to the
 version 2 envelope and drops `idx_outbox_claimable`; its deployment gate and rollback rules are in
 the section "Release B". The addendum "Retention, idempotency window and broker bounds"
@@ -2059,11 +2060,11 @@ previous attempt's reason, so the expiry is recorded unconditionally as the late
   per poll), and those rows' `publish_attempts` grow; attempts are not capped.
 - The backlog counts saturate at 100,001 and the gauges are at most one sample interval old.
 
-**Rollback and rollout.** Release A: redeploy the previous build. V17 only adds indexes and
-`idx_outbox_claimable` is kept, so the old claim keeps its plan; rows left IN_FLIGHT by this build
-expire and are reclaimed by the old statement's second branch. Mixed fleets are safe: both builds
-use `FOR UPDATE SKIP LOCKED` and the same owner fence. Release B may be rolled back to Release A
-(which consumes version 2) but not to a build older than Release A (section "Release B").
+**Rollback and rollout.** "Release A" and "Release B" are the historical names of remediation steps
+R5.1a and R5.1b. Both ship inside one release (Phase 5, PR #32), and no Release A artifact was ever
+deployed, so neither is a rollout or rollback target of its own (CodeRabbit PR #32 review). The
+upgrade paths and the rollback rules of that release are in section "Release B", decisions 3 and
+4.
 
 **Verification.** `OutboxStoreIntegrationTest` (PostgreSQL): the claim and recovery plans at
 50,000 rows have no Sort or Seq Scan in custom and generic plans (red on the previous statement:
@@ -2105,7 +2106,11 @@ Release B inverted it) and `SchemaUpgradeIntegrationTest` (V4 to V17: both index
    ACCESS EXCLUSIVE lock and the same insert hit its 2 s statement timeout. Flyway 12.4.0's
    PostgreSQL parser classifies `DROP INDEX CONCURRENTLY` as non-transactional, so this
    single-statement migration runs outside a transaction without the "mixed" setting (V12).
-3. **Deployment gate (ruling X-16).** Release B may be deployed only when Release A or later runs
+3. **Deployment gate (ruling X-16), as designed for two releases.** The procedure below was written
+   for R5.1a and R5.1b as separate releases. They ship in one release, so it applies only with a
+   reader-only build that does not exist (the "Reader first" follow-up below); the paths that apply
+   to this release follow it, and step 4's checks apply to every upgrade. Release B may be deployed
+   only when Release A or later runs
    on every instance, in particular on every instance that consumes
    `hookrelay.events.ingested.v1`. A consumer older than Release A rejects every version 2 message
    as `MALFORMED` to the broker DLQ without requeue, so that event never fans out. Procedure:
@@ -2120,9 +2125,9 @@ Release B inverted it) and `SchemaUpgradeIntegrationTest` (V4 to V17: both index
       `hookrelay.fanout.messages{outcome=rejected}` and the DLQ depth stay flat, and that
       `hookrelay.outbox.backlog` drains.
 
-   Release A and Release B instances may run side by side during the rollout: both publishers send
-   the stored payload unchanged, both consumers accept both shapes, and outbox rows or queued
-   messages of either shape drain in any order.
+   Release A and Release B instances could run side by side during such a rollout: both
+   publishers send the stored payload unchanged, both consumers accept both shapes, and outbox rows
+   or queued messages of either shape drain in any order.
 
    *Upgrading a running pre-Phase-5 fleet (CodeRabbit PR #32 architecture finding).* Phase 5 (PR
    #32) ships the version 2 reader (R5.1a) and the version 2 writer (R5.1b) in one release, so a
@@ -2131,14 +2136,16 @@ Release B inverted it) and `SchemaUpgradeIntegrationTest` (V4 to V17: both index
    rolling deployment: an old consumer that receives a version 2 message rejects it as `MALFORMED`
    without requeue, and so does an old instance brought back during a rollback. There is no
    feature flag for the writer. The supported paths are:
-   - **Stop, then start (the path for this release).** Stop the fan-out consumer of every
+   - **Fresh install.** A new deployment has no older instance, row or message.
+   - **Stop, then start (the path for an existing fleet).** Stop the fan-out consumer of every
      pre-Phase-5 instance (stop the instances, or set `hookrelay.fanout.enabled=false` and restart
      them) before the first Phase 5 instance serves ingestion traffic, and keep every rollback target
      at this release or later. The Phase 5 consumers accept the version 1 rows and queued messages
      the old producers left behind. Old producers may keep running until they are replaced: their
      version 1 rows are accepted, and only their consumers must be gone.
-   - **Reader first.** Deploy a reader-only Release A build to every instance first (steps 1 and 2
-     above), then this release. Such a build must carry exactly this release's V1 to V17 bytes:
+   - **Reader first (hypothetical, R8.6 follow-up).** Deploy a reader-only build to every instance
+     first (steps 1 and 2 above), then this release. That would need a new build that carries
+     exactly this release's V1 to V17 bytes:
      commit `e3e593d`, where R5.1a ended, has an earlier V17 (V17 was changed by remediation step
      R5.R and by the PR #32 fixes), so a database it migrated fails this release's Flyway
      validation. No such artifact exists today; building one is an R8.6 follow-up, needed only if a
@@ -2149,19 +2156,23 @@ Release B inverted it) and `SchemaUpgradeIntegrationTest` (V4 to V17: both index
      `FanoutStore.findPublishedWithoutSnapshot` lists them per project. The broker DLQ is bounded
      (10,000 messages, oldest dropped first), so the retained outbox rows, not the DLQ, are the
      recovery source.
-4. **Rollback asymmetry.**
-   - *Release B to Release A: safe.* Release A's consumer accepts version 2 and the legacy body, its
-     publisher sends the payload without interpreting it, it does not use `idx_outbox_claimable`,
-     and its Flyway accepts the applied V18 as a future migration (the default ignore pattern
-     `*:future`, which is also Spring Boot's `spring.flyway` default; both checked with `javap`).
-     After the rollback the producer writes the legacy body again, and the mixed backlog drains.
-   - *Release B to a build older than Release A: unsafe and not supported.* That build accepts only
-     the five-field body, so every version 2 row still in the outbox or in the queue is
-     dead-lettered as `MALFORMED` and its event never fans out. Roll back to Release A instead. If
-     it happens anyway, redeploy Release A or later on every instance, then move the dead-lettered
-     messages from `hookrelay.events.ingested.dlq` back to `hookrelay.events.ingested.v1` (fan-out
-     is idempotent per event; `FanoutStore.findPublishedWithoutSnapshot` lists, per project,
-     published events without a fan-out). The R8.6 runbook owns the exact procedure.
+4. **Rollback (rewritten after the CodeRabbit PR #32 review).**
+   - *Supported targets:* this release or a later one. There is no Release A artifact to roll back
+     to (decision 3), so no rollback stays inside Phase 5. Prefer fixing forward.
+   - *Back to `main` before Phase 5 (`b12a3c3`): unsafe while version 2 rows or messages exist.*
+     That build's binary runs on the V17 to V23 schema (its Flyway ignores the applied later
+     migrations as future ones, and its claim only loses the `idx_outbox_claimable` plan V18
+     dropped), but its consumer accepts only the five-field body: every version 2 row still in the
+     outbox or the queue is dead-lettered as `MALFORMED` and its event never fans out.
+   - *Emergency-only procedure, when fixing forward is impossible:* stop ingestion, so no new
+     version 2 row is written; let the Phase 5 consumers drain the outbox and the queue
+     (`hookrelay.outbox.backlog` at zero, queue depth zero, no new DLQ entries); only then switch to
+     the old build. Leftovers that an old consumer rejected anyway are recovered after rolling
+     forward again, by a Phase 5 consumer, from the retained rows: retention rule R1 keeps every
+     PUBLISHED outbox row whose event has no fan-out, `FanoutStore.findPublishedWithoutSnapshot`
+     lists them per project, and the README's re-publication procedure returns them to the
+     publisher. The broker DLQ is bounded (10,000 messages, oldest dropped first) and is not the
+     recovery source. The R8.6 runbook owns the exact procedure.
 
 **Consequences.**
 
@@ -2169,8 +2180,8 @@ Release B inverted it) and `SchemaUpgradeIntegrationTest` (V4 to V17: both index
   from `events` by `projectId` and `eventId`. Payload data no longer passes through the broker.
 - An outbox payload is about 180 bytes whatever the event size, and outbox writes maintain one
   index fewer.
-- The parser keeps accepting the five-field body (messages written before Release B, or after a
-  rollback to Release A). Removing it needs a later release, once neither the outbox, the queue nor
+- The parser keeps accepting the five-field body (messages written by a pre-Phase-5 producer, for
+  example during a stop-then-start upgrade). Removing it needs a later release, once neither the outbox, the queue nor
   the DLQ holds a version 1 message.
 
 **Verification (Release B).** `EventIngestionIntegrationTest`: the stored payload has exactly the
