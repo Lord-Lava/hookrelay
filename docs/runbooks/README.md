@@ -111,8 +111,11 @@ by the `severity` label and adds inhibition rules that reference the alert names
 | `HookRelayJvmHeapHigh` | warning | 10m | [jvm-resources.md](jvm-resources.md) |
 
 "Immediate" rules have no `for` clause: they fire on the first evaluation whose expression holds.
-A readiness probe answering 503 (no alert of its own; the load balancer and Compose act on it) is
-covered by [database-outage.md](database-outage.md).
+A readiness probe answering 503 has no alert of its own and is covered by
+[database-outage.md](database-outage.md). Today nothing takes an unready backend out of service:
+the Compose `backend` service has no healthcheck and the image no `HEALTHCHECK`, so the consumers
+of readiness are the Compose smoke (`scripts/verify-compose.py`) and the operator. A load balancer
+or Caddy (R8.3) that stops routing to an instance answering 503 is future behaviour.
 
 ## Conventions
 

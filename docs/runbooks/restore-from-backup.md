@@ -41,8 +41,43 @@ sum(rate(hookrelay_events_ingested_total[5m]))
    database that is about to be replaced.
 2. Never restore over the only remaining copy: restore into a new volume or database and keep the
    damaged one until the restore is verified.
-3. After the restore, start the backend; Flyway applies only missing forward migrations, and the
-   outbox publishes every unpublished row again (consumers deduplicate, delivery is at-least-once).
+3. Before the backend starts, reconcile the outbox with the broker. The backup can hold
+   `PUBLISHED` outbox rows whose fan-out committed only after the backup was taken. If the broker
+   no longer holds their notification (it was consumed before the restore, or the broker was
+   replaced too), nothing delivers those events: the publisher claims only `PENDING` rows.
+   Retention keeps a `PUBLISHED` row whose event has no fan-out (README, "Data retention and broker
+   bounds", block reason `missing_fanout`), so the rows are still there. The broker queue cannot
+   be compared event by event without consuming it, and it does not need to be: fan-out is
+   idempotent, so a notification that is still queued and the re-published one fan the event out
+   once, and whichever arrives second is acknowledged as a duplicate. Skip this step when fan-out
+   is not enabled in the deployment. With every backend stopped, run in `psql` as the schema owner:
+
+   a. List the candidates per project. The time bound is the deployment's
+      `FANOUT_ACCEPT_EVENTS_FROM` (here `2026-12-01T00:00:00Z`): fan-out rejects older events as
+      `HISTORICAL_EVENT`, so re-publishing them would deliver nothing. Events with a recorded rejection are left to
+      [broker-dlq-growth.md](broker-dlq-growth.md).
+
+      ```sql
+      SELECT o.project_id, count(*) AS candidates, min(o.created_at) AS oldest FROM outbox_messages o WHERE o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED' AND o.created_at >= '2026-12-01T00:00:00Z' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id) AND NOT EXISTS (SELECT 1 FROM fanout_rejections r WHERE r.project_id = o.project_id AND r.event_id = o.aggregate_id) GROUP BY o.project_id ORDER BY candidates DESC LIMIT 100;
+      ```
+
+   b. For each listed project, return its rows to the publisher, as the manual re-publication of
+      the README ("Fan-out operations") does. One statement resets at most 500 rows of one
+      project; repeat it until it reports `UPDATE 0`, then continue with the next project:
+
+      ```sql
+      UPDATE outbox_messages o SET status = 'PENDING', available_at = now(), published_at = NULL WHERE o.project_id = '22222222-2222-4222-8222-222222222222' AND o.status = 'PUBLISHED' AND o.id IN (SELECT c.id FROM outbox_messages c WHERE c.project_id = '22222222-2222-4222-8222-222222222222' AND c.message_type = 'EVENT_INGESTED' AND c.status = 'PUBLISHED' AND c.created_at >= '2026-12-01T00:00:00Z' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = c.project_id AND f.event_id = c.aggregate_id) AND NOT EXISTS (SELECT 1 FROM fanout_rejections r WHERE r.project_id = c.project_id AND r.event_id = c.aggregate_id) ORDER BY c.created_at, c.id LIMIT 500);
+      ```
+
+   c. Run the query of step a again until it returns no row (it lists at most 100 projects).
+
+   Notifications still in the queue for events accepted after the restore point name an outbox row
+   the restored database does not have; fan-out rejects them as `UNKNOWN_IDENTITY` and records
+   them in `fanout_rejections` (`HookRelayFanoutRejected` fires). That is expected after a restore;
+   those events are lost unless their clients resend them (Severity).
+4. Start the backend; Flyway applies only missing forward migrations, and the outbox publishes
+   every unpublished row again, including the rows of step 3 (consumers deduplicate, delivery is
+   at-least-once).
 
 Procedure completed by R8.6 with the backup tooling of R8.5 (restore commands, point-in-time
 recovery, broker state after a restore).
@@ -52,6 +87,9 @@ recovery, broker state after a restore).
 - The restored database answers, `flyway_schema_history` shows the expected latest version, and
   the backend's readiness is 200.
 - `max(created_at)` of `events` matches the restore point.
+- Once the backend has published the rows of step 3 again and fanned them out, the query of
+  step 3a returns no row. A row that stays was published but not fanned out; follow
+  [broker-dlq-growth.md](broker-dlq-growth.md).
 
 ## Rollback
 

@@ -30,10 +30,12 @@ A 503 with `Retry-After` from admission (`outcome="unavailable"`) is database un
 docker compose logs --since 15m backend | grep -E " ERROR |\"level\":\"ERROR\"" | tail -50
 ```
 
-Every response carries `X-Request-Id`; a client's request ID finds its log lines:
+Every response carries `X-Request-Id`; a client's request ID finds its log lines. Search the ID
+alone as a fixed string, so the same command matches the local pattern (`requestId=...`) and the
+ECS JSON lines of every other profile (`"requestId":"..."`):
 
 ```shell
-docker compose logs --since 1h backend | grep "requestId=057e94c9-253b-46c7-a533-9d1dfbff9f95"
+docker compose logs --since 1h backend | grep -F "057e94c9-253b-46c7-a533-9d1dfbff9f95"
 ```
 
 ```sql
