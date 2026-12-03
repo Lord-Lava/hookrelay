@@ -39,6 +39,21 @@ info:
     A client may send its own X-Request-Id (components.parameters.RequestId) of 1 to 64
     characters from A-Z a-z 0-9 . _ : - to correlate its request with HookRelay's logs; it is
     echoed unchanged. Any other value, or none, is replaced by a random UUID.
+    Delivery history (ADR-023): GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
+    attempts and cycles, and GET /v1/events/{eventId}/deliveries read the authenticated project's
+    deliveries; GET /v1/events/{eventId}/deliveries is how a client finds the delivery IDs of an
+    event it sent. Dead letters are the status=DEAD_LETTERED filter of GET /v1/deliveries; there is
+    no separate dead-letter resource. Lists are keyset pages of at most limit items (1 to 100) with
+    no total count; when more items exist the page carries an opaque nextCursor, which the client
+    passes back unchanged as cursor, with the same filters, to read the next page. Deliveries are
+    listed newest first (createdAt, then id, both descending); attempts and cycles by ascending
+    number. A cursor is valid only for the project, the filters and the resource it was issued
+    for: any other cursor, including a modified one, is refused with 400 and the detail Invalid
+    cursor. Only GET /v1/events/{eventId} returns event data, with Cache-Control: no-store; no
+    delivery response carries payload, signing secrets, lease or replay-key fields. A delivery or
+    event of another project answers 404 exactly like an unknown ID. History is kept for the event
+    retention period (30 days by default); once the retention job has deleted an event, the event,
+    its deliveries, attempts and cycles answer 404.
 servers:
   - url: http://localhost:8080
 paths:
@@ -109,6 +124,79 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /v1/events/{eventId}:
+    get:
+      summary: Get an event of the authenticated project, with its data
+      description: >-
+        The only operation that returns event data: the stored object exactly as the delivered
+        webhook body's data member carries it (numbers keep every digit; key order is the
+        database's and not significant), with the event type, the Idempotency-Key it was sent with
+        (omitted when there was none) and the acceptance time. The response may hold customer
+        payload and is sent with Cache-Control: no-store.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The event.
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400': { description: eventId is not a UUID }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: 'Unknown event, an event of another project, or an event the retention job deleted (the detail is the same fixed sentence)' }
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/events/{eventId}/deliveries:
+    get:
+      summary: List the deliveries of one event, newest first
+      description: >-
+        The deliveries fan-out created for the event, at most one per endpoint (1,000 at most), in
+        the shape and order of GET /v1/deliveries with the event as filter. Use it to find the
+        delivery IDs of an event, for example to read attempts or to replay a dead letter.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - in: path
+          name: eventId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/deliveryStatus'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of the event's deliveries; an event without deliveries has an empty page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400': { description: 'eventId is not a UUID; status is not a delivery status; limit is not an integer from 1 to 100; or cursor was not issued for this event, project and status' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: 'Unknown event, an event of another project, or an event the retention job deleted (never an empty page)' }
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/endpoints:
     get:
@@ -542,6 +630,154 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/deliveries:
+    get:
+      summary: List the authenticated project's deliveries, newest first
+      description: >-
+        A keyset page of the project's deliveries ordered by createdAt and then id, both
+        descending, optionally filtered; filters combine with AND. status=DEAD_LETTERED is the
+        dead-letter view: deliveries whose attempts or retry horizon ran out, which can be replayed
+        with POST /v1/deliveries/{deliveryId}/replay. An endpointId or eventId of another project
+        matches nothing (an empty page, not 404). Read the next page by sending nextCursor as
+        cursor with the same filters.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/deliveryStatus'
+        - in: query
+          name: endpointId
+          required: false
+          description: Only deliveries to this endpoint, including a deleted one.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: eventId
+          required: false
+          description: Only deliveries of this event.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: createdAfter
+          required: false
+          description: Only deliveries created at or after this instant (inclusive). PostgreSQL keeps microseconds; finer digits are rounded.
+          schema: { type: string, format: date-time, example: '2026-12-01T00:00:00Z' }
+        - in: query
+          name: createdBefore
+          required: false
+          description: Only deliveries created before this instant (exclusive); must be later than createdAfter when both are sent.
+          schema: { type: string, format: date-time, example: '2026-12-02T00:00:00Z' }
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of deliveries; nextCursor is present while more match.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400': { description: 'status is not a delivery status; endpointId or eventId is not a UUID; createdAfter or createdBefore is not an ISO-8601 instant between the years 1 and 9999; createdAfter is not earlier than createdBefore; limit is not an integer from 1 to 100; or cursor was not issued for this project and these filters' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/deliveries/{deliveryId}:
+    get:
+      summary: Get a delivery of the authenticated project
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The delivery's current state; no payload, secret or lease field.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '400': { description: deliveryId is not a UUID }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: 'Unknown delivery, a delivery of another project, or a delivery the retention job deleted' }
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/deliveries/{deliveryId}/attempts:
+    get:
+      summary: List a delivery's attempts across all its cycles
+      description: >-
+        Every attempt of the delivery, in every cycle, by ascending attemptNumber (numbers continue
+        across replays). An attempt still in flight has outcome STARTED and no result fields yet.
+        Response bodies of receivers are never stored.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/historyLimit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of attempts; a delivery not yet attempted has an empty page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryAttemptListResponse'
+        '400': { description: 'deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor was not issued for the attempts of this delivery' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: 'Unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)' }
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/deliveries/{deliveryId}/cycles:
+    get:
+      summary: List a delivery's cycles
+      description: >-
+        The delivery's cycles by ascending cycleNumber: cycle 0 is the fan-out and each replay
+        opens the next, with its own attempt budget, deadline and policy version.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/historyLimit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of cycles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryCycleListResponse'
+        '400': { description: 'deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor was not issued for the cycles of this delivery' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404': { description: 'Unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)' }
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
 components:
   securitySchemes:
     ProjectApiKey:
@@ -563,6 +799,35 @@ components:
         minLength: 1
         maxLength: 64
         pattern: '^[A-Za-z0-9._:-]{1,64}$'
+    limit:
+      in: query
+      name: limit
+      required: false
+      description: Most items in the page; at most 100.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    historyLimit:
+      in: query
+      name: limit
+      required: false
+      description: Most attempts or cycles in the page; at most 100.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    cursor:
+      in: query
+      name: cursor
+      required: false
+      description: >-
+        The nextCursor of the previous page, unchanged. Opaque: its content is not part of the
+        contract. It is valid only for the project, the filters and the resource it was issued for;
+        any other value is refused with 400 and the detail Invalid cursor.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }
+    deliveryStatus:
+      in: query
+      name: status
+      required: false
+      description: Only deliveries in this status (case-sensitive). DEAD_LETTERED lists the dead letters.
+      schema:
+        type: string
+        enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
   headers:
     RequestId:
       description: >-
@@ -726,3 +991,119 @@ components:
         endpointId: { type: string, format: uuid }
         eventType: { type: string }
         createdAt: { type: string, format: date-time }
+    Delivery:
+      description: >-
+        A delivery: one event to one endpoint, with its current cycle. Lease fields, signing
+        secrets and the event data are never included; nullable values are omitted when absent.
+      type: object
+      required: [id, projectId, eventId, endpointId, destinationUrl, status, attemptCount, cycleNumber, cycleAttemptCount, maxAttempts, policyVersion, cycleStartedAt, cycleDeadline, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        endpointId: { type: string, format: uuid }
+        destinationUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          example: 'https://8.8.8.8/hook'
+          description: >-
+            The URL the delivery's current cycle is sent to: the endpoint's URL when the cycle
+            started, moved to the new URL when the endpoint's URL changes while the delivery is
+            queued or in flight (ADR-019); a replay takes the endpoint's URL at that moment. An
+            earlier cycle may have targeted another URL; attempts record no URL.
+        status:
+          type: string
+          enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
+        attemptCount: { type: integer, minimum: 0, description: 'Attempts over all cycles.' }
+        cycleNumber: { type: integer, minimum: 0, description: 'The current cycle; 0 is the fan-out, each replay adds one.' }
+        cycleAttemptCount: { type: integer, minimum: 0, description: 'Attempts in the current cycle.' }
+        maxAttempts: { type: integer, minimum: 1, maximum: 100, description: 'Attempt budget of the current cycle.' }
+        policyVersion: { type: string, maxLength: 32, description: 'Retry policy version of the current cycle (ADR-018).' }
+        cycleStartedAt: { type: string, format: date-time }
+        cycleDeadline: { type: string, format: date-time, description: 'The current cycle ends dead-lettered if not delivered before this instant.' }
+        nextAttemptAt: { type: string, format: date-time, description: 'When a PENDING or RETRY_SCHEDULED delivery is due; absent otherwise.' }
+        lastErrorCode: { type: string, maxLength: 80, description: 'Classification code of the last failure or terminal reason, such as HTTP_5XX, TIMEOUT, RETRY_EXHAUSTED or ENDPOINT_DELETED; absent when none.' }
+        terminalAt: { type: string, format: date-time, description: 'When the delivery became DELIVERED, DEAD_LETTERED or CANCELLED; absent otherwise.' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    DeliveryListResponse:
+      type: object
+      required: [deliveries, limit]
+      properties:
+        deliveries:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Delivery'
+        limit: { type: integer, minimum: 1, maximum: 100, description: 'The page size that applied.' }
+        nextCursor: { type: string, maxLength: 128, description: 'Opaque cursor of the next page; absent on the last page.' }
+    DeliveryAttempt:
+      description: >-
+        One attempt. httpStatus, errorCode, durationMs and completedAt are omitted until the
+        attempt has a result (outcome STARTED) and when they do not apply.
+      type: object
+      required: [id, deliveryId, attemptNumber, cycleNumber, outcome, startedAt]
+      properties:
+        id: { type: string, format: uuid }
+        deliveryId: { type: string, format: uuid }
+        attemptNumber: { type: integer, minimum: 1, description: 'Position over all cycles of the delivery.' }
+        cycleNumber: { type: integer, minimum: 0 }
+        outcome:
+          type: string
+          enum: [STARTED, SUCCEEDED, RETRYABLE_FAILURE, PERMANENT_FAILURE, UNKNOWN, ABORTED]
+        httpStatus: { type: integer, minimum: 100, maximum: 599, description: 'The receiver response status, when one was received.' }
+        errorCode: { type: string, maxLength: 80, description: 'Failure classification code, such as HTTP_4XX, TIMEOUT or TLS_FAILURE.' }
+        durationMs: { type: integer, minimum: 0 }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+    DeliveryAttemptListResponse:
+      type: object
+      required: [attempts, limit]
+      properties:
+        attempts:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/DeliveryAttempt'
+        limit: { type: integer, minimum: 1, maximum: 100, description: 'The page size that applied.' }
+        nextCursor: { type: string, maxLength: 128, description: 'Opaque cursor of the next page; absent on the last page.' }
+    DeliveryCycle:
+      description: >-
+        One cycle of a delivery. The replay key, its fingerprint, the acting API key and the replay
+        reason are not included. terminalStatus and terminalAt are omitted while the cycle is open.
+      type: object
+      required: [deliveryId, cycleNumber, startedAt, deadline, policyVersion, maxAttempts]
+      properties:
+        deliveryId: { type: string, format: uuid }
+        cycleNumber: { type: integer, minimum: 0, description: '0 is the fan-out; each replay opens the next.' }
+        startedAt: { type: string, format: date-time }
+        deadline: { type: string, format: date-time }
+        policyVersion: { type: string, maxLength: 32 }
+        maxAttempts: { type: integer, minimum: 1, maximum: 100 }
+        terminalStatus:
+          type: string
+          enum: [DELIVERED, DEAD_LETTERED, CANCELLED]
+        terminalAt: { type: string, format: date-time }
+    DeliveryCycleListResponse:
+      type: object
+      required: [cycles, limit]
+      properties:
+        cycles:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/DeliveryCycle'
+        limit: { type: integer, minimum: 1, maximum: 100, description: 'The page size that applied.' }
+        nextCursor: { type: string, maxLength: 128, description: 'Opaque cursor of the next page; absent on the last page.' }
+    Event:
+      description: An accepted event with its stored data. The request fingerprint is never included.
+      type: object
+      required: [id, projectId, eventType, data, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        eventType: { type: string, maxLength: 128 }
+        idempotencyKey: { type: string, maxLength: 128, description: 'The Idempotency-Key the event was sent with; absent when there was none.' }
+        data: { type: object, description: 'The stored data, as the delivered webhook body carries it: numbers keep every digit (see README, Numbers in event data); key order is not significant.' }
+        createdAt: { type: string, format: date-time, description: 'When the event was accepted; equals createdAt of the 202 response.' }
