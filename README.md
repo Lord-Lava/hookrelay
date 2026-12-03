@@ -150,6 +150,29 @@ RabbitMQ is deliberately in none of them (audit M-02): during a broker outage th
 accepting events into the outbox, and `hookrelay_broker_connected` plus the outbox backlog gauges
 report the outage instead. Give every probe consumer a timeout and treat a timeout as a failure.
 
+Network boundary of port 9090: without any credential it serves detailed health (database,
+disk space with its free and total bytes, SSL), every metric of the instance (fleet-wide counts,
+queue depths and ages, outcome and error-code rates, JVM, pool and HTTP route metrics; no tenant
+identifiers, payloads or secrets, by the tag policy of ADR-022) and the build version. Every
+container or host that can reach the port can read all of it, so it must stay on a private
+network: never publish it (`ports:`, a load-balancer listener, a port forward), and restrict it
+with a firewall or security group to the probe and scrape sources (R8.3 adds the network policy of
+shared hosts). It serves no tenant API: every `/v1/...` path answers 404 there.
+
+Upgrading to this release (Phase 6, remediation step R6.1) moves the probes off the API port: the
+public listener 8080 answers 401 for every `/actuator/...` path, so a liveness or readiness probe
+left on 8080 fails once the instance runs this build. Move the probes to port 9090 in the same
+change that deploys the new image (for each instance, its probe configuration and its image
+change together): liveness `/actuator/health/liveness`, readiness `/actuator/health/readiness`;
+the Prometheus scrape, new in this release, is `/actuator/prometheus` on the same port. Rolling
+back to a build before Phase 6 needs the reverse: such a build has no management listener (nothing
+answers on 9090) and no Prometheus endpoint, and serves the unauthenticated probes
+`/actuator/health/liveness` and `/actuator/health/readiness` on 8080. Move the probes back to 8080
+with the rollback, and expect the scrape to fail (`HookRelayTargetDown`) until the instance runs a
+Phase 6 build again. `docker-compose.yml` defines no backend probe, and its scraper
+(`deploy/observability/prometheus/prometheus.yml`) already targets `backend:9090` (ADR-022,
+"Upgrade and rollback of probes").
+
 Operator switches: `docker-compose.yml` forwards `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`,
 `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED` and `RETENTION_ENABLED` from `.env` (or
 the shell) to the backend. An empty or unset value means the default: fan-out and the dispatcher

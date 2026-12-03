@@ -2820,3 +2820,30 @@ shipped artefacts, and are not scanned by `scripts/scan-containers.sh` (R8.2 dec
 
 **Rollback.** Leave out `--profile observability`; the application is unaffected and the three
 volumes hold no product data.
+
+### Amendment: network boundary of the management port, and probes on upgrade and rollback (CodeRabbit PR #34 review, 2026-12-03)
+
+**Network boundary.** Decision 1 makes the network the only access control of port 9090. Without
+any credential the port serves detailed health (database, disk space with its free and total
+bytes, SSL), every meter of the instance (fleet-wide counts, queue depths and ages, outcome and
+error-code rates, JVM, pool and HTTP route metrics) and the build version. Decision 3 keeps tenant
+identifiers, URLs, payloads and secrets out of every series, and the listener runs no API
+controller, so this is an operational disclosure boundary, not a tenant-data or API bypass: any
+peer that can reach the port can read the whole fleet's telemetry. Before Phase 6 the public
+listener exposed only the health status without details. Every deployment therefore keeps 9090 on
+a private network: it is never published (`ports:`, a load-balancer listener, a port forward), and
+a firewall or security group admits only the probe and scrape sources. In the checked-in Compose
+topology every container on the `hookrelay` network can reach `backend:9090`; that network holds
+only HookRelay's own services. R8.3 adds the network policy of shared hosts.
+
+**Upgrade and rollback of probes.** A build of Phase 6 or later answers 401 for every
+`/actuator/...` path on 8080, so a liveness or readiness probe left on 8080 fails after the
+upgrade and can take a healthy instance out of rotation or restart it. Each instance's probe
+configuration changes together with its image: on upgrade to port 9090
+(`/actuator/health/liveness`, `/actuator/health/readiness`; the new scrape is
+`/actuator/prometheus` there), on rollback to a build before Phase 6 back to 8080, where that build
+serves the unauthenticated probes `/actuator/health/liveness` and `/actuator/health/readiness` and
+nothing listens on 9090. That build has no Prometheus endpoint, so the scrape fails
+(`HookRelayTargetDown`) until the instance runs a Phase 6 build again. The checked-in topology defines no backend probe, and its scraper
+already targets `backend:9090`; `scripts/verify-compose.py` and the Postman collections use the
+management port.
