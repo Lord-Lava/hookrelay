@@ -18,9 +18,15 @@
 #   HOOKRELAY_IMAGE              overrides the file's image reference (rollback, roll-forward)
 #   HOOKRELAY_REQUIRE_SIGNATURE  true: cosign must verify the image signature and SBOM attestation of
 #                                the release workflow before anything starts (paid production)
-# Every other deployment variable comes from the environment file only: Compose prefers exported
-# shell variables over --env-file, so it runs with a scrubbed environment (PATH, HOME and the
-# checked HOOKRELAY_IMAGE). DOCKER_HOST and DOCKER_CONTEXT are refused: the checks are of this host.
+# Every other deployment variable comes from the environment file only, and Compose uses exactly the
+# values checked here:
+#   - the file holds only comments and plain KEY=VALUE lines, each key one of deploy/.env.prod.example
+#     and set at most once; export prefixes, indentation, "KEY: value", quotes, spaces, $ and inline
+#     comments are refused, because Compose's env-file parser reads them differently;
+#   - Compose runs with a scrubbed environment (PATH, HOME and the checked HOOKRELAY_IMAGE), because
+#     it prefers exported shell variables over --env-file;
+#   - before anything starts, Compose's interpolation environment must equal the checked values.
+# DOCKER_HOST and DOCKER_CONTEXT are refused in the shell: the checks are of this host.
 #
 # Every check runs before the first container changes; a failure exits non-zero and prints what to
 # fix, never a secret value. The script never edits the environment file or the secrets.
@@ -58,8 +64,9 @@ note() {
 mode_of() { stat -c '%a' "$1"; }
 owner_of() { stat -c '%u' "$1"; }
 
-# KEY=VALUE of the environment file, read without shell evaluation; HOOKRELAY_IMAGE may be overridden
-# by the caller's environment, and compose() passes exactly this value on.
+# KEY=VALUE of the environment file (check_environment_syntax makes the line format unambiguous),
+# read without shell evaluation; HOOKRELAY_IMAGE may be overridden by the caller's environment, and
+# compose() passes exactly this value on.
 setting() {
 	if [ "$1" = HOOKRELAY_IMAGE ] && [ -n "${HOOKRELAY_IMAGE:-}" ]; then
 		printf '%s' "$HOOKRELAY_IMAGE"
@@ -68,13 +75,30 @@ setting() {
 	sed -n -E "s/^$1=(.*)$/\1/p" "$env_file" | tail -n 1
 }
 
+# Blank lines, comments from the first column, and KEY=VALUE lines whose key is a variable of
+# deploy/.env.prod.example (so no COMPOSE_* or DOCKER_* setting), each key once, with a value of
+# letters, digits and . _ : / @ + - only. Compose would read anything else differently from setting().
+check_environment_syntax() {
+	local allowed seen=' ' line number=0 key
+	allowed=" $(sed -n -E 's/^([A-Z][A-Z0-9_]*)=.*$/\1/p' "$deploy_dir/.env.prod.example" | tr '\n' ' ')"
+	while IFS= read -r line || [ -n "$line" ]; do
+		number=$((number + 1))
+		[[ $line =~ ^([[:blank:]]*|#.*)$ ]] && continue
+		[[ $line =~ ^([A-Z][A-Z0-9_]*)=[A-Za-z0-9._:/@+-]*$ ]] ||
+			fail "$env_file line $number is not a plain KEY=VALUE line (no export, indentation, quotes, spaces, \$ or inline comments)"
+		key=${BASH_REMATCH[1]}
+		[[ $allowed == *" $key "* ]] ||
+			fail "$env_file line $number: $key is not a variable of deploy/.env.prod.example (Compose and Docker settings are refused)"
+		[[ $seen != *" $key "* ]] || fail "$env_file line $number: $key is set a second time"
+		seen="$seen$key "
+	done <"$env_file"
+}
+
 check_environment_file() {
 	[ -f "$env_file" ] && [ ! -L "$env_file" ] || fail "$env_file is missing (copy deploy/.env.prod.example and fill it in)"
 	[ "$(owner_of "$env_file")" = 0 ] || fail "$env_file must be owned by root"
 	[ $((8#$(mode_of "$env_file") & 8#022)) -eq 0 ] || fail "$env_file must not be writable by group or others (chmod 0600)"
-	if grep -q -E '^[[:space:]]*COMPOSE_' "$env_file"; then
-		fail "$env_file must not set COMPOSE_* variables (they change the project, files or profiles the checks are about)"
-	fi
+	check_environment_syntax
 	local name value
 	for name in "${required_settings[@]}"; do
 		value=$(setting "$name")
@@ -164,12 +188,31 @@ verify_signature() {
 	note "signature and SBOM attestation of $image verified"
 }
 
-# Compose resolves an exported shell variable before the --env-file value, for every variable. A
-# scrubbed environment makes it interpolate exactly the checked values of the environment file and
-# the checked image reference ($image, set after check_environment_file).
+# Compose resolves an exported shell variable before the --env-file value, for every variable, so it
+# runs with a scrubbed environment: the environment file and the checked image reference ($image,
+# set after check_environment_file) are its only inputs.
 compose() {
 	env -i PATH="$PATH" HOME="${HOME:-/root}" HOOKRELAY_IMAGE="$image" \
 		docker compose --env-file "$env_file" -f "$compose_file" "$@"
+}
+
+# Compose's interpolation environment must hold exactly the checked value of every setting of the
+# environment file, the checked image reference and the project name of compose.prod.yml: no
+# difference between setting() and Compose's own parsing can reach the deployment.
+check_compose_environment() {
+	local resolved name expected project
+	resolved=$(compose config --environment) || fail "docker compose cannot read $compose_file with $env_file"
+	project=$(sed -n -E 's/^name:[[:space:]]*([a-z0-9_-]+)[[:space:]]*$/\1/p' "$compose_file")
+	[ -n "$project" ] || fail "$compose_file sets no project name"
+	for name in $(sed -n -E 's/^([A-Z][A-Z0-9_]*)=.*$/\1/p' "$env_file") HOOKRELAY_IMAGE COMPOSE_PROJECT_NAME; do
+		case $name in
+		HOOKRELAY_IMAGE) expected=$image ;;
+		COMPOSE_PROJECT_NAME) expected=$project ;;
+		*) expected=$(setting "$name") ;;
+		esac
+		[ "$(printf '%s\n' "$resolved" | sed -n "s/^$name=//p")" = "$expected" ] ||
+			fail "Compose resolves $name differently from the value checked in $env_file; refusing to deploy"
+	done
 }
 
 # Prints, after a failure once containers were replaced, the command that redeploys the release
@@ -218,6 +261,7 @@ image=$(setting HOOKRELAY_IMAGE)
 check_secrets
 check_host_policy
 compose config --quiet
+check_compose_environment
 note "environment, secrets, host firewall and Compose configuration are valid"
 if $check_only; then
 	exit 0
