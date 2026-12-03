@@ -624,6 +624,27 @@ def dashboard_problems(name, dashboard):
                                     '[$__rate_interval]')
             if TENANT_WORDS.search(expr) or TENANT_WORDS.search(target.get('legendFormat', '')):
                 problems.append(f'{name}: {title}: query or legend names tenant data')
+        if panel.get('type') == 'stat':
+            problems += stat_panel_problems(name, title, panel)
+    return problems
+
+
+def stat_panel_problems(name, title, panel):
+    """A stat panel shows a current status: instant queries, and no data never looks healthy.
+
+    A range query keeps the last sample of a stopped instance on display for the whole time range
+    (reducer lastNotNull); Grafana colours "No data" with the base threshold step.
+    """
+    problems = []
+    for target in panel.get('targets') or []:
+        if target.get('instant') is not True or target.get('range') is not False:
+            problems.append(f'{name}: {title}: target {target.get("refId")} of a stat panel '
+                            'must be an instant query (instant true, range false)')
+    thresholds = ((panel.get('fieldConfig') or {}).get('defaults') or {}).get('thresholds') or {}
+    base = next((step for step in thresholds.get('steps') or [] if step.get('value') is None), None)
+    if base is None or 'green' in str(base.get('color', '')).lower():
+        problems.append(f'{name}: {title}: the base threshold step colours "No data"; it must '
+                        'exist and must not be green')
     return problems
 
 

@@ -382,6 +382,15 @@ class HelperTest(unittest.TestCase):
     # ==================== DASHBOARD CHECK TESTS ====================
 
     def test_given_dashboard_defects_when_checked_then_each_is_reported(self):
+        def stat_panel(range=False, instant=True, base='orange'):
+            steps = [{'color': 'green', 'value': 0}, {'color': 'red', 'value': 1}]
+            if base is not None:
+                steps.insert(0, {'color': base, 'value': None})
+            return {'type': 'stat', 'title': 'Paused',
+                    'fieldConfig': {'defaults': {'thresholds': {'mode': 'absolute', 'steps': steps}}},
+                    'targets': [{'refId': 'A', 'datasource': {'uid': 'prometheus'},
+                                 'expr': 'hookrelay_fanout_paused', 'range': range, 'instant': instant}]}
+
         def dashboard(**changes):
             panel = {'id': 1, 'type': 'timeseries', 'title': 'Ingest',
                      'datasource': {'type': 'prometheus', 'uid': 'prometheus'},
@@ -402,8 +411,13 @@ class HelperTest(unittest.TestCase):
                         'has no expr'),
             'refresh': (dashboard(refresh='5s'), '15 s guard'),
             'tag': (dashboard(tags=[]), 'tags must include'),
+            'stat range query': (dashboard(panel=stat_panel(range=True, instant=False)),
+                                 'must be an instant query'),
+            'stat no data green': (dashboard(panel=stat_panel(base='green')), 'must not be green'),
+            'stat no base step': (dashboard(panel=stat_panel(base=None)), 'must not be green'),
         }
         self.assertEqual([], observability.dashboard_problems('ok.json', dashboard()))
+        self.assertEqual([], observability.dashboard_problems('ok.json', dashboard(panel=stat_panel())))
         for label, (value, expected) in cases.items():
             with self.subTest(case=label):
                 # When

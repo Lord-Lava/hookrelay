@@ -324,7 +324,7 @@
       "id": 7,
       "type": "stat",
       "title": "Broker connected",
-      "description": "1 while the instance holds an open RabbitMQ connection.",
+      "description": "1 while the instance holds an open RabbitMQ connection. The stat shows the current value (instant query). An orange \"No data\" means the instance reports no value, for example while HookRelayTargetDown fires; it is never shown as healthy.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -342,15 +342,20 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
                 "value": 1
               }
             ]
-          }
+          },
+          "noValue": "No data"
         },
         "overrides": []
       },
@@ -363,8 +368,8 @@
           },
           "expr": "hookrelay_broker_connected",
           "legendFormat": "{{instance}}",
-          "range": true,
-          "instant": false
+          "range": false,
+          "instant": true
         }
       ],
       "options": {
@@ -384,7 +389,7 @@
       "id": 8,
       "type": "stat",
       "title": "Fan-out paused",
-      "description": "1 while the fan-out listener is paused after an infrastructure failure.",
+      "description": "1 while the fan-out listener is paused after an infrastructure failure. The stat shows the current value (instant query). An orange \"No data\" means the instance reports no value, for example while HookRelayTargetDown fires; it is never shown as healthy.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -402,15 +407,20 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
               },
               {
                 "color": "red",
                 "value": 1
               }
             ]
-          }
+          },
+          "noValue": "No data"
         },
         "overrides": []
       },
@@ -423,8 +433,8 @@
           },
           "expr": "hookrelay_fanout_paused",
           "legendFormat": "{{instance}}",
-          "range": true,
-          "instant": false
+          "range": false,
+          "instant": true
         }
       ],
       "options": {

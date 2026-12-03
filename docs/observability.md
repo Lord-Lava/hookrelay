@@ -446,6 +446,12 @@ mean and maximum instead of p95 (`hookrelay.scheduler.loop.duration` keeps no bu
 show maximum and mean instead of p99 (Spring Boot publishes `jvm.gc.pause` without a histogram).
 The JVM heap maximum excludes the G1 regions that report `-1`.
 
+The two status stats of the pipeline dashboard (broker connected, fan-out paused) show the current
+value with instant queries; the timeseries panels keep the history. A stopped or unreachable
+instance therefore shows "No data" instead of its last reported state, coloured by the orange base
+threshold step, never green. `scripts/verify-observability.py` rejects a stat panel with a range
+query or a green base step.
+
 ## Alerts and thresholds
 
 `deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 28 alerting rules. Every rule has the
