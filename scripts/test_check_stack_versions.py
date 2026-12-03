@@ -291,6 +291,55 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertIn('postman/newman/package.json: no Newman version found', failures)
 
+    def test_given_single_line_newman_json_when_compared_then_passes(self):
+        # Given: CodeRabbit PR #35 M19; the same pins saved without line breaks
+        self.files['postman/newman/package.json'] = '{"dependencies":{"newman":"6.2.3"}}'
+        self.files['postman/newman/package-lock.json'] = '{"packages":{"node_modules/newman":{"version":"6.2.3"}}}'
+        self.write()
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual([], failures)
+
+    def test_given_newman_key_outside_dependencies_when_compared_then_only_the_pin_counts(self):
+        # Given: a devDependencies or overrides entry named newman is not the pin
+        self.files['postman/newman/package.json'] = (
+            '{\n  "devDependencies": {\n    "newman": "9.9.9"\n  },\n  "overrides": {"newman": "8.8.8"},\n'
+            '  "dependencies": {\n    "newman": "6.2.3"\n  }\n}\n')
+        self.write()
+
+        # When
+        observations, errors = stack_versions.machine_observations(self.root)
+
+        # Then
+        self.assertEqual([], errors)
+        self.assertEqual(['6.2.3', '6.2.3'], [o.value for o in observations if o.label == 'Newman'])
+
+    def test_given_newman_pin_missing_or_malformed_when_compared_then_fails(self):
+        cases = {'no dependencies key': ('postman/newman/package.json', '{"devDependencies": {"newman": "6.2.3"}}',
+                                         'postman/newman/package.json: no Newman version found'),
+                 'lock without the package': ('postman/newman/package-lock.json', '{"packages": {}}',
+                                              'postman/newman/package-lock.json: no Newman version found'),
+                 'tag instead of version': ('postman/newman/package.json', '{"dependencies": {"newman": "latest"}}',
+                                            'postman/newman/package.json: no Newman version found'),
+                 'not JSON': ('postman/newman/package-lock.json', '"newman": "6.2.3"\n}',
+                              'postman/newman/package-lock.json: not valid JSON')}
+        for label, (relative, text, expected) in cases.items():
+            with self.subTest(label):
+                # Given
+                original = self.files[relative]
+                self.files[relative] = text
+                self.write()
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.files[relative] = original
+                self.assertIn(expected, failures)
+
     def test_given_newman_image_node_differs_from_ci_node_when_compared_then_fails(self):
         # Given
         self.write({'postman/newman/Dockerfile': ('node:26.13.0-alpine3.24', 'node:24.12.0-alpine3.24')})

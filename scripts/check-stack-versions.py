@@ -11,6 +11,7 @@ Next.js is planned and has no machine source yet; its rows are skipped.
 Prints a table; exit status 1 on any mismatch. Standard library only (Python 3.11+).
 """
 import argparse
+import json
 import re
 import sys
 import tomllib
@@ -104,20 +105,26 @@ TEXT_SOURCES = (
     ('docker-compose.yml', 'Alertmanager',
      r'^\s*image:\s*prom/alertmanager:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
     # CI test harness of the Compose end-to-end smoke (remediation step R7.3): the receiver image
-    # and the Newman tool image's Node.js base must carry a digest; Newman is an exact version in
-    # package.json and the lock file (a range does not match).
+    # and the Newman tool image's Node.js base must carry a digest. (Newman: JSON_SOURCES.)
     ('scripts/verify-compose.py', 'Python (smoke receiver)',
      r"^RECEIVER_IMAGE = 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'$"),
     ('postman/newman/Dockerfile', 'Node.js',
      r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}$'),
-    ('postman/newman/package.json', 'Newman', r'^\s*"newman": "([0-9]+\.[0-9]+\.[0-9]+)"'),
-    ('postman/newman/package-lock.json', 'Newman',
-     r'"node_modules/newman": \{\s*"version": "([0-9]+\.[0-9]+\.[0-9]+)"'),
 ) + tuple(
     (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
     for path in IMAGE_SOURCES
     for label, image in (('PostgreSQL', 'postgres'), ('RabbitMQ', 'rabbitmq'))
 )
+
+# (relative file, label, key path) of JSON pins, read by key rather than by line, so formatting
+# does not matter and a key of the same name elsewhere is not mistaken for the pin. The value must
+# be an exact x.y.z version: a range, a tag or a missing key is "no version found" (CodeRabbit
+# PR #35 M19). Newman is pinned in package.json and resolved in the lock file.
+JSON_SOURCES = (
+    ('postman/newman/package.json', 'Newman', ('dependencies', 'newman')),
+    ('postman/newman/package-lock.json', 'Newman', ('packages', 'node_modules/newman', 'version')),
+)
+EXACT_VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+')
 
 VERSION = re.compile(r'[0-9]+(?:\.[0-9]+)+(?:\+[0-9]+)?')
 
@@ -185,6 +192,21 @@ def machine_observations(root):
             errors.append(f'{relative}: no {label} version found')
         observations.extend(Observation(label, value, f'{relative}:{line}')
                             for line, value in matches)
+    for relative, label, keys in JSON_SOURCES:
+        text = read(relative)
+        if text is None:
+            continue
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError:
+            errors.append(f'{relative}: not valid JSON')
+            continue
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        if not isinstance(value, str) or not EXACT_VERSION.fullmatch(value):
+            errors.append(f'{relative}: no {label} version found')
+            continue
+        observations.append(Observation(label, value, f'{relative}:{".".join(keys)}'))
     # Missing files are reported once even when several patterns read them.
     return observations, list(dict.fromkeys(errors))
 
