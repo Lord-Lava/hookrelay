@@ -55,7 +55,13 @@ sum(rate(hookrelay_events_ingested_total[5m]))
    a. List the candidates per project. The time bound is the deployment's
       `FANOUT_ACCEPT_EVENTS_FROM` (here `2026-12-01T00:00:00Z`): fan-out rejects older events as
       `HISTORICAL_EVENT`, so re-publishing them would deliver nothing. Events with a recorded rejection are left to
-      [broker-dlq-growth.md](broker-dlq-growth.md).
+      [broker-dlq-growth.md](broker-dlq-growth.md). Retention never purges a `PUBLISHED` row
+      without a fan-out, but it does purge rejection records after 30 days, so the list can also
+      hold events that stayed unfanned for a long time before the backup (an older rejection that
+      was purged, or a fan-out outage). Re-publishing them is safe (fan-out is idempotent) but
+      delivers them late: review `oldest` per project and, when only the restore window is meant,
+      add `AND o.published_at >= '<backup time minus the longest expected fan-out lag>'` to the
+      query of step a and the same condition on `c.published_at` to the subquery of step b.
 
       ```sql
       SELECT o.project_id, count(*) AS candidates, min(o.created_at) AS oldest FROM outbox_messages o WHERE o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED' AND o.created_at >= '2026-12-01T00:00:00Z' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id) AND NOT EXISTS (SELECT 1 FROM fanout_rejections r WHERE r.project_id = o.project_id AND r.event_id = o.aggregate_id) GROUP BY o.project_id ORDER BY candidates DESC LIMIT 100;

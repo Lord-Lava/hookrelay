@@ -26,7 +26,10 @@ import org.springframework.stereotype.Component;
  * only when it belongs to that connection: the client notifies its shutdown listeners after it
  * marked the connection closed, so the factory may already have opened a newer connection when the
  * notification of the older one arrives, and that newer connection must keep the gauge at 1. The
- * gauge reads only this tracked state; collecting it never opens or queries a connection.
+ * gauge reads only this tracked state; collecting it never opens or queries a connection. The
+ * identity holds because the client's automatic recovery is off (Spring AMQP's default, set by
+ * {@code RabbitConnectionFactoryBean}): with recovery on, the delegate would be a recovering
+ * wrapper rather than the connection a shutdown signal names, and the gauge would not clear.
  *
  * <p>The listener is registered on the {@link CachingConnectionFactory} in the constructor; the
  * factory calls {@link #onCreate} at once when its connection is already open. The factory runs in
