@@ -49,10 +49,12 @@ import tools.jackson.databind.json.JsonMapper;
  *       and no undocumented one; a response documented without content has an empty body.
  * </ul>
  *
- * <p>A request that matches no documented operation (another path or method, {@code HEAD}, {@code
- * OPTIONS}, a non-canonical target) is checked with {@link #expectUnmatched} against the root
- * extension {@value #UNMATCHED}. The reverse half, every documented status proven by a named test,
- * is {@code OpenApiContractTest}. The document is parsed once per JVM.
+ * <p>A {@code HEAD} request is checked against the {@code GET} operation of its path, which serves
+ * it without a body (RFC 9110 section 9.3.2). A request that matches no documented operation
+ * (another path or method, {@code HEAD} on a path without {@code GET}, {@code OPTIONS}, a
+ * non-canonical target) is checked with {@link #expectUnmatched} against the root extension {@value
+ * #UNMATCHED}. The reverse half, every documented status proven by a named test, is {@code
+ * OpenApiContractTest}. The document is parsed once per JVM.
  */
 public final class OpenApiContract {
 
@@ -209,7 +211,7 @@ public final class OpenApiContract {
     String path = response.request().uri().getRawPath();
     List<Operation> matching =
         operations().stream()
-            .filter(operation -> operation.httpMethod().equals(method))
+            .filter(operation -> operation.httpMethod().equals(documentedMethod(method)))
             .filter(operation -> template(operation.pathTemplate()).matcher(path).matches())
             .toList();
     if (matching.size() != 1) {
@@ -229,13 +231,13 @@ public final class OpenApiContract {
     assertThat(requestPath)
         .as("request path for template %s", pathTemplate)
         .matches(Pattern.compile(".*" + template(pathTemplate).pattern()));
-    check(observed(response), operation(method, pathTemplate), status);
+    check(observed(response), operation(documentedMethod(method), pathTemplate), status);
   }
 
   /** Asserts the status of a raw response to {@code method pathTemplate}. */
   public static void expect(
       RawHttpResponse response, String method, String pathTemplate, int status) {
-    check(observed(response, method), operation(method, pathTemplate), status);
+    check(observed(response, method), operation(documentedMethod(method), pathTemplate), status);
   }
 
   // ==================== REQUESTS THAT MATCH NO OPERATION ====================
@@ -491,12 +493,20 @@ public final class OpenApiContract {
   private static void assertNoOperation(String method, String path) {
     List<Operation> matching =
         operations().stream()
-            .filter(operation -> operation.httpMethod().equalsIgnoreCase(method))
+            .filter(operation -> operation.httpMethod().equalsIgnoreCase(documentedMethod(method)))
             .filter(operation -> template(operation.pathTemplate()).matcher(path).matches())
             .toList();
     assertThat(matching)
         .as("%s %s matches a documented operation; use expect instead", method, path)
         .isEmpty();
+  }
+
+  /**
+   * The method of the operation that serves {@code method}: Spring MVC answers {@code HEAD} with
+   * the {@code GET} handler of the path, without the body; every other method is its own.
+   */
+  private static String documentedMethod(String method) {
+    return "HEAD".equalsIgnoreCase(method) ? "GET" : method.toUpperCase(Locale.ROOT);
   }
 
   private static Pattern template(String pathTemplate) {

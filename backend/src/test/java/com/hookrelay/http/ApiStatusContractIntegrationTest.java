@@ -16,10 +16,13 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -351,6 +354,93 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
                 Integer.class,
                 tenant.project()))
         .isEqualTo(2);
+  }
+
+  // ==================== IMPLICIT HEAD AND OPTIONS (CodeRabbit PR #35, M5) ====================
+
+  @Test
+  void givenApiKey_whenHeadOnEveryGetOperation_thenAnsweredAsThatGetWithoutBody() throws Exception {
+    // Given: a project with one endpoint, so its routes answer 200 and the others 404
+    Tenant tenant = seedTenant();
+    UUID endpoint = UUID.fromString(createEndpoint(tenant, "https://8.8.8.8/" + UUID.randomUUID()));
+    List<Operation> getOperations =
+        OpenApiContract.operations().stream()
+            .filter(operation -> "get".equals(operation.method()))
+            .toList();
+
+    // When / Then: HEAD gets the GET operation's documented status and headers, without a body
+    List<Integer> statuses = new ArrayList<>();
+    for (Operation operation : getOperations) {
+      HttpResponse<String> get =
+          send(ContractRequests.request(base, operation, endpoint, tenant.rawKey()));
+      HttpResponse<String> head =
+          send(
+              ContractRequests.request(base, operation, endpoint, tenant.rawKey())
+                  .method("HEAD", HttpRequest.BodyPublishers.noBody()));
+      OpenApiContract.expect(head, get.statusCode());
+      assertThat(head.body()).as("HEAD %s", operation).isEmpty();
+      for (String header : List.of("Content-Type", "Cache-Control", "Allow")) {
+        assertThat(head.headers().firstValue(header))
+            .as("HEAD %s %s", operation, header)
+            .isEqualTo(get.headers().firstValue(header));
+      }
+      statuses.add(head.statusCode());
+    }
+    assertThat(getOperations).hasSize(9);
+    assertThat(statuses).contains(200, 404);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "/v1/events",
+        "/v1/endpoints/%s/enable",
+        "/v1/endpoints/%s/rotate-secret",
+        "/v1/deliveries/%s/replay"
+      })
+  void givenApiKey_whenHeadOnPathWithoutGetOperation_then405WithAllow(String route)
+      throws Exception {
+    // Given
+    Tenant tenant = seedTenant();
+    String path = route.formatted(UUID.randomUUID());
+
+    // When
+    HttpResponse<String> response =
+        send(authorized(tenant, path).method("HEAD", HttpRequest.BodyPublishers.noBody()));
+
+    // Then: HEAD is an unsupported method there, like any other
+    OpenApiContract.expectUnmatched(response, "HEAD", path, 405);
+    assertThat(response.headers().firstValue("Allow")).hasValue("POST");
+  }
+
+  @Test
+  void givenApiKey_whenOptionsOnEveryDocumentedPath_then200WithAllowListingItsMethods()
+      throws Exception {
+    // Given: every documented path and its documented methods
+    Tenant tenant = seedTenant();
+    Map<String, Set<String>> methodsByTemplate = new LinkedHashMap<>();
+    OpenApiContract.operations()
+        .forEach(operation ->
+            methodsByTemplate
+                .computeIfAbsent(operation.pathTemplate(), template -> new TreeSet<>())
+                .add(operation.httpMethod()));
+
+    // When / Then: an empty 200 whose Allow lists the path's methods, HEAD with GET, and OPTIONS
+    for (Map.Entry<String, Set<String>> entry : methodsByTemplate.entrySet()) {
+      Operation any = operation(entry.getValue().iterator().next().toLowerCase(), entry.getKey());
+      String path = ContractRequests.path(any, UUID.randomUUID());
+      HttpResponse<String> response =
+          send(authorized(tenant, path).method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
+      OpenApiContract.expectUnmatched(response, "OPTIONS", path, 200);
+      Set<String> expected = new TreeSet<>(entry.getValue());
+      if (expected.contains("GET")) expected.add("HEAD");
+      expected.add("OPTIONS");
+      assertThat(Set.of(response.headers().firstValue("Allow").orElseThrow().split(",")))
+          .as("OPTIONS %s", path)
+          .containsExactlyInAnyOrderElementsOf(expected);
+      assertThat(response.body()).as("OPTIONS %s", path).isEmpty();
+    }
+    assertThat(methodsByTemplate).hasSize(15);
   }
 
   // ==================== DOCUMENTED EXAMPLES ====================

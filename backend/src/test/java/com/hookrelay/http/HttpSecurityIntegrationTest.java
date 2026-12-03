@@ -488,14 +488,28 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   @Test
   void givenApiPath_whenHeadWithoutKey_thenReturns401WithChallenge() throws Exception {
-    // Given
-    String apiPath = "/v1/endpoints";
+    // Given: a path without a GET operation, so HEAD matches no operation there (HEAD on a GET
+    // path is that GET operation; ApiStatusContractIntegrationTest proves it)
+    String apiPath = "/v1/events";
 
     // When
     RawHttpResponse response = raw("HEAD", apiPath, null, NO_BODY);
 
     // Then (a HEAD response carries no body, so status and headers are asserted)
     OpenApiContract.expectUnmatched(response, "HEAD", apiPath, 401);
+    assertChallengeHeaders(response, "HEAD /v1/events");
+  }
+
+  @Test
+  void givenGetPath_whenHeadWithoutKey_thenReturns401LikeTheGetOperation() throws Exception {
+    // Given
+    String apiPath = "/v1/endpoints";
+
+    // When
+    RawHttpResponse response = raw("HEAD", apiPath, null, NO_BODY);
+
+    // Then: admission answers before routing, with the GET operation's documented 401
+    OpenApiContract.expect(response, "HEAD", apiPath, 401);
     assertChallengeHeaders(response, "HEAD /v1/endpoints");
   }
 

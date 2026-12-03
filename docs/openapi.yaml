@@ -36,9 +36,11 @@ info:
     2 s by default), any operation returns 503 with Retry-After and Cache-Control: no-store at
     once; the three operations that need the signing key (endpoint creation, secret rotation,
     replay) also return 503 with Retry-After 5 when it is not configured
-    (components.responses.SigningUnavailable). A request that matches no operation (another
-    path or method, HEAD or OPTIONS, a non-canonical request-target) is answered as described
-    by the x-unmatched-requests extension at the end of this document.
+    (components.responses.SigningUnavailable). A HEAD request to the path of a GET operation is
+    that GET operation: after admission it gets the same status and headers, without a body
+    (RFC 9110 section 9.3.2). A request that matches no operation (another path or method, HEAD
+    on a path without a GET operation, OPTIONS, a non-canonical request-target) is answered as
+    described by the x-unmatched-requests extension at the end of this document.
     Every response, including the 400, 401, 413, 429 and 503 problems returned before the
     request reaches an operation, carries an X-Request-Id header (components.headers.RequestId).
     A client may send its own X-Request-Id (components.parameters.RequestId) of 1 to 64
@@ -1563,15 +1565,24 @@ components:
 
 x-unmatched-requests:
   description: >-
-    Answers to a request that matches no operation of this document: another path or method,
-    HEAD or OPTIONS, a path that differs only in case, an Actuator path (this listener serves
-    none; health, metrics and build info are on the private management listener) or a
+    Answers to a request that matches no operation of this document: another path or method
+    (HEAD included when the path has no GET operation; HEAD on a GET path is that operation
+    without a body), OPTIONS, a path that differs only in case, an Actuator path (this listener
+    serves none; health, metrics and build info are on the private management listener) or a
     non-canonical request-target. Admission runs first, so without a valid X-Api-Key the answer
     is 401 whatever the path, except that a non-canonical request-target is refused with 400
-    before authentication. A request-target the servlet container itself refuses (an encoded
+    before authentication. With a valid key, OPTIONS on the path of a documented operation is
+    answered 200 with an empty body and an Allow header listing that path's methods. A request-target the servlet container itself refuses (an encoded
     slash, an encoded NUL or a malformed escape) or a TRACE request is answered by the container
     with 400 or 405, possibly without a problem body.
   responses:
+    '200':
+      description: OPTIONS on the path of a documented operation (authenticated request); no body.
+      headers:
+        Allow:
+          required: true
+          description: The path's methods, HEAD with GET, and OPTIONS, for example GET,HEAD,OPTIONS.
+          schema: { type: string, pattern: '^[A-Z]+(,[A-Z]+)*$' }
     '400':
       $ref: '#/components/responses/PathRejected'
     '401':

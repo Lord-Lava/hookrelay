@@ -716,7 +716,13 @@ class OpenApiContractTest {
               OpenApiContract.UNMATCHED + " 405",
               List.of(
                   SECURITY + "givenWrongMethod_whenRequestWithKey_thenReturns405ProblemDetail",
-                  SECURITY + "givenTraceMethod_whenRequest_thenReturns405")));
+                  SECURITY + "givenTraceMethod_whenRequest_thenReturns405",
+                  STATUS + "givenApiKey_whenHeadOnPathWithoutGetOperation_then405WithAllow")),
+          Map.entry(
+              OpenApiContract.UNMATCHED + " 200",
+              List.of(
+                  STATUS
+                      + "givenApiKey_whenOptionsOnEveryDocumentedPath_then200WithAllowListingItsMethods")));
 
   /**
    * Documented statuses no test can produce, each with the reason. Empty today: every documented
