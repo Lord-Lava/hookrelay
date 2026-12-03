@@ -125,6 +125,8 @@ tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("../docs/openapi.yaml"))
     inputs.file(rootProject.file("../docs/receiving-webhooks.md"))
     inputs.file(rootProject.file("../docs/observability.md"))
+    // OpenApiContractTest reads the Postman collections (remediation step R7.3).
+    inputs.dir(rootProject.file("../postman"))
     testLogging {
         events("failed", "skipped")
     }

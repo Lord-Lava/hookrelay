@@ -49,15 +49,18 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -1101,6 +1104,129 @@ class OpenApiContractTest {
           .contains(Map.of("$ref", "#/components/parameters/RequestId"));
     }
     assertThat(at(spec, "info").get("version")).isEqualTo("0.2.0");
+  }
+
+  // ==================== POSTMAN COVERAGE (R7.3) ====================
+
+  private static final Path POSTMAN = Path.of("../postman");
+  private static final String API_COLLECTION = "HookRelay%20API.postman_collection.json";
+  private static final String SMOKE_COLLECTION =
+      "HookRelay%20Smoke%20Tests.postman_collection.json";
+  private static final Pattern ASSERTED_STATUS =
+      Pattern.compile("pm\\.response\\.to\\.have\\.status\\((\\d{3})\\)");
+
+  @Test
+  void givenApiCollection_whenMappingRequestUrls_thenEveryDocumentedOperationHasAtLeastOneRequest()
+      throws Exception {
+    // Given
+    List<CollectionRequest> requests = collectionRequests(API_COLLECTION);
+
+    // When
+    Set<String> uncovered = new TreeSet<>();
+    for (Operation operation : OpenApiContract.operations()) {
+      if (requests.stream().noneMatch(request -> request.matches(operation))) {
+        uncovered.add(operation.method() + " " + operation.pathTemplate());
+      }
+    }
+
+    // Then
+    assertThat(OpenApiContract.operations()).hasSize(19);
+    assertThat(uncovered)
+        .as("documented operations without a request in " + API_COLLECTION)
+        .isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {API_COLLECTION, SMOKE_COLLECTION})
+  void givenCollection_whenReadingAssertedStatuses_thenEachIsDocumentedForItsOperation(
+      String collection) throws Exception {
+    // Given
+    List<CollectionRequest> requests =
+        collectionRequests(collection).stream().filter(CollectionRequest::isApiRequest).toList();
+
+    // When
+    List<String> problems = new ArrayList<>();
+    for (CollectionRequest request : requests) {
+      List<Operation> matching =
+          OpenApiContract.operations().stream().filter(request::matches).toList();
+      if (matching.size() != 1) {
+        problems.add(request.name() + ": matches " + matching.size() + " operations");
+        continue;
+      }
+      for (String status : request.assertedStatuses()) {
+        if (!matching.getFirst().statuses().contains(status)) {
+          problems.add(request.name() + ": asserts undocumented " + status);
+        }
+      }
+    }
+
+    // Then
+    assertThat(requests).isNotEmpty();
+    assertThat(problems).as("collection requests against docs/openapi.yaml").isEmpty();
+  }
+
+  /**
+   * One request of a Postman collection (Phase 3 Step 10: the collections cover every implemented
+   * HTTP API): its name, method, URL and test scripts. A path segment that is a Postman variable, a
+   * UUID or any other literal matches the operation's path parameter.
+   */
+  private record CollectionRequest(String name, String method, String url, String tests) {
+
+    boolean isApiRequest() {
+      return url.startsWith("{{base_url}}/");
+    }
+
+    String path() {
+      String path = url.substring(url.indexOf("}}") + 2);
+      int query = path.indexOf('?');
+      return query < 0 ? path : path.substring(0, query);
+    }
+
+    boolean matches(Operation operation) {
+      if (!isApiRequest() || !method.equalsIgnoreCase(operation.method())) return false;
+      String template =
+          Pattern.quote(operation.pathTemplate()).replaceAll("\\{[^}]+}", "\\\\E[^/]+\\\\Q");
+      return path().matches(template);
+    }
+
+    List<String> assertedStatuses() {
+      List<String> statuses = new ArrayList<>();
+      var matcher = ASSERTED_STATUS.matcher(tests);
+      while (matcher.find()) statuses.add(matcher.group(1));
+      return statuses;
+    }
+  }
+
+  private static List<CollectionRequest> collectionRequests(String collection) throws Exception {
+    JsonNode root =
+        JsonMapper.builder().build().readTree(Files.readString(POSTMAN.resolve(collection)));
+    List<CollectionRequest> requests = new ArrayList<>();
+    collectRequests(root.get("item"), requests);
+    return requests;
+  }
+
+  private static void collectRequests(JsonNode items, List<CollectionRequest> requests) {
+    for (JsonNode item : items) {
+      if (item.has("item")) {
+        collectRequests(item.get("item"), requests);
+        continue;
+      }
+      JsonNode request = item.get("request");
+      JsonNode url = request.get("url");
+      StringBuilder tests = new StringBuilder();
+      for (JsonNode event : item.path("event")) {
+        if (!"test".equals(event.path("listen").asString())) continue;
+        for (JsonNode line : event.path("script").path("exec")) {
+          tests.append(line.asString()).append('\n');
+        }
+      }
+      requests.add(
+          new CollectionRequest(
+              item.get("name").asString(),
+              request.get("method").asString(),
+              url.isString() ? url.asString() : url.get("raw").asString(),
+              tests.toString()));
+    }
   }
 
   // ==================== PROOF MAP HELPERS ====================

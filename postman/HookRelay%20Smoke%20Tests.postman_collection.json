@@ -25,7 +25,7 @@
         "type": "text/javascript",
         "exec": [
           "if (!pm.variables.get('runId')) {",
-          "    ['api_key', 'other_api_key', 'project_id'].forEach(function (name) {",
+          "    ['api_key', 'other_api_key', 'project_id', 'destination_base_url'].forEach(function (name) {",
           "        const value = pm.environment.get(name);",
           "        if (!value || value.includes('PLACEHOLDER')) throw new Error('Configure ' + name + ' for an isolated test environment');",
           "    });",
@@ -73,7 +73,7 @@
         "url": "{{base_url}}/v1/endpoints",
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"url\": \"https://8.8.8.8/hook/{{runId}}\",\n  \"description\": \"Collection test\"\n}",
+          "raw": "{\n  \"url\": \"{{destination_base_url}}/hook/{{runId}}\",\n  \"description\": \"Collection test\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -112,7 +112,7 @@
         "url": "{{base_url}}/v1/endpoints",
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"url\": \"https://8.8.8.8/cap-initial\",\n  \"description\": \"Capacity test initial\"\n}",
+          "raw": "{\n  \"url\": \"{{destination_base_url}}/cap-{{runId}}-initial\",\n  \"description\": \"Capacity test initial\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -127,6 +127,9 @@
             "type": "text/javascript",
             "exec": [
               "var createdIds = [];",
+              "// The request itself created the first endpoint; delete it with the others.",
+              "if (pm.response.code === 201) createdIds.push(pm.response.json().id);",
+              "pm.test('First endpoint created', function () { pm.response.to.have.status(201); });",
               "var maxAttempts = 1050;",
               "var attempt = 0;",
               "",
@@ -149,7 +152,7 @@
               "    body: {",
               "      mode: 'raw',",
               "      raw: JSON.stringify({",
-              "        url: 'https://8.8.8.8/cap-' + pm.variables.get('runId') + '-' + attempt,",
+              "        url: pm.environment.get('destination_base_url') + '/cap-' + pm.variables.get('runId') + '-' + attempt,",
               "        description: 'Capacity test ' + attempt",
               "      }),",
               "      options: { raw: { language: 'json' } }",
@@ -230,7 +233,7 @@
         "url": "{{base_url}}/v1/endpoints",
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"url\": \"https://8.8.8.8/hook/{{runId}}/foreign\"\n}",
+          "raw": "{\n  \"url\": \"{{destination_base_url}}/hook/{{runId}}/foreign\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -788,6 +791,618 @@
               "pm.test('Problem response', function () { const p=pm.response.json(); pm.expect(p.status).to.equal(pm.response.code); pm.expect(p).to.have.property('detail'); });"
             ]
           }
+        }
+      ]
+    },
+    {
+      "name": "Deliveries",
+      "description": "Delivery history, dead letters (remediation step R7.3). With delivery_receiver=true (the CI smoke: dispatcher on, destination_base_url = scripts/smoke-receiver.py) deliveries must reach DELIVERED; otherwise only fan-out is required and the outcome-dependent assertions take their documented dispatcher-off form.",
+      "item": [
+        {
+          "name": "Create delivered endpoint",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"{{destination_base_url}}/hook/ok?run={{runId}}\",\n  \"description\": \"Delivery history test\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Save created ID', function () { const b=pm.response.json(); pm.expect(b.id).to.be.a('string'); pm.variables.set('deliveryEndpointId', b.id); });",
+                  "pm.test('Secret is returned once and cannot be cached', function () { pm.expect(pm.response.json().signingSecret).to.match(/^whsec_/); pm.expect(pm.response.headers.get('Cache-Control')).to.equal('no-store'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Subscribe delivered endpoint",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/endpoints/{{deliveryEndpointId}}/subscriptions/postman.delivery"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create foreign delivery endpoint with second project key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{other_api_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"{{destination_base_url}}/hook/ok?run={{runId}}-foreign\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Save created ID', function () { const b=pm.response.json(); pm.expect(b.id).to.be.a('string'); pm.variables.set('foreignDeliveryEndpointId', b.id); });",
+                  "pm.test('Secret is returned once and cannot be cached', function () { pm.expect(pm.response.json().signingSecret).to.match(/^whsec_/); pm.expect(pm.response.headers.get('Cache-Control')).to.equal('no-store'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Subscribe foreign delivery endpoint with its owner key",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{other_api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/endpoints/{{foreignDeliveryEndpointId}}/subscriptions/postman.delivery"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest foreign event with second project key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{other_api_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "postman-foreign-delivery-{{runId}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventType\": \"postman.delivery\",\n  \"data\": {\n    \"synthetic\": true\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', function () { pm.response.to.have.status(202); });",
+                  "pm.test('Save accepted event', function () { const id=pm.response.json().eventId; pm.expect(id).to.be.a('string'); pm.variables.set('foreignEventId', id); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest delivery event",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "postman-delivery-{{runId}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventType\": \"postman.delivery\",\n  \"data\": {\n    \"synthetic\": true\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', function () { pm.response.to.have.status(202); });",
+                  "pm.test('Save accepted event', function () { const id=pm.response.json().eventId; pm.expect(id).to.be.a('string'); pm.variables.set('deliveryEventId', id); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Wait for deliveries",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/events/{{deliveryEventId}}/deliveries"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain(name) { if (pm.execution && typeof pm.execution.setNextRequest === 'function') pm.execution.setNextRequest(name); else postman.setNextRequest(name); }",
+                  "const receiver = pm.environment.get('delivery_receiver') === 'true';",
+                  "const maxPolls = 120;",
+                  "const polls = (pm.variables.get('deliveryPolls') || 0) + 1;",
+                  "pm.variables.set('deliveryPolls', polls);",
+                  "const expected = [[\"deliveryEndpointId\", \"deliveredId\", \"DELIVERED\"]];",
+                  "let ready = false;",
+                  "if (pm.response.code === 200) {",
+                  "  const byEndpoint = {};",
+                  "  pm.response.json().deliveries.forEach(function (d) { byEndpoint[d.endpointId] = d; });",
+                  "  ready = expected.every(function (e) {",
+                  "    const d = byEndpoint[pm.variables.get(e[0])];",
+                  "    return d && (!receiver || d.status === e[2]);",
+                  "  });",
+                  "  if (ready) expected.forEach(function (e) { pm.variables.set(e[1], byEndpoint[pm.variables.get(e[0])].id); });",
+                  "}",
+                  "if (!ready && polls < maxPolls) {",
+                  "  pollAgain(pm.info.requestName);",
+                  "} else {",
+                  "  pm.variables.unset('deliveryPolls');",
+                  "  pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "  pm.test((receiver ? 'Deliveries reached their terminal status' : 'Fan-out created the deliveries') + ' within ' + maxPolls + ' polls', function () { pm.expect(ready).to.equal(true); });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Wait for foreign delivery with its owner key",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{other_api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/events/{{foreignEventId}}/deliveries"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain(name) { if (pm.execution && typeof pm.execution.setNextRequest === 'function') pm.execution.setNextRequest(name); else postman.setNextRequest(name); }",
+                  "const receiver = pm.environment.get('delivery_receiver') === 'true';",
+                  "const maxPolls = 120;",
+                  "const polls = (pm.variables.get('deliveryPolls') || 0) + 1;",
+                  "pm.variables.set('deliveryPolls', polls);",
+                  "const expected = [[\"foreignDeliveryEndpointId\", \"foreignDeliveryId\", \"DELIVERED\"]];",
+                  "let ready = false;",
+                  "if (pm.response.code === 200) {",
+                  "  const byEndpoint = {};",
+                  "  pm.response.json().deliveries.forEach(function (d) { byEndpoint[d.endpointId] = d; });",
+                  "  ready = expected.every(function (e) {",
+                  "    const d = byEndpoint[pm.variables.get(e[0])];",
+                  "    return d && (!receiver || d.status === e[2]);",
+                  "  });",
+                  "  if (ready) expected.forEach(function (e) { pm.variables.set(e[1], byEndpoint[pm.variables.get(e[0])].id); });",
+                  "}",
+                  "if (!ready && polls < maxPolls) {",
+                  "  pollAgain(pm.info.requestName);",
+                  "} else {",
+                  "  pm.variables.unset('deliveryPolls');",
+                  "  pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "  pm.test((receiver ? 'Deliveries reached their terminal status' : 'Fan-out created the deliveries') + ' within ' + maxPolls + ' polls', function () { pm.expect(ready).to.equal(true); });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List deliveries of the event",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/deliveries?eventId={{deliveryEventId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Exactly the event\\'s deliveries', function () { const b=pm.response.json(); pm.expect(b.deliveries).to.have.lengthOf(1); b.deliveries.forEach(function (d) { pm.expect(d.eventId).to.equal(pm.variables.get('deliveryEventId')); pm.expect(d.projectId).to.equal(pm.environment.get('project_id')); }); pm.expect(b.limit).to.equal(20); pm.expect(b).not.to.have.property('nextCursor'); });",
+                  "pm.test('No payload, secret or lease field', function () { const t=pm.response.text(); pm.expect(t).not.to.match(/signingSecret|whsec_|leaseOwner|leaseToken|leaseExpires|replayKey|fingerprint|\"data\"/); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Dead letters (status=DEAD_LETTERED)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/deliveries?status=DEAD_LETTERED&eventId={{deliveryEventId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const receiver = pm.environment.get('delivery_receiver') === 'true';",
+                  "pm.test('Dead-letter view of the event', function () { const b=pm.response.json(); b.deliveries.forEach(function (d) { pm.expect(d.status).to.equal('DEAD_LETTERED'); }); pm.expect(b.deliveries).to.have.lengthOf(0); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/deliveries/{{deliveredId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const receiver = pm.environment.get('delivery_receiver') === 'true';",
+                  "pm.test('Delivery fields', function () { const d=pm.response.json(); pm.expect(d.id).to.equal(pm.variables.get('deliveredId')); pm.expect(d.eventId).to.equal(pm.variables.get('deliveryEventId')); pm.expect(d.endpointId).to.equal(pm.variables.get('deliveryEndpointId')); pm.expect(d.destinationUrl).to.equal(pm.environment.get('destination_base_url') + '/hook/ok?run=' + pm.variables.get('runId')); pm.expect(d.cycleNumber).to.equal(0); pm.expect(d.maxAttempts).to.be.at.least(1); if (receiver) { pm.expect(d.status).to.equal('DELIVERED'); pm.expect(d.attemptCount).to.equal(1); pm.expect(d).to.have.property('terminalAt'); } else { pm.expect(['PENDING', 'IN_PROGRESS', 'RETRY_SCHEDULED', 'DELIVERED', 'DEAD_LETTERED']).to.include(d.status); } });",
+                  "pm.test('No payload, secret or lease field', function () { const t=pm.response.text(); pm.expect(t).not.to.match(/signingSecret|whsec_|leaseOwner|leaseToken|leaseExpires|replayKey|fingerprint|\"data\"/); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delivery attempts",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/deliveries/{{deliveredId}}/attempts"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const receiver = pm.environment.get('delivery_receiver') === 'true';",
+                  "pm.test('Attempts of the delivery', function () { const b=pm.response.json(); pm.expect(b.limit).to.equal(50); b.attempts.forEach(function (a) { pm.expect(a.deliveryId).to.equal(pm.variables.get('deliveredId')); }); if (receiver) { pm.expect(b.attempts).to.have.lengthOf(1); pm.expect(b.attempts[0].outcome).to.equal('SUCCEEDED'); pm.expect(b.attempts[0].httpStatus).to.equal(200); pm.expect(b.attempts[0].attemptNumber).to.equal(1); } });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delivery cycles",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/deliveries/{{deliveredId}}/cycles"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const receiver = pm.environment.get('delivery_receiver') === 'true';",
+                  "pm.test('The fan-out cycle', function () { const b=pm.response.json(); pm.expect(b.cycles).to.have.lengthOf(1); const c=b.cycles[0]; pm.expect(c.cycleNumber).to.equal(0); pm.expect(c.deliveryId).to.equal(pm.variables.get('deliveredId')); pm.expect(c.policyVersion).to.be.a('string'); if (receiver) pm.expect(c.terminalStatus).to.equal('DELIVERED'); pm.expect(pm.response.text()).not.to.match(/replayKey|fingerprint|actor|reason/); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get event with data",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/events/{{deliveryEventId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Event data, never cached', function () { const e=pm.response.json(); pm.expect(pm.response.headers.get('Cache-Control')).to.equal('no-store'); pm.expect(e.id).to.equal(pm.variables.get('deliveryEventId')); pm.expect(e.eventType).to.equal('postman.delivery'); pm.expect(e.data.synthetic).to.equal(true); pm.expect(e.projectId).to.equal(pm.environment.get('project_id')); pm.expect(e).not.to.have.property('requestFingerprint'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invalid delivery status filter",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/deliveries?status=BOGUS"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Problem response', function () { const p=pm.response.json(); pm.expect(p.status).to.equal(pm.response.code); pm.expect(p).to.have.property('detail'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cross-project GET delivery",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/deliveries/{{foreignDeliveryId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('Problem response', function () { const p=pm.response.json(); pm.expect(p.status).to.equal(pm.response.code); pm.expect(p).to.have.property('detail'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cross-project GET event",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/events/{{foreignEventId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('Problem response', function () { const p=pm.response.json(); pm.expect(p.status).to.equal(pm.response.code); pm.expect(p).to.have.property('detail'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cleanup deliveryEndpointId",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/endpoints/{{deliveryEndpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cleanup foreignDeliveryEndpointId",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{other_api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/endpoints/{{foreignDeliveryEndpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delivery history outlives its endpoint",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Api-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/deliveries/{{deliveredId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Still readable after the endpoint was deleted', function () { pm.expect(pm.response.json().endpointId).to.equal(pm.variables.get('deliveryEndpointId')); });"
+                ]
+              }
+            }
+          ]
         }
       ]
     }
