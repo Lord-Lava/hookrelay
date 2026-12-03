@@ -434,16 +434,26 @@ public class DeliveryWorker {
     return release(delivery, leaseToken, reason, Instant.now().plus(PREFLIGHT_RETRY_DELAY));
   }
 
-  /** Counts the preflight failure and releases the claim; returns the post-release status. */
+  /**
+   * Counts the preflight failure and releases the claim; returns the post-release status.
+   *
+   * <p>The released row is read inside the release transaction, under the row lock the release
+   * took, so the status returned and counted is the one this release left. A housekeeping job that
+   * changes the row after the commit, such as the deleted-endpoint sweep cancelling a {@code
+   * RETRY_SCHEDULED} row, counts its own transition; reading the row after the commit would count
+   * that transition a second time.
+   */
   private DeliveryStatus release(
       Delivery delivery, UUID leaseToken, String reason, Instant retryAt) {
     metrics.counter(PREFLIGHT_FAILURES_METRIC, "reason", reason).increment();
-    boolean released =
-        Boolean.TRUE.equals(
-            transactions.execute(tx ->
-                deliveryStore.releasePreflightFailure(
-                    delivery.projectId(), delivery.id(), leaseToken, reason, retryAt)));
-    if (!released) {
+    Released released =
+        transactions.execute(tx ->
+            deliveryStore.releasePreflightFailure(
+                    delivery.projectId(), delivery.id(), leaseToken, reason, retryAt)
+                ? new Released(
+                    true, deliveryStore.find(delivery.projectId(), delivery.id()).orElse(null))
+                : new Released(false, null));
+    if (released == null || !released.applied()) {
       fencedRelease.increment();
       log.warn(
           "Delivery preflight release fenced: claim no longer owned; reason={} projectId={}"
@@ -453,10 +463,18 @@ public class DeliveryWorker {
           delivery.id());
       return null;
     }
-    Optional<Delivery> releasedRow = deliveryStore.find(delivery.projectId(), delivery.id());
-    releasedRow.filter(row -> row.status().terminal()).ifPresent(this::recordTerminal);
-    return releasedRow.map(Delivery::status).orElse(null);
+    Delivery releasedRow = released.delivery();
+    if (releasedRow == null) {
+      return null;
+    }
+    if (releasedRow.status().terminal()) {
+      recordTerminal(releasedRow);
+    }
+    return releasedRow.status();
   }
+
+  /** The release transaction's result: whether it was fenced, and the row it left. */
+  private record Released(boolean applied, Delivery delivery) {}
 
   /**
    * The receiver's Retry-After as whole seconds from {@code now} (0 when it lies in the past), or

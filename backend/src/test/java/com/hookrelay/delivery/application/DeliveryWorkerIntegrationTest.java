@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -49,8 +51,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -64,6 +68,8 @@ import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
 
@@ -869,6 +875,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(cycle.terminalAt()).isNotNull();
     verify(transport, never()).send(any(), any(), any());
     assertThat(preflightFailures("FANOUT_BODY_MISSING")).isEqualTo(1.0);
+    assertThat(terminal("DEAD_LETTERED", "FANOUT_BODY_MISSING")).isEqualTo(1.0);
   }
 
   @Test
@@ -928,6 +935,52 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         DeliveryStatus.RETRY_SCHEDULED,
         "PREFLIGHT_FAILED");
     verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("PREFLIGHT_FAILED")).isEqualTo(1.0);
+  }
+
+  @Test
+  void
+      givenDeletedEndpointSweepCommitsRightAfterPreflightRelease_whenProcess_thenWorkerCountsNoTerminal()
+          throws Exception {
+    // Given: the endpoint is deleted after the claim, so preflight fails and the claim is released
+    // to RETRY_SCHEDULED; the deleted-endpoint sweep commits right after the release transaction,
+    // before anything else the worker does
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new EndpointNotFoundException("Endpoint not found: " + endpoint));
+    jdbc.update(
+        "UPDATE endpoints SET deleted_at=clock_timestamp() WHERE project_id=? AND id=?",
+        project,
+        endpoint);
+    AtomicInteger swept = new AtomicInteger();
+    DeliveryStore store = spy(deliveries);
+    doAnswer(
+            invocation -> {
+              Object released = invocation.callRealMethod();
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      swept.set(sweepDeletedEndpointsOnAnotherConnection());
+                    }
+                  });
+              return released;
+            })
+        .when(store)
+        .releasePreflightFailure(any(), any(), any(), any(), any());
+
+    // When
+    DeliveryStatus result = newWorker(store).process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: the sweep cancelled the row and is the only one to count that; the worker reports and
+    // counts the row its own release left, which is not terminal
+    assertThat(swept.get()).isEqualTo(1);
+    Delivery cancelled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(cancelled.status()).isEqualTo(DeliveryStatus.CANCELLED);
+    assertThat(cancelled.lastErrorCode()).isEqualTo("ENDPOINT_DELETED");
+    assertThat(meters.find("hookrelay.delivery.terminal").counters()).isEmpty();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     assertThat(preflightFailures("PREFLIGHT_FAILED")).isEqualTo(1.0);
   }
 
@@ -1199,6 +1252,17 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         .thenReturn("v1,sig");
   }
 
+  /**
+   * Runs the deleted-endpoint sweep on another thread, so on a connection of its own and outside
+   * any transaction this thread has bound, and returns the number of deliveries it cancelled.
+   */
+  private int sweepDeletedEndpointsOnAnotherConnection() {
+    return CompletableFuture.supplyAsync(
+            () -> deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(10))
+        .orTimeout(10, TimeUnit.SECONDS)
+        .join();
+  }
+
   private Instant databaseNow() {
     return jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
   }
@@ -1291,8 +1355,12 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   private DeliveryWorker newWorker() {
+    return newWorker(deliveries);
+  }
+
+  private DeliveryWorker newWorker(DeliveryStore store) {
     return new DeliveryWorker(
-        deliveries,
+        store,
         fanoutStore,
         transport,
         signer,

@@ -15,6 +15,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;
@@ -547,6 +548,36 @@ class DeliveryWorkerTest {
     order.verify(deliveryStore).find(projectId, deliveryId);
     order.verify(deliveryStore).releasePreflightFailure(any(), any(), any(), any(), any());
     order.verify(deliveryStore).find(projectId, deliveryId);
+  }
+
+  @Test
+  void givenPreflightReleaseApplied_whenProcess_thenReleasedRowReadBeforeTheReleaseCommits() {
+    // Given: the frozen body is missing and the release commits
+    when(deliveryStore.find(projectId, deliveryId))
+        .thenReturn(Optional.of(pendingDelivery()))
+        .thenReturn(Optional.of(Delivery.builder().status(DeliveryStatus.DEAD_LETTERED).build()));
+    when(fanoutStore.find(projectId, eventId)).thenReturn(Optional.empty());
+    when(deliveryStore.releasePreflightFailure(any(), any(), any(), any(), any())).thenReturn(true);
+
+    // When
+    worker.process(projectId, deliveryId, leaseToken);
+
+    // Then: the row is read in the release transaction, so a later change by housekeeping is never
+    // counted as this release's transition; the terminal row it left is counted once
+    InOrder order = inOrder(deliveryStore, transactionManager);
+    order.verify(deliveryStore).find(projectId, deliveryId);
+    order.verify(transactionManager).getTransaction(any());
+    order.verify(deliveryStore).releasePreflightFailure(any(), any(), any(), any(), any());
+    order.verify(deliveryStore).find(projectId, deliveryId);
+    order.verify(transactionManager).commit(any());
+    order.verifyNoMoreInteractions();
+    assertThat(
+            meters
+                .get(HookRelayMeters.DELIVERY_TERMINAL)
+                .tags(HookRelayMeters.STATUS, "DEAD_LETTERED")
+                .counter()
+                .count())
+        .isEqualTo(1.0);
   }
 
   // ==================== PREFLIGHT FAILURE TESTS ====================
