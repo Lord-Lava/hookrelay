@@ -253,7 +253,7 @@ Gradle task runs them:
 | Task | Runs | Floor |
 |---|---|---|
 | `./gradlew test` | every test except `@Tag(Tags.E2E)` and `@Tag(Tags.BENCH)` (the fast loop) | at least 250 tests |
-| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 21 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 22 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 | `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 10 tests |
 
@@ -276,7 +276,7 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 21, `bench` 10). A task that ran fewer tests
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 22, `bench` 10). A task that ran fewer tests
   fails with `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not
   exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example

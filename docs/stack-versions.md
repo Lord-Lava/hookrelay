@@ -2,6 +2,8 @@
 
 **Verified on:** 2026-11-23 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
 
+Admission records for dependencies, plugins and images (identity, maintenance, licence, transitive footprint, AGENTS.md section 4.1) are in [`dependency-review.md`](dependency-review.md). What remains of audit finding L-22, an admission record for the explicitly pinned `httpclient5`, is pending step R8.7.
+
 `scripts/check-stack-versions.py` enforces both tables below and the `AGENTS.md` section 2 table: every documented version must equal the version the build pins (version catalog, Gradle lockfile, Wrapper, Dockerfile, CI workflow, scanner script and container image tags), and every machine pin needs a row here. CI runs it before the Gradle build; update the row in the same change as the pin.
 
 ## Production and development baseline
