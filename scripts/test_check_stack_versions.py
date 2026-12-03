@@ -44,6 +44,16 @@ NIGHTLY_WORKFLOW = """jobs:
       - with:
           java-version: '25.0.5+8'
 """
+RELEASE_WORKFLOW = """jobs:
+  release:
+    steps:
+      - with:
+          java-version: '25.0.5+8'
+      - with:
+          key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}
+      - with:
+          cosign-release: 'v3.1.6'
+"""
 STACK_ROWS = {
     'Java': 'Eclipse Temurin 25.0.5+8 (LTS)',
     'Spring Boot': '4.1.2',
@@ -70,6 +80,7 @@ STACK_ROWS = {
     'Alertmanager': 'v0.35.1',
     'Python (smoke receiver)': '3.13.18',
     'Newman': '6.2.3',
+    'cosign': '3.1.6',
 }
 DIGEST = 'sha256:' + '0' * 64
 
@@ -95,6 +106,7 @@ class CheckStackVersionsTest(unittest.TestCase):
                                   'FROM eclipse-temurin:25.0.5_8-jre-noble\n',
             '.github/workflows/verify.yml': WORKFLOW,
             '.github/workflows/nightly.yml': NIGHTLY_WORKFLOW,
+            '.github/workflows/release.yml': RELEASE_WORKFLOW,
             'scripts/scan-containers.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
                                   '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
@@ -222,6 +234,24 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertEqual(1, len(failures))
         self.assertIn('Java: machine sources disagree', failures[0])
         self.assertIn('.github/workflows/nightly.yml', failures[0])
+
+    def test_given_release_workflow_pin_differs_when_compared_then_fails(self):
+        cases = (
+            ('java', ("'25.0.5+8'", "'25.0.4+7'"), 'Java: machine sources disagree'),
+            ('trivy cache key', ('-0.76.2-', '-0.76.1-'), 'Trivy: machine sources disagree'),
+            ('cosign', ("'v3.1.6'", "'v3.1.5'"), 'cosign documented 3.1.6, build uses 3.1.5'),
+        )
+        for label, replacement, expected in cases:
+            with self.subTest(label):
+                # Given: the release workflow (remediation step R8.2) drifts from the documented pin
+                self.write({'.github/workflows/release.yml': replacement})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertEqual(1, len(failures), failures)
+                self.assertIn(expected, failures[0])
 
     # ==================== COMPLETENESS TESTS ====================
 

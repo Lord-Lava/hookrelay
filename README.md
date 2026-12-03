@@ -68,7 +68,7 @@ its own run.
 | Retention job | Implemented, **disabled by default** (`RETENTION_ENABLED`) | `RetentionStoreIntegrationTest`, `RetentionPlanIntegrationTest`; ADR-021 addendum |
 | Capacity targets (outbox drain, dispatch throughput and isolation) | Measured on the reference runner, approved targets met | nightly run 46956926980; [`docs/capacity/README.md`](docs/capacity/README.md) |
 | Configuration reference, fail-closed `prod` profile | Implemented on `remediation/phase8` (R8.1); local `check` only | `ProductionConfigurationGuardTest`, `ProdProfileStartupIntegrationTest`, `TomcatHardeningIntegrationTest`, `scripts/check-config-hygiene.py`; [`docs/configuration.md`](docs/configuration.md) |
-| Release pipeline with digest-pinned images and attached SBOM | Partly: CI builds the image and scans it with Trivy | pending step R8.2 |
+| Release pipeline with digest-pinned images, HEALTHCHECK, Trivy gate, signed image and attached SBOM | Implemented on `remediation/phase8` (R8.2); the release workflow has not run on GitHub yet | `.github/workflows/release.yml`, `scripts/check-image-pins.py`, the compose smoke's `image-contract` and `container-healthy` assertions; [`docs/release-process.md`](docs/release-process.md) |
 | Beta deployment (hardened Compose, Caddy TLS, egress policy) | Not implemented | pending step R8.3; ADR-024 |
 | Secret injection and rotation runbooks; KMS | Not implemented; KMS deferred | pending step R8.4; ADR-025 |
 | Backups and restore drill | Not implemented | pending step R8.5 |
@@ -554,6 +554,7 @@ Repository checks, from the repository root (CI runs them before Gradle):
 python3 scripts/check-docs-placeholders.py
 python3 scripts/check-stack-versions.py
 python3 scripts/check-config-hygiene.py
+python3 scripts/check-image-pins.py
 python3 -m unittest discover -s scripts -p 'test_*.py'
 node postman/check-collections.mjs
 ```
@@ -563,21 +564,27 @@ The docs lint rejects template tokens, to-do markers, workstation paths and brok
 [`docs/stack-versions.md`](docs/stack-versions.md) and `AGENTS.md` with the build's pins; the
 configuration check refuses test-only flags, the `local` profile and unsafe Actuator, error and
 Tomcat values in the packaged and deployment configuration
-([`docs/configuration.md`](docs/configuration.md#configuration-hygiene-check)).
+([`docs/configuration.md`](docs/configuration.md#configuration-hygiene-check)); the image-pin check
+(`python3 scripts/check-image-pins.py`) requires a tag and digest on every Dockerfile `FROM`,
+every `image:` under `deploy/` and the Trivy image.
 
 Compose verification of the packaged image, as in CI (from the repository root; the backend image
 builds the application from source inside Docker):
 
 ```bash
-docker build -t hookrelay-review:local backend
+docker build --build-arg VCS_REF="$(git rev-parse HEAD)" -t hookrelay-review:local backend
 docker build -t hookrelay-newman:ci postman/newman
-python3 scripts/verify-compose.py --image hookrelay-review:local
+python3 scripts/verify-compose.py --image hookrelay-review:local --expect-revision "$(git rev-parse HEAD)"
 python3 scripts/verify-compose.py --image hookrelay-review:local --fanout
 python3 scripts/verify-compose.py --image hookrelay-review:local --e2e --newman-image hookrelay-newman:ci
 ```
 
-Each run starts a uniquely named disposable Compose project and removes it afterwards. Without
-flags it checks readiness, authentication, signing-secret creation, tenant isolation, ingestion,
+Each run starts a uniquely named disposable Compose project and removes it afterwards. Every run
+first checks the image contract (user `10001:app`, the `org.opencontainers.image.revision` label,
+equal to `--expect-revision` when given, and a `HEALTHCHECK` that probes liveness on the private
+port 9090 only) and that the backend container reports `healthy` while it runs with a read-only
+root filesystem and no capabilities ([`docs/release-process.md`](docs/release-process.md#image-contract)).
+Without flags it then checks readiness, authentication, signing-secret creation, tenant isolation, ingestion,
 the private management port and its Prometheus scrape, the broker queue policies and the local log
 format; `--fanout` adds reviewed fan-out and stops at a committed `PENDING` delivery; `--e2e` also enables the dispatcher and adds an HTTPS receiver container
 (`scripts/smoke-receiver.py`), checks `200` delivered, `410` dead-lettered and replayed, `503`
@@ -644,7 +651,7 @@ ports to a public network. Report vulnerabilities as described in
 ```text
 hookrelay/
 ├── backend/
-│   ├── Dockerfile                    # runtime image (non-root)
+│   ├── Dockerfile                    # digest-pinned bases, non-root runtime, OCI labels, HEALTHCHECK on 9090
 │   ├── build.gradle.kts              # build, test tasks and gates, verifyImportHygiene
 │   ├── gradle/                       # Wrapper, libs.versions.toml, verification-metadata.xml
 │   ├── generate-wrapper.sh / .ps1
@@ -676,10 +683,10 @@ hookrelay/
 │   └── observability/                # Prometheus, Alertmanager and Grafana provisioning
 ├── docs/                             # architecture.md (ADRs), openapi.yaml, receiver contract, runbooks, audit, plan
 ├── postman/                          # API and smoke collections, environments, Newman image
-├── scripts/                          # docs and stack checks, Compose smoke, smoke receiver, scans, benchmarks
+├── scripts/                          # docs, stack and image-pin checks, Compose smoke, smoke receiver, scans, benchmarks
 ├── frontend/README.md                # Next.js app planned, not scaffolded
 ├── infrastructure/README.md
-├── .github/workflows/                # verify.yml (build, dependencies, static analysis), nightly.yml (bench)
+├── .github/workflows/                # verify.yml (build, dependencies, static analysis), release.yml (tagged releases), nightly.yml (bench)
 ├── docker-compose.yml                # local stack; observability profile
 └── .env.example                      # local-only placeholders
 ```

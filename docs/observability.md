@@ -65,7 +65,7 @@ so the public listener has no `/livez` or `/readyz`). Remediation step R6.2 fixe
 | Probe (port 9090) | Components | 503 when | Consumer |
 |---|---|---|---|
 | `/actuator/health/readiness` | `readinessState`, `db` | the application refuses traffic (`OUT_OF_SERVICE`, also while a graceful shutdown drains) or PostgreSQL does not answer the pool's validation (`DOWN`) | load balancer, Caddy (R8.3), Compose smoke |
-| `/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself `BROKEN` | container restart policy (R8.2 `HEALTHCHECK`) |
+| `/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself `BROKEN` | the image `HEALTHCHECK` (R8.2; Compose `service_healthy`, `up --wait`, operators; [release-process.md](release-process.md#image-contract)) |
 | `/actuator/health` (aggregate) | `db`, `diskSpace`, `livenessState`, `ping`, `readinessState`, `ssl` | any component is down | operators |
 
 - RabbitMQ is in none of them: `management.health.rabbit.enabled` is `false`. During a broker

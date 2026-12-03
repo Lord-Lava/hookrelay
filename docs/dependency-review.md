@@ -141,8 +141,10 @@ the Prometheus and Alertmanager images for `promtool` and `amtool`.
 - They are operator tooling, not shipped artefacts: no HookRelay image or jar contains them, they
   run only with `--profile observability`, publish loopback ports only, and hold no product data.
   No Gradle dependency, lockfile entry or verification-metadata entry changed.
-- They are not scanned by `scripts/scan-containers.sh`; whether operator images are scanned is
-  remediation step R8.2's decision. They are not "verified clean".
+- They are not scanned by `scripts/scan-containers.sh`. Remediation step R8.2 decided: when an
+  image is deployed on a host (`deploy/compose.prod.yml`, R8.3), R8.3 scans it with the same script
+  and HIGH/CRITICAL threshold ([release-process.md](release-process.md#scan-scope)). Until then
+  they are not "verified clean".
 - Selection: the latest stable release of each on 2026-12-02 (Prometheus 3.17.0 was only a release
   candidate; Grafana 13.3.2 fixes two CVEs of 13.3.1). Grafana runs with plugin preinstallation,
   update checks, usage reporting, the news feed, sign-up and anonymous access disabled.
@@ -167,10 +169,11 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   user's uid, with a read-only root filesystem, all capabilities dropped and `no-new-privileges`;
   binding 443 is allowed by the network namespace's `net.ipv4.ip_unprivileged_port_start`. Never
   published; only the backend and Newman reach it inside the bridge.
-- Not scanned: `scripts/scan-containers.sh` scans the backend image and the images CI builds
-  (the Newman image below), not this pulled image, and a local Trivy run is not possible behind
-  the corporate proxy. Whether pulled CI test images are scanned is remediation step R8.2's
-  decision. The image is not "verified clean".
+- Not scanned: `scripts/scan-containers.sh` scans the backend image and the Newman image CI builds
+  (below), not this pulled image, and a local Trivy run is not possible behind the corporate proxy.
+  Remediation step R8.2 decided not to scan the pulled CI test-harness image: it is never deployed,
+  runs only in the disposable Compose network with synthetic credentials and holds no product data
+  ([release-process.md](release-process.md#scan-scope)). The image is not "verified clean".
 
 ### Newman: `postman/newman/Dockerfile` (Newman 6.2.3 on `node:26.13.0-alpine3.24`)
 
@@ -272,3 +275,33 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
 - Updates: digests and the lock file are refreshed by hand until remediation step R8.7 automates
   image and npm update pull requests; re-run `npm audit`, both collections and the image scan with
   every change.
+
+## Release tooling — 2026-12-03 (remediation step R8.2)
+
+The release workflow (`.github/workflows/release.yml`, [release-process.md](release-process.md))
+adds one GitHub Action and the tool it installs. Neither is a Gradle dependency: no lockfile or
+verification-metadata entry changed, and nothing of either is in the image or the jar.
+
+### `sigstore/cosign-installer` v4.1.4 and cosign 3.1.6
+
+- Identity: the Sigstore project's official action
+  ([sigstore/cosign-installer](https://github.com/sigstore/cosign-installer)) and CLI
+  ([sigstore/cosign](https://github.com/sigstore/cosign)), both Apache-2.0, both active (latest
+  pushes 2026-11-24 and 2026-12-03), not archived. The Sigstore project publishes security
+  advisories on GitHub; cosign 3.1.6 (2026-11-25) fixes four of them (GHSA-2x42-5f92-cm4x,
+  GHSA-vv3j-mww7-7h5p, GHSA-m887-h3mp-ww97, GHSA-8984-84r5-8mvx).
+- Pin: the action by commit `881c63bd87e38389154debd8331404ce7ca8a3ab` (tag v4.1.4, checked with
+  the GitHub API); the cosign release explicitly as `v3.1.6` (the installer's default is 3.1.5).
+- Provenance: the installer downloads its bootstrap cosign 3.1.5 and checks it against SHA-256
+  values written into the action; it then verifies the requested release's keyless signature with
+  that bootstrap binary before installing it.
+- Use: runs only in the `release` job, and only when the run publishes (never in a dry run), with
+  the job's `id-token: write` for keyless signing. It signs the image by digest and attests the
+  CycloneDX SBOM; the transparency-log entries are public by design and contain the image digest
+  and the workflow identity, no secret.
+- Alternatives: key-based cosign (needs key custody and rotation), GitHub's artifact attestations
+  (a second mechanism next to cosign for the same purpose). Keyless cosign is auditable and needs
+  no stored key.
+- Updates: Dependabot's `github-actions` ecosystem proposes action updates; the cosign release is
+  documented in [stack-versions.md](stack-versions.md) and enforced by
+  `scripts/check-stack-versions.py`.

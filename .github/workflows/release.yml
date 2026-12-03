@@ -1,0 +1,228 @@
+name: Release
+# Remediation step R8.2 (docs/release-process.md). A SemVer tag vX.Y.Z on a commit of main
+# publishes ghcr.io/<owner>/<repo>:<tag> after every Verify gate, a Trivy HIGH/CRITICAL gate and a
+# Compose smoke of the exact image; it then signs the image by digest (keyless cosign), attests the
+# CycloneDX SBOM and creates the GitHub Release. A manual run defaults to a dry run, which builds,
+# scans and smoke-tests the image and skips every publication step.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run: build, scan, smoke-test and generate the SBOM; never push, sign or release'
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    # Every gate of verify.yml on this commit. A called workflow's token can only be narrowed, so
+    # this job grants what verify.yml's jobs request (CodeQL uploads need security-events: write).
+    uses: ./.github/workflows/verify.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      security-events: write
+      packages: read
+  release:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write   # gh release create
+      packages: write   # push to GHCR
+      id-token: write   # keyless cosign signing (GitHub OIDC)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # origin/main, for the "tags are cut from main" check
+      - name: Resolve release coordinates
+        id: coordinates
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # GHCR repository names must be lowercase.
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "$DRY_RUN" = false ]; then publish=true; else publish=false; fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Release tags are vX.Y.Z without leading zeros or suffixes."
+              exit 1
+            fi
+            version="${tag#v}"
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tag $tag does not point to a commit of main."
+              exit 1
+            fi
+          elif [ "$publish" = true ]; then
+            echo "::error::Publishing requires a vX.Y.Z tag; a run on a branch is a dry run only."
+            exit 1
+          else
+            version="0.0.0-dryrun.${GITHUB_SHA::12}"
+            tag="v$version"
+          fi
+          {
+            echo "image=$image"
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release coordinates: $image:$tag (version $version, commit $GITHUB_SHA, publish $publish)"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Build the release image from source with strict dependency verification
+        shell: bash
+        env:
+          IMAGE: ${{ steps.coordinates.outputs.image }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+          VERSION: ${{ steps.coordinates.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker build --progress=plain --build-arg APP_VERSION="$VERSION" --build-arg VCS_REF="$GITHUB_SHA" \
+            -t "$IMAGE:$TAG" backend
+          labelled=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE:$TAG")
+          test "$labelled" = "$VERSION" || { echo "::error::Image version label is '$labelled', expected '$VERSION'."; exit 1; }
+      - name: Restore Trivy databases
+        id: trivy-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hookrelay/trivy
+          key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: trivy-${{ runner.os }}-0.76.2-
+      - name: Trivy gate on the release image (HIGH/CRITICAL fail) before any publication
+        env:
+          HOOKRELAY_IMAGE: ${{ steps.coordinates.outputs.image }}:${{ steps.coordinates.outputs.tag }}
+        run: scripts/scan-containers.sh
+      - name: Preserve downloaded databases even when a scan fails
+        if: always() && steps.trivy-cache.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hookrelay/trivy
+          key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Smoke-test the exact release image end to end in isolated Compose services
+        # --e2e implies --fanout and adds delivery to an HTTPS receiver container; the image
+        # contract (non-root, this commit's revision label, HEALTHCHECK on 9090 only) and a healthy
+        # read-only container are asserted first.
+        env:
+          IMAGE: ${{ steps.coordinates.outputs.image }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+        run: python3 scripts/verify-compose.py --image "$IMAGE:$TAG" --expect-revision "$GITHUB_SHA" --e2e
+      - name: Generate the application SBOM for the release version
+        working-directory: backend
+        shell: bash
+        env:
+          VERSION: ${{ steps.coordinates.outputs.version }}
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon cyclonedxBom -PappVersion="$VERSION" 2>&1 | tee "$RUNNER_TEMP/gradle-sbom.log"; then
+              exit 0
+            fi
+            if ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/gradle-sbom.log"; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Gradle dependency resolution still received HTTP 429 after $attempt attempts."
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Gradle dependency resolution received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/3)."
+            sleep "$delay"
+          done
+      - name: Collect the release assets
+        shell: bash
+        env:
+          VERSION: ${{ steps.coordinates.outputs.version }}
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/release-assets"
+          mkdir -p "$assets"
+          cp backend/build/reports/cyclonedx/application.cdx.json "$assets/hookrelay-api-$VERSION.cdx.json"
+          cp backend/build/reports/trivy-image-sbom.cdx.json "$assets/hookrelay-image-$VERSION.cdx.json"
+          cp backend/build/reports/trivy-image.json "$assets/trivy-image-$VERSION.json"
+          ls -l "$assets"
+      - name: Dry run - publication skipped
+        if: steps.coordinates.outputs.publish != 'true'
+        shell: bash
+        env:
+          IMAGE: ${{ steps.coordinates.outputs.image }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+        run: |
+          message="Dry run: $IMAGE:$TAG was built, scanned and smoke-tested; push, signing, SBOM attestation and the GitHub Release were skipped."
+          echo "$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+      - name: Push the image to GHCR and record its digest
+        id: push
+        if: steps.coordinates.outputs.publish == 'true'
+        shell: bash
+        env:
+          IMAGE: ${{ steps.coordinates.outputs.image }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          commit_tag="sha-${GITHUB_SHA::12}"
+          docker tag "$IMAGE:$TAG" "$IMAGE:$commit_tag"
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:$commit_tag"
+          reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
+          case "$reference" in "$IMAGE@sha256:"*) ;; *) echo "::error::Unexpected digest reference '$reference'."; exit 1 ;; esac
+          python3 scripts/check-image-pins.py --reference "$reference"
+          printf '%s\n' "$reference" > "$RUNNER_TEMP/release-assets/image-digest.txt"
+          echo "reference=$reference" >> "$GITHUB_OUTPUT"
+          echo "Published $IMAGE:$TAG and $IMAGE:$commit_tag as $reference" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install cosign
+        if: steps.coordinates.outputs.publish == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.6'
+      - name: Sign the image and attest the application SBOM (keyless, by digest)
+        if: steps.coordinates.outputs.publish == 'true'
+        shell: bash
+        env:
+          REFERENCE: ${{ steps.push.outputs.reference }}
+          VERSION: ${{ steps.coordinates.outputs.version }}
+        run: |
+          set -euo pipefail
+          sbom="$RUNNER_TEMP/release-assets/hookrelay-api-$VERSION.cdx.json"
+          cosign sign --yes "$REFERENCE"
+          cosign attest --yes --type cyclonedx --predicate "$sbom" "$REFERENCE"
+          # Prove that what an operator will verify at deploy time verifies now.
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
+          issuer=https://token.actions.githubusercontent.com
+          cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$REFERENCE" > /dev/null
+          cosign verify-attestation --type cyclonedx --certificate-identity "$identity" \
+            --certificate-oidc-issuer "$issuer" "$REFERENCE" > /dev/null
+      - name: Create the GitHub Release with the digest, SBOMs and scan report
+        if: steps.coordinates.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "HookRelay $TAG" \
+            "$RUNNER_TEMP"/release-assets/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-assets-and-reports
+          path: |
+            ${{ runner.temp }}/release-assets/
+            backend/build/reports/
+          retention-days: 30

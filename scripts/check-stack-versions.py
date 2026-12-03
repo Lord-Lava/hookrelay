@@ -54,6 +54,7 @@ LABEL_ALIASES = {
     'alertmanager': 'Alertmanager',
     'python (smoke receiver)': 'Python (smoke receiver)',
     'newman': 'Newman',
+    'cosign': 'cosign',
 }
 SKIPPED_LABELS = {'next.js'}
 
@@ -96,6 +97,11 @@ TEXT_SOURCES = (
     ('.github/workflows/verify.yml', 'Node.js', r"node-version:\s*'([^']+)'"),
     ('.github/workflows/verify.yml', 'Trivy', r'trivy-\$\{\{ runner\.os \}\}-([0-9][0-9.]*)-'),
     ('scripts/scan-containers.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+    # Release workflow (remediation step R8.2): its JDK, Trivy cache key and the cosign release the
+    # SHA-pinned installer installs must match the documented versions.
+    ('.github/workflows/release.yml', 'Java', r"java-version:\s*'([^']+)'"),
+    ('.github/workflows/release.yml', 'Trivy', r'trivy-\$\{\{ runner\.os \}\}-([0-9][0-9.]*)-'),
+    ('.github/workflows/release.yml', 'cosign', r"^\s*cosign-release:\s*'v([0-9][0-9.]*)'\s*$"),
     # Operator tooling of the Compose observability profile (remediation step R6.3). A reference
     # without its sha256 digest does not match, so an unpinned image fails as "no version found".
     ('docker-compose.yml', 'Prometheus',

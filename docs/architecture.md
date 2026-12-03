@@ -2906,7 +2906,8 @@ R8.6); dashboards without a query check (a panel whose PromQL fails silently is 
 must update `deploy/alerts/`, the dashboards and the runbooks in the same change, and the smoke
 fails when a rule reads a metric that is not emitted. Thresholds are beta defaults
 (`docs/observability.md`, "Alerts and thresholds"). The three images are operator tooling, not
-shipped artefacts, and are not scanned by `scripts/scan-containers.sh` (R8.2 decides).
+shipped artefacts, and are not scanned by `scripts/scan-containers.sh`; R8.2 decided that R8.3
+scans them once they are deployed on a host ([release-process.md](release-process.md#scan-scope)).
 
 **Rollback.** Leave out `--profile observability`; the application is unaffected and the three
 volumes hold no product data.

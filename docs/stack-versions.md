@@ -72,6 +72,23 @@ Node.js base must equal the Node.js version CI installs (`verify.yml`). Checked 
 | Python (smoke receiver) | 3.13.18 | `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e` in `scripts/verify-compose.py` (`RECEIVER_IMAGE`); runs `scripts/smoke-receiver.py` (standard library only) as a non-root user. |
 | Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216` by `postman/newman/Dockerfile`. |
 
+## Release pipeline (remediation step R8.2)
+
+The release workflow (`.github/workflows/release.yml`, [release-process.md](release-process.md))
+builds `backend/Dockerfile` on two Eclipse Temurin base images, each pinned by tag and
+multi-platform index digest (resolved with `docker buildx imagetools inspect` on 2026-12-03), and
+signs and attests the published image with cosign. `scripts/check-image-pins.py` requires the
+digests; this document's check requires the cosign row.
+
+| Tool | Version | Control |
+|---|---:|---|
+| cosign | 3.1.6 | Installed by `sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab` (v4.1.4), which verifies the requested release with its checksum-pinned bootstrap cosign. 3.1.6 fixes four cosign advisories of 3.1.5 (the installer's default). Keyless signing through GitHub's OIDC token. |
+
+Base images of `backend/Dockerfile` (the Java row above names their Temurin version):
+
+- build stage: `eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e`;
+- runtime stage: `eclipse-temurin:25.0.5_8-jre-noble@sha256:23481dc33a759b79d62814ceb1ec27a0d1a84da9d7aab0609577427176fbb1b7`.
+
 All Spring framework and third-party runtime dependencies should use the Spring Boot 4.1.2 dependency BOM. Do not add explicit versions to BOM-managed libraries. Versions in this document describe the BOM's selected baseline and should be checked against `./gradlew dependencyInsight` after a trusted dependency resolution.
 
 ## Compatibility checks verified
@@ -88,7 +105,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 1. Never invoke a random system `gradle` executable for project work. Use `./gradlew` / `gradlew.bat` after the Wrapper launchers and JAR have been generated and committed.
 2. The archive contains the exact Wrapper properties and a checksum-verifying generator. The launcher scripts/JAR are not included because this build environment cannot execute Gradle or Docker to generate them. From the repository root, run `./backend/generate-wrapper.sh` (Linux/macOS) or `./backend/generate-wrapper.ps1` (Windows) once, then commit the generated Wrapper files.
 3. Dependency locking is enabled in the build. The first trusted online dependency resolution must generate and commit lock state. Generate Gradle artifact verification metadata with `--write-verification-metadata sha256`, review it against official publishers, then commit it. Do not treat unreviewed generated checksums as trustworthy.
-4. Docker tags are version-pinned but mutable. For production releases, resolve and pin each base image by its verified digest, then use an automated image-update PR process. Scan every final image with Trivy or an equivalent scanner.
+4. Docker tags are version-pinned but mutable, so every image HookRelay builds from or deploys is pinned by tag and multi-platform index digest: the `FROM` lines of every Dockerfile, every `image:` under `deploy/`, and the Trivy image of `scripts/scan-containers.sh`. `scripts/check-image-pins.py` enforces it in CI (`docker-compose.yml`, the local development stack, is exempt and listed). To refresh a pin, resolve the index digest of the same tag with `docker buildx imagetools inspect <image>:<tag>`, read the image's release notes, replace tag and digest together, and let `Verify` (build, compose smoke, Trivy) pass. Dependabot's `docker` ecosystem for `/backend` proposes tag-and-digest updates weekly; `/deploy` coverage is added with `deploy/compose.prod.yml` (remediation steps R8.3 and R8.7). If a pinned digest disappears from the registry, the build fails closed: re-pin to the tag's current digest only after checking why it changed. Every final backend image is scanned by Trivy (HIGH/CRITICAL fail) in `Verify` and again in `Release` before it is published ([release-process.md](release-process.md)).
 5. OWASP Dependency-Check requires a current vulnerability database; an API key (`NVD_API_KEY`) is recommended in CI. An unavailable/stale database means the audit is inconclusive, not clean.
 
 ## Official references
