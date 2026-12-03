@@ -2994,8 +2994,14 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    pages are not a snapshot, so a row that enters a status filter behind the position, a newer
    delivery, or a delivery whose fan-out committed after the traversal passed its `created_at`
    (the column defaults to `now()`, the start of the inserting transaction) is not seen by that
-   traversal. A client that must not miss rows re-reads from the first page or with
-   `createdAfter` set a little before its last complete read.
+   traversal. `createdAfter` filters on `created_at`, which never changes, so a window that
+   starts a little before the last complete read finds only deliveries created since then
+   (including late fan-out commits); an older delivery that changed status after that read, for
+   example one that became `DEAD_LETTERED`, is outside the window. A client that must see every
+   status change re-reads the whole retained status-filtered history from the first page
+   (`status=DEAD_LETTERED` without `createdAfter`; with the retention job enabled that history
+   spans at most 30 days), or re-reads each delivery it already knows with
+   `GET /v1/deliveries/{deliveryId}`. The API has no change feed and no `updatedAfter` filter.
 4. **Cursors: opaque, bound, strict, not signed.** A cursor is the base64url text (no padding) of
    `<epochSecond>.<nanos, 9 digits>|<uuid>|<binding>` for deliveries or `<number>|<binding>` for
    attempts and cycles. The binding is the first 16 hexadecimal digits of the SHA-256 of the
