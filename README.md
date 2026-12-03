@@ -40,8 +40,13 @@ proves it, or the step that will deliver it.
 `588a8e6` (PR #34 merged; `test` 2,054 tests and `e2eTest` 22 tests, 0 failures, 0 skipped, from
 its `junit-xml` artifact), or the nightly bench run
 [46956926980](https://github.com/Lord-Lava/hookrelay/actions/runs/46956926980) on `80496c8`.
-Phase 7 work has not run in CI yet, because `remediation/phase7` is not pushed; it is verified by
-the local `./gradlew clean check` recorded in each step's completion report.
+Phase 7 (R7.1 to R7.4) is not on `main` yet. Its CI evidence is the Verify run
+[47152755915](https://github.com/Lord-Lava/hookrelay/actions/runs/47152755915) of PR #35 on
+`5f4ff83` (jobs `build`, `dependencies` and `static-analysis` green; `test` 2,276 tests and
+`e2eTest` 22 tests, 0 failures, 0 skipped, from its `junit-xml` artifact). Its local evidence is
+`./gradlew clean check` and `scripts/verify-compose.py` on commit `67ac548`, whose tree is
+identical to `5f4ff83`. Neither run covers a later commit; a commit that changes the tree needs
+its own run.
 
 | Capability | State | Evidence |
 |---|---|---|
@@ -52,9 +57,9 @@ the local `./gradlew clean check` recorded in each step's completion report.
 | Webhook signing (Standard Webhooks compatible) | Implemented, verified in CI | `HmacSha256WebhookSignerTest` (known-answer vectors), `ReceivingWebhooksDocumentationTest`; ADR-015 |
 | Retry schedule (policy v2: 8 attempts, 24 h cycle) | Implemented, verified in CI | `RetrySchedulerTest`, `RetryPolicyBindingTest`; ADR-018 |
 | Dead letters and single-delivery replay | Implemented, verified in CI | `DeliveryReplayHttpIntegrationTest`, `DeliveryReplayIntegrationTest`; ADR-020 |
-| Delivery, attempt, cycle and event read API | Implemented on `remediation/phase7` (R7.1); local `check` only | `DeliveryApiHttpIntegrationTest`, `DeliveryQueryRepositoryIntegrationTest`; ADR-023 |
-| API contract: every documented status proven by a named HTTP test | Implemented on `remediation/phase7` (R7.2); local `check` only | `OpenApiContractTest`, `ApiStatusContractIntegrationTest` |
-| Compose end-to-end smoke with a TLS receiver, both Postman collections in Newman | Implemented on `remediation/phase7` (R7.3); run locally by R7.3, not yet in CI | `scripts/verify-compose.py --e2e --newman-image`, [`postman/README.md`](postman/README.md) |
+| Delivery, attempt, cycle and event read API | Implemented on `remediation/phase7` (R7.1); verified in the PR #35 CI run | `DeliveryApiHttpIntegrationTest`, `DeliveryQueryRepositoryIntegrationTest`; ADR-023 |
+| API contract: every documented status proven by a named HTTP test | Implemented on `remediation/phase7` (R7.2); verified in the PR #35 CI run | `OpenApiContractTest`, `ApiStatusContractIntegrationTest` |
+| Compose end-to-end smoke with a TLS receiver, both Postman collections in Newman | Implemented on `remediation/phase7` (R7.3); verified in the PR #35 CI run (`build` job, end-to-end Compose and Newman step) | `scripts/verify-compose.py --e2e --newman-image`, [`postman/README.md`](postman/README.md) |
 | Endpoint management, subscriptions, signing-secret rotation | Implemented, verified in CI | `EndpointControllerIntegrationTest`, `EndpointLifecycleIntegrationTest`, `EndpointDeletionHttpIntegrationTest`; ADR-009, ADR-019 |
 | Default-deny admission, project rate limit, body and header caps | Implemented, verified in CI | `HttpSecurityIntegrationTest`, `AdmissionPathTest`; ADR-011, ADR-016 |
 | Metrics, health and info on a private management port (9090) | Implemented, verified in CI | `ManagementExposureIntegrationTest`, `HealthGroupsIntegrationTest`, the Compose smoke; ADR-022 |
