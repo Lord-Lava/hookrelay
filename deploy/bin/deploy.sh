@@ -4,14 +4,23 @@
 #   sudo deploy/bin/deploy.sh            check everything, pull by digest, start, smoke, record
 #   sudo deploy/bin/deploy.sh --check    check the environment file, the secrets and the host policy only
 #   sudo HOOKRELAY_IMAGE=<reference> deploy/bin/deploy.sh
-#                                        deploy another release, for example the previous one
-#                                        recorded in deploy/.last-good (rollback; schema rules: R8.6)
+#                                        deploy another release: roll forward, or roll back (schema
+#                                        rules: docs/runbooks/deploy-rollback-rollforward.md)
+#
+# Release records. A successful deployment writes its image to deploy/.last-good and moves the one
+# before it to deploy/.last-good.previous: rolling back a successful deployment redeploys
+# .last-good.previous. A failed deployment records nothing, so .last-good still names the release
+# that was running before it; from the moment containers are replaced, every failure prints the
+# exact command that redeploys it.
 #
 # Environment:
 #   HOOKRELAY_ENV_FILE           the deployment variables (default deploy/.env.prod)
 #   HOOKRELAY_IMAGE              overrides the file's image reference (rollback, roll-forward)
 #   HOOKRELAY_REQUIRE_SIGNATURE  true: cosign must verify the image signature and SBOM attestation of
 #                                the release workflow before anything starts (paid production)
+# Every other deployment variable comes from the environment file only: Compose prefers exported
+# shell variables over --env-file, so it runs with a scrubbed environment (PATH, HOME and the
+# checked HOOKRELAY_IMAGE). DOCKER_HOST and DOCKER_CONTEXT are refused: the checks are of this host.
 #
 # Every check runs before the first container changes; a failure exits non-zero and prints what to
 # fix, never a secret value. The script never edits the environment file or the secrets.
@@ -50,7 +59,7 @@ mode_of() { stat -c '%a' "$1"; }
 owner_of() { stat -c '%u' "$1"; }
 
 # KEY=VALUE of the environment file, read without shell evaluation; HOOKRELAY_IMAGE may be overridden
-# by the caller's environment (Compose gives the shell environment the same precedence).
+# by the caller's environment, and compose() passes exactly this value on.
 setting() {
 	if [ "$1" = HOOKRELAY_IMAGE ] && [ -n "${HOOKRELAY_IMAGE:-}" ]; then
 		printf '%s' "$HOOKRELAY_IMAGE"
@@ -63,6 +72,9 @@ check_environment_file() {
 	[ -f "$env_file" ] && [ ! -L "$env_file" ] || fail "$env_file is missing (copy deploy/.env.prod.example and fill it in)"
 	[ "$(owner_of "$env_file")" = 0 ] || fail "$env_file must be owned by root"
 	[ $((8#$(mode_of "$env_file") & 8#022)) -eq 0 ] || fail "$env_file must not be writable by group or others (chmod 0600)"
+	if grep -q -E '^[[:space:]]*COMPOSE_' "$env_file"; then
+		fail "$env_file must not set COMPOSE_* variables (they change the project, files or profiles the checks are about)"
+	fi
 	local name value
 	for name in "${required_settings[@]}"; do
 		value=$(setting "$name")
@@ -152,8 +164,28 @@ verify_signature() {
 	note "signature and SBOM attestation of $image verified"
 }
 
+# Compose resolves an exported shell variable before the --env-file value, for every variable. A
+# scrubbed environment makes it interpolate exactly the checked values of the environment file and
+# the checked image reference ($image, set after check_environment_file).
 compose() {
-	docker compose --env-file "$env_file" -f "$compose_file" "$@"
+	env -i PATH="$PATH" HOME="${HOME:-/root}" HOOKRELAY_IMAGE="$image" \
+		docker compose --env-file "$env_file" -f "$compose_file" "$@"
+}
+
+# Prints, after a failure once containers were replaced, the command that redeploys the release
+# recorded in deploy/.last-good (the one that was running before this deployment).
+release_started=false
+rollback_hint() {
+	local status=$? recorded
+	if [ "$status" -ne 0 ] && $release_started; then
+		recorded=$(cat "$last_good" 2>/dev/null || true)
+		if [ -n "$recorded" ]; then
+			echo "deploy: $image was not recorded; redeploy the release that was running before it with:" >&2
+			echo "deploy:   HOOKRELAY_IMAGE=$recorded $deploy_dir/bin/deploy.sh" >&2
+		else
+			echo "deploy: no earlier release is recorded in $last_good (first deployment): fix the cause and deploy again" >&2
+		fi
+	fi
 }
 
 smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuator
@@ -176,10 +208,13 @@ smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuat
 }
 
 [ "$(id -u)" -eq 0 ] || fail "run as root: the secrets directory is readable by root only"
+[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
+	fail "unset DOCKER_HOST and DOCKER_CONTEXT: deploy.sh checks this host's secrets and firewall and deploys to this host's Docker"
 exec 9>/run/lock/hookrelay-deploy.lock
 flock -n 9 || fail "another deployment is running"
 
 check_environment_file
+image=$(setting HOOKRELAY_IMAGE)
 check_secrets
 check_host_policy
 compose config --quiet
@@ -191,11 +226,11 @@ fi
 if [ "${HOOKRELAY_REQUIRE_SIGNATURE:-false}" = true ]; then
 	verify_signature
 fi
-image=$(setting HOOKRELAY_IMAGE)
-export HOOKRELAY_IMAGE=$image
 compose pull --quiet
+trap rollback_hint EXIT
+release_started=true
 compose up --detach --wait --wait-timeout 300 --remove-orphans ||
-	fail "the stack did not become healthy; inspect 'docker compose ... ps' and logs, and redeploy the previous release recorded in $last_good"
+	fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
 
 # Queue bounds of config/rabbitmq/definitions.json (ADR-021 addendum), imported through the Erlang
 # cookie inside the container: the application user has no management permission.
@@ -212,7 +247,10 @@ running=$(docker inspect --format '{{.Image}}' "$(compose ps --quiet backend)")
 previous=$(cat "$last_good" 2>/dev/null || true)
 if [ -n "$previous" ] && [ "$previous" != "$image" ]; then
 	printf '%s\n' "$previous" >"$last_good.previous"
-	note "previous release: $previous (rollback: HOOKRELAY_IMAGE=$previous deploy/bin/deploy.sh)"
 fi
 printf '%s\n' "$image" >"$last_good"
+release_started=false
 note "deployed $image (image $running); recorded in $last_good"
+if [ -s "$last_good.previous" ]; then
+	note "to roll this deployment back: HOOKRELAY_IMAGE=$(cat "$last_good.previous") $deploy_dir/bin/deploy.sh"
+fi
