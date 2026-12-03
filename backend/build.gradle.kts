@@ -98,7 +98,8 @@ spotless {
 }
 
 configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension> {
-    // Credentials improve NVD rate limits; they never determine whether the audit fails.
+    // NVD_API_KEY is required: without it the NVD update rejects the empty key and the task fails
+    // (audit L-12), which is "not verified", never a pass. The key does not change the CVSS gate.
     // Missing/stale advisory data and scanner errors must not produce a passing audit.
     autoUpdate = true
     failOnError = true

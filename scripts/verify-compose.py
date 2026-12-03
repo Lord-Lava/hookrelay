@@ -647,7 +647,7 @@ def main(argv=None):
         e2e = None
         log_dir = temp / 'receiver-log'
         if args.e2e:
-            environment['HOOKRELAY_DELIVERY_DISPATCHER_ENABLED'] = 'true'
+            environment['DELIVERY_DISPATCHER_ENABLED'] = 'true'
             material = generate_tls_material(temp / 'tls')
             log_dir.mkdir(mode=0o700)
             network, receiver_address, ip_range = subnet

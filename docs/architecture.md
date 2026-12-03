@@ -1225,7 +1225,9 @@ The guarantees of this ADR are proven at runtime by the scenarios in
 `docs/PHASE_3_DELIVERY_ENGINE.md` sections 7 and 10). Two in-process engine instances, each with
 its own pool, store, worker, admission, worker pool and `instance-id`, run against one PostgreSQL
 schema and the loopback TLS receiver; ruling X-12 accepts this as Gate B evidence because every
-cross-instance guarantee is enforced in PostgreSQL. Interleavings are driven by receiver latches,
+cross-instance guarantee is enforced in PostgreSQL. Execution in two separate JVMs or containers
+is not yet evidenced: the Compose end-to-end smoke of R7.3 runs one backend container, so that
+evidence remains for the staging game day (R9.2), which ruling X-12 names as its other source. Interleavings are driven by receiver latches,
 store-level steps with a 1 s lease and bounded polls on the database clock; an invariant sampler
 checks per-endpoint exclusion, bounded in-flight work per instance, one started attempt per
 delivery and attempt accounting every 20 ms. The scenarios cover slow-tenant isolation, the total

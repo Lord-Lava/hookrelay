@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
 
 // Usage: node postman/check-collections.mjs [directory]. The directory defaults to postman/.
-const root = process.argv[2] ? new URL(`file://${process.argv[2].replace(/\/?$/, '/')}`) : new URL('./', import.meta.url);
+// A relative directory is resolved against the current working directory.
+const root = process.argv[2] ? pathToFileURL(`${resolve(process.argv[2])}/`) : new URL('./', import.meta.url);
 // Cross-project tests use a resource that really exists in the other project (remediation step R7.3
 // adds deliveries and events to the endpoints of the first collections).
 const FOREIGN_RESOURCES = ['{{foreignEndpointId}}', '{{foreignDeliveryId}}', '{{foreignEventId}}'];

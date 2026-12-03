@@ -300,8 +300,9 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   change outside that step's scope). Disposition: a later step moves the handler into a
   feature-neutral `api` package (or `config`) without changing a response, with
   `ApiStatusContractIntegrationTest` and the controller tests as the regression guard, and then
-  adds a package-direction rule; until then the exception is accepted and owned by the
-  maintainer.
+  adds a package-direction rule. Until a maintainer decides between moving the handler and
+  formally extending the X-09 tolerance, the exception remains an open item (it is not an
+  accepted exception).
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
   expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative
