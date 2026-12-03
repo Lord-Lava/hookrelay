@@ -1,4 +1,4 @@
-"""Tests for scripts/scan-containers.sh (CodeRabbit PR #35 X1).
+"""Tests for scripts/scan-containers.sh (CodeRabbit PR #35 X1; remediation step R8.3 ignore-file rules).
 
 The script runs in a throwaway Git repository with a fake `docker` first on PATH, which records
 every call and answers `image save` and `run` without Docker or Trivy. The tests prove which images
@@ -225,6 +225,80 @@ class NewmanIgnoreFileTest(unittest.TestCase):
                 expiry = re.search(r'\n    expired_at: (\d{4}-\d{2}-\d{2})', entry)
                 self.assertIsNotNone(expiry)
                 self.assertLessEqual(expiry.group(1), '2027-03-03')
+
+
+
+SCAN_SCRIPT = REPOSITORY / 'scripts' / 'scan-containers.sh'
+DEPLOY_IGNORE_FILE = REPOSITORY / 'deploy' / 'trivyignore.yaml'
+DOCKER_STUB_EXIT = 97
+
+
+def run_scan(image, ignore_file):
+    with tempfile.TemporaryDirectory() as stub_directory:
+        docker = Path(stub_directory) / 'docker'
+        docker.write_text(f'#!/bin/sh\nexit {DOCKER_STUB_EXIT}\n')
+        docker.chmod(0o755)
+        environment = {
+            'PATH': f'{stub_directory}{os.pathsep}{os.environ["PATH"]}',
+            'HOME': stub_directory,
+            'HOOKRELAY_IMAGE': image,
+            'HOOKRELAY_TRIVY_IGNORE_FILE': ignore_file,
+        }
+        return subprocess.run(['bash', str(SCAN_SCRIPT)], env=environment, capture_output=True,
+                              text=True, timeout=60, check=False)
+
+
+class ScanIgnoreFileTest(unittest.TestCase):
+
+    # ==================== APPLICATION IMAGE ====================
+
+    def test_givenHookRelayImage_whenScannedWithAnIgnoreFile_thenRefusedBeforeScanning(self):
+        for image in ('hookrelay-review:local', 'ghcr.io/lord-lava/hookrelay:v0.1.0',
+                      'ghcr.io/lord-lava/hookrelay@sha256:' + 'a' * 64):
+            with self.subTest(image=image):
+                # Given an application image and the reviewed deploy ignore file
+                # When the scan starts
+                result = run_scan(image, 'deploy/trivyignore.yaml')
+
+                # Then it stops before Docker with the refusal
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertIn('never scanned with an ignore file', result.stderr)
+
+    # ==================== IGNORE FILE PROVENANCE ====================
+
+    def test_givenUntrackedIgnoreFile_whenScanned_thenRefusedBeforeScanning(self):
+        # Given a third-party image and an ignore file that is not tracked by Git
+        # When the scan starts
+        result = run_scan('caddy:2.11.9-alpine', 'deploy/not-a-reviewed-file.yaml')
+
+        # Then it stops before Docker with the refusal
+        self.assertEqual(2, result.returncode, result.stderr)
+        self.assertIn('is not a tracked file', result.stderr)
+
+    # ==================== DEPLOY IGNORE FILE SHAPE ====================
+
+    def test_givenDeployIgnoreFile_whenRead_thenEveryEntryIsVersionScopedAndExpires(self):
+        # Given the reviewed exceptions of the deployed third-party images
+        text = DEPLOY_IGNORE_FILE.read_text(encoding='utf-8')
+        body = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
+
+        # When its entries, package URLs and expiry dates are read
+        identifiers = re.findall(r'(?m)^\s*-\s*\{?id:\s*([^\s,}]+)', body)
+        expiries = re.findall(r'expired_at:\s*(\d{4}-\d{2}-\d{2})\b', body)
+        package_urls = re.findall(r'pkg:[^\s,\]]+', body)
+        path_lists = re.findall(r'paths:\s*(?:&\S+\s*)?\[([^\]]*)\]', body)
+
+        # Then every entry names one advisory and expires, every package URL names a version, and
+        # no path is a glob
+        self.assertTrue(identifiers)
+        self.assertEqual(len(identifiers), len(expiries))
+        for identifier in identifiers:
+            self.assertRegex(identifier, r'^(CVE-\d{4}-\d{4,}|GHSA(-[0-9a-z]{4}){3})$')
+        self.assertTrue(package_urls)
+        for package_url in package_urls:
+            self.assertRegex(package_url, r'^pkg:[a-z]+/[^@*?]+@[0-9A-Za-z][^*?]*$')
+        for paths in path_lists:
+            self.assertNotRegex(paths, r'[*?]')
 
 
 if __name__ == '__main__':

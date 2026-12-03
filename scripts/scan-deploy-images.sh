@@ -3,8 +3,10 @@
 # docs/release-process.md, "Scan scope"): every digest-pinned image of deploy/compose.prod.yml and
 # deploy/staging-receiver/compose.yml (Caddy, PostgreSQL, RabbitMQ, the receiver's Python), scanned by
 # scripts/scan-containers.sh with its threshold (HIGH/CRITICAL fail, scanner errors fail). Their fixes
-# come from upstream: an unfixable finding needs a time-boxed exception (AGENTS.md section 4.5).
-# Reports: backend/build/reports/trivy-deploy-<image>.json and trivy-deploy-<image>-sbom.cdx.json.
+# come from upstream: a finding that is not fixed upstream yet needs a reviewed, version-scoped and
+# expiring exception in deploy/trivyignore.yaml (AGENTS.md section 4.5), which only these scans load.
+# Reports: backend/build/reports/trivy-deploy-<image>.json (suppressed findings included) and
+# trivy-deploy-<image>-sbom.cdx.json.
 #
 #   scripts/scan-deploy-images.sh           pull and scan every image; exit 1 if any scan fails
 #   scripts/scan-deploy-images.sh --list    print the image references only
@@ -25,7 +27,8 @@ for reference in $references; do
 	name=deploy-${name##*/}
 	echo "scan-deploy-images: $reference -> trivy-$name.json"
 	if docker pull --quiet "$reference" >/dev/null; then
-		HOOKRELAY_IMAGE=$reference HOOKRELAY_SCAN_REPORT_NAME=$name scripts/scan-containers.sh || status=1
+		HOOKRELAY_IMAGE=$reference HOOKRELAY_SCAN_REPORT_NAME=$name \
+			HOOKRELAY_TRIVY_IGNORE_FILE=deploy/trivyignore.yaml scripts/scan-containers.sh || status=1
 	else
 		echo "scan-deploy-images: could not pull $reference (not verified)" >&2
 		status=1

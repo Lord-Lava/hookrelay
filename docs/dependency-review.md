@@ -281,9 +281,70 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
 each pinned by tag and multi-platform index digest (`docs/stack-versions.md`, "Beta deployment
 images"; `scripts/check-image-pins.py` and `scripts/check-stack-versions.py` enforce them). No Gradle
 dependency, lockfile entry or verification-metadata entry changed. Every one is scanned on every
-`Verify` run by `scripts/scan-deploy-images.sh` with the backend's HIGH/CRITICAL threshold; that scan
-could not run locally (Trivy cannot download its databases behind the development proxy), so the
-images are not yet "verified clean" until the first CI run.
+`Verify` run by `scripts/scan-deploy-images.sh` with the backend's HIGH/CRITICAL threshold. None of
+them is "verified clean": the three Alpine-based images carry HIGH and CRITICAL findings (next
+section).
+
+### Scan results and proposed exceptions (2026-12-04)
+
+**Status: proposed, pending the maintainer's approval** in the review of the Phase 8 pull request
+(AGENTS.md section 4.5). The fixes are not available as images: on 2026-12-04 every tag still
+resolves to the pinned digest (`docker buildx imagetools inspect`, including `caddy:2-alpine`,
+`postgres:18-alpine` and `python:3.13-alpine`), and some findings have no fixed release at all.
+
+- Scan: Trivy 0.76.2 (the pinned scanner image of `scripts/scan-containers.sh`) with the
+  vulnerability database of 2026-12-03 19:06 UTC, run locally through `scripts/scan-deploy-images.sh`.
+  Trivy cannot download its database through the development proxy, so the database layer was
+  fetched on the host from `mirror.gcr.io/aquasec/trivy-db:2` and used only because its SHA-256
+  equals the layer digest of the OCI manifest. The local scan saw the linux/arm64 members of the
+  pinned indexes; CI scans linux/amd64, and the exceptions match both (they suppress every Alpine
+  finding of the CI report of the Newman image, the same packages with x86_64 package URLs).
+- Without exceptions: Caddy 9 findings (HIGH), PostgreSQL 40 (1 CRITICAL, 39 HIGH), Python 12
+  (HIGH), RabbitMQ none; the secret scan of the tracked files found nothing.
+- With `deploy/trivyignore.yaml`: all four images pass, and each JSON report lists the suppressed
+  findings with their statements (`--show-suppressed`). Changing an entry's package version, its
+  path or its expiry to a past date makes the finding fail the gate again (checked with
+  `trivy convert` against the reports).
+
+| Image | Advisories | Component and version | Why it is not reachable in the beta topology | Expires |
+|---|---|---|---|---|
+| Caddy, PostgreSQL, Python (Alpine 3.24.4) | CVE-2026-140044 | busybox, busybox-binsh, ssl_client 1.37.0-r31 (fixed in 1.37.0-r32) | BusyBox httpd started by busybox-extras-openrc: the images' BusyBox has no httpd applet, and busybox-extras and OpenRC are not installed | 2027-01-04 |
+| the same | CVE-2026-107494, CVE-2026-124709 | libssl3, libcrypto3 3.5.9-r0 (fixed in 3.5.10-r0) | denial of service in OpenSSL's QUIC stack: Caddy is a static Go binary (HTTP/3 through quic-go), PostgreSQL uses TLS over TCP only and runs with server TLS off, the receiver serves plain HTTP, and Python 3.13's `ssl` module has no QUIC API | 2027-01-04 |
+| Caddy 2.11.9 | CVE-2026-116587 | go-jose v3.0.5 in `/usr/bin/caddy` (fixed only in v4.1.6; no Caddy release yet) | go-jose v3 serves the smallstep libraries of Caddy's internal CA; client-supplied JWKs reach them through Caddy's ACME server (`acme_server`), which neither Caddyfile configures | 2027-01-04 |
+| Caddy 2.11.9 | CVE-2026-78661 | golang.org/x/net v0.60.0 in `/usr/bin/caddy` (fixed in 0.62.0; no Caddy release yet) | HTML parser: the Caddyfiles use only `encode`, `request_body`, `header`, `respond`, `reverse_proxy` and `log`, none of which parses HTML | 2027-01-04 |
+| PostgreSQL 18.7 | CVE-2026-11979, CVE-2026-86138, CVE-2026-86139, CVE-2026-86140, CVE-2026-86142, CVE-2026-86143, CVE-2026-86144 | libxml2 2.13.9-r2 (fixed in 2.13.9-r4 and -r5) | used only by the SQL `xml` type and XML functions: the schema has no `xml` column, the application's parameterized SQL calls no XML function, and only the backend reaches 5432, as a non-superuser; the `xmlcatalog` utility (CVE-2026-11979) is not installed | 2027-01-04 |
+| PostgreSQL 18.7 | 26 Go standard-library advisories (list below; CVE-2025-68121 is CRITICAL) | Go 1.24.6 in `/usr/local/bin/gosu` (gosu 1.20) | the entrypoint runs gosu only when the container starts as root, and PostgreSQL starts as `70:70`; gosu's symbol table also has no code of the affected packages (`crypto/tls`, `crypto/x509`, `encoding/asn1`, `encoding/xml`, `html/template`, `mime`, `net`, `net/http`, `net/mail`, `net/url`, `os.Root`) | 2027-03-04 |
+| Python 3.13.18 | CVE-2026-114613, GHSA-6v7p-g79w-8964, CVE-2025-47273, CVE-2026-97687, CVE-2026-97689 | pip 26.2.2's vendored msgpack 1.1.2, setuptools 70.3.0 and urllib3 2.7.0 | pip never runs: the containers run `scripts/smoke-receiver.py` or the probe of `verify-egress.sh`, which import only the standard library | 2027-03-04 |
+
+The gosu advisories: CVE-2025-61726, CVE-2025-61729, CVE-2025-68121, CVE-2026-111943,
+CVE-2026-25679, CVE-2026-27145, CVE-2026-32280, CVE-2026-32281, CVE-2026-32283, CVE-2026-33811,
+CVE-2026-33814, CVE-2026-33818, CVE-2026-39820, CVE-2026-39821, CVE-2026-39822, CVE-2026-39836,
+CVE-2026-42499, CVE-2026-42504, CVE-2026-56853, CVE-2026-56858, CVE-2026-56859, CVE-2026-56860,
+CVE-2026-56862, CVE-2026-78667, CVE-2026-78669, CVE-2026-97031.
+
+- Evidence for the reachability statements: `apk info -v` and `busybox --list` in each image;
+  `ldd` (Caddy's binary is static; PostgreSQL links libssl, libcrypto and libxml2); `caddy
+  build-info` (quic-go v0.63.0, go-jose v3.0.5 and v4) and the HookRelay Caddyfiles; the
+  `docker-entrypoint.sh` branch `if [ "$(id -u)" = '0' ]; then exec gosu ...`; the symbol table of
+  the gosu binary (only `os`, `os/exec`, `os/signal`, `syscall`, `golang.org/x/sys/unix` and
+  `github.com/moby/sys/user` among the system packages); `pip/_vendor/vendor.txt`; the imports of
+  `scripts/smoke-receiver.py`; and the absence of XML in `backend/src/main`.
+- Compensating controls: read-only root filesystems, non-root users, no capabilities,
+  `no-new-privileges`, memory and process limits; PostgreSQL only on the internal data network,
+  which only the backend reaches (host policy); Caddy's admin API off.
+- Owner: the maintainer. Review date: 2026-12-04. Removal: each entry names the installed version,
+  so it stops matching once an upstream rebuild ships a fixed package. Dependabot's
+  `docker-compose` updates for `/deploy` propose the new digests; the pull request that takes a
+  rebuild deletes the entries it makes obsolete. Trivy reports a finding again after its expiry;
+  renew an entry only after a new review.
+- Only `scripts/scan-deploy-images.sh` loads the file; `scripts/scan-containers.sh` refuses an
+  ignore file for a HookRelay image, so the application image is always gated without exceptions.
+- Rejected alternative, for now: derivative images (`apk upgrade` on the pinned bases, gosu
+  removed) built, scanned, signed and digest-pinned by the release workflow. They would fix the
+  Alpine packages and gosu but not Caddy's Go dependencies, and they add a build and publication
+  path for three more images and change the deployment unit. They are the fallback if the
+  maintainer rejects an exception; remediation step R8.5's `deploy/postgres/Dockerfile` (pgBackRest)
+  can take the Alpine fixes for PostgreSQL in any case.
 
 ### Caddy: `caddy:2.11.9-alpine` (new)
 
@@ -295,7 +356,8 @@ images are not yet "verified clean" until the first CI run.
   up to 2026-12-04 is fixed in 2.11.8 or earlier (checked with
   `gh api repos/caddyserver/caddy/security-advisories`), and 2.11.9 adds the FastCGI,
   `client_auth` and go-jose fixes of its release notes. HookRelay uses neither FastCGI nor
-  `file_server` nor `client_auth`.
+  `file_server` nor `client_auth`. Its binary still contains go-jose v3.0.5 and
+  golang.org/x/net v0.60.0 with one advisory each (section above).
 - Licence: Apache-2.0.
 - Footprint: one static Go binary on Alpine; the image's binary carries only the permitted
   `cap_net_bind_service` file capability, which HookRelay does not use (non-root, no capability, the
@@ -314,7 +376,7 @@ application role and RabbitMQ's application user are least-privilege (ADR-024).
 
 Admitted by remediation step R7.3 as a CI test-harness image (section above). The staging receiver
 now runs it on a public host as the R9.2 game-day destination, so it is scanned like the other
-deployed images; `deploy/egress/verify-egress.sh` uses it for its probe container.
+deployed images (findings above); `deploy/egress/verify-egress.sh` uses it for its probe container.
 
 ## Release tooling — 2026-12-03 (remediation step R8.2)
 

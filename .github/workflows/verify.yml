@@ -145,7 +145,8 @@ jobs:
         run: scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml
       - name: Scan the third-party images of the beta deployment
         # Caddy, PostgreSQL, RabbitMQ and the staging receiver's Python image, pinned by digest under
-        # deploy/ (remediation step R8.3; docs/release-process.md, "Scan scope"); same threshold.
+        # deploy/ (remediation step R8.3; docs/release-process.md, "Scan scope"); same threshold, with
+        # only the reviewed, version-scoped and expiring exceptions of deploy/trivyignore.yaml.
         if: always() && steps.trivy-cache.outcome == 'success'
         run: scripts/scan-deploy-images.sh
       - name: Preserve downloaded databases even when a scan fails

@@ -152,19 +152,29 @@ cosign verify-attestation --type cyclonedx \
 
 - **Gated**: the backend image, on every `Verify` run and again in `Release` before publication
   (HIGH/CRITICAL, scanner errors fail; a database that cannot be downloaded is "not verified", not
-  clean). The repository's tracked files are scanned for secrets in the same script.
+  clean). The repository's tracked files are scanned for secrets in the same script. The backend
+  image is always scanned with ignore files disabled: the script refuses
+  `HOOKRELAY_TRIVY_IGNORE_FILE` for a HookRelay image.
 - **Images HookRelay deploys but does not build**: every digest-pinned image of
   `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` (Caddy, PostgreSQL, RabbitMQ,
   and the staging receiver's `python:3.13.18-alpine`), scanned on every `Verify` run by
   `scripts/scan-deploy-images.sh` (remediation step R8.3), which runs this script with the same
-  threshold for each (`HOOKRELAY_IMAGE=<reference> HOOKRELAY_SCAN_REPORT_NAME=deploy-<image>`; reports
-  `trivy-deploy-<image>.json`). Their fixes come from upstream, so an unfixable finding needs a
-  time-boxed exception that names the CVE, component and version, the reason it is not exploitable
-  or not yet fixable, the owner and the expiry date (AGENTS.md section 4.5). The observability
-  images are not part of the beta topology yet and are not scanned.
+  threshold for each (`HOOKRELAY_IMAGE=<reference> HOOKRELAY_SCAN_REPORT_NAME=deploy-<image>
+  HOOKRELAY_TRIVY_IGNORE_FILE=deploy/trivyignore.yaml`; reports `trivy-deploy-<image>.json`, with
+  the suppressed findings). Their fixes come from upstream, so a finding that is not fixed upstream
+  yet needs a time-boxed exception in `deploy/trivyignore.yaml` that names the advisory, the exact
+  component version (and the binary for language packages), the reason it is not exploitable, the
+  owner and the expiry date (AGENTS.md section 4.5), recorded in `dependency-review.md`.
+  **Current state (2026-12-04):** Caddy, PostgreSQL and Python carry HIGH and CRITICAL findings
+  (Alpine 3.24.4 base packages, Caddy's go-jose and x/net, PostgreSQL's libxml2 and gosu, pip's
+  vendored packages) that their latest digests do not fix; `deploy/trivyignore.yaml` holds the
+  proposed exceptions, pending the maintainer's approval
+  ([dependency-review.md](dependency-review.md#scan-results-and-proposed-exceptions-2026-12-04)).
+  RabbitMQ has no finding. The observability images are not part of the beta topology yet and are
+  not scanned.
 - **CI test-tool image, gated in `Verify`**: the Newman image built from `postman/newman/Dockerfile`
-  (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and the reviewed, expiring ignore
-  file `postman/newman/trivyignore.yaml`
+  (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and its own reviewed, expiring
+  ignore file `postman/newman/trivyignore.yaml`, passed as a tool-image argument
   (`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`; record in
   [dependency-review.md](dependency-review.md)). It is never deployed or released. The smoke
   receiver's `python:3.13.18-alpine` is scanned as a deploy image (the staging receiver uses the
@@ -177,4 +187,6 @@ cosign verify-attestation --type cyclonedx \
 - Tag protection is not configured.
 - Locally, `docker build backend` cannot download Gradle behind the development proxy and Trivy
   cannot download its databases, so the local evidence uses the Dockerfile's runtime stage on a
-  host-built jar; CI builds the real Dockerfile and runs Trivy.
+  host-built jar; CI builds the real Dockerfile and runs Trivy. The deploy-image scans of
+  2026-12-04 ran locally with a database fetched on the host and checked against its OCI digest
+  (`dependency-review.md`); the backend image was not scanned locally.

@@ -13,6 +13,10 @@
 # trivy-image-<reference>.json per tool image. HOOKRELAY_SCAN_REPORT_NAME replaces "image" in the
 # two application-image report names ([a-z0-9-]+), so several images can be scanned in one run
 # without overwriting each other (scripts/scan-deploy-images.sh, remediation step R8.3).
+# HOOKRELAY_TRIVY_IGNORE_FILE names a tracked, reviewed Trivy ignore file (path from the repository
+# root) for a third-party HOOKRELAY_IMAGE only: scan-deploy-images.sh passes deploy/trivyignore.yaml.
+# A HookRelay application image is always scanned with ignore files disabled. Suppressed findings
+# stay in the JSON reports (--show-suppressed).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Official multi-platform Trivy 0.76.2 image, pinned by digest.
@@ -22,6 +26,19 @@ report_name="${HOOKRELAY_SCAN_REPORT_NAME:-image}"
 if ! [[ $report_name =~ ^[a-z0-9-]+$ ]]; then
   echo "HOOKRELAY_SCAN_REPORT_NAME must match [a-z0-9-]+" >&2
   exit 2
+fi
+image_ignore_file="${HOOKRELAY_TRIVY_IGNORE_FILE:-}"
+if [ -n "$image_ignore_file" ]; then
+  case "${image##*/}" in
+  hookrelay*)
+    echo "scan-containers: $image is a HookRelay image; it is never scanned with an ignore file" >&2
+    exit 2
+    ;;
+  esac
+  if ! git ls-files --error-unmatch -- "$image_ignore_file" >/dev/null 2>&1; then
+    echo "scan-containers: HOOKRELAY_TRIVY_IGNORE_FILE $image_ignore_file is not a tracked file" >&2
+    exit 2
+  fi
 fi
 report_dir="$PWD/backend/build/reports"
 scan_cache="${HOOKRELAY_TRIVY_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/hookrelay/trivy}"
@@ -56,7 +73,8 @@ run_scanner fs --scanners secret --timeout 5m --exit-code 1 \
   --format json --output /reports/trivy-secrets.json /input/source || scan_status=1
 scan_image() {
   # $1: image reference; $2: report file name under backend/build/reports;
-  # $3 (tool images only, optional): tracked ignore file relative to the repository root.
+  # $3 (optional): tracked ignore file relative to the repository root, already checked for the
+  # main image; for a tool image it is checked here.
   # Returns non-zero when the image could not be scanned at all.
   local ignore_file=''
   if [ -n "${3:-}" ]; then
@@ -83,7 +101,7 @@ scan_image() {
     return 1
   fi
 }
-if scan_image "$image" "trivy-$report_name.json"; then
+if scan_image "$image" "trivy-$report_name.json" "$image_ignore_file"; then
   # Inventory of the application image's contents (OS packages and the application's jars), a
   # release asset; written while image.tar still holds the application image.
   run_scanner image --input /input/image.tar --timeout 20m \
