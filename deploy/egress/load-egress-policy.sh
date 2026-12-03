@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Loads the HookRelay host firewall (deploy/egress/hookrelay-egress.nft) with the host-specific set
+# elements in one nftables transaction (remediation step R8.3, ADR-024). Run as root; the systemd
+# unit hookrelay-egress.service runs it at boot and on reload.
+#
+#   load-egress-policy.sh                     prepare the kernel, check and apply the policy
+#   load-egress-policy.sh --check             build and check only (nft -c), change nothing
+#   load-egress-policy.sh --print             print the generated batch, change nothing
+#   options: --config FILE (default /etc/hookrelay/egress.conf), --policy FILE
+#
+# The configuration file holds KEY=VALUE lines and is read, never sourced (egress.conf.example):
+#   HOOKRELAY_SSH_ALLOW_V4    required unless _V6 is set: operator addresses or CIDRs for SSH
+#   HOOKRELAY_SSH_ALLOW_V6    optional, IPv6 operator addresses or CIDRs
+#   HOOKRELAY_DNS_RESOLVERS_V4  the DNS servers of a Docker "dns" override (daemon.json or a
+#                             service's dns:), which Docker queries from the container's network
+#                             namespace; only they may then receive DNS from the HookRelay networks.
+#                             Without an override Docker's embedded resolver queries the host's own
+#                             resolvers from the host's namespace, no container DNS leaves a bridge,
+#                             and this stays empty. Required when daemon.json sets "dns".
+#   HOOKRELAY_EDGE_SOURCES_V4 optional: the published IPv4 ranges of the WAF/CDN in front of the
+#                             host; when set, only they may open connections to Caddy.
+# Lists are separated by commas or spaces. Every failure exits non-zero before anything changes.
+set -euo pipefail
+
+config=/etc/hookrelay/egress.conf
+policy="$(cd "$(dirname "$0")" && pwd)/hookrelay-egress.nft"
+mode=apply
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--check) mode=check ;;
+	--print) mode=print ;;
+	--config) config=${2:?--config needs a file}; shift ;;
+	--policy) policy=${2:?--policy needs a file}; shift ;;
+	*) echo "load-egress-policy: unknown argument: $1" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+fail() {
+	echo "load-egress-policy: $*" >&2
+	exit 1
+}
+
+[ -r "$policy" ] || fail "policy file not readable: $policy"
+[ -r "$config" ] || fail "configuration file not readable: $config (see egress.conf.example)"
+
+# KEY=VALUE without shell evaluation; the last assignment of a key wins.
+setting() {
+	local value
+	value=$(sed -n -E "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"?([^\"#]*)\"?[[:space:]]*(#.*)?$/\1/p" "$config" | tail -n 1)
+	printf '%s' "$value" | tr ',' ' ' | xargs
+}
+
+ipv4_list() { # name, value: validates IPv4 addresses or CIDRs and prints them comma-separated
+	local name=$1 item out=()
+	for item in $2; do
+		[[ $item =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/([0-9]|[12][0-9]|3[0-2]))?$ ]] ||
+			fail "$name: not an IPv4 address or CIDR: $item"
+		out+=("$item")
+	done
+	(IFS=,; printf '%s' "${out[*]:-}")
+}
+
+ipv6_list() {
+	local name=$1 item out=()
+	for item in $2; do
+		[[ $item =~ ^[0-9A-Fa-f:]+(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?$ && $item == *:* ]] ||
+			fail "$name: not an IPv6 address or CIDR: $item"
+		out+=("$item")
+	done
+	(IFS=,; printf '%s' "${out[*]:-}")
+}
+
+ssh_v4=$(ipv4_list HOOKRELAY_SSH_ALLOW_V4 "$(setting HOOKRELAY_SSH_ALLOW_V4)")
+ssh_v6=$(ipv6_list HOOKRELAY_SSH_ALLOW_V6 "$(setting HOOKRELAY_SSH_ALLOW_V6)")
+[ -n "$ssh_v4$ssh_v6" ] || fail "HOOKRELAY_SSH_ALLOW_V4 or HOOKRELAY_SSH_ALLOW_V6 must name the operator addresses (the input chain drops SSH from everyone else)"
+dns_v4=$(ipv4_list HOOKRELAY_DNS_RESOLVERS_V4 "$(setting HOOKRELAY_DNS_RESOLVERS_V4)")
+if [ -z "$dns_v4" ] && [ -f /etc/docker/daemon.json ] && grep -q '"dns"' /etc/docker/daemon.json; then
+	fail "/etc/docker/daemon.json sets \"dns\": set HOOKRELAY_DNS_RESOLVERS_V4 to the same servers (containers query them from their own namespace)"
+fi
+edge_v4=$(ipv4_list HOOKRELAY_EDGE_SOURCES_V4 "$(setting HOOKRELAY_EDGE_SOURCES_V4)")
+
+workdir=$(mktemp -d)
+trap 'rm -rf "$workdir"' EXIT
+batch="$workdir/hookrelay-egress-load.nft"
+{
+	printf 'include "%s"\n' "$policy"
+	[ -z "$dns_v4" ] || printf 'add element inet hookrelay_egress dns_resolvers_v4 { %s }\n' "$dns_v4"
+	[ -z "$ssh_v4" ] || printf 'add element inet hookrelay_egress ssh_allowed_v4 { %s }\n' "$ssh_v4"
+	[ -z "$ssh_v6" ] || printf 'add element inet hookrelay_egress ssh_allowed_v6 { %s }\n' "$ssh_v6"
+	if [ -n "$edge_v4" ]; then
+		printf 'add element inet hookrelay_egress edge_sources_v4 { %s }\n' "$edge_v4"
+		printf 'add rule inet hookrelay_egress forward oifname "hr-ingress" ct state new jump to_ingress\n'
+	fi
+} >"$batch"
+
+case "$mode" in
+print)
+	cat "$batch"
+	exit 0
+	;;
+check)
+	nft -c -f "$batch"
+	echo "load-egress-policy: policy and host elements parse (nft -c); nothing was changed"
+	exit 0
+	;;
+esac
+
+[ "$(id -u)" -eq 0 ] || fail "run as root"
+# Rules between two containers of one bridge (data, edge) need bridged IPv4 traffic to pass the
+# IP netfilter hooks.
+modprobe br_netfilter 2>/dev/null || [ -e /proc/sys/net/bridge/bridge-nf-call-iptables ] ||
+	fail "br_netfilter is not available (rules between containers of one bridge would not apply)"
+sysctl -q -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6tables=1 || true
+[ "$(sysctl -n net.bridge.bridge-nf-call-iptables)" = 1 ] ||
+	fail "net.bridge.bridge-nf-call-iptables could not be set to 1 (rules between containers of one bridge would not apply)"
+nft -c -f "$batch"
+nft -f "$batch"
+echo "load-egress-policy: table inet hookrelay_egress loaded (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off})"
