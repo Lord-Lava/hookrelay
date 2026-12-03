@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.delivery.application.DeliveryPolicyProvider;
+import com.hookrelay.delivery.application.KeysetCursor;
+import com.hookrelay.delivery.application.KeysetCursor.DeliveryPosition;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.repository.DeliveryStore;
@@ -523,6 +525,71 @@ class DeliveryApiHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
         ok(get(owner, "/v1/deliveries/" + replayed + "/cycles?limit=1&cursor=" + cyclesCursor));
     assertThat(secondCycle.get("cycles").get(0).get("cycleNumber").asInt()).isOne();
     assertThat(secondCycle.has("nextCursor")).isFalse();
+  }
+
+  /**
+   * CodeRabbit PR #35 M6: the event route and the delivery list filtered by the same event and
+   * status read one list, so docs/openapi.yaml documents their cursors as interchangeable.
+   */
+  @Test
+  void givenEventDeliveriesCursor_whenListingDeliveriesOfThatEvent_thenSameListContinues()
+      throws Exception {
+    // Given: one event fanned out to three endpoints and the first page (one row) of its list
+    Tenant tenant = seedTenant();
+    Fanned fanned =
+        fanOut(
+            tenant,
+            createEndpoint(tenant, URL),
+            createEndpoint(tenant, "https://8.8.4.62/read-api/second"),
+            createEndpoint(tenant, "https://8.8.4.63/read-api/third"));
+    String eventList = "/v1/events/" + fanned.event() + "/deliveries?limit=1";
+    String filteredList = "/v1/deliveries?eventId=" + fanned.event() + "&limit=1";
+    JsonNode first = ok(get(tenant, eventList));
+    String cursor = first.get("nextCursor").asString();
+
+    // When: the cursor is sent to the event route and to the filtered delivery list
+    JsonNode viaEvent = ok(get(tenant, eventList + "&cursor=" + cursor));
+    JsonNode viaFilter = ok(get(tenant, filteredList + "&cursor=" + cursor));
+    HttpResponse<String> otherStatus =
+        get(tenant, filteredList + "&status=PENDING&cursor=" + cursor);
+
+    // Then: both continue after the first row with the same row; another filter set refuses it
+    assertThat(viaFilter.get("deliveries")).isEqualTo(viaEvent.get("deliveries"));
+    assertThat(ids(viaFilter.get("deliveries")))
+        .hasSize(1)
+        .doesNotContainAnyElementsOf(ids(first.get("deliveries")));
+    assertProblem(otherStatus, 400);
+    assertThat(detail(otherStatus)).isEqualTo("Invalid cursor");
+  }
+
+  /**
+   * CodeRabbit PR #35 M6: the binding is a consistency check, not a signature. A client that builds
+   * a well-formed cursor for its own scope with a position HookRelay never issued gets a page, and
+   * that page still holds only the client's own rows, because tenancy is the SQL predicate.
+   */
+  @Test
+  void givenWellFormedCursorWithUnissuedPosition_whenListing_then200WithOnlyOwnRows()
+      throws Exception {
+    // Given: two deliveries of the owner, one of another project, and a cursor the owner built for
+    // its unfiltered list, positioned after every existing row
+    Tenant owner = seedTenant();
+    Tenant other = seedTenant();
+    UUID endpoint = createEndpoint(owner, URL);
+    List<UUID> owned =
+        List.of(fanOut(owner, endpoint).delivery(), fanOut(owner, endpoint).delivery());
+    UUID foreign = fanOut(other, createEndpoint(other, URL)).delivery();
+    String forged =
+        KeysetCursor.encode(
+            new DeliveryPosition(Instant.parse("9999-01-01T00:00:00Z"), UUID.randomUUID()),
+            KeysetCursor.scope("deliveries", owner.project(), null, null, null, null, null));
+
+    // When
+    JsonNode page = ok(get(owner, "/v1/deliveries?cursor=" + forged));
+
+    // Then
+    assertThat(ids(page.get("deliveries")))
+        .containsExactlyInAnyOrderElementsOf(owned)
+        .doesNotContain(foreign);
   }
 
   // ==================== NOT FOUND TESTS ====================

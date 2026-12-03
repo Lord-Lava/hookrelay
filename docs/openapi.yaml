@@ -52,9 +52,15 @@ info:
     no total count; when more items exist the page carries an opaque nextCursor, which the client
     passes back unchanged as cursor, with the same filters, to read the next page. Deliveries are
     listed newest first (createdAt, then id, both descending); attempts and cycles by ascending
-    number. A cursor is valid only for the project, the filters and the resource it was issued
-    for: any other cursor, including a modified one, is refused with 400 and the detail Invalid
-    cursor. Every 200 of these read operations and of GET /v1/events/{eventId} is sent with
+    number. A cursor is bound to the authenticated project, the list (deliveries, or the attempts
+    or cycles of one delivery) and every filter value of the request that returned it. A cursor
+    of another project, other filters or another list is refused with 400 and the detail Invalid
+    cursor, and so is any value that is not exactly the text HookRelay writes (characters, length,
+    shape and canonical encoding are checked). GET /v1/events/{eventId}/deliveries and
+    GET /v1/deliveries?eventId={eventId} with the same status (and no other filter) read the same
+    list, so their cursors are interchangeable. The binding is a consistency check, not a
+    signature: HookRelay does not check that it issued the position a well-formed cursor carries,
+    and a cursor never selects rows of another project. Every 200 of these read operations and of GET /v1/events/{eventId} is sent with
     Cache-Control: no-store: it belongs to the project of the X-Api-Key while its URL does not, so
     no cache may store it. Only GET /v1/events/{eventId} returns event data; no
     delivery response carries payload, signing secrets, lease or replay-key fields. A delivery or
@@ -245,7 +251,7 @@ paths:
                 $ref: '#/components/schemas/DeliveryListResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
-          description: 'eventId is not a UUID; status is not a delivery status; limit is not an integer from 1 to 100; or cursor was not issued for this event, project and status'
+          description: 'eventId is not a UUID; status is not a delivery status; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, status or list'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -455,7 +461,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '204':
-          description: 'Endpoint soft-deleted and its queued deliveries cancelled'
+          description: 'Endpoint soft-deleted. At most 10,000 queued deliveries are cancelled before the response; any beyond that are cancelled asynchronously by the engine housekeeping tick, so a 204 does not mean every queued delivery is already CANCELLED.'
         '400':
           $ref: '#/components/responses/BadRequest'
           description: 'endpointId is not a UUID'
@@ -837,7 +843,7 @@ paths:
                 $ref: '#/components/schemas/DeliveryListResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
-          description: 'status is not a delivery status; endpointId or eventId is not a UUID; createdAfter or createdBefore is not an ISO-8601 instant between the years 1 and 9999; createdAfter is not earlier than createdBefore; limit is not an integer from 1 to 100; or cursor was not issued for this project and these filters'
+          description: 'status is not a delivery status; endpointId or eventId is not a UUID; createdAfter or createdBefore is not an ISO-8601 instant between the years 1 and 9999; createdAfter is not earlier than createdBefore; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, filter set or list'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -920,7 +926,7 @@ paths:
                 $ref: '#/components/schemas/DeliveryAttemptListResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
-          description: 'deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor was not issued for the attempts of this delivery'
+          description: 'deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the attempts of this delivery'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -965,7 +971,7 @@ paths:
                 $ref: '#/components/schemas/DeliveryCycleListResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
-          description: 'deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor was not issued for the cycles of this delivery'
+          description: 'deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the cycles of this delivery'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -987,9 +993,14 @@ webhooks:
       description: |
         For every endpoint subscribed to an event's type, HookRelay creates one delivery and sends
         this request to the endpoint's URL (HTTPS on port 443 only; redirects are never followed)
-        until the receiver answers 2XX or the delivery's attempt budget or cycle deadline runs
-        out. Delivery is at least once: the same delivery can arrive more than once, always with
-        the same webhook-id and the same body bytes; each attempt is signed afresh with a new
+        in a bounded number of attempts. A cycle stops at the first 2XX, at a permanent failure (a
+        3XX or another 4XX, see the responses below), when its attempt budget or deadline runs out,
+        or when the endpoint is deleted or its retry horizon passes while it is disabled. A cycle
+        can therefore end without any request having been received or answered 2XX: the delivery
+        is then DEAD_LETTERED or CANCELLED (GET /v1/deliveries/{deliveryId}), and a dead letter
+        can be replayed. Attempts are at least once, never exactly once: a receiver can see the
+        same delivery more than once (a retry after a lost response, or a replay), always with the
+        same webhook-id and the same body bytes; each attempt is signed afresh with a new
         webhook-timestamp. One attempt waits at most 10 seconds by default (3 s connect, 3 s TLS
         handshake, 5 s for the response headers), so answer first and process afterwards.
 
@@ -1095,8 +1106,9 @@ components:
       required: false
       description: >-
         The nextCursor of the previous page, unchanged. Opaque: its content is not part of the
-        contract. It is valid only for the project, the filters and the resource it was issued for;
-        any other value is refused with 400 and the detail Invalid cursor.
+        contract. It is bound to the project, the list and its filters (see the API description):
+        a cursor of another project, other filters or another list, or a value that is not exactly
+        what HookRelay writes, is refused with 400 and the detail Invalid cursor.
       schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }
     deliveryStatus:
       in: query
