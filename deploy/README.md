@@ -8,7 +8,9 @@ root `docker-compose.yml`; never use it on a shared host. The provider-specific 
 Azure VM) is remediation step R8.3a; everything here is provider-neutral.
 
 **Status (2026-12-04):** verified in CI-equivalent runs on a developer machine, not yet on a beta
-host. See [What is verified](#what-is-verified) before the first deployment.
+host. See [What is verified](#what-is-verified) and the two open maintainer decisions
+([edge rate limiting](#edge-rate-limiting-decision-d-07-ruling-x-19) and
+[image scan findings](#image-scan-findings-open-maintainer-decision)) before the first deployment.
 
 ## Contents
 
@@ -24,6 +26,7 @@ host. See [What is verified](#what-is-verified) before the first deployment.
 | `egress/hookrelay-egress.service`, `egress/docker-requires-egress.conf` | systemd unit, and a Docker drop-in that refuses to start Docker without the firewall |
 | `egress/verify-egress.sh` | proves the firewall at runtime on the host |
 | `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release |
+| `trivyignore.yaml` | the proposed, version-scoped and expiring Trivy exceptions for the deployed third-party images ([Image scan findings](#image-scan-findings-open-maintainer-decision)) |
 | `compose.smoke.yml`, `caddy/Caddyfile.smoke` | CI only: loopback port and Caddy's internal CA instead of ACME |
 | `staging-receiver/` | the publicly trusted HTTPS webhook receiver for staging and the R9.2 game day ([README](staging-receiver/README.md)) |
 | `alerts/`, `observability/` | alert rules and dashboards (remediation step R6.3); not part of the beta topology yet |
@@ -98,6 +101,10 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 - The forward chain runs at priority -10, before Docker's chains: its drops are final, its accepts
   leave Docker's own rules in force. Docker must use its default firewall backend (iptables through
   `iptables-nft` on Ubuntu 24.04; `docker info` prints it as `Firewall Backend`).
+- Docker Engine 28 or later is load-bearing: Docker's own rules (raw `PREROUTING` and
+  `DOCKER-INTERNAL`) drop connections that a neighbour on the host's network routes directly to a
+  container address on `hr-egress`, `hr-edge` or `hr-data`; the host policy does not repeat that
+  (verified in review with Engine 29.10.1).
 - The systemd unit loads the policy before the network comes up and before Docker; the drop-in makes
   Docker refuse to start while the table is missing. `systemctl stop hookrelay-egress` removes the
   policy (Docker keeps running): in production that is a security incident to record.
@@ -106,8 +113,9 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 
 - Ubuntu 24.04 LTS with unattended security upgrades, SSH key authentication only, and a cloud
   firewall that admits 22/tcp from the operator addresses only and 80/tcp, 443/tcp and 443/udp.
-- Docker Engine 28 or later and the Compose plugin 2.33 or later (`gw_priority`); verified with
-  Engine 29.9.3 and 29.10.1 and Compose 5.7 and 5.8. Record the installed versions in the deployment
+- Docker Engine 28 or later and the Compose plugin 2.33 or later (`gw_priority`, and
+  `config --environment` for `deploy.sh`); verified with Engine 29.9.3 and 29.10.1 and Compose 5.7
+  and 5.8 (`config --environment` also with Compose 2.33.0). Record the installed versions in the deployment
   log. Membership of the `docker` group is equivalent to root.
 - `nftables` (Ubuntu 24.04 ships 1.0.9, which parses the policy), `python3`, `curl`, `flock`.
 - A public DNS name for the API (`HOOKRELAY_PUBLIC_HOST`) whose A record points at the host, and no
@@ -159,7 +167,8 @@ Run everything as root. Firewall first, then secrets, deploy, verify the firewal
 4. **Environment.** `install -m 0600 /opt/hookrelay/deploy/.env.prod.example /opt/hookrelay/deploy/.env.prod`,
    then set every value: the release digest from `image-digest.txt`, the public host name, the ACME
    contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and
-   `RETENTION_ENABLED=false` until backups exist.
+   `RETENTION_ENABLED=false` until backups exist. Keep the file's format: comments and plain
+   `KEY=VALUE` lines only (see Operating).
 5. **Deploy.** `/opt/hookrelay/deploy/bin/deploy.sh` checks the environment file, the secrets (modes,
    key length, password strength, the broker file matching its password) and the firewall, refuses
    placeholders and unpinned images, verifies the signature when `HOOKRELAY_REQUIRE_SIGNATURE=true`,
@@ -195,9 +204,18 @@ Run everything as root. Firewall first, then secrets, deploy, verify the firewal
   - **Rolling back a deployment that succeeded**: `deploy/.last-good` is that deployment and
     `deploy/.last-good.previous` the release before it:
     `HOOKRELAY_IMAGE=$(cat deploy/.last-good.previous) deploy/bin/deploy.sh`.
-- `deploy.sh` runs Compose with a scrubbed environment, so a variable exported in the root shell
-  cannot replace a checked value of `.env.prod` (Compose prefers the shell over `--env-file`); it
-  refuses `DOCKER_HOST`, `DOCKER_CONTEXT` and `COMPOSE_*` settings.
+- `deploy.sh` makes Compose use exactly the values it checked:
+  - `.env.prod` may hold only comments, blank lines and plain `KEY=VALUE` lines whose key is a
+    variable of `.env.prod.example`, each at most once, with values of letters, digits and
+    `. _ : / @ + -`. It refuses `export` prefixes, indentation, `KEY: value`, quotes, spaces, `$`
+    and inline comments, which Compose's env-file parser reads differently, and every other key,
+    `COMPOSE_*` and `DOCKER_*` included.
+  - Compose runs with a scrubbed environment, so a variable exported in the root shell cannot
+    replace a checked value (Compose prefers the shell over `--env-file`); `DOCKER_HOST` and
+    `DOCKER_CONTEXT` in the shell are refused.
+  - Before anything changes, Compose's interpolation environment (`docker compose config
+    --environment`) must equal every checked value, the image reference and the project name
+    `hookrelay-prod`.
 
 ## Edge rate limiting (decision D-07, ruling X-19)
 
@@ -211,13 +229,35 @@ ADR-016). The beta must not take customer traffic without one of:
   chain, `docker-proxy` through the input chain): only those IPv4 ranges may open a connection, and
   no IPv6 client may. `verify-egress.sh` proves it at runtime with a client outside the ranges.
   Caddy's `trusted_proxies` then names the same ranges, so the logged client address is the real
-  one. The provider's origin connections must use IPv4 (Caddy has no IPv6 listener).
+  one. The provider's origin connections must use IPv4 (Caddy has no IPv6 listener). Let's Encrypt
+  then reaches Caddy only through the provider: the provider must pass HTTP-01 challenges on port
+  80 through to the origin, because TLS-ALPN-01 cannot work behind a TLS-terminating CDN; record
+  this with the provider choice.
 - **B: Caddy built with `github.com/mholt/caddy-ratelimit`** through a pinned `xcaddy` build stage,
   with a dependency admission record (identity, maintenance, licence, advisories; R8.7 procedure)
   and an image of our own instead of the official one.
 
 **Status: open maintainer decision** (which provider for A, or B). Option A is the documented
 default; it is not configured, because the provider is not chosen.
+
+## Image scan findings (open maintainer decision)
+
+`scripts/scan-deploy-images.sh` scans the four third-party images with the backend's HIGH/CRITICAL
+gate. On 2026-12-04 their latest digests carry findings that no upstream image fixes yet: Caddy 9,
+PostgreSQL 40 (one CRITICAL, in the entrypoint helper gosu), the staging receiver's Python 12,
+RabbitMQ none. The beta would run these images with these findings.
+
+`trivyignore.yaml` proposes one exception per advisory, each scoped to the exact package version
+(and binary) of the pinned digests, with the reason it is not reachable in this topology and an
+expiry (2027-01-04 for the Alpine packages and Caddy, 2027-03-04 for gosu and pip's vendored
+packages). The record and the evidence are in
+[dependency-review.md](../docs/dependency-review.md#scan-results-and-proposed-exceptions-2026-12-04).
+
+**Status: open maintainer decision**: approve the exceptions, or reject some and take the fallback,
+derivative images with the Alpine fixes applied and gosu removed, built and pinned by the release
+workflow. Until the decision, the CI gate is green only because of the proposed file. When
+Dependabot proposes a rebuilt digest, delete the entries it makes obsolete; Trivy reports every
+finding again after its expiry.
 
 ## What is verified
 
@@ -228,7 +268,8 @@ default; it is not configured, because the provider is not chosen.
 | `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed |
 | `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running, edge admission on and off | every expectation met; not yet on a beta host |
 | Edge admission against an outside client over IPv4 and IPv6 | locally, the same Docker-in-Docker host on a dual-stack network, production port publishing | a client outside `HOOKRELAY_EDGE_SOURCES_V4` gets no answer over IPv4 or IPv6; an admitted IPv4 client gets the API's 401 |
-| `bin/deploy.sh --check` positive and negative cases | locally in the same Docker-in-Docker host | as expected; a full `deploy.sh` run needs a published release and public DNS |
+| `bin/deploy.sh --check` positive and negative cases | locally in the same Docker-in-Docker host (Compose 5.8) | as expected, including environment files that Compose would read differently (`export`, indentation, `KEY: value`, quotes, `$`, inline comments, CRLF, duplicates, unknown and `COMPOSE_*` keys); a full `deploy.sh` run needs a published release and public DNS |
+| `scripts/scan-deploy-images.sh` (Trivy 0.76.2, database of 2026-12-03) | CI step; locally with a database fetched on the host and checked against its OCI digest | without exceptions: Caddy 9 HIGH, PostgreSQL 1 CRITICAL and 39 HIGH, Python 12 HIGH, RabbitMQ none; with the proposed `trivyignore.yaml` all four pass, the suppressed findings listed in the reports |
 | Staging receiver end to end with a publicly trusted certificate | staging host | not run (no staging host or DNS yet; mandatory in R9.2) |
 
 `verify-egress.sh` prints one line per expectation and ends with `verify-egress: every expectation

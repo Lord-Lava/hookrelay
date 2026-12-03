@@ -3235,7 +3235,9 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
     runs the topology live in CI (12 assertions); CI parses the host policy with `nft -c`;
     `deploy/egress/verify-egress.sh` proves the host policy on the host at provisioning and in R9.2;
     `scripts/scan-deploy-images.sh` scans every deployed third-party image with the backend's Trivy
-    threshold.
+    threshold, with the reviewed exceptions of `deploy/trivyignore.yaml` only (below). `deploy.sh`
+    deploys only what it checked: a strict environment-file format, a scrubbed environment for
+    Compose and a comparison of Compose's interpolation environment with the checked values.
 
 **Deviations from the plan (for maintainer sign-off).**
 
@@ -3256,6 +3258,17 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
   relays others through the input chain. The first R8.3 version filtered the forward path only, and
   the review reproduced an IPv6 client reaching the API through Docker's `[::]` listener; the
   admission chain now guards both paths and Caddy publishes on IPv4 only (item 8).
+
+**Open maintainer decision: image scan exceptions (proposed 2026-12-04).** The latest digests of
+Caddy, PostgreSQL and the receiver's Python carry HIGH and CRITICAL findings that no upstream image
+fixes yet: Alpine 3.24.4's BusyBox and OpenSSL, Caddy's go-jose v3 and golang.org/x/net, PostgreSQL's
+libxml2 and the Go 1.24.6 runtime of its entrypoint helper gosu, and pip's vendored packages
+(RabbitMQ has none). `deploy/trivyignore.yaml` proposes one exception per advisory, scoped to the
+exact package version (and binary) of the pinned digests, with the reason it is not reachable here
+and an expiry; `docs/dependency-review.md` holds the record. Only the deploy-image scans load it;
+the application image is never scanned with exceptions. If an exception is rejected, the fallback
+is derivative images with the Alpine fixes applied and gosu removed, built, scanned and pinned by
+the release workflow (they would not fix Caddy's Go dependencies).
 
 **Alternatives rejected.**
 
@@ -3286,6 +3299,9 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
 - A new service on `data` or `edge` (observability, the R8.5 backup sidecar) needs its own rule in
   the host policy; the default is deny.
 - Fixed subnets and bridge names mean the smoke and the real stack cannot run on the same host.
+- Until upstream rebuilds them, the deployed third-party images run with known, excepted findings;
+  every digest update must prune the exceptions it makes obsolete, and an expired exception fails
+  the scan again.
 
 **Revisit triggers and migration path.** Move to managed Kubernetes when a second application
 instance is needed for capacity (a second engine adds dispatch capacity: 327.6 deliveries/s for two
@@ -3307,9 +3323,13 @@ expectation with the policy loaded in Docker Engine 29.10.1 running in Docker (t
 running, edge admission on and off). On the same host, attached to a dual-stack network with the
 production port publishing, a client outside `HOOKRELAY_EDGE_SOURCES_V4` got no answer on 80 or 443
 over IPv4 or IPv6, an admitted IPv4 client got the API's 401, and without admission an IPv6 client
-was refused (no listener). Before the fix the same IPv6 client got the API's 401. Not yet run:
-`verify-egress.sh` on the beta host, the staging receiver with public DNS (both mandatory before the
-first beta deployment and in R9.2), and the image scans (CI only).
+was refused (no listener). Before the fix the same IPv6 client got the API's 401. In the same
+host, `deploy.sh --check` refused every environment file that Compose reads differently from the
+checked values (and, with the format check disabled, the comparison with Compose's interpolation
+environment refused each of them on its own). The deploy-image scans (Trivy 0.76.2, database of
+2026-12-03, fetched on the host and checked against its OCI digest) reported the findings above and
+pass with the proposed exceptions. Not yet run: `verify-egress.sh` on the beta host and the staging
+receiver with public DNS (both mandatory before the first beta deployment and in R9.2).
 
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
