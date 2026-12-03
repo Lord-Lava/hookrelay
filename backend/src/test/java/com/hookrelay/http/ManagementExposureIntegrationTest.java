@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.testsupport.spring.AbstractDispatcherEnabledIntegrationTest;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tag;
@@ -116,8 +117,11 @@ class ManagementExposureIntegrationTest extends AbstractDispatcherEnabledIntegra
   void
       givenPrivateManagementPort_whenScrapingPrometheus_thenExpositionContainsHookrelayAndRuntimeMeters()
           throws Exception {
-    // Given: one authenticated event ingestion on the public listener
+    // Given: one authenticated event ingestion on the public listener; the counter is
+    // cumulative for the shared context, so other tests may have counted events before
+    double createdBefore = createdEvents();
     assertThat(ingestEvent().statusCode()).isEqualTo(202);
+    double createdAfter = createdEvents();
 
     // When
     HttpResponse<String> scrape = management("/actuator/prometheus");
@@ -126,9 +130,14 @@ class ManagementExposureIntegrationTest extends AbstractDispatcherEnabledIntegra
     assertThat(scrape.statusCode()).as(scrape.body()).isEqualTo(200);
     assertThat(scrape.headers().firstValue("Content-Type"))
         .hasValueSatisfying(type -> assertThat(type).startsWith("text/plain"));
+    assertThat(createdAfter - createdBefore).isEqualTo(1.0);
     String body = scrape.body();
     assertThat(body)
-        .containsPattern(sample("hookrelay_events_ingested_total", "outcome=\"created\"", "1.0"))
+        .containsPattern(
+            sample(
+                "hookrelay_events_ingested_total",
+                "outcome=\"created\"",
+                Double.toString(createdAfter)))
         .containsPattern(sample("hookrelay_auth_requests_total", "outcome=\"authenticated\"", ""))
         .contains("jvm_memory_used_bytes{")
         .contains("hikaricp_connections_active{")
@@ -274,7 +283,14 @@ class ManagementExposureIntegrationTest extends AbstractDispatcherEnabledIntegra
             + "\\{[^}]*"
             + Pattern.quote(label)
             + "[^}]*\\} "
-            + (value.isEmpty() ? "" : Pattern.quote(value)));
+            + (value.isEmpty() ? "" : Pattern.quote(value) + "(?:\\s|$)"));
+  }
+
+  /** The cumulative count of created events in the application's registry. */
+  private double createdEvents() {
+    Counter counter =
+        registry.find("hookrelay.events.ingested").tag("outcome", "created").counter();
+    return counter == null ? 0.0 : counter.count();
   }
 
   private HttpResponse<String> ingestEvent() throws IOException, InterruptedException {
