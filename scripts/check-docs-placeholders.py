@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Fail when project documentation contains unfilled template tokens or workstation paths.
+"""Fail when project documentation contains unfilled template tokens, workstation paths or broken links.
 
 Audit finding M-28: a verification record shipped with a literal template token and a developer
-workstation path. This lint keeps such residue out of the documentation set.
+workstation path. This lint keeps such residue out of the documentation set, and keeps every
+relative link resolvable (docs/VERIFICATION_POLICY.md, remediation step R7.4).
 
 Rules (applied outside fenced code blocks and HTML comments):
   template-token    a line that consists solely of an UPPER_SNAKE token of six or more characters
@@ -10,6 +11,12 @@ Rules (applied outside fenced code blocks and HTML comments):
   todo-marker       a standalone TODO, TBD, FIXME or XXX word
   workstation-path  a /home/<user>/ or /Users/<user>/ path
   lorem-ipsum       filler text
+  broken-link       a relative Markdown link or image ([text](target), ![alt](target) or a
+                    "[label]: target" definition) whose file or directory does not exist; the
+                    target is resolved against the linking file (a leading / against the
+                    repository root), without its #fragment or ?query, as written or
+                    percent-decoded. Links with a scheme (https:, mailto:) or only a fragment,
+                    and links inside inline code spans, are not checked.
 
 A line that contains the comment ``<!-- docs-lint: allow -->`` is exempt. Use it rarely and say why
 in the surrounding text. Output: ``file:line: rule: text``; exit status 1 when anything is found.
@@ -19,6 +26,7 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 SCOPE_FILES = (
@@ -52,6 +60,35 @@ RULES = (
     ('workstation-path', re.compile(r'(?<![\w.:/-])/(?:home|Users)/[^/\s`\'"<>]+/'), False),
     ('lorem-ipsum', re.compile(r'lorem\s+ipsum', re.IGNORECASE), False),
 )
+INLINE_CODE = re.compile(r'(`+)(?:(?!\1).)+?\1')
+INLINE_LINK = re.compile(
+    r'!?\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)')
+REFERENCE_DEFINITION = re.compile(r'^\s{0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)')
+SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
+
+
+def link_targets(visible):
+    """Return the relative link targets of one visible line, without fragment or query."""
+    text = INLINE_CODE.sub('', visible)
+    raw = [match.group(1) for match in INLINE_LINK.finditer(text)]
+    definition = REFERENCE_DEFINITION.match(text)
+    if definition:
+        raw.append(definition.group(1))
+    targets = []
+    for target in raw:
+        target = target[1:-1] if target.startswith('<') and target.endswith('>') else target
+        if not target or target.startswith('#') or SCHEME.match(target):
+            continue
+        path = re.split(r'[#?]', target, maxsplit=1)[0]
+        if path:
+            targets.append(path)
+    return targets
+
+
+def resolves(root, relative_path, target):
+    base = Path(root) if target.startswith('/') else (Path(root) / relative_path).parent
+    candidates = {target.lstrip('/'), unquote(target).lstrip('/')}
+    return any((base / candidate).exists() for candidate in candidates)
 
 
 def strip_html_comments(line, in_comment):
@@ -76,8 +113,11 @@ def strip_html_comments(line, in_comment):
     return ''.join(visible), in_comment
 
 
-def scan_text(relative_path, text):
-    """Return findings as (relative_path, line_number, rule, text) tuples."""
+def scan_text(relative_path, text, root=None):
+    """Return findings as (relative_path, line_number, rule, text) tuples.
+
+    Links are checked only when ``root``, the repository root, is given.
+    """
     exempt = RULE_EXEMPTIONS.get(relative_path, frozenset())
     findings = []
     fence = None
@@ -104,6 +144,10 @@ def scan_text(relative_path, text):
             candidate = visible.strip() if whole_line else visible
             if (pattern.fullmatch(candidate) if whole_line else pattern.search(candidate)):
                 findings.append((relative_path, number, rule, raw.strip()))
+        if root is not None and 'broken-link' not in exempt:
+            for target in link_targets(visible):
+                if not resolves(root, relative_path, target):
+                    findings.append((relative_path, number, 'broken-link', target))
     return findings
 
 
@@ -128,7 +172,7 @@ def scan(root, paths=None):
     findings = []
     for path in selected:
         text = path.read_text(encoding='utf-8')
-        findings.extend(scan_text(relative_name(root, path), text))
+        findings.extend(scan_text(relative_name(root, path), text, root))
     return selected, findings
 
 
@@ -143,7 +187,7 @@ def main(argv=None):
     for path, number, rule, text in findings:
         print(f'{path}:{number}: {rule}: {text}')
     status = 'FAIL' if findings else 'OK'
-    print(f'{status}: {len(findings)} placeholder findings in {len(selected)} files', file=sys.stderr)
+    print(f'{status}: {len(findings)} documentation findings in {len(selected)} files', file=sys.stderr)
     return 1 if findings else 0
 
 

@@ -140,6 +140,61 @@ class CheckDocsPlaceholdersTest(unittest.TestCase):
         self.assertEqual(
             [('docs/PRODUCTION_REMEDIATION_MASTER_PLAN.md', 3, 'template-token')], findings)
 
+    # ==================== RELATIVE LINK TESTS ====================
+
+    def test_given_broken_relative_link_when_linting_then_fails(self):
+        for target in ('missing.md', '../docs/missing.md#section', 'img/absent.png'):
+            with self.subTest(target=target):
+                # Given
+                text = f'See [the record]({target}) and ![a figure]({target}).\n'
+
+                # When
+                findings = self.scan(text)
+
+                # Then
+                self.assertEqual(
+                    [('docs/record.md', 1, 'broken-link'), ('docs/record.md', 1, 'broken-link')],
+                    findings)
+
+    def test_given_broken_reference_definition_when_linting_then_fails(self):
+        # Given
+        text = 'See [the policy][policy].\n\n[policy]: VERIFICATION_POLICY.md "Policy"\n'
+
+        # When
+        findings = self.scan(text)
+
+        # Then
+        self.assertEqual([('docs/record.md', 3, 'broken-link')], findings)
+
+    def test_given_resolvable_relative_links_when_linting_then_not_reported(self):
+        # Given
+        (self.root / 'docs' / 'runbooks').mkdir(parents=True)
+        (self.root / 'docs' / 'runbooks' / 'README.md').write_text('Runbooks\n', encoding='utf-8')
+        (self.root / 'postman').mkdir()
+        (self.root / 'postman' / 'HookRelay%20API.json').write_text('{}\n', encoding='utf-8')
+        (self.root / 'AGENTS.md').write_text('Rules\n', encoding='utf-8')
+        text = ('[runbooks](runbooks/README.md#conventions), [rules](../AGENTS.md), '
+                '[root](/AGENTS.md), [collection](../postman/HookRelay%20API.json), '
+                '[folder](runbooks/), [anchor](#top) and <[angle](<../AGENTS.md>)>.\n')
+
+        # When
+        findings = self.scan(text)
+
+        # Then
+        self.assertEqual([], findings)
+
+    def test_given_external_code_and_commented_links_when_linting_then_ignored(self):
+        # Given
+        text = ('[site](https://example.com/missing.md), [mail](mailto:ops@example.com), '
+                '`[code](missing.md)`\n<!-- [hidden](missing.md) -->\n'
+                '```\n[fenced](missing.md)\n```\n')
+
+        # When
+        findings = self.scan(text)
+
+        # Then
+        self.assertEqual([], findings)
+
     # ==================== COMMAND-LINE TESTS ====================
 
     def test_given_finding_when_main_runs_then_prints_file_line_rule_and_exits_one(self):

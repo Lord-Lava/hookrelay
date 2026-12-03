@@ -36,15 +36,19 @@ Naming example: `feat/webhook-retry-policy`, `fix/ssrf-dns-mixed-answers`
 
 ## Pull request requirements
 
-Branch protection on `main` (verified 2026-11-23 with
-`gh api repos/Lord-Lava/hookrelay/branches/main/protection`) enforces:
+Required checks are as configured in the repository settings, which are not visible from the
+checkout; `gh api repos/Lord-Lava/hookrelay/branches/main/protection` shows the current rules to
+anyone with access. When R0.1 read them on 2026-11-23 they were:
 
 - **Status checks:** `build`, `dependencies`, and `static-analysis` must all pass, and the branch must be up to date with `main` (`strict: true`).
 - **Conversation:** All review conversations must be resolved (`required_conversation_resolution: true`).
 - **Administrators included:** the rules apply to administrators (`enforce_admins: true`).
 - **No force pushes** or branch deletions on `main` (`allow_force_pushes: false`, `allow_deletions: false`).
 
-GitHub does **not** enforce approving reviews on `main`: the protection has no `required_pull_request_reviews` block. Reviews are a process rule; the remediation programme below defines when an independent review is mandatory.
+On that date the protection had no `required_pull_request_reviews` block, so GitHub did not
+enforce approving reviews on `main`. Reviews are a process rule; the remediation programme below
+defines when an independent review is mandatory (ruling X-22: until remediation step R8.7 adds
+CODEOWNERS and a required review).
 
 PRs should:
 
@@ -52,6 +56,14 @@ PRs should:
 - Include unit, integration, or contract tests for new behavior.
 - Update `docs/architecture.md`, `docs/openapi.yaml`, or ADRs when behavior or contracts change.
 - Keep changes focused — one logical change per PR.
+
+### Pull request checklist
+
+- [ ] Tests for the new behaviour, named `givenX_whenY_thenZ` (AGENTS.md section 12), and red-to-green evidence for every fixed defect.
+- [ ] `./gradlew spotlessApply clean check bootJar` passed locally (from `backend/`), or the description says which part did not run and why.
+- [ ] The description is a verification record under [`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md): commit, date, environment, exact commands with exit status, `test` and `e2eTest` counts from the JUnit XML, the CI run URL, and an explicit NOT VERIFIED list. The reviewer compares the counts with the `junit-xml` artifact and every behaviour claim with the command that exercised it.
+- [ ] README, `docs/architecture.md` (ADRs), `docs/openapi.yaml` and the runbooks describe the merged behaviour; anything not yet implemented is labelled with the step that will deliver it.
+- [ ] No secrets, workstation paths, template tokens, AI-generation markers or attribution footers.
 
 ## Remediation programme (2026-11)
 
@@ -63,16 +75,18 @@ The production-remediation programme fixes the findings of
 - **Baseline tag.** The audited commit `6c3108773f030aad746fcda0ea5cb570148a1c7c` carries the annotated tag `remediation-baseline`. Never move or delete it; compare remediation work against it.
 - **Branches.** One branch per step, named `remediation/R<p>.<n>-<slug>` (for example `remediation/R0.1-baseline`), created from the current `main`.
 - **One PR per step.** Each step lands as exactly one PR targeting `main`; do not combine steps or split one step across PRs unless the master plan records an approved exception.
-- **Commits.** Use Conventional Commits: `type(scope): subject`, with a body that says what changed and why. Do not add AI attribution footers (no "Generated with" lines and no `Co-Authored-By` lines naming an AI tool).
-- **Merge method.** Squash-merge remediation PRs, so each step is a single commit on `main`.
-- **PR description.** The description carries the step's completion report: what changed and why, the commands run with their real outcomes and test counts, the red-to-green evidence for each fixed defect, checks that did not run (worded as described in [`docs/development/local-environment.md`](docs/development/local-environment.md)), and unresolved items.
-- **Independent review for HIGH-RISK steps.** Steps the master plan marks HIGH-RISK (R1.2, R2.1, R3.1, R3.2, R3.3, R4.3, R4.4, R5.1) require an independent review by someone who did not author the change, recorded as a GitHub PR review before merge. This is a process rule: GitHub does not enforce reviews on `main` today.
+- **Approved exceptions.** Ruling X-16 split R5.1 into R5.1a and R5.1b. In practice the steps have landed in cumulative PRs: #26 (`remediation/production-hardening`, R0.1 to R4.4), #32 (`remediation/phase-5`) and #34 (`remediation/phase-6`). From Phase 6 on, the maintainer decided on 2026-12-02 to use one branch per phase, `remediation/phase<N>`, on which each step adds its own Conventional Commits that name the step; the phase lands as one PR.
+- **Commits.** Use Conventional Commits: `type(scope): subject`, with a body that says what changed and why and, for remediation work, names the step (`R<p>.<n>`). Do not add AI attribution footers (no "Generated with" lines and no `Co-Authored-By` lines naming an AI tool).
+- **Merge method.** D-15 asks for squash-merging remediation PRs, so each step is a single commit on `main`. The cumulative PRs #26, #32 and #34 were merged with merge commits, which keeps every step's commits on `main`; a squash-merge of a phase PR would fold several steps into one commit.
+- **PR description.** The description carries the step's completion report: what changed and why, the commands run with their real outcomes and test counts, the red-to-green evidence for each fixed defect, checks that did not run (worded as described in [`docs/development/local-environment.md`](docs/development/local-environment.md)), and unresolved items. It follows [`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md).
+- **Independent review for HIGH-RISK steps.** Steps the master plan marks HIGH-RISK (R1.2, R2.1, R3.1, R3.2, R3.3, R4.3, R4.4, R5.1; ruling X-05) require an independent review by someone who did not author the change, recorded as a GitHub PR review before merge. This is a process rule: on 2026-11-23 GitHub did not enforce reviews on `main`.
+- **Architecture decisions.** ADRs are appended to [`docs/architecture.md`](docs/architecture.md), the single ADR file (ruling X-15). ADR-014 to ADR-025 are reserved for their owning steps; amend an ADR with a dated section instead of rewriting it.
 - **No known Critical/High defect.** Never merge a PR while a known Critical or High defect remains open inside that step's own scope.
 - **CI green.** `build`, `dependencies`, and `static-analysis` must pass on the PR; a check that did not run is not a pass.
 
 ## Direct commits to main
 
-Direct commits to `main` are prohibited for all users, including administrators. Every change must flow through a PR.
+Do not commit directly to `main`, administrators included: every change flows through a PR. The protection R0.1 read on 2026-11-23 applied its required checks to administrators as well (`enforce_admins: true`); check the repository settings for the current rules.
 
 ## Repository settings
 

@@ -294,9 +294,11 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   `// import-hygiene: allow`.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
-  expressions, to-do and fix-me markers, personal home-directory paths and filler text in the
-  README files, `AGENTS.md`, `CONTRIBUTING.md`, `HOOKRELAY_OVERVIEW.md` and `docs/**/*.md`; the
-  script's docstring lists the exact rules. Fenced code blocks and HTML comments are ignored. A
+  expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative
+  links or images whose target file does not exist in the README files, `AGENTS.md`,
+  `CONTRIBUTING.md`, `HOOKRELAY_OVERVIEW.md` and `docs/**/*.md`; the script's docstring lists the
+  exact rules. It enforces the mechanical part of
+  [`docs/VERIFICATION_POLICY.md`](VERIFICATION_POLICY.md). Fenced code blocks and HTML comments are ignored. A
   line that must keep such text carries `<!-- docs-lint: allow -->`; use it rarely and explain
   why next to it. The remediation master plan, which no step may modify, quotes these patterns
   and is exempt from the path, template-expression and marker rules only (`RULE_EXEMPTIONS` in
