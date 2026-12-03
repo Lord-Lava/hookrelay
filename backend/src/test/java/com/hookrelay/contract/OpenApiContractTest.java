@@ -733,6 +733,87 @@ class OpenApiContractTest {
    */
   private static final Map<String, String> UNPROVABLE = Map.of();
 
+  private static final String READ_ROUTES_NO_STORE =
+      "givenOwnedDeliveryAndEvent_whenReadingEveryReadRoute_thenEach200CarriesCacheControlNoStore";
+  private static final String ENDPOINT_ISOLATION = "isolatesAnExistingEndpointAcrossEveryOperation";
+  private static final String ENDPOINT_DATA_NO_STORE =
+      "givenEndpointAndSubscription_whenReadingUpdatingOrSubscribing_thenEachResponseIsNoStore";
+
+  /**
+   * Every 2xx response documented with a required {@code Cache-Control: no-store}, to the HTTP test
+   * that asserts it through {@code OpenApiContract} (which checks the required header and its
+   * value); the evidence check makes each test really assert that operation and status (CodeRabbit
+   * PR #35: delivery, event, endpoint and subscription data are never stored by caches).
+   */
+  private static final Map<String, String> NO_STORE_PROOFS =
+      Map.ofEntries(
+          Map.entry(
+              "post /v1/events 202",
+              READ + "givenOwnedEvent_whenGetEvent_then200WithCanonicalDataAndCacheControlNoStore"),
+          Map.entry("get /v1/events/{eventId} 200", READ + READ_ROUTES_NO_STORE),
+          Map.entry("get /v1/events/{eventId}/deliveries 200", READ + READ_ROUTES_NO_STORE),
+          Map.entry("get /v1/deliveries 200", READ + READ_ROUTES_NO_STORE),
+          Map.entry("get /v1/deliveries/{deliveryId} 200", READ + READ_ROUTES_NO_STORE),
+          Map.entry("get /v1/deliveries/{deliveryId}/attempts 200", READ + READ_ROUTES_NO_STORE),
+          Map.entry("get /v1/deliveries/{deliveryId}/cycles 200", READ + READ_ROUTES_NO_STORE),
+          Map.entry("post /v1/endpoints 201", SECURITY + ENDPOINT_ISOLATION),
+          Map.entry(
+              "post /v1/endpoints/{endpointId}/rotate-secret 200", SECURITY + ENDPOINT_ISOLATION),
+          Map.entry("get /v1/endpoints 200", STATUS + ENDPOINT_DATA_NO_STORE),
+          Map.entry("get /v1/endpoints/{endpointId} 200", STATUS + ENDPOINT_DATA_NO_STORE),
+          Map.entry("patch /v1/endpoints/{endpointId} 200", STATUS + ENDPOINT_DATA_NO_STORE),
+          Map.entry(
+              "put /v1/endpoints/{endpointId}/subscriptions/{eventType} 201",
+              STATUS + ENDPOINT_DATA_NO_STORE),
+          Map.entry(
+              "put /v1/endpoints/{endpointId}/subscriptions/{eventType} 200",
+              STATUS + ENDPOINT_DATA_NO_STORE),
+          Map.entry(
+              "get /v1/endpoints/{endpointId}/subscriptions 200", STATUS + ENDPOINT_DATA_NO_STORE));
+
+  /**
+   * 2xx responses with a body that are not {@code no-store}, each with the reason. A POST response
+   * without explicit freshness information is not stored by caches (RFC 9111 section 3, RFC 9110
+   * section 9.3.3), and the replay response holds no endpoint or delivery history.
+   */
+  private static final Map<String, String> CACHEABLE_DATA_RESPONSES =
+      Map.of(
+          "post /v1/deliveries/{deliveryId}/replay 202",
+          "POST response without freshness information; ids and status of the new cycle only",
+          "post /v1/deliveries/{deliveryId}/replay 200",
+          "POST response without freshness information; ids and status of the replayed cycle only");
+
+  @Test
+  void
+      givenEvery2xxResponseWithBody_whenInspectingCacheControl_thenNoStoreUnlessListedAsCacheable() {
+    // Given: every documented 2xx response with content, and those declaring no-store
+    Set<String> withBody = new TreeSet<>();
+    Set<String> noStore = new TreeSet<>();
+    for (Operation operation : OpenApiContract.operations()) {
+      Map<?, ?> responses = at(operation.definition(), "responses");
+      for (Object status : responses.keySet()) {
+        if (!status.toString().startsWith("2")) continue;
+        Map<?, ?> response = resolve(object(responses.get(status)));
+        String key = operation.key(status.toString());
+        if (response.get("content") != null) withBody.add(key);
+        if (response.get("headers") instanceof Map<?, ?> headers
+            && headers.get("Cache-Control") instanceof Map<?, ?> cacheControl) {
+          assertThat(cacheControl.get("required")).as(key).isEqualTo(true);
+          assertThat(at(cacheControl, "schema").get("const")).as(key).isEqualTo("no-store");
+          noStore.add(key);
+        }
+      }
+    }
+
+    // Then: the no-store responses are exactly the proven ones, and every other response with a
+    // body is a listed, explained exception
+    assertThat(noStore).containsExactlyInAnyOrderElementsOf(NO_STORE_PROOFS.keySet());
+    Set<String> cacheable = new TreeSet<>(withBody);
+    cacheable.removeAll(noStore);
+    assertThat(cacheable).containsExactlyInAnyOrderElementsOf(CACHEABLE_DATA_RESPONSES.keySet());
+    CACHEABLE_DATA_RESPONSES.values().forEach(reason -> assertThat(reason).isNotBlank());
+  }
+
   /** The test that reproduces each problem component's example over HTTP. */
   private static final Map<String, String> EXAMPLE_PROOFS =
       Map.ofEntries(
@@ -818,6 +899,7 @@ class OpenApiContractTest {
     references.add(UUID_ROUTE_PROOF);
     PROOFS.values().forEach(references::addAll);
     references.addAll(EXAMPLE_PROOFS.values());
+    references.addAll(NO_STORE_PROOFS.values());
     Set<String> webhookReferences = new TreeSet<>();
     WEBHOOK_PROOFS.values().forEach(webhookReferences::addAll);
 
@@ -1249,9 +1331,10 @@ class OpenApiContractTest {
    * What each API proof must assert through {@code OpenApiContract} when it runs, test reference to
    * evidence keys ({@code ContractEvidence}): its operation-specific statuses, the every-operation
    * status on every operation that documents it, the UUID-route 400 on every operation with a UUID
-   * path parameter, and its problem examples. {@link ContractEvidenceExtension} checks it after
-   * each test class (CodeRabbit PR #35, M8). The webhook proofs are transport tests and assert the
-   * receiver semantics directly, so they are not part of it.
+   * path parameter, its no-store 2xx responses and its problem examples. {@link
+   * ContractEvidenceExtension} checks it after each test class (CodeRabbit PR #35, M8). The webhook
+   * proofs are transport tests and assert the receiver semantics directly, so they are not part of
+   * it.
    */
   static Map<String, Set<String>> requiredEvidence() {
     Map<String, Set<String>> required = new TreeMap<>();
@@ -1269,6 +1352,8 @@ class OpenApiContractTest {
             .add(operation.key("400"));
       }
     }
+    NO_STORE_PROOFS.forEach(
+        (key, test) -> required.computeIfAbsent(test, ignored -> new TreeSet<>()).add(key));
     EXAMPLE_PROOFS.forEach((component, test) ->
         required.computeIfAbsent(test, ignored -> new TreeSet<>()).add("example " + component));
     return required;

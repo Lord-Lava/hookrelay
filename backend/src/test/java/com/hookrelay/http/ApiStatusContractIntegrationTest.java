@@ -356,6 +356,53 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
         .isEqualTo(2);
   }
 
+  // ==================== CACHING OF ENDPOINT DATA (CodeRabbit PR #35, follow-up)
+  // ====================
+
+  /**
+   * Every endpoint and subscription response that carries project data forbids caches to store it:
+   * the body belongs to the project of the {@code X-Api-Key}, the list URL is the same for every
+   * project, and {@code X-Api-Key} is not {@code Authorization}, so RFC 9111 would let a shared
+   * cache reuse it for another key. Create and rotate (signing secrets) already did.
+   */
+  @Test
+  void givenEndpointAndSubscription_whenReadingUpdatingOrSubscribing_thenEachResponseIsNoStore()
+      throws Exception {
+    // Given: a project with one endpoint
+    Tenant tenant = seedTenant();
+    String endpoint = createEndpoint(tenant, "https://8.8.8.8/" + UUID.randomUUID());
+    String path = "/v1/endpoints/" + endpoint;
+    String subscription = path + "/subscriptions/" + ContractRequests.EVENT_TYPE;
+
+    // When: every endpoint and subscription operation that answers with project data
+    Map<String, HttpResponse<String>> responses = new LinkedHashMap<>();
+    responses.put("GET /v1/endpoints", send(get(tenant, "/v1/endpoints")));
+    responses.put("GET " + path, send(get(tenant, path)));
+    responses.put(
+        "PATCH " + path,
+        send(
+            authorized(tenant, path)
+                .header("Content-Type", JSON)
+                .method("PATCH", HttpRequest.BodyPublishers.ofString("{\"description\":\"c\"}"))));
+    responses.put(
+        "PUT (new) " + subscription,
+        send(authorized(tenant, subscription).PUT(HttpRequest.BodyPublishers.noBody())));
+    responses.put(
+        "PUT (existing) " + subscription,
+        send(authorized(tenant, subscription).PUT(HttpRequest.BodyPublishers.noBody())));
+    responses.put("GET " + path + "/subscriptions", send(get(tenant, path + "/subscriptions")));
+
+    // Then: each is its operation's documented 2xx and carries exactly no-store
+    List<Integer> statuses = List.of(200, 200, 200, 201, 200, 200);
+    int index = 0;
+    for (Map.Entry<String, HttpResponse<String>> entry : responses.entrySet()) {
+      OpenApiContract.expect(entry.getValue(), statuses.get(index++));
+      assertThat(entry.getValue().headers().allValues("Cache-Control"))
+          .as(entry.getKey())
+          .containsExactly("no-store");
+    }
+  }
+
   // ==================== IMPLICIT HEAD AND OPTIONS (CodeRabbit PR #35, M5) ====================
 
   @Test

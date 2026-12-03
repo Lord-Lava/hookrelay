@@ -62,9 +62,11 @@ info:
     GET /v1/deliveries?eventId={eventId} with the same status (and no other filter) read the same
     list, so their cursors are interchangeable. The binding is a consistency check, not a
     signature: HookRelay does not check that it issued the position a well-formed cursor carries,
-    and a cursor never selects rows of another project. Every 200 of these read operations and of GET /v1/events/{eventId} is sent with
-    Cache-Control: no-store: it belongs to the project of the X-Api-Key while its URL does not, so
-    no cache may store it. Only GET /v1/events/{eventId} returns event data; no
+    and a cursor never selects rows of another project. Every 200 of these read operations and of
+    GET /v1/events/{eventId} is sent with Cache-Control: no-store: it belongs to the project of the
+    X-Api-Key while its URL does not, so no cache may store it. The same holds for every endpoint
+    and subscription response that carries data (list, get, create, update, rotate-secret, and the
+    subscription list and PUT). Only GET /v1/events/{eventId} returns event data; no
     delivery response carries payload, signing secrets, lease or replay-key fields. A delivery or
     event of another project answers 404 exactly like an unknown ID. History lives as long as its
     event: once the retention job (disabled by default) has deleted an event after the event
@@ -284,6 +286,11 @@ paths:
       responses:
         '200':
           description: A page of endpoints (signing secrets are not returned).
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -367,6 +374,11 @@ paths:
       responses:
         '200':
           description: Endpoint details without signing secrets.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -416,6 +428,11 @@ paths:
       responses:
         '200':
           description: Endpoint details without signing secrets.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -613,12 +630,22 @@ paths:
       responses:
         '201':
           description: Subscription created.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EndpointSubscription'
         '200':
           description: Subscription already exists; returned without duplication.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -696,6 +723,11 @@ paths:
       responses:
         '200':
           description: A page of active subscriptions.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:

@@ -7,6 +7,7 @@ import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,6 +19,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Endpoint management. Every response with endpoint data is sent with {@code Cache-Control:
+ * no-store}: it belongs to the project of the {@code X-Api-Key} while its URL does not ({@code
+ * /v1/endpoints} is the same for every project), and RFC 9111 lets a shared cache reuse a response
+ * to a request without {@code Authorization}. Create and rotate also disclose a signing secret.
+ */
 @RestController
 @RequestMapping("/v1/endpoints")
 public class EndpointController {
@@ -35,7 +42,7 @@ public class EndpointController {
     EndpointService.CreatedEndpointResult result =
         endpointService.createEndpoint(projectId, request.url(), request.description());
     return ResponseEntity.status(201)
-        .header("Cache-Control", "no-store")
+        .cacheControl(CacheControl.noStore())
         .body(toCreatedResponse(result));
   }
 
@@ -52,14 +59,14 @@ public class EndpointController {
     List<WebhookEndpoint> endpoints = endpointService.listEndpoints(projectId, page, size);
     List<EndpointResponse> responses = endpoints.stream().map(this::toResponse).toList();
     int total = endpointService.countEndpoints(projectId);
-    return ResponseEntity.ok(new EndpointListResponse(responses, page, size, total));
+    return noStore(new EndpointListResponse(responses, page, size, total));
   }
 
   @GetMapping("/{endpointId}")
   public ResponseEntity<EndpointResponse> getEndpoint(@PathVariable UUID endpointId) {
     UUID projectId = TenantContext.require().projectId();
     WebhookEndpoint endpoint = endpointService.getEndpoint(endpointId, projectId);
-    return ResponseEntity.ok(toResponse(endpoint));
+    return noStore(toResponse(endpoint));
   }
 
   @PatchMapping("/{endpointId}")
@@ -69,7 +76,7 @@ public class EndpointController {
     WebhookEndpoint endpoint =
         endpointService.updateEndpoint(
             endpointId, projectId, request.url(), request.description(), request.enabled());
-    return ResponseEntity.ok(toResponse(endpoint));
+    return noStore(toResponse(endpoint));
   }
 
   @PostMapping("/{endpointId}/enable")
@@ -99,17 +106,20 @@ public class EndpointController {
     EndpointService.RotateSecretResult result =
         endpointService.rotateSigningSecret(endpointId, projectId);
     WebhookEndpoint endpoint = result.endpoint();
-    return ResponseEntity.ok()
-        .header("Cache-Control", "no-store")
-        .body(
-            RotateSecretResponse.builder()
-                .id(endpoint.id())
-                .projectId(endpoint.projectId())
-                .url(endpoint.url())
-                .signingSecret(result.signingSecret())
-                .enabled(endpoint.enabled())
-                .updatedAt(endpoint.updatedAt())
-                .build());
+    return noStore(
+        RotateSecretResponse.builder()
+            .id(endpoint.id())
+            .projectId(endpoint.projectId())
+            .url(endpoint.url())
+            .signingSecret(result.signingSecret())
+            .enabled(endpoint.enabled())
+            .updatedAt(endpoint.updatedAt())
+            .build());
+  }
+
+  /** A {@code 200} with {@code body} that no cache may store. */
+  private static <T> ResponseEntity<T> noStore(T body) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
   }
 
   private CreatedEndpointResponse toCreatedResponse(EndpointService.CreatedEndpointResult result) {
