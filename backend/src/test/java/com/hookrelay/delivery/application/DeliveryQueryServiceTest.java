@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -241,6 +242,70 @@ class DeliveryQueryServiceTest {
     assertThat(page.items()).hasSize(1);
   }
 
+  // ==================== RETENTION RACE TESTS (CodeRabbit PR #35, M7) ====================
+
+  @Test
+  void givenEventDeletedBetweenCheckAndPageRead_whenListingEventDeliveries_thenEventNotFound() {
+    // Given: the event exists for the first check; retention deletes it with its deliveries
+    // before the page is read
+    UUID event = UUID.randomUUID();
+    when(repository.eventExists(PROJECT, event)).thenReturn(true, false);
+    when(repository.page(eq(PROJECT), any(), isNull(), eq(21))).thenReturn(List.of());
+
+    // When / Then: a 404, never an empty page for an event that no longer exists
+    assertThatThrownBy(() -> service.eventDeliveries(PROJECT, event, null, null, null))
+        .isInstanceOf(EventNotFoundException.class);
+  }
+
+  @Test
+  void givenDeliveryDeletedBetweenCheckAndPageRead_whenListingAttemptsOrCycles_thenNotFound() {
+    // Given: the delivery exists for each first check and is gone when the empty page is checked
+    when(repository.exists(PROJECT, DELIVERY)).thenReturn(true, false, true, false);
+    when(repository.attemptsAfter(PROJECT, DELIVERY, null, 51)).thenReturn(List.of());
+    when(repository.cyclesAfter(PROJECT, DELIVERY, null, 51)).thenReturn(List.of());
+
+    // When / Then
+    assertThatThrownBy(() -> service.attempts(PROJECT, DELIVERY, null, null))
+        .isInstanceOf(DeliveryNotFoundException.class);
+    assertThatThrownBy(() -> service.cycles(PROJECT, DELIVERY, null, null))
+        .isInstanceOf(DeliveryNotFoundException.class);
+  }
+
+  @Test
+  void givenExistingEventWithoutDeliveries_whenListingEventDeliveries_thenEmptyPageAfterRecheck() {
+    // Given
+    UUID event = UUID.randomUUID();
+    when(repository.eventExists(PROJECT, event)).thenReturn(true);
+    when(repository.page(eq(PROJECT), any(), isNull(), eq(21))).thenReturn(List.of());
+
+    // When
+    Page<Delivery> page = service.eventDeliveries(PROJECT, event, null, null, null);
+
+    // Then: the empty page is confirmed by a second existence check
+    assertThat(page.items()).isEmpty();
+    verify(repository, times(2)).eventExists(PROJECT, event);
+  }
+
+  @Test
+  void givenNonEmptyPage_whenListingEventDeliveriesAttemptsAndCycles_thenExistenceCheckedOnce() {
+    // Given: rows prove the parent existed in the page's snapshot (foreign keys)
+    UUID event = UUID.randomUUID();
+    when(repository.eventExists(PROJECT, event)).thenReturn(true);
+    when(repository.page(eq(PROJECT), any(), isNull(), eq(21))).thenReturn(deliveries(1));
+    when(repository.exists(PROJECT, DELIVERY)).thenReturn(true);
+    when(repository.attemptsAfter(PROJECT, DELIVERY, null, 51)).thenReturn(List.of(attempt(1)));
+    when(repository.cyclesAfter(PROJECT, DELIVERY, null, 51)).thenReturn(List.of(cycle(0)));
+
+    // When
+    service.eventDeliveries(PROJECT, event, null, null, null);
+    service.attempts(PROJECT, DELIVERY, null, null);
+    service.cycles(PROJECT, DELIVERY, null, null);
+
+    // Then
+    verify(repository, times(1)).eventExists(PROJECT, event);
+    verify(repository, times(2)).exists(PROJECT, DELIVERY);
+  }
+
   @Test
   void givenInvalidStatus_whenListingEventDeliveries_thenInvalidRequestBeforeExistenceCheck() {
     // When / Then
@@ -274,5 +339,9 @@ class DeliveryQueryServiceTest {
         .attemptNumber(number)
         .outcome(AttemptOutcome.RETRYABLE_FAILURE)
         .build();
+  }
+
+  private static DeliveryCycle cycle(int number) {
+    return DeliveryCycle.builder().deliveryId(DELIVERY).number(number).build();
   }
 }

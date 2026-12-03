@@ -22,6 +22,13 @@ import org.springframework.stereotype.Service;
  * {@code 404} with a fixed detail, never an empty list, so another project's id cannot be told from
  * an unknown one. A delivery list filtered by another project's endpoint or event id is an empty
  * page, because the filter only narrows the caller's own rows.
+ *
+ * <p>The existence check and the page read are two statements with two snapshots, and the retention
+ * job may delete the event with its deliveries, attempts and cycles in between. An empty page is
+ * therefore confirmed by a second existence check, so a resource deleted before the page was read
+ * is a {@code 404}, not an empty page. A page with rows needs no second check: the foreign keys
+ * from deliveries to events and from attempts and cycles to deliveries mean the parent existed in
+ * the page's snapshot. Neither path opens a transaction or takes a lock (ADR-023).
  */
 @Service
 public class DeliveryQueryService {
@@ -94,9 +101,11 @@ public class DeliveryQueryService {
     int size = limit(limit, DEFAULT_HISTORY_LIMIT);
     String scope = KeysetCursor.scope("attempts", projectId, deliveryId);
     Integer after = cursor == null ? null : KeysetCursor.decodeSequence(cursor, scope).number();
-    requireDelivery(projectId, deliveryId);
+    Runnable existence = () -> requireDelivery(projectId, deliveryId);
+    existence.run();
     return page(
-        repository.attemptsAfter(projectId, deliveryId, after, size + 1),
+        confirmedIfEmpty(
+            repository.attemptsAfter(projectId, deliveryId, after, size + 1), existence),
         size,
         last -> KeysetCursor.encode(new SequencePosition(last.attemptNumber()), scope));
   }
@@ -110,16 +119,17 @@ public class DeliveryQueryService {
     int size = limit(limit, DEFAULT_HISTORY_LIMIT);
     String scope = KeysetCursor.scope("cycles", projectId, deliveryId);
     Integer after = cursor == null ? null : KeysetCursor.decodeSequence(cursor, scope).number();
-    requireDelivery(projectId, deliveryId);
+    Runnable existence = () -> requireDelivery(projectId, deliveryId);
+    existence.run();
     return page(
-        repository.cyclesAfter(projectId, deliveryId, after, size + 1),
+        confirmedIfEmpty(repository.cyclesAfter(projectId, deliveryId, after, size + 1), existence),
         size,
         last -> KeysetCursor.encode(new SequencePosition(last.number()), scope));
   }
 
   /**
    * Validates the page size and the cursor, runs {@code existenceCheck} (a {@code 404}), then reads
-   * one page of deliveries.
+   * one page of deliveries; an empty page runs {@code existenceCheck} again.
    */
   private Page<Delivery> deliveryPage(
       UUID projectId,
@@ -132,9 +142,20 @@ public class DeliveryQueryService {
     DeliveryPosition after = cursor == null ? null : KeysetCursor.decodeDelivery(cursor, scope);
     existenceCheck.run();
     return page(
-        repository.page(projectId, filter, after, size + 1),
+        confirmedIfEmpty(repository.page(projectId, filter, after, size + 1), existenceCheck),
         size,
         last -> KeysetCursor.encode(new DeliveryPosition(last.createdAt(), last.id()), scope));
+  }
+
+  /**
+   * {@code rows}, after re-running {@code existenceCheck} when they are empty: the parent may have
+   * been deleted between the first check and the page read (see the class description).
+   */
+  private static <T> List<T> confirmedIfEmpty(List<T> rows, Runnable existenceCheck) {
+    if (rows.isEmpty()) {
+      existenceCheck.run();
+    }
+    return rows;
   }
 
   private void requireDelivery(UUID projectId, UUID deliveryId) {
