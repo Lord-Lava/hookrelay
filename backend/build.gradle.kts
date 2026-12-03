@@ -307,18 +307,28 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
             }
             return code.toString() to inComment
         }
+        val textBlockDelimiter = "\"\"\""
         val fqcnViolations = javaSources.files.sortedBy { it.path }.flatMap { file ->
             var inBlockComment = false
             var inTextBlock = false
             file.readLines().mapIndexedNotNull { index, line ->
                 val textBlockLine = inTextBlock
-                if (line.split("\"\"\"").size % 2 == 0) {
+                if (line.split(textBlockDelimiter).size % 2 == 0) {
                     inTextBlock = !inTextBlock
                 }
-                if (textBlockLine || importOrPackage.containsMatchIn(line) || line.contains(allowMarker)) {
+                // Text-block content is data. On the line that closes a text block, the code after
+                // the closing delimiter (for example .formatted(...)) is still checked.
+                val checked = when {
+                    importOrPackage.containsMatchIn(line) || line.contains(allowMarker) -> null
+                    textBlockLine && line.contains(textBlockDelimiter) ->
+                        line.substringAfter(textBlockDelimiter).substringBefore(textBlockDelimiter)
+                    textBlockLine -> null
+                    else -> line.substringBefore(textBlockDelimiter)
+                }
+                if (checked == null) {
                     null
                 } else {
-                    val (code, stillInComment) = codeOnly(line.substringBefore("\"\"\""), inBlockComment)
+                    val (code, stillInComment) = codeOnly(checked, inBlockComment)
                     inBlockComment = stillInComment
                     if (inlineFqcn.containsMatchIn(code)) "${file.relativeTo(projectDir)}:${index + 1}: $line" else null
                 }
