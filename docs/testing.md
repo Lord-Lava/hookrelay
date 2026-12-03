@@ -297,12 +297,11 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   exception types of `auth`, `delivery.application`, `endpoint.application`,
   `event.application`, `security` and `security.ssrf`, although AGENTS.md section 6 forbids
   `common` from depending on feature packages. R7.4 records it and does not move it (a runtime
-  change outside that step's scope). Disposition: a later step moves the handler into a
-  feature-neutral `api` package (or `config`) without changing a response, with
-  `ApiStatusContractIntegrationTest` and the controller tests as the regression guard, and then
-  adds a package-direction rule. Until a maintainer decides between moving the handler and
-  formally extending the X-09 tolerance, the exception remains an open item (it is not an
-  accepted exception).
+  change outside that step's scope). Decision (maintainer, 2026-12-03): the handler moves. A small
+  follow-up step after Phase 8 moves it into a feature-neutral `api` package without changing a
+  response, with `ApiStatusContractIntegrationTest` and the controller tests as the regression
+  guard, and then adds a package-direction rule. The X-09 tolerance is not extended; until that
+  step lands the dependency is a tracked open item, not an accepted exception.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
   expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative

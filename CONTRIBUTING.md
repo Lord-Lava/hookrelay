@@ -31,7 +31,7 @@ Naming example: `feat/webhook-retry-policy`, `fix/ssrf-dns-mixed-answers`
 4. Push the branch: `git push -u origin feat/my-change`
 5. Open a pull request targeting `main`.
 6. Address review feedback; ensure CI passes on the PR.
-7. Maintainer squash-merges or rebase-merges the PR.
+7. Maintainer merges the PR with a merge commit (see **Merge method** below).
 8. GitHub deletes the head branch automatically after merge (repository setting `deleteBranchOnMerge=true`).
 
 ## Pull request requirements
@@ -77,7 +77,7 @@ The production-remediation programme fixes the findings of
 - **One PR per step.** Each step lands as exactly one PR targeting `main`; do not combine steps or split one step across PRs unless the master plan records an approved exception.
 - **Approved exceptions.** Ruling X-16 split R5.1 into R5.1a and R5.1b. In practice the steps have landed in cumulative PRs: #26 (`remediation/production-hardening`, R0.1 to R4.4), #32 (`remediation/phase-5`) and #34 (`remediation/phase-6`). From Phase 6 on, the maintainer decided on 2026-12-02 to use one branch per phase, `remediation/phase<N>`, on which each step adds its own Conventional Commits that name the step; the phase lands as one PR.
 - **Commits.** Use Conventional Commits: `type(scope): subject`, with a body that says what changed and why and, for remediation work, names the step (`R<p>.<n>`). Do not add AI attribution footers (no "Generated with" lines and no `Co-Authored-By` lines naming an AI tool).
-- **Merge method.** D-15 asks for squash-merging remediation PRs, so each step is a single commit on `main`. The cumulative PRs #26, #32 and #34 were merged with merge commits, which keeps every step's commits on `main`; a squash-merge of a phase PR would fold several steps into one commit.
+- **Merge method.** Phase PRs are merged with a merge commit, not squashed (maintainer decision of 2026-12-03, which replaces D-15's squash-merge for the one-branch-per-phase workflow). The cumulative PRs #26, #32 and #34 were merged the same way. A merge commit keeps every step's commits on `main`, so each step stays reviewable and revertible on its own; a squash-merge would fold several steps into one commit. Every commit of a phase branch must therefore compile on its own (`./gradlew compileJava compileTestJava`).
 - **PR description.** The description carries the step's completion report: what changed and why, the commands run with their real outcomes and test counts, the red-to-green evidence for each fixed defect, checks that did not run (worded as described in [`docs/development/local-environment.md`](docs/development/local-environment.md)), and unresolved items. It follows [`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md).
 - **Independent review for HIGH-RISK steps.** Steps the master plan marks HIGH-RISK (R1.2, R2.1, R3.1, R3.2, R3.3, R4.3, R4.4, R5.1; ruling X-05) require an independent review by someone who did not author the change, recorded as a GitHub PR review before merge. This is a process rule: on 2026-11-23 GitHub did not enforce reviews on `main`.
 - **Architecture decisions.** ADRs are appended to [`docs/architecture.md`](docs/architecture.md), the single ADR file (ruling X-15). ADR-014 to ADR-025 are reserved for their owning steps; amend an ADR with a dated section instead of rewriting it.
