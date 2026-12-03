@@ -174,6 +174,32 @@ the first value of each header (case-insensitive) and the body. `HttpSecurityInt
 uses it for the admission matrix (path parameters, percent-encoded prefixes, `//`, dot segments,
 encoded separators and control characters).
 
+## API contract (`docs/openapi.yaml`)
+
+`docs/openapi.yaml` is the API contract (AGENTS.md section 11), checked in both directions.
+
+- Forward: every HTTP test asserts the status of a response to the public API through
+  `OpenApiContract` (`testsupport`), never with a bare `statusCode()` comparison.
+  `OpenApiContract.expect(response, status)` finds the documented operation from the request (or
+  takes `method` and path template explicitly, for raw responses and a servlet context path) and
+  fails when that operation does not document the status, when a required header is missing or
+  does not match its schema, when the response sends a contract header (`Cache-Control`,
+  `Retry-After`, `WWW-Authenticate`, `Idempotent-Replayed`, `Allow`, `Accept`) the document does
+  not declare for it, or when the media type, the problem members or the top-level JSON members
+  differ from the document. `expectUnmatched` covers requests that match no operation (the root
+  extension `x-unmatched-requests`), `expectContainerRejection` a target the servlet container
+  refuses itself, and `expectExample` compares a problem body with a component's example.
+  `ContractRequests` builds a valid request for any documented operation, so a status that applies
+  to every operation is proven on every operation (`ApiStatusContractIntegrationTest`,
+  `PoolExhaustionHttpIntegrationTest`, `UnexpectedFaultHttpIntegrationTest`).
+- Reverse: `OpenApiContractTest` maps every documented non-2xx status to named tests and checks by
+  reflection that each is a test method of a `RANDOM_PORT` Spring Boot test. A new documented
+  status without a proving test, or a deleted proving test, fails the build.
+
+Statuses of the private management listener and of webhook receivers are not API responses and
+are asserted directly; receiver statuses are proven for `webhooks.eventDelivered` by the transport
+tests named in `OpenApiContractTest`.
+
 ## Execution-layer suite (`delivery.execution`)
 
 Remediation step R3.5 adds scenarios that run one or two complete delivery engines against one
@@ -286,3 +312,5 @@ be checked against the artifact.
 - Do not sleep for a fixed time. Use `Poll`, Awaitility, an injected `Clock` or `MutableClock`.
 - Do not call real external hosts. Use `receiver.test` through the test resolver.
 - Use synthetic data only. Never use real credentials or customer payloads.
+- Assert API response statuses through `OpenApiContract`, and document any new status in
+  `docs/openapi.yaml` with a proving test in `OpenApiContractTest`.

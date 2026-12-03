@@ -9,7 +9,9 @@ section 10.
 The algorithm is pinned by known-answer vectors (section 8). The same vectors are asserted by
 `HmacSha256WebhookSignerTest` and by `ReceivingWebhooksDocumentationTest`, so this document and
 the signer cannot drift apart silently. The design decision is recorded as ADR-015 in
-[`architecture.md`](architecture.md).
+[`architecture.md`](architecture.md). The same request is described in OpenAPI 3.1 form by
+`webhooks.eventDelivered` in [`openapi.yaml`](openapi.yaml), whose header names and body members
+`OpenApiContractTest` compares with the code.
 
 ## 1. Delivery request
 

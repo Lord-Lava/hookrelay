@@ -61,5 +61,8 @@ newman run 'postman/HookRelay%20API.postman_collection.json' \
 ```
 
 The API contract is maintained in `docs/openapi.yaml`. Backend contract tests compare
-its operations, DTO fields and length constraints with the implementation. Collection
-lint parses raw JSON bodies and JavaScript scripts; it does not claim runtime coverage.
+its operations, DTO fields and length constraints with the implementation, prove every
+documented status, header and problem example with a named HTTP test against the running
+application, and fail when an HTTP test sees an undocumented status (`docs/testing.md`, API
+contract). Collection lint parses raw JSON bodies and JavaScript scripts; it does not claim
+runtime coverage.
