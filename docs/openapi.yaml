@@ -54,7 +54,9 @@ info:
     listed newest first (createdAt, then id, both descending); attempts and cycles by ascending
     number. A cursor is valid only for the project, the filters and the resource it was issued
     for: any other cursor, including a modified one, is refused with 400 and the detail Invalid
-    cursor. Only GET /v1/events/{eventId} returns event data, with Cache-Control: no-store; no
+    cursor. Every 200 of these read operations and of GET /v1/events/{eventId} is sent with
+    Cache-Control: no-store: it belongs to the project of the X-Api-Key while its URL does not, so
+    no cache may store it. Only GET /v1/events/{eventId} returns event data; no
     delivery response carries payload, signing secrets, lease or replay-key fields. A delivery or
     event of another project answers 404 exactly like an unknown ID. History lives as long as its
     event: once the retention job (disabled by default) has deleted an event after the event
@@ -232,6 +234,11 @@ paths:
       responses:
         '200':
           description: A page of the event's deliveries; an event without deliveries has an empty page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -819,6 +826,11 @@ paths:
       responses:
         '200':
           description: A page of deliveries; nextCursor is present while more match.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -851,6 +863,11 @@ paths:
       responses:
         '200':
           description: The delivery's current state; no payload, secret or lease field.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -892,6 +909,11 @@ paths:
       responses:
         '200':
           description: A page of attempts; a delivery not yet attempted has an empty page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -932,6 +954,11 @@ paths:
       responses:
         '200':
           description: A page of cycles.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:

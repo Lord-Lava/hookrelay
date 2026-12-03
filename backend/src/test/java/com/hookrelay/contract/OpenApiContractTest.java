@@ -389,21 +389,19 @@ class OpenApiContractTest {
                     .toList())
             .as(path)
             .containsExactlyInAnyOrderElementsOf(expected));
-    // Then: only the event carries data, with no-store; deliveries carry destinationUrl but no
-    // lease, replay or secret field
-    assertThat(
-            at(
-                    spec,
-                    "paths",
-                    "/v1/events/{eventId}",
-                    "get",
-                    "responses",
-                    "200",
-                    "headers",
-                    "Cache-Control",
-                    "schema")
-                .get("const"))
-        .isEqualTo("no-store");
+    // Then: every read 200 forbids caches to store it (CodeRabbit PR #35, M2): the response is
+    // project-specific, its URL is not
+    statuses
+        .keySet()
+        .forEach(path -> {
+          var cacheControl = at(spec, "paths", path, "get", "responses", "200", "headers");
+          assertThat(at(cacheControl, "Cache-Control").get("required")).as(path).isEqualTo(true);
+          assertThat(at(cacheControl, "Cache-Control", "schema").get("const"))
+              .as(path)
+              .isEqualTo("no-store");
+        });
+    // Then: only the event carries data; deliveries carry destinationUrl but no lease, replay or
+    // secret field
     assertThat(names(at(schemas, "Event", "properties"))).contains("data");
     for (String name :
         List.of(

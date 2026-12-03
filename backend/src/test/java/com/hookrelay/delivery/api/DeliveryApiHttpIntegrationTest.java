@@ -378,6 +378,40 @@ class DeliveryApiHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(response.body()).doesNotContain("fingerprint").doesNotContain("request_");
   }
 
+  // ==================== CACHING TESTS ====================
+
+  /**
+   * CodeRabbit PR #35 (architecture finding, M2): the read responses are project-specific while
+   * their URLs are not (the list URL is the same for every project), and {@code X-Api-Key} is not
+   * {@code Authorization}, so RFC 9111 would let a shared cache reuse one project's response for
+   * another key. Every read route therefore forbids storing it, as the event route already did.
+   */
+  @Test
+  void givenOwnedDeliveryAndEvent_whenReadingEveryReadRoute_thenEach200CarriesCacheControlNoStore()
+      throws Exception {
+    // Given: an event with one delivery that has one attempt
+    Tenant tenant = seedTenant();
+    Fanned fanned = fanOut(tenant, createEndpoint(tenant, URL));
+    deadLetter(tenant, fanned.delivery());
+
+    // When / Then: each route's 200 carries exactly no-store
+    for (String route :
+        List.of(
+            "/v1/deliveries",
+            "/v1/deliveries?status=DEAD_LETTERED",
+            "/v1/deliveries/" + fanned.delivery(),
+            "/v1/deliveries/" + fanned.delivery() + "/attempts",
+            "/v1/deliveries/" + fanned.delivery() + "/cycles",
+            "/v1/events/" + fanned.event(),
+            "/v1/events/" + fanned.event() + "/deliveries")) {
+      HttpResponse<String> response = get(tenant, route);
+      ok(response);
+      assertThat(response.headers().allValues("Cache-Control"))
+          .as(route)
+          .containsExactly("no-store");
+    }
+  }
+
   // ==================== TENANT ISOLATION TESTS ====================
 
   @Test
