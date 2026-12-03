@@ -142,9 +142,9 @@ the Prometheus and Alertmanager images for `promtool` and `amtool`.
   run only with `--profile observability`, publish loopback ports only, and hold no product data.
   No Gradle dependency, lockfile entry or verification-metadata entry changed.
 - They are not scanned by `scripts/scan-containers.sh`. Remediation step R8.2 decided: when an
-  image is deployed on a host (`deploy/compose.prod.yml`, R8.3), R8.3 scans it with the same script
-  and HIGH/CRITICAL threshold ([release-process.md](release-process.md#scan-scope)). Until then
-  they are not "verified clean".
+  image is deployed on a host, it is scanned with the same script and HIGH/CRITICAL threshold
+  ([release-process.md](release-process.md#scan-scope)). The beta topology of R8.3 does not deploy
+  them yet, so they are still not "verified clean".
 - Selection: the latest stable release of each on 2026-12-02 (Prometheus 3.17.0 was only a release
   candidate; Grafana 13.3.2 fixes two CVEs of 13.3.1). Grafana runs with plugin preinstallation,
   update checks, usage reporting, the news feed, sign-up and anonymous access disabled.
@@ -169,11 +169,10 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   user's uid, with a read-only root filesystem, all capabilities dropped and `no-new-privileges`;
   binding 443 is allowed by the network namespace's `net.ipv4.ip_unprivileged_port_start`. Never
   published; only the backend and Newman reach it inside the bridge.
-- Not scanned: `scripts/scan-containers.sh` scans the backend image and the Newman image CI builds
-  (below), not this pulled image, and a local Trivy run is not possible behind the corporate proxy.
-  Remediation step R8.2 decided not to scan the pulled CI test-harness image: it is never deployed,
-  runs only in the disposable Compose network with synthetic credentials and holds no product data
-  ([release-process.md](release-process.md#scan-scope)). The image is not "verified clean".
+- Scan: the same pinned image runs the staging receiver, so `scripts/scan-deploy-images.sh` scans it
+  on every `Verify` run with the HIGH/CRITICAL threshold (remediation step R8.3,
+  [release-process.md](release-process.md#scan-scope)). A local Trivy run is not possible behind the
+  corporate proxy.
 
 ### Newman: `postman/newman/Dockerfile` (Newman 6.2.3 on `node:26.13.0-alpine3.24`)
 
@@ -275,6 +274,47 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
 - Updates: digests and the lock file are refreshed by hand until remediation step R8.7 automates
   image and npm update pull requests; re-run `npm audit`, both collections and the image scan with
   every change.
+
+## Beta deployment images — 2026-12-04 (remediation step R8.3)
+
+`deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` deploy four third-party images,
+each pinned by tag and multi-platform index digest (`docs/stack-versions.md`, "Beta deployment
+images"; `scripts/check-image-pins.py` and `scripts/check-stack-versions.py` enforce them). No Gradle
+dependency, lockfile entry or verification-metadata entry changed. Every one is scanned on every
+`Verify` run by `scripts/scan-deploy-images.sh` with the backend's HIGH/CRITICAL threshold; that scan
+could not run locally (Trivy cannot download its databases behind the development proxy), so the
+images are not yet "verified clean" until the first CI run.
+
+### Caddy: `caddy:2.11.9-alpine` (new)
+
+- Identity: the Docker Official Image `caddy` (docker-library, maintained with the Caddy project),
+  <https://hub.docker.com/_/caddy>; source <https://github.com/caddyserver/caddy>. The `-alpine`
+  index is the Linux-only variant (Alpine 3.24 base) of the same build as `caddy:2.11.9`.
+- Maintenance and advisories: active project with a published security policy and GitHub security
+  advisories. 2.11.9 (2026-11-05) is the latest stable release; every advisory published for Caddy
+  up to 2026-12-04 is fixed in 2.11.8 or earlier (checked with
+  `gh api repos/caddyserver/caddy/security-advisories`), and 2.11.9 adds the FastCGI,
+  `client_auth` and go-jose fixes of its release notes. HookRelay uses neither FastCGI nor
+  `file_server` nor `client_auth`.
+- Licence: Apache-2.0.
+- Footprint: one static Go binary on Alpine; the image's binary carries only the permitted
+  `cap_net_bind_service` file capability, which HookRelay does not use (non-root, no capability, the
+  namespaced unprivileged-port sysctl). No plugin or module beyond the standard build.
+- Use: the public edge and the staging receiver's edge; admin API off, configuration persistence
+  off, read-only root filesystem.
+
+### PostgreSQL `postgres:18.7-alpine` and RabbitMQ `rabbitmq:4.4.1-management` (now deployed)
+
+The same Docker Official Images as the local stack and the Testcontainers harness (versions in the
+baseline table), now deployed on the beta host. PostgreSQL is under the PostgreSQL License and
+RabbitMQ under MPL-2.0. Both start as their images' own unprivileged users; PostgreSQL's
+application role and RabbitMQ's application user are least-privilege (ADR-024).
+
+### Python `python:3.13.18-alpine` (now deployed on the staging host)
+
+Admitted by remediation step R7.3 as a CI test-harness image (section above). The staging receiver
+now runs it on a public host as the R9.2 game-day destination, so it is scanned like the other
+deployed images; `deploy/egress/verify-egress.sh` uses it for its probe container.
 
 ## Release tooling — 2026-12-03 (remediation step R8.2)
 

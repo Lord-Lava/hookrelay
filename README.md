@@ -69,7 +69,7 @@ its own run.
 | Capacity targets (outbox drain, dispatch throughput and isolation) | Measured on the reference runner, approved targets met | nightly run 46956926980; [`docs/capacity/README.md`](docs/capacity/README.md) |
 | Configuration reference, fail-closed `prod` profile | Implemented on `remediation/phase8` (R8.1); local `check` only | `ProductionConfigurationGuardTest`, `ProdProfileStartupIntegrationTest`, `TomcatHardeningIntegrationTest`, `scripts/check-config-hygiene.py`; [`docs/configuration.md`](docs/configuration.md) |
 | Release pipeline with digest-pinned images, HEALTHCHECK, Trivy gate, signed image and attached SBOM | Implemented on `remediation/phase8` (R8.2); the release workflow has not run on GitHub yet | `.github/workflows/release.yml`, `scripts/check-image-pins.py`, the compose smoke's `image-contract` and `container-healthy` assertions; [`docs/release-process.md`](docs/release-process.md) |
-| Beta deployment (hardened Compose, Caddy TLS, egress policy) | Not implemented | pending step R8.3; ADR-024 |
+| Beta deployment (hardened Compose, Caddy TLS, egress policy) | Implemented on `remediation/phase8` (R8.3); verified locally, not yet on a beta host | `scripts/verify-compose-prod.py` (static and `--live`), `deploy/egress/verify-egress.sh`; [`deploy/README.md`](deploy/README.md), ADR-024 |
 | Secret injection and rotation runbooks; KMS | Not implemented; KMS deferred | pending step R8.4; ADR-025 |
 | Backups and restore drill | Not implemented | pending step R8.5 |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
@@ -343,7 +343,7 @@ Operator documentation:
 | Metrics catalogue, health probes, logs, dashboards, alerts | [`docs/observability.md`](docs/observability.md) | available |
 | Runbooks | [`docs/runbooks/README.md`](docs/runbooks/README.md) | index and stubs; completed by step R8.6 |
 | Deployment and rollback of migrations | [`docs/runbooks/deploy-rollback-rollforward.md`](docs/runbooks/deploy-rollback-rollforward.md), migration headers, ADR-027 | V13 to V16 rules; the rest pending step R8.6 |
-| Beta host deployment | `deploy/` (R8.3) | pending step R8.3; planned: one Ubuntu VM on Azure with Docker Compose, PostgreSQL and RabbitMQ as containers (maintainer decision 2026-12-03) |
+| Beta host deployment | [`deploy/README.md`](deploy/README.md) (R8.3) | available; the Azure host setup (one Ubuntu VM, maintainer decision 2026-12-03) is pending step R8.3a |
 | Backups and restore | R8.5 | pending step R8.5; planned: backups to Azure Blob storage |
 | Capacity | [`docs/capacity/README.md`](docs/capacity/README.md) | available |
 
@@ -386,8 +386,8 @@ space with its free and total bytes, SSL), every metric of the instance (no tena
 payloads or secrets, by the tag policy of ADR-022) and the build version. Every container or host
 that can reach the port can read all of it, so it must stay on a private network: never publish
 it (`ports:`, a load-balancer listener, a port forward), and restrict it with a firewall or
-security group to the probe and scrape sources (step R8.3 adds the network policy of shared
-hosts). It serves no tenant API: every `/v1/...` path answers `404` there.
+security group to the probe and scrape sources. On the beta host only Caddy's readiness probe
+reaches it, over the internal edge network ([`deploy/README.md`](deploy/README.md)). It serves no tenant API: every `/v1/...` path answers `404` there.
 
 Upgrading to Phase 6 (remediation step R6.1) or later moves the probes off the API port: 8080
 answers `401` for every `/actuator/...` path, so a probe left on 8080 fails once the instance runs
@@ -631,13 +631,15 @@ Risks accepted for the beta, with the decision that accepts them:
 
 - **Edge rate limiting.** The application limits authenticated requests per project; per-IP
   limiting of unauthenticated traffic is a deployment control (WAF or CDN in front of the host;
-  ADR-011, ADR-016, ruling X-19), pending step R8.3.
+  ADR-011, ADR-016, ruling X-19). The deployment supports it (`deploy/README.md`, "Edge rate
+  limiting"); the provider is an open maintainer decision, and the beta takes no customer traffic
+  before it is made.
 - **KMS deferral.** The signing master key is injected, not held in a KMS (ADR-025, decision
   D-13); secret injection and rotation runbooks are pending step R8.4. After a master-key
   compromise, rotating the master key does not end the exposure: every endpoint signing secret
   whose ciphertext was readable must be rotated too (ADR-025, Consequences).
-- **Management port without authentication.** Port 9090 relies on the network boundary (ADR-022);
-  the deployment's network policy is pending step R8.3.
+- **Management port without authentication.** Port 9090 relies on the network boundary (ADR-022):
+  in the beta topology it is never published and only Caddy's readiness probe reaches it (ADR-024).
 - **Per-instance project limits.** Per-project dispatch limits are approximate per instance (audit
   M-30, ADR-017); per-endpoint concurrency is exact fleet-wide.
 - **No Spring Security.** Admission is servlet filters until dashboard users exist (D-07, ADR-016).

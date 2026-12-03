@@ -1,0 +1,224 @@
+# Beta deployment
+
+Remediation step R8.3 (decision D-13, rulings X-07, X-19 and X-20, [ADR-024](../docs/architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred)).
+This directory is the private-beta deployment unit: one hardened Linux host running Docker Compose,
+with Caddy terminating TLS, the application, PostgreSQL and RabbitMQ on internal networks, a host
+nftables policy for egress and input, and file-based secrets. The local development stack is the
+root `docker-compose.yml`; never use it on a shared host. The provider-specific host setup (one
+Azure VM) is remediation step R8.3a; everything here is provider-neutral.
+
+**Status (2026-12-04):** verified in CI-equivalent runs on a developer machine, not yet on a beta
+host. See [What is verified](#what-is-verified) before the first deployment.
+
+## Contents
+
+| Path | Purpose |
+|---|---|
+| `compose.prod.yml` | the production topology (services, networks, addresses, secrets, limits) |
+| `.env.prod.example` | deployment variables, placeholders only; copied to `.env.prod` on the host |
+| `caddy/Caddyfile`, `caddy/hookrelay-site.caddy` | the public edge: ACME TLS, security headers, body cap, slow-client timeouts, Actuator 404, forwarded-header hygiene, readiness-based routing |
+| `postgres/initdb/10-application-role.sh` | creates the non-superuser application role on a new data directory |
+| `rabbitmq/20-hookrelay-application-user.conf` | the broker's application user: no management tag, permissions on `hookrelay.*` only |
+| `egress/hookrelay-egress.nft` | the host firewall (`table inet hookrelay_egress`) |
+| `egress/load-egress-policy.sh`, `egress/egress.conf.example` | loads the firewall with the host's SSH allowlist (and optional edge ranges) in one transaction |
+| `egress/hookrelay-egress.service`, `egress/docker-requires-egress.conf` | systemd unit, and a Docker drop-in that refuses to start Docker without the firewall |
+| `egress/verify-egress.sh` | proves the firewall at runtime on the host |
+| `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release |
+| `compose.smoke.yml`, `caddy/Caddyfile.smoke` | CI only: loopback port and Caddy's internal CA instead of ACME |
+| `staging-receiver/` | the publicly trusted HTTPS webhook receiver for staging and the R9.2 game day ([README](staging-receiver/README.md)) |
+| `alerts/`, `observability/` | alert rules and dashboards (remediation step R6.3); not part of the beta topology yet |
+
+## Topology
+
+| Network | Kind | Subnet, bridge | Members |
+|---|---|---|---|
+| `ingress` | bridge | `172.27.0.0/24`, `hr-ingress` | Caddy `.10`; the only published ports: 80/tcp, 443/tcp, 443/udp |
+| `edge` | internal | `172.30.0.0/24`, `hr-edge` | Caddy `.10` to backend `.20`: API 8080, readiness on 9090 |
+| `data` | internal | `172.29.0.0/24`, `hr-data` | PostgreSQL `.10`, RabbitMQ `.11`, backend `.20` |
+| `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks |
+
+- Nothing but Caddy publishes a port. The backend's management port 9090 (health, Prometheus, info;
+  no authentication, ADR-022) is reachable only from Caddy over `edge` (readiness probe) and from
+  inside the backend container. PostgreSQL 5432 and RabbitMQ 5672/15672 are on `data` only.
+- Every container runs with a read-only root filesystem, no Linux capability, `no-new-privileges`,
+  a memory and process limit, bounded `json-file` logs and a restart policy, as a non-root user:
+  backend `10001` (the image), Caddy `10002` (binding 80/443 through the namespaced sysctl
+  `net.ipv4.ip_unprivileged_port_start`), PostgreSQL `70` and RabbitMQ `999` (the images' own users,
+  so their entrypoints need no capability).
+- The backend runs the `prod` profile (`docs/configuration.md`); its production configuration guard
+  refuses unsafe settings before it touches the database. `stop_grace_period` is 30 s, above the
+  20 s shutdown phase.
+- PostgreSQL logs slow statements (1 s) and lock waits without bound parameter values. The
+  application connects as `hookrelay`, a non-superuser that owns the `hookrelay` database and runs
+  the Flyway migrations; the superuser `postgres` is for operators only. RabbitMQ creates only the
+  application user `hookrelay` (no guest, no management tag, permissions on `^hookrelay\.`).
+- Caddy (2.11.9, digest-pinned) obtains a Let's Encrypt certificate for `HOOKRELAY_PUBLIC_HOST`,
+  sends HSTS, `nosniff` and `no-referrer`, removes `Server` and `Via`, caps request bodies at 1 MB,
+  applies slow-client timeouts (headers 5 s, body 10 s, idle 2 min) and a 16 KB header cap, answers
+  404 for `/actuator` and `/actuator/*`, and proxies only to `backend:8080`. It replaces
+  `X-Forwarded-For`, `-Proto` and `-Host` and deletes every other forwarded header a client could
+  send (`X-Forwarded-Prefix`, `-Port`, `-Ssl`, `Forwarded`, `X-Real-IP`), because the `prod` profile
+  trusts forwarded headers. It routes only to a ready backend (readiness on 9090, every 5 s). Its
+  access log deletes `X-Api-Key`, `Authorization`, `Proxy-Authorization` and cookies. Its admin API
+  is off: a configuration change is a container restart.
+
+### Host firewall
+
+`egress/hookrelay-egress.nft` (table `inet hookrelay_egress`) keys on the bridge names, subnets and
+addresses above; change both together (`scripts/verify-compose-prod.py` checks they agree).
+
+| From | Allowed | Everything else |
+|---|---|---|
+| `hr-egress` (backend) | replies; TCP 443 to public addresses | dropped and counted: special-purpose IPv4 ranges (private, loopback, link-local and the 169.254.169.254 metadata service, CGNAT, documentation, multicast, reserved), the Azure platform address 168.63.129.16, other ports, all IPv6 |
+| `hr-data` | backend to PostgreSQL 5432 and AMQP 5672; replies | dropped: PostgreSQL and RabbitMQ open nothing; the backend reaches nothing else (15672 included) |
+| `hr-edge` | Caddy to backend 8080 and 9090; replies | dropped |
+| `hr-ingress` (Caddy) | replies; TCP 80 and 443 to public addresses (ACME) | dropped |
+| host input | loopback, replies, essential ICMP/ICMPv6, DHCP replies, SSH from `HOOKRELAY_SSH_ALLOW_V4/_V6`, 80 and 443 | dropped and counted |
+
+- SSRF is enforced twice: the application validates and pins every destination (public address,
+  HTTPS on 443, ADR-026), and the host drops anything else independently of the JVM (G13).
+- Name resolution needs no forwarded DNS: Docker's embedded resolver queries the host's own
+  resolvers from the host's namespace. Only a Docker `dns` override is queried from the container,
+  and then its servers must be named in `HOOKRELAY_DNS_RESOLVERS_V4` (the loader refuses to start
+  otherwise). Verified with Docker Engine 29.10.1.
+- The data and edge rules need bridged traffic to pass the IP hooks; the loader loads
+  `br_netfilter` and sets `net.bridge.bridge-nf-call-iptables=1`.
+- IPv6-only webhook destinations are unreachable in the beta (the egress network has no IPv6); they
+  fail as connection errors and retry like any transport failure. Extend the IPv6 rules
+  (`bogons_v6` is ready) before enabling IPv6 on `egress`.
+- The forward chain runs at priority -10, before Docker's chains: its drops are final, its accepts
+  leave Docker's own rules in force. Docker must use its default firewall backend (iptables through
+  `iptables-nft` on Ubuntu 24.04; `docker info` prints it as `Firewall Backend`).
+- The systemd unit loads the policy before the network comes up and before Docker; the drop-in makes
+  Docker refuse to start while the table is missing. `systemctl stop hookrelay-egress` removes the
+  policy (Docker keeps running): in production that is a security incident to record.
+
+## Host prerequisites
+
+- Ubuntu 24.04 LTS with unattended security upgrades, SSH key authentication only, and a cloud
+  firewall that admits 22/tcp from the operator addresses only and 80/tcp, 443/tcp and 443/udp.
+- Docker Engine 28 or later and the Compose plugin 2.33 or later (`gw_priority`); verified with
+  Engine 29.9.3 and 29.10.1 and Compose 5.7 and 5.8. Record the installed versions in the deployment
+  log. Membership of the `docker` group is equivalent to root.
+- `nftables` (Ubuntu 24.04 ships 1.0.9, which parses the policy), `python3`, `curl`, `flock`.
+- A public DNS name for the API (`HOOKRELAY_PUBLIC_HOST`) whose A record points at the host.
+
+## Provisioning order
+
+Run everything as root. Firewall first, then secrets, deploy, verify the firewall, backups.
+
+1. **Release checkout.** Check out the release tag in `/opt/hookrelay` (root-owned) and verify it:
+   `git -C /opt/hookrelay fetch --tags && git -C /opt/hookrelay checkout vX.Y.Z`.
+2. **Host firewall.**
+
+   ```bash
+   install -d -m 0755 /etc/hookrelay
+   install -m 0644 /opt/hookrelay/deploy/egress/egress.conf.example /etc/hookrelay/egress.conf
+   editor /etc/hookrelay/egress.conf            # the operator SSH addresses (keep the cloud rule in step)
+   /opt/hookrelay/deploy/egress/load-egress-policy.sh --check
+   install -m 0644 /opt/hookrelay/deploy/egress/hookrelay-egress.service /etc/systemd/system/
+   install -D -m 0644 /opt/hookrelay/deploy/egress/docker-requires-egress.conf \
+     /etc/systemd/system/docker.service.d/hookrelay-egress.conf
+   systemctl daemon-reload && systemctl enable --now hookrelay-egress.service
+   nft list table inet hookrelay_egress >/dev/null && echo loaded
+   ```
+
+   Keep an open SSH session while loading it the first time: the input chain admits new SSH
+   connections only from the allowlist.
+3. **Secrets.** Until remediation step R8.4 adds rendering from the secret store, create them by
+   hand; nothing is echoed or stored in the shell history:
+
+   ```bash
+   install -d -m 0700 -o root -g root /etc/hookrelay/secrets && cd /etc/hookrelay/secrets
+   umask 0077
+   openssl rand -base64 32 | tr -d '\n' > hookrelay.signing.encryption-key
+   for name in spring.datasource.password spring.rabbitmq.password postgres-superuser-password; do
+     openssl rand -hex 32 | tr -d '\n' > "$name"
+   done
+   printf 'default_pass = %s\n' "$(cat spring.rabbitmq.password)" > rabbitmq-application-password.conf
+   chmod 0444 ./*
+   ```
+
+   The files are bind-mounted read-only into containers that run as different non-root users, and
+   Compose ignores `uid`, `gid` and `mode` for file secrets, so each file is mode 0444; the 0700 root
+   directory keeps every other host user out. The backend reads `/run/secrets/<property name>`
+   through the `prod` profile's configuration tree. PostgreSQL and RabbitMQ read their passwords only
+   when they initialise an empty volume; to change one later, change it in the database or broker
+   and in the file together (rotation runbooks: step R8.4). Keep the files out of backups that
+   outlive the signing-key retention (ADR-010).
+4. **Environment.** `install -m 0600 /opt/hookrelay/deploy/.env.prod.example /opt/hookrelay/deploy/.env.prod`,
+   then set every value: the release digest from `image-digest.txt`, the public host name, the ACME
+   contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and
+   `RETENTION_ENABLED=false` until backups exist.
+5. **Deploy.** `/opt/hookrelay/deploy/bin/deploy.sh` checks the environment file, the secrets (modes,
+   key length, password strength, the broker file matching its password) and the firewall, refuses
+   placeholders and unpinned images, verifies the signature when `HOOKRELAY_REQUIRE_SIGNATURE=true`,
+   pulls by digest, starts with `up --wait`, imports the broker policies
+   (`rabbitmqctl import_definitions`), checks `https://<host>/v1/endpoints` for 401 with HSTS under
+   the publicly trusted certificate and `/actuator/health` for 404, and records the release in
+   `deploy/.last-good`. `deploy.sh --check` runs the checks only.
+6. **First API key.** There is no key-management API yet: insert the organization, project and the
+   SHA-256 of a generated key `hr_live_<4-16 letters or digits>_<secret>` as the superuser
+   (`docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml exec postgres psql -U postgres -d hookrelay`),
+   and hand the raw key to the customer once.
+7. **Verify the firewall.** `/opt/hookrelay/deploy/egress/verify-egress.sh` (expected output below).
+8. **Backups** (remediation step R8.5) before `RETENTION_ENABLED=true` and before customer data.
+
+## Operating
+
+- Logs: `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml logs <service>`
+  (ECS JSON for the backend, rotated at 5 x 50 MB per container).
+- Broker: `... exec rabbitmq rabbitmqctl <command>` (authenticated by the Erlang cookie). The
+  management UI is never published; for a one-off look, tunnel through SSH to a temporary container
+  on the data network, and remember the firewall drops new connections on `hr-data` that are not
+  the backend's own.
+- Management port: `... exec backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET /actuator/health/readiness HTTP/1.0\r\n\r\n" >&3; cat <&3'`.
+- Observability (Prometheus, Alertmanager, Grafana of remediation step R6.3) is not part of the beta
+  topology yet. When added, it attaches to an internal network, publishes no port, and needs a rule
+  in `from_data` or `from_edge` for its scrape of 9090 and 15692.
+- Rollback: `HOOKRELAY_IMAGE=$(cat deploy/.last-good.previous) deploy/bin/deploy.sh` (never move a
+  tag; schema compatibility rules: `docs/runbooks/deploy-rollback-rollforward.md`).
+
+## Edge rate limiting (decision D-07, ruling X-19)
+
+Unauthenticated per-IP rate limiting is an edge control the application does not provide (ADR-011,
+ADR-016). The beta must not take customer traffic without one of:
+
+- **A (default, ruling X-19): a WAF/CDN in front of the host** with per-IP rate limits, and the host
+  admitting 80/443 only from the provider's published ranges: in the cloud firewall, and in the host
+  policy by setting `HOOKRELAY_EDGE_SOURCES_V4` (the loader then admits new connections to Caddy
+  only from those ranges). Caddy's `trusted_proxies` then names the same ranges, so the logged
+  client address is the real one.
+- **B: Caddy built with `github.com/mholt/caddy-ratelimit`** through a pinned `xcaddy` build stage,
+  with a dependency admission record (identity, maintenance, licence, advisories; R8.7 procedure)
+  and an image of our own instead of the official one.
+
+**Status: open maintainer decision** (which provider for A, or B). Option A is the documented
+default; it is not configured, because the provider is not chosen.
+
+## What is verified
+
+| Check | Where | Result (2026-12-04) |
+|---|---|---|
+| `python3 scripts/verify-compose-prod.py` (14 static rules) | CI step and locally | passed |
+| `python3 scripts/verify-compose-prod.py --live --image <image>` (12 runtime assertions) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed |
+| `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed |
+| `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running | every expectation met; not yet on a beta host |
+| `bin/deploy.sh --check` positive and negative cases | locally in the same Docker-in-Docker host | as expected; a full `deploy.sh` run needs a published release and public DNS |
+| Staging receiver end to end with a publicly trusted certificate | staging host | not run (no staging host or DNS yet; mandatory in R9.2) |
+
+`verify-egress.sh` prints one line per expectation and ends with `verify-egress: every expectation
+met`: the metadata service, a private address, the data network, the platform address, port 80 and
+a direct DNS query are blocked (no answer), name resolution and `https://1.1.1.1/` work, the denial
+counters grow, and the backend reaches PostgreSQL and AMQP but not 15672. Run it at provisioning,
+after every firewall change and in the R9.2 game day.
+
+## Environments
+
+| Environment | Deployment unit | Notes |
+|---|---|---|
+| Local | root `docker-compose.yml` | loopback ports, `local` profile, development credentials |
+| Internal test | `verify-compose.py` and `verify-compose-prod.py --live` in CI | disposable projects, generated secrets, no ACME, no host firewall |
+| Private beta | this directory on one host | firewall unit, file secrets, ACME, edge rate limiting (open decision), backups (R8.5) |
+| Paid production | this directory without the `postgres` and `rabbitmq` services | managed PostgreSQL (`sslmode=verify-full`) and broker (AMQPS) with egress rules for their addresses, two or more backend instances behind Caddy (needs R3.2 fairness, measured in R5.4), `HOOKRELAY_REQUIRE_SIGNATURE=true` |
+| Business-critical | multi-host or Kubernetes per ADR-024's revisit triggers | cross-region replica (R8.5) |

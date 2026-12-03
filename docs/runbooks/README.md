@@ -112,10 +112,11 @@ by the `severity` label and adds inhibition rules that reference the alert names
 
 "Immediate" rules have no `for` clause: they fire on the first evaluation whose expression holds.
 A readiness probe answering 503 has no alert of its own and is covered by
-[database-outage.md](database-outage.md). Today nothing takes an unready backend out of service:
-the Compose `backend` service has no healthcheck and the image no `HEALTHCHECK`, so the consumers
-of readiness are the Compose smoke (`scripts/verify-compose.py`) and the operator. A load balancer
-or Caddy (R8.3) that stops routing to an instance answering 503 is future behaviour.
+[database-outage.md](database-outage.md). On the beta host Caddy routes only to a backend whose
+readiness answers 200 (an active check every 5 s on port 9090 over the internal edge network;
+[deploy/README.md](../../deploy/README.md), remediation step R8.3); the image's `HEALTHCHECK` probes
+liveness, not readiness (R8.2). In the local stack the consumers of readiness are the Compose smoke
+(`scripts/verify-compose.py`) and the operator.
 
 ## Conventions
 

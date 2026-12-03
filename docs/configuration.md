@@ -10,14 +10,16 @@ environment variable (the explicit `${NAME:default}` placeholder where `applicat
 otherwise Spring Boot's relaxed name: dots become underscores, dashes are removed, upper case, for
 example `HOOKRELAY_OUTBOX_POLLINTERVAL`), a command-line argument, or, under the `prod` profile, a
 file under `/run/secrets/` whose name is the property name (configuration tree import; the secret
-wiring is remediation step R8.3, the binding tests R8.4). Every record-backed `hookrelay.*` block
+wiring of the beta deployment is remediation step R8.3, `deploy/compose.prod.yml`; the binding tests
+are R8.4). Every record-backed `hookrelay.*` block
 validates its values when the application starts. These blocks also refuse unknown keys, so a
 misspelt key fails startup: `hookrelay.outbox`, `hookrelay.retention`, `hookrelay.endpoints`,
 `hookrelay.replay`, `hookrelay.metrics.sampler`, `hookrelay.delivery.dispatcher`,
 `hookrelay.delivery.retry` and `hookrelay.http.tomcat`.
 
-The local-only variable file is [`.env.example`](../.env.example). The deployment counterpart,
-`deploy/.env.prod.example`, is added by remediation step R8.3.
+The local-only variable file is [`.env.example`](../.env.example). The deployment counterpart is
+[`deploy/.env.prod.example`](../deploy/.env.prod.example) (remediation step R8.3, section
+[Beta deployment variables](#beta-deployment-variables) below).
 
 ## Profiles
 
@@ -138,13 +140,13 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 | Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
 |---|---|---|---|---|---|---|---|---|---|
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/hookrelay` | Compose service `postgres` | per-test database (Testcontainers) | container on the internal network, plaintext (accepted risk below) | managed PostgreSQL with `sslmode=verify-full` | as paid production | internal | pre-remediation; R8.3 |
-| `spring.datasource.username` | `SPRING_DATASOURCE_USERNAME` | `hookrelay` | = | Testcontainers user | least-privilege application role (R8.3) | as beta | as beta | internal | pre-remediation; R8.3 |
+| `spring.datasource.username` | `SPRING_DATASOURCE_USERNAME` | `hookrelay` | = | Testcontainers user | `hookrelay`, a non-superuser role that owns the database and runs the migrations (`deploy/postgres/initdb/10-application-role.sh`) | as beta, managed database role | as beta | internal | pre-remediation; R8.3 |
 | `spring.datasource.hikari.maximum-pool-size` | `DB_POOL_MAX_SIZE` | `24` | = | `19` (`application-test.yml`) | = (startup fails below the connection budget) | =, re-measured with the R5.4 bench | =, re-measured | internal | R3.4 |
 | `spring.datasource.hikari.minimum-idle` | `DB_POOL_MIN_IDLE` | `2` | = | `1` | = | = | = | internal | R3.4 |
 | `spring.datasource.hikari.connection-timeout` | `DB_CONNECTION_TIMEOUT_MS` | `2000` (ms) | = | = | = | = | = | internal | R3.4 |
 | `spring.rabbitmq.host` | `SPRING_RABBITMQ_HOST` | `localhost` | Compose service `rabbitmq` | Testcontainers broker | container on the internal network, plaintext (accepted risk below) | managed broker over AMQPS (`spring.rabbitmq.ssl.enabled=true`) | as paid production | internal | pre-remediation; R8.3 |
 | `spring.rabbitmq.port` | `SPRING_RABBITMQ_PORT` | `5672` | = | Testcontainers port | = | `5671` (AMQPS) | `5671` (AMQPS) | internal | pre-remediation; R8.3 |
-| `spring.rabbitmq.username` | `SPRING_RABBITMQ_USERNAME` | `hookrelay` | = | Testcontainers admin, or a generated per-test user | least-privilege application user (R8.3) | as beta | as beta | internal | pre-remediation; R8.3 |
+| `spring.rabbitmq.username` | `SPRING_RABBITMQ_USERNAME` | `hookrelay` | = | Testcontainers admin, or a generated per-test user | `hookrelay`, the only broker user: no management tag, permissions on `^hookrelay\.` (`deploy/rabbitmq/20-hookrelay-application-user.conf`) | as beta | as beta | internal | pre-remediation; R8.3 |
 
 ### HTTP server and Tomcat
 
@@ -174,7 +176,7 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 | Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
 |---|---|---|---|---|---|---|---|---|---|
 | `management.server.port` | `MANAGEMENT_SERVER_PORT` | `9090` | = (not published by Compose) | =, or random | =; set and different from `server.port` (CFG-05) | = (CFG-05) | = (CFG-05) | internal | R6.1, R8.1 (guard) |
-| `management.server.address` | `MANAGEMENT_SERVER_ADDRESS` | `127.0.0.1`; the image sets `0.0.0.0` | `0.0.0.0` on the Compose network | = | private network only; network policy is the access control (R8.3) | = (R8.3) | = (R8.3) | internal | R6.1, R8.3 |
+| `management.server.address` | `MANAGEMENT_SERVER_ADDRESS` | `127.0.0.1`; the image sets `0.0.0.0` | `0.0.0.0` on the Compose network | = | `0.0.0.0` (image); never published, reachable only from Caddy's readiness probe on the internal edge network (host policy, ADR-024) | = (network policy) | = (network policy) | internal | R6.1, R8.3 |
 | `management.endpoints.web.exposure.include` | `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE` | `health,prometheus,info` | = | = | a subset of `health`, `prometheus`, `info` (CFG-05) | = (CFG-05) | = (CFG-05) | internal | R6.1, R8.1 (guard) |
 | `management.endpoint.health.show-details` | `MANAGEMENT_ENDPOINT_HEALTH_SHOWDETAILS` | `always`; `never` under `prod` | `always` (ruling X-17) | `always` | `never` (CFG-11; `when_authorized` also allowed) | `never` (CFG-11) | `never` (CFG-11) | internal | R6.1, R8.1 |
 | `management.endpoint.health.group.readiness.show-details` | `MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_SHOWDETAILS` | `always`; `never` under `prod` | `always` | `always` | `never` (CFG-11, every health group) | `never` (CFG-11) | `never` (CFG-11) | internal | R6.2, R8.1 |
@@ -281,6 +283,33 @@ local-only (see [`.env.example`](../.env.example)).
 | `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS` | `hookrelay`, `local_only_change_me` | the `rabbitmq` container, the definitions import and the backend | password secret |
 | `HOOKRELAY_DEV_API_KEY` | `hr_live_localdev_development_only_change_me` | the `local` profile seed | secret |
 | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | `admin`, `local_only_change_me` | the observability profile's Grafana | password secret |
+
+## Beta deployment variables
+
+[`deploy/.env.prod.example`](../deploy/.env.prod.example) lists the variables of
+`deploy/compose.prod.yml` (remediation step R8.3, [`deploy/README.md`](../deploy/README.md)). On the
+host they live in `deploy/.env.prod` (root-owned, 0600, git-ignored); `deploy/bin/deploy.sh` refuses
+placeholders and unpinned images. None is secret: passwords and keys are files.
+
+| Variable | Used by | Value | Required |
+|---|---|---|---|
+| `HOOKRELAY_IMAGE` | backend image | release reference by digest (`image-digest.txt`), checked with `scripts/check-image-pins.py --reference` | yes |
+| `HOOKRELAY_PUBLIC_HOST` | Caddy site address, ACME certificate | the API's public DNS name | yes |
+| `ACME_EMAIL` | Caddy ACME account | operations contact address | yes |
+| `HOOKRELAY_SECRETS_DIR` | every Compose secret | root-owned 0700 directory of the secret files below | yes |
+| `SIGNING_KEY_VERSION`, `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`, `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED`, `RETENTION_ENABLED`, `HOOKRELAY_ENVIRONMENT`, `DB_POOL_MAX_SIZE` | backend | as in the key tables above; the switches must be `true` or `false` | yes, except `FANOUT_ROLLOUT_REVIEWED` and `FANOUT_ACCEPT_EVENTS_FROM` (needed when fan-out is on) and `DB_POOL_MAX_SIZE` (default 24) |
+| `HOOKRELAY_INSTANCE_ID` | backend `hookrelay.delivery.dispatcher.instance-id` | stable lease-owner name, default `beta-1` | no |
+
+Secret files in `HOOKRELAY_SECRETS_DIR` (each root-owned, mode 0444; generation commands in
+`deploy/README.md`):
+
+| File | Read by | Content |
+|---|---|---|
+| `hookrelay.signing.encryption-key` | backend, as `hookrelay.signing.encryption-key` | standard base64 of 32 random bytes |
+| `spring.datasource.password` | backend, as `spring.datasource.password`; PostgreSQL's init script for the application role | at least 32 letters or digits |
+| `spring.rabbitmq.password` | backend, as `spring.rabbitmq.password` | at least 32 letters or digits |
+| `postgres-superuser-password` | PostgreSQL (`POSTGRES_PASSWORD_FILE`) for the operator superuser | at least 32 letters or digits, different from the application's |
+| `rabbitmq-application-password.conf` | RabbitMQ `conf.d` | the line `default_pass = <spring.rabbitmq.password>` |
 
 ## Metric names in `application.yml`
 

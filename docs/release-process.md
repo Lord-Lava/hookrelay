@@ -153,20 +153,22 @@ cosign verify-attestation --type cyclonedx \
 - **Gated**: the backend image, on every `Verify` run and again in `Release` before publication
   (HIGH/CRITICAL, scanner errors fail; a database that cannot be downloaded is "not verified", not
   clean). The repository's tracked files are scanned for secrets in the same script.
-- **Images HookRelay deploys but does not build** (PostgreSQL, RabbitMQ, Caddy and the observability
-  images, once `deploy/compose.prod.yml` exists): remediation step R8.3 scans each of them with the
-  same script and threshold (`HOOKRELAY_IMAGE=<reference> scripts/scan-containers.sh`). Their fixes
-  come from upstream, so an unfixable finding needs a time-boxed exception that names the CVE,
-  component and version, the reason it is not exploitable or not yet fixable, the owner and the
-  expiry date (AGENTS.md section 4.5).
+- **Images HookRelay deploys but does not build**: every digest-pinned image of
+  `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` (Caddy, PostgreSQL, RabbitMQ,
+  and the staging receiver's `python:3.13.18-alpine`), scanned on every `Verify` run by
+  `scripts/scan-deploy-images.sh` (remediation step R8.3), which runs this script with the same
+  threshold for each (`HOOKRELAY_IMAGE=<reference> HOOKRELAY_SCAN_REPORT_NAME=deploy-<image>`; reports
+  `trivy-deploy-<image>.json`). Their fixes come from upstream, so an unfixable finding needs a
+  time-boxed exception that names the CVE, component and version, the reason it is not exploitable
+  or not yet fixable, the owner and the expiry date (AGENTS.md section 4.5). The observability
+  images are not part of the beta topology yet and are not scanned.
 - **CI test-tool image, gated in `Verify`**: the Newman image built from `postman/newman/Dockerfile`
   (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and the reviewed, expiring ignore
   file `postman/newman/trivyignore.yaml`
   (`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`; record in
-  [dependency-review.md](dependency-review.md)). It is never deployed or released.
-- **Not scanned**: the pulled CI test-harness image `python:3.13.18-alpine` of the smoke receiver.
-  It is never deployed, runs only in the disposable Compose network with synthetic credentials and
-  holds no product data. It is not "verified clean".
+  [dependency-review.md](dependency-review.md)). It is never deployed or released. The smoke
+  receiver's `python:3.13.18-alpine` is scanned as a deploy image (the staging receiver uses the
+  same pinned image).
 
 ## Not verified yet
 

@@ -3164,30 +3164,118 @@ Postman collections read deliveries, attempts, cycles and events through this AP
 
 ## ADR-024: Beta deployment topology — hardened single-host Compose, Kubernetes deferred
 
-**Status.** Decided (plan D-13); implementation pending step R8.3. Number pre-assigned by ruling
-X-15. Remediation step R7.4 recorded this entry because the number was still absent; R8.3 writes
-the full record under this number and replaces this status.
+**Status.** Accepted (plan decision D-13, rulings X-07, X-19 and X-20). Implemented by remediation
+step R8.3 (2026-12-04) in `deploy/`; recorded first by R7.4 as pending, completed here in place.
+Number pre-assigned by ruling X-15.
 
 **Context.** The private beta needs a deployment unit. `docker-compose.yml` is local only: it
-publishes every port on loopback, uses development credentials and the `local` profile. The
-audit (sections F and H) lists the missing deployment controls: TLS termination, private
-networks, an egress policy that blocks private and metadata destinations from the application,
-edge rate limiting and a private management listener. Port 9090 has no authentication of its own,
-so its network boundary is a hard prerequisite of any shared deployment (ruling X-07, ADR-022).
+publishes every port on loopback, uses development credentials and the `local` profile. The audit
+(sections F and H) lists the missing deployment controls: TLS termination, private networks, an
+egress policy that blocks private and metadata destinations from the application, edge rate
+limiting and a private management listener. Port 9090 has no authentication of its own, so its
+network boundary is a hard prerequisite of any shared deployment (ruling X-07, ADR-022).
 
-**Decision.** Per plan decision D-13 and ruling X-19: the beta runs on one hardened host with
-Docker Compose, Caddy terminating TLS, the application, PostgreSQL and RabbitMQ on internal
-networks, an nftables egress policy for the application network, no published management or
-broker ports, read-only least-capability containers, and edge per-IP rate limiting by a WAF or CDN
-in front of the host. Kubernetes is deferred until paid production scale.
+**Decision.**
 
-**Alternatives rejected.** Kubernetes now (operational cost for one operator, D-13).
+1. *One hardened host with Docker Compose* (`deploy/compose.prod.yml`, procedure in
+   `deploy/README.md`): Caddy, the backend, PostgreSQL and RabbitMQ. The beta host is one Ubuntu
+   24.04 VM (Azure, maintainer decision 2026-12-03; the provider-specific setup is step R8.3a, the
+   deployment unit stays provider-neutral). No Kubernetes, Helm or infrastructure-as-code tool.
+2. *Networks with fixed addressing.* `ingress` (bridge, Caddy only, the only published ports
+   80/tcp, 443/tcp, 443/udp), `edge` (internal: Caddy to the API on 8080 and the readiness probe on
+   9090), `data` (internal: PostgreSQL, RabbitMQ, backend) and `egress` (bridge, IPv6 off, backend
+   only: outbound webhooks). Fixed subnets, addresses and bridge names let the host policy key on
+   them. The management port, the database and the broker are never published.
+3. *Host nftables policy* (`deploy/egress/hookrelay-egress.nft`, loaded by a systemd unit before the
+   network and before Docker; a Docker drop-in refuses to start Docker without it). From the egress
+   bridge only TCP 443 to public addresses leaves; special-purpose IPv4 ranges (including
+   169.254.169.254), the Azure platform address and all IPv6 are dropped and counted. On `data` the
+   backend may open PostgreSQL and AMQP only; on `edge` Caddy may open 8080 and 9090 only; Caddy's
+   own egress is TCP 80/443 to public addresses; host input admits SSH from an operator allowlist
+   and 80/443. SSRF is thereby enforced at two independent layers (ADR-026's connection-time checks
+   and the host), guarantee G13. Docker's embedded resolver queries the host's resolvers from the
+   host's namespace, so no DNS is forwarded from the containers (verified with Docker Engine
+   29.10.1); a Docker `dns` override must be named in the loader configuration.
+4. *Least-privilege containers.* Every service: read-only root filesystem, no Linux capability,
+   `no-new-privileges`, memory and process limits, bounded `json-file` logs, a non-root user (Caddy
+   binds 80/443 through `net.ipv4.ip_unprivileged_port_start`; PostgreSQL and RabbitMQ start as their
+   images' users, so their entrypoints need no capability). Backend `stop_grace_period` 30 s.
+5. *Least-privilege credentials* (AGENTS.md section 13). The application connects to PostgreSQL as
+   a non-superuser that owns its database and runs the migrations
+   (`deploy/postgres/initdb/10-application-role.sh`); the superuser is for operators. RabbitMQ seeds
+   only the application user, without a management tag and with permissions on `^hookrelay\.`;
+   operators use `rabbitmqctl` in the container. A separate migration role is deferred (it needs
+   Flyway credentials and grants, a later step).
+6. *Secrets as files* (ruling X-19): Compose file secrets bound by the `prod` profile's configuration
+   tree (`/run/secrets/<property name>`), from a root-owned 0700 directory with 0444 files (Compose
+   ignores `uid`, `gid` and `mode` of file secrets, and the readers are different non-root users).
+   Sourcing and rotation are ADR-025 (step R8.4).
+7. *Caddy at the edge* (2.11.9, digest-pinned): ACME certificate, HSTS, `nosniff`, `no-referrer`,
+   no `Server`/`Via`, 1 MB body cap (above the application's 270,336-byte cap, so its 413 stays
+   authoritative), slow-client timeouts and a 16 KB header cap (ADR-011), 404 for `/actuator/*`,
+   `X-Forwarded-For/-Proto/-Host` replaced and every other forwarded header removed (the `prod`
+   profile trusts them), routing only to a ready instance, an access log without credentials, and no
+   admin API. The CI smoke uses the same site snippet with Caddy's internal CA.
+8. *Edge per-IP rate limiting* (decision D-07): a WAF/CDN in front of the host is the default
+   (ruling X-19; the host then admits connections to Caddy only from its ranges), the Caddy
+   rate-limit module with an admission record the alternative. The provider is an open maintainer
+   decision; the beta takes no customer traffic before it is made.
+9. *Staging receiver* (ruling X-20): `deploy/staging-receiver/`, a separate Compose project on its
+   own host running `scripts/smoke-receiver.py` behind Caddy with a Let's Encrypt certificate for
+   `receiver.staging.<domain>`. It is the standing public-DNS destination of the game day; the
+   application reaches it through its unchanged SSRF and TLS rules and the JDK default trust store.
+10. *Verification.* `scripts/verify-compose-prod.py` checks the policy statically (14 rules) and
+    runs the topology live in CI (12 assertions); CI parses the host policy with `nft -c`;
+    `deploy/egress/verify-egress.sh` proves the host policy on the host at provisioning and in R9.2;
+    `scripts/scan-deploy-images.sh` scans every deployed third-party image with the backend's Trivy
+    threshold.
 
-**Consequences.** One host is a single point of failure; backups and restore (pending step R8.5)
-and the runbooks (pending step R8.6) carry the recovery. SSRF is enforced at two layers once the
-egress policy exists: the socket-level checks of ADR-026 and the host firewall.
+**Alternatives rejected.**
 
-**Evidence.** None yet: no deployment manifest exists in the repository (pending step R8.3).
+- *Kubernetes now*: operational cost and attack surface far above a one-host beta for one operator
+  (D-13); nothing in the application model blocks a later move.
+- *nginx or Traefik instead of Caddy*: D-13 fixes Caddy (automatic ACME, small configuration); its
+  only gap, built-in rate limiting, is closed at the edge provider or by the module.
+- *Egress control in the application only*: one validator bug would expose the metadata service;
+  the host policy does not depend on the JVM.
+- *Secrets in environment variables*: visible in `docker inspect` and process listings; files plus
+  the configuration tree need no code.
+- *The iptables `DOCKER-USER` chain*: equivalent; nftables matches Ubuntu 24.04's backend and keeps
+  the whole policy in one atomic file.
+- *Running the official entrypoints as root with capabilities added back* (the original R8.3 draft
+  for PostgreSQL and Caddy): starting as the images' own users needs no capability at all.
+
+**Consequences.**
+
+- One host is a single point of failure; backups and restore (step R8.5) and the runbooks (step
+  R8.6) carry the recovery.
+- IPv6-only webhook destinations are unreachable in the beta and fail as connection errors; the
+  policy must be extended before IPv6 is enabled on the egress network.
+- PostgreSQL and RabbitMQ traffic is plaintext on the internal network (accepted risk,
+  `docs/configuration.md`); paid production uses managed services with `verify-full` and AMQPS.
+- A new service on `data` or `edge` (observability, the R8.5 backup sidecar) needs its own rule in
+  the host policy; the default is deny.
+- Fixed subnets and bridge names mean the smoke and the real stack cannot run on the same host.
+
+**Revisit triggers and migration path.** Move to managed Kubernetes when a second application
+instance is needed for capacity (a second engine adds dispatch capacity: 327.6 deliveries/s for two
+against 195.9/s for one on the nightly reference runner, with fair claiming from R3.2 and R5.4b),
+when an availability or SLA commitment needs more than one host, or when a managed cluster
+with network policies is available at acceptable cost. The path: the digest-pinned OCI image and its
+probes on 9090 carry over unchanged; configuration-tree secrets become Kubernetes Secrets (or a CSI
+secret store) mounted at `/run/secrets`; the nftables rules become NetworkPolicies plus an egress
+gateway or firewall for the metadata and private ranges; Caddy becomes an ingress controller with
+cert-manager; PostgreSQL and RabbitMQ move to managed services. KMS envelope encryption of the
+signing master key is deferred with ADR-025.
+
+**Evidence.** `scripts/verify-compose-prod.py` (static and `--live`) with
+`scripts/test_verify_compose_prod.py`; the CI steps "Check the beta deployment topology statically",
+"Parse the host egress policy with nftables", "Verify the beta deployment topology live" and "Scan the
+third-party images of the beta deployment". Locally on 2026-12-04: the static and live checks passed,
+`nft -c` parsed the policy with Ubuntu 24.04's nftables 1.0.9, and `verify-egress.sh` met every
+expectation with the policy loaded in Docker Engine 29.10.1 running in Docker (the full topology
+running). Not yet run: `verify-egress.sh` on the beta host, the staging receiver with public DNS
+(both mandatory before the first beta deployment and in R9.2), and the image scans (CI only).
 
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 

@@ -35,8 +35,9 @@ Actuator runs on a private management listener, separate from the public API lis
   `/actuator/...` path answers 401 (default-deny, ADR-016), with a key 404. The former
   unauthenticated health-probe exemption of the public listener was removed (ruling X-07).
 - Port 9090 has no authentication of its own. Never publish it to the host or the internet.
-  `docker-compose.yml` publishes only 8080; network policy (remediation step R8.3) is the access
-  control on shared hosts. Project API keys are tenant credentials, not operator credentials, and
+  `docker-compose.yml` publishes only 8080; on the beta host the port is never published and the
+  host policy admits only Caddy's readiness probe over the internal edge network (ADR-024,
+  `deploy/README.md`). Project API keys are tenant credentials, not operator credentials, and
   are never accepted as management credentials.
 
 Prometheus scrape configuration for a scraper on the same private network as the backend
@@ -416,8 +417,10 @@ docker compose --profile observability up --build
 - Rollback: the profile is opt-in, so leaving out `--profile observability` (or removing the three
   services) changes nothing for the application. The volumes `prometheus_data`,
   `alertmanager_data` and `grafana_data` hold no product data and can be dropped.
-- Shared hosts: the profile is local and beta tooling. Exposing Grafana beyond loopback (behind
-  Caddy or an SSH tunnel) is remediation step R8.3.
+- Shared hosts: the profile is local tooling and not part of the beta topology of
+  `deploy/compose.prod.yml` (ADR-024). Adding it there means an internal network, no published port,
+  Grafana reached through an SSH tunnel (or Caddy with authentication), and host-policy rules for
+  its scrapes of 9090 and 15692 (`deploy/README.md`, "Operating").
 
 ### Pinned images
 
