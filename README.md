@@ -609,7 +609,9 @@ Risks accepted for the beta, with the decision that accepts them:
   limiting of unauthenticated traffic is a deployment control (WAF or CDN in front of the host;
   ADR-011, ADR-016, ruling X-19), pending step R8.3.
 - **KMS deferral.** The signing master key is injected, not held in a KMS (ADR-025, decision
-  D-13); secret injection and rotation runbooks are pending step R8.4.
+  D-13); secret injection and rotation runbooks are pending step R8.4. After a master-key
+  compromise, rotating the master key does not end the exposure: every endpoint signing secret
+  whose ciphertext was readable must be rotated too (ADR-025, Consequences).
 - **Management port without authentication.** Port 9090 relies on the network boundary (ADR-022);
   the deployment's network policy is pending step R8.3.
 - **Per-instance project limits.** Per-project dispatch limits are approximate per instance (audit

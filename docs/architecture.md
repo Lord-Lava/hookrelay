@@ -3171,9 +3171,22 @@ AAD binding and rotation.
 **Alternatives rejected.** KMS envelope encryption for the beta (cost and operational surface for
 one operator, D-13).
 
-**Consequences.** A host compromise that reads the master key can decrypt every signing secret
-until the key is rotated and the secrets are re-encrypted; the rotation runbook bounds that
-window. The two secret runbooks are added by step R8.4 (ruling X-17).
+**Consequences.** A host compromise that reads the master key can decrypt every endpoint signing
+secret whose ciphertext the attacker can read. Rotating the master key and re-encrypting the
+secrets (ADR-010) replaces only the stored ciphertext: a ciphertext copied before the rotation
+stays decryptable with the old key, and a plaintext signing secret already read stays valid for
+signing webhooks until that endpoint's secret is rotated. Master-key rotation alone therefore
+protects only ciphertexts the attacker has not copied. The compromise procedure must also rotate
+the signing secret of every endpoint whose ciphertext was readable during the compromise (on the
+beta's single host, which also holds the database, every endpoint), and each receiver must switch
+to its new secret. Today the only rotation path is
+`POST /v1/endpoints/{endpointId}/rotate-secret`, called by the owning project for one endpoint at
+a time; there is no operator rotation API. The existing
+[`docs/runbooks/signing-secret-rotation.md`](runbooks/signing-secret-rotation.md) (an R6.3 stub
+that R8.6 completes) covers that single-endpoint case, not a master-key compromise. The
+master-key rotation and compromise runbooks (`signing-master-key-rotation.md`,
+`secret-compromise.md`) do not exist yet: step R8.4 adds them (ruling X-17), and its compromise
+runbook must include this rotation of every affected endpoint secret.
 
 **Evidence.** None yet beyond ADR-010's re-encryption tests: the injection contract and the
 runbooks are pending step R8.4.
