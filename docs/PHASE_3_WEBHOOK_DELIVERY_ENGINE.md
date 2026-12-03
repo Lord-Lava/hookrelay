@@ -1,5 +1,33 @@
 # HookRelay — Phase 3: Reliable Webhook Delivery Engine
 
+> **Historical design document (pre-remediation).** These are the original Phase 3 prompts and
+> the Step 0 architecture reference. The audit
+> [`PRODUCTION_READINESS_AUDIT.md`](PRODUCTION_READINESS_AUDIT.md) (2026-11-23) measured the code
+> against them, and [`PRODUCTION_REMEDIATION_MASTER_PLAN.md`](PRODUCTION_REMEDIATION_MASTER_PLAN.md)
+> changed several decisions. Where this document and the code differ, the code, the ADRs in
+> [`architecture.md`](architecture.md) and [`PHASE_3_DELIVERY_ENGINE.md`](PHASE_3_DELIVERY_ENGINE.md)
+> are authoritative. Decisions superseded since:
+>
+> - Signing secrets: "unpadded base64url" secrets (Step 4 prompt, "Signing" reference) were
+>   incompatible with Standard Webhooks libraries (audit H-06). New secrets are standard base64
+>   with padding, older ones still verify (remediation steps R1.3, R1.3b; ADR-015).
+> - Retry backoff: the exponential formula of Step 6 was replaced by the explicit schedule of
+>   retry policy v2 (R4.1, ADR-018).
+> - Dispatch admission: the database-backed fleet limits required here were never built (audit
+>   M-30). Per-endpoint exclusion is fleet-wide in PostgreSQL, per-project limits are per instance
+>   (R3.2, ADR-017).
+> - Endpoint lifecycle and replay: URL changes retarget queued deliveries, deletion cancels them,
+>   and replay keys are per delivery with their own quota (R4.2 to R4.4; ADR-019, ADR-020).
+> - Response bodies: no diagnostic body is stored; V10 forbids it (`ck_attempt_response`).
+>
+> Status (2026-12-03): Steps 1 to 6 were implemented before the audit (Step 6 in `6c31087`);
+> Steps 7 to 10 were not. The remediation steps delivered their scope instead: Step 7 by R4.2 to
+> R4.4 (ADR-019, ADR-020), Step 8 by R7.1 (ADR-023), the fairness, bounded-execution and
+> observability parts of Step 9 by R3.1 to R3.5 and R6.1 to R6.3 (ADR-017, ADR-022), and Step 10 by R1.4, R7.2, R7.3 and R7.4 (`EndToEndDeliveryIntegrationTest`,
+> the OpenAPI contract tests, the Compose end-to-end smoke with Newman, and this documentation
+> pass). Production operations and the final audit are remediation Phases 8 and 9, which are
+> pending; the remediation plan's gates track what remains.
+
 ## How to use this document
 
 This document retains the original Steps 0–10 coding-agent prompts, final audit
@@ -7,8 +35,9 @@ prompt and Definition of Done. The completed Step 0 architecture is preserved in
 [Architecture reference](#architecture-reference) below, reconciled against `1e22357`
 on 2026-11-18 and integrated into these prompts on 2026-11-19.
 
-Step 0 is complete as a design exercise. Steps 1–5 are implemented; Steps 6–10 remain
-implementation work. Fan-out and delivery are disabled by default pending deployment-specific review.
+Step 0 is complete as a design exercise. ~~Steps 1–5 are implemented; Steps 6–10 remain
+implementation work.~~ (Contradicted the Step 6 status below, audit M-28; see the status in the
+banner above.) Fan-out and delivery are disabled by default pending deployment-specific review.
 See [Step 1 verification](PHASE_3_STEP_1_VERIFICATION.md),
 [Step 2 rollout and verification](PHASE_3_STEP_2_VERIFICATION.md),
 [Step 3 transport verification](PHASE_3_STEP_3_VERIFICATION.md),
@@ -533,13 +562,12 @@ Persist STARTED before transport; finalize it afterward. Never hold a database t
 ### Goal
 
 Automatically recover from temporary endpoint failures and preserve permanently failed deliveries.
-**Status: COMPLETE** — implemented in `com.hookrelay.delivery.application.DeliveryWorker`, `RetryScheduler`, `DeliveryStore`, and verified by unit + PostgreSQL integration tests.
+**Status:** implemented in `6c31087` (PR #18); remediated by R4.1 (retry policy v2, ADR-018), with
+R1.5 (preflight release), R2.2 (failure classification) and R3.3 (housekeeping reasons). ~~COMPLETE
+… verified by unit + PostgreSQL integration tests~~ (audit M-28: no Step 6 verification record
+exists, and those tests mocked the transport, H-11).
 
 ### Selected default policy
-
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:223eee48bd4eb5c6a837dc4e828f5b9959089be3fecdb0f175b9a9ed35bc2b0c -->
 
 | Result                             | Behaviour                                    |
 |------------------------------------|----------------------------------------------|
@@ -561,23 +589,15 @@ Automatically recover from temporary endpoint failures and preserve permanently 
 | Max attempts exhausted             | Dead-letter (`DEAD_LETTERED`)                |
 | Retry horizon exceeded             | Dead-letter (`DEAD_LETTERED`)                |
 
-<!-- /coderabbit-ai-generated:v1 -->
-
 Use the selected 8-attempt/24-hour cycle budget, equal jitter with a 10-second base and one-hour cap, bounded Retry-After, and the full outcome classification in the reference. Persist each cycle's policy version/limits; configuration must not silently expand existing budgets.
 
 ### Implementation notes
-
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:99458b16dd5d71c5a42f7d3e8d4cabb64823875727b3ce5bfe3b89a874eb2feb -->
 
 - `RetryScheduler` computed exponential backoff with equal jitter (`[cap/2, cap]`), clamped Retry-After to `maxSeconds`, combined via `max(jittered, retryAfter)`, and was overflow-safe for large attempt numbers; remediation step R4.1 replaced it with the explicit schedule of retry policy v2 (ADR-018, [`PHASE_3_DELIVERY_ENGINE.md`](PHASE_3_DELIVERY_ENGINE.md) section 4). The jitter source is injectable for deterministic tests.
 - `DeliveryWorker` applies the transport's classification (`TransportException.classify`): every DNS failure (`DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`, `DNS_CAPACITY_UNAVAILABLE`), connect/handshake/read timeouts (`TIMEOUT`), and other network or post-handshake TLS I/O failures (`TRANSPORT_FAILURE`) are retried. SSRF rejections (`SSRF_REJECTED`) and TLS certificate, hostname or handshake-alert failures (`TLS_FAILURE`) are permanent. The worker measures failed sends with a monotonic clock and clamps Retry-After hints before converting them to `int`.
 - `DeliveryStore` persists `next_attempt_at`, `last_error_code`, `terminal_at`, and attempt history atomically. Dead-lettered deliveries (`DEAD_LETTERED`) are excluded from `listDue` and `claim`, never automatically retried, and are idempotent under concurrent terminalization.
 - Crash/restart recovery uses `recoverExpired` (fenced lease expiry) and `expireHorizon` (cycle deadline exceeded → `DEAD_LETTERED`).
 - Customer-visible DLQ = PostgreSQL rows in `DEAD_LETTERED` plus attempt/cycle history, independent of RabbitMQ's broker-level DLQ.
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 ### Coding-agent prompt
 
@@ -1363,10 +1383,6 @@ slow-upload and TLS tests, including after headers. Once final 2xx headers arriv
 the outcome is success; an optional diagnostic body's failure must not turn that
 known success into a retry. Responses are not application payload acknowledgements.
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:8ba5d8d6eeefe6a2cc296451beedd017eb86687657b720790871e1e913f55593 -->
-
 | Result                                                                                         | Decision                                                                                    |
 |------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------|
 | Final 2xx                                                                                      | `DELIVERED`, including 202/204.                                                             |
@@ -1380,12 +1396,6 @@ known success into a retry. Responses are not application payload acknowledgemen
 | Missing active/decryption key or exhausted local worker resources                          | Pre-send infrastructure deferral, alert; no attempt consumed, cycle horizon still enforced. |
 | Invalid/unknown outcome                                                                        | Fail closed with explicit classified reason; no default success.                            |
 
-<!-- /coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:060b7f8cb8b4d9ccaa248b8696082a61031cc3301ca8937417d5cb4cef20467b -->
-
 `SystemDnsResolver` preserves a lookup deadline's `TimeoutException` and an
 executor rejection's `RejectedExecutionException` in the `UnknownHostException`
 cause chain, along with `InterruptedException` when the waiting caller is interrupted.
@@ -1395,8 +1405,6 @@ unknown host, so it is retryable too (`DNS_FAILURE`); a name that no longer
 resolves is dead-lettered when the retry budget runs out.
 The worker starts the attempt before the transport resolves DNS, so these
 retryable DNS failures consume an attempt.
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 > Superseded by retry policy v2 (remediation step R4.1, ADR-018): the delays follow the explicit
 > schedule `hookrelay.delivery.retry.schedule` (default `10s,1m,5m,30m,2h,5h,10h`, +/-50 %

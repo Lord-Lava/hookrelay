@@ -1,5 +1,27 @@
 # HookRelay Delivery Engine — Phase 3 Step 6 Documentation
 
+> **Historical record (pre-remediation) and maintained engine reference.** This document began as
+> the Phase 3 Step 6 record (`6c31087`), which the audit
+> [`PRODUCTION_READINESS_AUDIT.md`](PRODUCTION_READINESS_AUDIT.md) (2026-11-23) superseded; the
+> remediation evidence of step R9.1 (pending) replaces its verification claims. Remediation steps
+> R1.2 to R7.3 have since updated sections 2 to 11 to describe the code of their step, and ADR-017
+> to ADR-023 in [`architecture.md`](architecture.md) record the decisions. Corrections follow
+> [`VERIFICATION_POLICY.md`](VERIFICATION_POLICY.md).
+>
+> Claims of the pre-remediation text refuted by the audit, and where they stand:
+>
+> - Claims with `FOR UPDATE SKIP LOCKED` (M-28, M-12): the Step 6 claim used a waiting
+>   `FOR UPDATE` behind a project-wide lock. Corrected: sections 6 and 7 describe the fair claim
+>   of R3.2, which does skip locked endpoint control rows.
+> - "16 concurrent claims" (M-28, H-03): processing was sequential on one scheduler thread.
+>   Corrected: section 7 describes the bounded worker pool of R3.1.
+> - "Diagnostic capture is opt-in" (M-28): the V10 constraint `ck_attempt_response` forbids any
+>   stored response body. Struck through in section 9.
+> - "HTTP 500→200 … integration tests" (M-28, H-11): `DeliveryWorkerIntegrationTest` uses real
+>   PostgreSQL with a mocked transport. Corrected in section 11; the executed HTTP proof is
+>   section 10.
+> - "Verified" Step 6 (M-28): no Step 6 verification record exists.
+
 This document describes the durable retry lifecycle and customer-visible dead-letter handling
 implemented in Phase 3 Step 6 of HookRelay's delivery engine. It complements the step prompts in
 `docs/PHASE_3_WEBHOOK_DELIVERY_ENGINE.md` and the engineering rules in `AGENTS.md`.
@@ -53,10 +75,6 @@ stale worker; lease fencing (`lease_token`) prevents a stale completion from cor
 state.
 
 ## 3. Retry classification
-
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:cc05c90b86ec34a26c8f8474ef5eda66a7d5f545be201ab25621a3f792a1803c -->
 
 The transport classifies HTTP responses and transport failures once, at its boundary
 (`TransportException.classify` is the single classification table; its Javadoc lists every
@@ -139,8 +157,6 @@ escape, which used to hold the lease for 60 s and end in `LEASE_EXPIRED` recover
   decryption failures may describe secret material.
 - Exceptions after `startAttempt` still propagate and are handled by lease recovery, because an
   HTTP request may already have been sent.
-
-<!-- /coderabbit-ai-generated:v1 -->
 
 ## 4. Retry schedule (policy v2, ADR-018)
 
@@ -844,8 +860,11 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
   checked before the key, so a repeat sent after the endpoint was disabled or deleted gets `409` or
   `404` rather than the earlier result. The quota counts requests that the replay transaction then
   refuses with `409`.
-- No customer-facing DLQ API yet (Step 8).
-- `response_body` is not captured by default (NULL); diagnostic capture is opt-in and bounded.
+- ~~No customer-facing DLQ API yet (Step 8).~~ Dead letters are listed by
+  `GET /v1/deliveries?status=DEAD_LETTERED` since remediation step R7.1 (ADR-023).
+- `response_body` is never stored: ~~not captured by default (NULL); diagnostic capture is opt-in
+  and bounded.~~ The V10 constraint `ck_attempt_response` requires it to be NULL (audit M-28);
+  an attempt records its outcome, HTTP status, error code, duration and timestamps only.
 - Endpoint disable pauses queued work; re-enable resumes without resetting budgets. The cycle
   deadline still applies while an endpoint is disabled: queued work that reaches it is
   dead-lettered with `ENDPOINT_DISABLED_HORIZON_EXPIRED`, and events fanned out while it is disabled
@@ -1115,7 +1134,9 @@ in 28 to 46 s locally, including the container starts.
 - `backend/src/test/java/com/hookrelay/delivery/application/DeliveryWorkerTest.java` — failure
   classification unit tests
 - `backend/src/test/java/com/hookrelay/delivery/application/DeliveryWorkerIntegrationTest.java` —
-  HTTP 500→200, 429→200, 400→dead-letter, timeout and preflight failure integration tests
+  HTTP 500→200, 429→200, 400→dead-letter, timeout and preflight failure scenarios against real
+  PostgreSQL with a mocked `WebhookTransport` (audit H-11: these send no HTTP; the executed HTTP
+  proof is `EndToEndDeliveryIntegrationTest`, section 10)
 - `backend/src/test/java/com/hookrelay/delivery/repository/DeliveryStoreIntegrationTest.java` —
   horizon expiry, DLQ state, duplicate terminalization, restart recovery, attempt history,
   preflight release fencing

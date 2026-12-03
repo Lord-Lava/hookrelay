@@ -1,5 +1,21 @@
 # Phase 3 Step 1 — implementation and verification
 
+> **Historical record (pre-remediation).** Superseded by
+> [`PRODUCTION_READINESS_AUDIT.md`](PRODUCTION_READINESS_AUDIT.md) (2026-11-23) and by the
+> remediation evidence of step R9.1 (pending). This record is kept as written, apart from this
+> banner and dated corrections ([`VERIFICATION_POLICY.md`](VERIFICATION_POLICY.md)). The audit
+> refuted no result recorded here. Descriptions that later steps superseded:
+>
+> - The lock order "project-control → endpoint-control → endpoint → delivery → attempt" (section
+>   "Contracts for the next steps") was replaced by the canonical lock order of ADR-017
+>   (remediation step R3.2); no transaction locks the project control row any more, and V20
+>   dropped `project_dispatch_controls` (R5.2).
+> - "Deletion/retention jobs are still future work": the deleted-endpoint cancellation (R4.4,
+>   ADR-019) and the retention job (R5.2, ADR-021 addendum) exist now.
+> - The `JsonNode.isTextual()` deprecation warning it mentions was removed by R2.4.
+> - Its commands used `./backend/gradlew -p backend` and a temporary init script outside the
+>   repository; current verification commands are in [`testing.md`](testing.md).
+
 Implemented 2026-11-20. The original Step 1 prompt and all later prompts remain in
 [the delivery-engine plan](PHASE_3_WEBHOOK_DELIVERY_ENGINE.md).
 
