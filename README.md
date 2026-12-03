@@ -588,7 +588,7 @@ the plugin rejects the empty key and the task fails (audit L-12), so the SCA sca
 verified", never a clean result
 ([Dependency-Check needs `NVD_API_KEY`](docs/development/local-environment.md#dependency-check-needs-nvd_api_key)). CI runs it in the `dependencies` job with the key
 from the repository secrets, and the `build` job scans the application image, the Newman
-test-tool image and the repository with Trivy (`scripts/scan-containers.sh hookrelay-newman:ci`). Inspect
+test-tool image and the repository with Trivy (`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`; only the Newman scan loads that reviewed ignore file of approved, expiring exceptions). Inspect
 dependency resolution with `./gradlew dependencies --configuration runtimeClasspath` and
 `./gradlew dependencyInsight --dependency <name> --configuration runtimeClasspath`; lock files and
 `gradle/verification-metadata.xml` change only in a reviewed dependency change (AGENTS.md section 4).

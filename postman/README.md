@@ -76,8 +76,10 @@ in this use. The admission
 record, with the advisory review and the remaining exceptions, is in
 `docs/dependency-review.md` ("CI test-harness images"). CI also scans the built image with
 Trivy at the same HIGH/CRITICAL gate as the application image
-(`scripts/scan-containers.sh hookrelay-newman:ci`); a finding fails the build until the
-maintainer approves a recorded exception. It is not a production or build dependency; review it
+(`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`). The
+maintainer approved the High faker advisory as an exception that expires on 2027-03-03, and the
+reviewed ignore file `postman/newman/trivyignore.yaml` lists only that advisory; any other High or
+Critical finding fails the build until the maintainer approves a recorded exception. It is not a production or build dependency; review it
 again before every Newman or override change.
 
 ## Local runs

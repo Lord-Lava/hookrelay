@@ -206,7 +206,7 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
 
   | Advisory | Component | Severity | Why it is not reachable here |
   |---|---|---|---|
-  | GHSA-qxc2-j82w-r537 (`helpers.fake` code execution) | `@faker-js/faker` 5.5.3 | High | Needs an attacker-controlled template passed to `faker.helpers.fake`; no code in `postman-collection` 4.4.0, `postman-runtime` 7.39.1, `postman-sandbox` 4.7.1 or `newman` 6.2.3 calls it (checked in the published tarballs). Faker only serves Postman's `$random...` dynamic variables, which the collections do not use (they use only `$guid`). The fix (faker 10.5) is an ESM-only major release that `postman-collection` does not support. |
+  | GHSA-qxc2-j82w-r537 / CVE-2026-73231 (`helpers.fake` code execution) | `@faker-js/faker` 5.5.3 | High | Needs an attacker-controlled template passed to `faker.helpers.fake`; no code in `postman-collection` 4.4.0, `postman-runtime` 7.39.1, `postman-sandbox` 4.7.1 or `newman` 6.2.3 calls it (checked in the published tarballs). Faker only serves Postman's `$random...` dynamic variables, which the collections do not use (they use only `$guid`). The fix (faker 10.5) is an ESM-only major release that `postman-collection` does not support. |
   | GHSA-w5hq-g745-h8pq (buffer bounds in v3/v5/v6) | `uuid` 8.3.2 and 3.4.0 | Moderate | Only `uuid.v4()` is called; the flaw needs v3, v5 or v6 with a caller-supplied buffer. |
   | GHSA-8cw4-87c7-c6xx (prototype replacement via `columns`) | `csv-parse` 4.16.3 | Moderate | Used only to read `--iteration-data` CSV files, which the smoke never passes. |
 
@@ -229,7 +229,8 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   evidence that the online build works.
 - Image scan (CodeRabbit PR #35 X1): `npm audit` covers only the npm tree, not the Alpine
   packages or the Node.js runtime of the base image. CI therefore scans the built image like the
-  application image: `scripts/scan-containers.sh hookrelay-newman:ci` runs Trivy 0.76.2 with
+  application image: `scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`
+  runs Trivy 0.76.2 with
   `--scanners vuln --severity HIGH,CRITICAL --exit-code 1` and writes
   `backend/build/reports/trivy-image-hookrelay-newman-ci.json` (artifact
   `build-and-image-reports`). A finding fails the `build` job, except an approved advisory listed
@@ -243,7 +244,8 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
     runs.
   - Ignore file: `postman/newman/trivyignore.yaml` (Trivy's YAML ignore format) holds one entry
     per approved High or Critical advisory: the advisory ID, the exact package URL
-    (`pkg:npm/%40faker-js/faker@5.5.3` for GHSA-qxc2-j82w-r537), the reason and
+    (`pkg:npm/%40faker-js/faker@5.5.3` for GHSA-qxc2-j82w-r537, listed under that ID and under its
+    CVE alias CVE-2026-73231, which Trivy usually reports), the reason and
     `expired_at: 2027-03-03`, after which Trivy reports the finding again and the build turns red.
     The two Moderate advisories are below the gate and are not listed. CI passes it only for this
     image (`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`); the

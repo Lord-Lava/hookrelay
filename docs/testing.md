@@ -192,9 +192,23 @@ encoded separators and control characters).
   `ContractRequests` builds a valid request for any documented operation, so a status that applies
   to every operation is proven on every operation (`ApiStatusContractIntegrationTest`,
   `PoolExhaustionHttpIntegrationTest`, `UnexpectedFaultHttpIntegrationTest`).
+  A `HEAD` request is checked against the GET operation of its path (same status and headers, no
+  body). Under a servlet context path, pass the context path explicitly; it is stripped once and
+  the remainder must match a template in full. A JSON body must have the documented top-level
+  shape (object or array) before its members are compared, and `String` and `byte[]` bodies get
+  the same media-type and schema checks; any other body representation fails.
 - Reverse: `OpenApiContractTest` maps every documented non-2xx status to named tests and checks by
   reflection that each is a test method of a `RANDOM_PORT` Spring Boot test. A new documented
-  status without a proving test, or a deleted proving test, fails the build.
+  status without a proving test, or a deleted proving test, fails the build. It maps every 2xx
+  response documented with a required `Cache-Control: no-store` to the HTTP test that asserts it
+  (`NO_STORE_PROOFS`), and fails if another 2xx response with a body lacks `no-store` without an
+  explained exception.
+- Run-time evidence: a name in the map is not enough. `ContractEvidenceExtension`, registered on
+  `AbstractHookRelayIntegrationTest`, records every `<method> <path> <status>` that a passing
+  `OpenApiContract` assertion proved for the running test, and after the last test of a class
+  fails the class if a successful test the map credits never asserted one of its keys. It relies
+  on JUnit running the tests of a class one at a time (the build's default); with `--tests` it
+  checks the tests that ran.
 
 Statuses of the private management listener and of webhook receivers are not API responses and
 are asserted directly; receiver statuses are proven for `webhooks.eventDelivered` by the transport

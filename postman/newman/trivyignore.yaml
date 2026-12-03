@@ -5,7 +5,16 @@
 # reason, owner and expiry. Trivy reports the finding again once expired_at has passed.
 # The two Moderate advisories of that record (uuid, csv-parse) are below the HIGH/CRITICAL gate
 # and are therefore not listed.
+# The advisory is listed under both of its IDs, because Trivy reports the CVE alias of a GitHub
+# advisory when one exists; both entries are scoped to the same package URL.
 vulnerabilities:
+  - id: CVE-2026-73231
+    purls:
+      - pkg:npm/%40faker-js/faker@5.5.3
+    statement: >-
+      Alias of GHSA-qxc2-j82w-r537 (faker helpers.fake code execution); same exception, see the
+      next entry and docs/dependency-review.md.
+    expired_at: 2027-03-03
   - id: GHSA-qxc2-j82w-r537
     purls:
       - pkg:npm/%40faker-js/faker@5.5.3
