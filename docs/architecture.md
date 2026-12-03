@@ -3001,14 +3001,17 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    pages are not a snapshot, so a row that enters a status filter behind the position, a newer
    delivery, or a delivery whose fan-out committed after the traversal passed its `created_at`
    (the column defaults to `now()`, the start of the inserting transaction) is not seen by that
-   traversal. `createdAfter` filters on `created_at`, which never changes, so a window that
-   starts a little before the last complete read finds only deliveries created since then
-   (including late fan-out commits); an older delivery that changed status after that read, for
-   example one that became `DEAD_LETTERED`, is outside the window. A client that must see every
-   status change re-reads the whole retained status-filtered history from the first page
-   (`status=DEAD_LETTERED` without `createdAfter`; with the retention job enabled that history
-   spans at most 30 days), or re-reads each delivery it already knows with
-   `GET /v1/deliveries/{deliveryId}`. The API has no change feed and no `updatedAfter` filter.
+   traversal. `createdAfter` filters on `created_at`, which never changes, so `createdAfter` finds
+   only deliveries created at or after that bound: a short overlap does not guarantee discovery of
+   every late fan-out commit because a transaction that started before `createdAfter` (within
+   `EventFanoutService`'s 10 s transaction timeout) commits after the previous read, and an older
+   delivery that changed status after that read, for example one that became `DEAD_LETTERED`, is
+   outside the window too. A client that must see every status change or guarantee discovery of
+   every late fan-out commit re-reads the whole retained history from the first page (for example
+   `status=DEAD_LETTERED` without `createdAfter`, or an unfiltered scan; with the retention job
+   enabled that history spans at most 30 days), or re-reads each event or delivery it already knows
+   with `GET /v1/events/{eventId}/deliveries` or `GET /v1/deliveries/{deliveryId}`. The API has no
+   change feed and no `updatedAfter` filter.
    `GET /v1/events/{eventId}/deliveries` is the delivery list with the event as its filter: with
    the same `status` and no other filter, it and `GET /v1/deliveries?eventId=` build the same
    cursor scope (item 4), so their cursors are interchangeable (`DeliveryApiHttpIntegrationTest`
@@ -3066,7 +3069,7 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    INVALID index with `DROP INDEX CONCURRENTLY` and build it again):
 
    ```sql
-   SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname IN ('idx_deliveries_endpoint_history', 'idx_deliveries_event', 'idx_deliveries_project_created') AND i.indisvalid AND i.indisready;
+   SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND t.relname = 'deliveries' AND c.relname IN ('idx_deliveries_endpoint_history', 'idx_deliveries_event', 'idx_deliveries_project_created') AND i.indisvalid AND i.indisready;
    ```
 
    A failure inside V25's own transactional build rolls back and leaves no index. Collecting the

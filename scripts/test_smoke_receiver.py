@@ -181,21 +181,37 @@ class SmokeReceiverTest(unittest.TestCase):
     def test_given_slowdrip_route_when_posting_then_headers_first_and_body_after_the_wait(self):
         # Given: CodeRabbit PR #35 M15; the body byte waits for the drip latch
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        result = {}
+        read_done = threading.Event()
         try:
             # When
             connection.request('POST', '/hook/slowdrip', body=b'{}')
             response = connection.getresponse()
-            headers_before_release = not self.drip_release.is_set()
+
+            def read_body():
+                try:
+                    result['body'] = response.read()
+                except BaseException as exc:  # pragma: no cover - surfaced in assertions below
+                    result['error'] = exc
+                finally:
+                    read_done.set()
+
+            reader = threading.Thread(target=read_body, daemon=True)
+            reader.start()
+            completed_before_release = read_done.wait(0.05)
             self.drip_release.set()
-            body = response.read()
+            reader.join(5)
         finally:
+            self.drip_release.set()
             connection.close()
 
-        # Then: the status line arrived while the body was still held, and the byte followed
-        self.assertTrue(headers_before_release)
+        # Then: status line arrived while body read remained pending until release, then b'.' followed
+        self.assertFalse(completed_before_release)
+        self.assertTrue(read_done.is_set())
+        self.assertNotIn('error', result)
         self.assertEqual(200, response.status)
         self.assertEqual('1', response.getheader('Content-Length'))
-        self.assertEqual(b'.', body)
+        self.assertEqual(b'.', result.get('body'))
 
     def test_given_hold_route_when_posting_then_no_status_line_within_client_timeout(self):
         # Given
