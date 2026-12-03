@@ -814,12 +814,12 @@ paths:
         - in: query
           name: createdAfter
           required: false
-          description: Only deliveries created at or after this instant (inclusive). PostgreSQL keeps microseconds; finer digits are rounded.
+          description: Only deliveries created at or after this instant (inclusive). createdAt has microsecond precision; an instant with finer digits is compared exactly, so a delivery created before it is never included.
           schema: { type: string, format: date-time, example: '2026-12-01T00:00:00Z' }
         - in: query
           name: createdBefore
           required: false
-          description: Only deliveries created before this instant (exclusive); must be later than createdAfter when both are sent.
+          description: Only deliveries created before this instant (exclusive); must be later than createdAfter when both are sent. An instant with digits finer than a microsecond is compared exactly, so a delivery created before it is never excluded.
           schema: { type: string, format: date-time, example: '2026-12-02T00:00:00Z' }
         - $ref: '#/components/parameters/limit'
         - $ref: '#/components/parameters/cursor'

@@ -9,6 +9,7 @@ import com.hookrelay.delivery.domain.DeliveryCycle;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -99,8 +100,8 @@ public class DeliveryQueryRepository {
     if (filter.status() != null) arguments.add(filter.status().name());
     if (filter.endpointId() != null) arguments.add(filter.endpointId());
     if (filter.eventId() != null) arguments.add(filter.eventId());
-    if (filter.createdAfter() != null) arguments.add(utc(filter.createdAfter()));
-    if (filter.createdBefore() != null) arguments.add(utc(filter.createdBefore()));
+    if (filter.createdAfter() != null) arguments.add(timeBound(filter.createdAfter()));
+    if (filter.createdBefore() != null) arguments.add(timeBound(filter.createdBefore()));
     if (after != null) {
       arguments.add(utc(after.createdAt()));
       arguments.add(after.id());
@@ -187,9 +188,28 @@ public class DeliveryQueryRepository {
     return CYCLES + (afterCycle ? AFTER_CYCLE : "") + CYCLE_ORDER;
   }
 
-  /** An instant as a {@code timestamptz} parameter (UTC offset; PostgreSQL keeps microseconds). */
+  /**
+   * An instant as a {@code timestamptz} parameter (UTC offset). Used for a keyset position, which
+   * is always a stored {@code created_at} and therefore a whole microsecond.
+   */
   private static OffsetDateTime utc(Instant instant) {
     return instant.atOffset(ZoneOffset.UTC);
+  }
+
+  /**
+   * A {@code createdAfter} or {@code createdBefore} bound as a {@code timestamptz} parameter,
+   * raised to the next whole microsecond when it has finer digits.
+   *
+   * <p>{@code created_at} holds whole microseconds and pgJDBC rounds a parameter to the nearest
+   * one, which would turn {@code createdAfter = B + 400 ns} into {@code B} and admit the row at
+   * {@code B}. For a whole-microsecond {@code x}, {@code x >= t} holds exactly when {@code x >=
+   * ceil(t)} and {@code x < t} exactly when {@code x < ceil(t)}, so the ceiling keeps both the
+   * inclusive and the exclusive bound exact. The filter accepts instants up to {@code
+   * 9999-12-31T23:59:59.999999Z} only, so the ceiling never overflows.
+   */
+  static OffsetDateTime timeBound(Instant instant) {
+    Instant micros = instant.truncatedTo(ChronoUnit.MICROS);
+    return utc(micros.equals(instant) ? micros : micros.plus(1, ChronoUnit.MICROS));
   }
 
   private static void checkFetch(int fetch) {

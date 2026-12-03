@@ -283,6 +283,59 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
     }
   }
 
+  /**
+   * CodeRabbit PR #35 M1: {@code created_at} has microsecond precision but a filter instant may
+   * carry nanoseconds. pgJDBC rounds a bound {@code OffsetDateTime} to the nearest microsecond, so
+   * {@code createdAfter = B + 400 ns} once bound as {@code B} and admitted the row at {@code B}
+   * (created before the instant), and {@code createdBefore = B + 400 ns} excluded it. Each bound is
+   * now raised to the next whole microsecond, which selects exactly the rows the instant does.
+   */
+  @ParameterizedTest(name = "{0} B{1}ns")
+  @CsvSource({
+    "AFTER, -999",
+    "AFTER, -501",
+    "AFTER, -500",
+    "AFTER, -499",
+    "AFTER, -1",
+    "AFTER, 0",
+    "AFTER, 1",
+    "AFTER, 400",
+    "AFTER, 499",
+    "AFTER, 500",
+    "AFTER, 999",
+    "BEFORE, -999",
+    "BEFORE, -500",
+    "BEFORE, -1",
+    "BEFORE, 0",
+    "BEFORE, 1",
+    "BEFORE, 400",
+    "BEFORE, 499",
+    "BEFORE, 500",
+    "BEFORE, 999"
+  })
+  void givenSubMicrosecondTimeFilter_whenListing_thenExactlyTheRowsTheInstantAdmits(
+      String bound, long offsetNanos) {
+    // Given: rows one microsecond before, at and one microsecond after the boundary B
+    UUID endpointId = QueueFixture.endpoint(jdbc, project, true, false);
+    Instant boundary = NEWEST.minusMillis(3);
+    for (long micros = -1; micros <= 1; micros++) {
+      seedDeliveries(project, endpointId, 1, boundary.plusNanos(micros * 1_000), 1);
+    }
+    Instant instant = boundary.plusNanos(offsetNanos);
+    DeliveryFilter filter =
+        "AFTER".equals(bound)
+            ? new DeliveryFilter(null, null, null, instant, null)
+            : new DeliveryFilter(null, null, null, null, instant);
+    List<UUID> expected = orderedIds(project, matches(filter));
+
+    // When
+    List<Page<Delivery>> pages = pageAll(filter, 5);
+
+    // Then: the rows the instant admits, compared exactly in Java
+    assertThat(orderedIds(project, row -> true)).hasSize(3);
+    assertThat(ids(pages)).as("%s %s", bound, instant).containsExactlyElementsOf(expected);
+  }
+
   @Test
   void givenCursorFromAnotherProject_whenListing_thenOnlyAuthenticatedProjectRowsReturned() {
     // Given: two projects with deliveries at the same times, and a position taken from the middle
