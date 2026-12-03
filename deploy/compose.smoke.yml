@@ -1,0 +1,15 @@
+# CI and local smoke override of compose.prod.yml (scripts/verify-compose-prod.py --live, remediation
+# step R8.3). Never deploy it. It changes only what a host without public DNS needs:
+#   - Caddy publishes 443/tcp on an ephemeral loopback port instead of 80 and 443 on every interface;
+#   - Caddyfile.smoke issues the certificate from Caddy's internal CA (tls internal) for localhost,
+#     with the same shared site configuration as the production Caddyfile.
+# Every other property (networks, addresses, secrets as files, read-only containers, no capability,
+# limits, the prod profile) is the production topology unchanged.
+services:
+  caddy:
+    environment:
+      HOOKRELAY_PUBLIC_HOST: localhost
+    ports: !override
+      - {target: 443, host_ip: 127.0.0.1, published: "0", protocol: tcp}
+    volumes:
+      - ./caddy/Caddyfile.smoke:/etc/caddy/Caddyfile:ro

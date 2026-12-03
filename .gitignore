@@ -15,3 +15,9 @@ coverage/
 __pycache__/
 *.pyc
 .python-version
+
+# Beta deployment host state (remediation step R8.3, deploy/README.md): never committed
+deploy/.env.prod
+deploy/.last-good
+deploy/.last-good.previous
+deploy/staging-receiver/.env
