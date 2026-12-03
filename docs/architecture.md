@@ -3009,7 +3009,9 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    outside the window too. No read path guarantees seeing every status change or discovering every
    late fan-out commit: polling can miss intermediate transitions between reads, and a full re-read
    from the first page (for example `status=DEAD_LETTERED` without `createdAfter`, or an unfiltered
-   scan; with the retention job enabled that history spans at most 30 days) or
+   scan; with the retention job enabled, events become eligible for deletion after 30 days and can
+   remain readable longer when blocking conditions such as unpublished outbox rows, missing fan-out
+   or active deliveries keep them retained) or
    `GET /v1/events/{eventId}/deliveries` is still a traversal with the same limit for concurrent
    commits whose `created_at` precedes the scan cursor. Reading a known delivery with
    `GET /v1/deliveries/{deliveryId}` returns its current status, without discovering unknown
