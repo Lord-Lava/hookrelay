@@ -2891,8 +2891,11 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    and fetches `limit + 1` rows; the extra row only decides whether `nextCursor` is set. No list
    returns a total (a `COUNT` over 30 days of tenant history per request buys nothing a cursor
    does not). A row's position never changes, so one traversal returns each row at most once;
-   pages are not a snapshot, so a row that enters a status filter behind the position, or a newer
-   delivery, is not seen by that traversal.
+   pages are not a snapshot, so a row that enters a status filter behind the position, a newer
+   delivery, or a delivery whose fan-out committed after the traversal passed its `created_at`
+   (the column defaults to `now()`, the start of the inserting transaction) is not seen by that
+   traversal. A client that must not miss rows re-reads from the first page or with
+   `createdAfter` set a little before its last complete read.
 4. **Cursors: opaque, bound, strict, not signed.** A cursor is the base64url text (no padding) of
    `<epochSecond>.<nanos, 9 digits>|<uuid>|<binding>` for deliveries or `<number>|<binding>` for
    attempts and cycles. The binding is the first 16 hexadecimal digits of the SHA-256 of the
