@@ -55,6 +55,7 @@ LABEL_ALIASES = {
     'python (smoke receiver)': 'Python (smoke receiver)',
     'newman': 'Newman',
     'cosign': 'cosign',
+    'caddy': 'Caddy',
 }
 SKIPPED_LABELS = {'next.js'}
 
@@ -85,6 +86,8 @@ IMAGE_SOURCES = (
     'docker-compose.yml',
     'scripts/verify-compose.py',
     'backend/src/test/java/com/hookrelay/testsupport/containers/SharedContainers.java',
+    # The beta deployment (remediation step R8.3) runs the same PostgreSQL and RabbitMQ versions.
+    'deploy/compose.prod.yml',
 )
 # (relative file, label, regex with one group). Every pattern must match at least once.
 TEXT_SOURCES = (
@@ -117,6 +120,16 @@ TEXT_SOURCES = (
      r"^RECEIVER_IMAGE = 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'$"),
     ('postman/newman/Dockerfile', 'Node.js',
      r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}(?: AS [a-z]+)?$'),
+    # Beta deployment and staging receiver (remediation step R8.3): every image is pinned by digest,
+    # and the probe of verify-egress.sh uses the smoke receiver's image.
+    ('deploy/compose.prod.yml', 'Caddy',
+     r'^\s*image:\s*caddy:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
+    ('deploy/staging-receiver/compose.yml', 'Caddy',
+     r'^\s*image:\s*caddy:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
+    ('deploy/staging-receiver/compose.yml', 'Python (smoke receiver)',
+     r'^\s*image:\s*python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
+    ('deploy/egress/verify-egress.sh', 'Python (smoke receiver)',
+     r'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'),
 ) + tuple(
     (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
     for path in IMAGE_SOURCES

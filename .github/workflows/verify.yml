@@ -77,6 +77,22 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Build image from source with strict dependency verification
         run: docker build --progress=plain --build-arg VCS_REF=${{ github.sha }} -t hookrelay-review:local backend
+      - name: Check the beta deployment topology statically (ports, networks, secrets, hardening, edge, egress policy)
+        # Remediation step R8.3 (ADR-024): docker compose config of deploy/compose.prod.yml with the
+        # placeholder environment, the Caddyfiles, the nftables policy, the staging receiver, scripts.
+        run: python3 scripts/verify-compose-prod.py
+      - name: Parse the host egress policy with nftables
+        # nft -c checks the policy against the runner's kernel without loading it; the loader's --check
+        # builds the host batch from the placeholder configuration and checks it the same way.
+        shell: bash
+        run: |
+          if ! command -v nft >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends nftables
+          fi
+          nft --version
+          sudo nft -c -f deploy/egress/hookrelay-egress.nft
+          sudo deploy/egress/load-egress-policy.sh --check --config deploy/egress/egress.conf.example
       - name: Build the Newman test-tool image (digest-pinned Node.js base, locked dependency tree)
         # CI-only tool (remediation step R7.3; admission in docs/dependency-review.md): npm ci installs
         # exactly postman/newman/package-lock.json with lifecycle scripts disabled.
@@ -88,6 +104,12 @@ jobs:
         # (non-root, revision label of this commit, HEALTHCHECK on 9090 only) and a healthy container
         # under a read-only root filesystem are asserted first.
         run: python3 scripts/verify-compose.py --image hookrelay-review:local --expect-revision ${{ github.sha }} --fanout --e2e --newman-image hookrelay-newman:ci
+      - name: Verify the beta deployment topology live (Caddy TLS, private networks, file secrets, read-only containers)
+        # deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
+        # internal CA, generated secrets, the prod profile; asserts 401 with HSTS over verified TLS, 404
+        # for Actuator at the edge, no published backend, database or broker port, liveness only inside
+        # the container, read-only root filesystems, least-privilege roles and ingestion through the edge.
+        run: python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local
       - name: Validate alert rules, Prometheus and Alertmanager configuration
         # The images are the digest-pinned references of docker-compose.yml's observability profile.
         shell: bash
@@ -115,6 +137,11 @@ jobs:
         env:
           HOOKRELAY_IMAGE: hookrelay-review:local
         run: scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml
+      - name: Scan the third-party images of the beta deployment
+        # Caddy, PostgreSQL, RabbitMQ and the staging receiver's Python image, pinned by digest under
+        # deploy/ (remediation step R8.3; docs/release-process.md, "Scan scope"); same threshold.
+        if: always() && steps.trivy-cache.outcome == 'success'
+        run: scripts/scan-deploy-images.sh
       - name: Preserve downloaded databases even when a scan fails
         if: always() && steps.trivy-cache.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

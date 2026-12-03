@@ -1,0 +1,695 @@
+"""Unit tests for scripts/verify-compose-prod.py (remediation step R8.3, ADR-024).
+
+The policy checks run against fixtures shaped like `docker compose config --format json` output of
+deploy/compose.prod.yml, plus Caddyfile and nftables texts; no Docker is needed. The live mode is
+exercised against real containers by `verify-compose-prod.py --live` in CI.
+"""
+import copy
+import importlib.util
+import unittest
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    'verify_compose_prod', Path(__file__).with_name('verify-compose-prod.py'))
+verify = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(verify)
+
+DIGEST = 'sha256:' + 'a' * 64
+LOGGING = {'driver': 'json-file', 'options': {'max-file': '5', 'max-size': '50m'}}
+HARDENED = {
+    'restart': 'unless-stopped',
+    'read_only': True,
+    'cap_drop': ['ALL'],
+    'security_opt': ['no-new-privileges:true'],
+    'logging': LOGGING,
+}
+
+COMPLIANT_CONFIG = {
+    'name': 'hookrelay-prod',
+    'services': {
+        'caddy': {
+            **HARDENED,
+            'image': f'caddy:2.11.9-alpine@{DIGEST}',
+            'user': '10002:10002',
+            'sysctls': {'net.ipv4.ip_unprivileged_port_start': '80'},
+            'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=16m'],
+            'environment': {'HOOKRELAY_PUBLIC_HOST': 'api.example.com', 'ACME_EMAIL': 'ops@example.com'},
+            'ports': [{'mode': 'ingress', 'target': 80, 'published': '80', 'protocol': 'tcp'},
+                      {'mode': 'ingress', 'target': 443, 'published': '443', 'protocol': 'tcp'},
+                      {'mode': 'ingress', 'target': 443, 'published': '443', 'protocol': 'udp'}],
+            'deploy': {'resources': {'limits': {'memory': '268435456', 'pids': 256}}},
+            'stop_grace_period': '15s',
+            'networks': {'ingress': {'ipv4_address': '172.27.0.10'},
+                         'edge': {'ipv4_address': '172.30.0.10'}},
+        },
+        'backend': {
+            **HARDENED,
+            'image': f'ghcr.io/lord-lava/hookrelay@{DIGEST}',
+            'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=64m'],
+            'environment': {
+                'SPRING_PROFILES_ACTIVE': 'prod',
+                'SPRING_DATASOURCE_URL': 'jdbc:postgresql://postgres:5432/hookrelay',
+                'SPRING_DATASOURCE_USERNAME': 'hookrelay',
+                'SPRING_RABBITMQ_HOST': 'rabbitmq',
+                'SPRING_RABBITMQ_USERNAME': 'hookrelay',
+                'SIGNING_KEY_VERSION': 'v1',
+                'FANOUT_ENABLED': 'false',
+                'DELIVERY_DISPATCHER_ENABLED': 'false',
+                'RETENTION_ENABLED': 'false',
+                'DB_POOL_MAX_SIZE': '24',
+            },
+            'secrets': [{'source': name, 'target': f'/run/secrets/{name}'}
+                        for name in ('hookrelay.signing.encryption-key', 'spring.datasource.password',
+                                     'spring.rabbitmq.password')],
+            'deploy': {'resources': {'limits': {'memory': '1610612736', 'pids': 512}}},
+            'stop_grace_period': '30s',
+            'networks': {'edge': {'ipv4_address': '172.30.0.20'},
+                         'data': {'ipv4_address': '172.29.0.20'},
+                         'egress': {'ipv4_address': '172.28.0.20', 'gw_priority': 1}},
+        },
+        'postgres': {
+            **HARDENED,
+            'image': f'postgres:18.7-alpine@{DIGEST}',
+            'user': '70:70',
+            'environment': {'POSTGRES_DB': 'hookrelay', 'POSTGRES_USER': 'postgres',
+                            'POSTGRES_PASSWORD_FILE': '/run/secrets/postgres-superuser-password',
+                            'HOOKRELAY_DB_APP_ROLE': 'hookrelay',
+                            'HOOKRELAY_DB_APP_PASSWORD_FILE': '/run/secrets/spring.datasource.password'},
+            'command': ['postgres', '-c', 'log_parameter_max_length=0', '-c',
+                        'log_parameter_max_length_on_error=0', '-c', 'log_lock_waits=on'],
+            'secrets': [{'source': 'postgres-superuser-password',
+                         'target': '/run/secrets/postgres-superuser-password'},
+                        {'source': 'spring.datasource.password',
+                         'target': '/run/secrets/spring.datasource.password'}],
+            'deploy': {'resources': {'limits': {'memory': '1073741824'}}},
+            'stop_grace_period': '1m0s',
+            'networks': {'data': {'ipv4_address': '172.29.0.10'}},
+        },
+        'rabbitmq': {
+            **HARDENED,
+            'image': f'rabbitmq:4.4.1-management@{DIGEST}',
+            'user': '999:999',
+            'hostname': 'rabbitmq',
+            'secrets': [{'source': 'rabbitmq-application-password.conf',
+                         'target': '/etc/rabbitmq/conf.d/30-hookrelay-application-password.conf'}],
+            'deploy': {'resources': {'limits': {'memory': '1073741824'}}},
+            'stop_grace_period': '1m0s',
+            'networks': {'data': {'ipv4_address': '172.29.0.11'}},
+        },
+    },
+    'networks': {
+        'ingress': {'driver': 'bridge', 'enable_ipv6': False,
+                    'driver_opts': {'com.docker.network.bridge.name': 'hr-ingress'},
+                    'ipam': {'config': [{'subnet': '172.27.0.0/24'}]}},
+        'edge': {'driver': 'bridge', 'internal': True, 'enable_ipv6': False,
+                 'driver_opts': {'com.docker.network.bridge.name': 'hr-edge'},
+                 'ipam': {'config': [{'subnet': '172.30.0.0/24'}]}},
+        'data': {'driver': 'bridge', 'internal': True, 'enable_ipv6': False,
+                 'driver_opts': {'com.docker.network.bridge.name': 'hr-data'},
+                 'ipam': {'config': [{'subnet': '172.29.0.0/24'}]}},
+        'egress': {'driver': 'bridge', 'enable_ipv6': False,
+                   'driver_opts': {'com.docker.network.bridge.name': 'hr-egress'},
+                   'ipam': {'config': [{'subnet': '172.28.0.0/24'}]}},
+    },
+    'secrets': {name: {'file': f'/etc/hookrelay/secrets/{name}'} for name in (
+        'hookrelay.signing.encryption-key', 'spring.datasource.password', 'spring.rabbitmq.password',
+        'postgres-superuser-password', 'rabbitmq-application-password.conf')},
+}
+
+COMPLIANT_CADDYFILE = '''{
+\temail {$ACME_EMAIL}
+\tadmin off
+\tservers {
+\t\ttimeouts {
+\t\t\tread_body 10s
+\t\t\tread_header 5s
+\t\t\tidle 2m
+\t\t}
+\t\tmax_header_size 16KB
+\t}
+}
+
+{$HOOKRELAY_PUBLIC_HOST} {
+\tencode zstd gzip
+\trequest_body {
+\t\tmax_size 1MB
+\t}
+\theader {
+\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"
+\t\tX-Content-Type-Options "nosniff"
+\t\tReferrer-Policy "no-referrer"
+\t\t-Server
+\t}
+\t# The public listener exposes no management surface.
+\t@actuator path /actuator /actuator/*
+\trespond @actuator 404
+\treverse_proxy backend:8080 {
+\t\theader_up -X-Forwarded-Prefix
+\t\theader_up -X-Forwarded-Port
+\t\theader_up -X-Forwarded-Ssl
+\t\theader_up -Forwarded
+\t\thealth_uri /actuator/health/readiness
+\t\thealth_port 9090
+\t}
+}
+'''
+
+BOGONS = ('0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, '
+          '192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, '
+          '198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4')
+COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
+\tset bogons_v4 {{
+\t\ttype ipv4_addr
+\t\tflags interval
+\t\telements = {{ {BOGONS} }}
+\t}}
+\tchain forward {{
+\t\ttype filter hook forward priority -10; policy accept;
+\t\tiifname "hr-egress" jump from_egress
+\t\tiifname "hr-data" jump from_data
+\t}}
+\tchain from_egress {{
+\t\tmeta nfproto ipv6 counter name "egress_denied_ipv6" drop
+\t\tip saddr != 172.28.0.0/24 counter drop
+\t\tct state established,related accept
+\t\tip daddr @bogons_v4 counter drop
+\t\ttcp dport 443 accept
+\t\tcounter drop
+\t}}
+\tchain from_data {{
+\t\tct state established,related accept
+\t\tip saddr 172.29.0.20 ip daddr 172.29.0.10 tcp dport 5432 accept
+\t\tip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
+\t\tcounter drop
+\t}}
+}}
+'''
+
+
+def compliant():
+    return copy.deepcopy(COMPLIANT_CONFIG)
+
+
+def rules(violations):
+    return {violation.rule for violation in violations}
+
+
+class ComposePolicyTest(unittest.TestCase):
+
+    # ==================== COMPLIANT CONFIGURATION ====================
+
+    def test_givenCompliantConfig_whenChecked_thenNoViolation(self):
+        # Given
+        config, caddyfile, policy = compliant(), COMPLIANT_CADDYFILE, COMPLIANT_POLICY
+
+        # When
+        violations = verify.check_all(config, caddyfile, policy)
+
+        # Then
+        self.assertEqual([], violations)
+
+    # ==================== PUBLISHED PORTS (criterion 1) ====================
+
+    def test_givenBackendPublishesPort_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['backend']['ports'] = [
+            {'mode': 'ingress', 'target': 9090, 'published': '9090', 'protocol': 'tcp'}]
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('published-ports', rules(violations))
+
+    def test_givenCaddyPublishesAnExtraPort_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['caddy']['ports'].append(
+            {'mode': 'ingress', 'target': 2019, 'published': '2019', 'protocol': 'tcp'})
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('published-ports', rules(violations))
+
+    def test_givenDatabaseOnHostNetwork_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['postgres']['network_mode'] = 'host'
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('published-ports', rules(violations))
+
+    # ==================== NETWORKS AND ADDRESSES (criterion 2) ====================
+
+    def test_givenDataNetworkNotInternal_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['networks']['data']['internal'] = False
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('internal-networks', rules(violations))
+
+    def test_givenEgressNetworkWithIpv6_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['networks']['egress']['enable_ipv6'] = True
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('internal-networks', rules(violations))
+
+    def test_givenEgressSubnetChanged_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['networks']['egress']['ipam']['config'][0]['subnet'] = '172.31.0.0/24'
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('internal-networks', rules(violations))
+
+    def test_givenBackendWithoutStaticDataAddress_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['backend']['networks']['data'] = None
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('static-addresses', rules(violations))
+
+    def test_givenPostgresOnEgressNetwork_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['postgres']['networks']['egress'] = {'ipv4_address': '172.28.0.30'}
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('service-networks', rules(violations))
+
+    # ==================== SECRETS (criterion 3) ====================
+
+    def test_givenSecretPassedAsEnvironment_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['backend']['environment']['SPRING_DATASOURCE_PASSWORD'] = 'example'
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('secret-in-environment', rules(violations))
+
+    def test_givenSecretLikeEnvironmentNames_whenChecked_thenEveryOneIsAViolation(self):
+        for name in ('SIGNING_ENCRYPTION_KEY', 'SPRING_RABBITMQ_PASSWORD', 'POSTGRES_PASSWORD',
+                     'RABBITMQ_DEFAULT_PASS', 'HOOKRELAY_DEV_API_KEY', 'GRAFANA_ADMIN_PASSWORD',
+                     'SOME_API_TOKEN', 'SPRING_APPLICATION_JSON'):
+            with self.subTest(name=name):
+                # Given
+                config = compliant()
+                config['services']['rabbitmq'].setdefault('environment', {})[name] = 'value'
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('secret-in-environment', rules(violations))
+
+    def test_givenFileReferenceVariables_whenChecked_thenNoSecretViolation(self):
+        # Given
+        config = compliant()
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertNotIn('secret-in-environment', rules(violations))
+        self.assertIn('POSTGRES_PASSWORD_FILE', config['services']['postgres']['environment'])
+
+    def test_givenBackendWithoutSecretFile_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['backend']['secrets'].pop()
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('secret-files', rules(violations))
+
+    # ==================== BACKEND AND CONTAINER HARDENING (criterion 4) ====================
+
+    def test_givenBackendHardeningRemoved_whenChecked_thenViolation(self):
+        mutations = {
+            'writable root filesystem': lambda backend: backend.update(read_only=False),
+            'capabilities kept': lambda backend: backend.pop('cap_drop'),
+            'capability added': lambda backend: backend.update(cap_add=['NET_ADMIN']),
+            'privilege escalation': lambda backend: backend.update(security_opt=[]),
+            'no tmpfs': lambda backend: backend.pop('tmpfs'),
+            'no memory limit': lambda backend: backend.update(deploy={}),
+            'short grace period': lambda backend: backend.update(stop_grace_period='10s'),
+            'local profile': lambda backend: backend['environment'].update(SPRING_PROFILES_ACTIVE='local'),
+            'privileged': lambda backend: backend.update(privileged=True),
+            'trust store override': lambda backend: backend['environment'].update(
+                JAVA_TOOL_OPTIONS='-Djavax.net.ssl.trustStore=/x.p12'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(mutation=label):
+                # Given
+                config = compliant()
+                mutate(config['services']['backend'])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('backend-hardening', rules(violations))
+
+    def test_givenOperatorSwitchMissing_whenChecked_thenViolation(self):
+        for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED'):
+            with self.subTest(name=name):
+                # Given
+                config = compliant()
+                config['services']['backend']['environment'].pop(name)
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('backend-hardening', rules(violations))
+
+    def test_givenServiceRunningWithCapabilities_whenChecked_thenViolation(self):
+        for service in ('caddy', 'postgres', 'rabbitmq'):
+            with self.subTest(service=service):
+                # Given
+                config = compliant()
+                config['services'][service]['cap_drop'] = []
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('container-hardening', rules(violations))
+
+    def test_givenServiceWithoutLogRotation_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['rabbitmq']['logging'] = {'driver': 'json-file'}
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('container-hardening', rules(violations))
+
+    def test_givenPostgresLoggingParameters_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['postgres']['command'] = ['postgres']
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('postgres-logging', rules(violations))
+
+    # ==================== IMAGES (criterion 5) ====================
+
+    def test_givenImageWithoutDigest_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['postgres']['image'] = 'postgres:18.7-alpine'
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('image-digest', rules(violations))
+
+    # ==================== CADDY EDGE ====================
+
+    def test_givenCaddyfileWithoutActuatorBlock_whenChecked_thenViolation(self):
+        # Given
+        caddyfile = COMPLIANT_CADDYFILE.replace('\t@actuator path /actuator /actuator/*\n', '') \
+            .replace('\trespond @actuator 404\n', '')
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertIn('caddy-edge', rules(violations))
+
+    def test_givenCaddyfileEdgeControlRemoved_whenChecked_thenViolation(self):
+        removals = {
+            'HSTS': '\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n',
+            'body cap': '\trequest_body {\n\t\tmax_size 1MB\n\t}\n',
+            'nosniff': '\t\tX-Content-Type-Options "nosniff"\n',
+            'referrer policy': '\t\tReferrer-Policy "no-referrer"\n',
+            'server banner': '\t\t-Server\n',
+            'forwarded prefix': '\t\theader_up -X-Forwarded-Prefix\n',
+            'forwarded header': '\t\theader_up -Forwarded\n',
+            'admin api': '\tadmin off\n',
+            'header timeout': '\t\t\tread_header 5s\n',
+            'header size': '\t\tmax_header_size 16KB\n',
+        }
+        for label, text in removals.items():
+            with self.subTest(control=label):
+                # Given
+                self.assertIn(text, COMPLIANT_CADDYFILE)
+                caddyfile = COMPLIANT_CADDYFILE.replace(text, '')
+
+                # When
+                violations = verify.check_caddyfile(caddyfile)
+
+                # Then
+                self.assertIn('caddy-edge', rules(violations))
+
+    def test_givenActuatorMatcherWithoutWildcard_whenChecked_thenViolation(self):
+        # Given
+        caddyfile = COMPLIANT_CADDYFILE.replace('@actuator path /actuator /actuator/*',
+                                                '@actuator path /actuator/health')
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertIn('caddy-edge', rules(violations))
+
+    def test_givenProxyToManagementPort_whenChecked_thenViolation(self):
+        # Given
+        caddyfile = COMPLIANT_CADDYFILE.replace('reverse_proxy backend:8080', 'reverse_proxy backend:9090')
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertIn('caddy-edge', rules(violations))
+
+    def test_givenBodyCapBelowApplicationCap_whenChecked_thenViolation(self):
+        # Given
+        caddyfile = COMPLIANT_CADDYFILE.replace('max_size 1MB', 'max_size 64KB')
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertIn('caddy-edge', rules(violations))
+
+    def test_givenImportedSite_whenResolved_thenSnippetIsInlined(self):
+        # Given
+        files = {'/etc/caddy/site.caddy': '@actuator path /actuator/*\n'}
+        text = '{$HOST} {\n\timport /etc/caddy/site.caddy\n}\n'
+
+        # When
+        resolved = verify.resolve_imports(text, files.__getitem__)
+
+        # Then
+        self.assertIn('@actuator path /actuator/*', resolved)
+        self.assertNotIn('import', resolved)
+
+    # ==================== EGRESS POLICY CONSISTENCY ====================
+
+    def test_givenPolicyMissingABogonRange_whenChecked_thenViolation(self):
+        # Given
+        policy = COMPLIANT_POLICY.replace('169.254.0.0/16, ', '')
+
+        # When
+        violations = verify.check_egress_policy(policy)
+
+        # Then
+        self.assertIn('egress-policy', rules(violations))
+
+    def test_givenPolicyWithoutIpv6Drop_whenChecked_thenViolation(self):
+        # Given
+        policy = COMPLIANT_POLICY.replace('\t\tmeta nfproto ipv6 counter name "egress_denied_ipv6" drop\n', '')
+
+        # When
+        violations = verify.check_egress_policy(policy)
+
+        # Then
+        self.assertIn('egress-policy', rules(violations))
+
+    def test_givenPolicyAllowingAnotherPort_whenChecked_thenViolation(self):
+        # Given
+        policy = COMPLIANT_POLICY.replace('tcp dport 443 accept', 'tcp dport { 80, 443 } accept')
+
+        # When
+        violations = verify.check_egress_policy(policy)
+
+        # Then
+        self.assertIn('egress-policy', rules(violations))
+
+    def test_givenPolicyWithChangedDataAddress_whenChecked_thenViolation(self):
+        # Given
+        policy = COMPLIANT_POLICY.replace('ip daddr 172.29.0.10 tcp dport 5432', 'ip daddr 172.29.0.12 tcp dport 5432')
+
+        # When
+        violations = verify.check_egress_policy(policy)
+
+        # Then
+        self.assertIn('egress-policy', rules(violations))
+
+
+STAGING_CONFIG = {
+    'name': 'hookrelay-staging-receiver',
+    'services': {
+        'receiver': {
+            **HARDENED,
+            'image': f'python:3.13.18-alpine@{DIGEST}',
+            'user': '10003:10003',
+            'command': ['python3', '/opt/receiver/smoke-receiver.py', '--plain-http', '8080',
+                        '--log-dir', '/var/log/receiver'],
+            'deploy': {'resources': {'limits': {'memory': '134217728'}}},
+            'networks': {'receiver': None},
+        },
+        'caddy': {
+            **HARDENED,
+            'image': f'caddy:2.11.9-alpine@{DIGEST}',
+            'user': '10002:10002',
+            'ports': copy.deepcopy(COMPLIANT_CONFIG['services']['caddy']['ports']),
+            'deploy': {'resources': {'limits': {'memory': '134217728'}}},
+            'networks': {'receiver': None},
+        },
+    },
+    'networks': {'receiver': {'driver': 'bridge'}},
+}
+
+
+class StagingReceiverTest(unittest.TestCase):
+
+    # ==================== STAGING RECEIVER (ruling X-20) ====================
+
+    def test_givenCompliantStagingReceiver_whenChecked_thenNoViolation(self):
+        # Given
+        config = copy.deepcopy(STAGING_CONFIG)
+
+        # When
+        violations = verify.check_staging_receiver(config)
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenStagingReceiverDeviation_whenChecked_thenViolation(self):
+        mutations = {
+            'receiver publishes a port': lambda c: c['services']['receiver'].update(
+                ports=[{'target': 8080, 'published': '8080', 'protocol': 'tcp'}]),
+            'receiver joins the production egress network': lambda c: c['services']['receiver'][
+                'networks'].update(egress=None),
+            'receiver serves TLS itself': lambda c: c['services']['receiver'].update(
+                command=['python3', '/opt/receiver/smoke-receiver.py', '--log-dir', '/var/log/receiver']),
+            'receiver keeps capabilities': lambda c: c['services']['receiver'].update(cap_drop=[]),
+            'caddy image unpinned': lambda c: c['services']['caddy'].update(image='caddy:2'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(mutation=label):
+                # Given
+                config = copy.deepcopy(STAGING_CONFIG)
+                mutate(config)
+
+                # When
+                violations = verify.check_staging_receiver(config)
+
+                # Then
+                self.assertIn('staging-receiver', rules(violations))
+
+    # ==================== DEPLOY SCRIPTS ====================
+
+    def test_givenScriptThatDoesNotParse_whenChecked_thenViolation(self):
+        # Given
+        script = Path(__file__)
+
+        # When
+        violations = verify.check_scripts([script], lambda path: False)
+
+        # Then
+        self.assertIn('deploy-scripts', rules(violations))
+
+
+class LiveHelpersTest(unittest.TestCase):
+
+    # ==================== DURATIONS AND SIZES ====================
+
+    def test_givenComposeDurations_whenParsed_thenSeconds(self):
+        cases = {'30s': 30, '1m0s': 60, '1m30s': 90, '1h0m0s': 3600, '500ms': 0.5}
+        for text, seconds in cases.items():
+            with self.subTest(text=text):
+                # When / Then
+                self.assertEqual(seconds, verify.parse_duration(text))
+
+    def test_givenUnparseableDuration_whenParsed_thenValueError(self):
+        # When / Then
+        with self.assertRaises(ValueError):
+            verify.parse_duration('soon')
+
+    # ==================== RUNTIME OBSERVATIONS ====================
+
+    def test_givenInspectedPorts_whenBindingsListed_thenOnlyPublishedOnesReturned(self):
+        # Given
+        ports = {'8080/tcp': None, '9090/tcp': None,
+                 '443/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '55047'}]}
+
+        # When
+        bindings = verify.host_bindings(ports)
+
+        # Then
+        self.assertEqual([('443/tcp', '127.0.0.1', '55047')], bindings)
+
+    def test_givenEcsLogLines_whenProfileRead_thenProdIsFound(self):
+        # Given
+        lines = ['{"@timestamp":"x","message":"Starting HookRelayApplication"}',
+                 '{"@timestamp":"x","message":"The following 1 profile is active: \\"prod\\""}',
+                 'not json']
+
+        # When / Then
+        self.assertTrue(verify.profile_active(lines, 'prod'))
+        self.assertFalse(verify.profile_active(lines[:1], 'prod'))
+
+    def test_givenSecretValues_whenSearchedInTexts_thenLeaksNamed(self):
+        # Given
+        values = {'spring.datasource.password': 'f00dfeed' * 4, 'api key': 'hr_live_abc_def'}
+        texts = {'backend logs': 'nothing here', 'caddy logs': 'GET hr_live_abc_def'}
+
+        # When
+        leaks = verify.find_leaks(texts, values)
+
+        # Then
+        self.assertEqual([('api key', 'caddy logs')], leaks)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -21,3 +21,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # Beta deployment images (remediation step R8.3): compose.prod.yml, compose.smoke.yml and the staging
+  # receiver's compose.yml pin <name>:<tag>@sha256:<digest>; Dependabot proposes tag and digest
+  # together. The backend image is a release digest supplied at deploy time and is not tracked here.
+  # The docker ecosystem is not listed for these directories: they hold no Dockerfile. R8.7 reviews
+  # grouping and schedules for the whole file.
+  - package-ecosystem: docker-compose
+    directories:
+      - /deploy
+      - /deploy/staging-receiver
+    schedule:
+      interval: weekly

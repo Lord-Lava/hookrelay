@@ -27,9 +27,14 @@ if [ "$1 $2" = "image save" ]; then
 fi
 case "$*" in *"${FAKE_DOCKER_FINDING:-no-finding}"*) exit 1 ;; esac
 case "$*" in *"--format cyclonedx"*)
+  reports='' output=''
+  previous=''
   for argument in "$@"; do
-    case "$argument" in *:/reports) printf '{}' > "${argument%:/reports}/trivy-image-sbom.cdx.json" ;; esac
-  done ;;
+    case "$argument" in *:/reports) reports=${argument%:/reports} ;; esac
+    [ "$previous" = --output ] && output=${argument#/reports/}
+    previous=$argument
+  done
+  printf '{}' > "$reports/$output" ;;
 esac
 exit 0
 '''
@@ -132,6 +137,30 @@ class ScanContainersTest(unittest.TestCase):
         self.assertIn(IGNORE_DISABLED, application)
         self.assertIn(f'--ignorefile /input/source/{NEWMAN_IGNORE_FILE} --show-suppressed ', newman)
         self.assertIn('--output /reports/trivy-image-hookrelay-newman-ci.json', newman)
+
+    def test_given_report_name_when_scanning_then_reports_are_named_and_other_reports_kept(self):
+        # Given: a report of an earlier scan in the same job
+        reports = self.repo / 'backend' / 'build' / 'reports'
+        reports.mkdir(parents=True)
+        (reports / 'trivy-image.json').write_text('{}')
+
+        # When
+        status, calls, _ = self.scan(HOOKRELAY_IMAGE='caddy:2.11.9-alpine', HOOKRELAY_SCAN_REPORT_NAME='deploy-caddy')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertIn('--output /reports/trivy-deploy-caddy.json', self.image_scans(calls)[0])
+        self.assertIn('--output /reports/trivy-deploy-caddy-sbom.cdx.json', self.sbom_runs(calls)[0])
+        self.assertTrue((reports / 'trivy-image.json').exists())
+
+    def test_given_invalid_report_name_when_scanning_then_refused_before_any_scan(self):
+        # When
+        status, calls, stderr = self.scan(HOOKRELAY_SCAN_REPORT_NAME='../x')
+
+        # Then
+        self.assertEqual(2, status)
+        self.assertEqual([], calls)
+        self.assertIn('HOOKRELAY_SCAN_REPORT_NAME must match', stderr)
 
     # ==================== FAILURE TESTS ====================
 

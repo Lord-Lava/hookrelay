@@ -81,6 +81,7 @@ STACK_ROWS = {
     'Python (smoke receiver)': '3.13.18',
     'Newman': '6.2.3',
     'cosign': '3.1.6',
+    'Caddy': '2.11.9',
 }
 DIGEST = 'sha256:' + '0' * 64
 
@@ -124,6 +125,12 @@ class CheckStackVersionsTest(unittest.TestCase):
             'backend/src/test/java/com/hookrelay/testsupport/containers/SharedContainers.java':
                 'String POSTGRES_IMAGE = "postgres:18.7-alpine";\n'
                 'String RABBITMQ_IMAGE = "rabbitmq:4.4.0-management";\n',
+            'deploy/compose.prod.yml': f'services:\n  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n'
+                                       f'  postgres:\n    image: postgres:18.7-alpine@{DIGEST}\n'
+                                       f'  rabbitmq:\n    image: rabbitmq:4.4.0-management@{DIGEST}\n',
+            'deploy/staging-receiver/compose.yml': f'services:\n  receiver:\n    image: python:3.13.18-alpine@{DIGEST}\n'
+                                                   f'  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n',
+            'deploy/egress/verify-egress.sh': f"probe_image='python:3.13.18-alpine@{DIGEST}'\n",
             'AGENTS.md': '# Rules\n\n## 2. Current technology baseline\n\n'
                          + table('Area', {'Java': '25 LTS (Temurin 25.0.5+8)',
                                           'CycloneDX Gradle plugin': '3.6.1',
@@ -310,6 +317,37 @@ class CheckStackVersionsTest(unittest.TestCase):
 
         # Then
         self.assertIn('scripts/verify-compose.py: no Python (smoke receiver) version found', failures)
+
+    def test_given_deploy_image_drift_when_compared_then_fails(self):
+        cases = (
+            ('deploy/compose.prod.yml', ('postgres:18.7-alpine', 'postgres:18.6-alpine'),
+             'PostgreSQL: machine sources disagree'),
+            ('deploy/staging-receiver/compose.yml', ('caddy:2.11.9-alpine', 'caddy:2.11.8-alpine'),
+             'Caddy: machine sources disagree'),
+            ('deploy/egress/verify-egress.sh', ('python:3.13.18-alpine', 'python:3.13.17-alpine'),
+             'Python (smoke receiver): machine sources disagree'),
+        )
+        for relative, replacement, expected in cases:
+            with self.subTest(relative):
+                # Given: a beta deployment image (remediation step R8.3) drifts from the others
+                self.write({relative: replacement})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertEqual(1, len(failures), failures)
+                self.assertIn(expected, failures[0])
+
+    def test_given_deploy_caddy_image_without_digest_when_compared_then_fails(self):
+        # Given
+        self.write({'deploy/compose.prod.yml': (f'caddy:2.11.9-alpine@{DIGEST}', 'caddy:2.11.9-alpine')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertIn('deploy/compose.prod.yml: no Caddy version found', failures)
 
     def test_given_newman_version_range_when_compared_then_fails(self):
         # Given
