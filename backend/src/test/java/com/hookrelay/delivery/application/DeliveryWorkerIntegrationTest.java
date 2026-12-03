@@ -481,7 +481,11 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
 
       // Then: nothing of the previous task is left
       assertThat(next).isNullOrEmpty();
-      assertThat(workers.getCompletedTaskCount()).isEqualTo(2);
+      // The probe's future completes inside the task; the pool counts the task only after it.
+      Poll.until(
+          Duration.ofSeconds(10),
+          "both tasks counted as completed",
+          () -> workers.getCompletedTaskCount() == 2);
     }
   }
 
