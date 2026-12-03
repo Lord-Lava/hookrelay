@@ -174,6 +174,10 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
 
 ### Newman: `postman/newman/Dockerfile` (Newman 6.2.3 on `node:26.13.0-alpine3.24`)
 
+- Image layout: two stages on the same pinned base. The install stage runs `npm ci`; the runtime
+  stage copies only `/opt/newman`, removes the npm CLI (`/usr/local/lib/node_modules/npm`, `npm`,
+  `npx`; Newman runs on `node` alone) and upgrades the Alpine packages the first scan flagged to
+  the fixed versions, with minimum versions so the build fails rather than ship an unfixed package.
 - Identity: npm package `newman` 6.2.3 (published 2026-10-09; 6.2.2 on 2026-01-16), Postman Labs,
   source `github.com/postmanlabs/newman`, license Apache-2.0. Installed from the npm registry by
   `npm ci --ignore-scripts --omit=dev` from the committed `postman/newman/package-lock.json`
@@ -235,13 +239,20 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   `backend/build/reports/trivy-image-hookrelay-newman-ci.json` (artifact
   `build-and-image-reports`). A finding fails the `build` job, except an approved advisory listed
   in the reviewed ignore file below; the application image is scanned with ignore files disabled.
-  - Result: not verified locally. The local Trivy run of 2026-12-03 could not download its
-    vulnerability database (`mirror.gcr.io`: certificate signed by unknown authority, the
-    corporate TLS proxy), so the first CI run of this change is the first scan of the image.
-  - Expected finding: Trivy also reads the `package.json` files under `node_modules`, so the
-    High `@faker-js/faker` advisory GHSA-qxc2-j82w-r537 above is likely to be reported; the two
-    Moderate advisories are below the gate. Alpine and Node.js findings are unknown until the scan
-    runs.
+  - First result (CI run 47178940716, 2026-12-03, single-stage image): the application image and
+    the secret scan were clean; the Newman image failed with 32 High findings and no Critical,
+    none in Newman's own tree. Seven were in Alpine 3.24.4 packages of the pinned base:
+    CVE-2026-140044 (`busybox`, `busybox-binsh`, `ssl_client` 1.37.0-r31, fixed in r32) and
+    CVE-2026-107494 and CVE-2026-124709 (`libcrypto3`, `libssl3` 3.5.9-r0, fixed in 3.5.10-r0).
+    The other 25 were in the npm CLI the base image bundles: `tar` 7.5.22 (19 advisories),
+    `undici` 6.28.0 (4) and `brace-expansion` 5.0.9 (2). No newer build of
+    `node:26.13.0-alpine3.24` existed. The faker package was scanned and not reported (the ignore
+    entry; the report did not yet record suppressions).
+  - Remediation: all 32 are fixed by upgrade, not excepted. The runtime stage upgrades the five
+    Alpine packages (fixed versions published in Alpine 3.24 `main` on 2026-12-01) and drops the
+    npm CLI. A local stand-in image without npm passed both collections (smoke 87, API 184
+    assertions, 0 failed) and the end-to-end smoke. The apk step and the rescan are verified by
+    CI: the local proxy serves a stale Alpine index and blocks Trivy's database.
   - Ignore file: `postman/newman/trivyignore.yaml` (Trivy's YAML ignore format) holds one entry
     per approved High or Critical advisory: the advisory ID, the exact package URL
     (`pkg:npm/%40faker-js/faker@5.5.3` for GHSA-qxc2-j82w-r537, listed under that ID and under its
@@ -250,9 +261,8 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
     The two Moderate advisories are below the gate and are not listed. CI passes it only for this
     image (`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`); the
     script refuses an ignore file that is not tracked, and `scripts/test_scan_containers.py` checks
-    that every entry is recorded here and expires by 2027-03-03. The local parse check of
-    2026-12-03 loaded the file without error; whether the package URL matches Trivy's report is
-    verified by the first CI scan.
+    that every entry is recorded here and expires by 2027-03-03. Image scans run with
+    `--show-suppressed`, so the JSON report lists every finding an entry suppressed.
   - Exception process: any other High or Critical finding of this scan is recorded in the table
     above (advisory, component and version, path, reachability, compensating controls, owner,
     review date, expiry) and stays **pending the maintainer's approval**; this record does not

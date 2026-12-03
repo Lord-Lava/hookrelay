@@ -17,7 +17,7 @@ SCRIPT = Path(__file__).with_name('scan-containers.sh')
 REPOSITORY = Path(__file__).resolve().parent.parent
 NEWMAN_IGNORE_FILE = 'postman/newman/trivyignore.yaml'
 # `$*` joins the arguments with spaces, so the empty --ignorefile argument shows as two spaces.
-IGNORE_DISABLED = '--ignorefile  --format'
+IGNORE_DISABLED = '--ignorefile  --show-suppressed --format'
 FAKE_DOCKER = '''#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 if [ "$1 $2" = "image save" ]; then
@@ -108,7 +108,7 @@ class ScanContainersTest(unittest.TestCase):
         self.assertEqual(0, status)
         application, newman = self.image_scans(calls)
         self.assertIn(IGNORE_DISABLED, application)
-        self.assertIn(f'--ignorefile /input/source/{NEWMAN_IGNORE_FILE} ', newman)
+        self.assertIn(f'--ignorefile /input/source/{NEWMAN_IGNORE_FILE} --show-suppressed ', newman)
         self.assertIn('--output /reports/trivy-image-hookrelay-newman-ci.json', newman)
 
     # ==================== FAILURE TESTS ====================

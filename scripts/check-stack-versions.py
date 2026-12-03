@@ -105,11 +105,12 @@ TEXT_SOURCES = (
     ('docker-compose.yml', 'Alertmanager',
      r'^\s*image:\s*prom/alertmanager:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
     # CI test harness of the Compose end-to-end smoke (remediation step R7.3): the receiver image
-    # and the Newman tool image's Node.js base must carry a digest. (Newman: JSON_SOURCES.)
+    # and the Newman tool image's Node.js base must carry a digest, in every build stage.
+    # (Newman: JSON_SOURCES.)
     ('scripts/verify-compose.py', 'Python (smoke receiver)',
      r"^RECEIVER_IMAGE = 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'$"),
     ('postman/newman/Dockerfile', 'Node.js',
-     r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}$'),
+     r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}(?: AS [a-z]+)?$'),
 ) + tuple(
     (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
     for path in IMAGE_SOURCES

@@ -66,8 +66,9 @@ in the certificate, so its delivery must dead-letter with `TLS_FAILURE`.
 ### Newman image admission
 
 Newman runs only in CI and only in a disposable container: `postman/newman/Dockerfile` installs
-Newman 6.2.3 with `npm ci --ignore-scripts` from the committed lock file into the digest-pinned
-`node:26.13.0-alpine3.24` image and runs it as the `node` user. The official `postman/newman`
+Newman 6.2.3 with `npm ci --ignore-scripts` from the committed lock file in a build stage of the
+digest-pinned `node:26.13.0-alpine3.24` image, and runs it as the `node` user from a runtime
+stage on the same base without the npm CLI and with Alpine's security fixes applied. The official `postman/newman`
 image is not used: its newest tag (6.1.3, published 2024-06-10) runs Node.js 16.20.2 on Alpine
 3.18, both past end of life. On 2026-12-03 `npm audit` reported 19 vulnerable packages (1
 Critical, 12 High, 6 Moderate) in Newman 6.2.3's own dependency tree; seven same-major `overrides`

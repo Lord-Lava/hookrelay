@@ -49,8 +49,9 @@ scan_image() {
   if docker image save "$1" -o "$scan_temp/image.tar"; then
     chmod a+r "$scan_temp/image.tar"
     # Cold Java DB downloads can exceed Trivy's default deadline. Keep auto-updates enabled.
+    # --show-suppressed records every finding an ignore entry suppressed in the JSON report.
     run_scanner image --input /input/image.tar --scanners vuln --timeout 20m \
-      --severity HIGH,CRITICAL --exit-code 1 --ignorefile "$ignore_file" \
+      --severity HIGH,CRITICAL --exit-code 1 --ignorefile "$ignore_file" --show-suppressed \
       --format json --output "/reports/$2" \
       || scan_status=1
   else

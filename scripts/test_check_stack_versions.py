@@ -352,6 +352,21 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertIn('Node.js: machine sources disagree', failures[0])
         self.assertIn('postman/newman/Dockerfile:1=24.12.0', failures[0])
 
+    def test_given_newman_build_stage_node_differs_when_compared_then_fails(self):
+        # Given: a two-stage Newman image whose install stage drifts from the runtime stage
+        self.files['postman/newman/Dockerfile'] = (
+            f'FROM node:24.12.0-alpine3.24@{DIGEST} AS install\n'
+            f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n')
+        self.write()
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('Node.js: machine sources disagree', failures[0])
+        self.assertIn('postman/newman/Dockerfile:1=24.12.0', failures[0])
+
     def test_given_observability_doc_row_differs_when_compared_then_fails(self):
         # Given
         self.write({'docs/stack-versions.md': ('| Prometheus | v3.16.0 |', '| Prometheus | v3.15.1 |')})
