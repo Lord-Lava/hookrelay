@@ -13,8 +13,8 @@ import java.util.UUID;
 
 /**
  * Row mappers for {@code deliveries}, {@code delivery_attempts} and {@code delivery_cycles}, moved
- * out of {@link DeliveryStore} unchanged (remediation step R7.1) so that every repository of this
- * package reads a row the same way.
+ * out of {@link DeliveryStore} unchanged (remediation step R7.1) so that it and the read-only
+ * {@link DeliveryQueryRepository} read a row the same way.
  *
  * <p>The mappers read every column the domain records carry, lease columns included; what an API
  * response may show is decided by its DTO, never here.

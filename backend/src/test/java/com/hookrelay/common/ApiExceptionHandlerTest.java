@@ -9,7 +9,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.delivery.application.InvalidCursorException;
 import com.hookrelay.endpoint.application.SubscriptionCapacityException;
+import com.hookrelay.event.application.EventNotFoundException;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import jakarta.validation.Valid;
@@ -112,6 +114,32 @@ class ApiExceptionHandlerTest {
     // Then
     assertProblem(result, 409, "Conflict")
         .andExpect(jsonPath("$.detail").value("Endpoint subscription limit of 100 reached"));
+  }
+
+  @Test
+  void givenInvalidCursorException_whenHandled_thenReturns400WithFixedDetail() throws Exception {
+    // Given: a cursor the read API refused (remediation step R7.1)
+    String path = "/test/invalid-cursor";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 400, "Bad Request")
+        .andExpect(jsonPath("$.detail").value("Invalid cursor"));
+  }
+
+  @Test
+  void givenEventNotFoundException_whenHandled_thenReturns404WithFixedDetail() throws Exception {
+    // Given: an unknown event or another project's event (remediation step R7.1)
+    String path = "/test/event-not-found";
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertProblem(result, 404, "Not Found")
+        .andExpect(jsonPath("$.detail").value("Event not found"));
   }
 
   @Test
@@ -387,6 +415,16 @@ class ApiExceptionHandlerTest {
     @GetMapping("/test/subscription-capacity")
     String subscriptionCapacity() {
       throw new SubscriptionCapacityException(100);
+    }
+
+    @GetMapping("/test/invalid-cursor")
+    String invalidCursor() {
+      throw new InvalidCursorException();
+    }
+
+    @GetMapping("/test/event-not-found")
+    String eventNotFound() {
+      throw new EventNotFoundException();
     }
 
     @GetMapping("/test/ssrf")

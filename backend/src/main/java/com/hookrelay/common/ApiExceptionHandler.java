@@ -12,6 +12,7 @@ import com.hookrelay.endpoint.application.EndpointCapacityException;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.endpoint.application.SubscriptionNotFoundException;
+import com.hookrelay.event.application.EventNotFoundException;
 import com.hookrelay.event.application.IdempotencyConflictException;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
@@ -217,6 +218,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler(DeliveryNotFoundException.class)
   public ResponseEntity<ProblemDetail> handleDeliveryNotFound(DeliveryNotFoundException exception) {
+    return problem(HttpStatus.NOT_FOUND, exception.getMessage());
+  }
+
+  /** An unknown event and another project's event get the same fixed detail (ADR-023). */
+  @ExceptionHandler(EventNotFoundException.class)
+  public ResponseEntity<ProblemDetail> handleEventNotFound(EventNotFoundException exception) {
     return problem(HttpStatus.NOT_FOUND, exception.getMessage());
   }
 
