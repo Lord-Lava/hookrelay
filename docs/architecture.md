@@ -2986,7 +2986,14 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    empty list; a list filtered by another project's `endpointId` or `eventId` is an empty page.
    Every request value is validated before the first statement, so a `400` reveals nothing about
    what exists. The repository opens no transaction and takes no lock, so the public API never
-   enters the lock order of `DeliveryStore` (ADR-017).
+   enters the lock order of `DeliveryStore` (ADR-017). The existence check (`eventExists`,
+   `exists`) and the page read are two statements with two snapshots, so a retention commit
+   between them could turn the `404` into an empty page; `DeliveryQueryService` therefore
+   confirms every empty page of `/v1/events/{eventId}/deliveries`, `.../attempts` and
+   `.../cycles` with a second existence check and answers `404` when the parent is gone. A page
+   with rows needs no second check: the foreign keys from deliveries to events and from attempts
+   and cycles to deliveries mean the parent existed in that statement's snapshot. The re-check
+   opens no transaction either (CodeRabbit PR #35, M7).
 3. **Keyset pages.** A delivery page continues after a position with `(created_at, id) < (?, ?)`
    and fetches `limit + 1` rows; the extra row only decides whether `nextCursor` is set. No list
    returns a total (a `COUNT` over 30 days of tenant history per request buys nothing a cursor
@@ -3002,6 +3009,10 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    (`status=DEAD_LETTERED` without `createdAfter`; with the retention job enabled that history
    spans at most 30 days), or re-reads each delivery it already knows with
    `GET /v1/deliveries/{deliveryId}`. The API has no change feed and no `updatedAfter` filter.
+   `GET /v1/events/{eventId}/deliveries` is the delivery list with the event as its filter: with
+   the same `status` and no other filter, it and `GET /v1/deliveries?eventId=` build the same
+   cursor scope (item 4), so their cursors are interchangeable (`DeliveryApiHttpIntegrationTest`
+   continues one route's page on the other).
 4. **Cursors: opaque, bound, strict, not signed.** A cursor is the base64url text (no padding) of
    `<epochSecond>.<nanos, 9 digits>|<uuid>|<binding>` for deliveries or `<number>|<binding>` for
    attempts and cycles. The binding is the first 16 hexadecimal digits of the SHA-256 of the
@@ -3023,9 +3034,15 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    response body is ever stored, V10). `DeliveryCycleResponse` omits the replay key, its
    fingerprint, the acting API key and the reason. `EventResponse` (`id, projectId, eventType,
    idempotencyKey, data, createdAt`) is the only response with event data: `payload::text` read
-   back with the application's mapper, exactly as `FanoutBodyCodec` builds the delivered `data`,
-   sent with `Cache-Control: no-store`. Absent values are omitted (`non_null`), so they are
-   optional, not nullable, in `docs/openapi.yaml`.
+   back with the application's mapper, exactly as `FanoutBodyCodec` builds the delivered `data`.
+   Every delivery and event read response (the `200` of all six routes) is sent with
+   `Cache-Control: no-store`, and so is every endpoint and subscription response that carries
+   data (`GET /v1/endpoints`, `GET`, `PATCH` and `rotate-secret` of one endpoint, its creation,
+   the subscription list and both `PUT` outcomes): each belongs to the project of the
+   `X-Api-Key` while its URL does not (the list URLs are the same for every project), and
+   RFC 9111 lets a shared cache reuse a response to a request without `Authorization`
+   (CodeRabbit PR #35). Error responses keep their own headers. Absent values are omitted
+   (`non_null`), so they are optional, not nullable, in `docs/openapi.yaml`.
 6. **Validation.** `status` is one `DeliveryStatus` name, case-sensitive; `createdAfter` and
    `createdBefore` are ISO-8601 instants between the years 1 and 9999 (`Instant.parse`, so no
    epoch numbers), and `createdAfter` must be earlier; `limit` is 1 to 100
@@ -3112,8 +3129,8 @@ found; EXPLAIN gates for the endpoint, unfiltered, status and event pages, the a
 pages and the by-id lookups, with and without a cursor, custom and generic plans),
 `DeliveryApiHttpIntegrationTest` (the real filter chain on a
 random port: all six routes, dead-letter filter, paging, no excluded field or value in any
-body, `destinationUrl` equal to the endpoint URL, canonical event data with `Cache-Control:
-no-store`, `404` for another project's ids on every route, cursor reuse across projects, filters
+body, `destinationUrl` equal to the endpoint URL, canonical event data, `Cache-Control:
+no-store` on every route, `404` for another project's ids on every route, cursor reuse across projects, filters
 and resources refused with `400`, every `400` and `401` case), `KeysetCursorTest`,
 `DeliveryFilterTest`, `DeliveryQueryServiceTest`, `ApiExceptionHandlerTest`, `OpenApiContractTest`
 (the new controller and seven schemas, enum lists against `DeliveryStatus` and `AttemptOutcome`,
