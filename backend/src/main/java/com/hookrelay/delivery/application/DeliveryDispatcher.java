@@ -1,13 +1,22 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.common.logging.LogContext;
+import com.hookrelay.common.metrics.HookRelayMeters;
+import com.hookrelay.common.metrics.LoopMetrics;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryErrorCodes;
+import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
+import com.hookrelay.delivery.repository.DeliveryStore.HousekeepingBatch;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -15,8 +24,10 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.IntUnaryOperator;
+import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -79,6 +90,15 @@ import org.springframework.util.ReflectionUtils;
  * all. {@link #stop(Runnable)} clears the flag and waits, off the caller's thread, for in-flight
  * attempts to finish, at most {@code spring.lifecycle.timeout-per-shutdown-phase} minus one second;
  * attempts still running then are logged and left to lease recovery.
+ *
+ * <p>Meters (ADR-022), recorded after each claim or batch committed and outside its transaction:
+ * {@code hookrelay.scheduler.loop.*} for the loops {@code dispatch} (the claim, not the wait before
+ * it), {@code lease_recovery} (with endpoint reconciliation and the deleted-endpoint sweep) and
+ * {@code horizon_expiry}; a tick that hit a failure, even one that was logged and absorbed, counts
+ * as failed. {@code hookrelay.dispatcher.claimed} counts claimed deliveries, {@code
+ * hookrelay.dispatcher.rejections{reason=WORKER_SATURATED}} the claims the pool refused, {@code
+ * hookrelay.delivery.leases.recovered} the recovered leases, and {@code
+ * hookrelay.delivery.terminal{status,reason}} the deliveries housekeeping made terminal.
  */
 @Slf4j
 @Component
@@ -105,6 +125,13 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
   private final Executor workerExecutor;
   private final int workerPoolSize;
   private final Duration drainTimeout;
+  private final MeterRegistry meterRegistry;
+  private final LoopMetrics dispatchLoop;
+  private final LoopMetrics leaseRecoveryLoop;
+  private final LoopMetrics horizonExpiryLoop;
+  private final Counter claimedDeliveries;
+  private final Counter workerRejections;
+  private final Counter recoveredLeases;
 
   private final AtomicInteger inFlight = new AtomicInteger();
   private final ClaimTrigger claimTrigger = new ClaimTrigger();
@@ -119,7 +146,8 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
       DispatchControlService dispatchControl,
       DeliveryDispatcherProperties properties,
       @Qualifier(DeliveryDispatcherConfiguration.WORKER_EXECUTOR) ThreadPoolExecutor workerExecutor,
-      LifecycleProperties lifecycle) {
+      LifecycleProperties lifecycle,
+      MeterRegistry meterRegistry) {
     this(
         deliveryStore,
         deliveryWorker,
@@ -127,7 +155,8 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
         properties,
         workerExecutor,
         workerExecutor.getMaximumPoolSize(),
-        drainTimeout(lifecycle.getTimeoutPerShutdownPhase()));
+        drainTimeout(lifecycle.getTimeoutPerShutdownPhase()),
+        meterRegistry);
   }
 
   /** Accepts any executor; unit tests run attempts synchronously or hold them. */
@@ -138,7 +167,8 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
       DeliveryDispatcherProperties properties,
       Executor workerExecutor,
       int workerPoolSize,
-      Duration drainTimeout) {
+      Duration drainTimeout,
+      MeterRegistry meterRegistry) {
     this.deliveryStore = deliveryStore;
     this.deliveryWorker = deliveryWorker;
     this.dispatchControl = dispatchControl;
@@ -146,6 +176,23 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     this.workerExecutor = workerExecutor;
     this.workerPoolSize = workerPoolSize;
     this.drainTimeout = drainTimeout;
+    this.meterRegistry = meterRegistry;
+    dispatchLoop = new LoopMetrics(meterRegistry, HookRelayMeters.LOOP_DISPATCH);
+    leaseRecoveryLoop = new LoopMetrics(meterRegistry, HookRelayMeters.LOOP_LEASE_RECOVERY);
+    horizonExpiryLoop = new LoopMetrics(meterRegistry, HookRelayMeters.LOOP_HORIZON_EXPIRY);
+    claimedDeliveries =
+        Counter.builder(HookRelayMeters.DISPATCHER_CLAIMED)
+            .description("Deliveries claimed by this instance")
+            .register(meterRegistry);
+    workerRejections =
+        Counter.builder(HookRelayMeters.DISPATCHER_REJECTIONS)
+            .description("Claimed deliveries the worker pool refused and that were handed back")
+            .tag(HookRelayMeters.REASON, WORKER_SATURATED)
+            .register(meterRegistry);
+    recoveredLeases =
+        Counter.builder(HookRelayMeters.DELIVERY_LEASES_RECOVERED)
+            .description("Expired delivery leases recovered by the lease-recovery loop")
+            .register(meterRegistry);
   }
 
   /** The shutdown phase budget minus one second of headroom, never negative. */
@@ -214,15 +261,29 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
   /**
    * Claims due deliveries up to the number of free workers in one fair claim and submits each to
    * the worker pool: one claim of {@link #dispatchRound}, also called directly by tests that drive
-   * claims one at a time. Never performs HTTP itself.
+   * claims one at a time. Never performs HTTP itself. One call is one tick of the {@code dispatch}
+   * loop's meters; a failed claim is a failed tick.
    */
   public void pollAndDispatch() {
     if (!running) {
       return;
     }
+    try (LogContext _ = LogContext.of(LogContext.LOOP, HookRelayMeters.LOOP_DISPATCH)) {
+      long started = System.nanoTime();
+      dispatchLoop.record(started, claimAndSubmit());
+    }
+  }
+
+  /**
+   * The claim of {@link #pollAndDispatch}.
+   *
+   * @return {@code false} when the claim failed, {@code true} otherwise (also when no worker was
+   *     free)
+   */
+  private boolean claimAndSubmit() {
     int free = Math.min(properties.maxConcurrentClaims(), workerPoolSize - inFlight.get());
     if (free <= 0 || !reserveWorkers(free)) {
-      return;
+      return true;
     }
     List<Delivery> claimed;
     try {
@@ -240,13 +301,20 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     } catch (RuntimeException e) {
       log.warn("Delivery claim failed: {}", e.getMessage(), e);
       returnWorkers(free);
-      return;
+      return false;
     }
     returnWorkers(free - claimed.size());
+    claimedDeliveries.increment(claimed.size());
+    log.atDebug()
+        .setMessage("Delivery claim")
+        .addKeyValue("claimed", claimed.size())
+        .addKeyValue("freeSlots", free)
+        .log();
     for (Delivery delivery : claimed) {
       dispatchControl.acquire(delivery.projectId());
       submit(delivery);
     }
+    return true;
   }
 
   /**
@@ -260,16 +328,22 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     if (!running) {
       return;
     }
-    try {
-      int healed = deliveryStore.ensureControlRows();
-      if (healed > 0) {
-        log.warn("Created {} missing endpoint dispatch control row(s)", healed);
+    try (LogContext _ = LogContext.of(LogContext.LOOP, HookRelayMeters.LOOP_LEASE_RECOVERY)) {
+      long started = System.nanoTime();
+      boolean succeeded = true;
+      try {
+        int healed = deliveryStore.ensureControlRows();
+        if (healed > 0) {
+          log.warn("Created {} missing endpoint dispatch control row(s)", healed);
+        }
+      } catch (RuntimeException e) {
+        log.warn("Endpoint dispatch control self-heal failed: {}", e.getMessage(), e);
+        succeeded = false;
       }
-    } catch (RuntimeException e) {
-      log.warn("Endpoint dispatch control self-heal failed: {}", e.getMessage(), e);
+      succeeded &= runBatches(LEASE_RECOVERY, deliveryStore::recoverExpiredLeases, this::recovered);
+      succeeded &= reconcile();
+      leaseRecoveryLoop.record(started, succeeded);
     }
-    runBatches(LEASE_RECOVERY, deliveryStore::recoverExpiredLeases);
-    reconcileEndpointChanges();
   }
 
   /**
@@ -288,8 +362,22 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     if (!running) {
       return;
     }
-    runBatches(ENDPOINT_RECONCILIATION, deliveryStore::reconcileStaleDestinations);
-    runBatches(DELETED_ENDPOINT_SWEEP, deliveryStore::cancelQueuedDeliveriesOfDeletedEndpoints);
+    reconcile();
+  }
+
+  /** {@link #reconcileEndpointChanges()}; returns {@code false} when a job's batch failed. */
+  private boolean reconcile() {
+    boolean succeeded =
+        runBatches(
+            ENDPOINT_RECONCILIATION,
+            size -> rows(deliveryStore.reconcileStaleDestinations(size)),
+            batch -> {});
+    succeeded &=
+        runBatches(
+            DELETED_ENDPOINT_SWEEP,
+            size -> rows(deliveryStore.cancelQueuedDeliveriesOfDeletedEndpoints(size)),
+            this::swept);
+    return succeeded;
   }
 
   /**
@@ -301,7 +389,11 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
     if (!running) {
       return;
     }
-    runBatches(HORIZON_EXPIRY, deliveryStore::expireHorizons);
+    try (LogContext _ = LogContext.of(LogContext.LOOP, HookRelayMeters.LOOP_HORIZON_EXPIRY)) {
+      long started = System.nanoTime();
+      horizonExpiryLoop.record(
+          started, runBatches(HORIZON_EXPIRY, deliveryStore::expireHorizons, this::deadLettered));
+    }
   }
 
   // ==================== HOUSEKEEPING ====================
@@ -311,34 +403,82 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
    * short, {@code maxBatchesPerTick} batches have run, or the dispatcher stops. A failed batch is
    * logged and ends the job's tick; the next tick starts again. Lease recovery and horizon expiry
    * each have their own scheduler thread, so a failure or a long tick of one never delays the
-   * other; endpoint reconciliation follows lease recovery on its thread.
+   * other; endpoint reconciliation follows lease recovery on its thread. {@code committed} receives
+   * each batch after it committed, for the meters.
    *
-   * @return the rows processed in this tick
+   * @return {@code false} when a batch failed, {@code true} otherwise
    */
-  private int runBatches(String job, IntUnaryOperator batch) {
+  private boolean runBatches(
+      String job, IntFunction<HousekeepingBatch> batch, Consumer<HousekeepingBatch> committed) {
     int batchSize = properties.housekeepingBatchSize();
     int total = 0;
     int batches = 0;
     int processed = batchSize;
     while (processed == batchSize && batches < properties.maxBatchesPerTick() && running) {
+      HousekeepingBatch result;
       try {
-        processed = batch.applyAsInt(batchSize);
+        result = batch.apply(batchSize);
       } catch (RuntimeException e) {
         log.warn("{} batch failed after {} row(s) this tick: {}", job, total, e.getMessage(), e);
-        return total;
+        return false;
       }
+      committed.accept(result);
+      processed = result.rows();
       batches++;
       total += processed;
+      if (processed > 0) {
+        log.atInfo()
+            .setMessage("Housekeeping batch committed")
+            .addKeyValue("job", job)
+            .addKeyValue("rows", processed)
+            .addKeyValue("deadLettered", new TreeMap<>(result.deadLetteredByReason()).toString())
+            .log();
+      }
     }
-    if (total > 0) {
+    if (processed == batchSize && total > 0) {
       log.info(
-          "{}: {} delivery row(s) in {} batch(es){}",
+          "{}: {} delivery row(s) in {} batch(es); more remain for the next tick",
           job,
           total,
-          batches,
-          processed == batchSize ? "; more remain for the next tick" : "");
+          batches);
     }
-    return total;
+    return true;
+  }
+
+  /** A batch of a job that makes no delivery terminal: its row count only. */
+  private static HousekeepingBatch rows(int rows) {
+    return new HousekeepingBatch(rows, Map.of());
+  }
+
+  /** Counts a committed lease-recovery batch: the recovered leases and its dead letters. */
+  private void recovered(HousekeepingBatch batch) {
+    recoveredLeases.increment(batch.rows());
+    deadLettered(batch);
+  }
+
+  /** Counts the dead letters of a committed batch by reason. */
+  private void deadLettered(HousekeepingBatch batch) {
+    batch
+        .deadLetteredByReason()
+        .forEach((reason, rows) -> terminal(DeliveryStatus.DEAD_LETTERED, reason, rows));
+  }
+
+  /** Counts a committed deleted-endpoint sweep batch: every row was cancelled. */
+  private void swept(HousekeepingBatch batch) {
+    if (batch.rows() > 0) {
+      terminal(DeliveryStatus.CANCELLED, DeliveryErrorCodes.ENDPOINT_DELETED, batch.rows());
+    }
+  }
+
+  private void terminal(DeliveryStatus status, String reason, int rows) {
+    meterRegistry
+        .counter(
+            HookRelayMeters.DELIVERY_TERMINAL,
+            HookRelayMeters.STATUS,
+            status.name(),
+            HookRelayMeters.REASON,
+            HookRelayMeters.errorCode(reason))
+        .increment(rows);
   }
 
   // ==================== DISPATCH ====================
@@ -363,28 +503,56 @@ public class DeliveryDispatcher implements SmartLifecycle, SchedulingConfigurer 
 
   /** Hands one claimed delivery to the worker pool, or back to PostgreSQL if the pool refuses. */
   private void submit(Delivery delivery) {
-    UUID projectId = delivery.projectId();
-    UUID leaseToken = delivery.leaseToken();
+    AttemptTask task =
+        new AttemptTask(
+            delivery.projectId(),
+            delivery.id(),
+            delivery.eventId(),
+            delivery.endpointId(),
+            delivery.leaseToken());
     try {
-      workerExecutor.execute(() -> runAttempt(projectId, delivery.id(), leaseToken));
+      workerExecutor.execute(() -> runAttempt(task));
     } catch (RejectedExecutionException e) {
-      handBack(projectId, delivery.id(), leaseToken);
+      handBack(task.projectId(), task.deliveryId(), task.leaseToken());
     }
   }
 
-  /** Runs on a delivery worker thread; always returns the admission and the worker slot. */
-  private void runAttempt(UUID projectId, UUID deliveryId, UUID leaseToken) {
-    try {
-      deliveryWorker.process(projectId, deliveryId, leaseToken);
-    } catch (RuntimeException e) {
-      log.warn("Delivery {} processing failed: {}", deliveryId, e.getMessage(), e);
+  /**
+   * Runs on a delivery worker thread; always returns the admission and the worker slot. Every line
+   * the attempt logs carries its {@code projectId}, {@code deliveryId}, {@code eventId} and {@code
+   * endpointId} (ADR-022); the worker adds {@code attempt} and {@code cycle} once the attempt has
+   * started. The whole MDC is cleared when the task ends, so nothing leaks to the next task on this
+   * pooled thread.
+   */
+  private void runAttempt(AttemptTask task) {
+    try (LogContext _ =
+        LogContext.of(LogContext.PROJECT_ID, task.projectId())
+            .and(LogContext.DELIVERY_ID, task.deliveryId())
+            .and(LogContext.EVENT_ID, task.eventId())
+            .and(LogContext.ENDPOINT_ID, task.endpointId())) {
+      attempt(task);
     } finally {
-      finished(projectId);
+      MDC.clear();
+      finished(task.projectId());
     }
   }
+
+  /** The attempt of {@link #runAttempt}; a failure is logged inside the task's log context. */
+  private void attempt(AttemptTask task) {
+    try {
+      deliveryWorker.process(task.projectId(), task.deliveryId(), task.leaseToken());
+    } catch (RuntimeException e) {
+      log.warn("Delivery {} processing failed: {}", task.deliveryId(), e.getMessage(), e);
+    }
+  }
+
+  /** The identifiers a worker task needs; never the destination URL. */
+  private record AttemptTask(
+      UUID projectId, UUID deliveryId, UUID eventId, UUID endpointId, UUID leaseToken) {}
 
   /** The pool refused the attempt: return the claim to PostgreSQL, due now, no attempt used. */
   private void handBack(UUID projectId, UUID deliveryId, UUID leaseToken) {
+    workerRejections.increment();
     try {
       boolean released =
           deliveryStore.releaseClaim(projectId, deliveryId, leaseToken, WORKER_SATURATED);

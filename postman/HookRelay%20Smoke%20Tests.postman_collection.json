@@ -10,6 +10,10 @@
       "value": "http://localhost:8080"
     },
     {
+      "key": "management_url",
+      "value": "http://localhost:9090"
+    },
+    {
       "key": "invalid_api_key",
       "value": "invalid"
     }
@@ -34,11 +38,11 @@
   ],
   "item": [
     {
-      "name": "Health",
+      "name": "Health (management port readiness)",
       "request": {
         "method": "GET",
         "header": [],
-        "url": "{{base_url}}/actuator/health"
+        "url": "{{management_url}}/actuator/health/readiness"
       },
       "event": [
         {

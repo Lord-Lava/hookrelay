@@ -1,6 +1,8 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.common.LogThrottle;
+import com.hookrelay.common.logging.LogContext;
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;
@@ -17,12 +19,14 @@ import com.hookrelay.delivery.transport.WebhookTransport;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.SigningUnavailableException;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
@@ -34,6 +38,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Processes a single claimed delivery: preflight (load body and secret, sign), start attempt, send
  * via HTTPS transport, finalize attempt result. All work is performed within short database
  * transactions; no network I/O is held inside a transaction.
+ *
+ * <p>Meters (ADR-022), recorded after the store calls and outside their transactions, in memory
+ * only: every attempt made ({@code hookrelay.delivery.attempts{outcome,status_class,error_code}}
+ * and the timer {@code hookrelay.delivery.attempt.duration{outcome}}, also when finishing it
+ * fails), the transition it caused ({@code hookrelay.delivery.retries{error_code}} or {@code
+ * hookrelay.delivery.terminal{status,reason}}), a transition the store refused ({@code
+ * hookrelay.delivery.fenced{operation}}), preflight failures and lease-budget hand-backs.
  */
 @Slf4j
 @Service
@@ -41,16 +52,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class DeliveryWorker {
 
   /** Bounded-tag counter of preflight failures; the {@code reason} tag is one of three codes. */
-  static final String PREFLIGHT_FAILURES_METRIC = "hookrelay.delivery.preflight_failures";
+  static final String PREFLIGHT_FAILURES_METRIC = HookRelayMeters.DELIVERY_PREFLIGHT_FAILURES;
 
   /** Signing secret undecryptable, signing unconfigured, or signing rejected the secret. */
-  private static final String SIGNING_UNAVAILABLE = "SIGNING_UNAVAILABLE";
+  private static final String SIGNING_UNAVAILABLE = DeliveryErrorCodes.SIGNING_UNAVAILABLE;
 
   /** The frozen fan-out body is missing; the delivery can never be sent. */
-  private static final String FANOUT_BODY_MISSING = "FANOUT_BODY_MISSING";
+  private static final String FANOUT_BODY_MISSING = DeliveryErrorCodes.FANOUT_BODY_MISSING;
 
   /** Any other preflight failure, such as an endpoint deleted after the claim. */
-  private static final String PREFLIGHT_FAILED = "PREFLIGHT_FAILED";
+  private static final String PREFLIGHT_FAILED = DeliveryErrorCodes.PREFLIGHT_FAILED;
 
   /** Delay before a claim released for a retryable preflight failure becomes due again. */
   private static final Duration PREFLIGHT_RETRY_DELAY = Duration.ofSeconds(60);
@@ -60,7 +71,8 @@ public class DeliveryWorker {
    * less of the lease than the attempt budget. A rate above zero means preparation is slower than
    * the preparation margin of {@link DeliveryTimingInvariants}, usually a slow database or pool.
    */
-  static final String LEASE_BUDGET_EXHAUSTED_METRIC = "hookrelay.delivery.lease_budget_exhausted";
+  static final String LEASE_BUDGET_EXHAUSTED_METRIC =
+      HookRelayMeters.DELIVERY_LEASE_BUDGET_EXHAUSTED;
 
   /** At most one WARN per interval for lease-budget hand-backs; the others are logged at DEBUG. */
   static final Duration HAND_BACK_WARN_INTERVAL = Duration.ofMinutes(1);
@@ -73,6 +85,9 @@ public class DeliveryWorker {
   private final RetryScheduler retryScheduler;
   private final TransactionTemplate transactions;
   private final MeterRegistry metrics;
+  private final Counter fencedStart;
+  private final Counter fencedFinish;
+  private final Counter fencedRelease;
 
   /**
    * Lease an attempt needs left when it starts ({@link DeliveryTimingInvariants#attemptBudget}).
@@ -104,6 +119,16 @@ public class DeliveryWorker {
     this.transactions.setTimeout(10);
     this.metrics = metrics;
     this.attemptBudget = DeliveryTimingInvariants.attemptBudget(transportProperties);
+    fencedStart = fenced(metrics, HookRelayMeters.OPERATION_START_ATTEMPT);
+    fencedFinish = fenced(metrics, HookRelayMeters.OPERATION_FINISH_ATTEMPT);
+    fencedRelease = fenced(metrics, HookRelayMeters.OPERATION_RELEASE_PREFLIGHT);
+  }
+
+  private static Counter fenced(MeterRegistry metrics, String operation) {
+    return Counter.builder(HookRelayMeters.DELIVERY_FENCED)
+        .description("Worker transitions the store refused: stale lease or a fence predicate")
+        .tag(HookRelayMeters.OPERATION, operation)
+        .register(metrics);
   }
 
   /**
@@ -198,9 +223,32 @@ public class DeliveryWorker {
       return DeliveryStatus.RETRY_SCHEDULED;
     }
     if (!(start instanceof AttemptStart.Started(DeliveryAttempt attempt))) {
+      fencedStart.increment();
+      log.warn(
+          "Attempt start rejected; lease no longer owned or the delivery no longer allows an"
+              + " attempt (cycle deadline, attempt budget, endpoint disabled or deleted)");
       return null;
     }
+    try (LogContext _ =
+        LogContext.of(LogContext.ATTEMPT, attempt.attemptNumber())
+            .and(LogContext.CYCLE, attempt.cycleNumber())) {
+      return send(delivery, leaseToken, attempt, cycleAttemptNumber, bodyBytes, headers);
+    }
+  }
 
+  /**
+   * Steps (3) and (4) of {@link #process}: sends the started attempt and stores its result, then
+   * logs the outcome. Runs with {@code attempt} and {@code cycle} in the MDC.
+   */
+  private DeliveryStatus send(
+      Delivery delivery,
+      UUID leaseToken,
+      DeliveryAttempt attempt,
+      int cycleAttemptNumber,
+      byte[] bodyBytes,
+      Map<String, String> headers) {
+    UUID projectId = delivery.projectId();
+    UUID deliveryId = delivery.id();
     TransportResult result;
     final Instant transportStartedAt = Instant.now();
     final long transportStartNanos = System.nanoTime();
@@ -221,20 +269,123 @@ public class DeliveryWorker {
     final TransportResult finalResult = result;
     final Instant finalRetryAt = retryAt;
 
-    return transactions.execute(tx -> {
-      boolean finalized =
-          deliveryStore.finishAttempt(
-              projectId,
-              deliveryId,
-              leaseToken,
-              attempt.id(),
-              finalResult.outcome(),
-              finalResult.statusCode() == 0 ? null : finalResult.statusCode(),
-              finalResult.durationMs() == null ? 0L : finalResult.durationMs(),
-              finalResult.errorCode(),
-              finalRetryAt);
-      return finalized ? deliveryStore.find(projectId, deliveryId).orElse(null).status() : null;
-    });
+    Finished finished;
+    try {
+      finished =
+          transactions.execute(tx -> {
+            boolean finalized =
+                deliveryStore.finishAttempt(
+                    projectId,
+                    deliveryId,
+                    leaseToken,
+                    attempt.id(),
+                    finalResult.outcome(),
+                    finalResult.statusCode() == 0 ? null : finalResult.statusCode(),
+                    finalResult.durationMs() == null ? 0L : finalResult.durationMs(),
+                    finalResult.errorCode(),
+                    finalRetryAt);
+            return finalized
+                ? new Finished(true, deliveryStore.find(projectId, deliveryId).orElse(null))
+                : new Finished(false, null);
+          });
+    } finally {
+      // The request was sent whether or not its result could be stored.
+      recordAttempt(finalResult);
+    }
+    if (!finished.finalized()) {
+      fencedFinish.increment();
+      log.atWarn()
+          .setMessage("Attempt result rejected by fencing; remote call may have succeeded")
+          .addKeyValue("outcome", finalResult.outcome().name())
+          .addKeyValue("httpStatus", httpStatus(finalResult))
+          .addKeyValue("errorCode", finalResult.errorCode())
+          .log();
+      return null;
+    }
+    if (finished.delivery() == null) {
+      return null;
+    }
+    recordTransition(finished.delivery(), finalResult);
+    logFinished(finalResult, finished.delivery());
+    return finished.delivery().status();
+  }
+
+  /**
+   * One INFO line per stored attempt result (ADR-022): outcome, HTTP status, duration, error code,
+   * the delivery's status after the transition and its next attempt time. Never the destination
+   * URL, headers or bodies; the identifiers are in the MDC.
+   */
+  private static void logFinished(TransportResult result, Delivery delivery) {
+    log.atInfo()
+        .setMessage("Delivery attempt finished")
+        .addKeyValue("outcome", result.outcome().name())
+        .addKeyValue("httpStatus", httpStatus(result))
+        .addKeyValue("durationMs", result.durationMs())
+        .addKeyValue("errorCode", result.errorCode())
+        .addKeyValue("status", delivery.status().name())
+        .addKeyValue("nextAttemptAt", delivery.nextAttemptAt())
+        .log();
+  }
+
+  /** The response's status code, or null when no response was received. */
+  private static Integer httpStatus(TransportResult result) {
+    return result.statusCode() == 0 ? null : result.statusCode();
+  }
+
+  /** The finish transaction's result: whether it was fenced, and the row it left. */
+  private record Finished(boolean finalized, Delivery delivery) {}
+
+  /** Counts one attempt and records its duration, with bounded tags only. */
+  private void recordAttempt(TransportResult result) {
+    String outcome = result.outcome().name();
+    metrics
+        .counter(
+            HookRelayMeters.DELIVERY_ATTEMPTS,
+            HookRelayMeters.OUTCOME,
+            outcome,
+            HookRelayMeters.STATUS_CLASS,
+            HookRelayMeters.statusClass(result.statusCode()),
+            HookRelayMeters.ERROR_CODE,
+            HookRelayMeters.errorCode(result.errorCode()))
+        .increment();
+    if (result.durationMs() != null) {
+      metrics
+          .timer(HookRelayMeters.DELIVERY_ATTEMPT_DURATION, HookRelayMeters.OUTCOME, outcome)
+          .record(result.durationMs(), TimeUnit.MILLISECONDS);
+    }
+  }
+
+  /** Counts the transition a finished attempt caused: a retry or a terminal status. */
+  private void recordTransition(Delivery delivery, TransportResult result) {
+    if (delivery.status() == DeliveryStatus.RETRY_SCHEDULED) {
+      metrics
+          .counter(
+              HookRelayMeters.DELIVERY_RETRIES,
+              HookRelayMeters.ERROR_CODE,
+              HookRelayMeters.errorCode(result.errorCode()))
+          .increment();
+    } else if (delivery.status().terminal()) {
+      recordTerminal(delivery);
+    }
+  }
+
+  /**
+   * Counts a terminal delivery: {@code reason} is its normalised {@code last_error_code}, {@code
+   * none} for a delivered one.
+   */
+  private void recordTerminal(Delivery delivery) {
+    String reason =
+        delivery.status() == DeliveryStatus.DELIVERED
+            ? HookRelayMeters.NONE
+            : HookRelayMeters.errorCode(delivery.lastErrorCode());
+    metrics
+        .counter(
+            HookRelayMeters.DELIVERY_TERMINAL,
+            HookRelayMeters.STATUS,
+            delivery.status().name(),
+            HookRelayMeters.REASON,
+            reason)
+        .increment();
   }
 
   /**
@@ -283,16 +434,27 @@ public class DeliveryWorker {
     return release(delivery, leaseToken, reason, Instant.now().plus(PREFLIGHT_RETRY_DELAY));
   }
 
-  /** Counts the preflight failure and releases the claim; returns the post-release status. */
+  /**
+   * Counts the preflight failure and releases the claim; returns the post-release status.
+   *
+   * <p>The released row is read inside the release transaction, under the row lock the release
+   * took, so the status returned and counted is the one this release left. A housekeeping job that
+   * changes the row after the commit, such as the deleted-endpoint sweep cancelling a {@code
+   * RETRY_SCHEDULED} row, counts its own transition; reading the row after the commit would count
+   * that transition a second time.
+   */
   private DeliveryStatus release(
       Delivery delivery, UUID leaseToken, String reason, Instant retryAt) {
     metrics.counter(PREFLIGHT_FAILURES_METRIC, "reason", reason).increment();
-    boolean released =
-        Boolean.TRUE.equals(
-            transactions.execute(tx ->
-                deliveryStore.releasePreflightFailure(
-                    delivery.projectId(), delivery.id(), leaseToken, reason, retryAt)));
-    if (!released) {
+    Released released =
+        transactions.execute(tx ->
+            deliveryStore.releasePreflightFailure(
+                    delivery.projectId(), delivery.id(), leaseToken, reason, retryAt)
+                ? new Released(
+                    true, deliveryStore.find(delivery.projectId(), delivery.id()).orElse(null))
+                : new Released(false, null));
+    if (released == null || !released.applied()) {
+      fencedRelease.increment();
       log.warn(
           "Delivery preflight release fenced: claim no longer owned; reason={} projectId={}"
               + " deliveryId={}",
@@ -301,11 +463,18 @@ public class DeliveryWorker {
           delivery.id());
       return null;
     }
-    return deliveryStore
-        .find(delivery.projectId(), delivery.id())
-        .map(Delivery::status)
-        .orElse(null);
+    Delivery releasedRow = released.delivery();
+    if (releasedRow == null) {
+      return null;
+    }
+    if (releasedRow.status().terminal()) {
+      recordTerminal(releasedRow);
+    }
+    return releasedRow.status();
   }
+
+  /** The release transaction's result: whether it was fenced, and the row it left. */
+  private record Released(boolean applied, Delivery delivery) {}
 
   /**
    * The receiver's Retry-After as whole seconds from {@code now} (0 when it lies in the past), or

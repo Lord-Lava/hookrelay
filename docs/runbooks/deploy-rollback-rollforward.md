@@ -505,6 +505,12 @@ WHERE deleted_at IS NULL
 - Never edit `flyway_schema_history` or an applied migration file to undo a deployment.
 - An image rollback (redeploying the previous digest) is allowed only when both rules above allow
   it. The image procedure is completed by R8.6.
+- Probes follow the image across Phase 6 (ADR-022, amendment of 2026-12-03): an upgrade to a
+  Phase 6 build moves liveness and readiness from 8080 to the private port 9090 (where the
+  Prometheus scrape also is), and a rollback to an earlier build moves them back to 8080 (that
+  build has no 9090 listener and no Prometheus endpoint, so the scrape fails until the roll
+  forward). Change each instance's probe configuration together with its image; a probe on the
+  wrong port fails a healthy instance.
 
 ## Escalation
 

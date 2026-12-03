@@ -2,3 +2,15 @@
 hookrelay:
   local:
     dev-api-key: ${HOOKRELAY_DEV_API_KEY}
+
+logging:
+  structured:
+    format:
+      # Human-readable console lines for local runs and docker compose (an empty value selects
+      # Spring Boot's pattern layout); every other profile logs ECS JSON (application.yml).
+      console: ""
+  pattern:
+    # The correlation identifiers (MDC) and the key-value pairs of a line, which the ECS format
+    # writes as JSON fields, printed between the thread and the logger name; empty brackets are
+    # dropped.
+    correlation: "%replace([%mdc] ){'\\[\\] ', ''}%replace([%kvp] ){'\\[\\] ', ''}"

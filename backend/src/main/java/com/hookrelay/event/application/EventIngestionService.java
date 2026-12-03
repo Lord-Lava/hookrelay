@@ -4,7 +4,10 @@ import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.event.api.CreateEventRequest;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -14,18 +17,37 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+/**
+ * Accepts an event: validates and canonicalises its data, then inserts the event and its outbox row
+ * in one transaction, or answers an idempotent repeat or a conflict (ADR-003, ADR-013).
+ *
+ * <p>Every answer is counted in {@code hookrelay.events.ingested{outcome}} (ADR-022) once the
+ * transaction has completed: {@code created} and {@code duplicate} after the commit, so a rolled
+ * back insert is never counted as accepted, and {@code conflict} after the rollback that the 409
+ * causes. Validation failures are client errors of the HTTP layer and are not counted here; that
+ * includes every 413 (the configured data limit, the pre-insert frozen-body bounds and the exact
+ * check after the INSERT). A repeat that a pre-insert bound answers from the stored event is
+ * counted once, as {@code duplicate} or {@code conflict}, like any other repeat.
+ *
+ * <p>Logs (ADR-022): an INFO {@code Event accepted} line after each commit and an INFO {@code
+ * Idempotency conflict} line before a 409, with identifiers and sizes as key-value pairs only.
+ */
+@Slf4j
 @Service
 public class EventIngestionService {
   private static final String INSERT_EVENT_SQL =
@@ -79,14 +101,21 @@ public class EventIngestionService {
   private final int maxPayloadBytes;
   private final int maxNumberDigits;
   private final String numberDetail;
+  private final Counter createdEvents;
+  private final Counter duplicateEvents;
+  private final Counter conflictingEvents;
 
   public EventIngestionService(
       JdbcTemplate jdbcTemplate,
       ObjectMapper objectMapper,
+      MeterRegistry meterRegistry,
       @Value("${hookrelay.events.max-payload-bytes:262144}") int maxPayloadBytes) {
     this.jdbcTemplate = jdbcTemplate;
     this.objectMapper = objectMapper;
     this.maxPayloadBytes = maxPayloadBytes;
+    createdEvents = ingested(meterRegistry, "created");
+    duplicateEvents = ingested(meterRegistry, "duplicate");
+    conflictingEvents = ingested(meterRegistry, "conflict");
     // The limit the mapper applies when fan-out reads PostgreSQL's plain rendering back
     maxNumberDigits =
         objectMapper.tokenStreamFactory().streamReadConstraints().getMaxNumberLength();
@@ -104,7 +133,8 @@ public class EventIngestionService {
     NumberSizes numbers = new NumberSizes();
     requireStorableValues(canonicalData, numbers);
     String payloadJson = writeJson(canonicalData);
-    if (payloadJson.getBytes(StandardCharsets.UTF_8).length > maxPayloadBytes) {
+    int payloadBytes = payloadJson.getBytes(StandardCharsets.UTF_8).length;
+    if (payloadBytes > maxPayloadBytes) {
       throw new PayloadTooLargeException(
           "Serialized event data exceeds the configured maximum of " + maxPayloadBytes + " bytes.");
     }
@@ -120,7 +150,7 @@ public class EventIngestionService {
       // request never reads back, the expanded payload. An idempotent replay is still answered
       // from the stored event (it was accepted earlier).
       return findExistingIfAny(projectId, idempotencyKey)
-          .map(existing -> replayOf(existing, fingerprint))
+          .map(existing -> replayOf(existing, fingerprint, payloadBytes))
           .orElseThrow(() -> new PayloadTooLargeException(tooLarge));
     }
     UUID eventId = UUID.randomUUID();
@@ -140,7 +170,7 @@ public class EventIngestionService {
             fingerprint);
 
     if (inserted.isEmpty()) {
-      return replayOf(findExisting(projectId, idempotencyKey), fingerprint);
+      return replayOf(findExisting(projectId, idempotencyKey), fingerprint, payloadBytes);
     }
 
     InsertedEvent created = inserted.getFirst();
@@ -158,15 +188,68 @@ public class EventIngestionService {
             new EventIngestedEnvelope(
                 EventIngestedEnvelope.SCHEMA_VERSION, created.id(), projectId, outboxId)));
 
+    afterCompletion(true, () -> accepted(createdEvents, created.id(), false, payloadBytes));
     return new AcceptedEvent(created.id(), created.createdAt(), false);
   }
 
   /** The stored event's answer to a repeat with {@code fingerprint}: a replay, or 409. */
-  private AcceptedEvent replayOf(EventRow existing, String fingerprint) {
+  private AcceptedEvent replayOf(EventRow existing, String fingerprint, int payloadBytes) {
     if (!constantTimeEquals(existing.fingerprint(), fingerprint)) {
+      afterCompletion(false, conflictingEvents::increment);
+      // The key is client data and is never logged; the event it names is.
+      log.atInfo()
+          .setMessage("Idempotency conflict")
+          .addKeyValue("eventId", existing.id())
+          .addKeyValue("payloadBytes", payloadBytes)
+          .log();
       throw new IdempotencyConflictException();
     }
+    afterCompletion(true, () -> accepted(duplicateEvents, existing.id(), true, payloadBytes));
     return new AcceptedEvent(existing.id(), existing.createdAt(), true);
+  }
+
+  /**
+   * Counts an accepted event and logs it (ADR-022): one INFO line per accepted request, after the
+   * commit, with the event ID, whether it was an idempotent repeat and the size of the stored data.
+   * Never the event type, data or idempotency key; the request and project IDs are in the MDC.
+   */
+  private static void accepted(Counter counter, UUID eventId, boolean duplicate, int payloadBytes) {
+    counter.increment();
+    log.atInfo()
+        .setMessage("Event accepted")
+        .addKeyValue("eventId", eventId)
+        .addKeyValue("duplicate", duplicate)
+        .addKeyValue("payloadBytes", payloadBytes)
+        .log();
+  }
+
+  private static Counter ingested(MeterRegistry meterRegistry, String outcome) {
+    return Counter.builder(HookRelayMeters.EVENTS_INGESTED)
+        .description("Event ingestion answers, by outcome")
+        .tag(HookRelayMeters.OUTCOME, outcome)
+        .register(meterRegistry);
+  }
+
+  /**
+   * Runs {@code action} (a meter update, a log line) when the surrounding transaction completes,
+   * outside it: only after a commit when {@code onlyOnCommit}, otherwise whatever the outcome.
+   * Without transaction synchronization (a direct call outside Spring's transaction management) it
+   * runs at once.
+   */
+  private static void afterCompletion(boolean onlyOnCommit, Runnable action) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      action.run();
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCompletion(int status) {
+            if (!onlyOnCommit || status == STATUS_COMMITTED) {
+              action.run();
+            }
+          }
+        });
   }
 
   private EventRow findExisting(UUID projectId, String idempotencyKey) {

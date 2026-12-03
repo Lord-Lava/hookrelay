@@ -1,10 +1,16 @@
 package com.hookrelay.delivery.transport;
 
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.security.ssrf.DnsResolver;
+import com.hookrelay.security.ssrf.SsrfAddressClass;
 import com.hookrelay.security.ssrf.SsrfAddressPolicy;
+import com.hookrelay.security.ssrf.SsrfAddressRejectedException;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import com.hookrelay.security.ssrf.SsrfValidationException;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.binder.MeterBinder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Inet4Address;
@@ -24,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.ToDoubleFunction;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
@@ -79,16 +86,36 @@ import org.springframework.stereotype.Component;
  * <p>Server certificates are verified against the JDK default trust store unless {@code
  * hookrelay.delivery.transport.ssl-bundle} names a Spring Boot SSL bundle, whose trust material is
  * then used instead.
+ *
+ * <p>The transport is a {@link MeterBinder} (remediation step R6.1, ADR-022): Spring Boot binds the
+ * {@code httpcomponents.httpclient.pool.*} gauges of its connection pool (tag {@code
+ * httpclient=webhook}; maximum, available, leased and pending connections and the per-route
+ * maximum), which show saturation on the transport side. They keep the names of Micrometer's {@code
+ * PoolingHttpClientConnectionManagerMetricsBinder}, which Micrometer 1.17 deprecated with the rest
+ * of its Apache HttpClient 5 instrumentation, and read the pool's public {@code PoolStats} on each
+ * scrape. A transport built with an injected client has no pool of its own and binds nothing.
  */
 @Component
 @EnableConfigurationProperties(WebhookTransportProperties.class)
-public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBean {
+public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBean, MeterBinder {
 
   private static final Logger log = LoggerFactory.getLogger(SsrfSafeWebhookTransport.class);
 
   static final String WATCHDOG_THREAD_NAME = "webhook-deadline";
 
+  /**
+   * Prefix of the connection-pool gauges, as Micrometer's Apache HttpClient 5 binder named them.
+   */
+  static final String POOL_METER_PREFIX = "httpcomponents.httpclient.pool.";
+
+  /** Tag naming the client whose pool a gauge reads. */
+  private static final String POOL_CLIENT_TAG = "httpclient";
+
   private final CloseableHttpClient httpClient;
+
+  /** The pool of the production client; {@code null} for an injected client. */
+  private final PoolingHttpClientConnectionManager connectionPool;
+
   private final SsrfUrlValidator urlValidator;
   private final DnsResolver dnsResolver;
   private final SsrfAddressPolicy addressPolicy;
@@ -99,6 +126,9 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
 
   /** Transport sanity bound for {@code Retry-After}; the retry policy clamps further. */
   private static final Duration MAX_RETRY_AFTER = Duration.ofHours(24);
+
+  /** Logged class of a rejection by a URL rule (scheme, port, credentials, fragment, host name). */
+  static final String URL_POLICY = "url_policy";
 
   private static final int MAX_DELTA_SECONDS_DIGITS = 19;
   private static final int MAX_EXACT_DIGITS = 9;
@@ -112,7 +142,8 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       SsrfAddressPolicy addressPolicy,
       WebhookTransportProperties properties,
       SslBundles sslBundles) {
-    this.httpClient = buildHttpClient(properties, sslContext(properties, sslBundles));
+    this.connectionPool = buildConnectionManager(properties, sslContext(properties, sslBundles));
+    this.httpClient = buildHttpClient(properties, connectionPool);
     this.urlValidator = urlValidator;
     this.dnsResolver = dnsResolver;
     this.addressPolicy = addressPolicy;
@@ -127,6 +158,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
       SsrfAddressPolicy addressPolicy,
       WebhookTransportProperties properties) {
     this.httpClient = httpClient;
+    this.connectionPool = null;
     this.urlValidator = urlValidator;
     this.dnsResolver = dnsResolver;
     this.addressPolicy = addressPolicy;
@@ -160,6 +192,15 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   /** Builds the production client; package-visible so tests can decorate the real client. */
   static CloseableHttpClient buildHttpClient(
       WebhookTransportProperties properties, SSLContext sslContext) {
+    return buildHttpClient(properties, buildConnectionManager(properties, sslContext));
+  }
+
+  /**
+   * The production connection pool: hostname-verifying TLS against the original hostname, the
+   * handshake timeout and the connection bounds.
+   */
+  static PoolingHttpClientConnectionManager buildConnectionManager(
+      WebhookTransportProperties properties, SSLContext sslContext) {
     // HttpClient's own verifier (RFC 2818/6125 rules with public-suffix matching). With a verifier
     // and no explicit policy the strategy uses HostnameVerificationPolicy.BOTH: JSSE endpoint
     // identification during the handshake plus this verifier afterwards. Either rejection throws
@@ -183,14 +224,17 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
         TlsConfig.custom()
             .setHandshakeTimeout(Timeout.ofMilliseconds(properties.handshakeTimeout().toMillis()))
             .build();
-    PoolingHttpClientConnectionManager connectionManager =
-        PoolingHttpClientConnectionManagerBuilder.create()
-            .setTlsSocketStrategy(tlsSocketStrategy)
-            .setDefaultTlsConfig(tlsConfig)
-            .setMaxConnTotal(properties.maxConnections())
-            .setMaxConnPerRoute(properties.maxConnectionsPerRoute())
-            .build();
+    return PoolingHttpClientConnectionManagerBuilder.create()
+        .setTlsSocketStrategy(tlsSocketStrategy)
+        .setDefaultTlsConfig(tlsConfig)
+        .setMaxConnTotal(properties.maxConnections())
+        .setMaxConnPerRoute(properties.maxConnectionsPerRoute())
+        .build();
+  }
 
+  /** The production client over {@code connectionManager}. */
+  private static CloseableHttpClient buildHttpClient(
+      WebhookTransportProperties properties, PoolingHttpClientConnectionManager connectionManager) {
     RequestConfig requestConfig =
         RequestConfig.custom()
             .setConnectionRequestTimeout(
@@ -317,7 +361,12 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
 
       return executeWithinDeadline(target, httpPost, context);
     } catch (SsrfValidationException e) {
-      throw TransportException.classify("URL validation failed: " + e.getMessage(), e);
+      TransportException failure =
+          TransportException.classify("URL validation failed: " + e.getMessage(), e);
+      if (TransportException.SSRF_REJECTED.equals(failure.failureCategory())) {
+        logSsrfRejection(rejectionClass(e));
+      }
+      throw failure;
     } catch (UnknownHostException e) {
       throw TransportException.classify("Unable to resolve endpoint hostname", e);
     } catch (SSLException e) {
@@ -327,6 +376,32 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
     } catch (Exception e) {
       throw TransportException.classify("Transport failure: " + e.getMessage(), e);
     }
+  }
+
+  /**
+   * Logs an SSRF rejection at delivery time (ADR-022) with the class of the rejected address only:
+   * never the URL, host name or IP address, which are customer data and could reveal internal
+   * topology. The delivery's identifiers are in the worker's MDC. Called only for failures that
+   * classify as {@code SSRF_REJECTED}: a resolver failure the validator wraps is a retryable {@code
+   * DNS_*} failure, not a policy decision, and is not logged here.
+   */
+  private static void logSsrfRejection(String addressClass) {
+    log.atWarn()
+        .setMessage("Destination rejected by SSRF policy")
+        .addKeyValue("errorCode", TransportException.SSRF_REJECTED)
+        .addKeyValue("addressClass", addressClass)
+        .log();
+  }
+
+  /**
+   * The class to log for a rejection: the {@link SsrfAddressClass} of a rejected literal host or
+   * DNS answer (from the validator or from the connection-time check), else {@value #URL_POLICY}
+   * for a scheme, port, credential, fragment or host-name rule.
+   */
+  static String rejectionClass(SsrfValidationException rejection) {
+    return rejection instanceof SsrfAddressRejectedException addressRejection
+        ? addressRejection.addressClass().label()
+        : URL_POLICY;
   }
 
   /**
@@ -586,5 +661,37 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
   public void destroy() {
     httpClient.close(CloseMode.IMMEDIATE);
     deadlineWatchdog.shutdownNow();
+  }
+
+  /** Binds the connection pool's gauges; nothing for an injected client. */
+  @Override
+  public void bindTo(MeterRegistry registry) {
+    if (connectionPool == null) {
+      return;
+    }
+    poolGauge("total.max", null, pool -> pool.getTotalStats().getMax())
+        .description("The configured maximum number of connections for all routes")
+        .register(registry);
+    poolGauge("total.connections", "available", pool -> pool.getTotalStats().getAvailable())
+        .description("Persistent and available connections for all routes")
+        .register(registry);
+    poolGauge("total.connections", "leased", pool -> pool.getTotalStats().getLeased())
+        .description("Persistent and leased connections for all routes")
+        .register(registry);
+    poolGauge("total.pending", null, pool -> pool.getTotalStats().getPending())
+        .description("Connection requests waiting for a free connection, all routes")
+        .register(registry);
+    poolGauge("route.max.default", null, PoolingHttpClientConnectionManager::getDefaultMaxPerRoute)
+        .description("The configured default maximum number of connections per route")
+        .register(registry);
+  }
+
+  /** A gauge of the pool, without a base unit, as Micrometer's binder registered it. */
+  private Gauge.Builder<PoolingHttpClientConnectionManager> poolGauge(
+      String name, String state, ToDoubleFunction<PoolingHttpClientConnectionManager> value) {
+    Gauge.Builder<PoolingHttpClientConnectionManager> builder =
+        Gauge.builder(POOL_METER_PREFIX + name, connectionPool, value)
+            .tag(POOL_CLIENT_TAG, HookRelayMeters.WEBHOOK_HTTP_CLIENT);
+    return state == null ? builder : builder.tag("state", state);
   }
 }

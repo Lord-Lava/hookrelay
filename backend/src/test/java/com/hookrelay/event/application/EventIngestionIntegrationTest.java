@@ -12,6 +12,7 @@ import com.hookrelay.delivery.application.EventNotification;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -60,6 +61,7 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
   @Autowired private ObjectMapper objectMapper;
   @Autowired private EventFanoutService fanoutService;
   @Autowired private FanoutStore fanoutStore;
+  @Autowired private MeterRegistry meterRegistry;
 
   private UUID projectId;
   private UUID organizationId;
@@ -720,6 +722,118 @@ class EventIngestionIntegrationTest extends AbstractHookRelayIntegrationTest {
     // Then: BigDecimal.toString() of both literals is the same, so is the fingerprint
     assertThat(repeat.replayed()).isTrue();
     assertThat(repeat.eventId()).isEqualTo(original);
+  }
+
+  // ==================== INGESTION COUNTER (R6.1, PR #32 bounds) ====================
+
+  @Test
+  void givenNewRepeatAndConflictingRequests_whenAccept_thenEachAnswerCountedOnceUnderItsOutcome() {
+    // Given
+    IngestedCounts before = ingestedCounts();
+    CreateEventRequest original =
+        buildRequest("payment.succeeded", new PaymentPayload("pay_count", 100));
+    CreateEventRequest changed =
+        buildRequest("payment.succeeded", new PaymentPayload("pay_count", 200));
+
+    // When: one new event, one idempotent repeat, one repeat with other data
+    eventIngestionService.accept(projectId, original, "idem-count");
+    eventIngestionService.accept(projectId, original, "idem-count");
+    assertThatThrownBy(() -> eventIngestionService.accept(projectId, changed, "idem-count"))
+        .isInstanceOf(IdempotencyConflictException.class);
+
+    // Then: one of each, counted once its transaction completed
+    assertThat(ingestedCounts().minus(before)).isEqualTo(new IngestedCounts(1, 1, 1));
+  }
+
+  /**
+   * The 413s of the frozen-body bounds are validation answers, like the configured data limit: the
+   * pre-insert bounds (the body lower bound and the 1 MiB rendered cap, PR #32) and the exact check
+   * after the INSERT alike count no outcome of {@code hookrelay.events.ingested}.
+   */
+  @ParameterizedTest(name = "{displayName} [{0} x {1}]")
+  @CsvSource({"30000, 1e999", "1048, 1e-999", "270, 1e999"})
+  void givenDataBeyondAFrozenBodyBound_whenAccept_thenPayloadTooLargeAndNoOutcomeCounted(
+      int copies, String literal) {
+    // Given
+    IngestedCounts before = ingestedCounts();
+    CreateEventRequest request = numbers(copies, literal);
+
+    // When / Then
+    assertThatThrownBy(
+            () -> eventIngestionService.accept(projectId, request, "idem-bound-" + copies))
+        .isInstanceOf(PayloadTooLargeException.class);
+    assertThat(ingestedCounts().minus(before)).isEqualTo(new IngestedCounts(0, 0, 0));
+    assertNothingPersisted();
+  }
+
+  @Test
+  void givenStoredEventBeyondPreInsertBound_whenRepeatedWithItsKey_thenCountedOnceAsDuplicate() {
+    // Given: an event stored before the bounds existed, whose data is beyond the body bound
+    String data = "{\"values\":[" + copies("1e300") + "]}";
+    UUID stored = storeEvent("idem-count-legacy", data);
+    IngestedCounts before = ingestedCounts();
+
+    // When: the idempotent repeat is answered on the pre-insert path
+    EventIngestionService.AcceptedEvent replayed =
+        eventIngestionService.accept(
+            projectId,
+            new CreateEventRequest("payment.succeeded", objectMapper.readTree(data)),
+            "idem-count-legacy");
+
+    // Then
+    assertThat(replayed.replayed()).isTrue();
+    assertThat(replayed.eventId()).isEqualTo(stored);
+    assertThat(ingestedCounts().minus(before)).isEqualTo(new IngestedCounts(0, 1, 0));
+  }
+
+  @Test
+  void givenStoredEvent_whenRequestBeyondPreInsertBoundReusesItsKey_thenCountedOnceAsConflict() {
+    // Given: an ordinary event under the key
+    eventIngestionService.accept(
+        projectId,
+        buildRequest("payment.succeeded", new PaymentPayload("pay_key", 1)),
+        "idem-count-reused");
+    IngestedCounts before = ingestedCounts();
+
+    // When / Then: the oversized request with the same key is a 409 on the pre-insert path
+    assertThatThrownBy(
+            () -> eventIngestionService.accept(projectId, numbers(30_000), "idem-count-reused"))
+        .isInstanceOf(IdempotencyConflictException.class);
+    assertThat(ingestedCounts().minus(before)).isEqualTo(new IngestedCounts(0, 0, 1));
+  }
+
+  /** Inserts an event directly, with the fingerprint a request with {@code data} produces. */
+  private UUID storeEvent(String idempotencyKey, String data) {
+    String canonical = objectMapper.writeValueAsString(objectMapper.readTree(data));
+    UUID stored = UUID.randomUUID();
+    jdbcTemplate.update(
+        """
+        INSERT INTO events (id, project_id, event_type, payload, idempotency_key,
+          request_fingerprint, created_at)
+        VALUES (?, ?, 'payment.succeeded', ?::jsonb, ?, ?, now())
+        """,
+        stored,
+        projectId,
+        canonical,
+        idempotencyKey,
+        ApiKeyAuthService.sha256("payment.succeeded\n" + canonical));
+    return stored;
+  }
+
+  private IngestedCounts ingestedCounts() {
+    return new IngestedCounts(ingested("created"), ingested("duplicate"), ingested("conflict"));
+  }
+
+  private double ingested(String outcome) {
+    return meterRegistry.get("hookrelay.events.ingested").tag("outcome", outcome).counter().count();
+  }
+
+  /** The three outcomes of {@code hookrelay.events.ingested}. */
+  private record IngestedCounts(double created, double duplicate, double conflict) {
+    IngestedCounts minus(IngestedCounts earlier) {
+      return new IngestedCounts(
+          created - earlier.created, duplicate - earlier.duplicate, conflict - earlier.conflict);
+    }
   }
 
   /** {@code {"n":[1e999,...]}} with {@code copies} numbers. */

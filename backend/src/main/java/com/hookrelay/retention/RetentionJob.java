@@ -1,5 +1,6 @@
 package com.hookrelay.retention;
 
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.retention.RetentionStore.BatchResult;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -42,6 +43,9 @@ public class RetentionJob {
   static final String BLOCKED_METRIC = "hookrelay.retention.blocked";
   static final String RUN_METRIC = "hookrelay.retention.run";
 
+  /** {@code loop} in the MDC of the scheduled run's log lines (ADR-022). */
+  static final String LOOP_NAME = "retention";
+
   private final RetentionStore store;
   private final RetentionProperties properties;
   private final Map<RetentionTable, Counter> deletedCounters = new EnumMap<>(RetentionTable.class);
@@ -76,7 +80,9 @@ public class RetentionJob {
       fixedDelayString = "${hookrelay.retention.interval:10m}",
       initialDelayString = "${hookrelay.retention.initial-delay:2m}")
   public void scheduledRun() {
-    runOnce();
+    try (LogContext _ = LogContext.of(LogContext.LOOP, LOOP_NAME)) {
+      runOnce();
+    }
   }
 
   /**

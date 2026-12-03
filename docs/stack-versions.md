@@ -43,6 +43,19 @@
 | CycloneDX Gradle plugin | 3.6.1 | Generate a resolved dependency SBOM. |
 | Trivy | 0.76.2 | Container image and repository secret scan; official image pinned by digest in `scripts/scan-containers.sh` (the CI cache key in `verify.yml` uses the same version). |
 
+## Operator tooling images (Compose observability profile)
+
+Not shipped artefacts: they run only with `docker compose --profile observability` (remediation
+step R6.3, [observability.md](observability.md)). Each is pinned by tag and multi-platform index
+digest in `docker-compose.yml`; the check above requires the digest. Release pages and digests
+checked on 2026-12-02.
+
+| Tool | Version | Control |
+|---|---:|---|
+| Prometheus | v3.16.0 | `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06`; latest stable (3.17.0 was a release candidate). Also supplies `promtool` to CI. |
+| Grafana | 13.3.2 | `grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101`; latest 13.3 patch, fixes two CVEs of 13.3.1. |
+| Alertmanager | v0.35.1 | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36`; latest stable. Also supplies `amtool` to CI. |
+
 All Spring framework and third-party runtime dependencies should use the Spring Boot 4.1.2 dependency BOM. Do not add explicit versions to BOM-managed libraries. Versions in this document describe the BOM's selected baseline and should be checked against `./gradlew dependencyInsight` after a trusted dependency resolution.
 
 ## Compatibility checks verified

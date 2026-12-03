@@ -1,0 +1,586 @@
+# Observability: metrics catalogue, health probes and logs
+
+This document is the metrics catalogue of HookRelay (remediation step R6.1, ADR-022 in
+[architecture.md](architecture.md)). It lists every `hookrelay.*` meter, the runtime meters
+Spring Boot and Micrometer add, the tag policy that keeps every series bounded, and how to add a
+meter. `com.hookrelay.common.metrics.HookRelayMeters` holds the same names as constants; tests keep
+the two in step (see [Verification](#verification)).
+
+The [health probes](#health-probes) and the [log format, correlation identifiers and the
+never-logged list](#logs) are remediation step R6.2. The [Compose observability
+profile](#running-the-observability-profile), the [dashboards](#dashboards), the [alert
+rules](#alerts-and-thresholds) and the [runbooks](runbooks/README.md) are remediation step R6.3.
+There is no tracing platform (decision D-11).
+
+## Where metrics are served
+
+Actuator runs on a private management listener, separate from the public API listener:
+
+| Setting | Default | Container image | Meaning |
+|---|---|---|---|
+| `management.server.port` (`MANAGEMENT_SERVER_PORT`) | `9090` | `9090` | The management listener's port. |
+| `management.server.address` (`MANAGEMENT_SERVER_ADDRESS`) | `127.0.0.1` | `0.0.0.0` (`ENV` in `backend/Dockerfile`) | The address it binds. Loopback outside a container; the container's network inside one. |
+| `management.endpoints.web.exposure.include` | `health,prometheus,info` | same | The only Actuator endpoints served. `/actuator` (discovery) is off. |
+
+- The management listener serves `GET /actuator/health`, `/actuator/health/liveness`,
+  `/actuator/health/readiness`, `/actuator/prometheus` and `/actuator/info`, without credentials.
+  Health shows its details and components there (ruling X-17). Info shows the build coordinates
+  and version only (`management.info.build.enabled`; the build time is excluded so the jar stays
+  reproducible).
+- It is a child application context that runs no application filter and no API controller: any
+  `/v1/...` path, and any Actuator endpoint that is not exposed, answers 404 there.
+- The public listener (`server.port`, 8080) serves no Actuator path at all: without an API key every
+  `/actuator/...` path answers 401 (default-deny, ADR-016), with a key 404. The former
+  unauthenticated health-probe exemption of the public listener was removed (ruling X-07).
+- Port 9090 has no authentication of its own. Never publish it to the host or the internet.
+  `docker-compose.yml` publishes only 8080; network policy (remediation step R8.3) is the access
+  control on shared hosts. Project API keys are tenant credentials, not operator credentials, and
+  are never accepted as management credentials.
+
+Prometheus scrape configuration for a scraper on the same private network as the backend
+container (the Compose network `hookrelay`, where the service name resolves); the [observability
+profile](#running-the-observability-profile) uses exactly this job, and the alert rules select it by
+`job="hookrelay-backend"`:
+
+```yaml
+scrape_configs:
+  - job_name: hookrelay-backend
+    metrics_path: /actuator/prometheus
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["backend:9090"]
+```
+
+Outside a container the listener binds loopback, so a local scrape is
+`curl -s http://127.0.0.1:9090/actuator/prometheus`.
+
+## Health probes
+
+The probes are served on the management listener only (`probes.add-additional-paths` stays false,
+so the public listener has no `/livez` or `/readyz`). Remediation step R6.2 fixed their semantics
+(audit M-02, decision D-11, ruling X-17):
+
+| Probe (port 9090) | Components | 503 when | Consumer |
+|---|---|---|---|
+| `/actuator/health/readiness` | `readinessState`, `db` | the application refuses traffic (`OUT_OF_SERVICE`, also while a graceful shutdown drains) or PostgreSQL does not answer the pool's validation (`DOWN`) | load balancer, Caddy (R8.3), Compose smoke |
+| `/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself `BROKEN` | container restart policy (R8.2 `HEALTHCHECK`) |
+| `/actuator/health` (aggregate) | `db`, `diskSpace`, `livenessState`, `ping`, `readinessState`, `ssl` | any component is down | operators |
+
+- RabbitMQ is in none of them: `management.health.rabbit.enabled` is `false`. During a broker
+  outage the API keeps accepting events into the outbox, so taking instances out of rotation would
+  turn a degraded broker into a full outage. Broker connectivity is the gauge
+  `hookrelay.broker.connected` with `rabbitmq_connections`, and the outbox gauges show the backlog
+  that builds up (R6.3 alerts on them).
+- `management.endpoint.health.validate-group-membership` is `true`: a group that names an
+  indicator that does not exist fails startup.
+- Readiness consults PostgreSQL through the connection pool. A database that accepts TCP but never
+  answers (a frozen host, a network black hole) can hold a probe until the pool's
+  `validation-timeout` (3 s) or, for a connection used within the last 500 ms, until the probe's
+  own client timeout; probe consumers must set a timeout (Docker's `HEALTHCHECK --timeout`,
+  Caddy's health-check timeout) and treat it as a failure. `HealthGroupsIntegrationTest` measured
+  503 about 14 s after freezing PostgreSQL with a 10 s probe timeout (one probe held, the next
+  answered 503), and 200 again within a second of resuming it.
+- Liveness never checks a dependency, so a database or broker outage never restarts containers.
+
+## Catalogue
+
+Prometheus names are Micrometer's renderings: dots become underscores, counters end in `_total`,
+timers in `_seconds` (with `_count`, `_sum`, `_max`, and `_bucket` when they keep a histogram),
+and a base unit is appended to gauges that declare one. Every series also carries the common tag
+`application="hookrelay-api"`.
+
+### Ingestion and admission
+
+| Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
+|---|---|---|---|---|---|
+| `hookrelay.events.ingested` | `hookrelay_events_ingested_total` | counter | `outcome` = `created`, `duplicate`, `conflict` | `EventIngestionService.accept`, after the transaction completed (created and duplicate after the commit, conflict after the rollback); a repeat answered by a pre-insert size bound counts once as duplicate or conflict; 400 and 413 answers (the data limit, the pre-insert frozen-body bounds, the exact check after the INSERT) count no outcome and show in `http.server.requests` | ingest rate, idempotency conflicts |
+| `hookrelay.auth.requests` | `hookrelay_auth_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `rate_limited`, `unavailable` | `ApiKeyAuthenticationFilter` (401, 429 and 503 answers; 400 path rejections are not counted) | credential stuffing, quota pressure, database unavailability at admission |
+| `hookrelay.auth.last_used_write_failures` | `hookrelay_auth_last_used_write_failures_total` | counter | none | `ApiKeyAuthService` (remediation step R5.3) | an unwritable `api_keys` table |
+
+### Outbox
+
+| Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
+|---|---|---|---|---|---|
+| `hookrelay.outbox.backlog` | `hookrelay_outbox_backlog` | gauge | `status` = `PENDING`, `IN_FLIGHT` | `OutboxPublisher` backlog sample (R5.1a), saturating above 100,000, NaN before a sample | backlog depth |
+| `hookrelay.outbox.oldest_unpublished_age_seconds` | `hookrelay_outbox_oldest_unpublished_age_seconds` | gauge | none | same sample; seconds since the oldest unpublished row was created (R5.4b, finding F4) | publish lag alert; grows during a broker outage |
+| `hookrelay.outbox.published` | `hookrelay_outbox_published_total` | counter | none | `OutboxPublisher`, rows confirmed by the broker and marked published | publish throughput |
+| `hookrelay.outbox.publish_failures` | `hookrelay_outbox_publish_failures_total` | counter | `reason` = `negative_confirm`, `unroutable_return`, `confirm_timeout`, `send_failed`, `lease_lost` | `OutboxPublisher`, every row that is not published (audit L-07); a confirmed row the owner-fenced mark did not update, and a failed row whose release updates no row (another owner holds it, PR #32 M10), count `lease_lost`, the latter in addition to its broker reason | publish failure ratio by cause |
+| `hookrelay.outbox.batch` | `hookrelay_outbox_batch_seconds` | timer | none | `OutboxPublisher`, send, confirm wait and mark of one batch | broker latency |
+
+### Fan-out
+
+| Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
+|---|---|---|---|---|---|
+| `hookrelay.fanout.messages` | `hookrelay_fanout_messages_total` | counter | `outcome` = `created`, `duplicate`, `rejected`, `transient_failure`, `acknowledgement_failure`, `contention_requeued`, `rejection_record_failure`, `requeue_count_evicted` | `FanoutConsumer`, every outcome registered at 0 at startup; `duplicate` includes a late redelivery for a purged outbox row (PR #32); `requeue_count_evicted` when the per-instance requeue tracking (10,000 message IDs) forgets its oldest entry | fan-out rate and failures |
+| `hookrelay.fanout.rejections` | `hookrelay_fanout_rejections_total` | counter | `reason` = `MALFORMED`, `TOO_LARGE`, `UNKNOWN_IDENTITY`, `METADATA_MISMATCH`, `HISTORICAL_EVENT`, `UNSUPPORTED_SCHEMA_VERSION`, `INVARIANT_FAILURE`, `CONTENTION_EXHAUSTED` | `FanoutConsumer.reject`, after the durable `fanout_rejections` record (R5.5, audit M-18); the reason of every `outcome=rejected` | rejected notifications, alert on any increase |
+| `hookrelay.fanout.paused` | `hookrelay_fanout_paused` | gauge 0/1 | none | `FanoutConsumer`, 1 while the listener container is paused after an infrastructure failure | consumer paused alert |
+| `hookrelay.fanout.recipients` | `hookrelay_fanout_recipients` (`_count`, `_sum`, `_max`) | distribution summary | none | `EventFanoutService.process`, after a fan-out committed | fan-out size |
+
+### Scheduled loops
+
+| Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
+|---|---|---|---|---|---|
+| `hookrelay.scheduler.loop.duration` | `hookrelay_scheduler_loop_duration_seconds` | timer | `loop` = `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry` | around each loop's tick: `OutboxPublisher.scheduledPublish` (one round), `DeliveryDispatcher.pollAndDispatch` (the claim of a dispatch round, not the bounded wait before it), `recoverExpiredLeases` (with endpoint reconciliation and the deleted-endpoint sweep), `expireHorizon` | loop starvation (audit H-03) |
+| `hookrelay.scheduler.loop.failures` | `hookrelay_scheduler_loop_failures_total` | counter | `loop` | same; a tick that hit a failure, whether it was logged and absorbed (a failed claim or housekeeping batch) or propagated (an outbox round) | loop exceptions |
+| `hookrelay.scheduler.loop.last_success` | `hookrelay_scheduler_loop_last_success_seconds` | gauge (epoch seconds) | `loop` | same; the end of the last tick without a failure, 0 before the first | stalled loop alert |
+
+The retention job (`RetentionJob.scheduledRun`, the fifth loop) is not part of these meters: its
+own `hookrelay.retention.run` timer already measures each run, and a stalled retention job shows
+as a run count that stops increasing.
+
+### Dispatch and delivery
+
+| Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
+|---|---|---|---|---|---|
+| `hookrelay.dispatcher.claimed` | `hookrelay_dispatcher_claimed_total` | counter | none | `DeliveryDispatcher`, deliveries claimed, after the claim committed | dispatch throughput |
+| `hookrelay.dispatcher.rejections` | `hookrelay_dispatcher_rejections_total` | counter | `reason` = `WORKER_SATURATED` | `DeliveryDispatcher`, a claim the worker pool refused and handed back (impossible by construction, decision D-01) | invariant breach |
+| `hookrelay.delivery.attempts` | `hookrelay_delivery_attempts_total` | counter | `outcome` = an `AttemptOutcome` (`SUCCEEDED`, `RETRYABLE_FAILURE`, `PERMANENT_FAILURE`); `status_class` = `1xx` to `5xx` or `none`; `error_code` = a code of the vocabulary below, `other` or `none` | `DeliveryWorker.process`, every attempt sent, recorded after its finish transaction, also when finishing it failed | success and failure rates by cause |
+| `hookrelay.delivery.attempt.duration` | `hookrelay_delivery_attempt_duration_seconds` (with `_bucket`) | timer, percentile histogram and SLO buckets 250 ms, 1 s, 3 s, 5 s, 10 s | `outcome` | `DeliveryWorker.process`, the attempt's `durationMs` (time to response headers or to the failure) | attempt latency p95 |
+| `hookrelay.delivery.terminal` | `hookrelay_delivery_terminal_total` | counter | `status` = `DELIVERED`, `DEAD_LETTERED`, `CANCELLED`; `reason` = the normalised `last_error_code`, `none` for `DELIVERED` | `DeliveryWorker` after the finish or preflight release that made the delivery terminal; `DeliveryDispatcher` after each housekeeping batch committed (lease-recovery and horizon-expiry dead letters by reason, deleted-endpoint sweep cancellations) | dead-letter growth by reason, expiry reasons |
+| `hookrelay.delivery.retries` | `hookrelay_delivery_retries_total` | counter | `error_code` | `DeliveryWorker`, an attempt after which the delivery is `RETRY_SCHEDULED` | retry volume |
+| `hookrelay.delivery.fenced` | `hookrelay_delivery_fenced_total` | counter | `operation` = `start_attempt`, `finish_attempt`, `release_preflight` | `DeliveryWorker`, a transition the store refused (a stale lease, or a fence such as a disabled endpoint or a passed deadline at start) | stale-lease signal, duplicate-send risk |
+| `hookrelay.delivery.leases.recovered` | `hookrelay_delivery_leases_recovered_total` | counter | none | `DeliveryDispatcher` lease-recovery loop, after each batch committed | crash and deadline storms |
+| `hookrelay.delivery.preflight_failures` | `hookrelay_delivery_preflight_failures_total` | counter | `reason` = `SIGNING_UNAVAILABLE`, `FANOUT_BODY_MISSING`, `PREFLIGHT_FAILED` | `DeliveryWorker` preflight (remediation step R1.5) | signing and body problems |
+| `hookrelay.delivery.lease_budget_exhausted` | `hookrelay_delivery_lease_budget_exhausted_total` | counter | none | `DeliveryWorker`, a claim handed back because too little of its lease was left (PR #26) | slow preparation, database or pool pressure |
+
+An endpoint deletion's own cancellations (inside the deletion request's transaction, ADR-019) are
+not counted in `hookrelay.delivery.terminal`; the deleted-endpoint sweep's are.
+
+### Delivery queue (sampled)
+
+`DeliveryQueueMetricsSampler` runs on instances with the dispatcher enabled, on its own daemon
+thread `metrics-sampler`, every `hookrelay.metrics.sampler.interval` (30 s). Each sample is one
+read-only statement (`DeliveryStore.QUEUE_STATISTICS`) under a 2 s statement timeout. Its
+sub-selects read partial indexes of `deliveries`: the queued and in-progress counts the indexes of
+the claim and of lease recovery, the due count and age one probe of `idx_deliveries_endpoint_due`
+per enabled endpoint (the claim's access path), the dead-letter count and age
+`idx_deliveries_dead_lettered` (V24). Times are the database's `statement_timestamp()`. A scrape
+never runs SQL. The values are fleet-wide, so
+every dispatching instance reports the same numbers: aggregate them with `max`. Counts saturate
+above 100,000. Gauges are NaN before the first sample and keep their last values when a sample
+fails.
+
+| Meter (Micrometer name) | Prometheus name | Type | Tags | Meaning | Use |
+|---|---|---|---|---|---|
+| `hookrelay.delivery.queued` | `hookrelay_delivery_queued` | gauge | none | `PENDING` and `RETRY_SCHEDULED` deliveries | queue depth |
+| `hookrelay.delivery.due` | `hookrelay_delivery_due` | gauge | none | queued deliveries of enabled, undeleted endpoints whose next attempt is due | dispatch backlog |
+| `hookrelay.delivery.in_progress` | `hookrelay_delivery_in_progress` | gauge | none | `IN_PROGRESS` deliveries | work in flight |
+| `hookrelay.delivery.dead_lettered` | `hookrelay_delivery_dead_lettered` | gauge | none | `DEAD_LETTERED` deliveries | dead-letter queue size |
+| `hookrelay.delivery.due.oldest.age.seconds` | `hookrelay_delivery_due_oldest_age_seconds` | gauge | none | seconds the oldest due delivery of an active endpoint has been due, 0 when none is | dispatch lag alert |
+| `hookrelay.delivery.dead_lettered.oldest.age.seconds` | `hookrelay_delivery_dead_lettered_oldest_age_seconds` | gauge | none | seconds since the oldest dead letter became terminal, 0 when there is none | dead-letter age |
+| `hookrelay.metrics.sampler.failures` | `hookrelay_metrics_sampler_failures_total` | counter | none | samples that failed (database unavailable, statement or pool timeout) | observability self-check |
+| `hookrelay.metrics.sampler.last_success` | `hookrelay_metrics_sampler_last_success_seconds` | gauge (epoch seconds) | none | database time of the last successful sample | stale queue gauges |
+
+A disabled endpoint's queued deliveries wait for horizon expiry by design (ADR-019), so they count
+in `queued` but not in `due` or its age.
+
+### Broker and retention
+
+| Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
+|---|---|---|---|---|---|
+| `hookrelay.broker.connected` | `hookrelay_broker_connected` | gauge 0/1 | none | `BrokerConnectionMetrics`, a `ConnectionListener` on the `CachingConnectionFactory`: 1 while the shared RabbitMQ connection is open | broker outage alert (with `rabbitmq_connections` and the outbox gauges; audit M-02) |
+| `hookrelay.retention.deleted` | `hookrelay_retention_deleted_total` | counter | `table` = one of the 12 retention tables | `RetentionJob` (remediation step R5.2) | retention throughput |
+| `hookrelay.retention.blocked` | `hookrelay_retention_blocked_total` | counter | `reason` = `active_deliveries`, `unpublished_outbox`, `missing_fanout`, `young_replay_audit` | `RetentionJob`, rows past their age that were kept, counted once per run | purge blocked alert |
+| `hookrelay.retention.run` | `hookrelay_retention_run_seconds` | timer | none | `RetentionJob`, one run | retention health |
+
+### Runtime meters bound by Spring Boot and Micrometer
+
+| Meters | Source | Tags | Use |
+|---|---|---|---|
+| `executor.active`, `executor.pool.size`, `executor.pool.core`, `executor.pool.max`, `executor.queued`, `executor.queue.remaining`, `executor.completed` (`executor_active_threads`, ...) | `ExecutorServiceMetrics` on the delivery worker pool, a `MeterBinder` bean in `DeliveryDispatcherConfiguration` (Spring Boot binds only its own task executors) | `name` = `delivery-worker` | worker saturation |
+| `httpcomponents.httpclient.pool.total.max`, `.total.connections`, `.total.pending`, `.route.max.default` | `SsrfSafeWebhookTransport` is a `MeterBinder` for its connection pool and registers these gauges itself, under the names of Micrometer's `PoolingHttpClientConnectionManagerMetricsBinder`, which Micrometer 1.17 deprecated with the rest of its Apache HttpClient 5 instrumentation | `httpclient` = `webhook`; `state` = `available`, `leased` | transport pool exhaustion |
+| `hikaricp.connections.*` | Spring Boot (HikariCP 7) | `pool` | connection pool pressure (audit M-32) |
+| `tomcat.*` | Spring Boot, with `server.tomcat.mbeanregistry.enabled: true` | `name` | request thread saturation |
+| `http.server.requests` (with a percentile histogram) | Spring Boot | `method`, `uri` (templated; `UNKNOWN` or `NOT_FOUND` for unmatched paths, at most 100 values), `status`, `outcome`, `exception` | latency, 5xx ratio |
+| `jvm.*`, `process.*`, `system.*`, `logback.events` | Spring Boot | Boot-defined | memory, GC, CPU, error-log rate |
+| `rabbitmq.*` | Spring Boot's `MicrometerMetricsCollector` on the RabbitMQ client | `name` | connections, channels, published, acknowledged, rejected |
+
+## Reconciliation with the master plan catalogue
+
+The master plan's section D.2 catalogue named some meters before remediation steps R5.1 to R5.5
+emitted them. The emitted names stay where they already carry the same fact, so no fact is
+emitted twice and no consumer (R5.4's benchmarks, R6.3's alerts) sees a rename:
+
+| Planned (D.2) | Emitted | Why |
+|---|---|---|
+| `hookrelay.outbox.oldest.age.seconds` | `hookrelay.outbox.oldest_unpublished_age_seconds` | renamed by the maintainer's decision of 2026-12-02 when its meaning changed (age from `created_at` of the oldest unpublished row, R5.4b) |
+| `hookrelay.outbox.backlog` (no tags) | `hookrelay.outbox.backlog{status}` | the two statuses are separate facts; their sum is the plan's value |
+| `hookrelay.outbox.publish{outcome=confirmed}` | `hookrelay.outbox.published` | the same fact (R5.1a) |
+| `hookrelay.outbox.publish{outcome=nack, returned, confirm_timeout, lease_lost, broker_error}` | `hookrelay.outbox.publish_failures{reason=negative_confirm, unroutable_return, confirm_timeout, lease_lost, send_failed}` | the same facts with R5.1a's reason codes, which are also stored in `outbox_messages.last_error` |
+| `hookrelay.fanout.messages{outcome, reason}` | `hookrelay.fanout.messages{outcome}` and `hookrelay.fanout.rejections{reason}` | the reason of a rejection is already counted by R5.5's rejection counter; a `reason` tag on the messages counter would emit each rejection reason twice |
+| `hookrelay.fanout.contention{outcome=requeued, exhausted}` | `hookrelay.fanout.messages{outcome=contention_requeued}` and `hookrelay.fanout.rejections{reason=CONTENTION_EXHAUSTED}` | the same facts as R5.5 emits them |
+| `hookrelay.scheduler.loop.last_success` | the same name, rendered `hookrelay_scheduler_loop_last_success_seconds` | declared with base unit seconds, as Prometheus names timestamps |
+| (not planned) | `hookrelay.outbox.batch`, `hookrelay.retention.*`, `hookrelay.auth.last_used_write_failures`, `hookrelay.delivery.preflight_failures`, `hookrelay.delivery.lease_budget_exhausted` | emitted by R5.1a, R5.2, R5.3, R1.5 and PR #26; catalogued unchanged |
+
+## Tag policy
+
+- A `hookrelay.*` meter carries only these tag keys: `outcome`, `status_class`, `error_code`,
+  `reason`, `loop`, `status`, `operation`, `table`, and the common `application`.
+- Every value comes from a closed set: an enum constant, a fixed code, or the output of
+  `HookRelayMeters.statusClass` (`1xx` to `5xx`, `none`) or `HookRelayMeters.errorCode` (a code of
+  the vocabulary, `other` for anything else, `none` for no code).
+- Never a tenant, project, organization, endpoint, event, delivery or attempt identifier, a URL, a
+  host, an API key, an exception message or any customer-provided string (AGENTS.md 7.5 and 14).
+  Per-tenant views come from SQL and the read APIs (remediation step R7.1).
+- Backstops: `MetricsConfiguration` adds, for every catalogue meter, Micrometer's
+  `maximumAllowableTags` filters that let at most 64 `error_code`, 32 `reason` and 8 `status_class`
+  values through and deny the meter of any further value, logging one WARN per meter and key (never
+  the value). The bounds apply per meter name: the `reason` vocabularies of all meters together
+  exceed 32, each meter's own does not.
+- `http.server.requests` keeps Spring Boot's templated `uri` tag; it is not a `hookrelay.*` meter.
+
+### Error-code vocabulary
+
+The values of `error_code` on `hookrelay.delivery.attempts` and `hookrelay.delivery.retries`, and
+of `reason` on `hookrelay.delivery.terminal` (ruling X-04):
+
+| Group | Codes |
+|---|---|
+| Transport (R1.2, R2.2, R3.1) | `TRANSPORT_FAILURE`, `TLS_FAILURE`, `SSRF_REJECTED`, `TIMEOUT`, `DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`, `DNS_CAPACITY_UNAVAILABLE`, `RESPONSE_READ_FAILED`, `TOTAL_DEADLINE_EXCEEDED` |
+| HTTP responses (R1.2) | `HTTP_3XX`, `HTTP_4XX`, `HTTP_408`, `HTTP_429`, `HTTP_5XX` |
+| Preflight (R1.5) | `SIGNING_UNAVAILABLE`, `FANOUT_BODY_MISSING`, `PREFLIGHT_FAILED` |
+| Delivery engine (R3.1, R3.3, R4.1, PR #26) | `RETRY_EXHAUSTED`, `RETRY_HORIZON_EXPIRED`, `LEASE_EXPIRED`, `LEASE_BUDGET_EXHAUSTED`, `ENDPOINT_DISABLED_HORIZON_EXPIRED`, `ENDPOINT_DELETED`, `WORKER_SATURATED` |
+| Fan-out (pre-existing) | `INVARIANT_FAILURE`, `FANOUT_CONTAINER_FAILURE` |
+
+Any other code is reported as `other`; a missing code as `none`.
+
+## How to add a meter
+
+1. Decide what fact it records and check that no meter in this catalogue records it already. A
+   new dimension of an existing fact is a tag on the existing meter, not a second meter.
+2. Add the name as a constant to `HookRelayMeters` and to `HookRelayMeters.METER_NAMES`. Use the
+   `hookrelay.<area>.<thing>` form; counters name what they count (no `_total`), timers what they
+   time (no unit); a gauge of a time declares its base unit or ends in `_seconds`.
+3. Use only the tag keys of the tag policy, with values from a closed set: an enum, a fixed code,
+   or a `HookRelayMeters` normaliser. A new error code goes into `HookRelayMeters.ERROR_CODES` and
+   the vocabulary table above in the same change.
+4. Register it with constructor-injected `MeterRegistry` (no static registry). Pre-register
+   counters whose tag values are known, so they read 0 before the first event.
+5. Record after the store call returns, outside its database transaction, and never on a lease
+   or fencing path in a way that can throw: in-memory meter updates only. A gauge reads an
+   in-memory value; it never runs SQL when scraped (sample on a bounded schedule instead, as
+   `DeliveryQueueMetricsSampler` does).
+6. Add a row to the catalogue above and a test that asserts the meter, with its tags, after the
+   behaviour it measures.
+
+## Logs
+
+Console logs are Spring Boot's built-in Elastic Common Schema (ECS 8.11) format, one JSON object
+per line, without any extra dependency or `logback-spring.xml` (remediation step R6.2, decision
+D-11):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `logging.structured.format.console` (`LOGGING_STRUCTURED_FORMAT_CONSOLE`) | `ecs` | The console format. An empty value prints Spring Boot's human-readable pattern instead; the `local` profile (Compose, IDE runs) sets it empty. Never empty in production (R8.1 enforces it). |
+| `logging.structured.ecs.service.name` | `hookrelay-api` | `service.name` |
+| `logging.structured.ecs.service.environment` (`HOOKRELAY_ENVIRONMENT`) | `local` | `service.environment`: the deployment (`local`, `staging`, `production`) |
+| `logging.structured.ecs.service.node-name` | `${HOSTNAME}` | `service.node.name`: the container's hostname. Outside a container `HOSTNAME` is usually unset and Boot 4.1.2 still writes an empty `"service":{"node":{}}` object (it always writes `node` and omits only the empty `name`); this is harmless and expected |
+| `logging.structured.json.stacktrace.max-length`, `.root` | `8192`, `last` | `error.stack_trace` is cut after 8,192 characters and prints the root cause last |
+
+`service.version` is the jar manifest's `Implementation-Version` (Spring Boot's
+`spring.application.version`); it is absent when the application runs from classes, as in tests.
+
+A line looks like this (an accepted event, captured by `StructuredLoggingIntegrationTest`; wrapped here):
+
+```json
+{"@timestamp":"2026-12-02T17:30:26.034146Z","log":{"level":"INFO",
+ "logger":"com.hookrelay.event.application.EventIngestionService"},
+ "process":{"pid":79633,"thread":{"name":"http-nio-auto-5-exec-5"}},
+ "service":{"name":"hookrelay-api","environment":"local","node":{}},"message":"Event accepted",
+ "projectId":"489c39d4-ff28-47ca-adfb-14caae6e4d09","requestId":"test-req-001",
+ "eventId":"fb920752-591d-4736-9092-7938c7152ab9","duplicate":false,"payloadBytes":14,
+ "ecs":{"version":"8.11"}}
+```
+
+Fields: `@timestamp`, `log.level`, `log.logger`, `process.pid`, `process.thread.name`, `service.*`,
+`message`, `error.type`, `error.message` and `error.stack_trace` (when a line carries an
+exception), `ecs.version`, then every MDC entry and every SLF4J key-value pair of the line as a
+top-level field. Messages are fixed texts; the variable facts of the new lines are key-value pairs,
+so a log pipeline can filter on them without parsing.
+
+### Correlation identifiers (MDC)
+
+| Key | Set on | Set by | Value |
+|---|---|---|---|
+| `requestId` | every request thread, for the whole request | `RequestIdFilter` | the client's `X-Request-Id` when it matches `[A-Za-z0-9._:-]{1,64}`, otherwise a random UUID; echoed in the `X-Request-Id` response header of every answer, including the 400, 401, 413, 429 and 503 problems of the admission filters |
+| `projectId` | request threads after authentication; worker, fan-out | `ApiKeyAuthenticationFilter`, `DeliveryDispatcher`, `FanoutConsumer` | UUID |
+| `eventId` | worker, fan-out | `DeliveryDispatcher`, `FanoutConsumer` | UUID |
+| `deliveryId`, `endpointId` | worker | `DeliveryDispatcher` (each task submitted to the worker pool) | UUID |
+| `attempt`, `cycle` | worker, once the attempt started | `DeliveryWorker` | integers: lifetime attempt number, cycle number |
+| `outboxId` | publisher (each failed row), fan-out | `OutboxPublisher`, `FanoutConsumer` | UUID |
+| `loop` | scheduler and sampler threads | each loop body | `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry`, `retention`, `metrics_sampler` |
+
+The keys are set through `com.hookrelay.common.logging.LogContext`, which restores exactly the
+keys it set when it closes. Pooled threads clear the whole MDC when a task ends: each delivery
+worker task and each fan-out message ends with `MDC.clear()`, so no identifier of one task
+appears on a line of the next (`DeliveryWorkerIntegrationTest` proves it on the same thread). On
+request threads `RequestIdFilter` and `ApiKeyAuthenticationFilter` remove their keys in `finally`.
+For a fan-out notification that is rejected, the identifiers are the ones it claims, not verified
+ones. Only UUIDs, integers, enum names and the fixed loop names go into the MDC.
+
+### Lines added by R6.2
+
+| Level | Message | Key-value pairs | Where |
+|---|---|---|---|
+| INFO | `Event accepted` | `eventId`, `duplicate`, `payloadBytes` | `EventIngestionService`, after the commit |
+| INFO | `Idempotency conflict` | `eventId` (of the stored event), `payloadBytes` | `EventIngestionService`, before the 409 |
+| INFO | `Delivery attempt finished` | `outcome`, `httpStatus`, `durationMs`, `errorCode`, `status` (after the transition), `nextAttemptAt` | `DeliveryWorker`, after the result is stored |
+| WARN | `Attempt start rejected; lease no longer owned or the delivery no longer allows an attempt (...)` | none | `DeliveryWorker`, `startAttempt` started nothing |
+| WARN | `Attempt result rejected by fencing; remote call may have succeeded` | `outcome`, `httpStatus`, `errorCode` | `DeliveryWorker`, `finishAttempt` was fenced |
+| WARN | `Destination rejected by SSRF policy` | `errorCode=SSRF_REJECTED`, `addressClass`: `unspecified`, `loopback`, `link_local` (including 169.254.169.254), `multicast`, `private` or `reserved` for a rejected IP-literal host or DNS answer (IPv4-mapped IPv6 literals are `reserved`); `url_policy` for a scheme, port, credential, fragment or host-name rule | `SsrfSafeWebhookTransport` at delivery time, only for failures classified `SSRF_REJECTED`: a DNS failure is a retryable `DNS_*` error and is not logged as an SSRF rejection |
+| INFO | `Housekeeping batch committed` | `job`, `rows`, `deadLettered` (reason counts) | `DeliveryDispatcher`, each non-empty housekeeping batch |
+| DEBUG | `Delivery claim` | `claimed`, `freeSlots` | `DeliveryDispatcher`, each claim |
+| DEBUG | `Outbox message confirmed` | `outboxId` | `OutboxPublisher`, each confirmed row |
+
+The outbox publisher's failure WARN keeps its throttle (one WARN per reason per minute, the rest
+at DEBUG, remediation step R5.4b) and now carries `outboxId` in the MDC and, for a failed send, the
+exception as `error.*`. Volume: one INFO line per accepted event and one per attempt;
+`logging.level.com.hookrelay.event=WARN` or
+`logging.level.com.hookrelay.delivery.application.DeliveryWorker=WARN` silence them where that is
+too much.
+
+### Never logged
+
+Destination URLs, host names and resolved IP addresses of endpoints, request and response bodies
+(event data, webhook payloads, receiver responses), headers, API keys, signing secrets, the
+signing encryption key, idempotency keys, event types and exception messages that can embed any of
+them (the worker and the sampler log exception class names only). `StructuredLoggingIntegrationTest`
+asserts that neither the API key, the endpoint's signing secret, the signing encryption key nor the
+endpoint URL appears in the captured output, and the step's verification greps the main sources for
+log statements that mention `destinationUrl`.
+
+### Human-readable lines
+
+The `local` profile sets `logging.structured.format.console` empty, so `docker compose up` and IDE
+runs print Spring Boot's pattern, with the MDC entries and key-value pairs in brackets between the
+thread and the logger. `logging.pattern.correlation` is used here purely as a pattern slot for
+`%mdc` and `%kvp`; it carries no trace or span identifiers and no tracing is enabled (Micrometer
+Tracing remains rejected, ADR-022):
+
+```text
+2026-12-02T18:00:04.165Z  INFO 1 --- [hookrelay-api] [nio-8080-exec-6] [projectId=22222222-2222-4222-8222-222222222222, requestId=057e94c9-253b-46c7-a533-9d1dfbff9f95] [eventId="b0ae77f9-963f-493b-b224-b638260124ef" duplicate="false" payloadBytes="18"] c.h.e.application.EventIngestionService  : Event accepted
+```
+
+(captured from the Compose smoke's backend container; lines without MDC entries or key-value
+pairs have no brackets there.)
+
+Set `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs` to get JSON under the local profile too, or an empty
+value to get the pattern under any other profile.
+
+## Running the observability profile
+
+`docker-compose.yml` has an opt-in profile `observability` with Prometheus, Alertmanager and Grafana
+(remediation step R6.3, ruling X-17). `docker compose up` is unchanged; the profile adds the stack:
+
+```bash
+docker compose --profile observability up --build
+```
+
+| Service | Address (host) | Inside the Compose network | Configuration |
+|---|---|---|---|
+| Prometheus | http://localhost:9091 | `prometheus:9090` | `deploy/observability/prometheus/prometheus.yml`, rules `deploy/alerts/*.yml`, retention 7 days |
+| Alertmanager | http://localhost:9093 | `alertmanager:9093` | `deploy/observability/alertmanager.yml` |
+| Grafana | http://localhost:3000 | `grafana:3000` | `deploy/observability/grafana/provisioning`, dashboards `deploy/observability/grafana/dashboards` |
+
+- Every port is published on `127.0.0.1` only. Prometheus uses host port 9091 so it is never
+  confused with the backend's private management port 9090, which stays unpublished: Prometheus
+  scrapes `backend:9090` on the Compose network. RabbitMQ's metrics port 15692 is not published
+  either.
+- Scrape jobs (15 s): `hookrelay-backend` (`/actuator/prometheus` on `backend:9090`), `prometheus`
+  (itself) and `rabbitmq` (`rabbitmq:15692`, `/metrics/detailed?family=queue_coarse_metrics`).
+  The `rabbitmq_prometheus` plugin is enabled by default in `rabbitmq:4.4.1-management`
+  (`rabbitmq-plugins list` shows `[E*] rabbitmq_prometheus 4.4.1`), so no `enabled_plugins` file is
+  mounted. The detailed endpoint renders per-queue series as `rabbitmq_detailed_queue_messages_ready`
+  and `rabbitmq_detailed_queue_messages_unacked`.
+- Grafana's admin login is `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` (`.env.example`;
+  local-only defaults like the other credentials of the file). Sign-up, anonymous access, usage
+  reporting, update checks, the news feed and plugin downloads at startup are off; the minimum
+  dashboard refresh is 15 s. Dashboards are provisioned read-only (`allowUiUpdates: false`): change
+  the JSON in Git.
+- Alertmanager has exactly one receiver, `placeholder`, without integrations, and no inhibition
+  rules: alerts are visible in Prometheus (http://localhost:9091/alerts) and in Alertmanager, and
+  page nobody. Remediation step R8.6 adds receivers, routes by the `severity` label and inhibition.
+  Gossip is off (`--cluster.listen-address=`; a single instance).
+- Prometheus's lifecycle API is off (`--no-web.enable-lifecycle`; `POST /-/reload` answers 403).
+  After changing a rule or the configuration run
+  `docker compose --profile observability restart prometheus`.
+- Rollback: the profile is opt-in, so leaving out `--profile observability` (or removing the three
+  services) changes nothing for the application. The volumes `prometheus_data`,
+  `alertmanager_data` and `grafana_data` hold no product data and can be dropped.
+- Shared hosts: the profile is local and beta tooling. Exposing Grafana beyond loopback (behind
+  Caddy or an SSH tunnel) is remediation step R8.3.
+
+### Pinned images
+
+Checked on 2026-12-02 against the official GitHub release pages; digests resolved with
+`docker buildx imagetools inspect` (multi-platform index digests). They are operator tooling, not
+shipped artefacts (`docs/dependency-review.md`), and `scripts/check-stack-versions.py` keeps them in
+step with [stack-versions.md](stack-versions.md).
+
+| Image | Release | Digest |
+|---|---|---|
+| `prom/prometheus:v3.16.0` | [v3.16.0](https://github.com/prometheus/prometheus/releases/tag/v3.16.0), 2026-11-05; latest stable (v3.17.0-rc.0 is a release candidate) | `sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` |
+| `prom/alertmanager:v0.35.1` | [v0.35.1](https://github.com/prometheus/alertmanager/releases/tag/v0.35.1), 2026-11-24; latest stable | `sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36` |
+| `grafana/grafana:13.3.2` | [v13.3.2](https://github.com/grafana/grafana/releases/tag/v13.3.2), 2026-11-24; latest 13.3 patch, two CVE fixes over 13.3.1 | `sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101` |
+
+The same Prometheus and Alertmanager images supply `promtool` (3.16.0) and `amtool` (0.35.1) to CI;
+`python3 scripts/verify-observability.py --print-image prometheus` prints the pinned reference.
+Digest refresh is manual until remediation step R8.7 adds automated image-update pull requests.
+
+## Dashboards
+
+Three dashboards, provisioned into the Grafana folder "HookRelay" from
+`deploy/observability/grafana/dashboards/`. Every panel uses the datasource uid `prometheus`, every
+range is `$__rate_interval` (at least four 15 s scrapes), and no dashboard has a template variable:
+nothing is bound to tenant, project, endpoint, event or delivery identifiers. Sampled, fleet-wide
+gauges are aggregated with `max`.
+
+| Uid | Title | Panels |
+|---|---|---|
+| `hookrelay-pipeline` | HookRelay / Pipeline | ingest rate by outcome; API responses by status; authentication outcomes; outbox backlog by status; oldest unpublished age; publish outcomes (published, failures by reason); broker connected; fan-out paused; fan-out messages by outcome and rejections by reason; deliveries queued, due and in progress; dispatch lag; attempts by outcome; attempt latency p50, p95, p99; terminal transitions by status and reason; dead-lettered count; oldest dead letter age; retention deleted and kept rows |
+| `hookrelay-delivery-engine` | HookRelay / Delivery engine | loop tick duration (mean and max) by loop; loop failures; time since last successful tick; claimed deliveries; worker rejections; delivery worker threads (active and max); worker queue; webhook HTTP connection pool (leased, available, pending, max); attempts by error code (top 10); retries by error code; fenced operations; leases recovered, lease budget exhausted and preflight failures; queue sampler failures and age |
+| `hookrelay-runtime` | HookRelay / Runtime | heap used and max; GC pauses (max and mean); live threads; process CPU; open files; database connection pool; database connection timeouts; Tomcat request threads; ERROR and WARN log lines; RabbitMQ client connections and channels; broker queues (ready and unacknowledged of `hookrelay.events.ingested.v1` and `.dlq`); scrape health |
+
+Two planned panels use other statistics because the meters have no histogram: loop durations show
+mean and maximum instead of p95 (`hookrelay.scheduler.loop.duration` keeps no buckets), and GC pauses
+show maximum and mean instead of p99 (Spring Boot publishes `jvm.gc.pause` without a histogram).
+The JVM heap maximum excludes the G1 regions that report `-1`.
+
+The two status stats of the pipeline dashboard (broker connected, fan-out paused) show the current
+value with instant queries; the timeseries panels keep the history. A stopped or unreachable
+instance therefore shows "No data" instead of its last reported state, coloured by the orange base
+threshold step, never green. `scripts/verify-observability.py` rejects a stat panel with a range
+query or a green base step.
+
+## Alerts and thresholds
+
+`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 28 alerting rules. Every rule has the
+label `severity` (`critical`, `warning` or `info`; the policy is in
+[runbooks/README.md](runbooks/README.md)) and the annotations `summary`, `description` and
+`runbook_url`, which links a runbook of `docs/runbooks/` on `main`. Alert labels carry only
+`severity` and bounded series labels (`instance`, `job`, `loop`, `reason`, `pool`), never tenant
+data. `deploy/alerts/tests/hookrelay.rules.test.yml` holds the `promtool test rules` scenarios.
+
+Thresholds are beta defaults, to be revisited with production traffic (R9.2 game day):
+
+| Alert | Expression (abridged) | For | Severity | Reasoning |
+|---|---|---|---|---|
+| `HookRelayTargetDown` | `up{job="hookrelay-backend"} == 0` | 2m | critical | eight missed scrapes; longer than a restart |
+| `HookRelayBrokerDisconnected` | `hookrelay_broker_connected == 0` | 2m | critical | replaces the RabbitMQ health indicator (R6.2); reconnects normally take seconds |
+| `HookRelayOutboxBacklogAgeWarning` | `max(hookrelay_outbox_oldest_unpublished_age_seconds) > 120` | 5m | warning | 120 s is about 100 times the 1 s publisher poll interval |
+| `HookRelayOutboxBacklogAgeCritical` | same, `> 900` | 5m | critical | 15 minutes of delivery delay for every accepted event |
+| `HookRelayOutboxPublishFailureRatio` | failures / (failures + published) over 5m `> 0.1` | 10m | warning | isolated `confirm_timeout`s are normal; a tenth is not |
+| `HookRelayFanoutPaused` | `hookrelay_fanout_paused == 1` | 5m | warning | the consumer retries itself with 1 to 60 s backoff; 5 minutes means it does not recover |
+| `HookRelayFanoutRejected` | `sum by (reason) (increase(hookrelay_fanout_rejections_total[15m])) > 0` | none | warning | every rejection is an event without deliveries (R5.5 asks to alert on any) |
+| `HookRelayFanoutRejectionRecordFailure` | `increase(hookrelay_fanout_messages_total{outcome="rejection_record_failure"}[15m]) > 0` | none | warning | a rejection without its durable record (R5.5) |
+| `HookRelayFanoutRequeueCountEvicted` | `sum by (job, instance) (increase(hookrelay_fanout_messages_total{outcome="requeue_count_evicted"}[15m])) > 0` | none | warning | any eviction means more than 10,000 distinct contended messages on one instance: retries are no longer bounded per message (PR #32). Warning, not critical: the bound is documented as per tracking period, not as an invariant, an eviction forgets a count and loses nothing, and the contention behind it already shows as `CONTENTION_EXHAUSTED` rejections; it needs same-day action on the database contention |
+| `HookRelayBrokerDlqNotEmpty` | `rabbitmq_detailed_queue_messages_ready{queue="hookrelay.events.ingested.dlq"} > 0` | 10m | warning | the DLQ drops its head at 10,000 messages |
+| `HookRelayDispatchLagWarning` | `max(hookrelay_delivery_due_oldest_age_seconds) > 60` | 5m | warning | a due delivery is normally claimed within the 250 ms polling interval |
+| `HookRelayDispatchLagCritical` | same, `> 300` | 5m | critical | beyond the 60 s lease plus recovery interval: not a crashed instance |
+| `HookRelaySchedulerLoopStalled` | `time() - hookrelay_scheduler_loop_last_success_seconds > 120`, for instances up longer than 120 s | none | critical | every loop ticks at least every 5 s |
+| `HookRelayMetricsSamplerFailing` | `time() - hookrelay_metrics_sampler_last_success_seconds > 300`, for instances up longer than 300 s | none | warning | ten missed 30 s samples; queue alerts read stale values |
+| `HookRelayLeaseExpiryStorm` | `sum(increase(hookrelay_delivery_leases_recovered_total[15m])) > 10` | none | warning | a crash recovers the claims of one instance once; repeated recovery is a pattern |
+| `HookRelayDeliveryResultFenced` | `sum(increase(hookrelay_delivery_fenced_total{operation="finish_attempt"}[15m])) > 0` | none | warning | a result after a lost lease means a possible duplicate send |
+| `HookRelayWorkerSaturated` | active / max threads of `delivery-worker` `> 0.9` | 10m | warning | sustained, not a burst |
+| `HookRelayWorkerRejection` | `increase(hookrelay_dispatcher_rejections_total[5m]) > 0` | none | critical | impossible by construction (decision D-01) |
+| `HookRelayAttemptLatencyP95High` | p95 of `hookrelay_delivery_attempt_duration_seconds_bucket` `> 5` | 15m | warning | 5 s is an SLO bucket boundary of the timer |
+| `HookRelayDeadLetterRatio` | dead-lettered / terminal over 30m `> 0.2` | 15m | warning | one in five deliveries failing for good |
+| `HookRelayDeadLetterAge` | `max(hookrelay_delivery_dead_lettered_oldest_age_seconds) > 86400` | 1h | info | weekly dead-letter review |
+| `HookRelayDbPoolPending` | `hikaricp_connections_pending > 0` | 5m | warning | waits are normally shorter than one scrape |
+| `HookRelayDbPoolTimeouts` | `increase(hikaricp_connections_timeout_total[5m]) > 0` | none | critical | each timeout is a 503 or a failed background step |
+| `HookRelayApiKeyUsageWriteFailing` | `sum(increase(hookrelay_auth_last_used_write_failures_total[15m])) > 0` | 15m | warning | sustained failure means an unwritable `api_keys` table (R5.3) |
+| `HookRelayApi5xxRatio` | 5xx / all of `http_server_requests_seconds_count` over 5m `> 0.05`, both operands without `uri=~"/actuator(/.*)?"` | 5m | critical | one in twenty API requests failing; scrapes and probes never dilute or inflate the ratio (the separate management listener records no `http.server.requests` at all; the filter keeps that true if management shares the API port) |
+| `HookRelayErrorLogRate` | `sum(rate(logback_events_total{level="error"}[5m])) > 0.5` | 10m | warning | one ERROR line every two seconds, sustained |
+| `HookRelayAuthFailureSpike` | `sum(rate(hookrelay_auth_requests_total{outcome="unauthenticated"}[5m])) > 5` | 10m | warning | a stale client sends a few per second at most |
+| `HookRelayJvmHeapHigh` | heap used / heap max (regions with a maximum) per instance `> 0.9` | 10m | warning | sustained after collections |
+
+Notes on the rule set:
+
+- Names are the rendered names of the catalogue above, verified against a real scrape of the
+  backend image with the dispatcher and fan-out enabled; the smoke asserts that every metric a rule
+  reads is emitted, except `hookrelay_delivery_terminal_total` and
+  `hookrelay_delivery_attempt_duration_seconds_bucket`, which are registered on the first attempt
+  (`EndToEndDeliveryIntegrationTest` asserts them after a delivery).
+- The plan's names were reconciled with the emitted ones: `hookrelay_outbox_oldest_unpublished_age_seconds`
+  (renamed by the maintainer on 2026-12-02), `hookrelay_outbox_publish_failures_total{reason}` with
+  `hookrelay_outbox_published_total` instead of `hookrelay_outbox_publish_total{outcome}`,
+  `hookrelay_fanout_rejections_total{reason}` for rejections, and
+  `rabbitmq_detailed_queue_messages_ready` (the detailed endpoint's name) instead of
+  `rabbitmq_queue_messages_ready`.
+- The two loop and sampler rules ignore instances that started less than the threshold ago: the
+  last-success gauges are 0 until the first tick, which would otherwise fire at every start.
+- Four rules extend the plan's 24, from the notes of earlier steps and PR #32: `HookRelayFanoutRejectionRecordFailure`
+  (R5.5), `HookRelayDeliveryResultFenced` (the fenced counter of R6.1),
+  `HookRelayApiKeyUsageWriteFailing` (R5.3) and `HookRelayFanoutRequeueCountEvicted` (the eviction
+  outcome PR #32 added). The two fan-out rules read outcomes that are rare by design; every outcome
+  of `hookrelay.fanout.messages` is registered at 0 when the consumer starts, so `increase` sees
+  the first occurrence.
+- `lease_lost` publish failures have no rule of their own. They count in
+  `HookRelayOutboxPublishFailureRatio`, which sums every reason, and they are a symptom: a
+  publisher whose batch outlived its lease (startup keeps the lease above the confirm timeout plus
+  5 s), so the database or the process stalled, which `HookRelayDbPoolPending`,
+  `HookRelayDbPoolTimeouts`, `HookRelaySchedulerLoopStalled{loop="outbox"}` and the backlog-age
+  rules page. The row is published again by its new owner, and the fan-out answers the repeat as
+  `duplicate`, so no customer sees it.
+- Not alerted yet: `hookrelay_retention_blocked_total` (some reasons are expected, a threshold needs
+  a maintainer decision), retention rule failures (no counter exists) and
+  `hookrelay_delivery_preflight_failures_total` (registered on first use, so `increase` misses the
+  first failure); the dashboards show them.
+
+Validation (also in CI, with the pinned images):
+
+```bash
+P=$(python3 scripts/verify-observability.py --print-image prometheus)
+A=$(python3 scripts/verify-observability.py --print-image alertmanager)
+docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$P" check rules /alerts/hookrelay.rules.yml
+docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$P" test rules /alerts/tests/hookrelay.rules.test.yml
+docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/cfg:ro" "$A" check-config /cfg/alertmanager.yml
+python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 scripts/verify-observability.py --image hookrelay-review:local
+```
+
+`scripts/verify-observability.py` resolves `docker-compose.yml` with the profile, runs it as a
+disposable project (generated credentials, project-scoped volumes, ephemeral loopback ports, the
+image under test), ingests one event and checks the scrape targets, the ingest sample, every rule
+(loaded, evaluated, severity, existing runbook), Alertmanager (ready, only the placeholder receiver,
+active in Prometheus), the three provisioned dashboards, every panel expression and every PromQL
+line of the runbooks. It always tears the project down.
+
+## Verification
+
+- `HealthGroupsIntegrationTest` (real PostgreSQL, RabbitMQ address refusing connections): readiness
+  200 with exactly `readinessState` and `db`, the aggregate 200 without `rabbit`, liveness 200 with
+  `livenessState` and `ping` only, readiness 503 `OUT_OF_SERVICE` while refusing traffic, and 503
+  with PostgreSQL frozen (Docker pause) while liveness stays 200, recovering after the unpause.
+- `RequestIdFilterIntegrationTest` and `RequestIdFilterTest`: the `X-Request-Id` contract (echo,
+  replacement, 401 and 413). `StructuredLoggingIntegrationTest`: ECS JSON lines, the correlation
+  fields on `Event accepted`, and no secret material. `DeliveryWorkerIntegrationTest`: the worker's
+  MDC through the dispatcher's task, an empty MDC on the pooled thread afterwards, the fencing WARN.
+  `FanoutIntegrationTest`: the listener's MDC and an empty thread MDC after a message.
+  `OutboxPublisherTest`: `outboxId` and the exception on the throttled failure WARN.
+  `SsrfSafeWebhookTransportTest`: the SSRF WARN carries the address class, never the host or IP.
+  `LogContextTest`: scope semantics.
+- `ManagementExposureIntegrationTest` (real PostgreSQL and RabbitMQ, dispatcher, fan-out and outbox
+  enabled): the scrape on the management port, the health probes and info there, 404 for API and
+  unexposed paths there, no Actuator path on the public listener, and the cardinality gate: every
+  `hookrelay.*` meter of the application's registry is listed in this document with whitelisted tag
+  keys and bounded values.
+- `EndToEndDeliveryIntegrationTest` (e2e): after one real delivery over TLS, the scrape holds the
+  attempt, terminal, executor and connection-pool meters.
+- `DeliveryWorkerIntegrationTest`, `FanoutIntegrationTest`, `OutboxIntegrationTest`: each emission
+  site's meters and tags.
+- `DeliveryQueueMetricsSamplerIntegrationTest` and `DeliveryQueueMetricsSamplerTest`: the gauges
+  against seeded rows, the failure path (gauges keep their values, the failure counter grows, no
+  exception escapes) and the sampler's own daemon thread.
+- `DeliveryQueueStatisticsIntegrationTest`: the sampled counts and ages (disabled and deleted
+  endpoints, saturation above the cap, the two-second statement timeout) and the plan gate of the
+  sampler statement: no sequential scan on `deliveries`, dead letters read through
+  `idx_deliveries_dead_lettered` (V24), under 50 ms on 100,000 delivered rows; the plan is written
+  to `backend/build/reports/queue-sample-plan/`.
+- `HookRelayMetersTest` pins the error-code vocabulary against the code constants;
+  `MetricsConfigurationTest` the tag-value backstops.
+- Observability profile (R6.3): `promtool check rules`, `promtool test rules` and
+  `promtool check config` with the pinned Prometheus image, `amtool check-config` with the pinned
+  Alertmanager image, `scripts/test_verify_observability.py` (rule, runbook, dashboard and
+  configuration cross-checks without Docker) and `scripts/verify-observability.py` (the profile
+  against the built image), all in the CI `build` job.

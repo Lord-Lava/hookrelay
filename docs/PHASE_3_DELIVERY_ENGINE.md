@@ -767,6 +767,7 @@ delivery workers. Each component reserves connections as follows:
 | Scheduler loops | `spring.task.scheduling.pool.size` (5) | One connection at a time per loop (outbox claim and mark, dispatcher claim, housekeeping batches, retention batches) | 5 |
 | Fan-out listeners | `hookrelay.fanout.concurrency` (2) | One transaction per listener | 2 (0 when `hookrelay.fanout.enabled=false`) |
 | Delivery workers | `hookrelay.delivery.dispatcher.max-concurrent-claims` (16) | Short transactions before and after the HTTP exchange, never during it | `min(max-concurrent-claims, 8)` (0 when the dispatcher is disabled); HTTP time dominates an attempt |
+| Delivery queue sampler (R6.1, ADR-022) | 1 daemon thread, `metrics-sampler`, with the dispatcher enabled | One read-only statement per `hookrelay.metrics.sampler.interval` (30 s), at most 2 s (statement timeout) | 0: not reserved; a pool timeout fails only that sample, which the next interval retries |
 | Pool | `spring.datasource.hikari.maximum-pool-size`, `${DB_POOL_MAX_SIZE:24}` | | `>= 5 + 2 + 8 + 4 = 19` with every component on |
 
 | Key | Default | Environment variable | Meaning |

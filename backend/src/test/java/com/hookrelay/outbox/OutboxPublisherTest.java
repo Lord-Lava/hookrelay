@@ -40,6 +40,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.amqp.AmqpConnectException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.ReturnedMessage;
@@ -482,6 +483,63 @@ class OutboxPublisherTest {
   }
 
   @Test
+  void givenSendFailure_whenRowLogged_thenWarnCarriesOutboxIdInMdcAndExceptionAndMdcRestored() {
+    // Given: a broker that refuses the send of one due row, which is then released for a retry
+    OutboxPublisher publisher = publisher(25, 5);
+    List<OutboxMessage> rows = rows(1);
+    when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
+    AmqpConnectException refused =
+        new AmqpConnectException(new ConnectException("Connection refused"));
+    when(rabbitTemplate.invoke(any())).thenThrow(refused);
+    releaseSucceeds();
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+
+    // When
+    List<ILoggingEvent> warnings = warningsWithMdc(publisher::publishPendingMessages);
+
+    // Then: the throttled WARN names the row in the MDC and carries the send's exception
+    assertThat(warnings).hasSize(1);
+    ILoggingEvent warning = warnings.getFirst();
+    assertThat(warning.getMDCPropertyMap())
+        .containsEntry("outboxId", rows.getFirst().id().toString());
+    assertThat(warning.getThrowableProxy().getClassName())
+        .isEqualTo(AmqpConnectException.class.getName());
+    assertThat(warning.getFormattedMessage()).endsWith("sameReasonNotLoggedAtWarn=0");
+    assertThat(MDC.get("outboxId")).isNull();
+  }
+
+  @Test
+  void givenReleaseUpdatesNoRow_whenRowLogged_thenLeaseLostAndFailureWarnsBothCarryOutboxIdInMdc() {
+    // Given: a nacked row whose lease another publisher took before the release (PR #32 M10)
+    OutboxPublisher publisher = publisher(25, 5);
+    List<OutboxMessage> rows = rows(1);
+    when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
+    runCallbacksOnTemplate();
+    confirmEverySend(false);
+    when(store.releaseForRetry(any(), anyString(), anyLong(), any())).thenReturn(false);
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+
+    // When
+    List<ILoggingEvent> warnings = warningsWithMdc(publisher::publishPendingMessages);
+
+    // Then: one WARN per reason (each reason has its own throttle), both naming the row in the
+    // MDC, and the MDC is restored afterwards
+    assertThat(warnings)
+        .extracting(ILoggingEvent::getFormattedMessage)
+        .satisfiesExactly(
+            leaseLost -> assertThat(leaseLost).startsWith("Outbox row lease lost"),
+            notPublished ->
+                assertThat(notPublished)
+                    .startsWith("Outbox row not published")
+                    .contains("retry=[none, lease lost]"));
+    assertThat(warnings)
+        .allSatisfy(line ->
+            assertThat(line.getMDCPropertyMap())
+                .containsEntry("outboxId", rows.getFirst().id().toString()));
+    assertThat(MDC.get("outboxId")).isNull();
+  }
+
+  @Test
   void givenTwoReasonsInOneBatch_whenPublished_thenOneWarnLinePerReason() {
     // Given: of 4 rows the first two are nacked, the other two get no confirm before the deadline
     OutboxPublisher publisher = publisher(25, 1);
@@ -516,6 +574,27 @@ class OutboxPublisherTest {
   // ==================== HELPERS ====================
 
   /** Every release for retry updates its row (this publisher still holds the lease). */
+  /** Runs {@code action} and returns the WARN lines it logged, each with its MDC captured. */
+  private List<ILoggingEvent> warningsWithMdc(Runnable action) {
+    ListAppender<ILoggingEvent> withContext =
+        new ListAppender<>() {
+          @Override
+          protected void append(ILoggingEvent line) {
+            line.prepareForDeferredProcessing();
+            super.append(line);
+          }
+        };
+    withContext.start();
+    publisherLogger.addAppender(withContext);
+    try {
+      action.run();
+      return withContext.list.stream().filter(line -> line.getLevel() == Level.WARN).toList();
+    } finally {
+      publisherLogger.detachAppender(withContext);
+      withContext.stop();
+    }
+  }
+
   private void releaseSucceeds() {
     when(store.releaseForRetry(any(), anyString(), anyLong(), any())).thenReturn(true);
   }

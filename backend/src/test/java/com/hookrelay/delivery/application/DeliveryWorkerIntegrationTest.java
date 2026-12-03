@@ -4,13 +4,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
@@ -26,7 +32,9 @@ import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.security.SigningUnavailableException;
+import com.hookrelay.testsupport.time.Poll;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.net.UnknownHostException;
@@ -37,16 +45,31 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.slf4j.event.KeyValuePair;
+import org.springframework.boot.autoconfigure.context.LifecycleProperties;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
 
@@ -245,6 +268,268 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
                 project,
                 claimed.id()))
         .isEqualTo("DNS_FAILURE");
+  }
+
+  // ==================== METRICS TESTS (R6.1) ====================
+
+  @Test
+  void givenHttp500_whenProcess_thenAttemptCounterAndDurationRecorded() throws Exception {
+    // Given: the receiver answers 500 after 50 ms
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                500, null, Instant.now(), AttemptOutcome.RETRYABLE_FAILURE, 50L, "HTTP_5XX", null));
+
+    // When
+    DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: one attempt with bounded tags, its duration, and one retry; nothing terminal
+    assertThat(status).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
+    assertThat(attempts("RETRYABLE_FAILURE", "5xx", "HTTP_5XX")).isEqualTo(1.0);
+    Timer duration =
+        meters
+            .find("hookrelay.delivery.attempt.duration")
+            .tag("outcome", "RETRYABLE_FAILURE")
+            .timer();
+    assertThat(duration).isNotNull();
+    assertThat(duration.count()).isEqualTo(1);
+    assertThat(duration.totalTime(TimeUnit.MILLISECONDS)).isEqualTo(50.0);
+    assertThat(counter("hookrelay.delivery.retries", "error_code", "HTTP_5XX")).isEqualTo(1.0);
+    assertThat(meters.find("hookrelay.delivery.terminal").counters()).isEmpty();
+  }
+
+  @Test
+  void givenHttp400_whenProcess_thenTerminalDeadLetteredCounted() throws Exception {
+    // Given: the receiver answers 400, a permanent failure
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                400, null, Instant.now(), AttemptOutcome.PERMANENT_FAILURE, 20L, "HTTP_4XX", null));
+
+    // When
+    DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: the dead letter is counted with the attempt's code as its reason, and no retry
+    assertThat(status).isEqualTo(DeliveryStatus.DEAD_LETTERED);
+    assertThat(terminal("DEAD_LETTERED", "HTTP_4XX")).isEqualTo(1.0);
+    assertThat(attempts("PERMANENT_FAILURE", "4xx", "HTTP_4XX")).isEqualTo(1.0);
+    assertThat(meters.find("hookrelay.delivery.retries").counters()).isEmpty();
+  }
+
+  @ParameterizedTest(name = "HTTP {0} {1} {2} -> status_class {3}, error_code {4}")
+  @CsvSource({
+    "200, SUCCEEDED, , 2xx, none",
+    "302, PERMANENT_FAILURE, HTTP_3XX, 3xx, HTTP_3XX",
+    "429, RETRYABLE_FAILURE, HTTP_429, 4xx, HTTP_429",
+    "503, RETRYABLE_FAILURE, HTTP_5XX, 5xx, HTTP_5XX"
+  })
+  void givenTransportResult_whenProcess_thenAttemptTaggedWithBoundedStatusClassAndErrorCode(
+      int httpStatus,
+      AttemptOutcome outcome,
+      String errorCode,
+      String expectedStatusClass,
+      String expectedErrorCode)
+      throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(httpStatus, null, Instant.now(), outcome, 10L, errorCode, null));
+
+    // When
+    newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(attempts(outcome.name(), expectedStatusClass, expectedErrorCode)).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenHttp200_whenProcess_thenDeliveredTerminalCountedWithReasonNone() throws Exception {
+    // Given
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 5L, null, null));
+
+    // When
+    DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(status).isEqualTo(DeliveryStatus.DELIVERED);
+    assertThat(terminal("DELIVERED", "none")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenTransportFailureWithoutResponse_whenProcess_thenStatusClassNoneAndCategoryCode()
+      throws Exception {
+    // Given: DNS fails before any response
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenThrow(new TransportException("Send failed", new UnknownHostException("nxdomain")));
+
+    // When
+    newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then
+    assertThat(attempts("RETRYABLE_FAILURE", "none", "DNS_FAILURE")).isEqualTo(1.0);
+    assertThat(counter("hookrelay.delivery.retries", "error_code", "DNS_FAILURE")).isEqualTo(1.0);
+  }
+
+  @Test
+  void givenLeaseTakenOverDuringAttempt_whenProcess_thenFinishFencedCountedAndNothingTerminal()
+      throws Exception {
+    // Given: while the request is in flight, the claim's lease token changes (lease recovery and
+    // another worker's claim), so the finish is fenced
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenAnswer(invocation -> {
+          jdbc.update(
+              "UPDATE deliveries SET lease_token=gen_random_uuid() WHERE project_id=? AND id=?",
+              project,
+              claimed.id());
+          return new TransportResult(
+              200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 5L, null, null);
+        });
+
+    // When
+    DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: the attempt happened and is counted; the stale finish is counted as fenced
+    assertThat(status).isNull();
+    assertThat(attempts("SUCCEEDED", "2xx", "none")).isEqualTo(1.0);
+    assertThat(counter("hookrelay.delivery.fenced", "operation", "finish_attempt")).isEqualTo(1.0);
+    assertThat(meters.find("hookrelay.delivery.terminal").counters()).isEmpty();
+  }
+
+  // ==================== LOGGING TESTS ====================
+
+  @Test
+  void
+      givenClaimedDelivery_whenProcessedThroughDispatcherTask_thenLogEventsCarryDeliveryIdProjectIdAndAttempt()
+          throws Exception {
+    // Given: a due delivery, claimed by the dispatcher and run on its single worker thread
+    UUID deliveryId = seedDueDelivery();
+    whenFanout(event);
+    whenSecret();
+    whenSigner(deliveryId);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenReturn(
+            new TransportResult(
+                200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 12L, null, null));
+    ListAppender<ILoggingEvent> logs = captureWorkerLogs();
+    try (ThreadPoolExecutor workers = singleWorkerThread()) {
+      // When
+      runThroughDispatcher(workers, deliveryId);
+
+      // Then: the attempt's lines carry the task's identifiers and the started attempt's number
+      ILoggingEvent finished = only(logs, "Delivery attempt finished");
+      Map<String, String> mdc = finished.getMDCPropertyMap();
+      assertThat(mdc)
+          .containsEntry("deliveryId", deliveryId.toString())
+          .containsEntry("projectId", project.toString())
+          .containsEntry("eventId", event.toString())
+          .containsEntry("endpointId", endpoint.toString())
+          .containsEntry("attempt", "1")
+          .containsEntry("cycle", "0");
+      assertThat(finished.getThreadName()).startsWith("logging-test-worker");
+      assertThat(keyValues(finished))
+          .containsEntry("outcome", "SUCCEEDED")
+          .containsEntry("httpStatus", 200)
+          .containsEntry("durationMs", 12L)
+          .containsEntry("status", "DELIVERED");
+      assertThat(finished.getFormattedMessage() + keyValues(finished) + mdc)
+          .doesNotContain("8.8.8.8")
+          .doesNotContain("whsec_");
+    } finally {
+      releaseWorkerLogs(logs);
+    }
+  }
+
+  @Test
+  void givenCompletedTask_whenProbeRunsOnSameThread_thenMdcIsEmpty() throws Exception {
+    // Given: a task whose transport leaves a stray MDC entry behind, as a careless library might
+    UUID deliveryId = seedDueDelivery();
+    whenFanout(event);
+    whenSecret();
+    whenSigner(deliveryId);
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenAnswer(invocation -> {
+          MDC.put("stray", "left-by-transport");
+          return new TransportResult(
+              200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 5L, null, null);
+        });
+    try (ThreadPoolExecutor workers = singleWorkerThread()) {
+      runThroughDispatcher(workers, deliveryId);
+
+      // When: the next task on the same pooled thread reads its MDC
+      Map<String, String> next = workers.submit(MDC::getCopyOfContextMap).get(10, TimeUnit.SECONDS);
+
+      // Then: nothing of the previous task is left
+      assertThat(next).isNullOrEmpty();
+      // The probe's future completes inside the task; the pool counts the task only after it.
+      Poll.until(
+          Duration.ofSeconds(10),
+          "both tasks counted as completed",
+          () -> workers.getCompletedTaskCount() == 2);
+    }
+  }
+
+  @Test
+  void givenStaleLease_whenFinishAttemptRejected_thenWarningLogged() throws Exception {
+    // Given: the claim's lease token changes while the request is in flight
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    whenSecret();
+    whenSigner(claimed.id());
+    when(transport.send(any(String.class), any(byte[].class), anyMap()))
+        .thenAnswer(invocation -> {
+          jdbc.update(
+              "UPDATE deliveries SET lease_token=gen_random_uuid() WHERE project_id=? AND id=?",
+              project,
+              claimed.id());
+          return new TransportResult(
+              200, null, Instant.now(), AttemptOutcome.SUCCEEDED, 5L, null, null);
+        });
+    ListAppender<ILoggingEvent> logs = captureWorkerLogs();
+    try {
+      // When
+      DeliveryStatus status = newWorker().process(project, claimed.id(), claimed.leaseToken());
+
+      // Then: one WARN names the fenced result; no "finished" line claims it was stored
+      assertThat(status).isNull();
+      ILoggingEvent warning =
+          only(logs, "Attempt result rejected by fencing; remote call may have succeeded");
+      assertThat(warning.getLevel()).isEqualTo(Level.WARN);
+      assertThat(keyValues(warning))
+          .containsEntry("outcome", "SUCCEEDED")
+          .containsEntry("httpStatus", 200);
+      assertThat(warning.getMDCPropertyMap()).containsEntry("attempt", "1");
+      assertThat(messages(logs)).doesNotContain("Delivery attempt finished");
+    } finally {
+      releaseWorkerLogs(logs);
+    }
+    assertThat(MDC.get("attempt")).as("attempt scope closed").isNull();
   }
 
   // ==================== RETRY POLICY TESTS ====================
@@ -590,6 +875,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(cycle.terminalAt()).isNotNull();
     verify(transport, never()).send(any(), any(), any());
     assertThat(preflightFailures("FANOUT_BODY_MISSING")).isEqualTo(1.0);
+    assertThat(terminal("DEAD_LETTERED", "FANOUT_BODY_MISSING")).isEqualTo(1.0);
   }
 
   @Test
@@ -649,6 +935,52 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         DeliveryStatus.RETRY_SCHEDULED,
         "PREFLIGHT_FAILED");
     verify(transport, never()).send(any(), any(), any());
+    assertThat(preflightFailures("PREFLIGHT_FAILED")).isEqualTo(1.0);
+  }
+
+  @Test
+  void
+      givenDeletedEndpointSweepCommitsRightAfterPreflightRelease_whenProcess_thenWorkerCountsNoTerminal()
+          throws Exception {
+    // Given: the endpoint is deleted after the claim, so preflight fails and the claim is released
+    // to RETRY_SCHEDULED; the deleted-endpoint sweep commits right after the release transaction,
+    // before anything else the worker does
+    Delivery claimed = createDeliveryAndClaim();
+    whenFanout(claimed.eventId());
+    when(endpointService.getSigningSecret(endpoint, project))
+        .thenThrow(new EndpointNotFoundException("Endpoint not found: " + endpoint));
+    jdbc.update(
+        "UPDATE endpoints SET deleted_at=clock_timestamp() WHERE project_id=? AND id=?",
+        project,
+        endpoint);
+    AtomicInteger swept = new AtomicInteger();
+    DeliveryStore store = spy(deliveries);
+    doAnswer(
+            invocation -> {
+              Object released = invocation.callRealMethod();
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      swept.set(sweepDeletedEndpointsOnAnotherConnection());
+                    }
+                  });
+              return released;
+            })
+        .when(store)
+        .releasePreflightFailure(any(), any(), any(), any(), any());
+
+    // When
+    DeliveryStatus result = newWorker(store).process(project, claimed.id(), claimed.leaseToken());
+
+    // Then: the sweep cancelled the row and is the only one to count that; the worker reports and
+    // counts the row its own release left, which is not terminal
+    assertThat(swept.get()).isEqualTo(1);
+    Delivery cancelled = deliveries.find(project, claimed.id()).orElseThrow();
+    assertThat(cancelled.status()).isEqualTo(DeliveryStatus.CANCELLED);
+    assertThat(cancelled.lastErrorCode()).isEqualTo("ENDPOINT_DELETED");
+    assertThat(meters.find("hookrelay.delivery.terminal").counters()).isEmpty();
+    assertThat(result).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     assertThat(preflightFailures("PREFLIGHT_FAILED")).isEqualTo(1.0);
   }
 
@@ -716,7 +1048,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
                 project,
                 claimed.id()))
         .isZero();
-    assertThat(deliveries.recoverExpiredLeases(500)).isZero();
+    assertThat(deliveries.recoverExpiredLeases(500).rows()).isZero();
     assertThat(deliveries.find(project, claimed.id()).orElseThrow().status())
         .isEqualTo(expectedStatus);
     assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
@@ -733,6 +1065,29 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
     return counter == null ? 0.0 : counter.count();
   }
 
+  private double attempts(String outcome, String statusClass, String errorCode) {
+    Counter counter =
+        meters
+            .find("hookrelay.delivery.attempts")
+            .tags("outcome", outcome, "status_class", statusClass, "error_code", errorCode)
+            .counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  private double terminal(String status, String reason) {
+    Counter counter =
+        meters
+            .find("hookrelay.delivery.terminal")
+            .tags("status", status, "reason", reason)
+            .counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
+  private double counter(String name, String tagKey, String tagValue) {
+    Counter counter = meters.find(name).tag(tagKey, tagValue).counter();
+    return counter == null ? 0.0 : counter.count();
+  }
+
   /**
    * Seeds and claims a fresh cycle-0 delivery. It is due at the database clock, which the claim
    * compares against: a due time from the JVM clock made the claim miss when PostgreSQL's clock
@@ -744,6 +1099,14 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   /** {@link #createDeliveryAndClaim()} with a claim lease of {@code lease}. */
   private Delivery createDeliveryAndClaim(Duration lease) {
+    UUID deliveryId = seedDueDelivery();
+    var claimed = deliveries.claim(project, deliveryId, "integration-worker", lease);
+    assertThat(claimed).isPresent();
+    return claimed.orElseThrow();
+  }
+
+  /** Seeds a fresh cycle-0 delivery, due at the database clock and not claimed. */
+  private UUID seedDueDelivery() {
     UUID deliveryId = UUID.randomUUID();
     Instant now = Instant.now();
     tx.executeWithoutResult(status -> {
@@ -779,10 +1142,7 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
           project,
           endpoint);
     });
-
-    var claimed = deliveries.claim(project, deliveryId, "integration-worker", lease);
-    assertThat(claimed).isPresent();
-    return claimed.orElseThrow();
+    return deliveryId;
   }
 
   /**
@@ -892,13 +1252,115 @@ class DeliveryWorkerIntegrationTest extends AbstractDeliveryIntegrationTest {
         .thenReturn("v1,sig");
   }
 
+  /**
+   * Runs the deleted-endpoint sweep on another thread, so on a connection of its own and outside
+   * any transaction this thread has bound, and returns the number of deliveries it cancelled.
+   */
+  private int sweepDeletedEndpointsOnAnotherConnection() {
+    return CompletableFuture.supplyAsync(
+            () -> deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(10))
+        .orTimeout(10, TimeUnit.SECONDS)
+        .join();
+  }
+
   private Instant databaseNow() {
     return jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
   }
 
+  /**
+   * Claims {@code deliveryId} with a dispatcher whose worker pool is {@code workers} and waits
+   * until the attempt has been stored and the worker returned.
+   */
+  private void runThroughDispatcher(ThreadPoolExecutor workers, UUID deliveryId) {
+    DeliveryDispatcher dispatcher =
+        new DeliveryDispatcher(
+            deliveries,
+            newWorker(),
+            new DispatchControlService(),
+            new Binder(
+                    new MapConfigurationPropertySource(
+                        Map.of("hookrelay.delivery.dispatcher.instance-id", "logging-node")))
+                .bindOrCreate("hookrelay.delivery.dispatcher", DeliveryDispatcherProperties.class),
+            workers,
+            new LifecycleProperties(),
+            meters);
+    dispatcher.start();
+    try {
+      dispatcher.pollAndDispatch();
+      Poll.until(
+          Duration.ofSeconds(10),
+          "attempt stored and worker returned",
+          () ->
+              dispatcher.inFlight() == 0
+                  && deliveries.find(project, deliveryId).orElseThrow().status()
+                      == DeliveryStatus.DELIVERED);
+    } finally {
+      dispatcher.stop();
+    }
+  }
+
+  /** One named worker thread, so a probe can run on the very thread the attempt ran on. */
+  private static ThreadPoolExecutor singleWorkerThread() {
+    return new ThreadPoolExecutor(
+        1,
+        1,
+        0,
+        TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(1),
+        Thread.ofPlatform().name("logging-test-worker-", 0).factory());
+  }
+
+  /**
+   * Captures the {@link DeliveryWorker} logger's events, each prepared for deferred processing on
+   * the logging thread, so its MDC and thread name are those of the worker, not of the reader.
+   */
+  private static ListAppender<ILoggingEvent> captureWorkerLogs() {
+    ListAppender<ILoggingEvent> appender =
+        new ListAppender<>() {
+          @Override
+          protected void append(ILoggingEvent loggingEvent) {
+            loggingEvent.prepareForDeferredProcessing();
+            super.append(loggingEvent);
+          }
+        };
+    appender.start();
+    ((Logger) LoggerFactory.getLogger(DeliveryWorker.class)).addAppender(appender);
+    return appender;
+  }
+
+  private static void releaseWorkerLogs(ListAppender<ILoggingEvent> appender) {
+    ((Logger) LoggerFactory.getLogger(DeliveryWorker.class)).detachAppender(appender);
+    appender.stop();
+  }
+
+  private static ILoggingEvent only(ListAppender<ILoggingEvent> logs, String message) {
+    List<ILoggingEvent> matching =
+        logs.list.stream().filter(line -> message.equals(line.getMessage())).toList();
+    assertThat(matching).as("lines \"%s\" in %s", message, messages(logs)).hasSize(1);
+    return matching.getFirst();
+  }
+
+  private static List<String> messages(ListAppender<ILoggingEvent> logs) {
+    return logs.list.stream().map(ILoggingEvent::getMessage).toList();
+  }
+
+  private static Map<String, Object> keyValues(ILoggingEvent loggingEvent) {
+    Map<String, Object> pairs = new HashMap<>();
+    if (loggingEvent.getKeyValuePairs() != null) {
+      for (KeyValuePair pair : loggingEvent.getKeyValuePairs()) {
+        pairs.put(pair.key, pair.value);
+      }
+    }
+    return pairs;
+  }
+
   private DeliveryWorker newWorker() {
+    return newWorker(deliveries);
+  }
+
+  private DeliveryWorker newWorker(DeliveryStore store) {
     return new DeliveryWorker(
-        deliveries,
+        store,
         fanoutStore,
         transport,
         signer,

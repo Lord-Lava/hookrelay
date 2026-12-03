@@ -63,7 +63,9 @@ def main():
                     'healthcheck': {'test': ['CMD', 'rabbitmq-diagnostics', '-q', 'ping'], 'interval': '5s', 'timeout': '5s', 'retries': 30}},
                 'backend': {
                     'image': args.image,
-                    'ports': ['127.0.0.1::8080'],
+                    # The verifier publishes the management port on an ephemeral loopback port for
+                    # itself only; docker-compose.yml never publishes it (ADR-022).
+                    'ports': ['127.0.0.1::8080', '127.0.0.1::9090'],
                     'environment': {'SPRING_PROFILES_ACTIVE': 'local', 'HOOKRELAY_DEV_API_KEY': key_a,
                         'SIGNING_ENCRYPTION_KEY': base64.b64encode(secrets.token_bytes(32)).decode(),
                         'SPRING_DATASOURCE_URL': 'jdbc:postgresql://postgres:5432/hookrelay',
@@ -85,30 +87,53 @@ def main():
             run('up', '-d', '--wait', '--wait-timeout', '180')
             address = run('port', 'backend', '8080', capture_output=True).stdout.strip()
             base = 'http://' + address
-            def request(method, path, key=None, body=None):
+            management = 'http://' + run('port', 'backend', '9090', capture_output=True).stdout.strip()
+            def fetch(method, url, key=None, body=None):
                 headers = {'Content-Type': 'application/json'}
                 if key:
                     headers['X-Api-Key'] = key
                 data = None if body is None else json.dumps(body).encode()
-                req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+                req = urllib.request.Request(url, data=data, headers=headers, method=method)
                 try:
                     response = urllib.request.urlopen(req, timeout=10)
                 except urllib.error.HTTPError as error:
                     response = error
                 with response:
-                    payload = response.read()
-                    return response.status, response.headers, json.loads(payload) if payload else None
+                    return response.status, response.headers, response.read()
+            def request(method, path, key=None, body=None):
+                status, headers, payload = fetch(method, base + path, key, body)
+                return status, headers, json.loads(payload) if payload else None
+            def scrape():
+                status, _, payload = fetch('GET', management + '/actuator/prometheus')
+                assert status == 200, status
+                return payload.decode()
+            # Readiness is served on the private management listener only (ADR-011, ADR-022).
             deadline = time.monotonic() + 90
             while True:
                 try:
-                    if request('GET', '/actuator/health')[0] == 200:
+                    if fetch('GET', management + '/actuator/health/readiness')[0] == 200:
                         break
                 except (urllib.error.URLError, TimeoutError, ConnectionError):
                     pass
                 if time.monotonic() >= deadline:
-                    raise RuntimeError('Backend health deadline exceeded')
+                    raise RuntimeError('Backend readiness deadline exceeded')
                 time.sleep(0.5)
-            apply_and_assert_queue_policies(run)
+            # Inside the Compose network the service name reaches the management port, which the
+            # image binds to 0.0.0.0 (busybox wget of the PostgreSQL image; the backend image has
+            # no HTTP client).
+            in_network = run('exec', '-T', 'postgres', 'wget', '-q', '-O', '-',
+                             'http://backend:9090/actuator/health/readiness', capture_output=True).stdout
+            readiness = json.loads(in_network)
+            assert readiness['status'] == 'UP', in_network
+            # Health semantics (R6.2, audit M-02): readiness is the readiness state plus PostgreSQL,
+            # and no health response depends on RabbitMQ.
+            assert set(readiness.get('components', {})) == {'readinessState', 'db'}, in_network
+            status, _, aggregate = fetch('GET', management + '/actuator/health')
+            aggregate = json.loads(aggregate)
+            assert status == 200 and 'db' in aggregate['components'], aggregate
+            assert 'rabbit' not in aggregate['components'], aggregate
+            print('Compose management port: readiness reachable as backend:9090 on the Compose network;'
+                  ' readiness components ' + ', '.join(sorted(readiness['components'])) + '; no rabbit component.', flush=True)
             sql = f"""
 INSERT INTO projects(id,organization_id,name,environment)
 VALUES ('{project_b}','11111111-1111-4111-8111-111111111111','Verification B','development');
@@ -124,8 +149,15 @@ VALUES ('{uuid.uuid4()}','{project_b}','Verification B','verifybb','{hashlib.sha
             assert request('GET', path, key_b)[0] == 404
             if args.fanout:
                 assert request('PUT', path + '/subscriptions/test.compose', key_a)[0] in (200, 201)
-            status, _, accepted = request('POST', '/v1/events', key_a, {'eventType':'test.compose','data':{'synthetic':True}})
+            status, headers, accepted = request('POST', '/v1/events', key_a, {'eventType':'test.compose','data':{'synthetic':True}})
             assert status == 202
+            # Every response carries a request ID (R6.2); without a client value it is a UUID.
+            assert uuid.UUID(headers['X-Request-Id']).version == 4, headers['X-Request-Id']
+            # The queues exist once the backend has opened its first broker connection (Spring AMQP
+            # declares them then). Without fan-out nothing connects at startup (no health response
+            # consults RabbitMQ, ADR-022), so the policies are checked after the first event, which
+            # the outbox publisher sends within its 1 s poll interval.
+            apply_and_assert_queue_policies(run)
             if args.fanout:
                 # The Compose stack has no webhook receiver, so this smoke stops at a committed
                 # PENDING delivery. Executed delivery is proven by the backend's
@@ -146,18 +178,43 @@ AND d.endpoint_id='{endpoint_id}' AND f.recipient_count=1 AND d.status='PENDING'
                         raise RuntimeError('Committed fan-out deadline exceeded')
                     time.sleep(0.2)
                 print('Compose fan-out smoke: accepted event -> outbox -> RabbitMQ -> committed pending delivery passed.', flush=True)
-            # Default-deny admission (ADR-016): non-allowlisted paths need an API key.
-            status, headers, _ = request('GET', '/actuator/metrics')
-            assert status == 401 and headers['WWW-Authenticate'] == 'ApiKey realm="hookrelay"'
-            assert headers['Cache-Control'] == 'no-store'
+            # The public listener serves no Actuator path (ADR-016 and ADR-022): 401 without a key
+            # (default-deny), 404 with one.
+            for actuator in ['/actuator/health', '/actuator/health/readiness', '/actuator/metrics',
+                             '/actuator/prometheus', '/actuator/info']:
+                status, headers, _ = request('GET', actuator)
+                assert status == 401 and headers['WWW-Authenticate'] == 'ApiKey realm="hookrelay"', (actuator, status)
+                assert headers['Cache-Control'] == 'no-store'
+                assert headers['X-Request-Id'], actuator
+                assert request('GET', actuator, key_a)[0] == 404, actuator
+            # The management listener serves Prometheus and nothing of the API.
+            assert fetch('GET', management + '/v1/endpoints', key_a)[0] == 404
+            exposition = scrape()
+            expected = ['hookrelay_events_ingested_total{', 'hookrelay_auth_requests_total{',
+                        'hikaricp_connections_active{', 'jvm_memory_used_bytes{']
+            if args.fanout:
+                expected.append('hookrelay_fanout_messages_total{')
+            for metric in expected:
+                assert metric in exposition, 'missing from the scrape: ' + metric
+            for line in exposition.splitlines():
+                if line.startswith(('hookrelay_events_ingested_total{', 'hookrelay_fanout_messages_total{')):
+                    print('scrape: ' + line, flush=True)
             assert request('DELETE', path, key_a)[0] == 204
-            print('Compose image smoke: health, auth, signing, tenant isolation, ingestion, management exposure passed.', flush=True)
+            # The local profile prints human-readable lines (R6.2), with the MDC in brackets.
+            logs = run('logs', '--no-color', '--no-log-prefix', 'backend', capture_output=True).stdout.splitlines()
+            assert logs and not any(line.lstrip().startswith('{') for line in logs), logs[:5]
+            assert any('Event accepted' in line and 'requestId=' in line and 'projectId=' in line for line in logs), \
+                'no plain-text "Event accepted" line with requestId and projectId'
+            assert not any(key_a in line or key_b in line for line in logs), 'an API key was logged'
+            for line in logs[:5]:
+                print('backend log: ' + line[:200], flush=True)
+            print('Compose image smoke: readiness, auth, signing, tenant isolation, ingestion, private management port, Prometheus scrape and plain-text local logs passed.', flush=True)
             if args.newman:
                 newman = shutil.which(args.newman)
                 if not newman:
                     raise RuntimeError('Requested Newman executable not found')
                 env_file = temp / 'postman.json'
-                env_file.write_text(json.dumps({'values':[{'key':key,'value':value,'enabled':True} for key,value in {'base_url':base,'api_key':key_a,'other_api_key':key_b,'project_id':project_a}.items()]}))
+                env_file.write_text(json.dumps({'values':[{'key':key,'value':value,'enabled':True} for key,value in {'base_url':base,'management_url':management,'api_key':key_a,'other_api_key':key_b,'project_id':project_a}.items()]}))
                 env_file.chmod(0o600)
                 for collection in ['HookRelay%20Smoke%20Tests', 'HookRelay%20API']:
                     subprocess.run([newman, 'run', str(ROOT/'postman'/f'{collection}.postman_collection.json'), '-e', str(env_file), '--bail', '--timeout-request', '15000'], check=True)

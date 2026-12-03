@@ -1,0 +1,14 @@
+# Grafana dashboard provider of the Compose "observability" profile (remediation step R6.3).
+# Dashboards are files in Git (deploy/observability/grafana/dashboards); edits in the UI are
+# refused so that the repository stays the source of truth.
+apiVersion: 1
+providers:
+  - name: hookrelay
+    folder: HookRelay
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

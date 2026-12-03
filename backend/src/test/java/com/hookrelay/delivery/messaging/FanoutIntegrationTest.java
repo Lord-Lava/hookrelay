@@ -20,7 +20,10 @@ import com.hookrelay.outbox.OutboxPublisher;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.rabbitmq.client.Channel;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -45,6 +48,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.core.QueueInformation;
@@ -90,6 +94,7 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
   @Autowired OutboxPublisher publisher;
   @Autowired FanoutProperties properties;
   @Autowired DeliveryPolicyProvider policies;
+  @Autowired MeterRegistry meterRegistry;
   private RabbitAdmin admin;
   private FanoutConsumer consumer;
   private SimpleMeterRegistry metrics;
@@ -362,6 +367,29 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
     consumer =
         new FanoutConsumer(connections, parser, service, fanouts, properties, metrics, QUEUE);
     consumer.start();
+  }
+
+  /** A fan-out service whose database refuses connections (a closed local port). */
+  private EventFanoutService unreachableFanoutService() throws IOException {
+    int closedPort;
+    try (var socket = new ServerSocket(0)) {
+      closedPort = socket.getLocalPort();
+    }
+    var unreachable =
+        new DriverManagerDataSource(
+            "jdbc:postgresql://127.0.0.1:" + closedPort + "/hookrelay?connectTimeout=2",
+            "unreachable",
+            "unreachable");
+    var unreachableJdbc = new JdbcTemplate(unreachable);
+    var unreachableTransactions = new DataSourceTransactionManager(unreachable);
+    return new EventFanoutService(
+        unreachableJdbc,
+        mapper,
+        new FanoutStore(unreachableJdbc, new TransactionTemplate(unreachableTransactions)),
+        unreachableTransactions,
+        properties,
+        policies,
+        metrics);
   }
 
   private void send(Message message) {
@@ -992,6 +1020,152 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
     }
   }
 
+  // ==================== LOGGING (R6.2) ====================
+
+  /**
+   * The listener's lines carry the notification's identifiers in the MDC, and the listener thread
+   * leaves the message with an empty MDC even when something put a stray entry on it (ADR-022): the
+   * container's threads are pooled and run one message after another.
+   */
+  @Test
+  void givenRejectedNotification_whenOnMessage_thenLinesCarryIdsAndThreadMdcClearedAfterwards()
+      throws Exception {
+    // Given: a historical event's notification taken off the queue on a channel of this test
+    UUID event = event();
+    Message message = notification(event);
+    jdbc.update(
+        "UPDATE events SET created_at='1999-01-01T00:00:00Z' WHERE project_id=? AND id=?",
+        project,
+        event);
+    send(message);
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(() -> assertThat(admin.getQueueInfo(QUEUE).getMessageCount()).isEqualTo(1));
+    var client = new com.rabbitmq.client.ConnectionFactory();
+    client.setHost(SharedContainers.rabbitmq().getHost());
+    client.setPort(SharedContainers.rabbitmq().getAmqpPort());
+    client.setVirtualHost(connections.getVirtualHost());
+    ListAppender<ILoggingEvent> lines =
+        new ListAppender<>() {
+          @Override
+          protected void append(ILoggingEvent line) {
+            line.prepareForDeferredProcessing();
+            super.append(line);
+          }
+        };
+    lines.start();
+    ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).addAppender(lines);
+    var connection = client.newConnection();
+    Channel channel = connection.createChannel();
+    try {
+      var received = channel.basicGet(QUEUE, false);
+      assertThat(received).isNotNull();
+      message.getMessageProperties().setDeliveryTag(received.getEnvelope().getDeliveryTag());
+      start();
+      MDC.put("stray", "left-by-an-earlier-task");
+
+      // When
+      consumer.onMessage(message, channel);
+
+      // Then: the rejection line names the notification; nothing is left on the thread
+      String outboxId = message.getMessageProperties().getMessageId();
+      assertThat(lines.list)
+          .filteredOn(
+              line -> line.getFormattedMessage().startsWith("Fan-out notification rejected"))
+          .singleElement()
+          .satisfies(line ->
+              assertThat(line.getMDCPropertyMap())
+                  .containsEntry("outboxId", outboxId)
+                  .containsEntry("projectId", project.toString())
+                  .containsEntry("eventId", event.toString()));
+      assertThat(MDC.getCopyOfContextMap()).isNullOrEmpty();
+    } finally {
+      MDC.clear();
+      ((Logger) LoggerFactory.getLogger(FanoutConsumer.class)).detachAppender(lines);
+      lines.stop();
+      channel.close();
+      connection.close();
+    }
+    assertThat(rejectionCount(FanoutRejection.Reason.HISTORICAL_EVENT)).isEqualTo(1);
+  }
+
+  // ==================== METRICS (R6.1) ====================
+
+  /**
+   * The rejection reason is carried by {@code hookrelay.fanout.rejections{reason}} (R5.5); {@code
+   * hookrelay.fanout.messages{outcome=rejected}} counts the same rejections without a reason, so
+   * both meters always agree and no fact is emitted twice per reason (ADR-022).
+   */
+  @Test
+  void givenHistoricalEvent_whenConsumed_thenRejectedCounterCarriesReasonTag() {
+    // Given: an event created before the reviewed acceptance cutoff, and a running consumer
+    UUID event = event();
+    Message message = notification(event);
+    jdbc.update(
+        "UPDATE events SET created_at='1999-01-01T00:00:00Z' WHERE project_id=? AND id=?",
+        project,
+        event);
+    start();
+
+    // When
+    send(message);
+    processed(1);
+
+    // Then: exactly one rejection, tagged with its reason, and the consumer kept running
+    awaitDlq(1);
+    assertThat(rejectionCount(FanoutRejection.Reason.HISTORICAL_EVENT)).isEqualTo(1);
+    double allReasons = 0;
+    for (FanoutRejection.Reason reason : FanoutRejection.Reason.values()) {
+      allReasons += rejectionCount(reason);
+    }
+    assertThat(allReasons).isEqualTo(1);
+    assertThat(outcomes("rejected")).isEqualTo(allReasons);
+    assertThat(metrics.get("hookrelay.fanout.paused").gauge().value()).isZero();
+  }
+
+  @Test
+  void givenTwoSubscribedEndpoints_whenFannedOut_thenRecipientsSummaryRecordsTwo() {
+    // Given: two subscribed endpoints and one event; the application's registry
+    endpoint(project, "test.created", true, false);
+    endpoint(project, "test.created", true, false);
+    UUID event = event();
+    DistributionSummary recipients = meterRegistry.find("hookrelay.fanout.recipients").summary();
+    long countBefore = recipients == null ? 0 : recipients.count();
+    double totalBefore = recipients == null ? 0 : recipients.totalAmount();
+
+    // When
+    EventFanoutService.Result result = service.process(parser.parse(notification(event)));
+
+    // Then: the committed fan-out recorded its recipient count
+    assertThat(result).isEqualTo(EventFanoutService.Result.CREATED);
+    DistributionSummary after = meterRegistry.get("hookrelay.fanout.recipients").summary();
+    assertThat(after.count()).isEqualTo(countBefore + 1);
+    assertThat(after.totalAmount()).isEqualTo(totalBefore + 2);
+  }
+
+  @Test
+  void givenDatabaseUnreachable_whenOnMessage_thenPausedGaugeReportsOne() throws Exception {
+    // Given: a consumer whose fan-out service cannot reach its database
+    UUID event = event();
+    consumer =
+        new FanoutConsumer(
+            connections, parser, unreachableFanoutService(), fanouts, properties, metrics, QUEUE);
+    consumer.start();
+    assertThat(metrics.get("hookrelay.fanout.paused").gauge().value()).isZero();
+
+    // When
+    send(notification(event));
+
+    // Then: the infrastructure failure pauses the container and the gauge reports it
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() -> {
+          assertThat(outcomes("transient_failure")).isPositive();
+          assertThat(queue().getConsumerCount()).isZero();
+          assertThat(metrics.get("hookrelay.fanout.paused").gauge().value()).isEqualTo(1.0);
+        });
+  }
+
   // ==================== FAILURE CLASSIFICATION AND PAUSE SCOPE (R5.5) ====================
 
   /**
@@ -1168,7 +1342,8 @@ class FanoutIntegrationTest extends AbstractHookRelayIntegrationTest {
             new FanoutStore(unreachableJdbc, new TransactionTemplate(unreachableTransactions)),
             unreachableTransactions,
             properties,
-            policies);
+            policies,
+            metrics);
     consumer =
         new FanoutConsumer(
             connections, parser, unreachableService, fanouts, properties, metrics, QUEUE);

@@ -1,0 +1,135 @@
+# HookRelay runbooks
+
+This directory holds the operator runbooks of HookRelay. Remediation step R6.3 created this index,
+the alert-to-runbook mapping and first-response stubs; remediation step R8.6 completes every stub
+(incident process, rollback procedures, alert routing), and R8.4 adds its two secrets runbooks
+(ruling X-17). Every alert of [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml)
+links one runbook here through its `runbook_url` annotation.
+
+`scripts/test_verify_observability.py` enforces this index, the canonical file list and the
+section schema below; `scripts/verify-observability.py` evaluates every `promql` block of these
+runbooks against a running Prometheus. The dashboards and alerts are described in
+[`docs/observability.md`](../observability.md).
+
+## Canonical runbook set
+
+The canonical set is 23 runbooks: 21 created by R6.3 (stubs unless stated otherwise) and two
+added by R8.4. No other runbook file is added without updating this list and the check.
+
+| Runbook | Covers | Alerts | Status |
+|---|---|---|---|
+| [`backend-down.md`](backend-down.md) | backend instance down or unreachable | yes | stub (R6.3) |
+| [`broker-outage.md`](broker-outage.md) | RabbitMQ unreachable from the backend | yes | stub (R6.3) |
+| [`outbox-backlog.md`](outbox-backlog.md) | outbox rows not published in time | yes | stub (R6.3) |
+| [`fanout-paused.md`](fanout-paused.md) | fan-out consumer paused | yes | stub (R6.3) |
+| [`broker-dlq-growth.md`](broker-dlq-growth.md) | rejected notifications, broker DLQ, unbounded fan-out contention requeues | yes | stub (R6.3) |
+| [`dispatcher-stalled.md`](dispatcher-stalled.md) | due deliveries not dispatched, stalled loops | yes | stub (R6.3) |
+| [`stuck-leases.md`](stuck-leases.md) | expired leases, fenced attempt results | yes | stub (R6.3) |
+| [`worker-saturation.md`](worker-saturation.md) | worker pool saturation, slow receivers | yes | stub (R6.3) |
+| [`delivery-dlq-growth.md`](delivery-dlq-growth.md) | dead-lettered deliveries | yes | stub (R6.3) |
+| [`database-outage.md`](database-outage.md) | pool exhaustion and a lost or slow database | yes | stub (R6.3) |
+| [`api-error-rate.md`](api-error-rate.md) | 5xx responses, error-log rate | yes | stub (R6.3) |
+| [`auth-failure-spike.md`](auth-failure-spike.md) | authentication failures | yes | stub (R6.3) |
+| [`jvm-resources.md`](jvm-resources.md) | heap, GC, threads, file descriptors | yes | stub (R6.3) |
+| [`delivery-retry-storm.md`](delivery-retry-storm.md) | many deliveries retrying at once | no | stub (R6.3) |
+| [`signing-secret-rotation.md`](signing-secret-rotation.md) | endpoint signing-secret rotation | no | stub (R6.3) |
+| [`incident-response.md`](incident-response.md) | incident roles, timeline, communication | no | stub (R6.3) |
+| [`deploy-rollback-rollforward.md`](deploy-rollback-rollforward.md) | deployments, migrations, rollback | no | holds the V13 to V16 rules (PR #26); completed by R8.6 |
+| [`restore-from-backup.md`](restore-from-backup.md) | PostgreSQL restore | no | stub (R6.3) |
+| [`certificate-acme-failure.md`](certificate-acme-failure.md) | TLS certificate issuance and expiry | no | stub (R6.3) |
+| [`disk-full.md`](disk-full.md) | disk space of the database, broker or host | no | stub (R6.3) |
+| [`api-key-compromise.md`](api-key-compromise.md) | a leaked project API key | no | stub (R6.3) |
+| `signing-master-key-rotation.md` | rotation of the signing encryption key | no | added by R8.4 |
+| `secret-compromise.md` | a leaked signing key, database or broker credential | no | added by R8.4 |
+
+## Section schema
+
+Every runbook has a level-1 title and exactly these seven level-2 sections, in this order:
+
+1. **Trigger**: the alert names from `deploy/alerts/` and/or the symptoms that send an operator here.
+2. **Severity**: the severity of each trigger under the policy below, and what it means for customers.
+3. **Diagnosis**: specific PromQL, SQL or shell in fenced `promql`, `sql` or `shell` blocks. Every
+   block runs verbatim: literal example values, never a bind placeholder (`?`, `:name`, `$1`) or a
+   value to fill in, so R8.6's check can `EXPLAIN` every SQL block and the smoke can evaluate every
+   PromQL line. A `promql` block holds one query per line. SQL runs in `psql` as the schema owner
+   (`docker compose exec -T postgres psql -U hookrelay -d hookrelay`); PromQL runs in Prometheus
+   (http://localhost:9091 with the Compose profile).
+4. **Actions**: what is safe to do, in order: restart, scale, pause fan-out, disable the
+   dispatcher (`hookrelay.delivery.dispatcher.enabled`, environment `DELIVERY_DISPATCHER_ENABLED`),
+   use the public API. Never a manual `UPDATE deliveries`: delivery state changes only through the
+   application, which fences every transition with the lease. Where the full procedure is not yet
+   written, the section says "Procedure completed by R8.6".
+5. **Verification**: how to tell that the action worked (the alert resolves, a query returns to normal).
+6. **Rollback**: how to undo the action.
+7. **Escalation**: when and to whom to escalate.
+
+No section contains template tokens or open markers; the documentation lint
+(`scripts/check-docs-placeholders.py`) runs in CI.
+
+## Severity policy
+
+| Severity | Meaning | Response |
+|---|---|---|
+| `critical` | Customers are affected now or will be within minutes: events are not accepted, published or delivered, or an invariant is broken. | Page and act now. |
+| `warning` | Degradation that has not yet reached customers, or affects a few: backlog, lag or error ratios above normal. | Act within the same business day. |
+| `info` | Housekeeping that needs a decision but no urgent action, such as old dead letters. | Review weekly. |
+
+Alertmanager ships with a single placeholder receiver, so no alert pages anyone yet. R8.6 routes
+by the `severity` label and adds inhibition rules that reference the alert names below.
+
+## Alert to runbook mapping
+
+| Alert | Severity | For | Runbook |
+|---|---|---|---|
+| `HookRelayTargetDown` | critical | 2m | [backend-down.md](backend-down.md) |
+| `HookRelayBrokerDisconnected` | critical | 2m | [broker-outage.md](broker-outage.md) |
+| `HookRelayOutboxBacklogAgeWarning` | warning | 5m | [outbox-backlog.md](outbox-backlog.md) |
+| `HookRelayOutboxBacklogAgeCritical` | critical | 5m | [outbox-backlog.md](outbox-backlog.md) |
+| `HookRelayOutboxPublishFailureRatio` | warning | 10m | [outbox-backlog.md](outbox-backlog.md) |
+| `HookRelayFanoutPaused` | warning | 5m | [fanout-paused.md](fanout-paused.md) |
+| `HookRelayFanoutRejected` | warning | immediate | [broker-dlq-growth.md](broker-dlq-growth.md) |
+| `HookRelayFanoutRejectionRecordFailure` | warning | immediate | [broker-dlq-growth.md](broker-dlq-growth.md) |
+| `HookRelayFanoutRequeueCountEvicted` | warning | immediate | [broker-dlq-growth.md](broker-dlq-growth.md) |
+| `HookRelayBrokerDlqNotEmpty` | warning | 10m | [broker-dlq-growth.md](broker-dlq-growth.md) |
+| `HookRelayDispatchLagWarning` | warning | 5m | [dispatcher-stalled.md](dispatcher-stalled.md) |
+| `HookRelayDispatchLagCritical` | critical | 5m | [dispatcher-stalled.md](dispatcher-stalled.md) |
+| `HookRelaySchedulerLoopStalled` | critical | immediate | [dispatcher-stalled.md](dispatcher-stalled.md) |
+| `HookRelayMetricsSamplerFailing` | warning | immediate | [dispatcher-stalled.md](dispatcher-stalled.md) |
+| `HookRelayLeaseExpiryStorm` | warning | immediate | [stuck-leases.md](stuck-leases.md) |
+| `HookRelayDeliveryResultFenced` | warning | immediate | [stuck-leases.md](stuck-leases.md) |
+| `HookRelayWorkerSaturated` | warning | 10m | [worker-saturation.md](worker-saturation.md) |
+| `HookRelayWorkerRejection` | critical | immediate | [worker-saturation.md](worker-saturation.md) |
+| `HookRelayAttemptLatencyP95High` | warning | 15m | [worker-saturation.md](worker-saturation.md) |
+| `HookRelayDeadLetterRatio` | warning | 15m | [delivery-dlq-growth.md](delivery-dlq-growth.md) |
+| `HookRelayDeadLetterAge` | info | 1h | [delivery-dlq-growth.md](delivery-dlq-growth.md) |
+| `HookRelayDbPoolPending` | warning | 5m | [database-outage.md](database-outage.md) |
+| `HookRelayDbPoolTimeouts` | critical | immediate | [database-outage.md](database-outage.md) |
+| `HookRelayApiKeyUsageWriteFailing` | warning | 15m | [database-outage.md](database-outage.md) |
+| `HookRelayApi5xxRatio` | critical | 5m | [api-error-rate.md](api-error-rate.md) |
+| `HookRelayErrorLogRate` | warning | 10m | [api-error-rate.md](api-error-rate.md) |
+| `HookRelayAuthFailureSpike` | warning | 10m | [auth-failure-spike.md](auth-failure-spike.md) |
+| `HookRelayJvmHeapHigh` | warning | 10m | [jvm-resources.md](jvm-resources.md) |
+
+"Immediate" rules have no `for` clause: they fire on the first evaluation whose expression holds.
+A readiness probe answering 503 has no alert of its own and is covered by
+[database-outage.md](database-outage.md). Today nothing takes an unready backend out of service:
+the Compose `backend` service has no healthcheck and the image no `HEALTHCHECK`, so the consumers
+of readiness are the Compose smoke (`scripts/verify-compose.py`) and the operator. A load balancer
+or Caddy (R8.3) that stops routing to an instance answering 503 is future behaviour.
+
+## Conventions
+
+- Tenant data: operator SQL may read across projects, but output shared outside the operations
+  team is filtered by `project_id`. Never paste payloads, destination URLs, API keys or signing
+  secrets into tickets or chat (AGENTS.md 7.5).
+- The examples use the local Compose names (`docker compose`, services `backend`, `postgres`,
+  `rabbitmq`); the beta host (R8.3) uses the same service names.
+- Configuration changes: `docker-compose.yml` forwards the operator switches `FANOUT_ENABLED`,
+  `FANOUT_ROLLOUT_REVIEWED`, `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED` and
+  `RETENTION_ENABLED` from `.env` (or the shell) to the backend; an empty or unset value means the
+  default of `docker-compose.yml` (`false`, empty for the cutoff, `true` for local retention). A
+  changed value reaches the backend only when its container is recreated:
+  `docker compose up -d --no-deps backend`. `docker compose restart backend` keeps the old
+  environment, and `--no-deps` keeps Compose from starting or recreating the other services.
+  Restart only when nothing in the configuration changed.
+- UUIDs in examples are synthetic.

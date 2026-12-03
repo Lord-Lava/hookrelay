@@ -417,7 +417,8 @@ class OutboxStoreIntegrationTest {
     assertThat(gauge(registry, OutboxPublisher.BACKLOG_METRIC, "IN_FLIGHT")).isEqualTo(2.0);
     assertThat(registry.get(OutboxPublisher.OLDEST_UNPUBLISHED_AGE_METRIC).gauge().value())
         .isCloseTo(sample.oldestUnpublishedAgeSeconds(), within(0.001));
-    // Then: exactly the catalogued meters, with bounded tags only
+    // Then: exactly the catalogued meters, with bounded tags only (the publisher's own meters and,
+    // since remediation step R6.1, the three scheduler-loop meters of its outbox loop)
     assertThat(registry.getMeters())
         .extracting(meter -> meter.getId().getName() + tags(meter))
         .containsExactlyInAnyOrder(
@@ -430,7 +431,10 @@ class OutboxStoreIntegrationTest {
             "hookrelay.outbox.publish_failures{reason=confirm_timeout}",
             "hookrelay.outbox.publish_failures{reason=send_failed}",
             "hookrelay.outbox.publish_failures{reason=lease_lost}",
-            "hookrelay.outbox.batch{}");
+            "hookrelay.outbox.batch{}",
+            "hookrelay.scheduler.loop.duration{loop=outbox}",
+            "hookrelay.scheduler.loop.failures{loop=outbox}",
+            "hookrelay.scheduler.loop.last_success{loop=outbox}");
   }
 
   /**

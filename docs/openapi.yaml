@@ -23,16 +23,22 @@ info:
     the event, after which the same key is accepted as a new event.
     Replays have their own quota (default 10 per 60 seconds per project) on top of the
     request quota. Limits can be changed by deployment configuration.
-    Admission is default-deny: every path except GET and HEAD on /actuator/health,
-    /actuator/health/liveness and /actuator/health/readiness requires X-Api-Key, and a
-    request path that is not canonical (empty or dot segments, encoded separators or
-    control characters, malformed escapes) is rejected with 400 before authentication.
+    Admission is default-deny: every path requires X-Api-Key, and a request path that is
+    not canonical (empty or dot segments, encoded separators or control characters,
+    malformed escapes) is rejected with 400 before authentication. This listener serves
+    no Actuator path (401 without a key, 404 with one); health probes, metrics and build
+    info are served on a private management listener that is not part of this API.
     Errors are RFC 9457 application/problem+json documents with type, title, status,
     detail and timestamp. Client-error details are fixed sentences that do not reflect
     free-form request content (a 404 may name the validated endpoint ID or event type);
     an unexpected server error returns 500 with a generic detail. When the database is
     temporarily unavailable (no pooled connection within the connection timeout, 2 s by
     default), any operation returns 503 with Retry-After and Cache-Control: no-store at once.
+    Every response, including the 400, 401, 413, 429 and 503 problems returned before the
+    request reaches an operation, carries an X-Request-Id header (components.headers.RequestId).
+    A client may send its own X-Request-Id (components.parameters.RequestId) of 1 to 64
+    characters from A-Z a-z 0-9 . _ : - to correlate its request with HookRelay's logs; it is
+    echoed unchanged. Any other value, or none, is replaced by a random UUID.
 servers:
   - url: http://localhost:8080
 paths:
@@ -42,6 +48,7 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: header
           name: Idempotency-Key
           required: false
@@ -78,6 +85,8 @@ paths:
           headers:
             Idempotent-Replayed:
               schema: { type: boolean }
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
@@ -539,6 +548,32 @@ components:
       type: apiKey
       in: header
       name: X-Api-Key
+  parameters:
+    RequestId:
+      in: header
+      name: X-Request-Id
+      required: false
+      description: >-
+        Optional client correlation identifier. A value of 1 to 64 characters from
+        A-Z a-z 0-9 . _ : - is echoed in the X-Request-Id response header and logged as
+        requestId; any other value is ignored and replaced by a random UUID. Accepted by every
+        operation.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[A-Za-z0-9._:-]{1,64}$'
+  headers:
+    RequestId:
+      description: >-
+        The request's correlation identifier: the client's X-Request-Id when it was acceptable,
+        otherwise a random UUID. Present on every response of this API, including problems
+        returned by authentication, the body cap and rate limiting.
+      required: true
+      schema:
+        type: string
+        maxLength: 64
+        pattern: '^[A-Za-z0-9._:-]{1,64}$'
   responses:
     Unauthorized:
       description: Missing, malformed, unknown or revoked project API key.

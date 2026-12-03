@@ -52,7 +52,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 23;
+  private static final int LATEST_VERSION = 24;
 
   private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
@@ -1093,7 +1093,9 @@ class SchemaUpgradeIntegrationTest {
           .isOne();
 
       // When: V23 starts and waits for that transaction, which then commits
-      migration = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      migration =
+          executor.submit(
+              () -> Flyway.configure().dataSource(source).target("23").load().migrate());
       Poll.until(
           Duration.ofSeconds(30),
           "V23 waiting for the previous build's open outbox write",
@@ -1106,7 +1108,7 @@ class SchemaUpgradeIntegrationTest {
 
     // Then: V23 ran alone and succeeded; the index is valid and partial on unpublished rows
     assertThat(result.migrationsExecuted).isOne();
-    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(latestVersion(jdbc)).isEqualTo(23);
     assertThat(
             jdbc.queryForMap(
                 """
@@ -1130,16 +1132,17 @@ class SchemaUpgradeIntegrationTest {
   }
 
   /**
-   * A Phase 5 index migration (V17, V19, V23) and a previous-build write that holds one of its
-   * tables longer than the migration's {@code lock_timeout} (5 s, CodeRabbit PR #32 X5). For V19
-   * the write holds {@code deliveries}, the fifth table it locks, so its earlier index builds and
-   * SHARE locks must roll back too; {@code earlierIndex} is one of them (or the migration's own
-   * index for V17 and V23).
+   * An index migration under SHARE locks (Phase 5's V17, V19, V23 and Phase 6's V24) and a
+   * previous-build write that holds one of its tables longer than the migration's {@code
+   * lock_timeout} (5 s, CodeRabbit PR #32 X5). For V19 the write holds {@code deliveries}, the
+   * fifth table it locks, so its earlier index builds and SHARE locks must roll back too; {@code
+   * earlierIndex} is one of them (or the migration's own index for V17, V23 and V24).
    */
   private enum MigrationBehindLongWriter {
     V17(16, PreviousBuildWrite.INGESTION.second, "idx_outbox_pending_due"),
     V19(18, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_events_created_at"),
-    V23(22, PreviousBuildWrite.INGESTION.second, "idx_outbox_unpublished_created");
+    V23(22, PreviousBuildWrite.INGESTION.second, "idx_outbox_unpublished_created"),
+    V24(23, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_deliveries_dead_lettered");
 
     private final int base;
     private final String write;
@@ -1250,6 +1253,77 @@ class SchemaUpgradeIntegrationTest {
       }
     }
     return states;
+  }
+
+  /**
+   * V24 (remediation step R6.1, ADR-022) builds idx_deliveries_dead_lettered in one transaction on
+   * deliveries alone: started while a transaction of the previous build holds a deliveries write,
+   * it waits for that transaction (it needs the SHARE lock), and once the transaction commits
+   * within V24's 5 s lock_timeout both succeed, and the index is valid and partial on dead letters.
+   * A write held beyond the timeout is {@code MigrationBehindLongWriter.V24}.
+   */
+  @Test
+  void
+      givenV23DatabaseAndOpenDeliveryWrite_whenMigratingToV24_thenBothCommitAndIndexValidOnDeadLetters()
+          throws Exception {
+    // Given: a V23 database with a queued delivery and an open transaction of the previous build
+    // that has updated it
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev24");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("23").load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/upgrade-v24");
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    MigrateResult result;
+    try (Connection writer = source.getConnection()) {
+      writer.setAutoCommit(false);
+      int writerPid = backendPid(writer);
+      assertThat(
+              PreviousBuildWrite.run(
+                  PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, writer, queued.project()))
+          .isOne();
+
+      // When: V24 starts and waits for that transaction, which then commits
+      migration =
+          executor.submit(
+              () -> Flyway.configure().dataSource(source).target("24").load().migrate());
+      Poll.until(
+          Duration.ofSeconds(30),
+          "V24 waiting for the previous build's open deliveries write",
+          () -> blockedBy(jdbc, writerPid));
+      writer.commit();
+      result = migration.get(60, TimeUnit.SECONDS);
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+
+    // Then: V24 ran alone and succeeded; the index is valid and partial on dead letters
+    assertThat(result.migrationsExecuted).isOne();
+    assertThat(latestVersion(jdbc)).isEqualTo(24);
+    assertThat(
+            jdbc.queryForMap(
+                """
+                SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS definition
+                FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE c.relname = 'idx_deliveries_dead_lettered'
+                """))
+        .containsEntry("valid", true)
+        .hasEntrySatisfying(
+            "definition",
+            definition ->
+                assertThat(definition.toString())
+                    .contains("ON public.deliveries")
+                    .contains("(terminal_at)")
+                    .contains("WHERE ((status)::text = 'DEAD_LETTERED'::text)"));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM deliveries WHERE project_id = ? AND id = ?",
+                String.class,
+                queued.project(),
+                queued.delivery()))
+        .isEqualTo("PENDING");
   }
 
   @Test

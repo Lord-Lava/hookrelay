@@ -1,5 +1,7 @@
 package com.hookrelay.delivery.messaging;
 
+import com.hookrelay.common.logging.LogContext;
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.delivery.application.EventFanoutService;
 import com.hookrelay.delivery.application.EventNotification;
@@ -9,6 +11,7 @@ import com.hookrelay.delivery.domain.FanoutRejection;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.rabbitmq.client.Channel;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -25,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.AcknowledgeMode;
 import org.springframework.amqp.core.Message;
@@ -66,20 +70,52 @@ import org.springframework.transaction.TransactionTimedOutException;
  * durable record (audit M-18). Logs and records carry reasons, IDs and exception class names, never
  * payloads, broker bodies, SQL or exception messages.
  *
- * <p>Meters (provisional names; remediation step R6.1 owns the catalogue): {@code
- * hookrelay.fanout.messages{outcome}} and {@code hookrelay.fanout.rejections{reason}}, both with
- * bounded tags.
+ * <p>Meters (catalogue of remediation step R6.1, ADR-022): {@code
+ * hookrelay.fanout.messages{outcome}} ({@link Outcome}), {@code
+ * hookrelay.fanout.rejections{reason}} (the reason of every {@code outcome=rejected}, so the two
+ * always agree) and the gauge {@code hookrelay.fanout.paused} (1 while the container is paused
+ * after an infrastructure failure), all with bounded tags and every tag value registered at 0 when
+ * the consumer is built.
  */
 @Slf4j
 @Component
 @ConditionalOnProperty(prefix = "hookrelay.fanout", name = "enabled", havingValue = "true")
 public final class FanoutConsumer implements ChannelAwareMessageListener, SmartLifecycle {
 
-  static final String MESSAGES_METRIC = "hookrelay.fanout.messages";
-  static final String REJECTIONS_METRIC = "hookrelay.fanout.rejections";
+  static final String MESSAGES_METRIC = HookRelayMeters.FANOUT_MESSAGES;
+  static final String REJECTIONS_METRIC = HookRelayMeters.FANOUT_REJECTIONS;
 
   /** Most messages whose contention requeues one instance counts; the oldest is forgotten first. */
   static final int MAX_TRACKED_REQUEUES = 10_000;
+
+  /**
+   * The {@code outcome} values of {@code hookrelay.fanout.messages}. Every one is registered when
+   * the consumer is built, so each series exists at 0 from the first scrape: an alert on {@code
+   * increase(...)} of a rare outcome ({@code rejection_record_failure}, {@code
+   * requeue_count_evicted}) then sees its first occurrence, which a series created by that
+   * occurrence would hide (Prometheus has no earlier sample to compare it with).
+   */
+  enum Outcome {
+    CREATED("created"),
+    DUPLICATE("duplicate"),
+    REJECTED("rejected"),
+    TRANSIENT_FAILURE("transient_failure"),
+    ACKNOWLEDGEMENT_FAILURE("acknowledgement_failure"),
+    CONTENTION_REQUEUED("contention_requeued"),
+    REJECTION_RECORD_FAILURE("rejection_record_failure"),
+    REQUEUE_COUNT_EVICTED("requeue_count_evicted");
+
+    private final String tag;
+
+    Outcome(String tag) {
+      this.tag = tag;
+    }
+
+    /** The bounded tag value. */
+    String tag() {
+      return tag;
+    }
+  }
 
   /** Bounds every cause walk, so a cyclic cause chain cannot loop forever. */
   private static final int MAX_CAUSE_DEPTH = 16;
@@ -103,10 +139,10 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
   private final EventNotificationParser parser;
   private final EventFanoutService service;
   private final FanoutStore store;
-  private final MeterRegistry metrics;
   private final int contentionMaxRedeliveries;
   private final String instance = DeliveryDispatcherProperties.defaultInstanceId();
   private final RequeueCounts requeues;
+  private final Map<Outcome, Counter> messages = new EnumMap<>(Outcome.class);
   private final Map<FanoutRejection.Reason, Counter> rejections =
       new EnumMap<>(FanoutRejection.Reason.class);
   private final SimpleMessageListenerContainer container;
@@ -147,12 +183,19 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
       MeterRegistry metrics,
       String queue,
       int trackedRequeues) {
-    requeues = new RequeueCounts(trackedRequeues, () -> count("requeue_count_evicted"));
+    requeues = new RequeueCounts(trackedRequeues, () -> count(Outcome.REQUEUE_COUNT_EVICTED));
     this.parser = parser;
     this.service = service;
     this.store = store;
-    this.metrics = metrics;
     contentionMaxRedeliveries = properties.contentionMaxRedeliveries();
+    for (Outcome outcome : Outcome.values()) {
+      messages.put(
+          outcome,
+          Counter.builder(MESSAGES_METRIC)
+              .description("Fan-out notifications handled, by outcome")
+              .tag(HookRelayMeters.OUTCOME, outcome.tag())
+              .register(metrics));
+    }
     for (FanoutRejection.Reason reason : FanoutRejection.Reason.values()) {
       rejections.put(
           reason,
@@ -161,6 +204,9 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
               .tag("reason", reason.name())
               .register(metrics));
     }
+    Gauge.builder(HookRelayMeters.FANOUT_PAUSED, paused, flag -> flag.get() ? 1 : 0)
+        .description("1 while the fan-out container is paused after an infrastructure failure")
+        .register(metrics);
     container = new SimpleMessageListenerContainer(connectionFactory);
     container.setQueueNames(queue);
     container.setConcurrentConsumers(properties.concurrency());
@@ -182,39 +228,66 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
     container.afterPropertiesSet();
   }
 
+  /**
+   * Handles one notification. Once it is parsed, every line logged for it carries its {@code
+   * outboxId}, {@code projectId} and {@code eventId} in the MDC (ADR-022); for a notification that
+   * is rejected these are the identifiers it claims, not verified ones. The listener threads are
+   * pooled by the container, so the whole MDC is cleared when the message is done.
+   */
   @Override
   public void onMessage(Message message, Channel channel) {
     // Leave buffered messages unacked while the supervisor closes the consumers.
     if (paused.get() || !running.get()) return;
-    long tag = message.getMessageProperties().getDeliveryTag();
     try {
-      EventNotification notification = null;
-      EventFanoutService.Result result;
+      EventNotification notification;
       try {
         notification = parser.parse(message);
-        result = service.process(notification);
       } catch (RejectedNotification rejected) {
         reject(
-            channel,
-            message,
-            notification,
-            FanoutRejection.Reason.valueOf(rejected.reason().name()),
-            null);
+            channel, message, null, FanoutRejection.Reason.valueOf(rejected.reason().name()), null);
         return;
       } catch (RuntimeException failure) {
-        handleFailure(channel, message, notification, failure);
+        handleFailure(channel, message, null, failure);
         return;
       }
-      // process() owns its transaction; commit has succeeded before this network call.
-      channel.basicAck(tag, false);
-      // Only after the acknowledgement succeeded: a failed one leaves the message unacknowledged.
-      requeues.forget(message.getMessageProperties().getMessageId());
-      count(result == EventFanoutService.Result.CREATED ? "created" : "duplicate");
-      failures.set(0);
+      try (LogContext _ =
+          LogContext.of(LogContext.OUTBOX_ID, notification.outboxId())
+              .and(LogContext.PROJECT_ID, notification.projectId())
+              .and(LogContext.EVENT_ID, notification.eventId())) {
+        process(channel, message, notification);
+      }
     } catch (IOException acknowledgementFailure) {
-      count("acknowledgement_failure");
+      count(Outcome.ACKNOWLEDGEMENT_FAILURE);
       pause();
+    } finally {
+      MDC.clear();
     }
+  }
+
+  /** Fans a parsed notification out, then acknowledges, rejects or requeues it. */
+  private void process(Channel channel, Message message, EventNotification notification)
+      throws IOException {
+    EventFanoutService.Result result;
+    try {
+      result = service.process(notification);
+    } catch (RejectedNotification rejected) {
+      reject(
+          channel,
+          message,
+          notification,
+          FanoutRejection.Reason.valueOf(rejected.reason().name()),
+          null);
+      return;
+    } catch (RuntimeException failure) {
+      handleFailure(channel, message, notification, failure);
+      return;
+    }
+    // process() owns its transaction; commit has succeeded before this network call.
+    channel.basicAck(message.getMessageProperties().getDeliveryTag(), false);
+    // Only after the acknowledgement succeeded: a failed one leaves the message unacknowledged.
+    requeues.forget(message.getMessageProperties().getMessageId());
+    count(result == EventFanoutService.Result.CREATED ? Outcome.CREATED : Outcome.DUPLICATE);
+    failures.set(0);
   }
 
   private void handleFailure(
@@ -226,7 +299,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
             "Fan-out infrastructure failure ({}, SQLSTATE {}); pausing the consumer",
             failure.getClass().getSimpleName(),
             sqlState(failure));
-        count("transient_failure");
+        count(Outcome.TRANSIENT_FAILURE);
         pause();
       }
       case CONTENTION -> {
@@ -250,7 +323,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
         } else {
           // Requeue this message only; the wait that failed (lock_timeout) throttles the retry.
           channel.basicNack(message.getMessageProperties().getDeliveryTag(), false, true);
-          count("contention_requeued");
+          count(Outcome.CONTENTION_REQUEUED);
         }
       }
       case POISON -> {
@@ -347,19 +420,19 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
           reason,
           recordFailure.getClass().getSimpleName(),
           sqlState(recordFailure));
-      count("rejection_record_failure");
+      count(Outcome.REJECTION_RECORD_FAILURE);
       pause();
       return;
     }
     log.warn("Fan-out notification rejected ({})", reason);
     channel.basicReject(properties.getDeliveryTag(), false);
     requeues.forget(properties.getMessageId());
-    count("rejected");
+    count(Outcome.REJECTED);
     rejections.get(reason).increment();
   }
 
-  private void count(String outcome) {
-    metrics.counter(MESSAGES_METRIC, "outcome", outcome).increment();
+  private void count(Outcome outcome) {
+    messages.get(outcome).increment();
   }
 
   /** The SQLSTATE of the first {@link SQLException} in the cause chain, or {@code none}. */

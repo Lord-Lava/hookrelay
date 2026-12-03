@@ -42,5 +42,17 @@ public final class DeliveryErrorCodes {
   /** A connect, TLS handshake, read or connection-pool timeout (R2.2). */
   public static final String TIMEOUT = "TIMEOUT";
 
+  /**
+   * Preflight: the signing secret is undecryptable, signing is unconfigured, or signing rejected
+   * the secret; the claim is released for a retry without an attempt (R1.5).
+   */
+  public static final String SIGNING_UNAVAILABLE = "SIGNING_UNAVAILABLE";
+
+  /** Preflight: the frozen fan-out body is missing; the delivery can never be sent (R1.5). */
+  public static final String FANOUT_BODY_MISSING = "FANOUT_BODY_MISSING";
+
+  /** Preflight: any other failure, such as an endpoint deleted after the claim (R1.5). */
+  public static final String PREFLIGHT_FAILED = "PREFLIGHT_FAILED";
+
   private DeliveryErrorCodes() {}
 }

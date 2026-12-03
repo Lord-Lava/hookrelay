@@ -1,13 +1,18 @@
 package com.hookrelay.delivery.application;
 
+import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.signing.HmacSha256WebhookSigner;
 import com.hookrelay.delivery.signing.WebhookSigner;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.security.SigningSecretService;
+import io.micrometer.core.instrument.Tags;
+import io.micrometer.core.instrument.binder.MeterBinder;
+import io.micrometer.core.instrument.binder.jvm.ExecutorServiceMetrics;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -24,8 +29,8 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
  * only adds the beans that have no stereotype: the {@link WebhookSigner} (kept framework-free so it
  * can be constructed directly), the {@link DeliveryDispatcherStartupValidator}, which aborts
  * startup when no signing encryption key is configured, the {@link DeliveryTimingInvariants}, which
- * abort startup when an attempt could outlive its lease, and the bounded delivery worker pool.
- * Scheduling is enabled once on {@code HookRelayApplication}.
+ * abort startup when an attempt could outlive its lease, the bounded delivery worker pool and its
+ * meter binder. Scheduling is enabled once on {@code HookRelayApplication}.
  */
 @Configuration
 @EnableConfigurationProperties(DeliveryDispatcherProperties.class)
@@ -93,5 +98,19 @@ public class DeliveryDispatcherConfiguration {
         new ArrayBlockingQueue<>(workers),
         Thread.ofPlatform().name(WORKER_THREAD_PREFIX, 0).factory(),
         new ThreadPoolExecutor.AbortPolicy());
+  }
+
+  /**
+   * Binds the worker pool's {@code executor.*} gauges and counters (active, pool size and maximum,
+   * queued, completed; tag {@code name=delivery-worker}, ADR-022): Spring Boot binds only its own
+   * task executors and schedulers, not a plain {@link ThreadPoolExecutor}. Boot applies every
+   * {@link MeterBinder} bean to the registry. The binder reads the pool without wrapping it, so the
+   * dispatcher keeps submitting to the bean itself.
+   */
+  @Bean
+  public MeterBinder deliveryWorkerExecutorMetrics(
+      @Qualifier(WORKER_EXECUTOR) ThreadPoolExecutor deliveryWorkerExecutor) {
+    return new ExecutorServiceMetrics(
+        deliveryWorkerExecutor, HookRelayMeters.DELIVERY_WORKER_EXECUTOR, Tags.empty());
   }
 }

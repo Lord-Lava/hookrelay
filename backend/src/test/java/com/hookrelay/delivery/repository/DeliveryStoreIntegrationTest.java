@@ -22,6 +22,7 @@ import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.testsupport.concurrency.Races;
 import com.hookrelay.testsupport.time.MutableClock;
 import com.hookrelay.testsupport.time.Poll;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -697,7 +698,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               old.queryForObject(
                   "SELECT max(version::int) FROM flyway_schema_history WHERE success",
                   Integer.class))
-          .isEqualTo(existingHistory ? 7 : 23);
+          .isEqualTo(existingHistory ? 7 : 24);
     } finally {
       jdbc.execute("DROP SCHEMA " + legacy + " CASCADE");
     }
@@ -1078,7 +1079,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(row.attemptCount()).isZero();
     assertThat(row.leaseExpiresAt()).isNull();
     assertThat(deliveries.attempts(project, claimed.id(), 100, 0)).isEmpty();
-    assertThat(deliveries.recoverExpiredLeases(500)).isZero();
+    assertThat(deliveries.recoverExpiredLeases(500).rows()).isZero();
     assertThat(deliveries.find(project, claimed.id()).orElseThrow()).isEqualTo(row);
     assertThat(deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken())).isFalse();
     assertThat(
@@ -1807,7 +1808,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               admission,
               defaultDispatcherProperties(),
               workers,
-              new LifecycleProperties());
+              new LifecycleProperties(),
+              new SimpleMeterRegistry());
       dispatcher.start();
       dispatcher.recoverExpiredLeases();
     }
@@ -1886,7 +1888,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     Instant before = databaseNow();
 
     // When
-    int recovered = deliveries.recoverExpiredLeases(500);
+    int recovered = deliveries.recoverExpiredLeases(500).rows();
     Instant after = databaseNow();
 
     // Then: the crashed attempt 2 of the cycle is retried after step 2 (1 min) +/- 50 % = [30 s,
@@ -1936,7 +1938,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     expireLease(claimed.id());
 
     // When
-    int recovered = deliveries.recoverExpiredLeases(500);
+    int recovered = deliveries.recoverExpiredLeases(500).rows();
 
     // Then: the delivery records exhaustion (R4.1); its attempt keeps UNKNOWN/LEASE_EXPIRED
     assertThat(recovered).isEqualTo(1);
@@ -1961,7 +1963,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
           assertThat(only.errorCode()).isEqualTo("LEASE_EXPIRED");
         });
     assertThat(deliveries.claim(project, claimed.id(), "next", LEASE)).isEmpty();
-    assertThat(deliveries.recoverExpiredLeases(500)).isZero();
+    assertThat(deliveries.recoverExpiredLeases(500).rows()).isZero();
   }
 
   @Test
@@ -1996,7 +1998,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
       // When: the batch must skip the held row, not wait for it
       whileLocked =
           assertTimeoutPreemptively(
-              Duration.ofSeconds(2), () -> deliveries.recoverExpiredLeases(500));
+              Duration.ofSeconds(2), () -> deliveries.recoverExpiredLeases(500).rows());
       assertThat(deliveries.find(project, ids.get(0)).orElseThrow().status())
           .isEqualTo(DeliveryStatus.IN_PROGRESS);
       holder.commit();
@@ -2008,7 +2010,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         .isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     assertThat(deliveries.attempts(project, ids.get(0), 100, 0).getFirst().outcome())
         .isEqualTo(AttemptOutcome.STARTED);
-    assertThat(deliveries.recoverExpiredLeases(500)).isEqualTo(1);
+    assertThat(deliveries.recoverExpiredLeases(500).rows()).isEqualTo(1);
     Delivery recovered = deliveries.find(project, ids.get(0)).orElseThrow();
     assertThat(recovered.status()).isEqualTo(DeliveryStatus.RETRY_SCHEDULED);
     assertThat(recovered.lastErrorCode()).isEqualTo("LEASE_EXPIRED");
@@ -2028,7 +2030,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     Map<String, Object> before = row(claimed.id());
 
     // When
-    int recovered = deliveries.recoverExpiredLeases(500);
+    int recovered = deliveries.recoverExpiredLeases(500).rows();
 
     // Then
     assertThat(recovered).isZero();
@@ -2079,7 +2081,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
                       null,
                       null));
             } else {
-              recovered.addAndGet(deliveries.recoverExpiredLeases(500));
+              recovered.addAndGet(deliveries.recoverExpiredLeases(500).rows());
             }
             return null;
           });
@@ -2087,7 +2089,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         // the worker was fenced while recovery skipped its locked row: the next tick recovers it
         Poll.until(
             Duration.ofSeconds(2), Duration.ofMillis(5), "lease expired", () -> leaseExpired(id));
-        recovered.addAndGet(deliveries.recoverExpiredLeases(500));
+        recovered.addAndGet(deliveries.recoverExpiredLeases(500).rows());
       }
 
       // Then: exactly one of the two outcomes, with a matching attempt and one attempt row
@@ -2152,12 +2154,12 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     jdbc.update(change, project, endpoint);
 
     // When
-    int expired = deliveries.expireHorizons(500);
+    int expired = deliveries.expireHorizons(500).rows();
 
     // Then
     assertThat(expired).isEqualTo(1);
     assertExpired(d.id(), expectedReason);
-    assertThat(deliveries.expireHorizons(500)).isZero();
+    assertThat(deliveries.expireHorizons(500).rows()).isZero();
   }
 
   @ParameterizedTest(name = "{0}")
@@ -2199,7 +2201,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     List<Integer> batches = new ArrayList<>();
     int expired;
     do {
-      expired = deliveries.expireHorizons(500);
+      expired = deliveries.expireHorizons(500).rows();
       batches.add(expired);
     } while (expired == 500);
 
@@ -2249,7 +2251,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     Map<String, Object> before = row(claimed.id());
 
     // When
-    int expired = deliveries.expireHorizons(500);
+    int expired = deliveries.expireHorizons(500).rows();
 
     // Then: lease recovery, not horizon expiry, owns IN_PROGRESS rows
     assertThat(expired).isZero();
@@ -2587,7 +2589,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     });
 
     // When
-    int recovered = deliveries.recoverExpiredLeases(500);
+    int recovered = deliveries.recoverExpiredLeases(500).rows();
 
     // Then: the crashed attempt 2 of the cycle gets step 2 (1 min +/- 50 %, at least 30 s), which
     // no
@@ -2658,7 +2660,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     // When
     boolean recovered =
         path.equals("batch")
-            ? deliveries.recoverExpiredLeases(500) == 1
+            ? deliveries.recoverExpiredLeases(500).rows() == 1
             : deliveries.recoverExpired(project, id, crashed.leaseToken());
     Instant after = databaseNow();
 
@@ -2963,7 +2965,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               new DispatchControlService(new MutableClock(Instant.parse("2026-11-27T00:00:00Z"))),
               defaultDispatcherProperties(),
               workers,
-              new LifecycleProperties());
+              new LifecycleProperties(),
+              new SimpleMeterRegistry());
       dispatcher.start();
       dispatcher.recoverExpiredLeases();
     }
@@ -3203,7 +3206,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               new DispatchControlService(new MutableClock(Instant.parse("2026-12-01T00:00:00Z"))),
               defaultDispatcherProperties(),
               workers,
-              new LifecycleProperties());
+              new LifecycleProperties(),
+              new SimpleMeterRegistry());
       dispatcher.start();
       dispatcher.recoverExpiredLeases();
     }
@@ -3256,7 +3260,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     expireLease(claimed.id());
 
     // When
-    int recovered = deliveries.recoverExpiredLeases(500);
+    int recovered = deliveries.recoverExpiredLeases(500).rows();
     int swept = deliveries.cancelQueuedDeliveriesOfDeletedEndpoints(500);
 
     // Then: recovery records the attempt as UNKNOWN (R3.3, unchanged) and the sweep cancels the
@@ -4065,7 +4069,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     if (mutation == Mutation.EXPIRE_HORIZONS_BATCH) {
       Delivery queued = create();
       pastDeadline(queued.id());
-      return () -> assertThat(deliveries.expireHorizons(500)).isEqualTo(1);
+      return () -> assertThat(deliveries.expireHorizons(500).rows()).isEqualTo(1);
     }
     if (mutation == Mutation.RETARGET_NON_TERMINAL_DELIVERIES) {
       create();
@@ -4143,7 +4147,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
       case RECOVER_EXPIRED_LEASES_BATCH -> {
         deliveries.startAttempt(project, id, token, Duration.ZERO).attempt().orElseThrow();
         expireLease(id);
-        yield () -> assertThat(deliveries.recoverExpiredLeases(500)).isEqualTo(1);
+        yield () -> assertThat(deliveries.recoverExpiredLeases(500).rows()).isEqualTo(1);
       }
       case FINISH_ATTEMPT_OF_DELETED_ENDPOINT -> {
         UUID attemptId =

@@ -16,14 +16,21 @@ import org.springframework.stereotype.Component;
 public class PublicInternetAddressPolicy implements SsrfAddressPolicy {
   private static final int HTTPS_PORT = 443;
 
+  /**
+   * {@inheritDoc}
+   *
+   * @throws SsrfAddressRejectedException carrying the address class if the address is not public
+   */
   @Override
   public void validate(InetAddress address) {
-    if (address == null
-        || address.isAnyLocalAddress()
+    if (address == null) {
+      throw new SsrfValidationException("URL host is not allowed");
+    }
+    if (address.isAnyLocalAddress()
         || address.isLoopbackAddress()
         || address.isLinkLocalAddress()
         || address.isMulticastAddress()
-        || address.isSiteLocalAddress()) reject();
+        || address.isSiteLocalAddress()) reject(address);
     byte[] bytes = address.getAddress();
     int first = bytes[0] & 255;
     int second = bytes[1] & 255;
@@ -36,7 +43,7 @@ public class PublicInternetAddressPolicy implements SsrfAddressPolicy {
           || (first == 192 && second == 88 && third == 99)
           || (first == 198 && (second == 18 || second == 19))
           || (first == 198 && second == 51 && third == 100)
-          || (first == 203 && second == 0 && third == 113)) reject();
+          || (first == 203 && second == 0 && third == 113)) reject(address);
     } else if (address instanceof Inet6Address) {
       // Permit global unicast 2000::/3, excluding protocol assignments, documentation,
       // deprecated 6to4 and the 3fff::/20 documentation prefix. This also rejects
@@ -48,8 +55,8 @@ public class PublicInternetAddressPolicy implements SsrfAddressPolicy {
               && (bytes[2] & 255) == 0x0d
               && (bytes[3] & 255) == 0xb8)
           || (first == 0x20 && second == 0x02)
-          || (first == 0x3f && second == 0xff && (bytes[2] & 0xf0) == 0)) reject();
-    } else reject();
+          || (first == 0x3f && second == 0xff && (bytes[2] & 0xf0) == 0)) reject(address);
+    } else reject(address);
   }
 
   @Override
@@ -57,7 +64,7 @@ public class PublicInternetAddressPolicy implements SsrfAddressPolicy {
     return port == HTTPS_PORT;
   }
 
-  private static void reject() {
-    throw new SsrfValidationException("URL host is not allowed");
+  private static void reject(InetAddress address) {
+    throw new SsrfAddressRejectedException(SsrfAddressClass.of(address));
   }
 }

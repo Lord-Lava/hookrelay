@@ -672,7 +672,7 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
     moveCycleDeadlineIntoThePast(project, control);
 
     // When: the R3.3 horizon sweep runs
-    int expired = deliveryStore.expireHorizons(500);
+    int expired = deliveryStore.expireHorizons(500).rows();
 
     // Then: the paused delivery records the disabled reason, the other the plain horizon
     assertThat(expired).isEqualTo(2);

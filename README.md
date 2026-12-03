@@ -37,9 +37,10 @@ The backend dependencies managed by Spring Boot use its 4.1.2 BOM. It currently 
 - Transactional outbox with index-ordered batch claims (`FOR UPDATE SKIP LOCKED`), expiring leases, persistent JSON AMQP messages, one confirm deadline per batch, fenced batched marking, bounded failure reasons, retry scheduling and backlog gauges (ADR-021)
 - Phase 3 Steps 1–2: delivery persistence and opt-in RabbitMQ fan-out with transactional subscription snapshots, duplicate handling and acknowledgement after commit (no dispatcher or outbound HTTP yet)
 - Delivery dispatcher and worker: implemented but disabled by default (`DELIVERY_DISPATCHER_ENABLED=false`) and not yet production-verified; enabling it requires `SIGNING_ENCRYPTION_KEY` and timing settings in which an attempt ends before its lease, otherwise startup fails. Attempts run on a bounded worker pool (16 threads by default) with a total deadline of 10 s per attempt, a finished attempt, or a project's start-rate window freeing up, starts the next claim at once instead of after the 250 ms polling interval (claims stay at least `min-claim-interval` apart: 25 ms by default, or the polling interval when that is shorter), each scheduled loop has its own thread, and shutdown drains in-flight attempts (ADR-017, [delivery engine section 7](docs/PHASE_3_DELIVERY_ENGINE.md))
-- HTTP admission controls: default-deny API-key authentication on every path except the three health probes, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
+- HTTP admission controls: default-deny API-key authentication on every path of the public listener, decided on the decoded and normalized request path (non-canonical paths such as `//`, `..` or encoded separators are rejected with 400), project rate limiting, streaming request-body caps on every request, 8 KiB header cap, `WWW-Authenticate` and `Cache-Control: no-store` on every 401, and Cache-Control/no-store on secret-bearing responses (ADR-016)
 - Local-only seed organization, project, and API key; the secret is not printed to logs
-- Actuator health endpoint and liveness/readiness probes, the only paths served without an API key (metrics/info/Prometheus are not exposed on the public listener)
+- Actuator health, liveness and readiness probes, Prometheus metrics and build info on a private management listener (port 9090, loopback by default, never published by Compose); the public listener serves no Actuator path. Readiness is the application's readiness state plus PostgreSQL, liveness never checks a dependency, and no health check depends on RabbitMQ. The metrics catalogue and tag policy are in [`docs/observability.md`](docs/observability.md) (ADR-022)
+- Console logs in Spring Boot's Elastic Common Schema JSON format (plain text under the `local` profile), with `requestId`, `projectId`, `eventId`, `deliveryId`, `attempt` and the other correlation identifiers on every line, and an `X-Request-Id` header on every response ([`docs/observability.md`](docs/observability.md), "Logs")
 - Spotless Java formatting, legacy-import guard, OWASP Dependency-Check, Gradle dependency locking, dependency verification metadata, and CycloneDX SBOM generation
 
 Pinned Gradle plugin versions live in `backend/gradle/libs.versions.toml`; Spring runtime libraries are governed by the Spring Boot 4.1.2 BOM.
@@ -107,17 +108,81 @@ Services:
 | Service | Address |
 |---|---|
 | Backend | http://localhost:8080 |
-| Health | http://localhost:8080/actuator/health |
-| Liveness probe | http://localhost:8080/actuator/health/liveness |
-| Readiness probe | http://localhost:8080/actuator/health/readiness |
+| Management (health, probes, Prometheus, info) | `backend:9090` on the Compose network only; not published to the host |
 | PostgreSQL | localhost:5432 |
 | RabbitMQ AMQP | localhost:5672 |
 | RabbitMQ management | http://localhost:15672 |
+| Prometheus (observability profile) | http://localhost:9091 |
+| Grafana (observability profile) | http://localhost:3000 (login `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`) |
+| Alertmanager (observability profile) | http://localhost:9093 |
 
-Admission on the backend port is default-deny. Only `GET` and `HEAD` on the three health paths
-above (exact match: no trailing slash, no other Actuator path) are served without an API key.
-Every other path answers 401 without a valid `X-Api-Key`, including `/actuator/metrics`, which is
-not exposed and answers 404 with a key.
+The last three run only with the opt-in observability profile, which adds Prometheus (scraping
+`backend:9090` on the Compose network), Alertmanager (a placeholder receiver only) and Grafana with
+three provisioned dashboards, all on loopback ports:
+
+```bash
+docker compose --profile observability up --build
+```
+
+Alert rules are in [`deploy/alerts/`](deploy/alerts/hookrelay.rules.yml) and each links a runbook in
+[`docs/runbooks/`](docs/runbooks/README.md); [`docs/observability.md`](docs/observability.md)
+describes the profile, the dashboards and the alert thresholds.
+
+Admission on the backend port is default-deny: every path answers 401 without a valid
+`X-Api-Key`. The backend port serves no Actuator path; with a key, any `/actuator/...` path
+answers 404. Health (`/actuator/health`, `/actuator/health/liveness`,
+`/actuator/health/readiness`), `/actuator/prometheus` and `/actuator/info` are served without
+credentials on the private management listener (`MANAGEMENT_SERVER_PORT`, default 9090;
+`MANAGEMENT_SERVER_ADDRESS`, default `127.0.0.1`, set to `0.0.0.0` by the container image).
+Compose does not publish that port: reach it from a container on the Compose network as
+`backend:9090`, or, when the backend runs outside a container, on `127.0.0.1:9090`. Never publish
+it; it has no authentication of its own (ADR-011, ADR-022, [`docs/observability.md`](docs/observability.md)).
+
+Probe URLs (management port only):
+
+| Probe | URL | Components | 503 when |
+|---|---|---|---|
+| Readiness | `http://backend:9090/actuator/health/readiness` | `readinessState`, `db` | shutting down (`OUT_OF_SERVICE`) or PostgreSQL unreachable |
+| Liveness | `http://backend:9090/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself broken |
+| Aggregate | `http://backend:9090/actuator/health` | `db`, `diskSpace`, `livenessState`, `ping`, `readinessState`, `ssl` | any of them is down |
+
+RabbitMQ is deliberately in none of them (audit M-02): during a broker outage the API keeps
+accepting events into the outbox, and `hookrelay_broker_connected` plus the outbox backlog gauges
+report the outage instead. Give every probe consumer a timeout and treat a timeout as a failure.
+
+Network boundary of port 9090: without any credential it serves detailed health (database,
+disk space with its free and total bytes, SSL), every metric of the instance (fleet-wide counts,
+queue depths and ages, outcome and error-code rates, JVM, pool and HTTP route metrics; no tenant
+identifiers, payloads or secrets, by the tag policy of ADR-022) and the build version. Every
+container or host that can reach the port can read all of it, so it must stay on a private
+network: never publish it (`ports:`, a load-balancer listener, a port forward), and restrict it
+with a firewall or security group to the probe and scrape sources (R8.3 adds the network policy of
+shared hosts). It serves no tenant API: every `/v1/...` path answers 404 there.
+
+Upgrading to this release (Phase 6, remediation step R6.1) moves the probes off the API port: the
+public listener 8080 answers 401 for every `/actuator/...` path, so a liveness or readiness probe
+left on 8080 fails once the instance runs this build. Move the probes to port 9090 in the same
+change that deploys the new image (for each instance, its probe configuration and its image
+change together): liveness `/actuator/health/liveness`, readiness `/actuator/health/readiness`;
+the Prometheus scrape, new in this release, is `/actuator/prometheus` on the same port. Rolling
+back to a build before Phase 6 needs the reverse: such a build has no management listener (nothing
+answers on 9090) and no Prometheus endpoint, and serves the unauthenticated probes
+`/actuator/health/liveness` and `/actuator/health/readiness` on 8080. Move the probes back to 8080
+with the rollback, and expect the scrape to fail (`HookRelayTargetDown`) until the instance runs a
+Phase 6 build again. `docker-compose.yml` defines no backend probe, and its scraper
+(`deploy/observability/prometheus/prometheus.yml`) already targets `backend:9090` (ADR-022,
+"Upgrade and rollback of probes").
+
+Operator switches: `docker-compose.yml` forwards `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`,
+`FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED` and `RETENTION_ENABLED` from `.env` (or
+the shell) to the backend. An empty or unset value means the default: fan-out and the dispatcher
+off, retention on for the local stack. A changed value takes effect only when the container is
+recreated, `docker compose up -d --no-deps backend`; `docker compose restart backend` keeps the
+old environment ([runbook conventions](docs/runbooks/README.md#conventions)).
+
+Logs: outside the `local` profile the console prints one Elastic Common Schema JSON object per line
+(`LOGGING_STRUCTURED_FORMAT_CONSOLE`, default `ecs`; `HOOKRELAY_ENVIRONMENT` names the deployment
+in `service.environment`). The `local` profile, which Compose uses, prints human-readable lines.
 
 Database connections and request threads follow a documented budget (Hikari pool
 `DB_POOL_MAX_SIZE`, default 24; `DB_CONNECTION_TIMEOUT_MS`, default 2000; Tomcat threads
@@ -300,6 +365,14 @@ Response (`202 Accepted` for a new cycle, `200 OK` for a repeat):
 }
 ```
 
+### Request IDs
+
+Every response carries `X-Request-Id`. A client may send its own `X-Request-Id` of 1 to 64
+characters from `A-Z a-z 0-9 . _ : -`; it is echoed unchanged and appears as `requestId` on every
+log line of the request. Any other value, or none, is replaced by a random UUID (the client's value
+is neither echoed nor logged). The header is present on every answer, including the 400, 401, 413,
+429 and 503 problems that are returned before the request reaches the API.
+
 ### Authentication failures
 
 Missing, malformed, revoked, or unknown API keys return `401 Unauthorized`. Each request is scoped to the project associated with its key. There is no client-supplied tenant/project ID.
@@ -369,13 +442,13 @@ The request transaction writes `events` and `outbox_messages`. The publisher (AD
 
 The poll repeats while a batch came back full and published at least one row, at most `max-batches-per-poll` (20) times, so one poll publishes up to 500 rows; a send failure ends the poll after one batch. `confirm-timeout-seconds + 5` must stay below `lease-seconds`, so a batch always ends within its lease; startup fails otherwise. A crash after the broker accepted a message but before the row was marked produces a duplicate. Consumers must be idempotent using the stable `eventId`.
 
-The publisher registers `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` (counts saturate above 100,000), `hookrelay.outbox.oldest_unpublished_age_seconds` (seconds since the oldest unpublished row, `PENDING` or `IN_FLIGHT`, was created; it keeps growing during a broker outage, because it does not use the retry time a failed publish pushes forward), `hookrelay.outbox.published`, `hookrelay.outbox.publish_failures{reason}` and the timer `hookrelay.outbox.batch`. The two gauges are sampled at the end of a poll at most every `metrics-sample-interval` (10 s). They are not exposed on the public listener (remediation step R6.1 adds a private metrics endpoint).
+The publisher registers `hookrelay.outbox.backlog{status=PENDING|IN_FLIGHT}` (counts saturate above 100,000), `hookrelay.outbox.oldest_unpublished_age_seconds` (seconds since the oldest unpublished row, `PENDING` or `IN_FLIGHT`, was created; it keeps growing during a broker outage, because it does not use the retry time a failed publish pushes forward), `hookrelay.outbox.published`, `hookrelay.outbox.publish_failures{reason}` and the timer `hookrelay.outbox.batch`. The two gauges are sampled at the end of a poll at most every `metrics-sample-interval` (10 s). They are served with every other meter on the private management listener (`/actuator/prometheus` on port 9090, [`docs/observability.md`](docs/observability.md)).
 
 The AMQP envelope is versioned (ADR-021). Ingestion writes the version 2 body `{"schemaVersion": 2, "eventId", "projectId", "outboxId"}` into the outbox row, and the publisher sends it with the outbox ID as the AMQP message ID; the event data is stored once, in `events`, and fan-out reads type, time and data from there. The consumer also accepts the five-field body (`eventId`, `projectId`, `eventType`, `createdAt`, `data`, read as version 1) that earlier builds wrote, with or without `"schemaVersion": 1`, and rejects an unknown `schemaVersion` to the broker DLQ as `UNSUPPORTED_SCHEMA_VERSION`.
 
 Upgrade and rollback: a build older than remediation step R5.1a rejects the version 2 body as malformed. R5.1a (the tolerant reader) and R5.1b (the version 2 writer, and V18, which drops `idx_outbox_claimable` with `DROP INDEX CONCURRENTLY`) are steps of one release, Phase 5; "Release A" and "Release B" in ADR-021 are their historical names, not separate artifacts. Upgrading means a fresh install, or, for a running pre-Phase-5 fleet, stop then start: stop the fan-out consumers of every old instance before the first Phase 5 instance serves ingestion traffic (old producers may run until replaced; their version 1 rows are accepted). A mixed rolling deployment is not supported, and there is no feature flag for the version 2 writer. Supported rollback targets are this release or later; prefer fixing forward. Rolling back to the pre-Phase-5 build is unsafe while version 2 rows or messages exist (its consumer rejects them as `MALFORMED`, although its binary runs on the V17 to V23 schema); in an emergency, stop ingestion and let the Phase 5 consumers drain the outbox and the queue first, and recover any leftovers after rolling forward from the retained PUBLISHED outbox rows without a fan-out, not from the bounded DLQ. ADR-021 (section "Release B", decisions 3 and 4) lists the procedures.
 
-Migrations V17, V19 and V23 build indexes under SHARE locks and start with `SET LOCAL lock_timeout = '5s'`: if a long-running writer holds one of their tables, the migration fails with SQLSTATE `55P03` after 5 s instead of queueing every later writer behind it, rolls back completely and stops startup; retry the deployment once that transaction has ended.
+Migrations V17, V19, V23 and V24 build indexes under SHARE locks and start with `SET LOCAL lock_timeout = '5s'`: if a long-running writer holds one of their tables, the migration fails with SQLSTATE `55P03` after 5 s instead of queueing every later writer behind it, rolls back completely and stops startup; retry the deployment once that transaction has ended.
 
 | Key | Default | Unit and bounds |
 |---|---|---|

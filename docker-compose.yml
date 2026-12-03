@@ -84,8 +84,23 @@ services:
       SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER:-hookrelay}
       SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS:-local_only_change_me}
       HOOKRELAY_DEV_API_KEY: ${HOOKRELAY_DEV_API_KEY:-hr_live_localdev_development_only_change_me}
+      # The runbooks' operator switches, with the defaults of application.yml: fan-out and the
+      # dispatcher are off. An empty or unset value means that default. FANOUT_ENABLED=true fails
+      # startup unless FANOUT_ROLLOUT_REVIEWED=true and FANOUT_ACCEPT_EVENTS_FROM is an ISO-8601
+      # instant (docs/PHASE_3_STEP_2_VERIFICATION.md). A changed value reaches the container only
+      # when it is recreated: docker compose up -d --no-deps backend (a restart keeps the old one).
+      FANOUT_ENABLED: ${FANOUT_ENABLED:-false}
+      FANOUT_ROLLOUT_REVIEWED: ${FANOUT_ROLLOUT_REVIEWED:-false}
+      FANOUT_ACCEPT_EVENTS_FROM: ${FANOUT_ACCEPT_EVENTS_FROM:-}
+      DELIVERY_DISPATCHER_ENABLED: ${DELIVERY_DISPATCHER_ENABLED:-false}
       # Local only: the retention job deletes data past its approved ages (application.yml).
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
+      # The private management listener (health, Prometheus, info) listens on the compose network,
+      # where a scraper or probe container can reach backend:9090 (the image sets the same value).
+      MANAGEMENT_SERVER_ADDRESS: 0.0.0.0
+    # Only the API is published. The management port 9090 is intentionally NOT published to the
+    # host: it has no authentication of its own (ADR-011 amendment, ADR-022). Reach it from a
+    # container on the hookrelay network (backend:9090), such as the scraper that R6.3 adds.
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -97,6 +112,94 @@ services:
         condition: service_completed_successfully
     networks: [hookrelay]
 
+  # Opt-in observability stack (remediation step R6.3, ADR-022; docs/observability.md "Running the
+  # observability profile"): docker compose --profile observability up --build
+  # Local and beta tooling, not shipped artefacts. Images are pinned by tag and digest; every port is
+  # published on loopback only, and the backend's management port 9090 stays unpublished.
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: ["observability"]
+    restart: unless-stopped
+    # The lifecycle API (reload, quit) stays off; restart the container to load a changed file.
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --no-web.enable-lifecycle
+    volumes:
+      - ./deploy/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alerts:/etc/prometheus/alerts:ro
+      - prometheus_data:/prometheus
+    # Host port 9091, so it is never confused with the backend's private 9090.
+    ports:
+      - "127.0.0.1:9091:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      backend:
+        condition: service_started
+      alertmanager:
+        condition: service_started
+    networks: [hookrelay]
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    profiles: ["observability"]
+    restart: unless-stopped
+    # A single instance: an empty cluster listen address disables gossip. The configuration has
+    # only the placeholder receiver; R8.6 adds receivers, routes and inhibition.
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./deploy/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [hookrelay]
+
+  grafana:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    profiles: ["observability"]
+    restart: unless-stopped
+    environment:
+      # Local-only defaults, like the other credentials of this file; set real values in .env.
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local_only_change_me}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # No plugin downloads at startup; the built-in Prometheus datasource is all it needs.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 15s
+    volumes:
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    depends_on:
+      prometheus:
+        condition: service_started
+    networks: [hookrelay]
+
 networks:
   hookrelay:
     driver: bridge
@@ -104,3 +207,6 @@ networks:
 volumes:
   postgres_data:
   rabbitmq_data:
+  prometheus_data:
+  alertmanager_data:
+  grafana_data:

@@ -48,6 +48,9 @@ LABEL_ALIASES = {
     'rabbitmq amqp client': 'RabbitMQ AMQP client',
     'apache httpclient 5': 'Apache HttpClient 5',
     'trivy': 'Trivy',
+    'prometheus': 'Prometheus',
+    'grafana': 'Grafana',
+    'alertmanager': 'Alertmanager',
 }
 SKIPPED_LABELS = {'next.js'}
 
@@ -90,6 +93,14 @@ TEXT_SOURCES = (
     ('.github/workflows/verify.yml', 'Node.js', r"node-version:\s*'([^']+)'"),
     ('.github/workflows/verify.yml', 'Trivy', r'trivy-\$\{\{ runner\.os \}\}-([0-9][0-9.]*)-'),
     ('scripts/scan-containers.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+    # Operator tooling of the Compose observability profile (remediation step R6.3). A reference
+    # without its sha256 digest does not match, so an unpinned image fails as "no version found".
+    ('docker-compose.yml', 'Prometheus',
+     r'^\s*image:\s*prom/prometheus:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
+    ('docker-compose.yml', 'Grafana',
+     r'^\s*image:\s*grafana/grafana:([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
+    ('docker-compose.yml', 'Alertmanager',
+     r'^\s*image:\s*prom/alertmanager:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
 ) + tuple(
     (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
     for path in IMAGE_SOURCES

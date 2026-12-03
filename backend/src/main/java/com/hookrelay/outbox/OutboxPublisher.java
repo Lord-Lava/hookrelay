@@ -1,6 +1,9 @@
 package com.hookrelay.outbox;
 
 import com.hookrelay.common.LogThrottle;
+import com.hookrelay.common.logging.LogContext;
+import com.hookrelay.common.metrics.HookRelayMeters;
+import com.hookrelay.common.metrics.LoopMetrics;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -79,12 +82,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
     matchIfMissing = true)
 public class OutboxPublisher {
 
-  static final String BACKLOG_METRIC = "hookrelay.outbox.backlog";
-  static final String OLDEST_UNPUBLISHED_AGE_METRIC =
-      "hookrelay.outbox.oldest_unpublished_age_seconds";
-  static final String PUBLISHED_METRIC = "hookrelay.outbox.published";
-  static final String PUBLISH_FAILURES_METRIC = "hookrelay.outbox.publish_failures";
-  static final String BATCH_METRIC = "hookrelay.outbox.batch";
+  static final String BACKLOG_METRIC = HookRelayMeters.OUTBOX_BACKLOG;
+  static final String OLDEST_UNPUBLISHED_AGE_METRIC = HookRelayMeters.OUTBOX_OLDEST_UNPUBLISHED_AGE;
+  static final String PUBLISHED_METRIC = HookRelayMeters.OUTBOX_PUBLISHED;
+  static final String PUBLISH_FAILURES_METRIC = HookRelayMeters.OUTBOX_PUBLISH_FAILURES;
+  static final String BATCH_METRIC = HookRelayMeters.OUTBOX_BATCH;
 
   /** Shortest time between two WARN lines for rows not published with the same reason. */
   static final Duration FAILURE_WARN_INTERVAL = Duration.ofMinutes(1);
@@ -103,6 +105,7 @@ public class OutboxPublisher {
   private final Map<PublishFailure, LogThrottle> failureWarnings =
       new EnumMap<>(PublishFailure.class);
   private final Timer batchTimer;
+  private final LoopMetrics loopMetrics;
   private final LongSupplier nanoTime;
   private final AtomicReference<BacklogSample> lastSample = new AtomicReference<>();
   private volatile long lastSampleNanos;
@@ -162,6 +165,7 @@ public class OutboxPublisher {
         Timer.builder(BATCH_METRIC)
             .description("Send, confirm wait and mark of one outbox batch")
             .register(meterRegistry);
+    loopMetrics = new LoopMetrics(meterRegistry, HookRelayMeters.LOOP_OUTBOX);
     registerBacklogGauge(meterRegistry, "PENDING", BacklogSample::pending);
     registerBacklogGauge(meterRegistry, "IN_FLIGHT", BacklogSample::inFlight);
     Gauge.builder(
@@ -178,14 +182,24 @@ public class OutboxPublisher {
    * Scheduled entry point: one round ({@link #publishRound()}). Gated by {@code
    * hookrelay.outbox.scheduling-enabled} so integration tests can disable automatic execution while
    * invoking {@link #publishPendingMessages()} deterministically. {@code fixedDelay}: the pause of
-   * {@code poll-interval} starts when the round returns.
+   * {@code poll-interval} starts when the round returns. The round is the {@code outbox} loop of
+   * {@code hookrelay.scheduler.loop.*}: a round whose exception propagates (the database is
+   * unavailable) is a failure; rows the broker did not confirm are publish failures, not loop
+   * failures.
    */
   @Scheduled(fixedDelayString = "${hookrelay.outbox.poll-interval:1000}")
   public void scheduledPublish() {
     if (!properties.schedulingEnabled()) {
       return;
     }
-    publishRound();
+    long started = System.nanoTime();
+    boolean succeeded = false;
+    try (LogContext _ = LogContext.of(LogContext.LOOP, HookRelayMeters.LOOP_OUTBOX)) {
+      publishRound();
+      succeeded = true;
+    } finally {
+      loopMetrics.record(started, succeeded);
+    }
   }
 
   /**
@@ -375,13 +389,18 @@ public class OutboxPublisher {
       Optional<PublishFailure> failure = classify(confirm, returned);
       if (failure.isEmpty()) {
         acknowledged.add(row.message().id());
+        log.atDebug()
+            .setMessage("Outbox message confirmed")
+            .addKeyValue(LogContext.OUTBOX_ID, row.message().id())
+            .log();
       } else {
         failed.add(
             new Failed(
                 row.message(),
                 failure.get(),
                 cause(failure.get()),
-                detail(failure.get(), confirm, returned)));
+                detail(failure.get(), confirm, returned),
+                null));
       }
     }
     return acknowledged;
@@ -403,7 +422,9 @@ public class OutboxPublisher {
   private void reportLostLease(UUID id) {
     failureCounters.get(PublishFailure.LEASE_LOST).increment();
     logFailure(
+        id,
         PublishFailure.LEASE_LOST,
+        null,
         "Outbox row lease lost: outboxId={} reason={}; another owner holds it and it will be"
             + " published again; sameReasonNotLoggedAtWarn={}",
         id,
@@ -438,7 +459,9 @@ public class OutboxPublisher {
         }
       }
       logFailure(
+          row.message().id(),
           row.reason(),
+          row.error(),
           "Outbox row not published: outboxId={} reason={} cause={} detail=[{}] retry=[{}]"
               + " sameReasonNotLoggedAtWarn={}",
           row.message().id(),
@@ -453,16 +476,24 @@ public class OutboxPublisher {
    * Logs one row that was not published: at WARN for the first row of {@code reason} in {@link
    * #FAILURE_WARN_INTERVAL}, at DEBUG otherwise. The last placeholder of {@code message} receives
    * the exact number of rows of {@code reason} logged at DEBUG since the previous WARN (0 on a
-   * DEBUG line); the counter of the reason counts every row either way.
+   * DEBUG line); the counter of the reason counts every row either way. The line carries {@code
+   * outboxId} in the MDC and, when the send threw, the exception as its last argument, so the ECS
+   * format fills {@code error.type} and {@code error.stack_trace}.
    */
-  private void logFailure(PublishFailure reason, String message, Object... arguments) {
+  private void logFailure(
+      UUID outboxId, PublishFailure reason, Throwable error, String message, Object... arguments) {
     long heldBack = failureWarnings.get(reason).tryPass();
-    Object[] withCount = Arrays.copyOf(arguments, arguments.length + 1);
+    Object[] withCount = Arrays.copyOf(arguments, arguments.length + (error == null ? 1 : 2));
     withCount[arguments.length] = Math.max(heldBack, 0);
-    if (heldBack == LogThrottle.HELD_BACK) {
-      log.debug(message, withCount);
-    } else {
-      log.warn(message, withCount);
+    if (error != null) {
+      withCount[arguments.length + 1] = error;
+    }
+    try (LogContext _ = LogContext.of(LogContext.OUTBOX_ID, outboxId)) {
+      if (heldBack == LogThrottle.HELD_BACK) {
+        log.debug(message, withCount);
+      } else {
+        log.warn(message, withCount);
+      }
     }
   }
 
@@ -571,10 +602,16 @@ public class OutboxPublisher {
 
   private record Sent(OutboxMessage message, CorrelationData correlation) {}
 
-  private record Failed(OutboxMessage message, PublishFailure reason, String cause, String detail) {
+  /**
+   * A row that was not published. {@code error} is the exception of a failed send, null for a
+   * broker answer (nack, return) or a confirm timeout.
+   */
+  private record Failed(
+      OutboxMessage message, PublishFailure reason, String cause, String detail, Throwable error) {
 
     static Failed sendFailed(OutboxMessage message, AmqpException failure, String detail) {
-      return new Failed(message, PublishFailure.SEND_FAILED, failure.getClass().getName(), detail);
+      return new Failed(
+          message, PublishFailure.SEND_FAILED, failure.getClass().getName(), detail, failure);
     }
   }
 

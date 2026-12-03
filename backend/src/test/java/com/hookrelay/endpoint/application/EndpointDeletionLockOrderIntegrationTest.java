@@ -613,7 +613,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
                       yield workUntilNothingClaimable(tenant, recorded, released);
                     }
                     case 1 -> {
-                      deliveryStore.recoverExpiredLeases(500);
+                      deliveryStore.recoverExpiredLeases(500).rows();
                       deliveryStore.reconcileStaleDestinations(500);
                       yield deliveryStore.cancelQueuedDeliveriesOfDeletedEndpoints(500);
                     }

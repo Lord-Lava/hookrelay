@@ -82,6 +82,9 @@ server:
       # statements; keep this at most twice maximum-pool-size, otherwise startup logs a WARN
       # (requests beyond the pool wait up to connection-timeout and are then answered with 503).
       max: ${HTTP_MAX_THREADS:48}
+    mbeanregistry:
+      # Tomcat's MBeans feed the tomcat.* meters (threads, sessions, connections; ADR-022).
+      enabled: true
   max-http-request-header-size: 8KB
   shutdown: graceful
   compression:
@@ -91,20 +94,79 @@ server:
     include-binding-errors: never
 
 management:
+  # Private management listener (remediation step R6.1, ADR-011 amendment, ADR-022). Actuator runs
+  # on its own port in a child context that runs no application filter and no API controller, so
+  # the public listener (server.port) serves no Actuator path at all and this port serves nothing
+  # else. It binds to loopback by default; the container image sets MANAGEMENT_SERVER_ADDRESS to
+  # 0.0.0.0 so that a scraper on the private network can reach it. Never publish this port: it has
+  # no authentication of its own, and network policy (R8.3) is its access control.
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:9090}
+    address: ${MANAGEMENT_SERVER_ADDRESS:127.0.0.1}
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,prometheus,info
+      discovery:
+        # No /actuator index page.
+        enabled: false
   endpoint:
     health:
-      show-details: when_authorized
+      # Allowed on the private listener only (ruling X-17).
+      show-details: always
+      show-components: always
       probes:
+        # /actuator/health/liveness and /actuator/health/readiness on this port only; the public
+        # listener gets no probe path (add-additional-paths stays false, ADR-016).
+        enabled: true
+      # Startup fails when a group includes an indicator name that does not exist.
+      validate-group-membership: true
+      group:
+        # Health semantics (remediation step R6.2, audit M-02, decision D-11, ADR-022). Readiness:
+        # the application's readiness state (OUT_OF_SERVICE while a graceful shutdown drains) and
+        # PostgreSQL. Liveness: the liveness state and ping, never a dependency. Neither group, nor
+        # the aggregate, depends on RabbitMQ: a broker outage must not take instances out of
+        # rotation while the outbox keeps accepting events (hookrelay.broker.connected alerts).
+        readiness:
+          include: readinessState,db
+          show-details: always
+        liveness:
+          include: livenessState,ping
+  health:
+    rabbit:
+      # No RabbitMQ health indicator (audit M-02); broker visibility is the
+      # hookrelay.broker.connected gauge and rabbitmq.connections (ADR-022).
+      enabled: false
+  info:
+    build:
+      # build.version and coordinates from META-INF/build-info.properties (springBoot.buildInfo);
+      # the env, java, os and process contributors stay off (Spring Boot defaults).
+      enabled: true
+  prometheus:
+    metrics:
+      export:
         enabled: true
   metrics:
     tags:
       application: hookrelay-api
+    distribution:
+      # Histogram buckets for latency percentiles, plus explicit SLO buckets for attempts. Keys
+      # are meter-name prefixes; the brackets keep the dots in the key.
+      percentiles-histogram:
+        "[hookrelay.delivery.attempt.duration]": true
+        "[http.server.requests]": true
+      slo:
+        "[hookrelay.delivery.attempt.duration]": 250ms,1s,3s,5s,10s
 
 hookrelay:
+  metrics:
+    sampler:
+      # DeliveryQueueMetricsSampler (MetricsSamplerProperties; values are the record defaults): on
+      # an instance with the dispatcher enabled, one read-only statement per interval (1s to 10m)
+      # samples the delivery queue gauges (hookrelay.delivery.queued, .due, .in_progress,
+      # .dead_lettered and the oldest ages) on its own thread, bounded by a 2 s statement timeout.
+      enabled: true
+      interval: 30s
   fanout:
     enabled: ${FANOUT_ENABLED:false}
     rollout-reviewed: ${FANOUT_ROLLOUT_REVIEWED:false}
@@ -330,6 +392,25 @@ hookrelay:
     verify-on-startup: ${SIGNING_VERIFY_ON_STARTUP:false}
 
 logging:
+  structured:
+    format:
+      # Console logs are Elastic Common Schema JSON, one object per line (remediation step R6.2,
+      # ADR-022). An empty value prints Spring Boot's human-readable pattern instead; the local
+      # profile does that. LOGGING_STRUCTURED_FORMAT_CONSOLE overrides it.
+      console: ${LOGGING_STRUCTURED_FORMAT_CONSOLE:ecs}
+    ecs:
+      service:
+        name: hookrelay-api
+        # Deployment name (local, staging, production); service.version comes from the jar
+        # manifest's Implementation-Version.
+        environment: ${HOOKRELAY_ENVIRONMENT:local}
+        # The container's hostname, empty outside a container.
+        node-name: ${HOSTNAME:}
+    json:
+      stacktrace:
+        # error.stack_trace is cut after this many characters; the root cause is printed last.
+        max-length: 8192
+        root: last
   level:
     com.hookrelay: INFO
     org.springframework.jdbc.core: WARN
