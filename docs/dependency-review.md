@@ -201,8 +201,8 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   `postman/newman/package.json` overrides them to the fixed releases of the same major line:
   `handlebars` 4.7.10, `lodash` 4.18.1, `node-forge` 1.4.4, `flatted` 3.4.4, `underscore` 1.13.8,
   `qs` 6.17.1, `jose` 4.15.9. Both collections pass with the overridden tree (local runs below).
-- Remaining advisories after the overrides (no fix in the major line Newman 6.2.3 uses; each is an
-  exception that needs the maintainer's approval before the admission is final):
+- Remaining advisories after the overrides (no fix in the major line Newman 6.2.3 uses). The
+  maintainer approved all three as exceptions on 2026-12-03:
 
   | Advisory | Component | Severity | Why it is not reachable here |
   |---|---|---|---|
@@ -214,8 +214,10 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   repository's own collections and the responses of the image under test inside the disposable
   bridge; credentials are generated per run. `postman-sandbox` also bundles its own copies of some
   libraries into the script sandbox (`.cache/bootcode.js`); those are reachable only from the
-  repository's scripts. Owner: the maintainer (to confirm). Review date 2026-12-03; expiry: the next
-  Newman or `postman-collection` release, or 2027-03-03, whichever comes first.
+  repository's scripts. Owner: the HookRelay maintainer. Approved 2026-12-03; review by 2027-03-03.
+  Removal: when the next Newman or `postman-collection` release ships the fixes, when Newman is
+  replaced, or on 2027-03-03, whichever comes first; the image is then re-scanned and the
+  exception re-approved or removed.
 - Verification: `npm audit` outputs before and after the overrides; the tree was resolved with
   `npm install --package-lock-only --ignore-scripts` against registry.npmjs.org (no install).
   Locally the image cannot be built with `npm ci` because the corporate TLS proxy blocks npm inside
@@ -230,8 +232,8 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   application image: `scripts/scan-containers.sh hookrelay-newman:ci` runs Trivy 0.76.2 with
   `--scanners vuln --severity HIGH,CRITICAL --exit-code 1` and writes
   `backend/build/reports/trivy-image-hookrelay-newman-ci.json` (artifact
-  `build-and-image-reports`). No ignore file or suppression exists for it; a finding fails the
-  `build` job.
+  `build-and-image-reports`). A finding fails the `build` job, except an approved advisory listed
+  in the reviewed ignore file below; the application image is scanned with ignore files disabled.
   - Result: not verified locally. The local Trivy run of 2026-12-03 could not download its
     vulnerability database (`mirror.gcr.io`: certificate signed by unknown authority, the
     corporate TLS proxy), so the first CI run of this change is the first scan of the image.
@@ -239,13 +241,22 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
     High `@faker-js/faker` advisory GHSA-qxc2-j82w-r537 above is likely to be reported; the two
     Moderate advisories are below the gate. Alpine and Node.js findings are unknown until the scan
     runs.
-  - Exception process: every High or Critical finding of this scan is recorded in the table
+  - Ignore file: `postman/newman/trivyignore.yaml` (Trivy's YAML ignore format) holds one entry
+    per approved High or Critical advisory: the advisory ID, the exact package URL
+    (`pkg:npm/%40faker-js/faker@5.5.3` for GHSA-qxc2-j82w-r537), the reason and
+    `expired_at: 2027-03-03`, after which Trivy reports the finding again and the build turns red.
+    The two Moderate advisories are below the gate and are not listed. CI passes it only for this
+    image (`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`); the
+    script refuses an ignore file that is not tracked, and `scripts/test_scan_containers.py` checks
+    that every entry is recorded here and expires by 2027-03-03. The local parse check of
+    2026-12-03 loaded the file without error; whether the package URL matches Trivy's report is
+    verified by the first CI scan.
+  - Exception process: any other High or Critical finding of this scan is recorded in the table
     above (advisory, component and version, path, reachability, compensating controls, owner,
     review date, expiry) and stays **pending the maintainer's approval**; this record does not
-    approve one. Only after that approval may a reviewed ignore file with one entry per approved
-    advisory, scoped to this image's report and carrying the expiry, be added to
-    `scripts/scan-containers.sh` in a separate change. Until then a reported finding keeps the
-    build red; prefer an upgrade (a newer Newman, base image or override) where one exists.
+    approve one. Only after that approval may an entry be added to the ignore file, in a separate
+    reviewed change. Until then a reported finding keeps the build red; prefer an upgrade (a newer
+    Newman, base image or override) where one exists.
 - Updates: digests and the lock file are refreshed by hand until remediation step R8.7 automates
   image and npm update pull requests; re-run `npm audit`, both collections and the image scan with
   every change.

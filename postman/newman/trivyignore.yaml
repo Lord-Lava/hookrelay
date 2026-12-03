@@ -1,0 +1,18 @@
+# Reviewed Trivy ignore file for the Newman test-tool image (hookrelay-newman:ci) only.
+# scripts/scan-containers.sh loads it for that image's scan; the application image is always
+# scanned with ignore files disabled. Each entry is an exception the maintainer approved on
+# 2026-12-03 and recorded in docs/dependency-review.md (Newman section): exact package URL,
+# reason, owner and expiry. Trivy reports the finding again once expired_at has passed.
+# The two Moderate advisories of that record (uuid, csv-parse) are below the HIGH/CRITICAL gate
+# and are therefore not listed.
+vulnerabilities:
+  - id: GHSA-qxc2-j82w-r537
+    purls:
+      - pkg:npm/%40faker-js/faker@5.5.3
+    statement: >-
+      helpers.fake code execution needs an attacker-controlled template; nothing in newman 6.2.3,
+      postman-collection 4.4.0, postman-runtime 7.39.1 or postman-sandbox 4.7.1 calls it, and the
+      collections use no $random dynamic variables. CI-only, disposable, non-root, read-only
+      container. Owner: the maintainer. Expires with the next Newman or postman-collection release,
+      or on 2027-03-03.
+    expired_at: 2027-03-03

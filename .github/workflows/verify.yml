@@ -99,8 +99,10 @@ jobs:
           restore-keys: trivy-${{ runner.os }}-0.76.2-
       - name: Scan the application image, the Newman test-tool image and repository secrets
         # Same Trivy HIGH/CRITICAL gate for both images; reports trivy-image.json and
-        # trivy-image-hookrelay-newman-ci.json. No finding is ignored (docs/dependency-review.md).
-        run: scripts/scan-containers.sh hookrelay-newman:ci
+        # trivy-image-hookrelay-newman-ci.json. Only the Newman scan loads the reviewed ignore file
+        # of approved, expiring exceptions (docs/dependency-review.md); the application image
+        # never ignores a finding.
+        run: scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml
       - name: Preserve downloaded databases even when a scan fails
         if: always() && steps.trivy-cache.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

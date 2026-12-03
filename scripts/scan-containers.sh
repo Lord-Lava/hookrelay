@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Usage: scripts/scan-containers.sh [TOOL_IMAGE...]
+# Usage: scripts/scan-containers.sh [TOOL_IMAGE[=IGNORE_FILE]...]
 # Scans the tracked files for secrets, the application image hookrelay-review:local
 # (backend/build/reports/trivy-image.json) and every CI test-tool image given as an argument, for
 # example the Newman image hookrelay-newman:ci (trivy-image-<reference>.json), all with the same
-# HIGH/CRITICAL gate. No finding is ignored here: an exception needs the maintainer's approval of
-# its record in docs/dependency-review.md before any ignore entry may be added.
+# HIGH/CRITICAL gate. The application image is always scanned with ignore files disabled. A tool
+# image may name a tracked, reviewed Trivy ignore file (path relative to the repository root, e.g.
+# hookrelay-newman:ci=postman/newman/trivyignore.yaml); every entry in it needs the maintainer's
+# approval of its record in docs/dependency-review.md and an expiry.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Official multi-platform Trivy 0.76.2 image, pinned by digest.
@@ -32,13 +34,24 @@ scan_status=0
 run_scanner fs --scanners secret --timeout 5m --exit-code 1 \
   --format json --output /reports/trivy-secrets.json /input/source || scan_status=1
 scan_image() {
-  # $1: image reference; $2: report file name under backend/build/reports.
+  # $1: image reference; $2: report file name under backend/build/reports;
+  # $3 (tool images only, optional): tracked ignore file relative to the repository root.
+  local ignore_file=''
+  if [ -n "${3:-}" ]; then
+    if ! git ls-files --error-unmatch -- "$3" >/dev/null 2>&1; then
+      echo "scan-containers: ignore file $3 for $1 is not a tracked file; $1 not scanned" >&2
+      scan_status=1
+      return
+    fi
+    ignore_file="/input/source/$3"
+  fi
   rm -f "$scan_temp/image.tar"
   if docker image save "$1" -o "$scan_temp/image.tar"; then
     chmod a+r "$scan_temp/image.tar"
     # Cold Java DB downloads can exceed Trivy's default deadline. Keep auto-updates enabled.
     run_scanner image --input /input/image.tar --scanners vuln --timeout 20m \
-      --severity HIGH,CRITICAL --exit-code 1 --format json --output "/reports/$2" \
+      --severity HIGH,CRITICAL --exit-code 1 --ignorefile "$ignore_file" \
+      --format json --output "/reports/$2" \
       || scan_status=1
   else
     echo "scan-containers: image $1 could not be exported; not scanned" >&2
@@ -46,8 +59,11 @@ scan_image() {
   fi
 }
 scan_image hookrelay-review:local trivy-image.json
-for tool_image in "$@"; do
-  scan_image "$tool_image" "trivy-image-${tool_image//[^A-Za-z0-9._-]/-}.json"
+for tool_argument in "$@"; do
+  tool_image=${tool_argument%%=*}
+  tool_ignore_file=''
+  [[ $tool_argument == *=* ]] && tool_ignore_file=${tool_argument#*=}
+  scan_image "$tool_image" "trivy-image-${tool_image//[^A-Za-z0-9._-]/-}.json" "$tool_ignore_file"
 done
 rm -f "$scan_temp/image.tar"
 exit "$scan_status"

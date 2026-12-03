@@ -6,6 +6,7 @@ are scanned, under which report names and with which gate, and that a finding or
 cannot be exported fails the scan. No Docker.
 """
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,6 +14,10 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name('scan-containers.sh')
+REPOSITORY = Path(__file__).resolve().parent.parent
+NEWMAN_IGNORE_FILE = 'postman/newman/trivyignore.yaml'
+# `$*` joins the arguments with spaces, so the empty --ignorefile argument shows as two spaces.
+IGNORE_DISABLED = '--ignorefile  --format'
 FAKE_DOCKER = '''#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 if [ "$1 $2" = "image save" ]; then
@@ -87,7 +92,24 @@ class ScanContainersTest(unittest.TestCase):
             with self.subTest(scan=scan):
                 self.assertIn('--scanners vuln', scan)
                 self.assertIn('--severity HIGH,CRITICAL --exit-code 1', scan)
-                self.assertNotIn('ignore', scan)
+                self.assertIn(IGNORE_DISABLED, scan)
+
+    def test_given_tracked_ignore_file_when_scanning_tool_image_then_only_that_scan_loads_it(self):
+        # Given
+        ignore_file = self.repo / NEWMAN_IGNORE_FILE
+        ignore_file.parent.mkdir(parents=True)
+        ignore_file.write_text('vulnerabilities: []\n')
+        subprocess.run(['git', '-C', str(self.repo), 'add', NEWMAN_IGNORE_FILE], check=True)
+
+        # When
+        status, calls, _ = self.scan(f'hookrelay-newman:ci={NEWMAN_IGNORE_FILE}')
+
+        # Then
+        self.assertEqual(0, status)
+        application, newman = self.image_scans(calls)
+        self.assertIn(IGNORE_DISABLED, application)
+        self.assertIn(f'--ignorefile /input/source/{NEWMAN_IGNORE_FILE} ', newman)
+        self.assertIn('--output /reports/trivy-image-hookrelay-newman-ci.json', newman)
 
     # ==================== FAILURE TESTS ====================
 
@@ -113,6 +135,45 @@ class ScanContainersTest(unittest.TestCase):
         # Then
         self.assertEqual(1, status)
         self.assertIn('image hookrelay-newman:ci could not be exported; not scanned', stderr)
+
+    def test_given_untracked_ignore_file_when_scanning_tool_image_then_not_scanned_and_fails(self):
+        # Given: the file exists in the working tree but is not tracked, so it is not reviewed
+        ignore_file = self.repo / NEWMAN_IGNORE_FILE
+        ignore_file.parent.mkdir(parents=True)
+        ignore_file.write_text('vulnerabilities: []\n')
+
+        # When
+        status, calls, stderr = self.scan(f'hookrelay-newman:ci={NEWMAN_IGNORE_FILE}')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertEqual(['hookrelay-review:local'],
+                         [call.split()[2] for call in calls if call.startswith('image save')])
+        self.assertIn(f'ignore file {NEWMAN_IGNORE_FILE} for hookrelay-newman:ci is not a tracked file',
+                      stderr)
+
+
+class NewmanIgnoreFileTest(unittest.TestCase):
+    """The committed ignore file stays within the approved exception record."""
+
+    # ==================== RECORD CONSISTENCY TESTS ====================
+
+    def test_given_committed_ignore_file_when_read_then_every_entry_is_recorded_and_expires(self):
+        # Given
+        entries = (REPOSITORY / NEWMAN_IGNORE_FILE).read_text().split('\n  - id: ')[1:]
+        record = (REPOSITORY / 'docs' / 'dependency-review.md').read_text()
+
+        # Then
+        self.assertTrue(entries)
+        for entry in entries:
+            advisory = entry.split('\n', 1)[0].strip()
+            with self.subTest(advisory=advisory):
+                self.assertIn(advisory, record)
+                self.assertRegex(entry, r'\n    purls:\n      - pkg:npm/\S+@\d')
+                self.assertIn('\n    statement: ', entry)
+                expiry = re.search(r'\n    expired_at: (\d{4}-\d{2}-\d{2})', entry)
+                self.assertIsNotNone(expiry)
+                self.assertLessEqual(expiry.group(1), '2027-03-03')
 
 
 if __name__ == '__main__':
