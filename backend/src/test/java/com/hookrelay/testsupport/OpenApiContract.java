@@ -67,7 +67,9 @@ import tools.jackson.databind.json.JsonMapper;
  * (another path or method, {@code HEAD} on a path without {@code GET}, {@code OPTIONS}, a
  * non-canonical target) is checked with {@link #expectUnmatched} against the root extension {@value
  * #UNMATCHED}. The reverse half, every documented status proven by a named test, is {@code
- * OpenApiContractTest}. The document is parsed once per JVM.
+ * OpenApiContractTest}. Every assertion that passes records its proof-map key for the running test
+ * in {@link ContractEvidence}, so the proof map is checked against what each test really asserted.
+ * The document is parsed once per JVM.
  */
 public final class OpenApiContract {
 
@@ -303,6 +305,7 @@ public final class OpenApiContract {
     assertThat(unmatchedResponses().containsKey(Integer.toString(status)))
         .as("%s documents %s", UNMATCHED, status)
         .isTrue();
+    ContractEvidence.record(UNMATCHED + " " + status);
   }
 
   // ==================== EXAMPLES ====================
@@ -377,35 +380,38 @@ public final class OpenApiContract {
         .as("%s for %s -> %s", observed.request(), operation, observed.body())
         .isEqualTo(status);
     Map<?, ?> responses = map(operation.definition().get("responses"));
-    Map<?, ?> documented = documentedResponse(responses, status);
-    if (documented == null) {
+    String key = documentedKey(responses, status);
+    if (key == null) {
       fail(
           "%s answered %s, which docs/openapi.yaml does not document for %s (documented: %s)",
           observed.request(), status, operation, responses.keySet());
     }
-    checkResponse(observed, documented, operation.toString());
+    checkResponse(observed, resolve(map(responses.get(key))), operation.toString());
+    ContractEvidence.record(operation.key(key));
   }
 
   private static void checkUnmatched(Observed observed, int status) {
     assertThat(observed.status())
         .as("%s -> %s", observed.request(), observed.body())
         .isEqualTo(status);
-    Map<?, ?> documented = documentedResponse(unmatchedResponses(), status);
-    if (documented == null) {
+    String key = documentedKey(unmatchedResponses(), status);
+    if (key == null) {
       fail(
           "%s answered %s, which %s does not document (documented: %s)",
           observed.request(), status, UNMATCHED, unmatchedResponses().keySet());
     }
-    checkResponse(observed, documented, UNMATCHED);
+    checkResponse(observed, resolve(map(unmatchedResponses().get(key))), UNMATCHED);
+    ContractEvidence.record(UNMATCHED + " " + key);
   }
 
   private static Map<?, ?> unmatchedResponses() {
     return map(map(document().get(UNMATCHED)).get("responses"));
   }
 
-  private static Map<?, ?> documentedResponse(Map<?, ?> responses, int status) {
+  /** The response key documenting {@code status}: the status itself or its range, or null. */
+  private static String documentedKey(Map<?, ?> responses, int status) {
     for (String key : List.of(Integer.toString(status), (status / 100) + "XX")) {
-      if (responses.get(key) instanceof Map<?, ?> response) return resolve(response);
+      if (responses.get(key) instanceof Map<?, ?>) return key;
     }
     return null;
   }
@@ -534,6 +540,7 @@ public final class OpenApiContract {
     assertThat(body.path("detail").asString()).as(what).isEqualTo(example.get("detail"));
     assertThat(Instant.parse(body.path("timestamp").asString())).as(what).isNotNull();
     assertThat(Instant.parse(example.get("timestamp").toString())).as(component).isNotNull();
+    ContractEvidence.record("example " + component);
   }
 
   /** The parsed {@code Content-Type} of a response with a body; a missing or invalid one fails. */

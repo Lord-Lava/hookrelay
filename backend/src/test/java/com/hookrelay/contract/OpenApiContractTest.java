@@ -52,8 +52,10 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.platform.commons.support.AnnotationSupport;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -822,6 +824,12 @@ class OpenApiContractTest {
     // When / Then: each names a test method; API proofs run against the application on a port
     for (String reference : references) {
       Class<?> type = testMethodClass(reference);
+      assertThat(
+              AnnotationSupport.findRepeatableAnnotations(type, ExtendWith.class).stream()
+                  .flatMap(extendWith -> Arrays.stream(extendWith.value()))
+                  .toList())
+          .as("%s records and checks its contract evidence", reference)
+          .contains(ContractEvidenceExtension.class);
       SpringBootTest boot = AnnotatedElementUtils.findMergedAnnotation(type, SpringBootTest.class);
       assertThat(boot).as("%s is a Spring Boot test", reference).isNotNull();
       assertThat(boot.webEnvironment())
@@ -1236,6 +1244,35 @@ class OpenApiContractTest {
   // ==================== PROOF MAP HELPERS ====================
 
   private static final String RESPONSES = "#/components/responses/";
+
+  /**
+   * What each API proof must assert through {@code OpenApiContract} when it runs, test reference to
+   * evidence keys ({@code ContractEvidence}): its operation-specific statuses, the every-operation
+   * status on every operation that documents it, the UUID-route 400 on every operation with a UUID
+   * path parameter, and its problem examples. {@link ContractEvidenceExtension} checks it after
+   * each test class (CodeRabbit PR #35, M8). The webhook proofs are transport tests and assert the
+   * receiver semantics directly, so they are not part of it.
+   */
+  static Map<String, Set<String>> requiredEvidence() {
+    Map<String, Set<String>> required = new TreeMap<>();
+    PROOFS.forEach((key, tests) ->
+        tests.forEach(test -> required.computeIfAbsent(test, ignored -> new TreeSet<>()).add(key)));
+    for (Operation operation : OpenApiContract.operations()) {
+      EVERY_OPERATION_PROOFS.forEach((status, test) -> {
+        if (operation.statuses().contains(status)) {
+          required.computeIfAbsent(test, ignored -> new TreeSet<>()).add(operation.key(status));
+        }
+      });
+      if (operation.hasUuidPathParameter() && operation.statuses().contains("400")) {
+        required
+            .computeIfAbsent(UUID_ROUTE_PROOF, ignored -> new TreeSet<>())
+            .add(operation.key("400"));
+      }
+    }
+    EXAMPLE_PROOFS.forEach((component, test) ->
+        required.computeIfAbsent(test, ignored -> new TreeSet<>()).add("example " + component));
+    return required;
+  }
 
   /** Every documented non-2xx status: proof-map key to the documented response keys. */
   private Map<String, List<String>> documentedErrorStatuses() {
