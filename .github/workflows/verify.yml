@@ -69,8 +69,15 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Build image from source with strict dependency verification
         run: docker build --progress=plain -t hookrelay-review:local backend
-      - name: Verify packaged application in isolated Compose services
-        run: python3 scripts/verify-compose.py --image hookrelay-review:local --fanout
+      - name: Build the Newman test-tool image (digest-pinned Node.js base, locked dependency tree)
+        # CI-only tool (remediation step R7.3; admission in docs/dependency-review.md): npm ci installs
+        # exactly postman/newman/package-lock.json with lifecycle scripts disabled.
+        run: docker build --progress=plain -t hookrelay-newman:ci postman/newman
+      - name: Verify packaged application end to end in isolated Compose services and run the Postman collections
+        # Fan-out and dispatcher on, HTTPS receiver container, independent signature checks, dead
+        # letter, replay, retry and TLS-mismatch assertions; Newman JUnit XML goes to
+        # backend/build/reports/newman/ (uploaded with build-and-image-reports).
+        run: python3 scripts/verify-compose.py --image hookrelay-review:local --fanout --e2e --newman-image hookrelay-newman:ci
       - name: Validate alert rules, Prometheus and Alertmanager configuration
         # The images are the digest-pinned references of docker-compose.yml's observability profile.
         shell: bash

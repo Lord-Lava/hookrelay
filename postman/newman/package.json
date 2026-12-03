@@ -1,0 +1,19 @@
+{
+  "name": "hookrelay-newman",
+  "version": "0.0.0",
+  "private": true,
+  "description": "CI test tool: Newman runs the Postman collections against the disposable Compose smoke (remediation step R7.3). Not part of any shipped artefact.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "newman": "6.2.3"
+  },
+  "overrides": {
+    "flatted": "3.4.4",
+    "handlebars": "4.7.10",
+    "jose": "4.15.9",
+    "lodash": "4.18.1",
+    "node-forge": "1.4.4",
+    "qs": "6.17.1",
+    "underscore": "1.13.8"
+  }
+}

@@ -148,3 +148,81 @@ the Prometheus and Alertmanager images for `promtool` and `amtool`.
   update checks, usage reporting, the news feed, sign-up and anonymous access disabled.
 - Updates: digests are refreshed by hand until remediation step R8.7 adds automated image-update
   pull requests; re-check release notes and re-run the observability smoke with every change.
+
+## CI test-harness images — 2026-12-03 (remediation step R7.3)
+
+The end-to-end Compose smoke (`scripts/verify-compose.py --e2e --newman-image`) adds two container
+images. Both are CI test tools, not shipped artefacts: no HookRelay image or jar contains them, they
+run only in the disposable Compose project with synthetic credentials, publish no port and hold no
+product data. No Gradle dependency, lockfile entry or verification-metadata entry changed.
+Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced by
+`scripts/check-stack-versions.py`, which requires the digests and an exact Newman version.
+
+### Smoke receiver: `python:3.13.18-alpine`
+
+- Reference: `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e`
+  (Docker Official Image, multi-platform index; Alpine 3.24 base, built 2026-11-05). Python 3.13 is
+  a supported CPython line. Pinned in `scripts/verify-compose.py` (`RECEIVER_IMAGE`).
+- Use: runs `scripts/smoke-receiver.py` (standard library only, mounted read-only) as the invoking
+  user's uid, with a read-only root filesystem, all capabilities dropped and `no-new-privileges`;
+  binding 443 is allowed by the network namespace's `net.ipv4.ip_unprivileged_port_start`. Never
+  published; only the backend and Newman reach it inside the bridge.
+- Not scanned: `scripts/scan-containers.sh` scans the backend image only, and a local Trivy run
+  is not possible behind the corporate proxy. Whether CI test images are scanned is remediation
+  step R8.2's decision. The image is not "verified clean".
+
+### Newman: `postman/newman/Dockerfile` (Newman 6.2.3 on `node:26.13.0-alpine3.24`)
+
+- Identity: npm package `newman` 6.2.3 (published 2026-10-09; 6.2.2 on 2026-01-16), Postman Labs,
+  source `github.com/postmanlabs/newman`, license Apache-2.0. Installed from the npm registry by
+  `npm ci --ignore-scripts --omit=dev` from the committed `postman/newman/package-lock.json`
+  (147 packages, each with its sha512 `integrity`; no lifecycle scripts run) into
+  `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216`
+  (Docker Official Image; Node.js 26.13.0 is the version `verify.yml` installs). Runs as the image's
+  `node` user; `verify-compose.py` adds the invoking uid, a read-only root filesystem with a
+  `/tmp` tmpfs, `--cap-drop ALL` and `no-new-privileges`, and mounts the collections and the
+  generated environment file read-only.
+- Rejected alternative, the official `postman/newman` image: its newest tag is `6.1.3`
+  (`sha256:d9b5e780ead0026bbb37f3759cd7b10fc8a88cd4030c8266a7c5e343d75a5198`, pushed 2024-06-10),
+  which runs Node.js 16.20.2 (end of life since 2023-09) on Alpine 3.18.3 (end of life). No newer
+  official image exists, so it fails the maintenance criterion of AGENTS.md section 4.1.
+- Rejected alternative, `npm install` on the runner: an unaudited tree on the build host
+  (remediation plan R7.3, section E).
+- Licenses in the locked tree: MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Unlicense
+  (`tweetnacl`), WTFPL (`stream-length`), `(AFL-2.1 OR BSD-3-Clause)` (`json-schema`),
+  `(BSD-3-Clause OR GPL-2.0)` (`node-forge`), and two packages without a `license` field in the
+  lock file (`httpntlm` 1.8.13 declares MIT in its legacy `licenses` field; `stack-trace` 0.0.9).
+  The tool is not distributed, but the WTFPL, the dual licenses and the two missing fields are
+  flagged for the maintainer's review; this record does not decide legal compatibility.
+- Advisories (`npm audit` against registry.npmjs.org, 2026-12-03): without overrides, 19 vulnerable
+  packages (1 Critical, 12 High, 6 Moderate), among them `handlebars` 4.7.8, `lodash` 4.17.21,
+  `node-forge` 1.3.1, `flatted` 3.2.6, `underscore` 1.12.1, `qs` 6.14.3/6.5.5 and `jose` 4.14.4.
+  `postman/newman/package.json` overrides them to the fixed releases of the same major line:
+  `handlebars` 4.7.10, `lodash` 4.18.1, `node-forge` 1.4.4, `flatted` 3.4.4, `underscore` 1.13.8,
+  `qs` 6.17.1, `jose` 4.15.9. Both collections pass with the overridden tree (local runs below).
+- Remaining advisories after the overrides (no fix in the major line Newman 6.2.3 uses; each is an
+  exception that needs the maintainer's approval before the admission is final):
+
+  | Advisory | Component | Severity | Why it is not reachable here |
+  |---|---|---|---|
+  | GHSA-qxc2-j82w-r537 (`helpers.fake` code execution) | `@faker-js/faker` 5.5.3 | High | Needs an attacker-controlled template passed to `faker.helpers.fake`; no code in `postman-collection` 4.4.0, `postman-runtime` 7.39.1, `postman-sandbox` 4.7.1 or `newman` 6.2.3 calls it (checked in the published tarballs). Faker only serves Postman's `$random...` dynamic variables, which the collections do not use (they use only `$guid`). The fix (faker 10.5) is an ESM-only major release that `postman-collection` does not support. |
+  | GHSA-w5hq-g745-h8pq (buffer bounds in v3/v5/v6) | `uuid` 8.3.2 and 3.4.0 | Moderate | Only `uuid.v4()` is called; the flaw needs v3, v5 or v6 with a caller-supplied buffer. |
+  | GHSA-8cw4-87c7-c6xx (prototype replacement via `columns`) | `csv-parse` 4.16.3 | Moderate | Used only to read `--iteration-data` CSV files, which the smoke never passes. |
+
+  Compensating controls: CI-only use in a disposable, non-root, read-only container; inputs are the
+  repository's own collections and the responses of the image under test inside the disposable
+  bridge; credentials are generated per run. `postman-sandbox` also bundles its own copies of some
+  libraries into the script sandbox (`.cache/bootcode.js`); those are reachable only from the
+  repository's scripts. Owner: the maintainer (to confirm). Review date 2026-12-03; expiry: the next
+  Newman or `postman-collection` release, or 2027-03-03, whichever comes first.
+- Verification: `npm audit` outputs before and after the overrides; the tree was resolved with
+  `npm install --package-lock-only --ignore-scripts` against registry.npmjs.org (no install).
+  Locally the image cannot be built with `npm ci` because the corporate TLS proxy blocks npm inside
+  containers; a local-only substitute fetched the 147 locked tarballs on the host, verified each
+  against its lock-file sha512, and ran `npm ci --offline --ignore-scripts` on the same base image
+  (Newman 6.2.3, Node.js v26.13.0, user `node`). With it, both collections passed in the
+  end-to-end smoke (smoke: 86 assertions, API: 183 assertions, 0 failures) and against a
+  dispatcher-off stack. CI builds the real `postman/newman/Dockerfile`; its first run is the
+  evidence that the online build works.
+- Updates: digests and the lock file are refreshed by hand until remediation step R8.7 automates
+  image and npm update pull requests; re-run `npm audit` and both collections with every change.

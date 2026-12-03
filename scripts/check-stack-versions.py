@@ -51,6 +51,8 @@ LABEL_ALIASES = {
     'prometheus': 'Prometheus',
     'grafana': 'Grafana',
     'alertmanager': 'Alertmanager',
+    'python (smoke receiver)': 'Python (smoke receiver)',
+    'newman': 'Newman',
 }
 SKIPPED_LABELS = {'next.js'}
 
@@ -101,6 +103,16 @@ TEXT_SOURCES = (
      r'^\s*image:\s*grafana/grafana:([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
     ('docker-compose.yml', 'Alertmanager',
      r'^\s*image:\s*prom/alertmanager:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
+    # CI test harness of the Compose end-to-end smoke (remediation step R7.3): the receiver image
+    # and the Newman tool image's Node.js base must carry a digest; Newman is an exact version in
+    # package.json and the lock file (a range does not match).
+    ('scripts/verify-compose.py', 'Python (smoke receiver)',
+     r"^RECEIVER_IMAGE = 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'$"),
+    ('postman/newman/Dockerfile', 'Node.js',
+     r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}$'),
+    ('postman/newman/package.json', 'Newman', r'^\s*"newman": "([0-9]+\.[0-9]+\.[0-9]+)"'),
+    ('postman/newman/package-lock.json', 'Newman',
+     r'"node_modules/newman": \{\s*"version": "([0-9]+\.[0-9]+\.[0-9]+)"'),
 ) + tuple(
     (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
     for path in IMAGE_SOURCES
