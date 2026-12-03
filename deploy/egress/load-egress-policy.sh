@@ -18,7 +18,8 @@
 #                             resolvers from the host's namespace, no container DNS leaves a bridge,
 #                             and this stays empty. Required when daemon.json sets "dns".
 #   HOOKRELAY_EDGE_SOURCES_V4 optional: the published IPv4 ranges of the WAF/CDN in front of the
-#                             host; when set, only they may open connections to Caddy.
+#                             host; when set, only they may open connections to Caddy, on the
+#                             forward and on the input path, and no IPv6 client may.
 # Lists are separated by commas or spaces. Every failure exits non-zero before anything changes.
 set -euo pipefail
 
@@ -89,8 +90,9 @@ batch="$workdir/hookrelay-egress-load.nft"
 	[ -z "$ssh_v4" ] || printf 'add element inet hookrelay_egress ssh_allowed_v4 { %s }\n' "$ssh_v4"
 	[ -z "$ssh_v6" ] || printf 'add element inet hookrelay_egress ssh_allowed_v6 { %s }\n' "$ssh_v6"
 	if [ -n "$edge_v4" ]; then
+		# Both paths into Caddy (forward and input chain) already jump to edge_admission.
 		printf 'add element inet hookrelay_egress edge_sources_v4 { %s }\n' "$edge_v4"
-		printf 'add rule inet hookrelay_egress forward oifname "hr-ingress" ct state new jump to_ingress\n'
+		printf 'add rule inet hookrelay_egress edge_admission jump edge_sources_only\n'
 	fi
 } >"$batch"
 

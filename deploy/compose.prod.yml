@@ -5,8 +5,8 @@
 #   docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml up -d --wait
 #   (deploy/bin/deploy.sh runs this after checking the environment, the secrets and the host policy)
 #
-# Topology. Only Caddy publishes ports (80/tcp, 443/tcp, 443/udp). Every network has a fixed
-# subnet, fixed addresses and a fixed bridge name, because the host's nftables policy
+# Topology. Only Caddy publishes ports (80/tcp, 443/tcp, 443/udp, IPv4 only). Every network has a
+# fixed subnet, fixed addresses and a fixed bridge name, because the host's nftables policy
 # (deploy/egress/hookrelay-egress.nft) keys on them; change both together.
 #   ingress  bridge,   172.27.0.0/24, hr-ingress: Caddy (.10) only; published ports and ACME
 #   edge     internal, 172.30.0.0/24, hr-edge:    Caddy (.10) -> backend (.20) 8080, readiness 9090
@@ -51,10 +51,13 @@ services:
     environment:
       HOOKRELAY_PUBLIC_HOST: ${HOOKRELAY_PUBLIC_HOST:?set the public DNS name of the API}
       ACME_EMAIL: ${ACME_EMAIL:?set the ACME account contact address}
+    # IPv4 only (host_ip 0.0.0.0; the API's public name has an A record only). Without it Docker
+    # also listens on [::] through docker-proxy, a second path into Caddy that bypasses Docker's
+    # DNAT; the host policy's edge admission covers both paths anyway (egress/hookrelay-egress.nft).
     ports:
-      - {target: 80, published: "80", protocol: tcp}
-      - {target: 443, published: "443", protocol: tcp}
-      - {target: 443, published: "443", protocol: udp}
+      - {target: 80, host_ip: 0.0.0.0, published: "80", protocol: tcp}
+      - {target: 443, host_ip: 0.0.0.0, published: "443", protocol: tcp}
+      - {target: 443, host_ip: 0.0.0.0, published: "443", protocol: udp}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy/hookrelay-site.caddy:/etc/caddy/hookrelay-site.caddy:ro

@@ -15,8 +15,15 @@
 #   - edge (hr-edge): Caddy (172.30.0.10) may open the backend's API (8080) and readiness (9090) only.
 #   - ingress (hr-ingress, Caddy's outbound network): TCP 80 and 443 to public addresses (ACME,
 #     certificate status), nothing else.
+#   - edge admission (decision D-07): every new connection to Caddy passes chain edge_admission, on
+#     both paths into Caddy: the forward chain (clients that Docker's DNAT sends to 172.27.0.10) and
+#     the input chain (clients that a Docker host listener, docker-proxy, relays to Caddy). Open
+#     without an edge provider; with HOOKRELAY_EDGE_SOURCES_V4 only its IPv4 ranges, and no IPv6
+#     client at all. compose.prod.yml publishes Caddy's ports on IPv4 only, so Docker opens no [::]
+#     listener in the first place.
 #   - host input: loopback, replies, essential ICMP, DHCP, SSH from the operator allowlist only, and
-#     80/443. The application, management, database and broker ports are never published anyway.
+#     80/443 after the edge admission. The application, management, database and broker ports are
+#     never published anyway.
 #
 # The forward chain runs at priority -10, before Docker's own filter chains (priority 0). Its accept
 # verdicts are not final, so Docker's rules still apply; its drop verdicts are final. Rules for
@@ -91,8 +98,9 @@ table inet hookrelay_egress {
 		flags interval
 	}
 
-	# Filled by the loader when an edge provider (WAF/CDN) fronts the host: its published ranges
-	# (HOOKRELAY_EDGE_SOURCES_V4). Then only they may open connections to Caddy (chain to_ingress).
+	# Filled by the loader when an edge provider (WAF/CDN) fronts the host: its published IPv4 ranges
+	# (HOOKRELAY_EDGE_SOURCES_V4). Then only they may open connections to Caddy (chain
+	# edge_sources_only).
 	set edge_sources_v4 {
 		type ipv4_addr
 		flags interval
@@ -117,6 +125,9 @@ table inet hookrelay_egress {
 	counter ingress_denied {
 	}
 
+	counter edge_admission_denied {
+	}
+
 	counter input_denied {
 	}
 
@@ -126,6 +137,8 @@ table inet hookrelay_egress {
 		iifname "hr-data" jump from_data
 		iifname "hr-edge" jump from_edge
 		iifname "hr-ingress" jump from_ingress
+		# New connections to Caddy that Docker's DNAT forwards (IPv4 clients of the published ports).
+		oifname "hr-ingress" ct state new jump edge_admission
 	}
 
 	# The backend's outbound webhooks (172.28.0.20) and nothing else.
@@ -179,12 +192,19 @@ table inet hookrelay_egress {
 		counter name "ingress_denied" drop
 	}
 
-	# Optional admission of new connections to Caddy: the loader jumps here from the forward chain
-	# only when HOOKRELAY_EDGE_SOURCES_V4 is set (an empty set would refuse every client).
-	chain to_ingress {
+	# Admission of new connections to Caddy (decision D-07), jumped to from both paths into Caddy:
+	# the forward chain and the input chain. Empty, so every client is admitted, unless
+	# HOOKRELAY_EDGE_SOURCES_V4 is set: the loader then adds "jump edge_sources_only" here, in the
+	# same transaction. An empty source set is never jumped to, because it would refuse every client.
+	chain edge_admission {
+	}
+
+	# Only the edge provider's IPv4 ranges pass. Every other client is dropped, and so is every IPv6
+	# client, because "ip saddr" matches IPv4 packets only.
+	chain edge_sources_only {
 		ip saddr @edge_sources_v4 return
-		limit rate 10/second burst 20 packets log prefix "hookrelay-ingress-admission-deny: " level info
-		counter name "ingress_denied" drop
+		limit rate 10/second burst 20 packets log prefix "hookrelay-edge-admission-deny: " level info
+		counter name "edge_admission_denied" drop
 	}
 
 	chain input {
@@ -201,7 +221,10 @@ table inet hookrelay_egress {
 		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
 		tcp dport 22 ip saddr @ssh_allowed_v4 accept
 		tcp dport 22 ip6 saddr @ssh_allowed_v6 accept
-		# Caddy's published ports (connections handed to docker-proxy arrive here).
+		# Caddy's published ports. A client that a Docker host listener (docker-proxy) relays to Caddy
+		# instead of Docker's DNAT arrives here, and passes the same admission as the forward path.
+		tcp dport { 80, 443 } jump edge_admission
+		udp dport 443 jump edge_admission
 		tcp dport { 80, 443 } accept
 		udp dport 443 accept
 		# A resolver that is a non-loopback address of this host itself.

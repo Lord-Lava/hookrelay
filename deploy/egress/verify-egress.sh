@@ -13,9 +13,19 @@
 #   allowed   name resolution through Docker's resolver, and a TLS handshake with https://1.1.1.1/
 # "Blocked" means no answer before the timeout (the policy drops silently); a refused connection
 # means the packet got through and fails the check. The denial counters of table inet
-# hookrelay_egress must grow by at least the number of blocked probes. When the stack is running, the
-# backend container itself must reach PostgreSQL (5432) and AMQP (5672) but not the broker's
-# management port (15672). Exit status 1 when any expectation fails; nothing is changed on the host.
+# hookrelay_egress must grow by at least the number of blocked probes. When the stack is running:
+#   - the backend container itself must reach PostgreSQL (5432) and AMQP (5672) but not the broker's
+#     management port (15672);
+#   - on the edge network a throwaway container at 172.30.0.99 must reach neither the backend's
+#     management port (9090) nor its API (8080): only Caddy (172.30.0.10) may;
+#   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
+#     Docker listener on IPv6, the path that would bypass Docker's DNAT);
+#   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
+#     edge_admission must jump to edge_sources_only, and a client outside the set (a throwaway
+#     container on Docker's default bridge, connecting to this host's IPv4 address on 443 and 80)
+#     must get no answer while edge_admission_denied grows. When the set is empty the admission is
+#     reported as not configured: decision D-07 then needs its other option.
+# Exit status 1 when any expectation fails; nothing is changed on the host.
 set -uo pipefail
 
 project=hookrelay-prod
@@ -162,6 +172,52 @@ else
 fi
 
 backend=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=backend)
+caddy=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=caddy)
+
+# TCP probes "address:port ..." from a throwaway container; prints {"address:port": outcome}.
+read -r -d '' tcp_probe <<'PY'
+import json, socket, sys
+
+def tcp(host, port, timeout=4.0):
+    try:
+        socket.create_connection((host, int(port)), timeout).close()
+        return 'connected'
+    except socket.timeout:
+        return 'timeout'
+    except ConnectionRefusedError:
+        return 'refused'
+    except OSError as error:
+        return 'error:' + type(error).__name__
+
+print(json.dumps({target: tcp(*target.rsplit(':', 1)) for target in sys.argv[1:]}))
+PY
+probe_from() { # network, address ('' for any), targets... -> JSON
+	local network=$1 address=$2
+	shift 2
+	docker run --rm --network "$network" ${address:+--ip "$address"} --read-only --cap-drop ALL \
+		--security-opt no-new-privileges:true --user 65534:65534 "$probe_image" python3 -c "$tcp_probe" "$@" 2>&1
+}
+outcome_of() { # JSON, target -> outcome
+	printf '%s' "$1" | python3 -c "import json, sys; print(json.load(sys.stdin).get(sys.argv[1], 'missing'))" "$2" 2>/dev/null || echo missing
+}
+expect_blocked() { # JSON, label, targets...
+	local json=$1 label=$2 target outcome
+	shift 2
+	for target in "$@"; do
+		outcome=$(outcome_of "$json" "$target")
+		if [ "$outcome" = timeout ]; then pass "$label: $target blocked (no answer)"; else failed "$label: $target not blocked: $outcome"; fi
+	done
+}
+expect_growth() { # counter, before, minimum
+	local after
+	after=$(counter "$1")
+	if [ $(( ${after:-0} - ${2:-0} )) -ge "$3" ]; then
+		pass "$1 grew by $(( ${after:-0} - ${2:-0} ))"
+	else
+		failed "$1 grew by $(( ${after:-0} - ${2:-0} )), expected at least $3"
+	fi
+}
+
 if [ -n "$backend" ]; then
 	data_before=$(counter data_denied)
 	reach() { # address port -> open|closed, from inside the backend container (bash /dev/tcp)
@@ -170,10 +226,76 @@ if [ -n "$backend" ]; then
 	if [ "$(reach 172.29.0.10 5432)" = open ]; then pass "backend reaches PostgreSQL 172.29.0.10:5432"; else failed "backend cannot reach PostgreSQL"; fi
 	if [ "$(reach 172.29.0.11 5672)" = open ]; then pass "backend reaches AMQP 172.29.0.11:5672"; else failed "backend cannot reach AMQP"; fi
 	if [ "$(reach 172.29.0.11 15672)" = closed ]; then pass "backend cannot open the broker management port 172.29.0.11:15672"; else failed "backend reached 172.29.0.11:15672"; fi
-	data_after=$(counter data_denied)
-	if [ $(( ${data_after:-0} - ${data_before:-0} )) -ge 1 ]; then pass "data_denied grew"; else failed "data_denied did not grow"; fi
+	expect_growth data_denied "$data_before" 1
+
+	# The management port has no authentication (ADR-022): on the edge network only Caddy's
+	# readiness probe may open it, and only Caddy may open the API.
+	edge_before=$(counter edge_denied)
+	edge_output=$(probe_from "${project}_edge" 172.30.0.99 172.30.0.20:9090 172.30.0.20:8080)
+	echo "edge probe results (from 172.30.0.99): $edge_output"
+	expect_blocked "$edge_output" "edge, not Caddy" 172.30.0.20:9090 172.30.0.20:8080
+	expect_growth edge_denied "$edge_before" 2
 else
-	echo "[NOT VERIFIED] backend data-network rules: no running backend in Compose project $project"
+	echo "[NOT VERIFIED] backend data-network and edge-network rules: no running backend in Compose project $project"
+fi
+
+# Caddy's published ports are IPv4 only: a Docker listener on [::] (docker-proxy) would relay IPv6
+# clients to Caddy past Docker's DNAT and the forward chain.
+if [ -n "$caddy" ]; then
+	read -r -a host_addresses <<<"$(docker inspect --format '{{range $port, $bindings := .NetworkSettings.Ports}}{{range $bindings}}{{.HostIp}} {{end}}{{end}}' "$caddy")"
+	other=0
+	for address in "${host_addresses[@]}"; do
+		[ "$address" = 0.0.0.0 ] || other=$((other + 1))
+	done
+	if [ "${#host_addresses[@]}" -gt 0 ] && [ "$other" -eq 0 ]; then
+		pass "Caddy's ports are published on IPv4 only (host addresses: ${host_addresses[*]})"
+	else
+		failed "Caddy's ports are not published on IPv4 only (host addresses: ${host_addresses[*]:-none}); compose.prod.yml sets host_ip 0.0.0.0"
+	fi
+	ipv6_answers=$(python3 -c "
+import socket
+answered = []
+for port in (80, 443):
+    try:
+        socket.create_connection(('::1', port), 3).close()
+        answered.append(str(port))
+    except OSError:
+        pass
+print(' '.join(answered))")
+	if [ -z "$ipv6_answers" ]; then
+		pass "nothing answers on [::1]:80 or [::1]:443 (no IPv6 listener)"
+	else
+		failed "[::1] answers on port(s) $ipv6_answers: an IPv6 listener reaches Caddy past Docker's DNAT"
+	fi
+else
+	echo "[NOT VERIFIED] Caddy's published ports: no running caddy in Compose project $project"
+fi
+
+# Edge admission (decision D-07): with the edge provider's ranges loaded, a client outside them
+# cannot open Caddy's ports.
+admission=$(nft list chain inet hookrelay_egress edge_admission 2>/dev/null)
+if [ -z "$admission" ]; then
+	failed "chain edge_admission is missing (reload hookrelay-egress with the current policy)"
+elif nft list set inet hookrelay_egress edge_sources_v4 2>/dev/null | grep -q 'elements = '; then
+	if grep -q 'jump edge_sources_only' <<<"$admission"; then
+		pass "edge admission on: chain edge_admission jumps to edge_sources_only"
+	else
+		failed "the edge source set is filled but chain edge_admission does not jump to edge_sources_only"
+	fi
+	host_v4=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n -E 's/.* src ([0-9.]+).*/\1/p' | head -n 1)
+	if [ -n "$host_v4" ] && docker network inspect bridge >/dev/null 2>&1; then
+		admission_before=$(counter edge_admission_denied)
+		admission_output=$(probe_from bridge '' "$host_v4:443" "$host_v4:80")
+		echo "edge admission probe results (from Docker's default bridge to $host_v4): $admission_output"
+		expect_blocked "$admission_output" "edge admission, client not admitted" "$host_v4:443" "$host_v4:80"
+		expect_growth edge_admission_denied "$admission_before" 2
+	else
+		echo "[NOT VERIFIED] edge admission probe: no IPv4 source address or no default bridge network; connect to 443 from an address outside the edge ranges instead (it must time out)"
+	fi
+elif grep -q 'jump edge_sources_only' <<<"$admission"; then
+	failed "chain edge_admission jumps to edge_sources_only with an empty source set: every client is refused"
+else
+	echo "[NOT CONFIGURED] edge admission is off (HOOKRELAY_EDGE_SOURCES_V4 is empty): any IPv4 client may open 80/443; decision D-07 then needs its rate-limit module option"
 fi
 
 if [ "$failures" -gt 0 ]; then

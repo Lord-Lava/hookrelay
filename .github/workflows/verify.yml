@@ -83,7 +83,8 @@ jobs:
         run: python3 scripts/verify-compose-prod.py
       - name: Parse the host egress policy with nftables
         # nft -c checks the policy against the runner's kernel without loading it; the loader's --check
-        # builds the host batch from the placeholder configuration and checks it the same way.
+        # builds the host batch from the placeholder configuration and checks it the same way, once
+        # without and once with edge admission (documentation ranges as the edge provider's).
         shell: bash
         run: |
           if ! command -v nft >/dev/null; then
@@ -93,6 +94,11 @@ jobs:
           nft --version
           sudo nft -c -f deploy/egress/hookrelay-egress.nft
           sudo deploy/egress/load-egress-policy.sh --check --config deploy/egress/egress.conf.example
+          edge_config=$(mktemp)
+          sed 's#^HOOKRELAY_EDGE_SOURCES_V4=.*#HOOKRELAY_EDGE_SOURCES_V4=192.0.2.0/24, 198.51.100.0/24#' \
+            deploy/egress/egress.conf.example > "$edge_config"
+          sudo deploy/egress/load-egress-policy.sh --print --config "$edge_config" | grep -F 'edge_admission jump edge_sources_only'
+          sudo deploy/egress/load-egress-policy.sh --check --config "$edge_config"
       - name: Build the Newman test-tool image (digest-pinned Node.js base, locked dependency tree)
         # CI-only tool (remediation step R7.3; admission in docs/dependency-review.md): npm ci installs
         # exactly postman/newman/package-lock.json with lifecycle scripts disabled.

@@ -32,8 +32,9 @@ than the application's**: a second small VM is the simplest (R8.3a documents the
 ## Host preparation
 
 1. A public DNS name `receiver.staging.<domain>` with an A record to the receiver host's public IPv4
-   address, and 80/tcp, 443/tcp and 443/udp open to the Internet (HTTP-01 and TLS-ALPN-01
-   challenges come from Let's Encrypt's servers, whose addresses are not published).
+   address and no AAAA record (Caddy's ports are published on IPv4 only, as in `compose.prod.yml`),
+   and 80/tcp, 443/tcp and 443/udp open to the Internet (HTTP-01 and TLS-ALPN-01 challenges come
+   from Let's Encrypt's servers, whose addresses are not published).
 2. Docker Engine and the Compose plugin as in [deploy/README.md](../README.md#host-prerequisites).
 3. The repository checked out (the receiver mounts `scripts/smoke-receiver.py` read-only).
 4. The request log directory: `install -d -o 10003 -g 10003 -m 0750 /var/lib/hookrelay-receiver`.

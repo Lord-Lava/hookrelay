@@ -68,10 +68,12 @@ services:
     environment:
       RECEIVER_PUBLIC_HOST: ${RECEIVER_PUBLIC_HOST:?set the receiver's public DNS name, receiver.staging.<domain>}
       ACME_EMAIL: ${ACME_EMAIL:?set the ACME account contact address}
+    # IPv4 only, like compose.prod.yml: the receiver's name has an A record only, and the staging
+    # application's egress has no IPv6.
     ports:
-      - {target: 80, published: "80", protocol: tcp}
-      - {target: 443, published: "443", protocol: tcp}
-      - {target: 443, published: "443", protocol: udp}
+      - {target: 80, host_ip: 0.0.0.0, published: "80", protocol: tcp}
+      - {target: 443, host_ip: 0.0.0.0, published: "443", protocol: tcp}
+      - {target: 443, host_ip: 0.0.0.0, published: "443", protocol: udp}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

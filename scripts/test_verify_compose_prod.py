@@ -34,9 +34,9 @@ COMPLIANT_CONFIG = {
             'sysctls': {'net.ipv4.ip_unprivileged_port_start': '80'},
             'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=16m'],
             'environment': {'HOOKRELAY_PUBLIC_HOST': 'api.example.com', 'ACME_EMAIL': 'ops@example.com'},
-            'ports': [{'mode': 'ingress', 'target': 80, 'published': '80', 'protocol': 'tcp'},
-                      {'mode': 'ingress', 'target': 443, 'published': '443', 'protocol': 'tcp'},
-                      {'mode': 'ingress', 'target': 443, 'published': '443', 'protocol': 'udp'}],
+            'ports': [{'mode': 'ingress', 'host_ip': '0.0.0.0', 'target': target, 'published': str(target),
+                       'protocol': protocol}
+                      for target, protocol in ((80, 'tcp'), (443, 'tcp'), (443, 'udp'))],
             'deploy': {'resources': {'limits': {'memory': '268435456', 'pids': 256}}},
             'stop_grace_period': '15s',
             'networks': {'ingress': {'ipv4_address': '172.27.0.10'},
@@ -167,6 +167,13 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\ttype filter hook forward priority -10; policy accept;
 \t\tiifname "hr-egress" jump from_egress
 \t\tiifname "hr-data" jump from_data
+\t\toifname "hr-ingress" ct state new jump edge_admission
+\t}}
+\tchain edge_admission {{
+\t}}
+\tchain edge_sources_only {{
+\t\tip saddr @edge_sources_v4 return
+\t\tcounter name "edge_admission_denied" drop
 \t}}
 \tchain from_egress {{
 \t\tmeta nfproto ipv6 counter name "egress_denied_ipv6" drop
@@ -180,6 +187,16 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tct state established,related accept
 \t\tip saddr 172.29.0.20 ip daddr 172.29.0.10 tcp dport 5432 accept
 \t\tip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
+\t\tcounter drop
+\t}}
+\tchain input {{
+\t\ttype filter hook input priority 0; policy drop;
+\t\tiif "lo" accept
+\t\tct state established,related accept
+\t\ttcp dport {{ 80, 443 }} jump edge_admission
+\t\tudp dport 443 jump edge_admission
+\t\ttcp dport {{ 80, 443 }} accept
+\t\tudp dport 443 accept
 \t\tcounter drop
 \t}}
 }}
@@ -233,6 +250,25 @@ class ComposePolicyTest(unittest.TestCase):
 
         # Then
         self.assertIn('published-ports', rules(violations))
+
+    def test_givenCaddyPortNotPublishedOnIpv4Only_whenChecked_thenViolation(self):
+        # Given: without host_ip 0.0.0.0 Docker also listens on [::] through docker-proxy, and those
+        # connections reach Caddy through the host's input chain instead of the forward chain.
+        mutations = {
+            'host_ip absent': lambda port: port.pop('host_ip'),
+            'host_ip ::': lambda port: port.update(host_ip='::'),
+            'host_ip empty': lambda port: port.update(host_ip=''),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                config = compliant()
+                mutate(config['services']['caddy']['ports'][1])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('published-ports', rules(violations))
 
     def test_givenDatabaseOnHostNetwork_whenChecked_thenViolation(self):
         # Given
@@ -563,6 +599,44 @@ class ComposePolicyTest(unittest.TestCase):
 
         # Then
         self.assertIn('egress-policy', rules(violations))
+
+    # ==================== EDGE ADMISSION (decision D-07) ====================
+
+    def test_givenEdgeAdmissionBypassable_whenChecked_thenViolation(self):
+        # Given: every path into Caddy must pass the admission chain before it is accepted
+        mutations = {
+            'forward path without admission': lambda p: p.replace(
+                '\t\toifname "hr-ingress" ct state new jump edge_admission\n', ''),
+            'input accepts TCP 80/443 without admission': lambda p: p.replace(
+                '\t\ttcp dport { 80, 443 } jump edge_admission\n', ''),
+            'input accepts UDP 443 without admission': lambda p: p.replace(
+                '\t\tudp dport 443 jump edge_admission\n', ''),
+            'input admission after the accept': lambda p: p.replace(
+                '\t\ttcp dport { 80, 443 } jump edge_admission\n\t\tudp dport 443 jump edge_admission\n'
+                '\t\ttcp dport { 80, 443 } accept\n\t\tudp dport 443 accept\n',
+                '\t\ttcp dport { 80, 443 } accept\n\t\tudp dport 443 accept\n'
+                '\t\ttcp dport { 80, 443 } jump edge_admission\n\t\tudp dport 443 jump edge_admission\n'),
+            'input accepts 443 for any protocol': lambda p: p.replace(
+                '\t\tcounter drop\n\t}\n}', '\t\tth dport 443 accept\n\t\tcounter drop\n\t}\n}'),
+            'admission chain missing': lambda p: p.replace('\tchain edge_admission {\n\t}\n', ''),
+            'admission admits IPv6': lambda p: p.replace(
+                '\t\tip saddr @edge_sources_v4 return\n',
+                '\t\tip saddr @edge_sources_v4 return\n\t\tmeta nfproto ipv6 return\n'),
+            'admission does not end with a drop': lambda p: p.replace(
+                '\t\tcounter name "edge_admission_denied" drop\n', ''),
+            'admission chain without the source set': lambda p: p.replace(
+                '\t\tip saddr @edge_sources_v4 return\n', '\t\tip saddr 0.0.0.0/0 return\n'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                policy = mutate(COMPLIANT_POLICY)
+                self.assertNotEqual(COMPLIANT_POLICY, policy, 'the mutation must change the policy')
+
+                # When
+                violations = verify.check_egress_policy(policy)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations))
 
 
 STAGING_CONFIG = {

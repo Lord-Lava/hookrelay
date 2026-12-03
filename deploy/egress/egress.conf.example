@@ -13,5 +13,6 @@ HOOKRELAY_SSH_ALLOW_V6=
 HOOKRELAY_DNS_RESOLVERS_V4=
 
 # Published IPv4 ranges of the WAF/CDN in front of the host (edge rate limiting, D-07). When set,
-# only these ranges may open connections to Caddy; leave empty without an edge provider.
+# only these ranges may open connections to Caddy (every path into it; no IPv6 client at all);
+# leave empty without an edge provider.
 HOOKRELAY_EDGE_SOURCES_V4=

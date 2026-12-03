@@ -5,8 +5,9 @@ Remediation step R8.3 (decision D-13, ADR-024; audit sections F and H). Standard
 
 Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.example through
 `docker compose config --format json` (placeholder secret files in a temporary directory) and checks:
-  published-ports       only caddy publishes ports, exactly 80/tcp, 443/tcp and 443/udp; no service
-                        uses the host's network, PID or IPC namespace
+  published-ports       only caddy publishes ports, exactly 80/tcp, 443/tcp and 443/udp, on IPv4 only
+                        (host_ip 0.0.0.0: no Docker listener on [::]); no service uses the host's
+                        network, PID or IPC namespace
   internal-networks     edge and data are internal; ingress and egress are not; every network has
                         IPv6 off, its fixed subnet and its fixed bridge name (the host policy keys on
                         them)
@@ -35,7 +36,9 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         Caddyfile shares the same site snippet
   egress-policy         deploy/egress/hookrelay-egress.nft matches the topology: the bogon set
                         holds every special-purpose IPv4 range, IPv6 is dropped from the egress
-                        bridge, only TCP 443 leaves it, and the data rules name the fixed addresses
+                        bridge, only TCP 443 leaves it, the data rules name the fixed addresses, and
+                        every path into Caddy (forward and input chain) passes the edge admission
+                        before 80/443 is accepted, which admits only the edge sources' IPv4 ranges
   staging-receiver      deploy/staging-receiver/compose.yml: hardened services, only its Caddy
                         publishes 80/443, the receiver runs --plain-http, no production network
   deploy-scripts        every shell script under deploy/ is executable and parses (bash -n)
@@ -50,7 +53,9 @@ with its volumes:
                               401 with HSTS, nosniff, no-referrer, no Server or Via header
   live-edge-hides-management  /actuator, /actuator/health[/liveness|/readiness], /prometheus, /info
                               answer 404 at the edge
-  live-liveness-inside-only   the liveness probe answers 200 inside the backend container
+  live-liveness-unpublished   the liveness probe answers 200 inside the backend container and 9090
+                              has no host binding (that only Caddy may open it over edge is the
+                              host policy's job, proved by deploy/egress/verify-egress.sh)
   live-read-only              touch /app/probe fails in the backend, /tmp is writable, and every
                               container has a read-only root filesystem
   live-prod-profile           the backend log says the prod profile is active
@@ -119,6 +124,8 @@ ADDRESSES = {
     'rabbitmq': {'data': '172.29.0.11'},
 }
 CADDY_PORTS = {(80, 'tcp'), (443, 'tcp'), (443, 'udp')}
+IPV4_ANY = '0.0.0.0'
+EDGE_PORTS = frozenset({'80', '443'})
 BACKEND_SECRETS = ('hookrelay.signing.encryption-key', 'spring.datasource.password',
                    'spring.rabbitmq.password')
 FORBIDDEN_ENVIRONMENT = frozenset({
@@ -186,6 +193,12 @@ def check_ports(config):
         if published != CADDY_PORTS or len(ports) != len(CADDY_PORTS) or not same:
             found.append(Violation('published-ports',
                                    f'caddy publishes {sorted(published)}, expected 80/tcp, 443/tcp, 443/udp'))
+        # Without host_ip 0.0.0.0 Docker also listens on [::] through docker-proxy: a second path
+        # into Caddy, through the host's input chain instead of Docker's DNAT and the forward chain.
+        other = sorted({str(port.get('host_ip', '')) for port in ports} - {IPV4_ANY})
+        if other:
+            found.append(Violation('published-ports',
+                                   f'caddy publishes on host addresses {other}, expected {IPV4_ANY} only (IPv4)'))
     return found
 
 
@@ -444,6 +457,41 @@ def check_egress_policy(text):
                 f'from_data does not allow the backend to {address}:{port}')
     require(data.strip().splitlines()[-1].strip().endswith('drop') if data.strip() else False,
             'the data chain does not end with a drop')
+    found.extend(check_edge_admission(text))
+    return found
+
+
+def chain_rules(text, name):
+    """The rules of a chain, one per line, with whitespace normalised."""
+    return [' '.join(line.split()) for line in nft_chain(text, name).splitlines() if line.strip()]
+
+
+def check_edge_admission(text):
+    """Every path into Caddy passes the edge admission (decision D-07): the forward chain (Docker's
+    DNAT of IPv4 clients) and the input chain (clients a Docker host listener, docker-proxy, relays)
+    both jump to edge_admission before anything accepts 80/443; edge_sources_only, which the loader
+    jumps to from there, admits only the edge provider's IPv4 ranges and drops everyone else."""
+    found = []
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('egress-policy', detail))
+
+    require(re.search(r'chain\s+edge_admission\s*\{', text), 'no edge_admission chain')
+    require('oifname "hr-ingress" ct state new jump edge_admission' in chain_rules(text, 'forward'),
+            'new connections forwarded to Caddy do not pass the edge admission')
+    rules = chain_rules(text, 'input')
+    for index, rule in enumerate(rules):
+        accepted = re.search(r'\b(tcp|udp|th)\s+dport\s+(.+?)\s+accept$', rule)
+        if not accepted or not EDGE_PORTS & set(re.findall(r'\d+', accepted.group(2))):
+            continue
+        admission = f'{accepted.group(1)} dport {accepted.group(2)} jump edge_admission'
+        require(accepted.group(1) != 'th' and admission in rules[:index],
+                f'the input chain accepts "{rule}" without "{admission}" before it')
+    sources_only = chain_rules(text, 'edge_sources_only')
+    passing = [rule for rule in sources_only if re.search(r'\b(return|accept)$', rule)]
+    require(passing == ['ip saddr @edge_sources_v4 return'] and sources_only[-1].endswith('drop'),
+            'edge_sources_only must admit only ip saddr @edge_sources_v4 and drop every other client, IPv6 included')
     return found
 
 
@@ -595,7 +643,7 @@ def load_compose_helpers():
 
 
 LIVE_ASSERTIONS = ('live-stack-healthy', 'live-published-ports', 'live-tls-401-hsts',
-                   'live-edge-hides-management', 'live-liveness-inside-only', 'live-read-only',
+                   'live-edge-hides-management', 'live-liveness-unpublished', 'live-read-only',
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
                    'live-ingest-through-edge', 'live-broker-policies', 'live-no-secrets-in-logs')
 SMOKE_PROJECT_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
@@ -760,10 +808,11 @@ def run_live(image):
 
             inside = live.exec('backend', 'bash', '-c', LIVENESS_PROBE)
             status_line = inside.stdout.strip()
-            report.check('live-liveness-inside-only',
+            report.check('live-liveness-unpublished',
                          re.match(r'^HTTP/1\.[01] 200\b', status_line) is not None and not bindings['backend'],
                          f'inside the backend container 127.0.0.1:9090/actuator/health/liveness: '
-                         f'{status_line or inside.stderr.strip()[:120]}; 9090 has no host binding')
+                         f'{status_line or inside.stderr.strip()[:120]}; 9090 has no host binding '
+                         f'(on edge only Caddy may open it: host policy, not exercised here; verify-egress.sh)')
 
             touch = live.exec('backend', 'touch', '/app/probe')
             tmp_write = live.exec('backend', 'bash', '-c', 'echo probe > /tmp/probe && rm /tmp/probe')
