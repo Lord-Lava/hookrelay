@@ -84,6 +84,15 @@ services:
       SPRING_RABBITMQ_USERNAME: ${RABBITMQ_DEFAULT_USER:-hookrelay}
       SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_DEFAULT_PASS:-local_only_change_me}
       HOOKRELAY_DEV_API_KEY: ${HOOKRELAY_DEV_API_KEY:-hr_live_localdev_development_only_change_me}
+      # The runbooks' operator switches, with the defaults of application.yml: fan-out and the
+      # dispatcher are off. An empty or unset value means that default. FANOUT_ENABLED=true fails
+      # startup unless FANOUT_ROLLOUT_REVIEWED=true and FANOUT_ACCEPT_EVENTS_FROM is an ISO-8601
+      # instant (docs/PHASE_3_STEP_2_VERIFICATION.md). A changed value reaches the container only
+      # when it is recreated: docker compose up -d --no-deps backend (a restart keeps the old one).
+      FANOUT_ENABLED: ${FANOUT_ENABLED:-false}
+      FANOUT_ROLLOUT_REVIEWED: ${FANOUT_ROLLOUT_REVIEWED:-false}
+      FANOUT_ACCEPT_EVENTS_FROM: ${FANOUT_ACCEPT_EVENTS_FROM:-}
+      DELIVERY_DISPATCHER_ENABLED: ${DELIVERY_DISPATCHER_ENABLED:-false}
       # Local only: the retention job deletes data past its approved ages (application.yml).
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
       # The private management listener (health, Prometheus, info) listens on the compose network,

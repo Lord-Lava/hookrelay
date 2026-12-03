@@ -69,8 +69,11 @@ Procedure completed by R8.6 (failover, restore: [restore-from-backup.md](restore
 
 ## Rollback
 
-Restarts need no rollback. A changed pool size is reverted to the previous value with a restart.
-Procedure completed by R8.6.
+Restarts need no rollback. A changed pool size is reverted by restoring the previous
+`DB_POOL_MAX_SIZE` in the backend's environment and recreating the container
+(`docker compose up -d --no-deps backend`; a restart keeps the old environment).
+`docker-compose.yml` does not forward `DB_POOL_MAX_SIZE` yet (`.env.example`), so on the Compose
+stack the variable is set in the backend service's `environment`. Procedure completed by R8.6.
 
 ## Escalation
 

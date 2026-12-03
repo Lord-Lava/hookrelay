@@ -51,7 +51,9 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
 2. A disk or memory alarm: free space (see [disk-full.md](disk-full.md)) or raise the limit; the
    alarm clears by itself and publishing resumes.
 3. Credentials rejected after a change: restore the previous `RABBITMQ_DEFAULT_USER` and
-   `RABBITMQ_DEFAULT_PASS` of the deployment, then restart the backend.
+   `RABBITMQ_DEFAULT_PASS` of the deployment, then recreate the backend so that it gets them:
+   `docker compose up -d --no-deps backend`. A `docker compose restart backend` keeps the rejected
+   credentials, and `--no-deps` leaves the broker and the other services alone.
 4. Leave the outbox alone: rows stay `PENDING` and the publisher drains them after the broker is
    back (about 2,400 rows per second per instance on the reference laptop, R5.4b).
 
@@ -68,7 +70,9 @@ Procedure completed by R8.6 (broker host failure, queue recovery, policy re-impo
 ## Rollback
 
 Nothing to roll back for a restart. A broker configuration change is reverted by restoring the
-previous `config/rabbitmq/` files and restarting `rabbitmq`. Procedure completed by R8.6.
+previous `config/rabbitmq/` files, then restarting `rabbitmq` for `rabbitmq-management.conf` and
+re-running `docker compose up rabbitmq-definitions` for the policies of `definitions.json` (a
+broker restart does not re-import them). Procedure completed by R8.6.
 
 ## Escalation
 

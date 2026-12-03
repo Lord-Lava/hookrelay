@@ -46,10 +46,12 @@ SELECT reason, count(*), max(rejected_at) FROM fanout_rejections WHERE rejected_
 1. Database unavailable or the pool exhausted: follow [database-outage.md](database-outage.md);
    the consumer resumes on its own afterwards.
 2. To stop fan-out deliberately (for example during a database repair), set `FANOUT_ENABLED=false`
-   on the instance and restart it. Notifications wait in the bounded queue, and the outbox keeps
-   whatever the queue refuses.
-3. If the consumer stays paused after the cause is gone, restart the instance
-   (`docker compose restart backend`).
+   in the deployment's `.env` and recreate the backend so that the container gets the new value:
+   `docker compose up -d --no-deps backend` (`docker compose restart backend` keeps the old
+   environment; an empty or unset value means the default, `false`). Notifications wait in the
+   bounded queue, and the outbox keeps whatever the queue refuses.
+3. If the consumer stays paused after the cause is gone and the configuration is unchanged,
+   restart the instance (`docker compose restart backend`).
 
 Procedure completed by R8.6.
 
@@ -60,9 +62,9 @@ Procedure completed by R8.6.
 
 ## Rollback
 
-Set `FANOUT_ENABLED=true` again (with the reviewed `FANOUT_ROLLOUT_REVIEWED` and
-`FANOUT_ACCEPT_EVENTS_FROM` of the deployment) and restart the instance. Procedure completed by
-R8.6.
+Set `FANOUT_ENABLED=true` again, keeping the deployment's reviewed `FANOUT_ROLLOUT_REVIEWED=true`
+and its `FANOUT_ACCEPT_EVENTS_FROM` instant (startup fails without both), and recreate the backend:
+`docker compose up -d --no-deps backend`. Procedure completed by R8.6.
 
 ## Escalation
 

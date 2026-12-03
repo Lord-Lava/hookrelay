@@ -150,6 +150,13 @@ RabbitMQ is deliberately in none of them (audit M-02): during a broker outage th
 accepting events into the outbox, and `hookrelay_broker_connected` plus the outbox backlog gauges
 report the outage instead. Give every probe consumer a timeout and treat a timeout as a failure.
 
+Operator switches: `docker-compose.yml` forwards `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`,
+`FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED` and `RETENTION_ENABLED` from `.env` (or
+the shell) to the backend. An empty or unset value means the default: fan-out and the dispatcher
+off, retention on for the local stack. A changed value takes effect only when the container is
+recreated, `docker compose up -d --no-deps backend`; `docker compose restart backend` keeps the
+old environment ([runbook conventions](docs/runbooks/README.md#conventions)).
+
 Logs: outside the `local` profile the console prints one Elastic Common Schema JSON object per line
 (`LOGGING_STRUCTURED_FORMAT_CONSOLE`, default `ecs`; `HOOKRELAY_ENVIRONMENT` names the deployment
 in `service.environment`). The `local` profile, which Compose uses, prints human-readable lines.

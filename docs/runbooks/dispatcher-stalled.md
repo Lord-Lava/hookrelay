@@ -41,7 +41,8 @@ SELECT d.project_id, count(*) FROM deliveries d WHERE d.status IN ('PENDING', 'R
 SELECT status, count(*) FROM deliveries GROUP BY status ORDER BY status;
 ```
 
-Is the dispatcher enabled on the instance, and what do the loops log:
+Is the dispatcher enabled on the instance (`docker-compose.yml` forwards the variable; an empty or
+unset value means the default, `false`), and what do the loops log:
 
 ```shell
 docker compose exec -T backend sh -c 'echo "DELIVERY_DISPATCHER_ENABLED=$DELIVERY_DISPATCHER_ENABLED"'
@@ -50,14 +51,17 @@ docker compose logs --since 30m backend | grep -E "DeliveryDispatcher|metrics-sa
 
 ## Actions
 
-1. A stalled loop on one instance: restart that instance (`docker compose restart backend`);
-   claims of a dead instance are recovered after their 60 s lease.
+1. A stalled loop on one instance: restart that instance (`docker compose restart backend`; the
+   configuration is unchanged, so a restart suffices); claims of a dead instance are recovered
+   after their 60 s lease.
 2. Database slow or exhausted (`HookRelayDbPoolPending`): follow
    [database-outage.md](database-outage.md).
 3. Lag concentrated on one project: it is limited by its own start rate (ADR-017); this is
    fairness working, not a stall. Record it for capacity planning.
 4. To stop all dispatch deliberately, set `hookrelay.delivery.dispatcher.enabled=false`
-   (`DELIVERY_DISPATCHER_ENABLED=false`) and restart; deliveries wait as `PENDING` or
+   (`DELIVERY_DISPATCHER_ENABLED=false` in the deployment's `.env`) on every instance and recreate
+   each backend: `docker compose up -d --no-deps backend`. `docker compose restart backend` keeps
+   the old environment and dispatch would continue. Deliveries wait as `PENDING` or
    `RETRY_SCHEDULED`. Never change delivery rows by hand.
 
 Procedure completed by R8.6.
@@ -69,8 +73,9 @@ Procedure completed by R8.6.
 
 ## Rollback
 
-Re-enable the dispatcher (`DELIVERY_DISPATCHER_ENABLED=true`) and restart the instance. Procedure
-completed by R8.6.
+Re-enable the dispatcher (`DELIVERY_DISPATCHER_ENABLED=true`; startup then requires
+`SIGNING_ENCRYPTION_KEY`) and recreate the backend: `docker compose up -d --no-deps backend`. The
+diagnosis command above prints the value the container really has. Procedure completed by R8.6.
 
 ## Escalation
 

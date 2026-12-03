@@ -75,10 +75,12 @@ docker compose logs --since 1h backend | grep -E "FanoutConsumer" | tail -50
    [database-outage.md](database-outage.md).
 3. `HookRelayFanoutRequeueCountEvicted`: find and end the cause of the contention as in action 1
    (a long transaction holding `events` or `deliveries` rows, a stuck migration, an operator
-   session). If the contention cannot be ended quickly, stop fan-out on the affected instance
-   (`FANOUT_ENABLED=false` and a restart, as in [fanout-paused.md](fanout-paused.md)): the
-   notifications wait in the bounded queue and the outbox keeps what the queue refuses. A restart
-   also empties the in-memory requeue counts, so it is not a fix on its own.
+   session). If the contention cannot be ended quickly, stop fan-out on the affected instance:
+   set `FANOUT_ENABLED=false` in the deployment's `.env` and recreate the backend with
+   `docker compose up -d --no-deps backend`, as in [fanout-paused.md](fanout-paused.md)
+   (`docker compose restart backend` keeps the old environment, so fan-out would continue). The
+   notifications wait in the bounded queue and the outbox keeps what the queue refuses. A new
+   container also starts with empty in-memory requeue counts, so it is not a fix on its own.
 4. `MALFORMED`, `TOO_LARGE`, `UNKNOWN_IDENTITY`, `METADATA_MISMATCH`: a producer other than the
    HookRelay outbox, or a version mismatch during a rollout; check that every instance runs the same
    build.

@@ -121,4 +121,12 @@ covered by [database-outage.md](database-outage.md).
   secrets into tickets or chat (AGENTS.md 7.5).
 - The examples use the local Compose names (`docker compose`, services `backend`, `postgres`,
   `rabbitmq`); the beta host (R8.3) uses the same service names.
+- Configuration changes: `docker-compose.yml` forwards the operator switches `FANOUT_ENABLED`,
+  `FANOUT_ROLLOUT_REVIEWED`, `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED` and
+  `RETENTION_ENABLED` from `.env` (or the shell) to the backend; an empty or unset value means the
+  default of `docker-compose.yml` (`false`, empty for the cutoff, `true` for local retention). A
+  changed value reaches the backend only when its container is recreated:
+  `docker compose up -d --no-deps backend`. `docker compose restart backend` keeps the old
+  environment, and `--no-deps` keeps Compose from starting or recreating the other services.
+  Restart only when nothing in the configuration changed.
 - UUIDs in examples are synthetic.

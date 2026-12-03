@@ -39,7 +39,9 @@ SELECT count(*) FROM deliveries WHERE status = 'IN_PROGRESS';
 
 ## Actions
 
-1. Raise the container's memory limit (the heap follows it), then restart the instance.
+1. Raise the container's memory limit (the heap follows it, `-XX:MaxRAMPercentage=75.0`) in the
+   deployment's Compose configuration, then recreate the instance:
+   `docker compose up -d --no-deps backend` (a restart keeps the old limit).
 2. Heap grows with in-flight work: compare with the worker and pool panels; lower concurrency
    instead of raising memory without limit ([worker-saturation.md](worker-saturation.md)).
 3. File descriptors near the limit: check the webhook HTTP pool and Tomcat connection counts before
@@ -54,7 +56,8 @@ Procedure completed by R8.6 (heap dump procedure and its handling as sensitive d
 
 ## Rollback
 
-Restore the previous memory limit and restart. Procedure completed by R8.6.
+Restore the previous memory limit and recreate the instance with
+`docker compose up -d --no-deps backend`. Procedure completed by R8.6.
 
 ## Escalation
 
