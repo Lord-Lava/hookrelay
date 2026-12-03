@@ -3042,7 +3042,18 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    `idx_deliveries_project_created` that read and discarded every newer delivery of the project
    (7,500 in the plan gate; the cost grows with the event's age). The migration follows the V17 to V24 rules: one table, `SET LOCAL lock_timeout =
    '5s'`, plain transactional build with `IF NOT EXISTS`, and the out-of-band `CREATE INDEX
-   CONCURRENTLY` procedure for a populated table in its header.
+   CONCURRENTLY` procedure for a populated table in its header. `IF NOT EXISTS` compares only the
+   name: after an interrupted concurrent build, an INVALID index of that name makes V25 record
+   success without a usable index. The validity check of that procedure is therefore a gate, not
+   advice: run V25 only when this query returns exactly the three names (otherwise drop the
+   INVALID index with `DROP INDEX CONCURRENTLY` and build it again):
+
+   ```sql
+   SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname IN ('idx_deliveries_endpoint_history', 'idx_deliveries_event', 'idx_deliveries_project_created') AND i.indisvalid AND i.indisready;
+   ```
+
+   A failure inside V25's own transactional build rolls back and leaves no index. Collecting the
+   gate in the deployment runbook is pending step R8.6 (rule 5 of ADR-027).
 8. **Metrics.** No new `hookrelay.*` meter: the six routes are measured by `http.server.requests`
    under their templated `uri` values (`docs/observability.md`).
 9. **Retention.** History lives as long as its event: when the retention job runs (disabled by
