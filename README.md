@@ -582,8 +582,8 @@ CVSS 7.0 or higher and on any scanner error, including advisory data it could no
 the plugin rejects the empty key and the task fails (audit L-12), so the SCA scan is "not
 verified", never a clean result
 ([Dependency-Check needs `NVD_API_KEY`](docs/development/local-environment.md#dependency-check-needs-nvd_api_key)). CI runs it in the `dependencies` job with the key
-from the repository secrets, and the `build` job scans the image and the repository with Trivy
-(`scripts/scan-containers.sh`). Inspect
+from the repository secrets, and the `build` job scans the application image, the Newman
+test-tool image and the repository with Trivy (`scripts/scan-containers.sh hookrelay-newman:ci`). Inspect
 dependency resolution with `./gradlew dependencies --configuration runtimeClasspath` and
 `./gradlew dependencyInsight --dependency <name> --configuration runtimeClasspath`; lock files and
 `gradle/verification-metadata.xml` change only in a reviewed dependency change (AGENTS.md section 4).

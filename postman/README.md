@@ -71,8 +71,11 @@ Critical, 12 High, 6 Moderate) in Newman 6.2.3's own dependency tree; seven same
 in `postman/newman/package.json` leave three advisories (one High, two Moderate), none reachable
 in this use. The admission
 record, with the advisory review and the remaining exceptions, is in
-`docs/dependency-review.md` ("CI test-harness images"). It is not a production or build
-dependency; review it again before every Newman or override change.
+`docs/dependency-review.md` ("CI test-harness images"). CI also scans the built image with
+Trivy at the same HIGH/CRITICAL gate as the application image
+(`scripts/scan-containers.sh hookrelay-newman:ci`); a finding fails the build until the
+maintainer approves a recorded exception. It is not a production or build dependency; review it
+again before every Newman or override change.
 
 ## Local runs
 

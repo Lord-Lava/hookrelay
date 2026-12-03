@@ -167,9 +167,10 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   user's uid, with a read-only root filesystem, all capabilities dropped and `no-new-privileges`;
   binding 443 is allowed by the network namespace's `net.ipv4.ip_unprivileged_port_start`. Never
   published; only the backend and Newman reach it inside the bridge.
-- Not scanned: `scripts/scan-containers.sh` scans the backend image only, and a local Trivy run
-  is not possible behind the corporate proxy. Whether CI test images are scanned is remediation
-  step R8.2's decision. The image is not "verified clean".
+- Not scanned: `scripts/scan-containers.sh` scans the backend image and the images CI builds
+  (the Newman image below), not this pulled image, and a local Trivy run is not possible behind
+  the corporate proxy. Whether pulled CI test images are scanned is remediation step R8.2's
+  decision. The image is not "verified clean".
 
 ### Newman: `postman/newman/Dockerfile` (Newman 6.2.3 on `node:26.13.0-alpine3.24`)
 
@@ -224,5 +225,27 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   end-to-end smoke (smoke: 86 assertions, API: 183 assertions, 0 failures) and against a
   dispatcher-off stack. CI builds the real `postman/newman/Dockerfile`; its first run is the
   evidence that the online build works.
+- Image scan (CodeRabbit PR #35 X1): `npm audit` covers only the npm tree, not the Alpine
+  packages or the Node.js runtime of the base image. CI therefore scans the built image like the
+  application image: `scripts/scan-containers.sh hookrelay-newman:ci` runs Trivy 0.76.2 with
+  `--scanners vuln --severity HIGH,CRITICAL --exit-code 1` and writes
+  `backend/build/reports/trivy-image-hookrelay-newman-ci.json` (artifact
+  `build-and-image-reports`). No ignore file or suppression exists for it; a finding fails the
+  `build` job.
+  - Result: not verified locally. The local Trivy run of 2026-12-03 could not download its
+    vulnerability database (`mirror.gcr.io`: certificate signed by unknown authority, the
+    corporate TLS proxy), so the first CI run of this change is the first scan of the image.
+  - Expected finding: Trivy also reads the `package.json` files under `node_modules`, so the
+    High `@faker-js/faker` advisory GHSA-qxc2-j82w-r537 above is likely to be reported; the two
+    Moderate advisories are below the gate. Alpine and Node.js findings are unknown until the scan
+    runs.
+  - Exception process: every High or Critical finding of this scan is recorded in the table
+    above (advisory, component and version, path, reachability, compensating controls, owner,
+    review date, expiry) and stays **pending the maintainer's approval**; this record does not
+    approve one. Only after that approval may a reviewed ignore file with one entry per approved
+    advisory, scoped to this image's report and carrying the expiry, be added to
+    `scripts/scan-containers.sh` in a separate change. Until then a reported finding keeps the
+    build red; prefer an upgrade (a newer Newman, base image or override) where one exists.
 - Updates: digests and the lock file are refreshed by hand until remediation step R8.7 automates
-  image and npm update pull requests; re-run `npm audit` and both collections with every change.
+  image and npm update pull requests; re-run `npm audit`, both collections and the image scan with
+  every change.
