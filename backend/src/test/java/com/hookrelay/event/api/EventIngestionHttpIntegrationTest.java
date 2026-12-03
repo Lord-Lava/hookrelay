@@ -26,8 +26,9 @@ import tools.jackson.databind.ObjectMapper;
  * Numbers in event data over real HTTP (remediation step R5.5; audit M-17, M-19): Spring MVC parses
  * the request with the application's mapper, so floats keep every digit, a body that PostgreSQL's
  * numeric rendering would push over the delivery cap is refused with 413 at ingestion, and a number
- * fan-out could not read back is refused with 400. Real admission filters, controller and
- * PostgreSQL.
+ * fan-out could not read back is refused with 400. A NUL byte, which PostgreSQL's jsonb cannot
+ * store, is refused with 400 at any depth (remediation step R7.4). Real admission filters,
+ * controller and PostgreSQL.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
@@ -158,6 +159,23 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     JsonNode problem = problem(response, 400);
     assertThat(problem.get("detail").asString())
         .isEqualTo("Event data contains a number with more than 1000 digits in plain notation.");
+    assertNothingPersisted();
+  }
+
+  // ==================== NUL BYTE TESTS ====================
+
+  @Test
+  void givenNulByteInsideNestedStringValue_whenAccept_thenRejectedWith400() throws Exception {
+    // Given: the NUL sits in a string value of an object inside an array inside an object
+    String data = "{\"outer\":{\"items\":[1,{\"note\":\"a\\u0000b\"}]}}";
+
+    // When
+    HttpResponse<String> response = post(data, null);
+
+    // Then
+    JsonNode problem = problem(response, 400);
+    assertThat(problem.get("detail").asString())
+        .isEqualTo("Request data must not contain NUL bytes");
     assertNothingPersisted();
   }
 

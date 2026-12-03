@@ -284,6 +284,14 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   skipped-test gate still applies. The waiver reads the task's own `--tests` filter after Gradle has
   resolved the task name, so abbreviated names (`./gradlew e2eT --tests '…'`) are waived too.
 - **No tests discovered.** `failOnNoDiscoveredTests` is set on every test task.
+- **Import hygiene.** `./gradlew verifyImportHygiene` (part of `check`) scans every Java file
+  under `backend/src` and rejects Jackson 2 core/databind imports, retired Java EE `javax.*`
+  imports, and inline fully-qualified `com.hookrelay` class names in code (AGENTS.md section 3.4,
+  audit L-16; remediation step R7.4). Import the class and use its simple name. `import` and
+  `package` lines, comments (Javadoc `{@link}` included), string literals and text blocks are
+  exempt, because a class name there is text, not code. A line that genuinely needs the
+  qualified name (two same-named classes from different packages) ends with
+  `// import-hygiene: allow`.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
   expressions, to-do and fix-me markers, personal home-directory paths and filler text in the
