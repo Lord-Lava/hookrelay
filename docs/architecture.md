@@ -1234,7 +1234,7 @@ delivery and attempt accounting every 20 ms. The scenarios cover slow-tenant iso
 deadline, crashes before and after HTTP, lease expiry during a request (the stale result is
 fenced), two-instance claim exclusivity and fairness over 400 deliveries, a contended control row,
 the graceful drain and outbox progress while every worker is busy. Receiver duplicates are
-exactly the deliveries with an `UNKNOWN` attempt. Two separate JVMs are left to R7.3 and R9.2.
+exactly the deliveries with an `UNKNOWN` attempt. Two-JVM evidence is left to R9.2 (see above).
 
 ### Amendment: fifth scheduler loop and dropped claim artifacts (remediation step R5.2, 2026-12-01)
 

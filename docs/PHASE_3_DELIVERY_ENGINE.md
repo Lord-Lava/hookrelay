@@ -948,8 +948,9 @@ section 7 into repeatable scenarios. The scenarios are tagged `e2e` and run in `
   PostgreSQL and the receiver, which is all two application instances share, because claim
   exclusion, lease fencing and recovery live in the database. The test drives each dispatcher loop
   explicitly on the instance's own scheduler thread (`hookrelay-sched-<id>`), so interleavings are
-  decided by latches and database state, never by sleeps. Two separate JVMs are exercised by the
-  Compose smoke test (R7.3) and the game day (R9.2).
+  decided by latches and database state, never by sleeps. Two separate JVMs are not yet
+  evidenced: the Compose smoke test (R7.3) runs one backend container, so that evidence is
+  deferred to the staging game day (R9.2), as ADR-017's R3.5 addendum records.
 - **Evidence.** The transport is wrapped in a client-side thread recorder; the store and worker are
   subclasses that call the production code unchanged and record every claim (time window, free
   workers, admission view, rows), every returned attempt and every exception. The receiver records
