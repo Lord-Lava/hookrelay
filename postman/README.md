@@ -115,6 +115,17 @@ dispatcher enabled unless `destination_base_url` points at a receiver you contro
 `/hook/ok` and `/hook/gone` as `scripts/smoke-receiver.py` does; then set
 `delivery_receiver=true`.
 
+**Request quota.** The capacity test in each collection sends about 2,000 requests with project
+A's key within a few seconds, so a run needs a project request quota well above the default
+1,000 requests per 60 s: start the test deployment with
+`PROJECT_REQUESTS_PER_WINDOW` raised (the disposable CI stack uses 100,000), and never lower the
+quota of a shared deployment for it. With the default quota the endpoint creation meets `429`
+before the 1,000-endpoint `409`, and the test fails with "Project request quota admits the
+capacity test". Its cleanup retries a `DELETE` answered `429`, `5xx` or a network error after
+`Retry-After` (at most 60 s, five tries per endpoint, 180 s of waiting in total), and the test
+"Every capacity-test endpoint deleted" fails with the IDs of any endpoint it could not delete;
+delete those by hand.
+
 Each run creates unique URLs and idempotency keys. Runtime IDs use local collection variables;
 credentials and returned signing secrets are never saved by test scripts. Cross-project tests
 first create a real endpoint, subscription, event and delivery using project B, prove ownership
