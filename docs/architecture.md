@@ -28,6 +28,12 @@ The RabbitMQ dead-letter queue is for broker-level consumer rejection/expiry. Th
 
 **Amendment (remediation step R5.2, 2026-12-01).** The broker DLQ is bounded by the RabbitMQ policy `hookrelay-dlq` (10,000 messages, oldest dropped first, 7-day message TTL; values approved by the maintainer on 2026-12-02), so it is not a durable record: fan-out rejections become durable PostgreSQL records in remediation step R5.5. ADR-021's addendum records the policy.
 
+**Amendment (remediation step R7.4, 2026-12-03).** The customer-visible delivery DLQ exists: a
+delivery that cannot be delivered ends `DEAD_LETTERED` in PostgreSQL with its reason code, cycles
+and attempts (ADR-018), tenants list dead letters with `GET /v1/deliveries?status=DEAD_LETTERED`
+(ADR-023) and replay one into a new audited cycle (ADR-020). The broker DLQ still only holds
+rejected fan-out notifications, each also recorded in `fanout_rejections` (R5.5, ADR-013).
+
 ## ADR-007: Runtime and framework baseline
 
 Use Java 25 LTS, Spring Boot 4.1.2, Gradle 9.9.3, PostgreSQL 18.7, and RabbitMQ 4.4.1 (initial baseline verified 2026-11-13). Compile and run with the same Java major version. Spring Boot's BOM owns the versions of Spring Framework, Jackson, Micrometer, Flyway, pgJDBC, and other managed dependencies. See `docs/stack-versions.md` for current patch-level evidence, build plugins, checksums, and official references. Update deliberately after compatibility review and all checks.
@@ -46,6 +52,11 @@ registration policy is not a connection-time guarantee. There is no outbound del
 Phase 3 must pin every connection to a validated address, preserve TLS hostname verification and
 disable redirects. See the Java 25 InetAddress API for literal versus hostname resolution semantics:
 https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/net/InetAddress.html
+
+**Amendment (remediation step R7.4, 2026-12-03).** The outbound delivery client exists and meets
+the three requirements above at connection time: every DNS answer is validated again, the
+connection is pinned to a validated address, TLS verifies the original hostname, and redirects are
+not followed. ADR-026 records the transport decisions.
 
 ## ADR-009: Endpoint mutation serialization and URL identity
 
@@ -530,6 +541,24 @@ that the primary policy in the `prod` profile is `PublicInternetAddressPolicy`. 
 guarantee rests on `LoopbackReceiverAddressPolicy` existing only in the test source set, which the
 boot jar does not contain.
 
+**Alternatives rejected (recorded by R7.4 from the R0.2 specification).** `jdbc:tc:` URLs or
+container reuse (no RabbitMQ equivalent; reuse leaks state between runs); `@ServiceConnection`
+(needs the new `spring-boot-testcontainers` dependency and does not isolate contexts); a separate
+`integrationTest` source set (the `e2e` JUnit tag splits the tasks instead, R0.3); a privileged
+port 443 for the receiver, a Docker `socat` chain or a WireMock container (sysctl or extra
+images, and TLS would not terminate in a fixture the test controls); `SSLContext.setDefault` or
+JVM-wide trust-store properties (global mutable state across test classes); BouncyCastle for
+certificates (`keytool` suffices).
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** Seams: `PublicInternetAddressPolicyTest`,
+`DefaultSsrfUrlValidatorTest`, `SsrfSafeWebhookTransportSslBundleTest`. Harness:
+`SharedContainersTest`, `LoopbackReceiverAddressPolicyTest`, `TlsReceiverTest`,
+`HarnessContextIntegrationTest`, `DispatcherEnabledContextIntegrationTest`, `PollTest`,
+`MutableClockTest`, `RacesTest`. Every class exists under `backend/src/test/java` and runs in
+`./gradlew check` (R7.4 completion report). No separate testing ADR was written: this record and
+[`testing.md`](testing.md) are the testing decisions, and the README section "Build and
+verification" links both.
+
 ## ADR-015: Webhook signing protocol — Standard Webhooks compatible
 
 **Status:** accepted (remediation step R1.3, 2026-11-23; decision point 1 implemented by R1.3b,
@@ -599,6 +628,13 @@ test. `AesGcmSigningSecretServiceTest` asserts the generated format (44 characte
 standard decoding to 32 bytes) and checks generated secrets against an independent
 `javax.crypto.Mac` keyed with `Base64.getDecoder()`, which is what Standard Webhooks libraries do.
 `EndToEndDeliveryIntegrationTest` verifies real deliveries the same way.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** `HmacSha256WebhookSignerTest`
+(known-answer vectors A, B and K2), `AesGcmSigningSecretServiceTest` (standard base64 with padding
+for new secrets), `ReceivingWebhooksDocumentationTest` (the receiver contract's vectors and
+examples), `EndToEndDeliveryIntegrationTest` (every delivered signature verified by independent JDK
+HMAC code). The Compose end-to-end smoke (`scripts/verify-compose.py --e2e`, R7.3) verifies the
+signatures of the packaged image in Python. All classes exist and run in `./gradlew check`.
 
 ## ADR-016: Default-deny admission without Spring Security
 
@@ -693,6 +729,13 @@ uptime probe must use `/actuator/health/liveness` or `/actuator/health/readiness
 management port (R8.2 points the container `HEALTHCHECK` there). `AdmissionPathTest` lost its
 allowlist test; `HttpSecurityIntegrationTest` now asserts 401 with the challenge headers for the
 former probe paths and 404 with a key.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** `AdmissionPathTest` (the
+normalization rules), `HttpSecurityIntegrationTest` (bypass attempts, 401 headers, body caps over
+a real server; with `RawHttpClientTest` for byte-exact request targets), `ApiExceptionHandlerTest`,
+`ProblemResponseWriterTest`, and `ApiStatusContractIntegrationTest` (401, 413 and 429 on all 19
+operations, R7.2). Edge per-IP rate limiting stays a deployment requirement (ruling X-19; pending
+step R8.3). All classes exist and run in `./gradlew check`.
 
 ## ADR-017: Delivery execution model and claiming
 
@@ -1339,6 +1382,19 @@ bounded and ends with `stop`, after which the round claims nothing. `DispatchThr
 (B4 contention): zero `ClaimFairness` violations in every run (parent: 1,252 to 1,312 per run). The R3.5 suite (two-instance exclusivity, crash
 and fencing windows, slow-tenant isolation, total deadline, graceful drain) stays green.
 
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** Execution model:
+`DeliveryExecutionIsolationIntegrationTest`, `SsrfSafeWebhookTransportDeadlineIntegrationTest`,
+`DeliveryDispatcherLifecycleIntegrationTest`, `DeliveryTimingInvariantsTest`,
+`DispatchControlServiceTest`. Claiming and lock order: `DeliveryClaimPlanIntegrationTest`,
+`DeliveryStoreIntegrationTest`, `EndpointDeletionLockOrderIntegrationTest`. Housekeeping:
+`DeliveryHousekeepingPlanIntegrationTest`. Execution suite (R3.5): `SlowTenantIsolationIntegrationTest`,
+`TotalDeadlineIntegrationTest`, `CrashAndFencingWindowsIntegrationTest`,
+`TwoInstanceClaimExclusivityIntegrationTest`, `DeliveryEngineLifecycleIntegrationTest`.
+Completion-triggered claims: `CompletionTriggeredDispatchIntegrationTest`. Throughput:
+`DispatchThroughputBenchmark` in the nightly bench run 46956926980 on `80496c8`
+([`capacity/README.md`](capacity/README.md) section 4.0). All classes exist; the benchmark runs
+only in `./gradlew bench`, the others in `./gradlew check`.
+
 ## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
 
 **Status.** Accepted (remediation step R4.1, 2026-11-27). Decision D-04 of the remediation plan;
@@ -1460,6 +1516,14 @@ Retry-After lands at one hour), `DeliveryStoreIntegrationTest` (`RETRY_EXHAUSTED
 deadline and reasons in the recovery batch; the recovery retry index after a started or an
 unstarted expired claim, with and without an earlier attempt, in both recovery paths) and
 `FanoutIntegrationTest` (new cycles carry `v2` and 8 attempts through RabbitMQ).
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** The classes named under
+"Verification" above (`RetrySchedulerTest`, `RetryPolicyPropertiesTest`, `RetryPolicyBindingTest`,
+`DeliveryPolicyProviderTest`, `RetryJitterSourceTest`, and the retry cases of
+`DeliveryWorkerIntegrationTest`, `DeliveryStoreIntegrationTest` and `FanoutIntegrationTest`) exist
+and run in `./gradlew check`. `DeliveryWorkerIntegrationTest` uses real PostgreSQL with a mocked
+transport; the retry over real HTTP is the `503`-then-`200` case of
+`EndToEndDeliveryIntegrationTest` and of the Compose end-to-end smoke (R7.3).
 
 ## ADR-019: Endpoint lifecycle semantics
 
@@ -1794,6 +1858,13 @@ plans), `LockNotAvailableExceptionTranslatorTest`, `DeliveryDispatcherTest` and
 detached worktree, marks the in-flight attempt `ABORTED`, refuses the later `finishAttempt`, and
 loses a two-session race with `40P01 deadlock detected`.
 
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** The classes named under
+"Verification" (URL changes and disabling) and "Verification (deletion)" above exist and run in
+`./gradlew check`, among them `EndpointLifecycleIntegrationTest`, `EndpointDeletionIntegrationTest`,
+`EndpointDeletionLockOrderIntegrationTest`, `EndpointDeletionHttpIntegrationTest`,
+`DeliveryStoreEndpointDeliveryHooksTest`, `DeliveryHousekeepingPlanIntegrationTest` and
+`SchemaUpgradeIntegrationTest` (V15, V16).
+
 ## ADR-020: Replay semantics — per-delivery idempotency keys, reason fingerprint, quota, audit
 
 **Status.** Accepted (remediation step R4.3, 2026-12-01). Decision D-06 of the remediation plan
@@ -1952,6 +2023,12 @@ V9's index (`duplicate key value violates unique constraint "uq_delivery_cycle_r
 eight-thread test failed against a scratch variant with PR #19's order (6, 8 and 7 audit rows in
 three runs); with `uq_replay_audit_cycle` in place that same variant raised six unique violations
 that the outside catch resolved to repeats.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** `DeliveryReplayIntegrationTest`,
+`DeliveryReplayHttpIntegrationTest`, `DeliveryReplaySigningUnavailableIntegrationTest`,
+`FixedWindowLimiterClockIntegrationTest`, `SchemaUpgradeIntegrationTest` (V14) and the replay
+entries of `OpenApiContractTest` exist and run in `./gradlew check`. The Compose end-to-end smoke
+replays a dead letter of the packaged image into a second cycle (R7.3).
 
 ## ADR-021: Outbox batching and envelope versioning
 
@@ -2606,6 +2683,17 @@ V22 to V23 with an open ingestion write of the previous build (both commit, inde
 - `.env.example` is corrected in place (the retention ages are approved); append-only applies to
   applied Flyway migrations, not to configuration examples.
 
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** Batching and envelope:
+`OutboxStoreIntegrationTest`, `OutboxPublisherTest`, `OutboxIntegrationTest`,
+`OutboxPropertiesBindingTest`, `EventNotificationParserTest`, `FanoutIntegrationTest`,
+`EventIngestionIntegrationTest`, `SchemaUpgradeIntegrationTest` (V17, V18). Retention and broker
+bounds: `RetentionStoreIntegrationTest`, `RetentionPlanIntegrationTest`, `RetentionJobTest`,
+`RetentionPropertiesBindingTest`, `RetentionHttpIntegrationTest`,
+`PublishOnlyInstanceWarningIntegrationTest`; `scripts/verify-compose.py` checks the queue policies
+of the packaged image. Drain rate: `OutboxDrainBenchmark` in the nightly bench run 46956926980
+([`capacity/README.md`](capacity/README.md) section 4.0). All classes exist; the benchmark runs
+only in `./gradlew bench`, the others in `./gradlew check`.
+
 ## ADR-022: Observability stack — metrics catalogue, bounded tags and a private management port
 
 **Status:** accepted (remediation step R6.1, 2026-12-02). Addresses the metrics part of audit
@@ -2848,6 +2936,16 @@ nothing listens on 9090. That build has no Prometheus endpoint, so the scrape fa
 already targets `backend:9090`; `scripts/verify-compose.py` and the Postman collections use the
 management port.
 
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** Metrics and the management port:
+`HookRelayMetersTest`, `MetricsConfigurationTest`, `ManagementExposureIntegrationTest`,
+`DeliveryQueueMetricsSamplerIntegrationTest`, `DeliveryQueueStatisticsIntegrationTest`. Health and
+logs (R6.2): `HealthGroupsIntegrationTest`, `StructuredLoggingIntegrationTest`,
+`RequestIdFilterTest`, `RequestIdFilterIntegrationTest`, `LogContextTest`. Dashboards, rules and the
+profile (R6.3): `scripts/verify-observability.py` with `scripts/test_verify_observability.py`, and
+the CI steps "Validate alert rules, Prometheus and Alertmanager configuration" and "Verify the
+observability profile against the packaged application" (green in Verify run 47075057747 on
+`main` @ `588a8e6`). All classes exist and run in `./gradlew check`.
+
 ## ADR-023: Delivery read API — keyset pages, bound opaque cursors, tenant-scoped reads
 
 **Status.** Accepted (remediation step R7.1, 2026-12-03). Decision D-12 of the remediation plan
@@ -3009,3 +3107,211 @@ resource does not exist` (the six `401` cases passed: the admission filter answe
 routing); on V24, the eight endpoint and unfiltered plan gates and the two custom-plan event gates
 failed with a `Sort` over a bitmap heap scan; with the narrow event index the two custom-plan event
 gates failed with 7,500 rows read and discarded from `idx_deliveries_project_created`.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** `DeliveryQueryRepositoryIntegrationTest`,
+`DeliveryApiHttpIntegrationTest`, `DeliveryQueryServiceTest`, `KeysetCursorTest`,
+`DeliveryFilterTest`, `DeliveryClaimPlanIntegrationTest` (EXPLAIN gates of the read statements),
+`RetentionPlanIntegrationTest`, `SchemaUpgradeIntegrationTest` (V25) and the read-API entries of
+`OpenApiContractTest` exist and run in `./gradlew check` on `remediation/phase7`; they have not yet
+run in GitHub Actions, because the branch is not pushed. The Compose end-to-end smoke and both
+Postman collections read deliveries, attempts, cycles and events through this API (R7.3).
+
+## ADR-024: Beta deployment topology — hardened single-host Compose, Kubernetes deferred
+
+**Status.** Decided (plan D-13); implementation pending step R8.3. Number pre-assigned by ruling
+X-15. Remediation step R7.4 recorded this entry because the number was still absent; R8.3 writes
+the full record under this number and replaces this status.
+
+**Context.** The private beta needs a deployment unit. `docker-compose.yml` is local only: it
+publishes every port on loopback, uses development credentials and the `local` profile. The
+audit (sections F and H) lists the missing deployment controls: TLS termination, private
+networks, an egress policy that blocks private and metadata destinations from the application,
+edge rate limiting and a private management listener. Port 9090 has no authentication of its own,
+so its network boundary is a hard prerequisite of any shared deployment (ruling X-07, ADR-022).
+
+**Decision.** Per plan decision D-13 and ruling X-19: the beta runs on one hardened host with
+Docker Compose, Caddy terminating TLS, the application, PostgreSQL and RabbitMQ on internal
+networks, an nftables egress policy for the application network, no published management or
+broker ports, read-only least-capability containers, and edge per-IP rate limiting by a WAF or CDN
+in front of the host. Kubernetes is deferred until paid production scale.
+
+**Alternatives rejected.** Kubernetes now (operational cost for one operator, D-13).
+
+**Consequences.** One host is a single point of failure; backups and restore (pending step R8.5)
+and the runbooks (pending step R8.6) carry the recovery. SSRF is enforced at two layers once the
+egress policy exists: the socket-level checks of ADR-026 and the host firewall.
+
+**Evidence.** None yet: no deployment manifest exists in the repository (pending step R8.3).
+
+## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
+
+**Status.** Decided (plan D-13); implementation pending step R8.4. Number pre-assigned by ruling
+X-15. Remediation step R7.4 recorded this entry because the number was still absent; R8.4 writes
+the full record under this number and replaces this status.
+
+**Context.** The signing master key, the database and broker credentials and the API key material
+are supplied through environment variables today. ADR-010 defines the key ring, the AAD-bound
+ciphertext format and the re-encryption job (R2.3, R2.3b), but no secret store, injection contract
+or rotation runbook exists, and envelope encryption with a KMS is not implemented (audit M-21).
+
+**Decision.** Per plan decision D-13 and ruling X-19: secrets are file-based Compose secrets bound
+through Spring Boot's `configtree` import; the default secret store is SOPS with age; the
+master-key rotation and compromise procedures become runbooks; KMS envelope encryption is
+deferred to paid production as an accepted beta risk, mitigated by the injected master key, the
+AAD binding and rotation.
+
+**Alternatives rejected.** KMS envelope encryption for the beta (cost and operational surface for
+one operator, D-13).
+
+**Consequences.** A host compromise that reads the master key can decrypt every signing secret
+until the key is rotated and the secrets are re-encrypted; the rotation runbook bounds that
+window. The two secret runbooks are added by step R8.4 (ruling X-17).
+
+**Evidence.** None yet beyond ADR-010's re-encryption tests: the injection contract and the
+runbooks are pending step R8.4.
+
+## ADR-026: Outbound webhook transport — connection-time SSRF checks, pinned connections, original-hostname TLS
+
+**Status.** Accepted. Written by remediation step R7.4 (2026-12-03) from the code merged by R0.2
+(address-policy and SSL-bundle seams, ADR-014), R1.2 (TLS verification, raw request target,
+handshake timeout, timing and HTTP codes), R2.2 (failure classification) and R3.1 (total
+deadline, ADR-017). Decision D-08 of the remediation plan; number assigned by ruling X-15 after
+the reserved block. Audit findings C-01, H-04, H-05, H-10, M-06, M-07 and L-09. ADR-008 states
+the registration-time policy; this record is its connection-time counterpart.
+
+**Context.** ADR-008 left three requirements to the delivery client: pin every connection to a
+validated address, keep TLS hostname verification, and disable redirects. The Phase 3 Step 3
+transport pinned addresses but passed `HttpsURLConnection.getDefaultHostnameVerifier()`, the JDK's
+deny-all fallback, to HttpClient, so every real HTTPS delivery failed as a permanent
+`TLS_FAILURE` (C-01). It rebuilt the request target from the decoded path and query, which
+rewrote or refused percent-encoded URLs (H-05); it had no handshake or total deadline, so a
+slow-drip receiver could hold a worker past its lease (H-04); it recorded no error code and a
+duration of about 0 for HTTP responses (M-06, M-07); it classified every DNS failure as permanent
+(H-10); and an oversized `Retry-After` threw and was misclassified (L-09).
+
+**Decision.**
+
+1. **Connection-time SSRF checks.** Before a socket opens, the URL is validated again
+   (`SsrfUrlValidator`: HTTPS, no credentials or fragment, a port the `SsrfAddressPolicy` allows,
+   which is 443 only in production), the host is resolved through `DnsResolver`, and every answer
+   must pass `SsrfAddressPolicy.validate` (`PublicInternetAddressPolicy` in production, ADR-014). A
+   rejected answer, including one of a mixed public and private set, is the permanent
+   `SSRF_REJECTED`; nothing is sent.
+2. **Pinned connection.** The route target is the IP literal of a validated answer (IPv4
+   preferred), so HttpClient performs no DNS lookup of its own and a rebinding answer cannot
+   redirect the connection between check and connect.
+3. **TLS against the original hostname.** `DefaultClientTlsStrategy` with HttpClient's
+   `HttpsSupport.getDefaultHostnameVerifier()`; SNI is the original hostname, and the
+   certificate is verified for it twice (`HostnameVerificationPolicy.BOTH`: JSSE endpoint
+   identification during the handshake and the `DefaultHostnameVerifier` afterwards). Trust is
+   the JDK default trust store unless `hookrelay.delivery.transport.ssl-bundle` names a Spring Boot
+   SSL bundle. A certificate, hostname or handshake-alert failure is the permanent `TLS_FAILURE`.
+   The library's maintained verifier is used instead of a custom one (D-08).
+4. **Raw request target.** The path and query are sent exactly as registered (`HttpPost.setPath`,
+   so percent-encoding and a leading `//` survive); an empty path is `/`. `Host` carries the
+   original hostname.
+5. **Deadlines.** Connect 3 s, TLS handshake 3 s (`handshake-timeout`), 5 s per read
+   (`response-timeout`), and a total deadline of 10 s (`total-timeout`) enforced by a watchdog that
+   aborts the request (`TOTAL_DEADLINE_EXCEEDED`, retryable). The total deadline must end before
+   the lease (startup check, ADR-017).
+6. **No implicit behaviour.** No redirects (a `3xx` is the permanent `HTTP_3XX`), no cookies, no
+   automatic retries, no authentication caching, no connection reuse. Only the three signing
+   headers are added; a reserved or unknown header is refused before connecting.
+7. **Results.** `sentAt` is the instant the request is handed to the client and `durationMs` comes
+   from a monotonic clock. `HTTP_408`, `HTTP_429` and `HTTP_5XX` are retryable, `HTTP_3XX` and
+   `HTTP_4XX` permanent. `Retry-After` (delta-seconds counted from the response's receipt, or an
+   RFC 1123 date) is honoured on retryable responses, bounded to 24 h here and to
+   `max-retry-after` (1 h) by the retry policy (ADR-018); parsing never throws. At most
+   `max-response-body-bytes` (8 KiB) of a response are read, and no body is stored (V10
+   `ck_attempt_response`).
+8. **One classification table.** `TransportException.classify` maps the cause chain to a code:
+   SSRF and TLS rules first, then DNS (`DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`,
+   `DNS_CAPACITY_UNAVAILABLE`, all retryable), then `TIMEOUT` and `TRANSPORT_FAILURE` (R2.2).
+
+**Alternatives rejected.** A custom hostname verifier (D-08: use the library's maintained
+verifier, which implements the RFC 2818 and RFC 6125 matching rules); following redirects with
+re-validation of every target (AGENTS.md section 7.3 disables redirects by default, and no product
+need exists); per-read timeouts alone (they cannot stop a receiver that answers slowly but
+steadily, H-04).
+
+**Consequences.** A receiver behind a certificate for another name, a private address or a
+redirect is never delivered to; the delivery dead-letters with the code above. A name that no
+longer resolves spends the whole retry budget before it dead-letters, because the JDK cannot tell
+NXDOMAIN from a resolver failure (R2.2). Socket-level checks do not replace the host egress policy
+of ADR-024 (pending step R8.3). Two HttpClient calls the transport uses are deprecated in
+HttpClient 5.6 (`RequestConfig.Builder.setConnectTimeout`,
+`CloseableHttpClient.execute(HttpHost, ClassicHttpRequest, HttpContext)`; `-Xlint` warnings), left
+for a later migration.
+
+**Evidence.** `SsrfSafeWebhookTransportTlsIntegrationTest` (real TLS to a loopback receiver:
+valid certificate through a pinned IP, a certificate for another host refused before any request
+line, an untrusted issuer refused, verbatim percent-encoded and `//` targets, status codes,
+redirects not followed, `Retry-After` forms, oversized bodies, reserved headers, the handshake
+timeout), `SsrfSafeWebhookTransportDeadlineIntegrationTest` (slow-drip body, headers never sent,
+watchdog cancelled), `DnsPinningIntegrationTest` (pinning, mixed answers, unresolvable hosts),
+`SsrfSafeWebhookTransportTest`, `TransportExceptionTest`, `RetryAfterParserTest`,
+`WebhookTransportPropertiesTest`, `SsrfSafeWebhookTransportSslBundleTest`, and
+`EndToEndDeliveryIntegrationTest` (the transport inside the whole pipeline; dead-letters with
+`TLS_FAILURE` on the code before R1.2). The Compose end-to-end smoke delivers from the packaged
+image to an HTTPS receiver container and dead-letters `wrong.smoke.test`, a name absent from its
+certificate, with `TLS_FAILURE` (R7.3). All classes exist and run in `./gradlew check`.
+
+## ADR-027: Schema migration policy — forward-only Flyway with stated lock behaviour
+
+**Status.** Accepted. Written by remediation step R7.4 (2026-12-03) from the migrations V1 to V25
+and the rules the remediation steps applied. Decision D-14 of the remediation plan, ruling X-13;
+number assigned by ruling X-15. AGENTS.md section 9. Audit finding L-14 is recorded, not fixed.
+
+**Context.** Flyway owns the schema (AGENTS.md section 9). The remediation added fourteen
+migrations (V12 to V25) to tables that may already hold rows in a deployment, while several
+steps ran in parallel and the plan could only name provisional version numbers. An index build or
+constraint change on a populated table can block every writer of that table, and Flyway 12.4.0
+cannot mix `CONCURRENTLY` statements with transactional ones in one migration.
+
+**Decision.**
+
+1. **Forward-only and append-only.** An applied migration is never edited; a correction is a new
+   migration. There are no undo migrations; rollback means deploying a build that tolerates the
+   newer schema (Flyway's `*:future` ignore pattern, kept by `spring.flyway`) or rolling forward.
+   Destructive `flyway clean` never runs against a shared or production database.
+2. **Provisional numbering.** A plan's version numbers (V12 and later) are placeholders: the
+   implementer takes the next free version, bumps the pins of the migration tests
+   (`SchemaUpgradeIntegrationTest.LATEST_VERSION`, `AbstractDeliveryIntegrationTest.migrate`) and
+   names the version in the commit (ruling X-13). The next free version is V26.
+3. **Stated lock behaviour.** Every migration header states the locks it takes, why they are
+   acceptable on the tables as deployed, and the populated-table procedure. Migrations that build
+   indexes under SHARE locks (V17, V19, V23, V24, V25) and V20 start with
+   `SET LOCAL lock_timeout = '5s'`: behind a long-running writer they fail with SQLSTATE `55P03`,
+   roll back completely and stop startup, instead of queueing every later writer behind them.
+4. **Empty-table guards.** A migration whose data change cannot be correct on existing rows
+   refuses to run on them with an operator-facing error (V8 stops on any pre-Phase-3 delivery
+   history; V16 refuses an existing column or index of its name with another definition and names
+   the runbook).
+5. **Concurrent builds for populated tables.** The migrations build indexes transactionally with
+   `IF NOT EXISTS`; on a populated table the operator first builds the same index out of band with
+   `CREATE INDEX CONCURRENTLY`, checks `pg_index.indisvalid`, and then runs the migration, which
+   becomes a no-op for that index. The procedure is in each migration header; collecting it in the
+   deployment runbook is pending step R8.6. A migration that only drops an index uses
+   `DROP INDEX CONCURRENTLY` on its own (V18, V21), which Flyway runs outside a transaction.
+6. **One table per migration where two builds can overlap.** A migration does not lock two tables
+   that the previous build writes in the opposite order (V15 and V16 were split for this).
+
+**Alternatives rejected.** Undo migrations (not part of the Flyway community edition used here,
+and a schema rollback cannot restore deleted or rewritten data); editing an applied migration to fix it (checksum failure on every
+deployed database); per-script `executeInTransaction=false` configuration files (an extra file per
+migration that reviewers miss; no inline directive is relied on, see V12's header); Hibernate or
+manual DDL (AGENTS.md section 9).
+
+**Consequences.** Every schema change is reviewable as a production data change, and a deploy
+behind a long-running transaction fails fast instead of stalling the fleet. Operators of populated
+databases must follow the per-migration procedures until the R8.6 runbook collects them. L-14
+remains: V6, V10 and V11 run blocking constraint and index builds on tables that may hold rows;
+being applied migrations, they stay as they are, and an operator upgrading a populated database
+from before V6 must plan for their locks.
+
+**Evidence.** `SchemaUpgradeIntegrationTest` (empty and upgraded databases with live rows, the
+V16 guards naming the runbook, out-of-band builds that make the migration a no-op, a write held
+beyond the 5 s `lock_timeout` failing fast with `55P03` and the retry succeeding, an open write of
+the previous build during V15 and V16, V19, V23, V24 and V25 committing without deadlock, Release
+A ignoring V18 as a future migration), and `DeliveryStoreIntegrationTest.upgradesV7ButRefusesUnexpectedLegacyDeliveryHistory`
+(the V8 guard). Both classes exist and run in `./gradlew check`.

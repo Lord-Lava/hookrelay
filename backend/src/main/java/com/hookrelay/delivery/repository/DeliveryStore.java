@@ -93,8 +93,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * for the {@code endpoints} row (its caller's lock), and then locks delivery rows with {@code SKIP
  * LOCKED}, so it never waits for a worker. A replay locks the delivery's {@code endpoints} row
  * {@code FOR SHARE}, then the delivery row {@code FOR UPDATE}, and then inserts the new cycle and
- * the audit row; it never takes a control row. No method reads or writes the deprecated {@code
- * project_dispatch_controls} table.
+ * the audit row; it never takes a control row. The project-wide {@code project_dispatch_controls}
+ * table is gone (V20).
  *
  * <p>Endpoint lifecycle (ADR-019). {@code destination_url} is the URL the delivery's current cycle
  * is sent to. An endpoint URL change locks the endpoint's control row ({@link
