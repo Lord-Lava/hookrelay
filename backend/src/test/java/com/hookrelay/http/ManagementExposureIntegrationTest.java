@@ -190,6 +190,24 @@ class ManagementExposureIntegrationTest extends AbstractDispatcherEnabledIntegra
     assertThat(body.has("process")).isFalse();
   }
 
+  @Test
+  void givenManagementRequests_whenScrapingPrometheus_thenNoHttpServerRequestsSampleForThem()
+      throws Exception {
+    // Given: probes and scrapes on the management listener only
+    for (String path :
+        List.of("/actuator/health", "/actuator/health/readiness", "/actuator/prometheus")) {
+      assertThat(management(path).statusCode()).as("GET %s", path).isEqualTo(200);
+    }
+
+    // When
+    String body = management("/actuator/prometheus").body();
+
+    // Then: the management child context records no http.server.requests, so scrapes and probes
+    // cannot dilute the API's 5xx ratio (HookRelayApi5xxRatio also excludes /actuator URIs)
+    assertThat(body.lines().filter(line -> line.startsWith("http_server_requests_seconds")))
+        .noneMatch(line -> line.contains("uri=\"/actuator"));
+  }
+
   // ==================== EXPOSURE BOUNDARY TESTS ====================
 
   @ParameterizedTest

@@ -219,6 +219,45 @@ tests:
               summary: "A delivery attempt result was refused by fencing"
               description: "In the last 15 minutes an attempt finished after its lease was lost. The remote call may have succeeded and the delivery will be sent again (at-least-once)."
               runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md"
+  # Management requests would enter http_server_requests only if the management listener shared
+  # the API port (the shipped configuration records none, ManagementExposureIntegrationTest); the
+  # ratio excludes their /actuator URIs from both operands either way.
+  - name: givenFailingPublicApiAndFrequentScrapes_whenEvaluated_thenHookRelayApi5xxRatioFires
+    interval: 15s
+    input_series:
+      # Every public request fails (1 per 15 s); scrapes answer 200 at 2 per second, which would
+      # hold the unfiltered ratio near 3 %.
+      - series: 'http_server_requests_seconds_count{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", method="POST", outcome="SERVER_ERROR", status="500", uri="/v1/events"}'
+        values: '0+1x80'
+      - series: 'http_server_requests_seconds_count{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", method="GET", outcome="SUCCESS", status="200", uri="/actuator/prometheus"}'
+        values: '0+30x80'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HookRelayApi5xxRatio
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HookRelayApi5xxRatio
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "More than 5 % of API responses are server errors"
+              description: "For 5 minutes more than one in twenty API responses had a 5xx status."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/api-error-rate.md"
+  - name: givenOnlyManagementRequestsFail_whenEvaluated_thenHookRelayApi5xxRatioDoesNotFire
+    interval: 15s
+    input_series:
+      # The public API succeeds; a readiness probe answers 503 (its own alerts cover that).
+      - series: 'http_server_requests_seconds_count{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", method="POST", outcome="SUCCESS", status="202", uri="/v1/events"}'
+        values: '0+10x80'
+      - series: 'http_server_requests_seconds_count{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", method="GET", outcome="SERVER_ERROR", status="503", uri="/actuator/health/readiness"}'
+        values: '0+4x80'
+      - series: 'http_server_requests_seconds_count{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", method="GET", outcome="SUCCESS", status="200", uri="/actuator/prometheus"}'
+        values: '0+1x80'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HookRelayApi5xxRatio
+        exp_alerts: []
   - name: givenHealthySeries_whenEvaluated_thenNoAlertFires
     interval: 15s
     input_series:

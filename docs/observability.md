@@ -483,7 +483,7 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayDbPoolPending` | `hikaricp_connections_pending > 0` | 5m | warning | waits are normally shorter than one scrape |
 | `HookRelayDbPoolTimeouts` | `increase(hikaricp_connections_timeout_total[5m]) > 0` | none | critical | each timeout is a 503 or a failed background step |
 | `HookRelayApiKeyUsageWriteFailing` | `sum(increase(hookrelay_auth_last_used_write_failures_total[15m])) > 0` | 15m | warning | sustained failure means an unwritable `api_keys` table (R5.3) |
-| `HookRelayApi5xxRatio` | 5xx / all of `http_server_requests_seconds_count` over 5m `> 0.05` | 5m | critical | one in twenty requests failing |
+| `HookRelayApi5xxRatio` | 5xx / all of `http_server_requests_seconds_count` over 5m `> 0.05`, both operands without `uri=~"/actuator(/.*)?"` | 5m | critical | one in twenty API requests failing; scrapes and probes never dilute or inflate the ratio (the separate management listener records no `http.server.requests` at all; the filter keeps that true if management shares the API port) |
 | `HookRelayErrorLogRate` | `sum(rate(logback_events_total{level="error"}[5m])) > 0.5` | 10m | warning | one ERROR line every two seconds, sustained |
 | `HookRelayAuthFailureSpike` | `sum(rate(hookrelay_auth_requests_total{outcome="unauthenticated"}[5m])) > 5` | 10m | warning | a stale client sends a few per second at most |
 | `HookRelayJvmHeapHigh` | heap used / heap max (regions with a maximum) per instance `> 0.9` | 10m | warning | sustained after collections |
