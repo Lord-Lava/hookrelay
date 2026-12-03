@@ -839,7 +839,8 @@ due deliveries stay `PENDING` or `RETRY_SCHEDULED` in PostgreSQL. A slow tenant 
 - A delivery whose endpoint lacks a control row is not claimable until the next lease-recovery
   tick creates the row.
 - Replay (section 5, ADR-020) is per delivery: there is no batch replay, `CANCELLED` deliveries
-  cannot be replayed, and there is no API yet to list cycles or audit rows (R7.1). Eligibility is
+  cannot be replayed, cycles are listed by `GET /v1/deliveries/{deliveryId}/cycles` (R7.1,
+  ADR-023) and no API lists the replay audit rows. Eligibility is
   checked before the key, so a repeat sent after the endpoint was disabled or deleted gets `409` or
   `404` rather than the earlier result. The quota counts requests that the replay transaction then
   refuses with `409`.

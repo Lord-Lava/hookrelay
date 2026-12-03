@@ -365,6 +365,21 @@ Response (`202 Accepted` for a new cycle, `200 OK` for a repeat):
 }
 ```
 
+### Delivery history and events (read API)
+
+Tenant-scoped reads of what happened to an event (ADR-023 in [`docs/architecture.md`](docs/architecture.md); every route needs `X-Api-Key`):
+
+| Route | Returns |
+|---|---|
+| `GET /v1/deliveries` | the project's deliveries, newest first; filters `status`, `endpointId`, `eventId`, `createdAfter` (inclusive), `createdBefore` (exclusive) |
+| `GET /v1/deliveries/{deliveryId}` | one delivery, including `destinationUrl`, the URL its current cycle targets |
+| `GET /v1/deliveries/{deliveryId}/attempts` | its attempts over all cycles, by attempt number (default 50 per page) |
+| `GET /v1/deliveries/{deliveryId}/cycles` | its cycles, by cycle number (cycle 0 is the fan-out, each replay adds one) |
+| `GET /v1/events/{eventId}` | the event with its stored `data`, sent with `Cache-Control: no-store`; the only response that carries event data |
+| `GET /v1/events/{eventId}/deliveries` | the deliveries of one event (filter `status`): how to find the `deliveryId` to replay |
+
+Dead letters are `GET /v1/deliveries?status=DEAD_LETTERED`. Lists are keyset pages: `limit` is 1 to 100 (default 20 for deliveries), there is no total, and a page that is not the last carries an opaque `nextCursor`, which the client sends back as `cursor` with the same filters. A cursor is accepted only for the project, filters and resource it was issued for; anything else is `400` with the detail `Invalid cursor`. Another project's delivery or event id answers `404` exactly like an unknown one, and a list filtered by another project's endpoint or event id is empty. No delivery response contains payload, signing secrets, lease fields or replay keys. History lives as long as its event: when the retention job runs (it is disabled by default; ADR-021 retention addendum), it deletes an event with its deliveries, attempts and cycles after `hookrelay.retention.event-retention` (30 days by default), and these routes then answer `404`.
+
 ### Request IDs
 
 Every response carries `X-Request-Id`. A client may send its own `X-Request-Id` of 1 to 64
@@ -538,7 +553,7 @@ Before onboarding real customers, implement and review:
 
 1. Outbound destination registration and strict SSRF defenses (private/reserved IP ranges, DNS rebinding, redirect policy, metadata endpoints, port allowlists, response-size and timeout limits).
 2. Delivery creation for matching endpoint subscriptions, signed HTTP dispatch, concurrency and per-endpoint rate limits.
-3. Customer-visible delivery history/DLQ read APIs and batch replay (single-delivery manual replay with its audit trail is implemented, ADR-020).
+3. Batch replay (already implemented: single-delivery manual replay with its audit trail, ADR-020, and the delivery history and dead-letter read API, ADR-023).
 4. API-key creation/rotation/revocation management, organization membership, dashboard authentication, authorization, and audit logs.
 5. Secret encryption with KMS/envelope encryption (the migration reserves a ciphertext column for endpoint signing secrets).
 6. Backups before the retention job is enabled with customer data (its periods were approved on 2026-12-02; the job exists and is disabled by default), data export, privacy controls, backup/restore and disaster-recovery procedures.

@@ -16,9 +16,10 @@
 -- index condition. idx_deliveries_event carries created_at and id although an event has at most
 -- 1,000 deliveries (the fan-out cap): with only (project_id, event_id), as the plan first proposed,
 -- PostgreSQL 18.7 planned a custom-plan event page as a walk of idx_deliveries_project_created that
--- filters on event_id, which for an old event reads the project's whole newer history (10,000 rows
--- read and discarded in DeliveryQueryRepositoryIntegrationTest), and the generic plan sorted the
--- event's rows. The two extra columns make the event's own index the cheapest ordered path; its
+-- filters on event_id, so it reads and discards every newer delivery of the project (7,500 rows in
+-- DeliveryQueryRepositoryIntegrationTest, whose event is older than three quarters of the
+-- project's 10,000 other deliveries; the cost grows with the event's age), and the generic plan
+-- sorted the event's rows. The two extra columns make the event's own index the cheapest ordered path; its
 -- (project_id, event_id) prefix still serves every lookup by event. Write cost: three more entries
 -- per delivery insert, and per update that is not HOT (status changes already make most updates
 -- non-HOT, because idx_deliveries_history indexes status).

@@ -444,8 +444,8 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
    * one {@code created_at} as one fan-out writes them. With V25's first proposal, {@code
    * idx_deliveries_event (project_id, event_id)}, PostgreSQL 18.7 planned an event page as a walk
    * of {@code idx_deliveries_project_created} that read and discarded every newer delivery of the
-   * project (10,000 for an event older than all of them), and the generic plan sorted the event's
-   * rows.
+   * project (7,500 here; all 10,000 for an event older than all of them), and the generic plan
+   * sorted the event's rows.
    */
   @ParameterizedTest(name = "plan_cache_mode={0}, cursor={1}")
   @CsvSource({

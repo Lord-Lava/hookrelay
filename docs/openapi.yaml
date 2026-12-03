@@ -51,9 +51,10 @@ info:
     for: any other cursor, including a modified one, is refused with 400 and the detail Invalid
     cursor. Only GET /v1/events/{eventId} returns event data, with Cache-Control: no-store; no
     delivery response carries payload, signing secrets, lease or replay-key fields. A delivery or
-    event of another project answers 404 exactly like an unknown ID. History is kept for the event
-    retention period (30 days by default); once the retention job has deleted an event, the event,
-    its deliveries, attempts and cycles answer 404.
+    event of another project answers 404 exactly like an unknown ID. History lives as long as its
+    event: once the retention job (disabled by default) has deleted an event after the event
+    retention period (30 days by default), the event, its deliveries, attempts and cycles answer
+    404.
 servers:
   - url: http://localhost:8080
 paths:

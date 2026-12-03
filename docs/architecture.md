@@ -1488,8 +1488,8 @@ check that they ran inside a transaction (L-23).
    sets it from the endpoint; it follows the endpoint's URL while the delivery is `PENDING`,
    `RETRY_SCHEDULED` or `IN_PROGRESS`; a terminal delivery (`DELIVERED`, `DEAD_LETTERED`,
    `CANCELLED`) keeps the URL its last cycle used, which replay (R4.3, ADR-020) snapshots for a new
-   cycle. Attempt rows record no URL; a per-attempt URL history is a follow-up for the read API
-   (R7.1).
+   cycle. Attempt rows record no URL; the read API (R7.1, ADR-023) shows the current cycle's
+   `destinationUrl` only, so a per-attempt URL history remains a follow-up.
 2. **Retarget in the update transaction.** When `EndpointService.updateEndpoint` receives a `url`
    whose canonical form differs from the stored one, the same transaction that updates the
    endpoint sets `destination_url` of the endpoint's non-terminal deliveries (project-scoped) to
@@ -2847,3 +2847,162 @@ nothing listens on 9090. That build has no Prometheus endpoint, so the scrape fa
 (`HookRelayTargetDown`) until the instance runs a Phase 6 build again. The checked-in topology defines no backend probe, and its scraper
 already targets `backend:9090`; `scripts/verify-compose.py` and the Postman collections use the
 management port.
+
+## ADR-023: Delivery read API — keyset pages, bound opaque cursors, tenant-scoped reads
+
+**Status.** Accepted (remediation step R7.1, 2026-12-03). Decision D-12 of the remediation plan
+(read APIs with keyset pagination; dead letters as a status filter), ruling X-18
+(`destinationUrl` on deliveries, the third index, `GET /v1/events/{eventId}/deliveries`); number
+pre-assigned by ruling X-15. Audit finding M-29, section C row "Delivery history / attempts / DLQ
+APIs" and section J item 13.
+
+**Context.** Phases 3 to 6 built delivery, retry, dead-lettering and replay, but a customer could
+not read any of it: there was no route for deliveries, attempts, cycles or events, so a `deliveryId`
+could only be learned from the `webhook-id` header of a request that had reached the receiver, and
+the replay of a dead letter (ADR-020) was unusable for exactly the deliveries that never arrived.
+The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `psql`.
+
+**Decision.**
+
+1. **Resources.** All `GET`, all behind `X-Api-Key`:
+
+   | Route | Query parameters | Order |
+   |---|---|---|
+   | `/v1/deliveries` | `status`, `endpointId`, `eventId`, `createdAfter` (inclusive), `createdBefore` (exclusive), `limit` (1 to 100, default 20), `cursor` | `created_at DESC, id DESC` |
+   | `/v1/deliveries/{deliveryId}` | none | |
+   | `/v1/deliveries/{deliveryId}/attempts` | `limit` (default 50), `cursor` | `attempt_number` across all cycles |
+   | `/v1/deliveries/{deliveryId}/cycles` | `limit` (default 50), `cursor` | `cycle_number` |
+   | `/v1/events/{eventId}` | none | |
+   | `/v1/events/{eventId}/deliveries` | `status`, `limit`, `cursor` | as `/v1/deliveries` |
+
+   Dead letters are `status=DEAD_LETTERED`; there is no separate resource. `DeliveryController`
+   (thin), `DeliveryQueryService` and `DeliveryFilter` (validation, cursors, 404 decisions),
+   `DeliveryQueryRepository` (read-only SQL), `EventQueryService` and `EventController.getEvent`.
+2. **Tenant isolation.** The project comes from `TenantContext` only. Every statement of
+   `DeliveryQueryRepository` and `EventQueryService` starts with `WHERE project_id = ?` and binds
+   the authenticated project first; no row is fetched by id and authorized afterwards. A delivery
+   or event of another project is `404` with the same fixed detail as an unknown id (`Delivery not
+   found`, `Event not found`), and attempts and cycles of such a delivery are `404`, never an
+   empty list; a list filtered by another project's `endpointId` or `eventId` is an empty page.
+   Every request value is validated before the first statement, so a `400` reveals nothing about
+   what exists. The repository opens no transaction and takes no lock, so the public API never
+   enters the lock order of `DeliveryStore` (ADR-017).
+3. **Keyset pages.** A delivery page continues after a position with `(created_at, id) < (?, ?)`
+   and fetches `limit + 1` rows; the extra row only decides whether `nextCursor` is set. No list
+   returns a total (a `COUNT` over 30 days of tenant history per request buys nothing a cursor
+   does not). A row's position never changes, so one traversal returns each row at most once;
+   pages are not a snapshot, so a row that enters a status filter behind the position, or a newer
+   delivery, is not seen by that traversal.
+4. **Cursors: opaque, bound, strict, not signed.** A cursor is the base64url text (no padding) of
+   `<epochSecond>.<nanos, 9 digits>|<uuid>|<binding>` for deliveries or `<number>|<binding>` for
+   attempts and cycles. The binding is the first 16 hexadecimal digits of the SHA-256 of the
+   scope: the kind of list, the authenticated project and every filter value (for attempts and
+   cycles, the delivery). Decoding accepts only the exact text `KeysetCursor` writes for the
+   expected scope (character set, length at most 128, pattern, binding, and a canonical
+   re-encoding, which also rejects leading zeros and altered base64 padding bits); anything else
+   is `400 Invalid cursor` (`InvalidCursorException`, an `InvalidRequestException`). The binding
+   is a consistency check, not a secret: a client can build a cursor for its own scope, which only
+   selects its own rows, because tenancy is the SQL predicate, not the cursor.
+   `DeliveryQueryRepositoryIntegrationTest` applies another project's position directly to the
+   repository and gets only the caller's rows.
+5. **Responses.** `DeliveryResponse` has `id, projectId, eventId, endpointId, destinationUrl,
+   status, attemptCount, cycleNumber, cycleAttemptCount, maxAttempts, policyVersion,
+   cycleStartedAt, cycleDeadline, nextAttemptAt, lastErrorCode, terminalAt, createdAt, updatedAt`.
+   `destinationUrl` is the URL the current cycle targets (ruling X-18; ADR-019 retargets it,
+   ADR-020 snapshots the endpoint's URL on replay); the `Delivery` Javadoc now forbids only the
+   lease fields. `DeliveryAttemptResponse` omits the lease token and the error category (no
+   response body is ever stored, V10). `DeliveryCycleResponse` omits the replay key, its
+   fingerprint, the acting API key and the reason. `EventResponse` (`id, projectId, eventType,
+   idempotencyKey, data, createdAt`) is the only response with event data: `payload::text` read
+   back with the application's mapper, exactly as `FanoutBodyCodec` builds the delivered `data`,
+   sent with `Cache-Control: no-store`. Absent values are omitted (`non_null`), so they are
+   optional, not nullable, in `docs/openapi.yaml`.
+6. **Validation.** `status` is one `DeliveryStatus` name, case-sensitive; `createdAfter` and
+   `createdBefore` are ISO-8601 instants between the years 1 and 9999 (`Instant.parse`, so no
+   epoch numbers), and `createdAfter` must be earlier; `limit` is 1 to 100
+   (`DeliveryQueryService.MAX_LIMIT`, pinned against the contract); UUIDs are converted by Spring
+   MVC (`400` naming the parameter). Every detail is a fixed sentence that does not echo the value.
+7. **Indexes (V25).** `idx_deliveries_project_created (project_id, created_at DESC, id DESC)` for
+   unfiltered and time-filtered pages, `idx_deliveries_endpoint_history (project_id, endpoint_id,
+   created_at DESC, id DESC)` for an endpoint's pages, and `idx_deliveries_event (project_id,
+   event_id, created_at DESC, id DESC)` for an event's pages; a status page already reads
+   `idx_deliveries_history` (V11) in order. Each matches its page's order, so the cursor's row
+   comparison is an index condition and a page reads `limit + 1` entries. The event index carries
+   `created_at, id` although the plan proposed `(project_id, event_id)`: with the narrow index,
+   PostgreSQL 18.7 planned an older event's custom-plan page as a walk of
+   `idx_deliveries_project_created` that read and discarded every newer delivery of the project
+   (7,500 in the plan gate; the cost grows with the event's age). The migration follows the V17 to V24 rules: one table, `SET LOCAL lock_timeout =
+   '5s'`, plain transactional build with `IF NOT EXISTS`, and the out-of-band `CREATE INDEX
+   CONCURRENTLY` procedure for a populated table in its header.
+8. **Metrics.** No new `hookrelay.*` meter: the six routes are measured by `http.server.requests`
+   under their templated `uri` values (`docs/observability.md`).
+9. **Retention.** History lives as long as its event: when the retention job runs (disabled by
+   default, ADR-021 retention addendum), it deletes an event with its deliveries, attempts and
+   cycles after `event-retention` (30 days by default), and every route above then answers `404`.
+   Deliveries of a deleted endpoint stay readable (ADR-019 keeps their history); replay refuses
+   them (ADR-020).
+
+**Alternatives rejected.** Offset pagination like `/v1/endpoints` (O(offset), and rows inserted
+between pages shift it, D-12). A `/v1/dead-letters` resource (a second contract for the same
+rows, D-12). Omitting `destinationUrl` (a customer correlating with what its receiver saw needs the
+URL the cycle targeted, X-18). Totals (O(n) per request). Read queries in `DeliveryStore` (its lock
+order and fencing change with the engine; a read-only repository isolates the public API and
+shares only the row mappers, moved to `DeliveryRowMappers`). Spring Data (AGENTS.md section 2).
+HMAC-signed cursors (a cursor carries no authority, so a key and its rotation would protect
+nothing). Unbound position-only cursors as the plan first specified (a cursor reused with other
+filters or by another project would silently return a page that belongs to no traversal; binding
+turns that misuse into a `400`). The narrow `(project_id, event_id)` event index (measured planner
+trap, decision 7).
+
+**Consequences and limits.**
+
+- A generic plan sees one estimated delivery per event and may read an event's page through V1's
+  unique `(event_id, endpoint_id)` index and sort it; the sort takes in at most that event's
+  deliveries (1,000 at most, the fan-out cap), which the plan gate asserts. Custom plans read the
+  page from `idx_deliveries_event` in order.
+- Plans depend on statistics, which autovacuum's `ANALYZE` keeps current. The plan gates run on
+  15,000 deliveries with `enable_seqscan = off`, for custom and generic plans as
+  `DeliveryClaimPlanIntegrationTest` does.
+- Write cost: three more index entries per delivery insert and per non-HOT update (most updates
+  are non-HOT already, because `idx_deliveries_history` indexes `status`). Not measured in this
+  step; the R5.4 fan-out and dispatch benchmarks should be re-run (recorded as a follow-up).
+- Not exposed: a per-attempt URL history (attempts record no URL), receiver response bodies (never
+  stored), replay audit rows and replay reasons, an event collection listing, and fan-out
+  rejections (`fanout_rejections` holds unverified ids for `UNKNOWN_IDENTITY`, so a tenant view
+  needs its own design).
+- Reads count against the project request quota (ADR-016); there is no separate read quota.
+- Other readers of the new indexes: the retention job's per-event probe (rule R2's young-replay
+  audit re-check) and its "no delivery references this endpoint" probe (rule R4) bind `project_id`
+  as well, so PostgreSQL now answers them from `idx_deliveries_event` and
+  `idx_deliveries_endpoint_history` with index-only scans instead of V1's `(event_id,
+  endpoint_id)` and V19's `idx_deliveries_endpoint`. The plan shape is unchanged (one probe per
+  row, nothing read whole). `RetentionPlanIntegrationTest` pinned the old index names; its two
+  assertions now accept either index and require every `deliveries` node to be an index probe on
+  the per-row equality, and the adapted gate passes on V24 and on V25.
+
+**Rollback.** Remove the controller mappings. V25 stays (forward-only); an older build only
+maintains the three indexes on writes. Should they ever have to go, add a migration with `DROP
+INDEX CONCURRENTLY IF EXISTS` for each; never edit V25.
+
+**Verification.** `DeliveryQueryRepositoryIntegrationTest` (PostgreSQL: 300 rows paged by 20 in
+exact `ORDER BY created_at DESC, id DESC` order; 50 rows sharing one `created_at`; every filter,
+`createdAfter` inclusive and `createdBefore` exclusive; another project's position and cursor;
+13 malformed or foreign cursors; attempts across two cycles; another project's delivery is not
+found; EXPLAIN gates for the endpoint, unfiltered, status and event pages, the attempt and cycle
+pages and the by-id lookups, with and without a cursor, custom and generic plans),
+`DeliveryApiHttpIntegrationTest` (the real filter chain on a
+random port: all six routes, dead-letter filter, paging, no excluded field or value in any
+body, `destinationUrl` equal to the endpoint URL, canonical event data with `Cache-Control:
+no-store`, `404` for another project's ids on every route, cursor reuse across projects, filters
+and resources refused with `400`, every `400` and `401` case), `KeysetCursorTest`,
+`DeliveryFilterTest`, `DeliveryQueryServiceTest`, `ApiExceptionHandlerTest`, `OpenApiContractTest`
+(the new controller and seven schemas, enum lists against `DeliveryStatus` and `AttemptOutcome`,
+`limit.maximum` against `DeliveryQueryService.MAX_LIMIT`, statuses per operation, no excluded
+property), `SchemaUpgradeIntegrationTest` (the V25 indexes on a fresh database, V24 to V25
+behind an open previous-build write, and V25 behind a write held beyond its lock timeout) and
+`RetentionPlanIntegrationTest` (the retention probes, see Consequences). Regression evidence for
+the step: before the controller existed, 39 of the 45 HTTP tests failed with `404 The requested
+resource does not exist` (the six `401` cases passed: the admission filter answers before
+routing); on V24, the eight endpoint and unfiltered plan gates and the two custom-plan event gates
+failed with a `Sort` over a bitmap heap scan; with the narrow event index the two custom-plan event
+gates failed with 7,500 rows read and discarded from `idx_deliveries_project_created`.

@@ -221,13 +221,20 @@ emitted twice and no consumer (R5.4's benchmarks, R6.3's alerts) sees a rename:
   the vocabulary, `other` for anything else, `none` for no code).
 - Never a tenant, project, organization, endpoint, event, delivery or attempt identifier, a URL, a
   host, an API key, an exception message or any customer-provided string (AGENTS.md 7.5 and 14).
-  Per-tenant views come from SQL and the read APIs (remediation step R7.1).
+  Per-tenant views come from SQL and the delivery read API (remediation step R7.1, ADR-023).
 - Backstops: `MetricsConfiguration` adds, for every catalogue meter, Micrometer's
   `maximumAllowableTags` filters that let at most 64 `error_code`, 32 `reason` and 8 `status_class`
   values through and deny the meter of any further value, logging one WARN per meter and key (never
   the value). The bounds apply per meter name: the `reason` vocabularies of all meters together
   exceed 32, each meter's own does not.
 - `http.server.requests` keeps Spring Boot's templated `uri` tag; it is not a `hookrelay.*` meter.
+- The delivery read API (remediation step R7.1, ADR-023) adds no `hookrelay.*` meter. Its six
+  `GET` routes are counted, timed and split by status by `http.server.requests` under their
+  templated `uri` values (`/v1/deliveries`, `/v1/deliveries/{deliveryId}`,
+  `/v1/deliveries/{deliveryId}/attempts`, `/v1/deliveries/{deliveryId}/cycles`,
+  `/v1/events/{eventId}`, `/v1/events/{eventId}/deliveries`), six of the at most 100 values, never
+  an id. A per-filter or per-cursor meter would add nothing an operator acts on, and the 400s for
+  invalid cursors are visible there as `status=400`.
 
 ### Error-code vocabulary
 
