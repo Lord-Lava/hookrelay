@@ -9,6 +9,7 @@ import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -344,7 +345,7 @@ class DeliveryApiHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
                         "{\"eventType\":\"order.created\",\"data\":" + data + "}"))
                 .build(),
             HttpResponse.BodyHandlers.ofString());
-    assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(202);
+    OpenApiContract.expect(accepted, 202);
     JsonNode acceptance = mapper.readTree(accepted.body());
     String eventId = acceptance.get("eventId").asString();
 
@@ -743,7 +744,7 @@ class DeliveryApiHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
                 .POST(HttpRequest.BodyPublishers.ofString("{\"reason\":\"" + reason + "\"}"))
                 .build(),
             HttpResponse.BodyHandlers.ofString());
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
   }
 
   private HttpResponse<String> get(Tenant tenant, String path) throws Exception {
@@ -762,7 +763,7 @@ class DeliveryApiHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   /** A 200 JSON body. */
   private JsonNode ok(HttpResponse<String> response) {
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+    OpenApiContract.expect(response, 200);
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(type -> assertThat(type).startsWith(JSON));
     return mapper.readTree(response.body());
@@ -776,7 +777,7 @@ class DeliveryApiHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   /** A problem document of {@code status} that leaks no class name, package or SQL. */
   private void assertProblem(HttpResponse<String> response, int status) {
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+    OpenApiContract.expect(response, status);
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(type -> assertThat(type).startsWith("application/problem+json"));
     JsonNode problem = mapper.readTree(response.body());

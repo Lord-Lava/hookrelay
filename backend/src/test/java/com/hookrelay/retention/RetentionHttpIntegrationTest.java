@@ -3,6 +3,7 @@ package com.hookrelay.retention;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -70,9 +71,9 @@ class RetentionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
     HttpResponse<String> first = postEvent(tenant, key);
     HttpResponse<String> repeat = postEvent(tenant, key);
     UUID original = eventId(first);
-    assertThat(first.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(first, 202);
     assertThat(first.headers().firstValue("Idempotent-Replayed")).hasValue("false");
-    assertThat(repeat.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(repeat, 202);
     assertThat(repeat.headers().firstValue("Idempotent-Replayed")).hasValue("true");
     assertThat(eventId(repeat)).isEqualTo(original);
 
@@ -85,7 +86,7 @@ class RetentionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
 
     // Then: the purge freed the key; the same request is a new event with a new outbox row
     assertThat(run.deletedFrom(RetentionTable.EVENTS)).isEqualTo(1);
-    assertThat(reused.statusCode()).as(reused.body()).isEqualTo(202);
+    OpenApiContract.expect(reused, 202);
     assertThat(reused.headers().firstValue("Idempotent-Replayed")).hasValue("false");
     UUID renewed = eventId(reused);
     assertThat(renewed).isNotEqualTo(original);

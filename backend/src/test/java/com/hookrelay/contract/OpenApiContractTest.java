@@ -58,6 +58,14 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  */
 class OpenApiContractTest {
   private static final String SERVICE_UNAVAILABLE_REF = "#/components/responses/ServiceUnavailable";
+  private static final String SIGNING_UNAVAILABLE_REF = "#/components/responses/SigningUnavailable";
+
+  /** The operations that need the signing key and document its 503 (remediation step R7.2). */
+  private static final Set<String> SIGNING_OPERATIONS =
+      Set.of(
+          "post /v1/endpoints",
+          "post /v1/endpoints/{endpointId}/rotate-secret",
+          "post /v1/deliveries/{deliveryId}/replay");
 
   private Map<?, ?> spec;
 
@@ -206,20 +214,27 @@ class OpenApiContractTest {
                 .forEach((verb, operation) -> {
                   operations.add(verb + " " + path);
                   Object unavailable = at(operation, "responses").get("503");
+                  String expected =
+                      SIGNING_OPERATIONS.contains(verb + " " + path)
+                          ? SIGNING_UNAVAILABLE_REF
+                          : SERVICE_UNAVAILABLE_REF;
                   if (!(unavailable instanceof Map<?, ?> response)
-                      || !SERVICE_UNAVAILABLE_REF.equals(response.get("$ref"))) {
+                      || !expected.equals(response.get("$ref"))) {
                     missing.add(verb + " " + path);
                   }
                 }));
 
     // When
     var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
+    var signingHeaders = at(spec, "components", "responses", "SigningUnavailable", "headers");
 
     // Then
     assertThat(operations).hasSize(19);
     assertThat(missing).isEmpty();
-    assertThat(at(headers, "Retry-After").get("required")).isEqualTo(true);
-    assertThat(at(headers, "Cache-Control").get("required")).isEqualTo(true);
+    for (var declared : List.of(headers, signingHeaders)) {
+      assertThat(at(declared, "Retry-After").get("required")).isEqualTo(true);
+      assertThat(at(declared, "Cache-Control").get("required")).isEqualTo(true);
+    }
     assertThat(
             at(
                 spec,
@@ -326,15 +341,16 @@ class OpenApiContractTest {
     // Given: the six read operations and the statuses each one answers
     Map<String, List<String>> statuses =
         Map.of(
-            "/v1/deliveries", List.of("200", "400", "401", "413", "429", "503"),
-            "/v1/deliveries/{deliveryId}", List.of("200", "400", "401", "404", "413", "429", "503"),
+            "/v1/deliveries", List.of("200", "400", "401", "413", "429", "500", "503"),
+            "/v1/deliveries/{deliveryId}",
+                List.of("200", "400", "401", "404", "413", "429", "500", "503"),
             "/v1/deliveries/{deliveryId}/attempts",
-                List.of("200", "400", "401", "404", "413", "429", "503"),
+                List.of("200", "400", "401", "404", "413", "429", "500", "503"),
             "/v1/deliveries/{deliveryId}/cycles",
-                List.of("200", "400", "401", "404", "413", "429", "503"),
-            "/v1/events/{eventId}", List.of("200", "400", "401", "404", "413", "429", "503"),
+                List.of("200", "400", "401", "404", "413", "429", "500", "503"),
+            "/v1/events/{eventId}", List.of("200", "400", "401", "404", "413", "429", "500", "503"),
             "/v1/events/{eventId}/deliveries",
-                List.of("200", "400", "401", "404", "413", "429", "503"));
+                List.of("200", "400", "401", "404", "413", "429", "500", "503"));
     var schemas = at(spec, "components", "schemas");
 
     // When / Then: each operation documents exactly those statuses

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.common.RequestIdFilter;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.http.RawHttpClient;
 import com.hookrelay.testsupport.http.RawHttpResponse;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -98,7 +99,7 @@ class RequestIdFilterIntegrationTest extends AbstractHookRelayIntegrationTest {
             new byte[0]);
 
     // Then
-    assertThat(response.status()).as(response.bodyAsString()).isEqualTo(200);
+    OpenApiContract.expect(response, "GET", "/v1/endpoints", 200);
     assertThat(response.header(RequestIdFilter.HEADER)).hasValue(requestId);
   }
 
@@ -128,7 +129,7 @@ class RequestIdFilterIntegrationTest extends AbstractHookRelayIntegrationTest {
             new byte[0]);
 
     // Then: the client's value is neither echoed nor kept; a fresh UUID replaces it
-    assertThat(response.status()).as(response.bodyAsString()).isEqualTo(200);
+    OpenApiContract.expect(response, "GET", "/v1/endpoints", 200);
     assertThat(response.header(RequestIdFilter.HEADER))
         .hasValueSatisfying(value -> assertThat(value).matches(UUID_PATTERN));
     assertThat(response.bodyAsString()).doesNotContain(requestId);
@@ -144,7 +145,8 @@ class RequestIdFilterIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse second = client.send("GET", "/v1/endpoints", Map.of(), new byte[0]);
 
     // Then: the authentication filter's 401 carries a generated identifier, a new one each time
-    assertThat(first.status()).isEqualTo(401);
+    OpenApiContract.expect(first, "GET", "/v1/endpoints", 401);
+    OpenApiContract.expect(second, "GET", "/v1/endpoints", 401);
     assertThat(first.header(RequestIdFilter.HEADER))
         .hasValueSatisfying(value -> assertThat(value).matches(UUID_PATTERN));
     assertThat(second.header(RequestIdFilter.HEADER)).isNotEqualTo(first.header("X-Request-Id"));
@@ -173,7 +175,7 @@ class RequestIdFilterIntegrationTest extends AbstractHookRelayIntegrationTest {
             body);
 
     // Then: the body cap's 413 carries the client's identifier
-    assertThat(response.status()).as(response.bodyAsString()).isEqualTo(413);
+    OpenApiContract.expect(response, "POST", "/v1/events", 413);
     assertThat(response.header(RequestIdFilter.HEADER)).hasValue("oversized-1");
   }
 }

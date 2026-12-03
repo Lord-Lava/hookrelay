@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.endpoint.application.EndpointService;
 import com.hookrelay.endpoint.application.EndpointSubscriptionService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.Tags;
 import com.hookrelay.testsupport.spring.AbstractDispatcherEnabledIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
@@ -451,7 +452,7 @@ class EndToEndDeliveryIntegrationTest extends AbstractDispatcherEnabledIntegrati
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build();
     HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-    assertThat(response.statusCode()).as("POST /v1/events status").isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     JsonNode json = mapper.readTree(response.body());
     assertThat(json.get("status").asString()).isEqualTo("ACCEPTED");
     return new AcceptedEvent(

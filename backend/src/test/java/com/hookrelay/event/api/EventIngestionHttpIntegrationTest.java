@@ -3,6 +3,7 @@ package com.hookrelay.event.api;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -79,7 +80,7 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> response = post("{\"rate\":" + literal + "}", null);
 
     // Then
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     UUID event = UUID.fromString(mapper.readTree(response.body()).get("eventId").asString());
     assertThat(
             jdbc.queryForObject(
@@ -101,10 +102,10 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> otherSpelling = post("{\"amount\":1.1}", key);
 
     // Then: a retry must resend the same numeric literal
-    assertThat(first.statusCode()).isEqualTo(202);
-    assertThat(sameSpelling.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(first, 202);
+    OpenApiContract.expect(sameSpelling, 202);
     assertThat(sameSpelling.headers().firstValue("Idempotent-Replayed")).hasValue("true");
-    assertThat(otherSpelling.statusCode()).isEqualTo(409);
+    OpenApiContract.expect(otherSpelling, 409);
   }
 
   // ==================== DELIVERABILITY TESTS ====================
@@ -124,6 +125,26 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
         .isEqualTo(
             "Event data would exceed the 270336-byte delivery body limit after canonical numeric"
                 + " expansion.");
+    assertNothingPersisted();
+  }
+
+  @Test
+  void
+      givenNumbersRenderedBeyondOneMebibyte_whenPostedOverHttp_thenReturns413ProblemAndNothingPersisted()
+          throws Exception {
+    // Given: 1,048 copies of 1e-999, about 7 KB of request and short in the delivered body, but
+    // 1,001 characters each in PostgreSQL's plain-notation rendering: 1,049,048 in total
+    String data = "{\"values\":[" + String.join(",", Collections.nCopies(1048, "1e-999")) + "]}";
+
+    // When
+    HttpResponse<String> response = post(data, null);
+
+    // Then
+    JsonNode problem = problem(response, 413);
+    assertThat(problem.get("detail").asString())
+        .isEqualTo(
+            "Event data numbers would expand beyond the 1048576-byte limit of their stored"
+                + " plain-notation rendering.");
     assertNothingPersisted();
   }
 
@@ -158,7 +179,7 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
   }
 
   private JsonNode problem(HttpResponse<String> response, int status) {
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+    OpenApiContract.expect(response, status);
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(value -> assertThat(value).startsWith("application/problem+json"));
     return mapper.readTree(response.body());

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.concurrency.Races;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
@@ -76,7 +77,7 @@ class EndpointSubscriptionCapIntegrationTest extends AbstractHookRelayIntegratio
     HttpResponse<String> existing = subscribe("cap.type-1");
 
     // Then: a problem naming only the limit, and no row
-    assertThat(overflow.statusCode()).as(overflow.body()).isEqualTo(409);
+    OpenApiContract.expect(overflow, 409);
     assertThat(overflow.headers().firstValue("Content-Type"))
         .hasValueSatisfying(type -> assertThat(type).startsWith("application/problem+json"));
     JsonNode problem = mapper.readTree(overflow.body());
@@ -86,7 +87,7 @@ class EndpointSubscriptionCapIntegrationTest extends AbstractHookRelayIntegratio
     assertThat(activeSubscriptions("cap.overflow")).isZero();
     assertThat(activeSubscriptions()).isEqualTo(CAP);
     // Then: an existing subscription is still returned idempotently at the limit
-    assertThat(existing.statusCode()).as(existing.body()).isEqualTo(200);
+    OpenApiContract.expect(existing, 200);
   }
 
   @Test
@@ -106,6 +107,7 @@ class EndpointSubscriptionCapIntegrationTest extends AbstractHookRelayIntegratio
         .filteredOn(response -> response.statusCode() == 409)
         .hasSize(3)
         .allSatisfy(response -> assertThat(response.body()).contains(CAP_DETAIL));
+    responses.forEach(response -> OpenApiContract.expect(response, response.statusCode()));
     assertThat(activeSubscriptions()).isEqualTo(CAP);
   }
 
@@ -120,8 +122,8 @@ class EndpointSubscriptionCapIntegrationTest extends AbstractHookRelayIntegratio
     HttpResponse<String> hundredAndFirst = subscribe("cap.hundred-and-first");
 
     // Then: the 100th active subscription is created, the next one is refused
-    assertThat(hundredth.statusCode()).as(hundredth.body()).isEqualTo(201);
-    assertThat(hundredAndFirst.statusCode()).isEqualTo(409);
+    OpenApiContract.expect(hundredth, 201);
+    OpenApiContract.expect(hundredAndFirst, 409);
     assertThat(activeSubscriptions()).isEqualTo(CAP);
   }
 

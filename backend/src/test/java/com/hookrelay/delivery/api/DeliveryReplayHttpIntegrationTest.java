@@ -10,6 +10,7 @@ import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -19,7 +20,6 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -95,7 +95,7 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> response = post(tenant, dead, KEY, null, null);
 
     // Then
-    assertThat(response.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(type -> assertThat(type).startsWith(JSON));
     JsonNode body = mapper.readTree(response.body());
@@ -135,7 +135,7 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
         post(tenant, dead, KEY, JSON, "{\"reason\":\"  ops-ticket-4711  \"}");
 
     // Then: stored trimmed
-    assertThat(response.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     assertThat(cycleReason(tenant, dead, 1)).isEqualTo("ops-ticket-4711");
   }
 
@@ -151,7 +151,7 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> response = post(tenant, dead, KEY, JSON, body);
 
     // Then
-    assertThat(response.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     assertThat(cycleReason(tenant, dead, 1)).isEqualTo(ReplayRequest.DEFAULT_REASON);
   }
 
@@ -168,7 +168,7 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
         post(tenant, dead, KEY, JSON, "{\"reason\":\"" + reason + "\"}");
 
     // Then
-    assertThat(response.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     assertThat(cycleReason(tenant, dead, 1)).isEqualTo(reason);
   }
 
@@ -182,7 +182,7 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> response = post(tenant, dead, "Az09._:-".repeat(16), null, null);
 
     // Then
-    assertThat(response.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
   }
 
   @Test
@@ -196,8 +196,8 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> repeat = post(tenant, dead, KEY, null, null);
 
     // Then: the same cycle and start time, flagged as not replayed by this request
-    assertThat(first.statusCode()).isEqualTo(202);
-    assertThat(repeat.statusCode()).isEqualTo(200);
+    OpenApiContract.expect(first, 202);
+    OpenApiContract.expect(repeat, 200);
     JsonNode firstBody = mapper.readTree(first.body());
     JsonNode repeatBody = mapper.readTree(repeat.body());
     assertThat(repeatBody.get("replayed").asBoolean()).isFalse();
@@ -222,7 +222,7 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> second = post(tenant, dead, KEY, JSON, "{\"reason\":\"ops-ticket-2\"}");
 
     // Then
-    assertThat(first.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(first, 202);
     assertProblem(second, 409);
     assertThat(detail(second))
         .isEqualTo(
@@ -311,7 +311,7 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
         post(tenant, dead, KEY, JSON, "{\"reason\":\" " + "a".repeat(158) + " \"}");
 
     // Then
-    assertThat(response.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     assertThat(cycleReason(tenant, dead, 1)).isEqualTo("a".repeat(158));
   }
 
@@ -495,17 +495,14 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     // Given: ten requests in the window (one replay and nine idempotent repeats, which count)
     Tenant tenant = seedTenant();
     UUID dead = deadLettered(tenant);
-    List<Integer> statuses = new ArrayList<>();
     for (int request = 0; request < 10; request++) {
-      statuses.add(post(tenant, dead, KEY, null, null).statusCode());
+      OpenApiContract.expect(post(tenant, dead, KEY, null, null), request == 0 ? 202 : 200);
     }
 
     // When
     HttpResponse<String> limited = post(tenant, dead, KEY, null, null);
 
     // Then
-    assertThat(statuses.getFirst()).isEqualTo(202);
-    assertThat(statuses.subList(1, 10)).containsOnly(200);
     assertProblem(limited, 429);
     assertThat(detail(limited)).isEqualTo("Project replay limit exceeded");
     assertThat(limited.headers().firstValue("Retry-After"))
@@ -622,7 +619,7 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
 
   /** A problem document of {@code status} that leaks no class name, package or SQL. */
   private void assertProblem(HttpResponse<String> response, int status) {
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+    OpenApiContract.expect(response, status);
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(type -> assertThat(type).startsWith("application/problem+json"));
     JsonNode problem = mapper.readTree(response.body());
