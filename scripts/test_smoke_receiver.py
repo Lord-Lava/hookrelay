@@ -179,39 +179,28 @@ class SmokeReceiverTest(unittest.TestCase):
     # ==================== GAME-DAY MODE TESTS ====================
 
     def test_given_slowdrip_route_when_posting_then_headers_first_and_body_after_the_wait(self):
-        # Given: CodeRabbit PR #35 M15; the body byte waits for the drip latch
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
-        result = {}
-        read_done = threading.Event()
+        # Given: CodeRabbit PR #35 M15; the body byte waits for the drip latch. Checking pre-release
+        # unavailability synchronously avoids thread-scheduling races; a timed-out SocketIO stream
+        # cannot be reused, so post-release delivery is checked on a second connection.
+        held = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
         try:
-            # When
-            connection.request('POST', '/hook/slowdrip', body=b'{}')
-            response = connection.getresponse()
-
-            def read_body():
-                try:
-                    result['body'] = response.read()
-                except BaseException as exc:  # pragma: no cover - surfaced in assertions below
-                    result['error'] = exc
-                finally:
-                    read_done.set()
-
-            reader = threading.Thread(target=read_body, daemon=True)
-            reader.start()
-            completed_before_release = read_done.wait(0.05)
-            self.drip_release.set()
-            reader.join(5)
+            held.request('POST', '/hook/slowdrip', body=b'{}')
+            held_response = held.getresponse()
+            held.sock.settimeout(0.05)
+            with self.assertRaises((socket.timeout, TimeoutError)):
+                held_response.read(1)
         finally:
             self.drip_release.set()
-            connection.close()
+            held.close()
 
-        # Then: status line arrived while body read remained pending until release, then b'.' followed
-        self.assertFalse(completed_before_release)
-        self.assertTrue(read_done.is_set())
-        self.assertNotIn('error', result)
-        self.assertEqual(200, response.status)
-        self.assertEqual('1', response.getheader('Content-Length'))
-        self.assertEqual(b'.', result.get('body'))
+        status, headers, body = self.post('/hook/slowdrip', body=b'{}')
+
+        # Then: headers arrived while body read timed out on the latch, and release delivered b'.'
+        self.assertEqual(200, held_response.status)
+        self.assertEqual('1', held_response.getheader('Content-Length'))
+        self.assertEqual(200, status)
+        self.assertEqual('1', headers['Content-Length'])
+        self.assertEqual(b'.', body)
 
     def test_given_hold_route_when_posting_then_no_status_line_within_client_timeout(self):
         # Given

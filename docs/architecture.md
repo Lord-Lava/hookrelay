@@ -3006,12 +3006,14 @@ The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `
    every late fan-out commit because a transaction that started before `createdAfter` (within
    `EventFanoutService`'s 10 s transaction timeout) commits after the previous read, and an older
    delivery that changed status after that read, for example one that became `DEAD_LETTERED`, is
-   outside the window too. A client that must see every status change or guarantee discovery of
-   every late fan-out commit re-reads the whole retained history from the first page (for example
-   `status=DEAD_LETTERED` without `createdAfter`, or an unfiltered scan; with the retention job
-   enabled that history spans at most 30 days), or re-reads each event or delivery it already knows
-   with `GET /v1/events/{eventId}/deliveries` or `GET /v1/deliveries/{deliveryId}`. The API has no
-   change feed and no `updatedAfter` filter.
+   outside the window too. No read path guarantees seeing every status change or discovering every
+   late fan-out commit: polling can miss intermediate transitions between reads, and a full re-read
+   from the first page (for example `status=DEAD_LETTERED` without `createdAfter`, or an unfiltered
+   scan; with the retention job enabled that history spans at most 30 days) or
+   `GET /v1/events/{eventId}/deliveries` is still a traversal with the same limit for concurrent
+   commits whose `created_at` precedes the scan cursor. Reading a known delivery with
+   `GET /v1/deliveries/{deliveryId}` returns its current status, without discovering unknown
+   deliveries. The API has no change feed and no `updatedAfter` filter.
    `GET /v1/events/{eventId}/deliveries` is the delivery list with the event as its filter: with
    the same `status` and no other filter, it and `GET /v1/deliveries?eventId=` build the same
    cursor scope (item 4), so their cursors are interchangeable (`DeliveryApiHttpIntegrationTest`

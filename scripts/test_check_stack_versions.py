@@ -367,6 +367,20 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertIn('Node.js: machine sources disagree', failures[0])
         self.assertIn('postman/newman/Dockerfile:1=24.12.0', failures[0])
 
+    def test_given_newman_build_stage_without_digest_when_compared_then_fails(self):
+        # Given: CodeRabbit PR #35; one stage omits the sha256 digest while another stage carries it
+        self.files['postman/newman/Dockerfile'] = (
+            'FROM node:26.13.0-alpine3.24 AS install\n'
+            f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n')
+        self.write()
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('postman/newman/Dockerfile: no Node.js version found', failures[0])
+
     def test_given_observability_doc_row_differs_when_compared_then_fails(self):
         # Given
         self.write({'docs/stack-versions.md': ('| Prometheus | v3.16.0 |', '| Prometheus | v3.15.1 |')})
