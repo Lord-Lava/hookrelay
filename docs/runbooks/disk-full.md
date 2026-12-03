@@ -43,12 +43,13 @@ SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED';
 2. Before retention is enabled on any instance with customer data, take a backup: retention
    deletes irreversibly, and application.yml and the README ("Data retention and broker bounds")
    require a backup before the job runs on customer data (the backup tooling is R8.5). The dump
-   is written to the shell's current directory, so run it from a disk that is not full and keep
-   the file off the database volume; it holds customer data and signing-secret ciphertexts, so
-   store it with the access controls of the database. Check that it is readable:
+   is written to the shell's current directory, so run it from a disk that is not full, in a
+   directory only the operator can access, and keep the file off the database volume; it holds
+   customer data and signing-secret ciphertexts, so create it with a restrictive `umask` (`077`, mode
+   `0600`) and store it with the access controls of the database. Check that it is readable:
 
    ```shell
-   docker compose exec -T postgres pg_dump -U hookrelay -d hookrelay -Fc > hookrelay-before-retention.dump
+   (umask 077 && docker compose exec -T postgres pg_dump -U hookrelay -d hookrelay -Fc > hookrelay-before-retention.dump)
    docker compose exec -T postgres pg_restore --list < hookrelay-before-retention.dump
    ```
 
