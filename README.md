@@ -204,23 +204,26 @@ the project comes from the key, never from the request (ADR-005).
 - `eventType`: lowercase, `[a-z0-9]+([._-][a-z0-9]+)*`, at most 128 characters. `data`: a JSON
   object, at most 256 KiB (262,144 UTF-8 bytes) serialized; the request body is capped at 264 KiB
   (270,336 bytes) while it is read. Either limit returns `413`.
-- The delivered body (`eventId`, `eventType`, `createdAt`, `data`) is limited to 270,336 bytes.
-  PostgreSQL renders numbers in plain notation (`1e300` becomes 301 digits), so ingestion builds
-  the body exactly as fan-out will and refuses an event whose body would exceed the limit with
-  `413`; nothing is stored. The numbers of one event may take at most 1 MiB in that rendering
-  (`413` beyond), and a number with more than 1,000 plain-notation digits is `400`.
 - Strings and object keys anywhere in `data` must not contain NUL (`\u0000`): `400`.
-- Numbers keep every digit end to end: floats are parsed as `BigDecimal`
-  (`spring.jackson.deserialization.use-big-decimal-for-floats`, R5.5), stored as `numeric` and
-  delivered from that value. The idempotency fingerprint is
-  `sha256(eventType + "\n" + canonicalData)` with keys sorted and each float as
-  `BigDecimal.toString()`, so `1.10` and `1.1`, or `1e2` and `100`, are different content.
 - `Idempotency-Key` (optional, 1 to 128 characters of `[A-Za-z0-9._:-]`) is scoped to the
   project and enforced by a database constraint. The same key and content returns the original
   event with `Idempotent-Replayed: true`; the same key with other content returns `409`. A key is
   honoured until the retention job deletes its event (at least 30 days; the job is off by
   default).
 - The event and its outbox row are written in one transaction; `202` means both are committed.
+
+#### Numbers in event data
+
+- The delivered body (`eventId`, `eventType`, `createdAt`, `data`) is limited to 270,336 bytes.
+  PostgreSQL renders numbers in plain notation (`1e300` becomes 301 digits), so ingestion builds
+  the body exactly as fan-out will and refuses an event whose body would exceed the limit with
+  `413`; nothing is stored. The numbers of one event may take at most 1 MiB in that rendering
+  (`413` beyond), and a number with more than 1,000 plain-notation digits is `400`.
+- Numbers keep every digit end to end: floats are parsed as `BigDecimal`
+  (`spring.jackson.deserialization.use-big-decimal-for-floats`, R5.5), stored as `numeric` and
+  delivered from that value. The idempotency fingerprint is
+  `sha256(eventType + "\n" + canonicalData)` with keys sorted and each float as
+  `BigDecimal.toString()`, so `1.10` and `1.1`, or `1e2` and `100`, are different content.
 
 ### Endpoints
 
@@ -575,8 +578,10 @@ Supply-chain checks (from `backend/`; `./gradlew securityAudit` runs both):
 `cyclonedxBom` writes the CycloneDX SBOM of the resolved dependencies. `dependencyCheckAnalyze`
 runs OWASP Dependency-Check over the application, test and build-plugin dependencies and fails at
 CVSS 7.0 or higher and on any scanner error, including advisory data it could not update
-(`failOnError`). `NVD_API_KEY` is optional and only improves the NVD rate limits; a scan that could
-not run is "not verified", never a clean result. CI runs it in the `dependencies` job with the key
+(`failOnError`). `dependencyCheckAnalyze` (and `securityAudit`) needs `NVD_API_KEY`: without it
+the plugin rejects the empty key and the task fails (audit L-12), so the SCA scan is "not
+verified", never a clean result
+([Dependency-Check needs `NVD_API_KEY`](docs/development/local-environment.md#dependency-check-needs-nvd_api_key)). CI runs it in the `dependencies` job with the key
 from the repository secrets, and the `build` job scans the image and the repository with Trivy
 (`scripts/scan-containers.sh`). Inspect
 dependency resolution with `./gradlew dependencies --configuration runtimeClasspath` and

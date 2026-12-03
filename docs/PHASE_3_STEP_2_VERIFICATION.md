@@ -17,7 +17,8 @@
 >
 > - Broker bounds: the `rabbitmqctl set_policy` examples below are not the deployed policies.
 >   Remediation step R5.2 bounds both queues by the policies in `config/rabbitmq/definitions.json`
->   (ADR-021 addendum; README "Data retention and broker bounds").
+>   (ADR-021 addendum; README [Outbox and broker](../README.md#outbox-and-broker) and
+>   [Retention](../README.md#retention)).
 > - Failure handling: a permanent rejection now also writes a durable `fanout_rejections` row
 >   before the reject, and only infrastructure failures pause the whole consumer; contention
 >   requeues the one message (R5.5, audit M-16 and M-18; ADR-013 amendment).

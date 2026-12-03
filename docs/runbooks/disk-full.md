@@ -41,7 +41,7 @@ SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED';
 1. Free space that is not product data first: old container images and build cache
    (`docker image prune`), rotated logs. Never delete files inside the PostgreSQL data directory.
 2. Before retention is enabled on any instance with customer data, take a backup: retention
-   deletes irreversibly, and application.yml and the README ("Data retention and broker bounds")
+   deletes irreversibly, and application.yml and the README ([Retention](../../README.md#retention))
    require a backup before the job runs on customer data (the backup tooling is R8.5). Keep your
    shell in the repository root so `docker compose` finds `docker-compose.yml`, and set
    `HOOKRELAY_BACKUP_DIR` to an operator-owned directory (`0700`) on a disk that is not full (off

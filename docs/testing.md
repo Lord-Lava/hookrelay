@@ -289,9 +289,19 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   imports, and inline fully-qualified `com.hookrelay` class names in code (AGENTS.md section 3.4,
   audit L-16; remediation step R7.4). Import the class and use its simple name. `import` and
   `package` lines, comments (Javadoc `{@link}` included), string literals and text blocks are
-  exempt, because a class name there is text, not code. A line that genuinely needs the
-  qualified name (two same-named classes from different packages) ends with
-  `// import-hygiene: allow`.
+  exempt, because a class name there is text, not code; code after the closing `"""` of a text
+  block is checked. A line that genuinely needs the qualified name (two same-named classes from
+  different packages) ends with `// import-hygiene: allow`.
+  The rule checks how classes are named, not which packages depend on which. The one known
+  package-direction exception is ruling X-09: `common.ApiExceptionHandler` imports the
+  exception types of `auth`, `delivery.application`, `endpoint.application`,
+  `event.application`, `security` and `security.ssrf`, although AGENTS.md section 6 forbids
+  `common` from depending on feature packages. R7.4 records it and does not move it (a runtime
+  change outside that step's scope). Disposition: a later step moves the handler into a
+  feature-neutral `api` package (or `config`) without changing a response, with
+  `ApiStatusContractIntegrationTest` and the controller tests as the regression guard, and then
+  adds a package-direction rule; until then the exception is accepted and owned by the
+  maintainer.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
   expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative
