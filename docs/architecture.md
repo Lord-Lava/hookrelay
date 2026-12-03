@@ -3182,20 +3182,22 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
    24.04 VM (Azure, maintainer decision 2026-12-03; the provider-specific setup is step R8.3a, the
    deployment unit stays provider-neutral). No Kubernetes, Helm or infrastructure-as-code tool.
 2. *Networks with fixed addressing.* `ingress` (bridge, Caddy only, the only published ports
-   80/tcp, 443/tcp, 443/udp), `edge` (internal: Caddy to the API on 8080 and the readiness probe on
-   9090), `data` (internal: PostgreSQL, RabbitMQ, backend) and `egress` (bridge, IPv6 off, backend
-   only: outbound webhooks). Fixed subnets, addresses and bridge names let the host policy key on
-   them. The management port, the database and the broker are never published.
+   80/tcp, 443/tcp, 443/udp, on IPv4 only), `edge` (internal: Caddy to the API on 8080 and the
+   readiness probe on 9090, see Deviations), `data` (internal: PostgreSQL, RabbitMQ, backend) and
+   `egress` (bridge, IPv6 off, backend only: outbound webhooks). Fixed subnets, addresses and bridge
+   names let the host policy key on them. The management port, the database and the broker are
+   never published.
 3. *Host nftables policy* (`deploy/egress/hookrelay-egress.nft`, loaded by a systemd unit before the
    network and before Docker; a Docker drop-in refuses to start Docker without it). From the egress
    bridge only TCP 443 to public addresses leaves; special-purpose IPv4 ranges (including
    169.254.169.254), the Azure platform address and all IPv6 are dropped and counted. On `data` the
    backend may open PostgreSQL and AMQP only; on `edge` Caddy may open 8080 and 9090 only; Caddy's
    own egress is TCP 80/443 to public addresses; host input admits SSH from an operator allowlist
-   and 80/443. SSRF is thereby enforced at two independent layers (ADR-026's connection-time checks
-   and the host), guarantee G13. Docker's embedded resolver queries the host's resolvers from the
-   host's namespace, so no DNS is forwarded from the containers (verified with Docker Engine
-   29.10.1); a Docker `dns` override must be named in the loader configuration.
+   and 80/443 after the edge admission (item 8). SSRF is thereby enforced at two independent
+   layers (ADR-026's connection-time checks and the host), guarantee G13. Docker's embedded
+   resolver queries the host's resolvers from the host's namespace, so no DNS is forwarded from the
+   containers (verified with Docker Engine 29.10.1); a Docker `dns` override must be named in the
+   loader configuration.
 4. *Least-privilege containers.* Every service: read-only root filesystem, no Linux capability,
    `no-new-privileges`, memory and process limits, bounded `json-file` logs, a non-root user (Caddy
    binds 80/443 through `net.ipv4.ip_unprivileged_port_start`; PostgreSQL and RabbitMQ start as their
@@ -3217,9 +3219,14 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
    profile trusts them), routing only to a ready instance, an access log without credentials, and no
    admin API. The CI smoke uses the same site snippet with Caddy's internal CA.
 8. *Edge per-IP rate limiting* (decision D-07): a WAF/CDN in front of the host is the default
-   (ruling X-19; the host then admits connections to Caddy only from its ranges), the Caddy
-   rate-limit module with an admission record the alternative. The provider is an open maintainer
-   decision; the beta takes no customer traffic before it is made.
+   (ruling X-19), the Caddy rate-limit module with an admission record the alternative. The
+   provider is an open maintainer decision; the beta takes no customer traffic before it is made.
+   With the default, `HOOKRELAY_EDGE_SOURCES_V4` names the provider's IPv4 ranges and only they may
+   open a connection to Caddy, on every path into it: the chain `edge_admission` is jumped to from
+   the forward chain (IPv4 clients that Docker's DNAT sends to Caddy) and from the input chain
+   (clients that Docker's host listener `docker-proxy` relays), and admits no IPv6 client. Caddy's
+   ports are also published on IPv4 only (`host_ip: 0.0.0.0`), so Docker opens no `[::]` listener.
+   `deploy/egress/verify-egress.sh` proves the admission with a client outside the ranges.
 9. *Staging receiver* (ruling X-20): `deploy/staging-receiver/`, a separate Compose project on its
    own host running `scripts/smoke-receiver.py` behind Caddy with a Let's Encrypt certificate for
    `receiver.staging.<domain>`. It is the standing public-DNS destination of the game day; the
@@ -3229,6 +3236,26 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
     `deploy/egress/verify-egress.sh` proves the host policy on the host at provisioning and in R9.2;
     `scripts/scan-deploy-images.sh` scans every deployed third-party image with the backend's Trivy
     threshold.
+
+**Deviations from the plan (for maintainer sign-off).**
+
+- *Caddy's readiness probe reaches the management port over `edge`.* The plan has `edge` carry
+  Caddy to `backend:8080` only, and its criterion 6 reads "liveness 200 only inside the
+  container". Caddy routes only to a ready instance and stops routing when a graceful shutdown
+  turns readiness to 503 (D-11), and the health endpoints exist only on port 9090 (ADR-022), so
+  Caddy (172.30.0.10) may also open 172.30.0.20:9090. What holds: 9090 has no host binding (live
+  smoke `live-liveness-unpublished`), the public listener answers 404 for `/actuator` and
+  `/actuator/*`, Caddy proxies requests to 8080 only, and on `edge` the host policy drops every
+  other source to 9090 and 8080 (`verify-egress.sh` probes from 172.30.0.99). Accepted risk: a
+  compromised Caddy could read health, Prometheus metrics and info, which hold no secret and only
+  bounded labels; it can already call the API. If this is not approved, Caddy drops `health_uri`
+  and `health_port` for passive health checks on 8080, and loses draining on readiness.
+- *Edge admission on both paths into Caddy, not on host input only.* The plan says the host input
+  chain accepts 443 only from the edge provider's ranges. IPv4 clients of a published port reach
+  Caddy through Docker's DNAT and the forward chain, never the input chain, while `docker-proxy`
+  relays others through the input chain. The first R8.3 version filtered the forward path only, and
+  the review reproduced an IPv6 client reaching the API through Docker's `[::]` listener; the
+  admission chain now guards both paths and Caddy publishes on IPv4 only (item 8).
 
 **Alternatives rejected.**
 
@@ -3251,6 +3278,9 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
   R8.6) carry the recovery.
 - IPv6-only webhook destinations are unreachable in the beta and fail as connection errors; the
   policy must be extended before IPv6 is enabled on the egress network.
+- The API is reachable over IPv4 only in the beta: Caddy publishes on `0.0.0.0` and the public name
+  has no AAAA record. Serving IPv6 later needs an IPv6 publish address and edge-admission ranges
+  for IPv6 together.
 - PostgreSQL and RabbitMQ traffic is plaintext on the internal network (accepted risk,
   `docs/configuration.md`); paid production uses managed services with `verify-full` and AMQPS.
 - A new service on `data` or `edge` (observability, the R8.5 backup sidecar) needs its own rule in
@@ -3274,8 +3304,12 @@ signing master key is deferred with ADR-025.
 third-party images of the beta deployment". Locally on 2026-12-04: the static and live checks passed,
 `nft -c` parsed the policy with Ubuntu 24.04's nftables 1.0.9, and `verify-egress.sh` met every
 expectation with the policy loaded in Docker Engine 29.10.1 running in Docker (the full topology
-running). Not yet run: `verify-egress.sh` on the beta host, the staging receiver with public DNS
-(both mandatory before the first beta deployment and in R9.2), and the image scans (CI only).
+running, edge admission on and off). On the same host, attached to a dual-stack network with the
+production port publishing, a client outside `HOOKRELAY_EDGE_SOURCES_V4` got no answer on 80 or 443
+over IPv4 or IPv6, an admitted IPv4 client got the API's 401, and without admission an IPv6 client
+was refused (no listener). Before the fix the same IPv6 client got the API's 401. Not yet run:
+`verify-egress.sh` on the beta host, the staging receiver with public DNS (both mandatory before the
+first beta deployment and in R9.2), and the image scans (CI only).
 
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 

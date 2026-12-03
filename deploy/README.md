@@ -32,14 +32,18 @@ host. See [What is verified](#what-is-verified) before the first deployment.
 
 | Network | Kind | Subnet, bridge | Members |
 |---|---|---|---|
-| `ingress` | bridge | `172.27.0.0/24`, `hr-ingress` | Caddy `.10`; the only published ports: 80/tcp, 443/tcp, 443/udp |
+| `ingress` | bridge | `172.27.0.0/24`, `hr-ingress` | Caddy `.10`; the only published ports: 80/tcp, 443/tcp, 443/udp, on IPv4 only |
 | `edge` | internal | `172.30.0.0/24`, `hr-edge` | Caddy `.10` to backend `.20`: API 8080, readiness on 9090 |
 | `data` | internal | `172.29.0.0/24`, `hr-data` | PostgreSQL `.10`, RabbitMQ `.11`, backend `.20` |
 | `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks |
 
-- Nothing but Caddy publishes a port. The backend's management port 9090 (health, Prometheus, info;
-  no authentication, ADR-022) is reachable only from Caddy over `edge` (readiness probe) and from
-  inside the backend container. PostgreSQL 5432 and RabbitMQ 5672/15672 are on `data` only.
+- Nothing but Caddy publishes a port, and Caddy publishes on IPv4 only (`host_ip: 0.0.0.0`):
+  otherwise Docker would also listen on `[::]` through `docker-proxy`, a path into Caddy that
+  bypasses Docker's DNAT. The backend's management port 9090 (health, Prometheus, info; no
+  authentication, ADR-022) has no host binding; on `edge` the host firewall lets only Caddy's
+  readiness probe open it (a deviation from the plan's "Caddy to backend:8080", recorded in
+  ADR-024 for sign-off), and inside the backend container the image's health check uses it.
+  PostgreSQL 5432 and RabbitMQ 5672/15672 are on `data` only.
 - Every container runs with a read-only root filesystem, no Linux capability, `no-new-privileges`,
   a memory and process limit, bounded `json-file` logs and a restart policy, as a non-root user:
   backend `10001` (the image), Caddy `10002` (binding 80/443 through the namespaced sysctl
@@ -73,10 +77,15 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 | `hr-data` | backend to PostgreSQL 5432 and AMQP 5672; replies | dropped: PostgreSQL and RabbitMQ open nothing; the backend reaches nothing else (15672 included) |
 | `hr-edge` | Caddy to backend 8080 and 9090; replies | dropped |
 | `hr-ingress` (Caddy) | replies; TCP 80 and 443 to public addresses (ACME) | dropped |
-| host input | loopback, replies, essential ICMP/ICMPv6, DHCP replies, SSH from `HOOKRELAY_SSH_ALLOW_V4/_V6`, 80 and 443 | dropped and counted |
+| new connections to Caddy, on the forward and on the input path (edge admission) | every client; with `HOOKRELAY_EDGE_SOURCES_V4` set, only those IPv4 ranges | dropped and counted (`edge_admission_denied`), every IPv6 client included |
+| host input | loopback, replies, essential ICMP/ICMPv6, DHCP replies, SSH from `HOOKRELAY_SSH_ALLOW_V4/_V6`, 80 and 443 after the edge admission | dropped and counted |
 
 - SSRF is enforced twice: the application validates and pins every destination (public address,
   HTTPS on 443, ADR-026), and the host drops anything else independently of the JVM (G13).
+- Clients reach Caddy on two paths: Docker's DNAT forwards IPv4 clients to `172.27.0.10` (the
+  forward chain), and Docker's host listener `docker-proxy` relays the rest (the input chain).
+  Both jump to the chain `edge_admission` before 80/443 is accepted, so the edge admission holds on
+  every path; with Caddy published on IPv4 only there is no IPv6 path at all.
 - Name resolution needs no forwarded DNS: Docker's embedded resolver queries the host's own
   resolvers from the host's namespace. Only a Docker `dns` override is queried from the container,
   and then its servers must be named in `HOOKRELAY_DNS_RESOLVERS_V4` (the loader refuses to start
@@ -101,7 +110,8 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
   Engine 29.9.3 and 29.10.1 and Compose 5.7 and 5.8. Record the installed versions in the deployment
   log. Membership of the `docker` group is equivalent to root.
 - `nftables` (Ubuntu 24.04 ships 1.0.9, which parses the policy), `python3`, `curl`, `flock`.
-- A public DNS name for the API (`HOOKRELAY_PUBLIC_HOST`) whose A record points at the host.
+- A public DNS name for the API (`HOOKRELAY_PUBLIC_HOST`) whose A record points at the host, and no
+  AAAA record: Caddy is published on IPv4 only.
 
 ## Provisioning order
 
@@ -176,8 +186,18 @@ Run everything as root. Firewall first, then secrets, deploy, verify the firewal
 - Observability (Prometheus, Alertmanager, Grafana of remediation step R6.3) is not part of the beta
   topology yet. When added, it attaches to an internal network, publishes no port, and needs a rule
   in `from_data` or `from_edge` for its scrape of 9090 and 15692.
-- Rollback: `HOOKRELAY_IMAGE=$(cat deploy/.last-good.previous) deploy/bin/deploy.sh` (never move a
-  tag; schema compatibility rules: `docs/runbooks/deploy-rollback-rollforward.md`).
+- Rollback (never move a tag; schema compatibility rules:
+  `docs/runbooks/deploy-rollback-rollforward.md`). `deploy.sh` records a release only when it
+  succeeds, and prints the exact command in both cases:
+  - **A deployment failed** (health check, broker policies or smoke): nothing was recorded, so
+    `deploy/.last-good` still names the release that was running before it; redeploy that one:
+    `HOOKRELAY_IMAGE=$(cat deploy/.last-good) deploy/bin/deploy.sh`.
+  - **Rolling back a deployment that succeeded**: `deploy/.last-good` is that deployment and
+    `deploy/.last-good.previous` the release before it:
+    `HOOKRELAY_IMAGE=$(cat deploy/.last-good.previous) deploy/bin/deploy.sh`.
+- `deploy.sh` runs Compose with a scrubbed environment, so a variable exported in the root shell
+  cannot replace a checked value of `.env.prod` (Compose prefers the shell over `--env-file`); it
+  refuses `DOCKER_HOST`, `DOCKER_CONTEXT` and `COMPOSE_*` settings.
 
 ## Edge rate limiting (decision D-07, ruling X-19)
 
@@ -186,9 +206,12 @@ ADR-016). The beta must not take customer traffic without one of:
 
 - **A (default, ruling X-19): a WAF/CDN in front of the host** with per-IP rate limits, and the host
   admitting 80/443 only from the provider's published ranges: in the cloud firewall, and in the host
-  policy by setting `HOOKRELAY_EDGE_SOURCES_V4` (the loader then admits new connections to Caddy
-  only from those ranges). Caddy's `trusted_proxies` then names the same ranges, so the logged
-  client address is the real one.
+  policy by setting `HOOKRELAY_EDGE_SOURCES_V4`. The loader then adds `jump edge_sources_only` to
+  the chain `edge_admission`, which both paths into Caddy pass (Docker's DNAT through the forward
+  chain, `docker-proxy` through the input chain): only those IPv4 ranges may open a connection, and
+  no IPv6 client may. `verify-egress.sh` proves it at runtime with a client outside the ranges.
+  Caddy's `trusted_proxies` then names the same ranges, so the logged client address is the real
+  one. The provider's origin connections must use IPv4 (Caddy has no IPv6 listener).
 - **B: Caddy built with `github.com/mholt/caddy-ratelimit`** through a pinned `xcaddy` build stage,
   with a dependency admission record (identity, maintenance, licence, advisories; R8.7 procedure)
   and an image of our own instead of the official one.
@@ -203,15 +226,20 @@ default; it is not configured, because the provider is not chosen.
 | `python3 scripts/verify-compose-prod.py` (14 static rules) | CI step and locally | passed |
 | `python3 scripts/verify-compose-prod.py --live --image <image>` (12 runtime assertions) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed |
 | `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed |
-| `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running | every expectation met; not yet on a beta host |
+| `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running, edge admission on and off | every expectation met; not yet on a beta host |
+| Edge admission against an outside client over IPv4 and IPv6 | locally, the same Docker-in-Docker host on a dual-stack network, production port publishing | a client outside `HOOKRELAY_EDGE_SOURCES_V4` gets no answer over IPv4 or IPv6; an admitted IPv4 client gets the API's 401 |
 | `bin/deploy.sh --check` positive and negative cases | locally in the same Docker-in-Docker host | as expected; a full `deploy.sh` run needs a published release and public DNS |
 | Staging receiver end to end with a publicly trusted certificate | staging host | not run (no staging host or DNS yet; mandatory in R9.2) |
 
 `verify-egress.sh` prints one line per expectation and ends with `verify-egress: every expectation
 met`: the metadata service, a private address, the data network, the platform address, port 80 and
 a direct DNS query are blocked (no answer), name resolution and `https://1.1.1.1/` work, the denial
-counters grow, and the backend reaches PostgreSQL and AMQP but not 15672. Run it at provisioning,
-after every firewall change and in the R9.2 game day.
+counters grow, and the backend reaches PostgreSQL and AMQP but not 15672. On `edge` an address
+other than Caddy's reaches neither 9090 nor 8080. Caddy's ports are bound on IPv4 only and nothing
+answers on `[::1]:80` or `:443`. With `HOOKRELAY_EDGE_SOURCES_V4` set, the admission chain is in
+place and a client outside the ranges (a container on Docker's default bridge, connecting to the
+host's IPv4 address) gets no answer on 443 or 80; without it the admission is reported as
+`[NOT CONFIGURED]`. Run it at provisioning, after every firewall change and in the R9.2 game day.
 
 ## Environments
 
