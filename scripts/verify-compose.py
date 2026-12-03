@@ -14,9 +14,12 @@ Modes:
               dispatcher. A separate receiver container (scripts/smoke-receiver.py) serves HTTPS on
               443 at receiver.smoke.test; the backend reaches it through its production SSRF and
               TLS rules unchanged:
-                - the Compose network uses a globally routable IPv4 block (default 11.111.0.0/24,
-                  --smoke-subnet), shadowed only inside this disposable bridge, so the address
-                  policy accepts the receiver's address at registration and at connection time;
+                - the Compose network uses a globally routable IPv4 block, shadowed only inside
+                  this disposable bridge, so the address policy accepts the receiver's address at
+                  registration and at connection time. Each run picks a /24 of 11.111.0.0/16 that
+                  no Docker network on the host overlaps (an earlier or concurrent run's network
+                  does not block it); --smoke-subnet sets the block and is refused when it
+                  overlaps an existing Docker network;
                 - an ephemeral CA (EC P-256, 1 day) signs a leaf for receiver.smoke.test only and
                   is trusted through the JVM's standard javax.net.ssl.trustStore properties
                   (JAVA_TOOL_OPTIONS of the backend service). No application property is set or
@@ -29,11 +32,13 @@ Modes:
               run the smoke and the comprehensive Postman collection with Newman: REF is a
               container image attached to the Compose network (CI builds postman/newman/Dockerfile);
               BIN is a locally installed Newman executable. JUnit XML goes to
-              backend/build/reports/newman/.
+              backend/build/reports/newman/. Both collections read delivery rows, so either
+              option implies --fanout; the dispatcher stays off unless --e2e is given.
 
 Each runtime assertion prints one [PASS] or [FAIL] line; the first failure stops the run and the
 remaining assertions are reported as NOT VERIFIED. Polling is bounded by monotonic deadlines with a
-250 ms interval; nothing sleeps unconditionally. Secrets are held in memory, in mode-0600 files of
+250 ms interval: no probe starts after its deadline, and each probe bounds its HTTP and docker
+calls by the remaining budget (at least 1 s); nothing sleeps unconditionally. Secrets are held in memory, in mode-0600 files of
 the temporary directory or in the disposable containers' environment, and are never printed.
 """
 import argparse
@@ -44,6 +49,7 @@ import hmac
 import ipaddress
 import json
 import os
+import random
 import secrets
 import shutil
 import subprocess
@@ -53,6 +59,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,13 +70,20 @@ NEWMAN_REPORTS = ROOT / 'backend' / 'build' / 'reports' / 'newman'
 # The receiver runs the standard library only; the image is pinned by tag and index digest
 # (docs/stack-versions.md, docs/dependency-review.md; scripts/check-stack-versions.py).
 RECEIVER_IMAGE = 'python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e'
-DEFAULT_SMOKE_SUBNET = '11.111.0.0/24'
+# Each --e2e run takes a free /24 of this globally routable block (see smoke_network).
+SMOKE_SUBNET_POOL = '11.111.0.0/16'
+SMOKE_SUBNET_PREFIX = 24
 RECEIVER_HOST = 'receiver.smoke.test'
 WRONG_HOST = 'wrong.smoke.test'
 RECEIVER_HOST_OFFSET = 10
 SIGNATURE_TOLERANCE_SECONDS = 300
 POLL_INTERVAL_SECONDS = 0.25
+HTTP_TIMEOUT_SECONDS = 10
+MIN_CALL_TIMEOUT_SECONDS = 1
 DELIVERY_DEADLINE_SECONDS = 60
+# The flaky delivery must be DELIVERED within 45 s of acceptance, measured on the server's
+# timestamps (event createdAt to delivery terminalAt); observing that result has its own polling
+# deadline, so a slow earlier assertion cannot fail this one.
 RETRY_DEADLINE_SECONDS = 45
 E2E_EVENT_TYPE = 'smoke.e2e'
 TERMINAL = ('DELIVERED', 'DEAD_LETTERED', 'CANCELLED')
@@ -160,27 +174,101 @@ def verify_webhook_signature(secret, headers, body, now=None,
 
 def poll_until(probe, timeout, interval=POLL_INTERVAL_SECONDS, clock=time.monotonic,
                sleep=time.sleep):
-    """Calls probe until it returns a truthy value, at most until timeout seconds have passed;
-    returns that value, or the last falsy one after the deadline. Sleeps only between probes."""
+    """Calls probe(remaining) until it returns a truthy value; returns that value, or the last
+    falsy one once timeout seconds have passed. The first probe always runs; no later probe starts
+    at or after the deadline. remaining is the budget left in seconds, which the probe passes to
+    its blocking calls (call_timeout). Sleeps only between probes, never past the deadline."""
     deadline = clock() + timeout
-    while True:
-        result = probe()
-        if result or clock() >= deadline:
+    result = probe(max(0.0, deadline - clock()))
+    while not result:
+        remaining = deadline - clock()
+        if remaining <= 0:
             return result
-        sleep(min(interval, max(0.0, deadline - clock())))
+        sleep(min(interval, remaining))
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return result
+        result = probe(remaining)
+    return result
+
+
+def call_timeout(remaining):
+    """The timeout of one blocking call made by a probe with remaining seconds of budget."""
+    return min(HTTP_TIMEOUT_SECONDS, max(MIN_CALL_TIMEOUT_SECONDS, remaining))
+
+
+def parse_instant(text):
+    """An ISO-8601 instant of the API (UTC, 'Z' or an offset, up to nanoseconds) as an aware
+    datetime; digits beyond microseconds are dropped."""
+    date_time, dot, rest = text.partition('.')
+    if dot:
+        digits = len(rest) - len(rest.lstrip('0123456789'))
+        if not 1 <= digits <= 9:
+            raise ValueError(f'not an ISO-8601 instant: {text!r}')
+        text = f'{date_time}.{rest[:min(digits, 6)]}{rest[digits:]}'
+    value = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    if value.tzinfo is None:
+        raise ValueError(f'instant without offset: {text!r}')
+    return value
+
+
+def parse_args(argv=None):
+    """Command-line options with their implications: --e2e and either Newman option imply
+    --fanout (both collections wait for delivery rows); only --e2e enables the dispatcher."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--image', default='hookrelay-review:local')
+    parser.add_argument('--fanout', action='store_true',
+                        help='Enable reviewed fan-out in this disposable deployment and verify durable delivery creation')
+    parser.add_argument('--e2e', action='store_true',
+                        help='Also enable the dispatcher and prove delivery to a TLS receiver container (implies --fanout)')
+    parser.add_argument('--smoke-subnet',
+                        help='Globally routable IPv4 block of /25 or larger for the disposable --e2e network '
+                             f'(default: a free /{SMOKE_SUBNET_PREFIX} of {SMOKE_SUBNET_POOL})')
+    newman = parser.add_mutually_exclusive_group()
+    newman.add_argument('--newman', help='Path to an externally installed Newman binary (implies --fanout)')
+    newman.add_argument('--newman-image', help='Newman container image run on the Compose network (implies --fanout)')
+    args = parser.parse_args(argv)
+    if args.e2e or args.newman or args.newman_image:
+        args.fanout = True
+    return args
 
 
 def smoke_network(subnet):
     """The IPAM block, the receiver's fixed address and the dynamic range of the other services.
-    The block must be globally routable: the backend's SSRF policy rejects private ranges, which
-    is exactly what this smoke must not relax."""
+    The block must be globally routable unicast: the backend's SSRF policy rejects private,
+    reserved and multicast ranges, which is exactly what this smoke must not relax. (Python's
+    is_global is true for most of 224.0.0.0/4, so multicast is refused explicitly.)"""
     network = ipaddress.ip_network(subnet, strict=True)
-    if network.version != 4 or not network.is_global or network.prefixlen > 25:
-        raise ValueError('--smoke-subnet must be a globally routable IPv4 block of /25 or larger')
+    if (network.version != 4 or not network.is_global or network.is_multicast
+            or network.prefixlen > 25):
+        raise ValueError('--smoke-subnet must be a globally routable unicast IPv4 block of /25 or larger')
     lower, upper = network.subnets(prefixlen_diff=1)
     receiver = network.network_address + RECEIVER_HOST_OFFSET
-    assert receiver in lower
+    assert receiver in lower and receiver.is_global and not receiver.is_multicast
     return str(network), str(receiver), str(upper)
+
+
+def choose_smoke_subnet(requested, existing, rng=None):
+    """The block of this run's --e2e network. existing maps each Docker network's name to its IPv4
+    subnets. A requested block is validated and refused when it overlaps one of them; otherwise a
+    random /24 of SMOKE_SUBNET_POOL that overlaps none is taken, so an active run or a network left
+    by a killed run does not block the next one."""
+    taken = [(name, subnet) for name, subnets in existing.items() for subnet in subnets]
+    if requested is not None:
+        smoke_network(requested)
+        network = ipaddress.ip_network(requested)
+        clash = next(((name, subnet) for name, subnet in taken if network.overlaps(subnet)), None)
+        if clash:
+            raise ValueError(f'--smoke-subnet {network} overlaps Docker network {clash[0]} ({clash[1]}); '
+                             'choose another block or remove that network')
+        return str(network)
+    candidates = list(ipaddress.ip_network(SMOKE_SUBNET_POOL).subnets(new_prefix=SMOKE_SUBNET_PREFIX))
+    (rng or random.SystemRandom()).shuffle(candidates)
+    free = next((c for c in candidates if not any(c.overlaps(subnet) for _, subnet in taken)), None)
+    if free is None:
+        raise ValueError(f'every /{SMOKE_SUBNET_PREFIX} of {SMOKE_SUBNET_POOL} overlaps a Docker network; '
+                         'remove stale hookrelay-verify-* networks or pass --smoke-subnet')
+    return str(free)
 
 
 def build_compose(image, password, environment, e2e=None):
@@ -334,7 +422,7 @@ class Smoke:
     def run(self, *arguments, **kwargs):
         return subprocess.run(self.command + list(arguments), check=True, text=True, **kwargs)
 
-    def fetch(self, method, url, key=None, body=None, headers=None):
+    def fetch(self, method, url, key=None, body=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
         sent = {'Content-Type': 'application/json'}
         if key:
             sent['X-Api-Key'] = key
@@ -342,14 +430,14 @@ class Smoke:
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(url, data=data, headers=sent, method=method)
         try:
-            response = urllib.request.urlopen(request, timeout=10)
+            response = urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:
             return response.status, response.headers, response.read()
 
-    def request(self, method, path, key=None, body=None, headers=None):
-        status, response_headers, payload = self.fetch(method, self.base + path, key, body, headers)
+    def request(self, method, path, key=None, body=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        status, response_headers, payload = self.fetch(method, self.base + path, key, body, headers, timeout)
         return status, response_headers, json.loads(payload) if payload else None
 
     def scrape(self):
@@ -358,10 +446,33 @@ class Smoke:
         return payload.decode()
 
 
+def docker_network_subnets():
+    """Every Docker network's IPv4 subnets by name (the --e2e network must overlap none)."""
+    names = subprocess.run(['docker', 'network', 'ls', '--format', '{{.Name}}'], check=True, text=True,
+                           capture_output=True, timeout=30).stdout.split()
+    if not names:
+        return {}
+    lines = subprocess.run(['docker', 'network', 'inspect', '--format',
+                            '{{.Name}}{{range .IPAM.Config}} {{.Subnet}}{{end}}'] + names,
+                           check=True, text=True, capture_output=True, timeout=30).stdout.splitlines()
+    existing = {}
+    for line in lines:
+        name, *subnets = line.split()
+        for subnet in subnets:
+            try:
+                network = ipaddress.ip_network(subnet, strict=False)
+            except ValueError:
+                continue
+            if network.version == 4:
+                existing.setdefault(name, []).append(network)
+    return existing
+
+
 def wait_for_readiness(smoke):
-    def ready():
+    def ready(remaining):
         try:
-            return smoke.fetch('GET', smoke.management + '/actuator/health/readiness')[0] == 200
+            return smoke.fetch('GET', smoke.management + '/actuator/health/readiness',
+                               timeout=call_timeout(remaining))[0] == 200
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             return False
     if not poll_until(ready, 90, interval=0.5):
@@ -383,8 +494,10 @@ def receiver_requests(log_dir, path=None, webhook_id=None):
     return entries
 
 
-def run_e2e(smoke, report, key_a, key_b, log_dir):
-    """The R7.3 flow (spec section D.4) through the public API and the receiver log."""
+def run_e2e(smoke, report, key_a, key_b, log_dir, secret_sink):
+    """The R7.3 flow (spec section D.4) through the public API and the receiver log. Each signing
+    secret is appended to secret_sink as soon as it is returned, so a later failure still redacts
+    it from the printed backend log."""
     endpoints, secrets_by_name = {}, {}
     for name, url in (('ok', f'https://{RECEIVER_HOST}/hook/ok'),
                       ('gone', f'https://{RECEIVER_HOST}/hook/gone'),
@@ -396,6 +509,7 @@ def run_e2e(smoke, report, key_a, key_b, log_dir):
             raise RuntimeError(f'endpoint {name} not created: HTTP {status}')
         endpoints[name] = created['id']
         secrets_by_name[name] = created['signingSecret']
+        secret_sink.append(created['signingSecret'])
         status = smoke.request('PUT', f'/v1/endpoints/{created["id"]}/subscriptions/{E2E_EVENT_TYPE}',
                                key_a)[0]
         if status not in (200, 201):
@@ -408,14 +522,15 @@ def run_e2e(smoke, report, key_a, key_b, log_dir):
         raise RuntimeError(f'e2e event not accepted: HTTP {status}')
     event_id = accepted['eventId']
 
-    def deliveries():
-        status, _, page = smoke.request('GET', f'/v1/events/{event_id}/deliveries?limit=10', key_a)
+    def deliveries(timeout=HTTP_TIMEOUT_SECONDS):
+        status, _, page = smoke.request('GET', f'/v1/events/{event_id}/deliveries?limit=10', key_a,
+                                        timeout=timeout)
         assert status == 200, status
         return {item['endpointId']: item for item in page['deliveries']}
 
     def delivery(name, predicate=lambda item: item['status'] in TERMINAL, timeout=DELIVERY_DEADLINE_SECONDS):
-        def probe():
-            item = deliveries().get(endpoints[name])
+        def probe(remaining):
+            item = deliveries(call_timeout(remaining)).get(endpoints[name])
             return item if item and predicate(item) else None
         return poll_until(probe, timeout)
 
@@ -498,20 +613,30 @@ def run_e2e(smoke, report, key_a, key_b, log_dir):
                  f'same key and reason HTTP {repeat_status} (replayed false, same cycle and replayedAt); '
                  f'same key, other reason HTTP {conflict_status}; still {len(after)} cycles')
 
-    # FLAKY: 503 then 200 for the same webhook-id, within 45 s of acceptance (first step 10 s +-50 %).
-    flaky = delivery('flaky', lambda item: item['status'] in TERMINAL,
-                     timeout=max(0.0, RETRY_DEADLINE_SECONDS - (time.monotonic() - accepted_at)))
-    elapsed = time.monotonic() - accepted_at
+    # FLAKY: 503 then 200 for the same webhook-id, DELIVERED within 45 s of acceptance (first step
+    # 10 s +-50 %). The 45 s are measured from the event's createdAt to the delivery's terminalAt,
+    # both server timestamps, not to the moment this verifier reads the result: the earlier replay
+    # assertions may take longer than that. Observing the result has its own polling deadline.
+    flaky = delivery('flaky')
+    status, _, event = smoke.request('GET', f'/v1/events/{event_id}', key_a)
+    if status != 200:
+        raise RuntimeError(f'e2e event not readable: HTTP {status}')
+    completed = None
+    if flaky is not None and flaky.get('terminalAt'):
+        completed = (parse_instant(flaky['terminalAt']) - parse_instant(event['createdAt'])).total_seconds()
+    completed_text = 'not set' if completed is None else f'{completed:.1f} s'
     flaky_attempts = history(flaky['id'], 'attempts') if flaky else []
     flaky_requests = receiver_requests(log_dir, '/hook/flaky', flaky['id']) if flaky else []
     report.check('e2e-retry',
-                 flaky is not None and flaky['status'] == 'DELIVERED' and elapsed <= RETRY_DEADLINE_SECONDS
+                 flaky is not None and flaky['status'] == 'DELIVERED'
+                 and completed is not None and 0 <= completed <= RETRY_DEADLINE_SECONDS
                  and [(a['outcome'], a.get('httpStatus'), a.get('errorCode')) for a in flaky_attempts]
                  == [('RETRYABLE_FAILURE', 503, 'HTTP_5XX'), ('SUCCEEDED', 200, None)]
                  and len(flaky_requests) == 2 and flaky_requests[0]['body'] == flaky_requests[1]['body']
                  and all(verify_webhook_signature(secrets_by_name['flaky'], r['headers'], r['body'])
                          for r in flaky_requests),
-                 f'FLAKY {flaky and flaky["status"]} after {elapsed:.1f} s with attempts '
+                 f'FLAKY {flaky and flaky["status"]}, terminalAt {completed_text} after the event '
+                 f'createdAt (limit {RETRY_DEADLINE_SECONDS} s), attempts '
                  f'{[(a["outcome"], a.get("httpStatus")) for a in flaky_attempts]}; both requests '
                  f'signed afresh and verified, same webhook-id and body')
 
@@ -537,7 +662,6 @@ def run_e2e(smoke, report, key_a, key_b, log_dir):
     for endpoint_id in endpoints.values():
         if smoke.request('DELETE', f'/v1/endpoints/{endpoint_id}', key_a)[0] != 204:
             raise RuntimeError('e2e endpoint cleanup failed')
-    return list(secrets_by_name.values())
 
 
 def assert_management_not_exposed(smoke, report, key_a, compose_ports):
@@ -603,21 +727,15 @@ def run_newman(report, compose_name, args, environment, temp):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--image', default='hookrelay-review:local')
-    parser.add_argument('--fanout', action='store_true',
-                        help='Enable reviewed fan-out in this disposable deployment and verify durable delivery creation')
-    parser.add_argument('--e2e', action='store_true',
-                        help='Also enable the dispatcher and prove delivery to a TLS receiver container (implies --fanout)')
-    parser.add_argument('--smoke-subnet', default=DEFAULT_SMOKE_SUBNET,
-                        help='Globally routable IPv4 block of the disposable --e2e network (default %(default)s)')
-    newman = parser.add_mutually_exclusive_group()
-    newman.add_argument('--newman', help='Path to an externally installed Newman binary')
-    newman.add_argument('--newman-image', help='Newman container image run on the Compose network')
-    args = parser.parse_args(argv)
+    args = parse_args(argv)
+    subnet = None
     if args.e2e:
-        args.fanout = True
-    subnet = smoke_network(args.smoke_subnet) if args.e2e else None
+        try:
+            subnet = smoke_network(choose_smoke_subnet(args.smoke_subnet, docker_network_subnets()))
+        except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            print(f'[FAIL] smoke-subnet: {error}', file=sys.stderr, flush=True)
+            return 2
+        print(f'Compose e2e network: {subnet[0]} (receiver {subnet[1]}).', flush=True)
     key_a = 'hr_live_verifyaa_' + secrets.token_hex(24)
     key_b = 'hr_live_verifybb_' + secrets.token_hex(24)
     password = secrets.token_hex(24)
@@ -717,8 +835,9 @@ VALUES ('{uuid.uuid4()}','{project_b}','Verification B','verifybb','{hashlib.sha
             event_id = str(uuid.UUID(accepted['eventId']))
             endpoint_id = str(uuid.UUID(endpoint['id']))
             if args.e2e:
-                def check_delivery():
-                    page = smoke.request('GET', f'/v1/events/{event_id}/deliveries', key_a)[2]
+                def check_delivery(remaining):
+                    page = smoke.request('GET', f'/v1/events/{event_id}/deliveries', key_a,
+                                         timeout=call_timeout(remaining))[2]
                     return next((d for d in page['deliveries'] if d['endpointId'] == endpoint_id
                                  and d['status'] in TERMINAL), None)
                 delivered = poll_until(check_delivery, DELIVERY_DEADLINE_SECONDS)
@@ -734,15 +853,19 @@ VALUES ('{uuid.uuid4()}','{project_b}','Verification B','verifybb','{hashlib.sha
 JOIN deliveries d ON d.project_id=f.project_id AND d.event_id=f.event_id
 WHERE f.project_id='{project_a}' AND f.event_id='{event_id}'
 AND d.endpoint_id='{endpoint_id}' AND f.recipient_count=1 AND d.status='PENDING';"""
-                def pending():
-                    result = smoke.run('exec', '-T', 'postgres', 'psql', '-U', 'hookrelay', '-d', 'hookrelay',
-                                       '-At', '-v', 'ON_ERROR_STOP=1', input=query, capture_output=True)
+                def pending(remaining):
+                    try:
+                        result = smoke.run('exec', '-T', 'postgres', 'psql', '-U', 'hookrelay', '-d', 'hookrelay',
+                                           '-At', '-v', 'ON_ERROR_STOP=1', input=query, capture_output=True,
+                                           timeout=call_timeout(remaining))
+                    except subprocess.TimeoutExpired:
+                        return False
                     return result.stdout.strip() == '1'
                 if not poll_until(pending, 30, interval=0.2):
                     raise RuntimeError('Committed fan-out deadline exceeded')
                 print('Compose fan-out smoke: accepted event -> outbox -> RabbitMQ -> committed pending delivery passed.', flush=True)
             if args.e2e:
-                endpoint_secrets.extend(run_e2e(smoke, report, key_a, key_b, log_dir))
+                run_e2e(smoke, report, key_a, key_b, log_dir, endpoint_secrets)
             assert_management_not_exposed(smoke, report, key_a, management_port)
             exposition = smoke.scrape()
             expected = ['hookrelay_events_ingested_total{', 'hookrelay_auth_requests_total{',
@@ -830,9 +953,14 @@ def apply_and_assert_queue_policies(run):
     expected = {'hookrelay.events.ingested.v1': 'hookrelay-events',
                 'hookrelay.events.ingested.dlq': 'hookrelay-dlq'}
 
-    def effective():
-        queues = json.loads(run('exec', '-T', 'rabbitmq', 'rabbitmqctl', '-q', 'list_queues', '-p', '/',
-                                'name', 'policy', '--formatter', 'json', capture_output=True).stdout)
+    def effective(remaining):
+        try:
+            listed_queues = run('exec', '-T', 'rabbitmq', 'rabbitmqctl', '-q', 'list_queues', '-p', '/',
+                                'name', 'policy', '--formatter', 'json', capture_output=True,
+                                timeout=call_timeout(remaining)).stdout
+        except subprocess.TimeoutExpired:
+            return False
+        queues = json.loads(listed_queues)
         policies_by_queue = {q['name']: q.get('policy') for q in queues}
         return all(policies_by_queue.get(queue) == name for queue, name in expected.items())
     if not poll_until(effective, 30, interval=0.5):

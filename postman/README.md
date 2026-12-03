@@ -40,8 +40,9 @@ the disposable containers' environment, and are removed on exit. It does not acc
 development Compose project.
 
 The disposable stack raises the project request quota (`PROJECT_REQUESTS_PER_WINDOW`) because the
-capacity test creates and deletes 1,000 endpoints in a few seconds; the quota itself is proven by
-the backend's HTTP tests.
+capacity test of each collection creates and deletes 1,000 endpoints in a few seconds; the quota
+itself is proven by the backend's HTTP tests. Either Newman option implies `--fanout`, because both
+collections wait for delivery rows; only `--e2e` enables the dispatcher.
 
 ### Receiver and network of the end-to-end smoke
 
@@ -51,11 +52,13 @@ request of a `webhook-id` and 200 afterwards, plus the game-day modes `/hook/htt
 TLS-terminating proxy (remediation step R8.3). It records every request and never verifies
 signatures; `verify-compose.py` verifies them itself.
 
-No application property is relaxed. The Compose network uses a globally routable IPv4 block,
-`11.111.0.0/24` by default (`--smoke-subnet` overrides it if it collides with a network on the
-runner), so the backend's SSRF policy accepts the receiver's address (`11.111.0.10`) at
-registration and at connection time. The block is shadowed only inside the disposable bridge;
-traffic to it never leaves the host. An ephemeral CA signs a one-day certificate for
+No application property is relaxed. The Compose network uses a globally routable unicast IPv4
+block, so the backend's SSRF policy accepts the receiver's address (the block's `.10`) at
+registration and at connection time. Each run takes a random `/24` of `11.111.0.0/16` that no
+Docker network on the host overlaps, so a concurrent run or a network left by a killed run does not
+stop the next one; `--smoke-subnet` sets the block explicitly and is refused, naming the network,
+when it overlaps one. The block is shadowed only inside the disposable bridge; traffic to it never
+leaves the host. An ephemeral CA signs a one-day certificate for
 `receiver.smoke.test` only, and the backend trusts it through the JVM's standard
 `javax.net.ssl.trustStore` properties. `wrong.smoke.test` resolves to the same receiver but is not
 in the certificate, so its delivery must dead-letter with `TLS_FAILURE`.

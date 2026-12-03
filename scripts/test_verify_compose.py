@@ -6,8 +6,11 @@ verifier and the signer must agree on the same inputs. No Docker.
 """
 import importlib.util
 import io
+import ipaddress
 import json
+import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('verify_compose', Path(__file__).with_name('verify-compose.py'))
@@ -201,20 +204,104 @@ class ComposeModelTest(unittest.TestCase):
 
     # ==================== NETWORK TESTS ====================
 
-    def test_given_default_subnet_when_planning_smoke_network_then_receiver_outside_dynamic_range(self):
+    def test_given_pool_subnet_when_planning_smoke_network_then_receiver_outside_dynamic_range(self):
         # When
-        network, receiver, ip_range = verify_compose.smoke_network(verify_compose.DEFAULT_SMOKE_SUBNET)
+        network, receiver, ip_range = verify_compose.smoke_network('11.111.0.0/24')
 
         # Then
         self.assertEqual(('11.111.0.0/24', '11.111.0.10', '11.111.0.128/25'), (network, receiver, ip_range))
 
-    def test_given_private_reserved_or_small_subnet_when_planning_smoke_network_then_refused(self):
+    def test_given_private_reserved_multicast_or_small_subnet_when_planning_smoke_network_then_refused(self):
+        # 224.0.0.0/24 and 239.1.0.0/24 are multicast, which Python reports as is_global and the
+        # backend's SSRF policy rejects (CodeRabbit PR #35 M18).
         for subnet in ('10.0.0.0/24', '192.168.10.0/24', '100.64.0.0/24', '198.18.0.0/24',
+                       '224.0.0.0/24', '239.1.0.0/24', '240.0.0.0/24',
                        '11.111.0.0/26', '2001:db8::/64', '11.111.0.1/24'):
             with self.subTest(subnet):
                 # When & Then
                 with self.assertRaises(ValueError):
                     verify_compose.smoke_network(subnet)
+
+    # ==================== SUBNET SELECTION TESTS ====================
+
+    def test_given_no_request_when_choosing_subnet_then_first_free_pool_block_taken(self):
+        # Given: an earlier run's network holds 11.111.0.0/24; an unordered shuffle keeps pool order
+        existing = {'hookrelay-verify-1a2b3c4d_smoke': [ipaddress.ip_network('11.111.0.0/24')],
+                    'bridge': [ipaddress.ip_network('172.17.0.0/16')]}
+
+        # When
+        subnet = verify_compose.choose_smoke_subnet(None, existing, rng=NoShuffle())
+
+        # Then
+        self.assertEqual('11.111.1.0/24', subnet)
+        self.assertEqual('11.111.1.10', verify_compose.smoke_network(subnet)[1])
+
+    def test_given_random_choice_when_choosing_subnet_then_pool_block_that_overlaps_nothing(self):
+        # Given
+        existing = {'other': [ipaddress.ip_network('11.111.0.0/17')]}
+
+        # When
+        subnet = ipaddress.ip_network(verify_compose.choose_smoke_subnet(None, existing))
+
+        # Then
+        self.assertTrue(subnet.subnet_of(ipaddress.ip_network(verify_compose.SMOKE_SUBNET_POOL)))
+        self.assertFalse(subnet.overlaps(ipaddress.ip_network('11.111.0.0/17')))
+        self.assertEqual(24, subnet.prefixlen)
+
+    def test_given_whole_pool_taken_when_choosing_subnet_then_refused_with_hint(self):
+        # Given
+        existing = {'wide': [ipaddress.ip_network('11.0.0.0/8')]}
+
+        # When & Then
+        with self.assertRaisesRegex(ValueError, 'remove stale hookrelay-verify-'):
+            verify_compose.choose_smoke_subnet(None, existing, rng=NoShuffle())
+
+    def test_given_requested_subnet_when_choosing_then_kept_or_refused_on_overlap(self):
+        existing = {'hookrelay-verify-1a2b3c4d_smoke': [ipaddress.ip_network('11.111.0.0/24')]}
+        cases = [('free', '11.112.0.0/24', '11.112.0.0/24'), ('overlapping', '11.111.0.0/23', None),
+                 ('multicast', '224.0.0.0/24', None)]
+        for label, requested, expected in cases:
+            with self.subTest(label):
+                if expected is None:
+                    # When & Then
+                    with self.assertRaises(ValueError):
+                        verify_compose.choose_smoke_subnet(requested, existing)
+                else:
+                    # When
+                    subnet = verify_compose.choose_smoke_subnet(requested, existing)
+
+                    # Then
+                    self.assertEqual(expected, subnet)
+
+    def test_given_overlap_when_choosing_requested_subnet_then_message_names_the_network(self):
+        # Given
+        existing = {'hookrelay-verify-1a2b3c4d_smoke': [ipaddress.ip_network('11.111.0.0/24')]}
+
+        # When & Then
+        with self.assertRaisesRegex(ValueError, r'overlaps Docker network hookrelay-verify-1a2b3c4d_smoke \(11\.111\.0\.0/24\)'):
+            verify_compose.choose_smoke_subnet('11.111.0.0/24', existing)
+
+
+class FakeClock:
+    """A monotonic clock that only sleeping (or a test's probe) advances."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class NoShuffle:
+    """An rng whose shuffle keeps the candidate order, so the first free block is chosen."""
+
+    def shuffle(self, items):
+        pass
 
 
 class RuntimeHelpersTest(unittest.TestCase):
@@ -223,31 +310,115 @@ class RuntimeHelpersTest(unittest.TestCase):
 
     def test_given_probe_ready_on_third_call_when_polling_then_returns_value_after_two_intervals(self):
         # Given
-        clock = [0.0]
-        sleeps = []
+        clock = FakeClock()
         results = iter([None, [], {'status': 'DELIVERED'}])
 
         # When
-        value = verify_compose.poll_until(lambda: next(results), 10, clock=lambda: clock[0],
-                                          sleep=lambda seconds: (sleeps.append(seconds), clock.__setitem__(0, clock[0] + seconds)))
+        value = verify_compose.poll_until(lambda remaining: next(results), 10, clock=clock, sleep=clock.sleep)
 
         # Then
         self.assertEqual({'status': 'DELIVERED'}, value)
-        self.assertEqual([0.25, 0.25], sleeps)
+        self.assertEqual([0.25, 0.25], clock.sleeps)
 
     def test_given_probe_never_ready_when_polling_then_stops_at_deadline_without_oversleeping(self):
         # Given
-        clock = [0.0]
-        sleeps = []
+        clock = FakeClock()
 
         # When
-        value = verify_compose.poll_until(lambda: None, 1.1, clock=lambda: clock[0],
-                                          sleep=lambda seconds: (sleeps.append(seconds), clock.__setitem__(0, clock[0] + seconds)))
+        value = verify_compose.poll_until(lambda remaining: None, 1.1, clock=clock, sleep=clock.sleep)
 
         # Then
         self.assertIsNone(value)
-        self.assertAlmostEqual(1.1, sum(sleeps))
-        self.assertLessEqual(max(sleeps), 0.25)
+        self.assertAlmostEqual(1.1, sum(clock.sleeps))
+        self.assertLessEqual(max(clock.sleeps), 0.25)
+
+    def test_given_last_sleep_reaches_deadline_when_polling_then_no_further_probe_starts(self):
+        # Given: CodeRabbit PR #35 M16; each probe is told the budget it has left
+        clock = FakeClock()
+        budgets = []
+
+        # When
+        value = verify_compose.poll_until(lambda remaining: budgets.append(remaining), 0.5,
+                                          clock=clock, sleep=clock.sleep)
+
+        # Then: probes at 0 s and 0.25 s; the sleep to 0.5 s ends the poll without a third probe
+        self.assertIsNone(value)
+        self.assertEqual([0.5, 0.25], budgets)
+        self.assertEqual(0.5, clock.now)
+
+    def test_given_slow_probe_overruns_deadline_when_polling_then_returns_without_sleeping(self):
+        # Given
+        clock = FakeClock()
+        calls = []
+
+        def slow(remaining):
+            calls.append(remaining)
+            clock.now += 3.0
+
+        # When
+        value = verify_compose.poll_until(slow, 2, clock=clock, sleep=clock.sleep)
+
+        # Then
+        self.assertIsNone(value)
+        self.assertEqual([2], calls)
+        self.assertEqual([], clock.sleeps)
+
+    def test_given_zero_timeout_when_polling_then_initial_probe_still_runs(self):
+        # Given
+        clock = FakeClock()
+
+        # When
+        value = verify_compose.poll_until(lambda remaining: {'remaining': remaining}, 0, clock=clock,
+                                          sleep=clock.sleep)
+
+        # Then
+        self.assertEqual({'remaining': 0.0}, value)
+
+    def test_given_remaining_budget_when_bounding_a_call_then_between_one_and_ten_seconds(self):
+        for remaining, expected in ((0.0, 1), (0.4, 1), (3.5, 3.5), (10, 10), (75, 10)):
+            with self.subTest(remaining=remaining):
+                # When & Then
+                self.assertEqual(expected, verify_compose.call_timeout(remaining))
+
+    # ==================== INSTANT TESTS ====================
+
+    def test_given_api_instant_when_parsing_then_aware_utc_datetime(self):
+        base = datetime(2026, 12, 3, 10, 0, 0, tzinfo=UTC)
+        cases = [('2026-12-03T10:00:00Z', base),
+                 ('2026-12-03T10:00:00.5Z', base + timedelta(microseconds=500000)),
+                 ('2026-12-03T10:00:00.123456Z', base + timedelta(microseconds=123456)),
+                 ('2026-12-03T10:00:00.123456789Z', base + timedelta(microseconds=123456)),
+                 ('2026-12-03T11:00:00.000001+01:00', base + timedelta(microseconds=1))]
+        for text, expected in cases:
+            with self.subTest(text):
+                # When
+                value = verify_compose.parse_instant(text)
+
+                # Then
+                self.assertEqual(expected, value)
+
+    def test_given_malformed_instant_when_parsing_then_value_error(self):
+        for text in ('2026-12-03T10:00:00', '2026-12-03T10:00:00.Z', '2026-12-03T10:00:00.1234567890Z', 'soon'):
+            with self.subTest(text):
+                # When & Then
+                with self.assertRaises(ValueError):
+                    verify_compose.parse_instant(text)
+
+    # ==================== ARGUMENT TESTS ====================
+
+    def test_given_mode_options_when_parsing_then_newman_and_e2e_imply_fanout_only_e2e_dispatches(self):
+        # CodeRabbit PR #35 X7: both collections wait for delivery rows.
+        cases = [([], False, False), (['--fanout'], True, False), (['--newman-image', 'hookrelay-newman:ci'], True, False),
+                 (['--newman', 'newman'], True, False), (['--e2e'], True, True),
+                 (['--e2e', '--newman-image', 'hookrelay-newman:ci'], True, True)]
+        for argv, fanout, e2e in cases:
+            with self.subTest(argv=argv):
+                # When
+                args = verify_compose.parse_args(argv)
+
+                # Then
+                self.assertEqual((fanout, e2e), (args.fanout, args.e2e))
+                self.assertIsNone(args.smoke_subnet)
 
     # ==================== REPORT TESTS ====================
 
@@ -273,6 +444,23 @@ class RuntimeHelpersTest(unittest.TestCase):
         # Then
         self.assertEqual('key <redacted> and secret <redacted> end', text)
 
+    # ==================== E2E SECRET REDACTION TESTS ====================
+
+    def test_given_subscription_fails_after_endpoint_created_when_running_e2e_then_secret_already_registered(self):
+        # Given: CodeRabbit PR #35 M17; the first endpoint is created, its subscription fails
+        smoke = ScriptedSmoke({('POST', '/v1/endpoints'): (201, {}, {'id': 'e-1', 'signingSecret': 'whsec_first'}),
+                               ('PUT', '/v1/endpoints/e-1/subscriptions/smoke.e2e'): (500, {}, None)})
+        sink = ['already-known']
+
+        # When
+        with tempfile.TemporaryDirectory() as log_dir, self.assertRaisesRegex(RuntimeError, 'subscription for ok'):
+            verify_compose.run_e2e(smoke, verify_compose.Report([], io.StringIO()), 'key-a', 'key-b',
+                                   Path(log_dir), sink)
+
+        # Then
+        self.assertEqual(['already-known', 'whsec_first'], sink)
+        self.assertEqual('backend log: <redacted>', verify_compose.redact('backend log: whsec_first', sink))
+
     def test_given_receiver_mode_when_building_newman_environment_then_destination_and_flag_set(self):
         # When
         environment = verify_compose.newman_environment('http://backend:8080', 'http://backend:9090',
@@ -283,6 +471,18 @@ class RuntimeHelpersTest(unittest.TestCase):
         self.assertEqual({'base_url': 'http://backend:8080', 'management_url': 'http://backend:9090',
                           'destination_base_url': 'https://receiver.smoke.test', 'api_key': 'a',
                           'other_api_key': 'b', 'project_id': 'p', 'delivery_receiver': 'true'}, values)
+
+
+class ScriptedSmoke:
+    """Answers request(method, path, ...) from a table keyed by method and path."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.calls = []
+
+    def request(self, method, path, key=None, body=None, headers=None, timeout=None):
+        self.calls.append((method, path))
+        return self.answers[(method, path)]
 
 
 if __name__ == '__main__':
