@@ -62,6 +62,23 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
   /** A hashed subplan as expression text names it, e.g. {@code (hashed SubPlan 1).col1}. */
   private static final Pattern HASHED_SUBPLAN = Pattern.compile("hashed (SubPlan [A-Za-z0-9_]+)");
 
+  /**
+   * The indexes that serve rule R2's per-event delivery probe: V1's unique {@code (event_id,
+   * endpoint_id)} and, since V25 (remediation step R7.1, ADR-023), {@code idx_deliveries_event
+   * (project_id, event_id, ...)}, which the planner prefers because it matches both equality
+   * columns and answers the probe from the index alone.
+   */
+  private static final Set<String> EVENT_PROBE_INDEXES =
+      Set.of("deliveries_event_id_endpoint_id_key", "idx_deliveries_event");
+
+  /**
+   * The indexes that serve rule R4's "no delivery references this endpoint" probe: V19's {@code
+   * idx_deliveries_endpoint (endpoint_id, status)} and, since V25, {@code
+   * idx_deliveries_endpoint_history (project_id, endpoint_id, ...)}, preferred for the same reason.
+   */
+  private static final Set<String> ENDPOINT_PROBE_INDEXES =
+      Set.of("idx_deliveries_endpoint", "idx_deliveries_endpoint_history");
+
   @BeforeEach
   void seedVolume() {
     tx.executeWithoutResult(status -> {
@@ -292,7 +309,7 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     // index on (project_id, delivery_id, ...), nothing scanned or hashed whole
     List<JsonNode> nodes = nodes(explain);
     assertThat(explain.path("Plan").path("Actual Rows").asDouble()).isEqualTo(50.0);
-    assertThat(nodes).anyMatch(n -> isIndexScan(n, "deliveries_event_id_endpoint_id_key"));
+    assertDeliveriesOnlyProbedBy(nodes, EVENT_PROBE_INDEXES, "event_id = x.event_id");
     assertThat(nodes)
         .filteredOn(n -> n.path("Relation Name").asString().equals("delivery_replay_audit_events"))
         .isNotEmpty()
@@ -313,11 +330,12 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
             "bigint, integer",
             "2592000, 500");
 
-    // Then: the 100 unreferenced deleted endpoints, each probed through idx_deliveries_endpoint
+    // Then: the 100 unreferenced deleted endpoints, each probed through an endpoint index of
+    // deliveries
     List<JsonNode> nodes = nodes(explain);
     assertThat(explain.path("Plan").path("Actual Rows").asDouble()).isEqualTo(100.0);
     assertThat(nodes).anyMatch(n -> isIndexScan(n, "idx_endpoints_deleted"));
-    assertThat(nodes).anyMatch(n -> isIndexScan(n, "idx_deliveries_endpoint"));
+    assertDeliveriesOnlyProbedBy(nodes, ENDPOINT_PROBE_INDEXES, "endpoint_id = e.id");
     assertNoWholeTableWork(nodes);
   }
 
@@ -507,6 +525,23 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     String type = node.path("Node Type").asString();
     return (type.equals("Index Scan") || type.equals("Index Only Scan"))
         && node.path("Index Name").asString().equals(index);
+  }
+
+  /**
+   * {@code deliveries} is read, and only by index probes: every node on it is an index scan of one
+   * of {@code indexes} whose index condition holds {@code probeCondition}, the per-row equality.
+   */
+  private static void assertDeliveriesOnlyProbedBy(
+      List<JsonNode> nodes, Set<String> indexes, String probeCondition) {
+    assertThat(nodes)
+        .filteredOn(n -> n.path("Relation Name").asString().equals("deliveries"))
+        .isNotEmpty()
+        .allSatisfy(n -> {
+          assertThat(indexes)
+              .as("index probe of deliveries: %s", n.path("Index Name").asString())
+              .anyMatch(index -> isIndexScan(n, index));
+          assertThat(n.path("Index Cond").asString()).contains(probeCondition);
+        });
   }
 
   /** Rows a node handled over all its loops. */

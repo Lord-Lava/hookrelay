@@ -1,5 +1,10 @@
 package com.hookrelay.delivery.repository;
 
+import static com.hookrelay.delivery.repository.DeliveryRowMappers.attempt;
+import static com.hookrelay.delivery.repository.DeliveryRowMappers.cycle;
+import static com.hookrelay.delivery.repository.DeliveryRowMappers.delivery;
+import static com.hookrelay.delivery.repository.DeliveryRowMappers.instant;
+
 import com.hookrelay.delivery.application.DeliveryNotFoundException;
 import com.hookrelay.delivery.application.EndpointDisabledException;
 import com.hookrelay.delivery.application.InvalidDeliveryStateException;
@@ -88,8 +93,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * for the {@code endpoints} row (its caller's lock), and then locks delivery rows with {@code SKIP
  * LOCKED}, so it never waits for a worker. A replay locks the delivery's {@code endpoints} row
  * {@code FOR SHARE}, then the delivery row {@code FOR UPDATE}, and then inserts the new cycle and
- * the audit row; it never takes a control row. No method reads or writes the deprecated {@code
- * project_dispatch_controls} table.
+ * the audit row; it never takes a control row. The project-wide {@code project_dispatch_controls}
+ * table is gone (V20).
  *
  * <p>Endpoint lifecycle (ADR-019). {@code destination_url} is the URL the delivery's current cycle
  * is sent to. An endpoint URL change locks the endpoint's control row ({@link
@@ -877,20 +882,7 @@ public class DeliveryStore {
         SELECT * FROM delivery_cycles WHERE project_id = ? AND delivery_id = ?
         ORDER BY cycle_number LIMIT ? OFFSET ?
         """,
-        (rs, row) ->
-            DeliveryCycle.builder()
-                .deliveryId(id)
-                .number(rs.getInt("cycle_number"))
-                .startedAt(instant(rs, "started_at"))
-                .deadline(instant(rs, "deadline"))
-                .policyVersion(rs.getString("policy_version"))
-                .maxAttempts(rs.getInt("max_attempts"))
-                .terminalStatus(
-                    rs.getString("terminal_status") == null
-                        ? null
-                        : DeliveryStatus.valueOf(rs.getString("terminal_status")))
-                .terminalAt(instant(rs, "terminal_at"))
-                .build(),
+        (rs, row) -> cycle(rs),
         projectId,
         id,
         limit,
@@ -2196,59 +2188,11 @@ public class DeliveryStore {
     return instant == null ? null : Timestamp.from(instant);
   }
 
-  private static Instant instant(ResultSet rs, String column) throws SQLException {
-    Timestamp value = rs.getTimestamp(column);
-    return value == null ? null : value.toInstant();
-  }
-
   private static Candidate candidate(ResultSet rs) throws SQLException {
     return new Candidate(
         rs.getObject("project_id", UUID.class),
         rs.getObject("endpoint_id", UUID.class),
         rs.getObject("id", UUID.class));
-  }
-
-  private static Delivery delivery(ResultSet rs) throws SQLException {
-    return Delivery.builder()
-        .id(rs.getObject("id", UUID.class))
-        .projectId(rs.getObject("project_id", UUID.class))
-        .eventId(rs.getObject("event_id", UUID.class))
-        .endpointId(rs.getObject("endpoint_id", UUID.class))
-        .destinationUrl(rs.getString("destination_url"))
-        .status(DeliveryStatus.valueOf(rs.getString("status")))
-        .attemptCount(rs.getInt("attempt_count"))
-        .cycleNumber(rs.getInt("cycle_number"))
-        .cycleAttemptCount(rs.getInt("cycle_attempt_count"))
-        .nextAttemptAt(instant(rs, "next_attempt_at"))
-        .leaseOwner(rs.getString("lease_owner"))
-        .leaseToken(rs.getObject("lease_token", UUID.class))
-        .leaseExpiresAt(instant(rs, "lease_expires_at"))
-        .cycleStartedAt(instant(rs, "cycle_started_at"))
-        .cycleDeadline(instant(rs, "cycle_deadline"))
-        .policyVersion(rs.getString("policy_version"))
-        .maxAttempts(rs.getInt("max_attempts"))
-        .terminalAt(instant(rs, "terminal_at"))
-        .lastErrorCode(rs.getString("last_error_code"))
-        .createdAt(instant(rs, "created_at"))
-        .updatedAt(instant(rs, "updated_at"))
-        .build();
-  }
-
-  private static DeliveryAttempt attempt(ResultSet rs) throws SQLException {
-    return DeliveryAttempt.builder()
-        .id(rs.getObject("id", UUID.class))
-        .projectId(rs.getObject("project_id", UUID.class))
-        .deliveryId(rs.getObject("delivery_id", UUID.class))
-        .attemptNumber(rs.getInt("attempt_number"))
-        .cycleNumber(rs.getInt("cycle_number"))
-        .leaseToken(rs.getObject("lease_token", UUID.class))
-        .startedAt(instant(rs, "started_at"))
-        .completedAt(instant(rs, "completed_at"))
-        .outcome(AttemptOutcome.valueOf(rs.getString("outcome")))
-        .httpStatus(rs.getObject("http_status", Integer.class))
-        .durationMs(rs.getObject("duration_ms", Long.class))
-        .errorCode(rs.getString("error_code"))
-        .build();
   }
 
   private static ExpiredLease expiredLease(ResultSet rs) throws SQLException {

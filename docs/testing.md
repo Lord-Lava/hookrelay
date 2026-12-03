@@ -174,6 +174,46 @@ the first value of each header (case-insensitive) and the body. `HttpSecurityInt
 uses it for the admission matrix (path parameters, percent-encoded prefixes, `//`, dot segments,
 encoded separators and control characters).
 
+## API contract (`docs/openapi.yaml`)
+
+`docs/openapi.yaml` is the API contract (AGENTS.md section 11), checked in both directions.
+
+- Forward: every HTTP test asserts the status of a response to the public API through
+  `OpenApiContract` (`testsupport`), never with a bare `statusCode()` comparison.
+  `OpenApiContract.expect(response, status)` finds the documented operation from the request (or
+  takes `method` and path template explicitly, for raw responses and a servlet context path) and
+  fails when that operation does not document the status, when a required header is missing or
+  does not match its schema, when the response sends a contract header (`Cache-Control`,
+  `Retry-After`, `WWW-Authenticate`, `Idempotent-Replayed`, `Allow`, `Accept`) the document does
+  not declare for it, or when the media type, the problem members or the top-level JSON members
+  differ from the document. `expectUnmatched` covers requests that match no operation (the root
+  extension `x-unmatched-requests`), `expectContainerRejection` a target the servlet container
+  refuses itself, and `expectExample` compares a problem body with a component's example.
+  `ContractRequests` builds a valid request for any documented operation, so a status that applies
+  to every operation is proven on every operation (`ApiStatusContractIntegrationTest`,
+  `PoolExhaustionHttpIntegrationTest`, `UnexpectedFaultHttpIntegrationTest`).
+  A `HEAD` request is checked against the GET operation of its path (same status and headers, no
+  body). Under a servlet context path, pass the context path explicitly; it is stripped once and
+  the remainder must match a template in full. A JSON body must have the documented top-level
+  shape (object or array) before its members are compared, and `String` and `byte[]` bodies get
+  the same media-type and schema checks; any other body representation fails.
+- Reverse: `OpenApiContractTest` maps every documented non-2xx status to named tests and checks by
+  reflection that each is a test method of a `RANDOM_PORT` Spring Boot test. A new documented
+  status without a proving test, or a deleted proving test, fails the build. It maps every 2xx
+  response documented with a required `Cache-Control: no-store` to the HTTP test that asserts it
+  (`NO_STORE_PROOFS`), and fails if another 2xx response with a body lacks `no-store` without an
+  explained exception.
+- Run-time evidence: a name in the map is not enough. `ContractEvidenceExtension`, registered on
+  `AbstractHookRelayIntegrationTest`, records every `<method> <path> <status>` that a passing
+  `OpenApiContract` assertion proved for the running test, and after the last test of a class
+  fails the class if a successful test the map credits never asserted one of its keys. It relies
+  on JUnit running the tests of a class one at a time (the build's default); with `--tests` it
+  checks the tests that ran.
+
+Statuses of the private management listener and of webhook receivers are not API responses and
+are asserted directly; receiver statuses are proven for `webhooks.eventDelivered` by the transport
+tests named in `OpenApiContractTest`.
+
 ## Execution-layer suite (`delivery.execution`)
 
 Remediation step R3.5 adds scenarios that run one or two complete delivery engines against one
@@ -227,7 +267,7 @@ Gradle task runs them:
 | Task | Runs | Floor |
 |---|---|---|
 | `./gradlew test` | every test except `@Tag(Tags.E2E)` and `@Tag(Tags.BENCH)` (the fast loop) | at least 250 tests |
-| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 21 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 22 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 | `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 10 tests |
 
@@ -250,7 +290,7 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 21, `bench` 10). A task that ran fewer tests
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 22, `bench` 10). A task that ran fewer tests
   fails with `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not
   exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
@@ -258,11 +298,31 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   skipped-test gate still applies. The waiver reads the task's own `--tests` filter after Gradle has
   resolved the task name, so abbreviated names (`./gradlew e2eT --tests '…'`) are waived too.
 - **No tests discovered.** `failOnNoDiscoveredTests` is set on every test task.
+- **Import hygiene.** `./gradlew verifyImportHygiene` (part of `check`) scans every Java file
+  under `backend/src` and rejects Jackson 2 core/databind imports, retired Java EE `javax.*`
+  imports, and inline fully-qualified `com.hookrelay` class names in code (AGENTS.md section 3.4,
+  audit L-16; remediation step R7.4). Import the class and use its simple name. `import` and
+  `package` lines, comments (Javadoc `{@link}` included), string literals and text blocks are
+  exempt, because a class name there is text, not code; code after the closing `"""` of a text
+  block is checked. A line that genuinely needs the qualified name (two same-named classes from
+  different packages) ends with `// import-hygiene: allow`.
+  The rule checks how classes are named, not which packages depend on which. The one known
+  package-direction exception is ruling X-09: `common.ApiExceptionHandler` imports the
+  exception types of `auth`, `delivery.application`, `endpoint.application`,
+  `event.application`, `security` and `security.ssrf`, although AGENTS.md section 6 forbids
+  `common` from depending on feature packages. R7.4 records it and does not move it (a runtime
+  change outside that step's scope). Decision (maintainer, 2026-12-03): the handler moves. A small
+  follow-up step after Phase 8 moves it into a feature-neutral `api` package without changing a
+  response, with `ApiStatusContractIntegrationTest` and the controller tests as the regression
+  guard, and then adds a package-direction rule. The X-09 tolerance is not extended; until that
+  step lands the dependency is a tracked open item, not an accepted exception.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
-  expressions, to-do and fix-me markers, personal home-directory paths and filler text in the
-  README files, `AGENTS.md`, `CONTRIBUTING.md`, `HOOKRELAY_OVERVIEW.md` and `docs/**/*.md`; the
-  script's docstring lists the exact rules. Fenced code blocks and HTML comments are ignored. A
+  expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative
+  links or images whose target file does not exist in the README files, `AGENTS.md`,
+  `CONTRIBUTING.md`, `HOOKRELAY_OVERVIEW.md` and `docs/**/*.md`; the script's docstring lists the
+  exact rules. It enforces the mechanical part of
+  [`docs/VERIFICATION_POLICY.md`](VERIFICATION_POLICY.md). Fenced code blocks and HTML comments are ignored. A
   line that must keep such text carries `<!-- docs-lint: allow -->`; use it rarely and explain
   why next to it. The remediation master plan, which no step may modify, quotes these patterns
   and is exempt from the path, template-expression and marker rules only (`RULE_EXEMPTIONS` in
@@ -286,3 +346,5 @@ be checked against the artifact.
 - Do not sleep for a fixed time. Use `Poll`, Awaitility, an injected `Clock` or `MutableClock`.
 - Do not call real external hosts. Use `receiver.test` through the test resolver.
 - Use synthetic data only. Never use real credentials or customer payloads.
+- Assert API response statuses through `OpenApiContract`, and document any new status in
+  `docs/openapi.yaml` with a proving test in `OpenApiContractTest`.

@@ -3,6 +3,7 @@ package com.hookrelay.http;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractDispatcherEnabledIntegrationTest;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Meter;
@@ -120,7 +121,7 @@ class ManagementExposureIntegrationTest extends AbstractDispatcherEnabledIntegra
     // Given: one authenticated event ingestion on the public listener; the counter is
     // cumulative for the shared context, so other tests may have counted events before
     double createdBefore = createdEvents();
-    assertThat(ingestEvent().statusCode()).isEqualTo(202);
+    OpenApiContract.expect(ingestEvent(), 202);
     double createdAfter = createdEvents();
 
     // When
@@ -228,8 +229,8 @@ class ManagementExposureIntegrationTest extends AbstractDispatcherEnabledIntegra
     HttpResponse<String> authenticated = publicRequest(path, apiKey);
 
     // Then: default-deny answers 401 without a key (ruling X-07); with a key the path is unknown
-    assertThat(anonymous.statusCode()).as("GET %s", path).isEqualTo(401);
-    assertThat(authenticated.statusCode()).as("GET %s with key", path).isEqualTo(404);
+    OpenApiContract.expectUnmatched(anonymous, "GET", path, 401);
+    OpenApiContract.expectUnmatched(authenticated, "GET", path, 404);
     assertThat(authenticated.body())
         .doesNotContain("hookrelay_")
         .doesNotContain("\"status\":\"UP\"");
@@ -264,8 +265,8 @@ class ManagementExposureIntegrationTest extends AbstractDispatcherEnabledIntegra
   void givenRegistry_whenAllHookrelayMetersInspected_thenTagKeysWhitelistedAndValuesNotIdentifiers()
       throws Exception {
     // Given: traffic on the public listener (an accepted event and an unauthenticated request)
-    assertThat(ingestEvent().statusCode()).isEqualTo(202);
-    assertThat(publicRequest("/v1/endpoints", null).statusCode()).isEqualTo(401);
+    OpenApiContract.expect(ingestEvent(), 202);
+    OpenApiContract.expect(publicRequest("/v1/endpoints", null), 401);
     String catalogue = Files.readString(CATALOGUE);
 
     // When

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: HookRelay API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Project-scoped event ingestion and webhook endpoint management. All /v1 requests
     require X-Api-Key. The default body cap is 270336 bytes (264 KiB), enforced while
@@ -31,14 +31,65 @@ info:
     Errors are RFC 9457 application/problem+json documents with type, title, status,
     detail and timestamp. Client-error details are fixed sentences that do not reflect
     free-form request content (a 404 may name the validated endpoint ID or event type);
-    an unexpected server error returns 500 with a generic detail. When the database is
-    temporarily unavailable (no pooled connection within the connection timeout, 2 s by
-    default), any operation returns 503 with Retry-After and Cache-Control: no-store at once.
+    an unexpected server error returns 500 with a generic detail on any operation. When the
+    database is temporarily unavailable (no pooled connection within the connection timeout,
+    2 s by default), any operation returns 503 with Retry-After and Cache-Control: no-store at
+    once; the three operations that need the signing key (endpoint creation, secret rotation,
+    replay) also return 503 with Retry-After 5 when it is not configured
+    (components.responses.SigningUnavailable). A HEAD request to the path of a GET operation is
+    that GET operation: after admission it gets the same status and headers, without a body
+    (RFC 9110 section 9.3.2). A request that matches no operation (another path or method, HEAD
+    on a path without a GET operation, OPTIONS, a non-canonical request-target) is answered as
+    described by the x-unmatched-requests extension at the end of this document.
     Every response, including the 400, 401, 413, 429 and 503 problems returned before the
     request reaches an operation, carries an X-Request-Id header (components.headers.RequestId).
     A client may send its own X-Request-Id (components.parameters.RequestId) of 1 to 64
     characters from A-Z a-z 0-9 . _ : - to correlate its request with HookRelay's logs; it is
     echoed unchanged. Any other value, or none, is replaced by a random UUID.
+    Delivery history (ADR-023): GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
+    attempts and cycles, and GET /v1/events/{eventId}/deliveries read the authenticated project's
+    deliveries; GET /v1/events/{eventId}/deliveries is how a client finds the delivery IDs of an
+    event it sent. Dead letters are the status=DEAD_LETTERED filter of GET /v1/deliveries; there is
+    no separate dead-letter resource. Lists are keyset pages of at most limit items (1 to 100) with
+    no total count; when more items exist the page carries an opaque nextCursor, which the client
+    passes back unchanged as cursor, with the same filters, to read the next page. Deliveries are
+    listed newest first (createdAt, then id, both descending); attempts and cycles by ascending
+    number. A cursor is bound to the authenticated project, the list (deliveries, or the attempts
+    or cycles of one delivery) and every filter value of the request that returned it. A cursor
+    of another project, other filters or another list is refused with 400 and the detail Invalid
+    cursor, and so is any value that is not exactly the text HookRelay writes (characters, length,
+    shape and canonical encoding are checked). GET /v1/events/{eventId}/deliveries and
+    GET /v1/deliveries?eventId={eventId} with the same status (and no other filter) read the same
+    list, so their cursors are interchangeable. The binding is a consistency check, not a
+    signature: HookRelay does not check that it issued the position a well-formed cursor carries,
+    and a cursor never selects rows of another project. Every 200 of these read operations and of
+    GET /v1/events/{eventId} is sent with Cache-Control: no-store: it belongs to the project of the
+    X-Api-Key while its URL does not, so no cache may store it. The same holds for every endpoint
+    and subscription response that carries data (list, get, create, update, rotate-secret, and the
+    subscription list and PUT). Only GET /v1/events/{eventId} returns event data; no
+    delivery response carries payload, signing secrets, lease or replay-key fields. A delivery or
+    event of another project answers 404 exactly like an unknown ID. History lives as long as its
+    event: once the retention job (disabled by default) has deleted an event after the event
+    retention period (30 days by default), the event, its deliveries, attempts and cycles answer
+    404.
+
+    Webhook requests HookRelay sends to registered endpoints are described by
+    webhooks.eventDelivered; docs/receiving-webhooks.md is the receiver guide (signature
+    verification, 300-second timestamp tolerance, webhook-id deduplication).
+
+    Every documented status is proven by a named HTTP test against the running application,
+    and every status an HTTP test asserts is checked against this document
+    (backend/src/test/java/com/hookrelay/contract/OpenApiContractTest.java and
+    testsupport/OpenApiContract.java).
+
+    Changes in 0.2.0 (pre-release contract alignment, remediation step R7.2): every error
+    response references a problem component with an example; 500 is documented on every
+    operation; signing-key 503s have their own component; Cache-Control is declared on the
+    202 of POST /v1/events and on every 429, Accept on 415; six response descriptions that
+    YAML flow syntax had cut at their first comma (turning the rest into stray keys) are
+    complete again; webhooks and x-unmatched-requests are new. Replay on a disabled endpoint returns 409, a state conflict,
+    instead of the 400 of the first replay draft (PR #19; ruling X-14), and the replay
+    response field is cycleNumber.
 servers:
   - url: http://localhost:8080
 paths:
@@ -84,7 +135,12 @@ paths:
           description: Event committed to PostgreSQL and transactional outbox.
           headers:
             Idempotent-Replayed:
+              required: true
+              description: true when this request repeated an earlier one with the same Idempotency-Key and content and the original event is returned; false for a new event.
               schema: { type: boolean }
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
           content:
@@ -96,13 +152,117 @@ paths:
                   eventId: { type: string, format: uuid }
                   createdAt: { type: string, format: date-time }
                   status: { type: string, const: ACCEPTED }
-        '400': { description: 'Invalid JSON, invalid request fields, an invalid Idempotency-Key, a NUL character in a data string or object key, or a number with more than 1000 digits in plain notation' }
-        '415': { description: Unsupported content type; use application/json }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'Invalid JSON, invalid request fields, an invalid Idempotency-Key, a NUL character in a data string or object key, or a number with more than 1000 digits in plain notation'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '409': { description: Idempotency key reused with different content }
+          description: >-
+            The request body exceeds the body cap (270336 bytes by default); the serialized data
+            exceeds 262144 bytes; the delivered body built from the stored data would exceed 270336
+            bytes, judged before anything is stored from a lower bound of the numbers' plain-notation
+            rendering; or that rendering of all numbers of the event would exceed 1048576 bytes. In
+            each case nothing is stored.
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: 'Idempotency key reused with different content'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/events/{eventId}:
+    get:
+      summary: Get an event of the authenticated project, with its data
+      description: >-
+        The only operation that returns event data: the stored object exactly as the delivered
+        webhook body's data member carries it (numbers keep every digit; key order is the
+        database's and not significant), with the event type, the Idempotency-Key it was sent with
+        (omitted when there was none) and the acceptance time. The response may hold customer
+        payload and is sent with Cache-Control: no-store.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - in: path
+          name: eventId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The event.
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'eventId is not a UUID'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown event, an event of another project, or an event the retention job deleted (the detail is the same fixed sentence)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/events/{eventId}/deliveries:
+    get:
+      summary: List the deliveries of one event, newest first
+      description: >-
+        The deliveries fan-out created for the event, at most one per endpoint (1,000 at most), in
+        the shape and order of GET /v1/deliveries with the event as filter. Use it to find the
+        delivery IDs of an event, for example to read attempts or to replay a dead letter.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - in: path
+          name: eventId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/deliveryStatus'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of the event's deliveries; an event without deliveries has an empty page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'eventId is not a UUID; status is not a delivery status; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, status or list'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown event, an event of another project, or an event the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -116,6 +276,7 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: query
           name: page
           schema: { type: integer, minimum: 0, default: 0 }
@@ -125,6 +286,11 @@ paths:
       responses:
         '200':
           description: A page of endpoints (signing secrets are not returned).
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
@@ -138,7 +304,9 @@ paths:
                   page: { type: integer, minimum: 0 }
                   size: { type: integer, minimum: 1, maximum: 100 }
                   total: { type: integer, minimum: 0 }
-        '400': { description: Invalid page or size }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'page is not an integer of at least 0, or size is not an integer from 1 to 100'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -147,10 +315,14 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       summary: Create a webhook endpoint and return its signing secret once
       security:
         - ProjectApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
       requestBody:
         required: true
         content:
@@ -162,23 +334,29 @@ paths:
           description: Endpoint created; signingSecret is disclosed only once.
           headers:
             Cache-Control:
-              schema: { type: string, example: 'no-store' }
+              required: true
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatedEndpointResult'
-        '400': { description: 'Invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy) or invalid request fields' }
-        '415': { description: Unsupported content type; use application/json }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'Invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy) or invalid request fields'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '409': { description: Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit }
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: 'Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
+          $ref: '#/components/responses/SigningUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -188,6 +366,7 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
@@ -195,20 +374,31 @@ paths:
       responses:
         '200':
           description: Endpoint details without signing secrets.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookEndpoint'
-        '400': { description: endpointId is not a UUID }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint or endpoint owned by another project }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint or endpoint owned by another project'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
     patch:
       summary: Update an endpoint's URL, description, or enabled state
       description: >-
@@ -224,6 +414,7 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
@@ -237,22 +428,37 @@ paths:
       responses:
         '200':
           description: Endpoint details without signing secrets.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookEndpoint'
-        '400': { description: 'endpointId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy), invalid request fields, or enabled=true without a configured signing secret' }
-        '415': { description: Unsupported content type; use application/json }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy), invalid request fields, or enabled=true without a configured signing secret'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint or endpoint owned by another project }
-        '409': { description: Endpoint URL already exists for this project }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint or endpoint owned by another project'
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: 'Endpoint URL already exists for this project'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
     delete:
       summary: Soft-delete an endpoint owned by the authenticated project
       description: >-
@@ -267,22 +473,30 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '204': { description: Endpoint soft-deleted and its queued deliveries cancelled }
-        '400': { description: endpointId is not a UUID }
+        '204':
+          description: 'Endpoint soft-deleted. At most 10,000 queued deliveries are cancelled before the response; any beyond that are cancelled asynchronously by the engine housekeeping tick, so a 204 does not mean every queued delivery is already CANCELLED.'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint, endpoint already deleted, or endpoint owned by another project }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint, endpoint already deleted, or endpoint owned by another project'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/endpoints/{endpointId}/enable:
     post:
@@ -296,22 +510,30 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '200': { description: Endpoint enabled }
-        '400': { description: endpointId is not a UUID, or the endpoint has no configured signing secret }
+        '200':
+          description: 'Endpoint enabled'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID, or the endpoint has no configured signing secret'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint or endpoint owned by another project }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint or endpoint owned by another project'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/endpoints/{endpointId}/disable:
     post:
@@ -326,22 +548,30 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '200': { description: Endpoint disabled }
-        '400': { description: endpointId is not a UUID }
+        '200':
+          description: 'Endpoint disabled'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint or endpoint owned by another project }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint or endpoint owned by another project'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/endpoints/{endpointId}/rotate-secret:
     post:
@@ -349,6 +579,7 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
@@ -358,22 +589,28 @@ paths:
           description: Signing secret rotated; new value disclosed only once.
           headers:
             Cache-Control:
-              schema: { type: string, example: 'no-store' }
+              required: true
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RotateSecretResult'
-        '400': { description: endpointId is not a UUID }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint or endpoint owned by another project }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint or endpoint owned by another project'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
+          $ref: '#/components/responses/SigningUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/endpoints/{endpointId}/subscriptions/{eventType}:
     put:
@@ -381,6 +618,7 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
@@ -392,32 +630,51 @@ paths:
       responses:
         '201':
           description: Subscription created.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EndpointSubscription'
         '200':
           description: Subscription already exists; returned without duplication.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EndpointSubscription'
-        '400': { description: endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint or endpoint owned by another project }
-        '409': { description: 'The endpoint already has the maximum number of active subscriptions (hookrelay.endpoints.max-subscriptions-per-endpoint, default 100); soft-deleted subscriptions do not count, and an existing subscription is still returned with 200' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint or endpoint owned by another project'
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: 'The endpoint already has the maximum number of active subscriptions (hookrelay.endpoints.max-subscriptions-per-endpoint, default 100); soft-deleted subscriptions do not count, and an existing subscription is still returned with 200'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
     delete:
       summary: Remove an endpoint's subscription to an event type
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
@@ -427,17 +684,24 @@ paths:
           required: true
           schema: { type: string, maxLength: 128, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$' }
       responses:
-        '204': { description: Subscription removed }
-        '400': { description: endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted }
+        '204':
+          description: 'Subscription removed'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '404': { description: Unknown endpoint, subscription, or wrong project }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint, subscription, or wrong project'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/endpoints/{endpointId}/subscriptions:
     get:
@@ -445,6 +709,7 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: endpointId
           required: true
@@ -458,20 +723,31 @@ paths:
       responses:
         '200':
           description: A page of active subscriptions.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response; never stored.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SubscriptionListResponse'
-        '400': { description: Invalid pagination or endpoint ID }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'endpointId is not a UUID, page is not an integer of at least 0, or size is not an integer from 1 to 100'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '404': { description: Unknown endpoint or wrong project }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown endpoint or wrong project'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/deliveries/{deliveryId}/replay:
     post:
@@ -493,6 +769,7 @@ paths:
       security:
         - ProjectApiKey: []
       parameters:
+        - $ref: '#/components/parameters/RequestId'
         - in: path
           name: deliveryId
           required: true
@@ -525,22 +802,304 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReplayResponse'
-        '400': { description: 'Missing or invalid Idempotency-Key; invalid deliveryId; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is longer than 160 characters as sent, is blank after trimming or contains control characters' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'Missing or invalid Idempotency-Key; invalid deliveryId; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is longer than 160 characters as sent, is blank after trimming or contains control characters'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '404': { description: 'Unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted' }
-        '409': { description: 'The delivery is not DEAD_LETTERED; its endpoint is disabled; its event is outside the 30-day retention window; or the Idempotency-Key was already used for this delivery with a different reason' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted'
+        '409':
+          $ref: '#/components/responses/Conflict'
+          description: 'The delivery is not DEAD_LETTERED; its endpoint is disabled; its event is outside the 30-day retention window; or the Idempotency-Key was already used for this delivery with a different reason'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-        '415': { description: Unsupported content type; use application/json }
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
         '429':
           $ref: '#/components/responses/RateLimited'
           description: The project's replay quota (default 10 requests per 60 seconds) or its request quota is used for the current window; Retry-After gives the seconds until it ends.
         '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-          description: Signing service is not configured (Retry-After 5), or the database is temporarily unavailable (Retry-After 2).
+          $ref: '#/components/responses/SigningUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /v1/deliveries:
+    get:
+      summary: List the authenticated project's deliveries, newest first
+      description: >-
+        A keyset page of the project's deliveries ordered by createdAt and then id, both
+        descending, optionally filtered; filters combine with AND. status=DEAD_LETTERED is the
+        dead-letter view: deliveries whose attempts or retry horizon ran out, which can be replayed
+        with POST /v1/deliveries/{deliveryId}/replay. An endpointId or eventId of another project
+        matches nothing (an empty page, not 404). Read the next page by sending nextCursor as
+        cursor with the same filters.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/deliveryStatus'
+        - in: query
+          name: endpointId
+          required: false
+          description: Only deliveries to this endpoint, including a deleted one.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: eventId
+          required: false
+          description: Only deliveries of this event.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: createdAfter
+          required: false
+          description: Only deliveries created at or after this instant (inclusive). createdAt has microsecond precision; an instant with finer digits is compared exactly, so a delivery created before it is never included.
+          schema: { type: string, format: date-time, example: '2026-12-01T00:00:00Z' }
+        - in: query
+          name: createdBefore
+          required: false
+          description: Only deliveries created before this instant (exclusive); must be later than createdAfter when both are sent. An instant with digits finer than a microsecond is compared exactly, so a delivery created before it is never excluded.
+          schema: { type: string, format: date-time, example: '2026-12-02T00:00:00Z' }
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of deliveries; nextCursor is present while more match.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'status is not a delivery status; endpointId or eventId is not a UUID; createdAfter or createdBefore is not an ISO-8601 instant between the years 1 and 9999; createdAfter is not earlier than createdBefore; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, filter set or list'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/deliveries/{deliveryId}:
+    get:
+      summary: Get a delivery of the authenticated project
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The delivery's current state; no payload, secret or lease field.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'deliveryId is not a UUID'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown delivery, a delivery of another project, or a delivery the retention job deleted'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/deliveries/{deliveryId}/attempts:
+    get:
+      summary: List a delivery's attempts across all its cycles
+      description: >-
+        Every attempt of the delivery, in every cycle, by ascending attemptNumber (numbers continue
+        across replays). An attempt still in flight has outcome STARTED and no result fields yet.
+        Response bodies of receivers are never stored.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/historyLimit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of attempts; a delivery not yet attempted has an empty page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryAttemptListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the attempts of this delivery'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/deliveries/{deliveryId}/cycles:
+    get:
+      summary: List a delivery's cycles
+      description: >-
+        The delivery's cycles by ascending cycleNumber: cycle 0 is the fan-out and each replay
+        opens the next, with its own attempt budget, deadline and policy version.
+      security:
+        - ProjectApiKey: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/historyLimit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of cycles.
+          headers:
+            Cache-Control:
+              required: true
+              description: Project-specific response at a URL shared across projects; never stored.
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryCycleListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+          description: 'deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the cycles of this delivery'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+          description: 'Unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+webhooks:
+  eventDelivered:
+    post:
+      summary: An event delivered to a subscribed endpoint (sent by HookRelay, served by the receiver)
+      description: |
+        For every endpoint subscribed to an event's type, HookRelay creates one delivery and sends
+        this request to the endpoint's URL (HTTPS on port 443 only; redirects are never followed)
+        in a bounded number of attempts. A cycle stops at the first 2XX, at a permanent failure (a
+        3XX or another 4XX, see the responses below), when its attempt budget or deadline runs out,
+        or when the endpoint is deleted or its retry horizon passes while it is disabled. A cycle
+        can therefore end without any request having been received or answered 2XX: the delivery
+        is then DEAD_LETTERED or CANCELLED (GET /v1/deliveries/{deliveryId}), and a dead letter
+        can be replayed. Attempts are at least once, never exactly once: a receiver can see the
+        same delivery more than once (a retry after a lost response, or a replay), always with the
+        same webhook-id and the same body bytes; each attempt is signed afresh with a new
+        webhook-timestamp. One attempt waits at most 10 seconds by default (3 s connect, 3 s TLS
+        handshake, 5 s for the response headers), so answer first and process afterwards.
+
+        Verify webhook-signature over the raw body bytes before parsing JSON, reject a
+        webhook-timestamp more than 300 seconds from your clock, and deduplicate by webhook-id:
+        docs/receiving-webhooks.md has the algorithm, known-answer vectors and examples.
+      parameters:
+        - in: header
+          name: webhook-id
+          required: true
+          description: >-
+            The delivery ID: stable across every attempt of the delivery, including manual
+            replays. Use it as the deduplication key. Two endpoints receive the same event with
+            two different webhook-id values; the body's eventId identifies the event.
+          schema: { type: string, format: uuid }
+        - in: header
+          name: webhook-timestamp
+          required: true
+          description: Unix time in seconds at which this attempt was signed.
+          schema: { type: string, pattern: '^[0-9]{1,19}$', example: '1764756930' }
+        - in: header
+          name: webhook-signature
+          required: true
+          description: >-
+            Space-separated list of version,signature items. HookRelay sends exactly one v1 item
+            today: v1, then the standard base64 (padded) HMAC-SHA256, keyed with the 32 bytes the
+            endpoint's signingSecret encodes, of webhook-id + "." + webhook-timestamp + "." + the
+            raw body. Accept the request if any v1 item matches (compare in constant time) and
+            ignore items with an unknown version, so a future dual signature needs no change.
+          schema:
+            type: string
+            pattern: '^v[0-9]+,[A-Za-z0-9+/]+={0,2}( v[0-9]+,[A-Za-z0-9+/]+={0,2})*$'
+            example: 'v1,16nTrJofVUP1fmPZadIRyOyQcdlPgblX/ZCzXSM4BPc='
+      requestBody:
+        required: true
+        description: The body bytes are frozen at fan-out; every attempt sends the same bytes.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookDeliveryBody'
+      responses:
+        '2XX':
+          description: >-
+            Delivered. Only a 2XX status line received within the attempt deadline marks the
+            delivery DELIVERED; at most the first 8 KiB of the response body are kept as a
+            diagnostic preview, the rest is discarded.
+        '408':
+          description: >-
+            Retried (HTTP_408) on the delivery's retry schedule: by default 8 attempts per cycle,
+            within 24 hours of the cycle's start, with jitter. A valid Retry-After (seconds or an
+            HTTP date) delays the next attempt, by at most 3600 seconds.
+        '429':
+          description: >-
+            Retried (HTTP_429) on the retry schedule; a valid Retry-After (seconds or an HTTP date)
+            delays the next attempt, by at most 3600 seconds.
+        '5XX':
+          description: >-
+            Retried (HTTP_5XX) on the retry schedule; a valid Retry-After (seconds or an HTTP date)
+            delays the next attempt, by at most 3600 seconds. Connection errors and timeouts are
+            retried the same way.
+        default:
+          description: >-
+            Any other status, a 3XX (HTTP_3XX; redirects are not followed) or another 4XX
+            (HTTP_4XX), is a permanent failure: the delivery is DEAD_LETTERED at once and can be
+            replayed with POST /v1/deliveries/{deliveryId}/replay.
 
 components:
   securitySchemes:
@@ -563,6 +1122,36 @@ components:
         minLength: 1
         maxLength: 64
         pattern: '^[A-Za-z0-9._:-]{1,64}$'
+    limit:
+      in: query
+      name: limit
+      required: false
+      description: Most items in the page; at most 100.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    historyLimit:
+      in: query
+      name: limit
+      required: false
+      description: Most attempts or cycles in the page; at most 100.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    cursor:
+      in: query
+      name: cursor
+      required: false
+      description: >-
+        The nextCursor of the previous page, unchanged. Opaque: its content is not part of the
+        contract. It is bound to the project, the list and its filters (see the API description):
+        a cursor of another project, other filters or another list, or a value that is not exactly
+        what HookRelay writes, is refused with 400 and the detail Invalid cursor.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }
+    deliveryStatus:
+      in: query
+      name: status
+      required: false
+      description: Only deliveries in this status (case-sensitive). DEAD_LETTERED lists the dead letters.
+      schema:
+        type: string
+        enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
   headers:
     RequestId:
       description: >-
@@ -575,6 +1164,22 @@ components:
         maxLength: 64
         pattern: '^[A-Za-z0-9._:-]{1,64}$'
   responses:
+    BadRequest:
+      description: >-
+        The request is invalid: a path or query value of the wrong type (for example an ID that
+        is not a UUID), a header or body that fails validation, or malformed JSON. The detail is a
+        fixed sentence that may name the parameter or field but never echoes the rejected value;
+        bean-validation failures add an errors object keyed by field.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: Request parameter 'deliveryId' has an invalid value
+            timestamp: '2026-12-03T10:15:30.123456Z'
     Unauthorized:
       description: Missing, malformed, unknown or revoked project API key.
       headers:
@@ -588,26 +1193,123 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
-    PayloadTooLarge:
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 401
+            detail: A valid X-Api-Key header is required.
+            timestamp: '2026-12-03T10:15:30.123456Z'
+    NotFound:
       description: >-
-        Request body or serialized event data exceeds its configured byte limit, or (POST
-        /v1/events) the delivery body built from the stored data would exceed 270336 bytes after
-        canonical numeric expansion.
+        The resource does not exist or belongs to another project; both answer alike, so a guessed
+        ID discloses nothing.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Not Found
+            status: 404
+            detail: Delivery not found
+            timestamp: '2026-12-03T10:15:30.123456Z'
+    MethodNotAllowed:
+      description: The path exists but does not support the request method; Allow lists the ones it does.
+      headers:
+        Allow:
+          required: true
+          schema: { type: string, example: POST }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Method Not Allowed
+            status: 405
+            detail: The request method is not supported for this resource
+            timestamp: '2026-12-03T10:15:30.123456Z'
+    Conflict:
+      description: The request conflicts with the current state of the resource or with an earlier request.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: This Idempotency-Key was already used with a different event type or payload.
+            timestamp: '2026-12-03T10:15:30.123456Z'
+    PayloadTooLarge:
+      description: >-
+        The request body exceeds the body cap (270336 bytes by default, enforced while reading,
+        also without Content-Length) on any operation, or (POST /v1/events) the event data
+        exceeds one of its limits described there.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Content Too Large
+            status: 413
+            detail: Request body exceeds the configured maximum of 270336 bytes.
+            timestamp: '2026-12-03T10:15:30.123456Z'
+    UnsupportedMediaType:
+      description: The request body's Content-Type is not supported; Accept lists the media types that are.
+      headers:
+        Accept:
+          required: true
+          schema: { type: string, example: 'application/json, application/*+json' }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unsupported Media Type
+            status: 415
+            detail: The request content type is not supported
+            timestamp: '2026-12-03T10:15:30.123456Z'
+    RateLimited:
+      description: >-
+        The project's request quota (default 1000 requests per 60 seconds) is used for the current
+        window, or (replay) its replay quota; Retry-After gives the seconds until the window ends.
+      headers:
+        Retry-After:
+          required: true
+          schema: { type: integer, minimum: 1, description: Seconds until retry }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Too Many Requests
+            status: 429
+            detail: Project request limit exceeded
+            timestamp: '2026-12-03T10:15:30.123456Z'
     InternalError:
       description: Unexpected server error. The detail is generic and carries no internal information.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Internal Server Error
+            status: 500
+            detail: An unexpected error occurred
+            timestamp: '2026-12-03T10:15:30.123456Z'
     ServiceUnavailable:
       description: >-
         The database is temporarily unavailable (no pooled connection within the configured
         connection timeout, or a transient database failure such as a lock that could not be
-        acquired in time); retry after Retry-After seconds. The detail is fixed and carries no
+        acquired in time); retry after Retry-After seconds (2). The detail is fixed and carries no
         internal information.
       headers:
         Retry-After:
@@ -620,16 +1322,54 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
-    RateLimited:
-      description: Project request quota exceeded.
+          example:
+            type: about:blank
+            title: Service Unavailable
+            status: 503
+            detail: Database is temporarily unavailable
+            timestamp: '2026-12-03T10:15:30.123456Z'
+    SigningUnavailable:
+      description: >-
+        The signing service is not configured (no signing encryption key), so no secret can be
+        issued or used; Retry-After is 5 seconds and nothing is written. As on every operation,
+        a temporarily unavailable database also answers 503, then with the ServiceUnavailable
+        detail and Retry-After 2.
       headers:
         Retry-After:
           required: true
           schema: { type: integer, minimum: 1, description: Seconds until retry }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Service Unavailable
+            status: 503
+            detail: Signing service is temporarily unavailable
+            timestamp: '2026-12-03T10:15:30.123456Z'
+    PathRejected:
+      description: >-
+        The request-target is not canonical (empty or dot segments, a doubled slash, encoded
+        separators or control characters, malformed escapes); it is refused before
+        authentication.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: Request path is not acceptable
+            timestamp: '2026-12-03T10:15:30.123456Z'
   schemas:
     Problem:
       type: object
@@ -640,7 +1380,7 @@ components:
         status: { type: integer }
         detail: { type: string }
         timestamp: { type: string, format: date-time }
-        instance: { type: string }
+        instance: { type: string, description: 'The request path the problem answers, as the client sent it.' }
         errors: { type: object, additionalProperties: { type: string } }
     SubscriptionListResponse:
       type: object
@@ -726,3 +1466,161 @@ components:
         endpointId: { type: string, format: uuid }
         eventType: { type: string }
         createdAt: { type: string, format: date-time }
+    Delivery:
+      description: >-
+        A delivery: one event to one endpoint, with its current cycle. Lease fields, signing
+        secrets and the event data are never included; nullable values are omitted when absent.
+      type: object
+      required: [id, projectId, eventId, endpointId, destinationUrl, status, attemptCount, cycleNumber, cycleAttemptCount, maxAttempts, policyVersion, cycleStartedAt, cycleDeadline, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        endpointId: { type: string, format: uuid }
+        destinationUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          example: 'https://8.8.8.8/hook'
+          description: >-
+            The URL the delivery's current cycle is sent to: the endpoint's URL when the cycle
+            started, moved to the new URL when the endpoint's URL changes while the delivery is
+            queued or in flight (ADR-019); a replay takes the endpoint's URL at that moment. An
+            earlier cycle may have targeted another URL; attempts record no URL.
+        status:
+          type: string
+          enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
+        attemptCount: { type: integer, minimum: 0, description: 'Attempts over all cycles.' }
+        cycleNumber: { type: integer, minimum: 0, description: 'The current cycle; 0 is the fan-out, each replay adds one.' }
+        cycleAttemptCount: { type: integer, minimum: 0, description: 'Attempts in the current cycle.' }
+        maxAttempts: { type: integer, minimum: 1, maximum: 100, description: 'Attempt budget of the current cycle.' }
+        policyVersion: { type: string, maxLength: 32, description: 'Retry policy version of the current cycle (ADR-018).' }
+        cycleStartedAt: { type: string, format: date-time }
+        cycleDeadline: { type: string, format: date-time, description: 'The current cycle ends dead-lettered if not delivered before this instant.' }
+        nextAttemptAt: { type: string, format: date-time, description: 'When a PENDING or RETRY_SCHEDULED delivery is due; absent otherwise.' }
+        lastErrorCode: { type: string, maxLength: 80, description: 'Classification code of the last failure or terminal reason, such as HTTP_5XX, TIMEOUT, RETRY_EXHAUSTED or ENDPOINT_DELETED; absent when none.' }
+        terminalAt: { type: string, format: date-time, description: 'When the delivery became DELIVERED, DEAD_LETTERED or CANCELLED; absent otherwise.' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    DeliveryListResponse:
+      type: object
+      required: [deliveries, limit]
+      properties:
+        deliveries:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Delivery'
+        limit: { type: integer, minimum: 1, maximum: 100, description: 'The page size that applied.' }
+        nextCursor: { type: string, maxLength: 128, description: 'Opaque cursor of the next page; absent on the last page.' }
+    DeliveryAttempt:
+      description: >-
+        One attempt. httpStatus, errorCode, durationMs and completedAt are omitted until the
+        attempt has a result (outcome STARTED) and when they do not apply.
+      type: object
+      required: [id, deliveryId, attemptNumber, cycleNumber, outcome, startedAt]
+      properties:
+        id: { type: string, format: uuid }
+        deliveryId: { type: string, format: uuid }
+        attemptNumber: { type: integer, minimum: 1, description: 'Position over all cycles of the delivery.' }
+        cycleNumber: { type: integer, minimum: 0 }
+        outcome:
+          type: string
+          enum: [STARTED, SUCCEEDED, RETRYABLE_FAILURE, PERMANENT_FAILURE, UNKNOWN, ABORTED]
+        httpStatus: { type: integer, minimum: 100, maximum: 599, description: 'The receiver response status, when one was received.' }
+        errorCode: { type: string, maxLength: 80, description: 'Failure classification code, such as HTTP_4XX, TIMEOUT or TLS_FAILURE.' }
+        durationMs: { type: integer, minimum: 0 }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+    DeliveryAttemptListResponse:
+      type: object
+      required: [attempts, limit]
+      properties:
+        attempts:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/DeliveryAttempt'
+        limit: { type: integer, minimum: 1, maximum: 100, description: 'The page size that applied.' }
+        nextCursor: { type: string, maxLength: 128, description: 'Opaque cursor of the next page; absent on the last page.' }
+    DeliveryCycle:
+      description: >-
+        One cycle of a delivery. The replay key, its fingerprint, the acting API key and the replay
+        reason are not included. terminalStatus and terminalAt are omitted while the cycle is open.
+      type: object
+      required: [deliveryId, cycleNumber, startedAt, deadline, policyVersion, maxAttempts]
+      properties:
+        deliveryId: { type: string, format: uuid }
+        cycleNumber: { type: integer, minimum: 0, description: '0 is the fan-out; each replay opens the next.' }
+        startedAt: { type: string, format: date-time }
+        deadline: { type: string, format: date-time }
+        policyVersion: { type: string, maxLength: 32 }
+        maxAttempts: { type: integer, minimum: 1, maximum: 100 }
+        terminalStatus:
+          type: string
+          enum: [DELIVERED, DEAD_LETTERED, CANCELLED]
+        terminalAt: { type: string, format: date-time }
+    DeliveryCycleListResponse:
+      type: object
+      required: [cycles, limit]
+      properties:
+        cycles:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/DeliveryCycle'
+        limit: { type: integer, minimum: 1, maximum: 100, description: 'The page size that applied.' }
+        nextCursor: { type: string, maxLength: 128, description: 'Opaque cursor of the next page; absent on the last page.' }
+    Event:
+      description: An accepted event with its stored data. The request fingerprint is never included.
+      type: object
+      required: [id, projectId, eventType, data, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        eventType: { type: string, maxLength: 128 }
+        idempotencyKey: { type: string, maxLength: 128, description: 'The Idempotency-Key the event was sent with; absent when there was none.' }
+        data: { type: object, description: 'The stored data, as the delivered webhook body carries it: numbers keep every digit (see README, Numbers in event data); key order is not significant.' }
+        createdAt: { type: string, format: date-time, description: 'When the event was accepted; equals createdAt of the 202 response.' }
+    WebhookDeliveryBody:
+      description: >-
+        Body of a webhook request (envelope v1, ADR-013). The bytes are frozen when the event is
+        fanned out: verify the signature over them before parsing.
+      type: object
+      additionalProperties: false
+      required: [eventId, eventType, createdAt, data]
+      properties:
+        eventId: { type: string, format: uuid, description: 'The event ID returned by POST /v1/events.' }
+        eventType: { type: string, maxLength: 128, description: 'The event type sent at ingestion.' }
+        createdAt: { type: string, format: date-time, description: 'When HookRelay accepted the event (UTC).' }
+        data: { type: object, description: 'The event data as stored: numbers keep every digit, key order is not significant.' }
+
+x-unmatched-requests:
+  description: >-
+    Answers to a request that matches no operation of this document: another path or method
+    (HEAD included when the path has no GET operation; HEAD on a GET path is that operation
+    without a body), OPTIONS, a path that differs only in case, an Actuator path (this listener
+    serves none; health, metrics and build info are on the private management listener) or a
+    non-canonical request-target. Admission runs first, so without a valid X-Api-Key the answer
+    is 401 whatever the path, except that a non-canonical request-target is refused with 400
+    before authentication. With a valid key, OPTIONS on the path of a documented operation is
+    answered 200 with an empty body and an Allow header listing that path's methods. A request-target the servlet container itself refuses (an encoded
+    slash, an encoded NUL or a malformed escape) or a TRACE request is answered by the container
+    with 400 or 405, possibly without a problem body.
+  responses:
+    '200':
+      description: OPTIONS on the path of a documented operation (authenticated request); no body.
+      headers:
+        Allow:
+          required: true
+          description: The path's methods, HEAD with GET, and OPTIONS, for example GET,HEAD,OPTIONS.
+          schema: { type: string, pattern: '^[A-Z]+(,[A-Z]+)*$' }
+    '400':
+      $ref: '#/components/responses/PathRejected'
+    '401':
+      $ref: '#/components/responses/Unauthorized'
+    '404':
+      $ref: '#/components/responses/NotFound'
+      description: The path does not exist on this listener (authenticated request).
+    '405':
+      $ref: '#/components/responses/MethodNotAllowed'

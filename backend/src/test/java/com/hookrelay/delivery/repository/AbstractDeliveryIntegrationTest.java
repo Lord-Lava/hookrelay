@@ -55,7 +55,7 @@ public abstract class AbstractDeliveryIntegrationTest {
     jdbc = new JdbcTemplate(source);
     // Schema is generated locally, never derived from external input.
     jdbc.execute("CREATE SCHEMA " + schema);
-    migrate("24");
+    migrate("25");
     tx = new TransactionTemplate(new DataSourceTransactionManager(source));
     deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
     UUID org = UUID.randomUUID();

@@ -3,6 +3,7 @@ package com.hookrelay.logging;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.io.IOException;
 import java.net.URI;
@@ -100,7 +101,7 @@ class StructuredLoggingIntegrationTest extends AbstractHookRelayIntegrationTest 
             "test-req-001");
 
     // Then: one ECS line with the request's identifiers in the MDC and the event's as fields
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     String eventId = mapper.readTree(response.body()).path("eventId").asString();
     List<JsonNode> lines = jsonLines(output.getOut().substring(start));
     JsonNode accepted =
@@ -129,20 +130,18 @@ class StructuredLoggingIntegrationTest extends AbstractHookRelayIntegrationTest 
     int start = output.getOut().length();
     HttpResponse<String> created =
         post("/v1/endpoints", "{\"url\":\"" + ENDPOINT_URL + "\"}", null);
-    assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+    OpenApiContract.expect(created, 201);
     String signingSecret = mapper.readTree(created.body()).path("signingSecret").asString();
     assertThat(signingSecret).startsWith("whsec_");
-    assertThat(
-            post("/v1/events", "{\"eventType\":\"logging.secret\",\"data\":{}}", null).statusCode())
-        .isEqualTo(202);
+    OpenApiContract.expect(
+        post("/v1/events", "{\"eventType\":\"logging.secret\",\"data\":{}}", null), 202);
     HttpRequest anonymous =
         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/endpoints"))
             .timeout(HTTP_TIMEOUT)
             .header("X-Api-Key", "hr_live_unknown_" + "x".repeat(32))
             .GET()
             .build();
-    assertThat(client.send(anonymous, HttpResponse.BodyHandlers.ofString()).statusCode())
-        .isEqualTo(401);
+    OpenApiContract.expect(client.send(anonymous, HttpResponse.BodyHandlers.ofString()), 401);
 
     // When
     String captured = output.getOut().substring(start) + output.getErr();

@@ -2,6 +2,7 @@ package com.hookrelay.delivery.transport;
 
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.domain.AttemptOutcome;
+import com.hookrelay.delivery.domain.WebhookHeaders;
 import com.hookrelay.security.ssrf.DnsResolver;
 import com.hookrelay.security.ssrf.SsrfAddressClass;
 import com.hookrelay.security.ssrf.SsrfAddressPolicy;
@@ -278,8 +279,7 @@ public class SsrfSafeWebhookTransport implements WebhookTransport, DisposableBea
           "sec-websocket-extensions",
           "sec-websocket-protocol");
 
-  private static final Set<String> SIGNING_HEADERS =
-      Set.of("webhook-id", "webhook-timestamp", "webhook-signature");
+  private static final Set<String> SIGNING_HEADERS = Set.copyOf(WebhookHeaders.ALL);
 
   @Override
   public TransportResult send(String url, byte[] body) throws TransportException {

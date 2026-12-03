@@ -4,7 +4,11 @@ import java.time.Instant;
 import java.util.UUID;
 import lombok.Builder;
 
-/** Internal persistence model; never expose destination or internal lease details as an API DTO. */
+/**
+ * Internal persistence model; never expose it as an API DTO. The read API's {@code
+ * DeliveryResponse} shows {@code destinationUrl}, the URL of the current cycle (ruling X-18), but
+ * never the lease fields {@code leaseOwner}, {@code leaseToken} and {@code leaseExpiresAt}.
+ */
 @Builder
 public record Delivery(
     UUID id,

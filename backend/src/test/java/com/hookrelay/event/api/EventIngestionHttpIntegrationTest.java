@@ -3,6 +3,7 @@ package com.hookrelay.event.api;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -25,8 +26,9 @@ import tools.jackson.databind.ObjectMapper;
  * Numbers in event data over real HTTP (remediation step R5.5; audit M-17, M-19): Spring MVC parses
  * the request with the application's mapper, so floats keep every digit, a body that PostgreSQL's
  * numeric rendering would push over the delivery cap is refused with 413 at ingestion, and a number
- * fan-out could not read back is refused with 400. Real admission filters, controller and
- * PostgreSQL.
+ * fan-out could not read back is refused with 400. A NUL byte, which PostgreSQL's jsonb cannot
+ * store, is refused with 400 at any depth (remediation step R7.4). Real admission filters,
+ * controller and PostgreSQL.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
@@ -79,7 +81,7 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> response = post("{\"rate\":" + literal + "}", null);
 
     // Then
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     UUID event = UUID.fromString(mapper.readTree(response.body()).get("eventId").asString());
     assertThat(
             jdbc.queryForObject(
@@ -101,10 +103,10 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     HttpResponse<String> otherSpelling = post("{\"amount\":1.1}", key);
 
     // Then: a retry must resend the same numeric literal
-    assertThat(first.statusCode()).isEqualTo(202);
-    assertThat(sameSpelling.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(first, 202);
+    OpenApiContract.expect(sameSpelling, 202);
     assertThat(sameSpelling.headers().firstValue("Idempotent-Replayed")).hasValue("true");
-    assertThat(otherSpelling.statusCode()).isEqualTo(409);
+    OpenApiContract.expect(otherSpelling, 409);
   }
 
   // ==================== DELIVERABILITY TESTS ====================
@@ -128,6 +130,26 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
   }
 
   @Test
+  void
+      givenNumbersRenderedBeyondOneMebibyte_whenPostedOverHttp_thenReturns413ProblemAndNothingPersisted()
+          throws Exception {
+    // Given: 1,048 copies of 1e-999, about 7 KB of request and short in the delivered body, but
+    // 1,001 characters each in PostgreSQL's plain-notation rendering: 1,049,048 in total
+    String data = "{\"values\":[" + String.join(",", Collections.nCopies(1048, "1e-999")) + "]}";
+
+    // When
+    HttpResponse<String> response = post(data, null);
+
+    // Then
+    JsonNode problem = problem(response, 413);
+    assertThat(problem.get("detail").asString())
+        .isEqualTo(
+            "Event data numbers would expand beyond the 1048576-byte limit of their stored"
+                + " plain-notation rendering.");
+    assertNothingPersisted();
+  }
+
+  @Test
   void givenNumberBeyondDeliverableDigits_whenPostedOverHttp_thenReturns400Problem()
       throws Exception {
     // When: 1e131072 also overflows PostgreSQL numeric, which must not surface as a 500
@@ -137,6 +159,23 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     JsonNode problem = problem(response, 400);
     assertThat(problem.get("detail").asString())
         .isEqualTo("Event data contains a number with more than 1000 digits in plain notation.");
+    assertNothingPersisted();
+  }
+
+  // ==================== NUL BYTE TESTS ====================
+
+  @Test
+  void givenNulByteInsideNestedStringValue_whenAccept_thenRejectedWith400() throws Exception {
+    // Given: the NUL sits in a string value of an object inside an array inside an object
+    String data = "{\"outer\":{\"items\":[1,{\"note\":\"a\\u0000b\"}]}}";
+
+    // When
+    HttpResponse<String> response = post(data, null);
+
+    // Then
+    JsonNode problem = problem(response, 400);
+    assertThat(problem.get("detail").asString())
+        .isEqualTo("Request data must not contain NUL bytes");
     assertNothingPersisted();
   }
 
@@ -158,7 +197,7 @@ class EventIngestionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
   }
 
   private JsonNode problem(HttpResponse<String> response, int status) {
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+    OpenApiContract.expect(response, status);
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(value -> assertThat(value).startsWith("application/problem+json"));
     return mapper.readTree(response.body());

@@ -1,5 +1,31 @@
 # Phase 3 Step 2 — RabbitMQ consumption and transactional fan-out
 
+> **Historical record (pre-remediation).** Superseded by
+> [`PRODUCTION_READINESS_AUDIT.md`](PRODUCTION_READINESS_AUDIT.md) (2026-11-23) and by the
+> remediation evidence of step R9.1 (pending). This record is kept as written, apart from this
+> banner, strike-throughs and dated corrections ([`VERIFICATION_POLICY.md`](VERIFICATION_POLICY.md)).
+> The rollout checklist under "Activation and historical messages" still applies before
+> `FANOUT_ENABLED=true`.
+>
+> Claims refuted by the audit:
+>
+> - **No verification results exist** (M-28): the "Verification" section ended with the unfilled
+>   template token the audit quotes and a workstation path, although README and ADR-013 named this
+>   record as the fan-out rollout gate. Results were never recorded and are not reconstructed.
+>
+> Descriptions that later steps superseded:
+>
+> - Broker bounds: the `rabbitmqctl set_policy` examples below are not the deployed policies.
+>   Remediation step R5.2 bounds both queues by the policies in `config/rabbitmq/definitions.json`
+>   (ADR-021 addendum; README [Outbox and broker](../README.md#outbox-and-broker) and
+>   [Retention](../README.md#retention)).
+> - Failure handling: a permanent rejection now also writes a durable `fanout_rejections` row
+>   before the reject, and only infrastructure failures pause the whole consumer; contention
+>   requeues the one message (R5.5, audit M-16 and M-18; ADR-013 amendment).
+> - Envelope: the consumer reads the versioned envelope of ADR-021 (`schemaVersion` 2 and the
+>   five-field version 1 body), not only the unversioned one (R5.1a, R5.1b).
+> - The broker `data` field: version 2 notifications carry no data; fan-out reads the stored event.
+
 Implemented on `feat/event-fanout-consumer`, based on `0259fbf`, in an isolated worktree.
 The original [Step 2 prompt](PHASE_3_WEBHOOK_DELIVERY_ENGINE.md#step-2--event-consumer-and-subscription-fan-out)
 and all other prompts are preserved. See ADR-013 in [architecture.md](architecture.md).
@@ -108,7 +134,12 @@ reliable verification. Subsequent commands ran there with Java 25 and the pinned
 Initial targeted failures exposed a test receive race/cached-channel crash simulation
 and PostgreSQL lock-timeout classification; all were corrected and covered by tests.
 
-Verification results for this step were not recorded at the time (see docs/PRODUCTION_READINESS_AUDIT.md, finding M-28). Treat the statements above as claims, not evidence; executed verification is re-established by the remediation plan (Phase 1).
+Results were never recorded; see the banner. This line was the unfilled template token quoted in
+audit finding M-28 (remediation step R0.3 replaced it; R7.4 reworded the replacement). Treat the
+statements above and below as claims, not evidence. The earliest recorded execution of this
+step's tests is the audit's own `clean check` of `6c31087` (Appendix B of the audit: 282 tests,
+including `FanoutIntegrationTest`); every `./gradlew check` runs them now, and
+`EndToEndDeliveryIntegrationTest` (remediation step R1.4) covers fan-out end to end.
 
 Tests cover exact subscription/tenant filtering, subscriptions added after ingestion,
 edits after selection but before commit, immutable trusted body/destination, concurrent

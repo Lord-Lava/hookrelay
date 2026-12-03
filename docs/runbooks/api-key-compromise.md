@@ -1,7 +1,7 @@
 # API key compromise
 
 Procedure runbook for a leaked project API key (remediation step R6.3 stub; R8.6 completes the
-procedure; the API-key management API is later work, README "Production work still required").
+procedure; the API-key management API is later work, README [Status by capability](../../README.md#status-by-capability)).
 
 ## Trigger
 

@@ -161,7 +161,8 @@ The `Verify` workflow runs these steps that are usually unavailable on a worksta
 |---|---|
 | Wrapper JAR checksum against Gradle's published value | requires fetching `gradle-9.9.3-wrapper.jar.sha256`; often blocked by a proxy |
 | `docker build backend` (strict dependency verification inside the image) | the builder downloads Gradle and dependencies without the local proxy CA |
-| Compose smoke test (`scripts/verify-compose.py --image hookrelay-review:local --fanout`) | needs the image built by the previous step |
+| `docker build postman/newman` (Newman test-tool image, `npm ci` from the lock file) | npm inside the builder has no local proxy CA |
+| Compose end-to-end smoke with Newman (`scripts/verify-compose.py --image hookrelay-review:local --fanout --e2e --newman-image hookrelay-newman:ci`) | needs both images built by the previous steps |
 | Trivy image and secret scan (`scripts/scan-containers.sh`) | needs the image and the Trivy databases |
 | `dependencyCheckAnalyze` | needs `NVD_API_KEY` |
 | CodeQL (`static-analysis` job) | runs only in GitHub Actions |

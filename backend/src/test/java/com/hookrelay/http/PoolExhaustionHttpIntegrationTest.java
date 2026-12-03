@@ -7,6 +7,9 @@ import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.common.ApiExceptionHandler;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.event.application.EventIngestionService;
+import com.hookrelay.testsupport.ContractRequests;
+import com.hookrelay.testsupport.OpenApiContract;
+import com.hookrelay.testsupport.OpenApiContract.Operation;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.URI;
@@ -117,7 +120,8 @@ class PoolExhaustionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
 
     // Then
-    assertThat(response.statusCode()).isEqualTo(503);
+    OpenApiContract.expect(response, 503);
+    OpenApiContract.expectExample(response, "ServiceUnavailable");
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(type -> assertThat(type).startsWith("application/problem+json"));
     assertThat(response.headers().firstValue("Retry-After")).hasValue("2");
@@ -145,15 +149,41 @@ class PoolExhaustionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
   void givenPoolReleasedAfterExhaustion_whenSameRequestRetried_thenAccepted() throws Exception {
     // Given
     holdEveryConnection();
-    assertThat(postEvent().statusCode()).isEqualTo(503);
+    OpenApiContract.expect(postEvent(), 503);
     releaseHeldConnections();
 
     // When
     HttpResponse<String> response = postEvent();
 
     // Then
-    assertThat(response.statusCode()).isEqualTo(202);
+    OpenApiContract.expect(response, 202);
     assertThat(mapper.readTree(response.body()).path("status").asString()).isEqualTo("ACCEPTED");
+  }
+
+  /**
+   * The documented {@code 503} of every operation (remediation step R7.2): admission needs the
+   * database before routing, so an exhausted pool answers every operation of {@code
+   * docs/openapi.yaml} with the {@code ServiceUnavailable} problem and its headers.
+   */
+  @Test
+  void givenPoolExhausted_whenCallingEveryOperation_then503ServiceUnavailableDocumented()
+      throws Exception {
+    // Given
+    holdEveryConnection();
+    URI base = URI.create("http://localhost:" + port + "/");
+    List<Operation> operations = OpenApiContract.operations();
+
+    // When / Then
+    for (Operation operation : operations) {
+      HttpResponse<String> response =
+          client.send(
+              ContractRequests.request(base, operation, UUID.randomUUID(), KEY).build(),
+              HttpResponse.BodyHandlers.ofString());
+      OpenApiContract.expect(response, 503);
+      OpenApiContract.expectExample(response, "ServiceUnavailable");
+      assertThat(response.headers().firstValue("Retry-After")).as("%s", operation).hasValue("2");
+    }
+    assertThat(operations).hasSize(19);
   }
 
   // ==================== CONTROLLER PATH TESTS ====================

@@ -15,8 +15,10 @@ import java.util.Locale;
  * deliveries.destination_url}, so every endpoint URL can be fanned out, retargeted and replayed to;
  * {@code EndpointLifecycleIntegrationTest} pins the two limits together.
  */
-final class EndpointUrls {
-  static final int MAX_URL_BYTES = 2048;
+public final class EndpointUrls {
+
+  /** Most UTF-8 bytes of an endpoint URL in canonical form. */
+  public static final int MAX_URL_BYTES = 2048;
 
   private EndpointUrls() {}
 

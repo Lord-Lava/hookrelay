@@ -28,6 +28,12 @@ The RabbitMQ dead-letter queue is for broker-level consumer rejection/expiry. Th
 
 **Amendment (remediation step R5.2, 2026-12-01).** The broker DLQ is bounded by the RabbitMQ policy `hookrelay-dlq` (10,000 messages, oldest dropped first, 7-day message TTL; values approved by the maintainer on 2026-12-02), so it is not a durable record: fan-out rejections become durable PostgreSQL records in remediation step R5.5. ADR-021's addendum records the policy.
 
+**Amendment (remediation step R7.4, 2026-12-03).** The customer-visible delivery DLQ exists: a
+delivery that cannot be delivered ends `DEAD_LETTERED` in PostgreSQL with its reason code, cycles
+and attempts (ADR-018), tenants list dead letters with `GET /v1/deliveries?status=DEAD_LETTERED`
+(ADR-023) and replay one into a new audited cycle (ADR-020). The broker DLQ still only holds
+rejected fan-out notifications, each also recorded in `fanout_rejections` (R5.5, ADR-013).
+
 ## ADR-007: Runtime and framework baseline
 
 Use Java 25 LTS, Spring Boot 4.1.2, Gradle 9.9.3, PostgreSQL 18.7, and RabbitMQ 4.4.1 (initial baseline verified 2026-11-13). Compile and run with the same Java major version. Spring Boot's BOM owns the versions of Spring Framework, Jackson, Micrometer, Flyway, pgJDBC, and other managed dependencies. See `docs/stack-versions.md` for current patch-level evidence, build plugins, checksums, and official references. Update deliberately after compatibility review and all checks.
@@ -46,6 +52,11 @@ registration policy is not a connection-time guarantee. There is no outbound del
 Phase 3 must pin every connection to a validated address, preserve TLS hostname verification and
 disable redirects. See the Java 25 InetAddress API for literal versus hostname resolution semantics:
 https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/net/InetAddress.html
+
+**Amendment (remediation step R7.4, 2026-12-03).** The outbound delivery client exists and meets
+the three requirements above at connection time: every DNS answer is validated again, the
+connection is pinned to a validated address, TLS verifies the original hostname, and redirects are
+not followed. ADR-026 records the transport decisions.
 
 ## ADR-009: Endpoint mutation serialization and URL identity
 
@@ -464,7 +475,7 @@ URL or event labels; diagnostics omit payloads and SQL exception messages.
 1. *Pause scope.* The paragraph above on transient failures no longer holds as written: lock timeouts and deadlocks no longer pause the container. `FanoutConsumer.classify` sorts a failure into three classes. A PostgreSQL SQLSTATE anywhere in the cause chain decides first, because Spring's translation is coarser (it maps the whole SQLSTATE class `57`, statement timeouts included, to a resource failure); the exception types decide otherwise. **Infrastructure** covers `08*`, `53*`, `57P01`, `57P02`, `57P03`, `CannotCreateTransactionException`, `DataAccessResourceFailureException`, `TransactionSystemException`, `IOException` and a failed acknowledgement. It pauses the container exactly as before. **Contention** covers `40001`, `40P01`, `55P03`, `57014`, `TransientDataAccessException`, `RecoverableDataAccessException` and `TransactionTimedOutException`. It requeues only that message (`basicNack(tag, false, true)`, `outcome=contention_requeued`), so the other consumers and tenants keep flowing. Each instance counts requeues per AMQP message ID in a bounded in-memory map (10,000 IDs; the ID tracked longest is forgotten first, counted as `outcome=requeue_count_evicted`). A count is forgotten only after the message's acknowledgement or reject succeeded: when the `CONTENTION_EXHAUSTED` record or the reject itself fails, the message stays unacknowledged and its count stays exhausted, so its redelivery to the same instance is rejected again rather than given a fresh budget (CodeRabbit PR #32 X2). The map bounds memory, not retries: a still-contended message whose ID was evicted (which needs more than 10,000 distinct contended messages on one instance while it waits) starts a fresh budget there, and the eviction counter makes that visible. The durable alternative is the broker's own count, a quorum queue's `x-delivery-count` with a `delivery-limit`; the queue is a classic queue (decision D-13, amendment R5.2 above), so it is a recorded follow-up for the pre-production queue-type decision, not part of R5.5 (CodeRabbit PR #32 X3). After `hookrelay.fanout.contention-max-redeliveries` requeues (default 10, 1 to 100, approved by the maintainer on 2026-12-02), the next contention failure rejects the message as `CONTENTION_EXHAUSTED`. The bound holds per instance: a requeued message can reach another instance, which counts it again. Requeueing throttles itself, because every retry waits out the 2 s lock timeout (or the 10 s statement or transaction timeout) again; nothing sleeps. A delayed-retry queue (TTL plus a DLX back to the main exchange) is deferred until measurements ask for it. **Poison** is everything else and is rejected as `INVARIANT_FAILURE`, as before.
 2. *Durable rejection records.* Every reject now writes one `fanout_rejections` row (V22) first, in its own `REQUIRES_NEW` transaction (`FanoutStore.recordRejection`), and calls `basicReject` only after that commit. If the insert fails, the failure is treated as infrastructure: the container pauses and the message stays unacknowledged, so no reject goes unrecorded. If the reject itself fails after the commit, the redelivered message can leave a second row (at least once). A row holds what the notification named. `project_id`, `event_id` and `outbox_id` are NULL when the body could not be read; for `UNKNOWN_IDENTITY` they are the claimed, unverified values, and there are no foreign keys. The row also holds the AMQP message ID (kept only when it is a short safe token), the reason, an exception class name as `detail`, the body size, the redelivery flag, the consumer instance (`<hostname>-<pid>`) and `rejected_at`. It never holds a payload, broker body, SQL or exception message, and V22's CHECKs enforce these shapes. The table is operator data: no API reads it, and a future tenant view must filter by `project_id`. `hookrelay.fanout.rejections{reason}` counts rejects. Retention rule R7 deletes rows older than `hookrelay.retention.fanout-rejection-age` (30 days). The `CONTENTION_EXHAUSTED` and `INVARIANT_FAILURE` events keep their `events` row and PUBLISHED outbox row without a marker, so `findPublishedWithoutSnapshot` lists them; the README gives the manual re-publication procedure (an automated reconciler is out of scope).
 3. *Frozen body predicted at ingestion.* `com.hookrelay.common.FanoutBodyCodec` (ruling X-16) builds the body-v1 bytes from `payload::text` with the application's mapper. Fan-out and ingestion both call it. Ingestion's INSERT returns `payload::text`, so the check sees PostgreSQL's own plain-notation rendering of every number and is byte-exact with what fan-out will freeze. A newly inserted event whose body would exceed 270,336 bytes is refused with `413` (`PayloadTooLargeException`), and the transaction rolls back. An idempotent replay returns the original event without the check. A number whose plain notation has more than 1,000 digits (the mapper's `StreamReadConstraints` maximum, so fan-out could not read it back; beyond `numeric`'s range PostgreSQL could not even store it) is refused with `400`. The snapshot semantics above are unchanged: body and recipients are still captured under one snapshot at fan-out. `FanoutStore`'s size check stays as the hard invariant for rows stored before R5.5; such a row is rejected as `INVARIANT_FAILURE`, now with a durable record. The check runs in the write transaction on PostgreSQL's rendering, which is why it is byte-exact, and it stays the authority. Before the `INSERT`, the walk that enforces the 1,000-digit rule also sums a lower bound of the bytes every decimal number takes in the frozen body (`EventIngestionService.minimumBodyBytes`, computed from precision and scale, O(input), building no expanded string): PostgreSQL keeps the display scale `max(0, scale)` and prints plain notation, the mapper reads it back and writes `BigDecimal.toString()`, which is plain unless the adjusted exponent is below -6, where the bound takes the shorter of the plain and the exponent form. When that sum alone exceeds 270,336 bytes, the request is refused with the same `413` and detail before any statement runs (an idempotent repeat is first answered from the stored event, so a replay or a `409` is unchanged). Because the sum never exceeds the body the exact check measures, it refuses nothing that check would accept (`EventIngestionServiceTest`, and `EventIngestionIntegrationTest` against PostgreSQL's own rendering: 269 copies of `1e999` are accepted, 270 pass the bound and are refused by the exact check after the `INSERT`, 271 or more are refused before it). Reviewed for CodeRabbit PR #32: before this bound, a 262,144-byte `data` of `1e999` literals made each request read back and encode roughly 37 MB of digits, about 150 to 200 MB of transient heap, at most one per pooled connection (24 per instance with the defaults), several gigabytes per instance. A second cap closes the case the body bound cannot see (maintainer decision, 2026-12-02; a pre-beta client-visible contract change on the same footing as the 1,000-digit rule under ruling X-16): numbers of magnitude below 1e-6 are short in the body (`1E-999`) but PostgreSQL renders them in plain notation (`0.000...1`, 1,001 characters), and ingestion and fan-out read that rendering back. The same walk therefore also sums the length of PostgreSQL's `jsonb` text rendering of every number (`EventIngestionService.renderedBytes`: sign, integer digits including an exponent's zeros, and the decimal point with `max(0, scale)` fraction digits; zero is unsigned), from precision and scale only. When that sum exceeds 1,048,576 bytes (1 MiB, `MAX_RENDERED_NUMBER_BYTES`, a constant never below the body cap), the request is refused before any statement with `413` and `Event data numbers would expand beyond the 1048576-byte limit of their stored plain-notation rendering.` (same `PayloadTooLargeException` and problem type; idempotent repeats answered first, as above). `EventIngestionIntegrationTest` checks the computed length against PostgreSQL's own rendering for tiny, huge, negative, zero, fractional and integer literals; 1,047 copies of `1e-999` (1,048,047 characters) are accepted and 1,048 are refused with nothing stored. Worst case now (estimates from the sizes, not measurements): the rendered payload read back is at most 1 MiB of numbers plus the other data and `jsonb`'s separators, about 1.5 MB of text, and about 8 MB of transient heap per request (driver buffer, `String`, tree, encoded body); with at most one such request per pooled connection, about 200 MB per instance with the defaults (24 connections), and about 16 MB for the two fan-out consumers.
-4. *Arbitrary-precision numbers.* `spring.jackson.deserialization.use-big-decimal-for-floats: true` makes the auto-configured mapper read floats as `BigDecimal`, including into `JsonNode` trees: MVC request parsing, ingestion canonicalisation, the broker parser and fan-out. In Jackson 3.1.7, `BaseNodeDeserializer._fromFloat` uses an explicitly set `JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS` and otherwise falls back to the `DeserializationFeature`; `CanonicalNumberFormTest` pins this. Trailing zeros are kept (`STRIP_TRAILING_BIGDECIMAL_ZEROES` is off by default and stays off), and `BigDecimal.toString()` writes exponent forms. The idempotency fingerprint therefore changes for some float literals (README "Numbers in event data"). This is a one-time pre-beta change approved by ruling X-16: a retry straddling the deployment with such a literal returns `409` once.
+4. *Arbitrary-precision numbers.* `spring.jackson.deserialization.use-big-decimal-for-floats: true` makes the auto-configured mapper read floats as `BigDecimal`, including into `JsonNode` trees: MVC request parsing, ingestion canonicalisation, the broker parser and fan-out. In Jackson 3.1.7, `BaseNodeDeserializer._fromFloat` uses an explicitly set `JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS` and otherwise falls back to the `DeserializationFeature`; `CanonicalNumberFormTest` pins this. Trailing zeros are kept (`STRIP_TRAILING_BIGDECIMAL_ZEROES` is off by default and stays off), and `BigDecimal.toString()` writes exponent forms. The idempotency fingerprint therefore changes for some float literals (README [Numbers in event data](../README.md#numbers-in-event-data)). This is a one-time pre-beta change approved by ruling X-16: a retry straddling the deployment with such a literal returns `409` once.
 5. *Rollback.* V22 only adds a table; a previous build ignores it, and its Flyway reports V22 as a future migration. That build pauses the container on contention again and writes no records. Reverting the Jackson setting flips the affected fingerprints back, which opens the same one-time `409` window again. The ingestion check has no switch by design, because it only refuses events that fan-out could not process.
 
 **Approval (maintainer decisions, 2026-12-02; recorded by remediation step R5.4b).** The R5.5 defaults and contracts are approved as proposed: `contention-max-redeliveries` 10 (1 to 100, per instance); `hookrelay.retention.fanout-rejection-age` 30 days; a number whose plain notation has more than 1,000 digits is refused with `400` (a new client-visible, pre-beta contract); the one-time fingerprint change of some float literals (ruling X-16) stands. The README's manual re-publication procedure (set the PUBLISHED outbox row back to `PENDING` with `available_at = now()`), proven by `FanoutIntegrationTest`, is adopted as the runbook procedure; remediation step R8.6 moves it into the runbook unchanged.
@@ -529,6 +540,24 @@ the same, and the SSRF unit tests pass unchanged. The production context has exa
 that the primary policy in the `prod` profile is `PublicInternetAddressPolicy`. Until then, the
 guarantee rests on `LoopbackReceiverAddressPolicy` existing only in the test source set, which the
 boot jar does not contain.
+
+**Alternatives rejected (recorded by R7.4 from the R0.2 specification).** `jdbc:tc:` URLs or
+container reuse (no RabbitMQ equivalent; reuse leaks state between runs); `@ServiceConnection`
+(needs the new `spring-boot-testcontainers` dependency and does not isolate contexts); a separate
+`integrationTest` source set (the `e2e` JUnit tag splits the tasks instead, R0.3); a privileged
+port 443 for the receiver, a Docker `socat` chain or a WireMock container (sysctl or extra
+images, and TLS would not terminate in a fixture the test controls); `SSLContext.setDefault` or
+JVM-wide trust-store properties (global mutable state across test classes); BouncyCastle for
+certificates (`keytool` suffices).
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** Seams: `PublicInternetAddressPolicyTest`,
+`DefaultSsrfUrlValidatorTest`, `SsrfSafeWebhookTransportSslBundleTest`. Harness:
+`SharedContainersTest`, `LoopbackReceiverAddressPolicyTest`, `TlsReceiverTest`,
+`HarnessContextIntegrationTest`, `DispatcherEnabledContextIntegrationTest`, `PollTest`,
+`MutableClockTest`, `RacesTest`. Every class exists under `backend/src/test/java` and runs in
+`./gradlew check` (R7.4 completion report). No separate testing ADR was written: this record and
+[`testing.md`](testing.md) are the testing decisions, and the README section
+[Build and verification](../README.md#build-and-verification) links both.
 
 ## ADR-015: Webhook signing protocol — Standard Webhooks compatible
 
@@ -599,6 +628,13 @@ test. `AesGcmSigningSecretServiceTest` asserts the generated format (44 characte
 standard decoding to 32 bytes) and checks generated secrets against an independent
 `javax.crypto.Mac` keyed with `Base64.getDecoder()`, which is what Standard Webhooks libraries do.
 `EndToEndDeliveryIntegrationTest` verifies real deliveries the same way.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** `HmacSha256WebhookSignerTest`
+(known-answer vectors A, B and K2), `AesGcmSigningSecretServiceTest` (standard base64 with padding
+for new secrets), `ReceivingWebhooksDocumentationTest` (the receiver contract's vectors and
+examples), `EndToEndDeliveryIntegrationTest` (every delivered signature verified by independent JDK
+HMAC code). The Compose end-to-end smoke (`scripts/verify-compose.py --e2e`, R7.3) verifies the
+signatures of the packaged image in Python. All classes exist and run in `./gradlew check`.
 
 ## ADR-016: Default-deny admission without Spring Security
 
@@ -693,6 +729,13 @@ uptime probe must use `/actuator/health/liveness` or `/actuator/health/readiness
 management port (R8.2 points the container `HEALTHCHECK` there). `AdmissionPathTest` lost its
 allowlist test; `HttpSecurityIntegrationTest` now asserts 401 with the challenge headers for the
 former probe paths and 404 with a key.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** `AdmissionPathTest` (the
+normalization rules), `HttpSecurityIntegrationTest` (bypass attempts, 401 headers, body caps over
+a real server; with `RawHttpClientTest` for byte-exact request targets), `ApiExceptionHandlerTest`,
+`ProblemResponseWriterTest`, and `ApiStatusContractIntegrationTest` (401, 413 and 429 on all 19
+operations, R7.2). Edge per-IP rate limiting stays a deployment requirement (ruling X-19; pending
+step R8.3). All classes exist and run in `./gradlew check`.
 
 ## ADR-017: Delivery execution model and claiming
 
@@ -1182,14 +1225,16 @@ The guarantees of this ADR are proven at runtime by the scenarios in
 `docs/PHASE_3_DELIVERY_ENGINE.md` sections 7 and 10). Two in-process engine instances, each with
 its own pool, store, worker, admission, worker pool and `instance-id`, run against one PostgreSQL
 schema and the loopback TLS receiver; ruling X-12 accepts this as Gate B evidence because every
-cross-instance guarantee is enforced in PostgreSQL. Interleavings are driven by receiver latches,
+cross-instance guarantee is enforced in PostgreSQL. Execution in two separate JVMs or containers
+is not yet evidenced: the Compose end-to-end smoke of R7.3 runs one backend container, so that
+evidence remains for the staging game day (R9.2), which ruling X-12 names as its other source. Interleavings are driven by receiver latches,
 store-level steps with a 1 s lease and bounded polls on the database clock; an invariant sampler
 checks per-endpoint exclusion, bounded in-flight work per instance, one started attempt per
 delivery and attempt accounting every 20 ms. The scenarios cover slow-tenant isolation, the total
 deadline, crashes before and after HTTP, lease expiry during a request (the stale result is
 fenced), two-instance claim exclusivity and fairness over 400 deliveries, a contended control row,
 the graceful drain and outbox progress while every worker is busy. Receiver duplicates are
-exactly the deliveries with an `UNKNOWN` attempt. Two separate JVMs are left to R7.3 and R9.2.
+exactly the deliveries with an `UNKNOWN` attempt. Two-JVM evidence is left to R9.2 (see above).
 
 ### Amendment: fifth scheduler loop and dropped claim artifacts (remediation step R5.2, 2026-12-01)
 
@@ -1339,6 +1384,19 @@ bounded and ends with `stop`, after which the round claims nothing. `DispatchThr
 (B4 contention): zero `ClaimFairness` violations in every run (parent: 1,252 to 1,312 per run). The R3.5 suite (two-instance exclusivity, crash
 and fencing windows, slow-tenant isolation, total deadline, graceful drain) stays green.
 
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** Execution model:
+`DeliveryExecutionIsolationIntegrationTest`, `SsrfSafeWebhookTransportDeadlineIntegrationTest`,
+`DeliveryDispatcherLifecycleIntegrationTest`, `DeliveryTimingInvariantsTest`,
+`DispatchControlServiceTest`. Claiming and lock order: `DeliveryClaimPlanIntegrationTest`,
+`DeliveryStoreIntegrationTest`, `EndpointDeletionLockOrderIntegrationTest`. Housekeeping:
+`DeliveryHousekeepingPlanIntegrationTest`. Execution suite (R3.5): `SlowTenantIsolationIntegrationTest`,
+`TotalDeadlineIntegrationTest`, `CrashAndFencingWindowsIntegrationTest`,
+`TwoInstanceClaimExclusivityIntegrationTest`, `DeliveryEngineLifecycleIntegrationTest`.
+Completion-triggered claims: `CompletionTriggeredDispatchIntegrationTest`. Throughput:
+`DispatchThroughputBenchmark` in the nightly bench run 46956926980 on `80496c8`
+([`capacity/README.md`](capacity/README.md) section 4.0). All classes exist; the benchmark runs
+only in `./gradlew bench`, the others in `./gradlew check`.
+
 ## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
 
 **Status.** Accepted (remediation step R4.1, 2026-11-27). Decision D-04 of the remediation plan;
@@ -1461,6 +1519,14 @@ deadline and reasons in the recovery batch; the recovery retry index after a sta
 unstarted expired claim, with and without an earlier attempt, in both recovery paths) and
 `FanoutIntegrationTest` (new cycles carry `v2` and 8 attempts through RabbitMQ).
 
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** The classes named under
+"Verification" above (`RetrySchedulerTest`, `RetryPolicyPropertiesTest`, `RetryPolicyBindingTest`,
+`DeliveryPolicyProviderTest`, `RetryJitterSourceTest`, and the retry cases of
+`DeliveryWorkerIntegrationTest`, `DeliveryStoreIntegrationTest` and `FanoutIntegrationTest`) exist
+and run in `./gradlew check`. `DeliveryWorkerIntegrationTest` uses real PostgreSQL with a mocked
+transport; the retry over real HTTP is the `503`-then-`200` case of
+`EndToEndDeliveryIntegrationTest` and of the Compose end-to-end smoke (R7.3).
+
 ## ADR-019: Endpoint lifecycle semantics
 
 **Status.** Accepted for URL changes and disabling (remediation step R4.2, 2026-12-01) and for
@@ -1488,8 +1554,8 @@ check that they ran inside a transaction (L-23).
    sets it from the endpoint; it follows the endpoint's URL while the delivery is `PENDING`,
    `RETRY_SCHEDULED` or `IN_PROGRESS`; a terminal delivery (`DELIVERED`, `DEAD_LETTERED`,
    `CANCELLED`) keeps the URL its last cycle used, which replay (R4.3, ADR-020) snapshots for a new
-   cycle. Attempt rows record no URL; a per-attempt URL history is a follow-up for the read API
-   (R7.1).
+   cycle. Attempt rows record no URL; the read API (R7.1, ADR-023) shows the current cycle's
+   `destinationUrl` only, so a per-attempt URL history remains a follow-up.
 2. **Retarget in the update transaction.** When `EndpointService.updateEndpoint` receives a `url`
    whose canonical form differs from the stored one, the same transaction that updates the
    endpoint sets `destination_url` of the endpoint's non-terminal deliveries (project-scoped) to
@@ -1794,6 +1860,13 @@ plans), `LockNotAvailableExceptionTranslatorTest`, `DeliveryDispatcherTest` and
 detached worktree, marks the in-flight attempt `ABORTED`, refuses the later `finishAttempt`, and
 loses a two-session race with `40P01 deadlock detected`.
 
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** The classes named under
+"Verification" (URL changes and disabling) and "Verification (deletion)" above exist and run in
+`./gradlew check`, among them `EndpointLifecycleIntegrationTest`, `EndpointDeletionIntegrationTest`,
+`EndpointDeletionLockOrderIntegrationTest`, `EndpointDeletionHttpIntegrationTest`,
+`DeliveryStoreEndpointDeliveryHooksTest`, `DeliveryHousekeepingPlanIntegrationTest` and
+`SchemaUpgradeIntegrationTest` (V15, V16).
+
 ## ADR-020: Replay semantics — per-delivery idempotency keys, reason fingerprint, quota, audit
 
 **Status.** Accepted (remediation step R4.3, 2026-12-01). Decision D-06 of the remediation plan
@@ -1952,6 +2025,12 @@ V9's index (`duplicate key value violates unique constraint "uq_delivery_cycle_r
 eight-thread test failed against a scratch variant with PR #19's order (6, 8 and 7 audit rows in
 three runs); with `uq_replay_audit_cycle` in place that same variant raised six unique violations
 that the outside catch resolved to repeats.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** `DeliveryReplayIntegrationTest`,
+`DeliveryReplayHttpIntegrationTest`, `DeliveryReplaySigningUnavailableIntegrationTest`,
+`FixedWindowLimiterClockIntegrationTest`, `SchemaUpgradeIntegrationTest` (V14) and the replay
+entries of `OpenApiContractTest` exist and run in `./gradlew check`. The Compose end-to-end smoke
+replays a dead letter of the packaged image into a second cycle (R7.3).
 
 ## ADR-021: Outbox batching and envelope versioning
 
@@ -2606,6 +2685,17 @@ V22 to V23 with an open ingestion write of the previous build (both commit, inde
 - `.env.example` is corrected in place (the retention ages are approved); append-only applies to
   applied Flyway migrations, not to configuration examples.
 
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** Batching and envelope:
+`OutboxStoreIntegrationTest`, `OutboxPublisherTest`, `OutboxIntegrationTest`,
+`OutboxPropertiesBindingTest`, `EventNotificationParserTest`, `FanoutIntegrationTest`,
+`EventIngestionIntegrationTest`, `SchemaUpgradeIntegrationTest` (V17, V18). Retention and broker
+bounds: `RetentionStoreIntegrationTest`, `RetentionPlanIntegrationTest`, `RetentionJobTest`,
+`RetentionPropertiesBindingTest`, `RetentionHttpIntegrationTest`,
+`PublishOnlyInstanceWarningIntegrationTest`; `scripts/verify-compose.py` checks the queue policies
+of the packaged image. Drain rate: `OutboxDrainBenchmark` in the nightly bench run 46956926980
+([`capacity/README.md`](capacity/README.md) section 4.0). All classes exist; the benchmark runs
+only in `./gradlew bench`, the others in `./gradlew check`.
+
 ## ADR-022: Observability stack — metrics catalogue, bounded tags and a private management port
 
 **Status:** accepted (remediation step R6.1, 2026-12-02). Addresses the metrics part of audit
@@ -2847,3 +2937,439 @@ nothing listens on 9090. That build has no Prometheus endpoint, so the scrape fa
 (`HookRelayTargetDown`) until the instance runs a Phase 6 build again. The checked-in topology defines no backend probe, and its scraper
 already targets `backend:9090`; `scripts/verify-compose.py` and the Postman collections use the
 management port.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** Metrics and the management port:
+`HookRelayMetersTest`, `MetricsConfigurationTest`, `ManagementExposureIntegrationTest`,
+`DeliveryQueueMetricsSamplerIntegrationTest`, `DeliveryQueueStatisticsIntegrationTest`. Health and
+logs (R6.2): `HealthGroupsIntegrationTest`, `StructuredLoggingIntegrationTest`,
+`RequestIdFilterTest`, `RequestIdFilterIntegrationTest`, `LogContextTest`. Dashboards, rules and the
+profile (R6.3): `scripts/verify-observability.py` with `scripts/test_verify_observability.py`, and
+the CI steps "Validate alert rules, Prometheus and Alertmanager configuration" and "Verify the
+observability profile against the packaged application" (green in Verify run 47075057747 on
+`main` @ `588a8e6`). All classes exist and run in `./gradlew check`.
+
+## ADR-023: Delivery read API — keyset pages, bound opaque cursors, tenant-scoped reads
+
+**Status.** Accepted (remediation step R7.1, 2026-12-03). Decision D-12 of the remediation plan
+(read APIs with keyset pagination; dead letters as a status filter), ruling X-18
+(`destinationUrl` on deliveries, the third index, `GET /v1/events/{eventId}/deliveries`); number
+pre-assigned by ruling X-15. Audit finding M-29, section C row "Delivery history / attempts / DLQ
+APIs" and section J item 13.
+
+**Context.** Phases 3 to 6 built delivery, retry, dead-lettering and replay, but a customer could
+not read any of it: there was no route for deliveries, attempts, cycles or events, so a `deliveryId`
+could only be learned from the `webhook-id` header of a request that had reached the receiver, and
+the replay of a dead letter (ADR-020) was unusable for exactly the deliveries that never arrived.
+The Compose smoke (R7.3) also needs an HTTP way to observe outcomes instead of `psql`.
+
+**Decision.**
+
+1. **Resources.** All `GET`, all behind `X-Api-Key`:
+
+   | Route | Query parameters | Order |
+   |---|---|---|
+   | `/v1/deliveries` | `status`, `endpointId`, `eventId`, `createdAfter` (inclusive), `createdBefore` (exclusive), `limit` (1 to 100, default 20), `cursor` | `created_at DESC, id DESC` |
+   | `/v1/deliveries/{deliveryId}` | none | |
+   | `/v1/deliveries/{deliveryId}/attempts` | `limit` (default 50), `cursor` | `attempt_number` across all cycles |
+   | `/v1/deliveries/{deliveryId}/cycles` | `limit` (default 50), `cursor` | `cycle_number` |
+   | `/v1/events/{eventId}` | none | |
+   | `/v1/events/{eventId}/deliveries` | `status`, `limit`, `cursor` | as `/v1/deliveries` |
+
+   Dead letters are `status=DEAD_LETTERED`; there is no separate resource. `DeliveryController`
+   (thin), `DeliveryQueryService` and `DeliveryFilter` (validation, cursors, 404 decisions),
+   `DeliveryQueryRepository` (read-only SQL), `EventQueryService` and `EventController.getEvent`.
+2. **Tenant isolation.** The project comes from `TenantContext` only. Every statement of
+   `DeliveryQueryRepository` and `EventQueryService` starts with `WHERE project_id = ?` and binds
+   the authenticated project first; no row is fetched by id and authorized afterwards. A delivery
+   or event of another project is `404` with the same fixed detail as an unknown id (`Delivery not
+   found`, `Event not found`), and attempts and cycles of such a delivery are `404`, never an
+   empty list; a list filtered by another project's `endpointId` or `eventId` is an empty page.
+   Every request value is validated before the first statement, so a `400` reveals nothing about
+   what exists. The repository opens no transaction and takes no lock, so the public API never
+   enters the lock order of `DeliveryStore` (ADR-017). The existence check (`eventExists`,
+   `exists`) and the page read are two statements with two snapshots, so a retention commit
+   between them could turn the `404` into an empty page; `DeliveryQueryService` therefore
+   confirms every empty page of `/v1/events/{eventId}/deliveries`, `.../attempts` and
+   `.../cycles` with a second existence check and answers `404` when the parent is gone. A page
+   with rows needs no second check: the foreign keys from deliveries to events and from attempts
+   and cycles to deliveries mean the parent existed in that statement's snapshot. The re-check
+   opens no transaction either (CodeRabbit PR #35, M7).
+3. **Keyset pages.** A delivery page continues after a position with `(created_at, id) < (?, ?)`
+   and fetches `limit + 1` rows; the extra row only decides whether `nextCursor` is set. No list
+   returns a total (a `COUNT` over 30 days of tenant history per request buys nothing a cursor
+   does not). A row's position never changes, so one traversal returns each row at most once;
+   pages are not a snapshot, so a row that enters a status filter behind the position, a newer
+   delivery, or a delivery whose fan-out committed after the traversal passed its `created_at`
+   (the column defaults to `now()`, the start of the inserting transaction) is not seen by that
+   traversal. `createdAfter` filters on `created_at`, which never changes, so `createdAfter` finds
+   only deliveries created at or after that bound: a short overlap does not guarantee discovery of
+   every late fan-out commit because a transaction that started before `createdAfter` (within
+   `EventFanoutService`'s 10 s transaction timeout) commits after the previous read, and an older
+   delivery that changed status after that read, for example one that became `DEAD_LETTERED`, is
+   outside the window too. No read path guarantees seeing every status change or discovering every
+   late fan-out commit: polling can miss intermediate transitions between reads, and a full re-read
+   from the first page (for example `status=DEAD_LETTERED` without `createdAfter`, or an unfiltered
+   scan; with the retention job enabled, events become eligible for deletion after 30 days and can
+   remain readable longer when blocking conditions such as unpublished outbox rows, missing fan-out
+   or active deliveries keep them retained) or
+   `GET /v1/events/{eventId}/deliveries` is still a traversal with the same limit for concurrent
+   commits whose `created_at` precedes the scan cursor. Reading a known delivery with
+   `GET /v1/deliveries/{deliveryId}` returns its current status, without discovering unknown
+   deliveries. The API has no change feed and no `updatedAfter` filter.
+   `GET /v1/events/{eventId}/deliveries` is the delivery list with the event as its filter: with
+   the same `status` and no other filter, it and `GET /v1/deliveries?eventId=` build the same
+   cursor scope (item 4), so their cursors are interchangeable (`DeliveryApiHttpIntegrationTest`
+   continues one route's page on the other).
+4. **Cursors: opaque, bound, strict, not signed.** A cursor is the base64url text (no padding) of
+   `<epochSecond>.<nanos, 9 digits>|<uuid>|<binding>` for deliveries or `<number>|<binding>` for
+   attempts and cycles. The binding is the first 16 hexadecimal digits of the SHA-256 of the
+   scope: the kind of list, the authenticated project and every filter value (for attempts and
+   cycles, the delivery). Decoding accepts only the exact text `KeysetCursor` writes for the
+   expected scope (character set, length at most 128, pattern, binding, and a canonical
+   re-encoding, which also rejects leading zeros and altered base64 padding bits); anything else
+   is `400 Invalid cursor` (`InvalidCursorException`, an `InvalidRequestException`). The binding
+   is a consistency check, not a secret: a client can build a cursor for its own scope, which only
+   selects its own rows, because tenancy is the SQL predicate, not the cursor.
+   `DeliveryQueryRepositoryIntegrationTest` applies another project's position directly to the
+   repository and gets only the caller's rows.
+5. **Responses.** `DeliveryResponse` has `id, projectId, eventId, endpointId, destinationUrl,
+   status, attemptCount, cycleNumber, cycleAttemptCount, maxAttempts, policyVersion,
+   cycleStartedAt, cycleDeadline, nextAttemptAt, lastErrorCode, terminalAt, createdAt, updatedAt`.
+   `destinationUrl` is the URL the current cycle targets (ruling X-18; ADR-019 retargets it,
+   ADR-020 snapshots the endpoint's URL on replay); the `Delivery` Javadoc now forbids only the
+   lease fields. `DeliveryAttemptResponse` omits the lease token and the error category (no
+   response body is ever stored, V10). `DeliveryCycleResponse` omits the replay key, its
+   fingerprint, the acting API key and the reason. `EventResponse` (`id, projectId, eventType,
+   idempotencyKey, data, createdAt`) is the only response with event data: `payload::text` read
+   back with the application's mapper, exactly as `FanoutBodyCodec` builds the delivered `data`.
+   Every delivery and event read response (the `200` of all six routes) is sent with
+   `Cache-Control: no-store`, and so is every endpoint and subscription response that carries
+   data (`GET /v1/endpoints`, `GET`, `PATCH` and `rotate-secret` of one endpoint, its creation,
+   the subscription list and both `PUT` outcomes): each belongs to the project of the
+   `X-Api-Key` while its URL does not (the list URLs are the same for every project), and
+   RFC 9111 lets a shared cache reuse a response to a request without `Authorization`
+   (CodeRabbit PR #35). Error responses keep their own headers. Absent values are omitted
+   (`non_null`), so they are optional, not nullable, in `docs/openapi.yaml`.
+6. **Validation.** `status` is one `DeliveryStatus` name, case-sensitive; `createdAfter` and
+   `createdBefore` are ISO-8601 instants between the years 1 and 9999 (`Instant.parse`, so no
+   epoch numbers), and `createdAfter` must be earlier; `limit` is 1 to 100
+   (`DeliveryQueryService.MAX_LIMIT`, pinned against the contract); UUIDs are converted by Spring
+   MVC (`400` naming the parameter). Every detail is a fixed sentence that does not echo the value.
+7. **Indexes (V25).** `idx_deliveries_project_created (project_id, created_at DESC, id DESC)` for
+   unfiltered and time-filtered pages, `idx_deliveries_endpoint_history (project_id, endpoint_id,
+   created_at DESC, id DESC)` for an endpoint's pages, and `idx_deliveries_event (project_id,
+   event_id, created_at DESC, id DESC)` for an event's pages; a status page already reads
+   `idx_deliveries_history` (V11) in order. Each matches its page's order, so the cursor's row
+   comparison is an index condition and a page reads `limit + 1` entries. The event index carries
+   `created_at, id` although the plan proposed `(project_id, event_id)`: with the narrow index,
+   PostgreSQL 18.7 planned an older event's custom-plan page as a walk of
+   `idx_deliveries_project_created` that read and discarded every newer delivery of the project
+   (7,500 in the plan gate; the cost grows with the event's age). The migration follows the V17 to V24 rules: one table, `SET LOCAL lock_timeout =
+   '5s'`, plain transactional build with `IF NOT EXISTS`, and the out-of-band `CREATE INDEX
+   CONCURRENTLY` procedure for a populated table in its header. `IF NOT EXISTS` compares only the
+   name: after an interrupted concurrent build, an INVALID index of that name makes V25 record
+   success without a usable index. The validity check of that procedure is therefore a gate, not
+   advice: run V25 only when this query returns exactly the three names (otherwise drop the
+   INVALID index with `DROP INDEX CONCURRENTLY` and build it again):
+
+   ```sql
+   SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND t.relname = 'deliveries' AND c.relname IN ('idx_deliveries_endpoint_history', 'idx_deliveries_event', 'idx_deliveries_project_created') AND i.indisvalid AND i.indisready;
+   ```
+
+   A failure inside V25's own transactional build rolls back and leaves no index. Collecting the
+   gate in the deployment runbook is pending step R8.6 (rule 5 of ADR-027).
+8. **Metrics.** No new `hookrelay.*` meter: the six routes are measured by `http.server.requests`
+   under their templated `uri` values (`docs/observability.md`).
+9. **Retention.** History lives as long as its event: when the retention job runs (disabled by
+   default, ADR-021 retention addendum), it deletes an event with its deliveries, attempts and
+   cycles after `event-retention` (30 days by default), and every route above then answers `404`.
+   Deliveries of a deleted endpoint stay readable (ADR-019 keeps their history); replay refuses
+   them (ADR-020).
+
+**Alternatives rejected.** Offset pagination like `/v1/endpoints` (O(offset), and rows inserted
+between pages shift it, D-12). A `/v1/dead-letters` resource (a second contract for the same
+rows, D-12). Omitting `destinationUrl` (a customer correlating with what its receiver saw needs the
+URL the cycle targeted, X-18). Totals (O(n) per request). Read queries in `DeliveryStore` (its lock
+order and fencing change with the engine; a read-only repository isolates the public API and
+shares only the row mappers, moved to `DeliveryRowMappers`). Spring Data (AGENTS.md section 2).
+HMAC-signed cursors (a cursor carries no authority, so a key and its rotation would protect
+nothing). Unbound position-only cursors as the plan first specified (a cursor reused with other
+filters or by another project would silently return a page that belongs to no traversal; binding
+turns that misuse into a `400`). The narrow `(project_id, event_id)` event index (measured planner
+trap, decision 7).
+
+**Consequences and limits.**
+
+- A generic plan sees one estimated delivery per event and may read an event's page through V1's
+  unique `(event_id, endpoint_id)` index and sort it; the sort takes in at most that event's
+  deliveries (1,000 at most, the fan-out cap), which the plan gate asserts. Custom plans read the
+  page from `idx_deliveries_event` in order.
+- Plans depend on statistics, which autovacuum's `ANALYZE` keeps current. The plan gates run on
+  15,000 deliveries with `enable_seqscan = off`, for custom and generic plans as
+  `DeliveryClaimPlanIntegrationTest` does.
+- Write cost: three more index entries per delivery insert and per non-HOT update (most updates
+  are non-HOT already, because `idx_deliveries_history` indexes `status`). Not measured in this
+  step; the R5.4 fan-out and dispatch benchmarks should be re-run (recorded as a follow-up).
+- Not exposed: a per-attempt URL history (attempts record no URL), receiver response bodies (never
+  stored), replay audit rows and replay reasons, an event collection listing, and fan-out
+  rejections (`fanout_rejections` holds unverified ids for `UNKNOWN_IDENTITY`, so a tenant view
+  needs its own design).
+- Reads count against the project request quota (ADR-016); there is no separate read quota.
+- Other readers of the new indexes: the retention job's per-event probe (rule R2's young-replay
+  audit re-check) and its "no delivery references this endpoint" probe (rule R4) bind `project_id`
+  as well, so PostgreSQL now answers them from `idx_deliveries_event` and
+  `idx_deliveries_endpoint_history` with index-only scans instead of V1's `(event_id,
+  endpoint_id)` and V19's `idx_deliveries_endpoint`. The plan shape is unchanged (one probe per
+  row, nothing read whole). `RetentionPlanIntegrationTest` pinned the old index names; its two
+  assertions now accept either index and require every `deliveries` node to be an index probe on
+  the per-row equality, and the adapted gate passes on V24 and on V25.
+  Because R7.1 changed a pre-existing test, the change needed the maintainer's sign-off: the
+  maintainer approved the adaptation on 2026-12-03 (`assertNoWholeTableWork` is unchanged).
+
+**Rollback.** Remove the controller mappings. V25 stays (forward-only); an older build only
+maintains the three indexes on writes. Should they ever have to go, add a migration with `DROP
+INDEX CONCURRENTLY IF EXISTS` for each; never edit V25.
+
+**Verification.** `DeliveryQueryRepositoryIntegrationTest` (PostgreSQL: 300 rows paged by 20 in
+exact `ORDER BY created_at DESC, id DESC` order; 50 rows sharing one `created_at`; every filter,
+`createdAfter` inclusive and `createdBefore` exclusive; another project's position and cursor;
+13 malformed or foreign cursors; attempts across two cycles; another project's delivery is not
+found; EXPLAIN gates for the endpoint, unfiltered, status and event pages, the attempt and cycle
+pages and the by-id lookups, with and without a cursor, custom and generic plans),
+`DeliveryApiHttpIntegrationTest` (the real filter chain on a
+random port: all six routes, dead-letter filter, paging, no excluded field or value in any
+body, `destinationUrl` equal to the endpoint URL, canonical event data, `Cache-Control:
+no-store` on every route, `404` for another project's ids on every route, cursor reuse across projects, filters
+and resources refused with `400`, every `400` and `401` case), `KeysetCursorTest`,
+`DeliveryFilterTest`, `DeliveryQueryServiceTest`, `ApiExceptionHandlerTest`, `OpenApiContractTest`
+(the new controller and seven schemas, enum lists against `DeliveryStatus` and `AttemptOutcome`,
+`limit.maximum` against `DeliveryQueryService.MAX_LIMIT`, statuses per operation, no excluded
+property), `SchemaUpgradeIntegrationTest` (the V25 indexes on a fresh database, V24 to V25
+behind an open previous-build write, and V25 behind a write held beyond its lock timeout) and
+`RetentionPlanIntegrationTest` (the retention probes, see Consequences). Regression evidence for
+the step: before the controller existed, 39 of the 45 HTTP tests failed with `404 The requested
+resource does not exist` (the six `401` cases passed: the admission filter answers before
+routing); on V24, the eight endpoint and unfiltered plan gates and the two custom-plan event gates
+failed with a `Sort` over a bitmap heap scan; with the narrow event index the two custom-plan event
+gates failed with 7,500 rows read and discarded from `idx_deliveries_project_created`.
+
+**Evidence (cross-check by remediation step R7.4, 2026-12-03).** `DeliveryQueryRepositoryIntegrationTest`,
+`DeliveryApiHttpIntegrationTest`, `DeliveryQueryServiceTest`, `KeysetCursorTest`,
+`DeliveryFilterTest`, `DeliveryClaimPlanIntegrationTest` (EXPLAIN gates of the read statements),
+`RetentionPlanIntegrationTest`, `SchemaUpgradeIntegrationTest` (V25) and the read-API entries of
+`OpenApiContractTest` exist and run in `./gradlew check` on `remediation/phase7`; they have not yet
+run in GitHub Actions, because the branch is not pushed. The Compose end-to-end smoke and both
+Postman collections read deliveries, attempts, cycles and events through this API (R7.3).
+
+## ADR-024: Beta deployment topology — hardened single-host Compose, Kubernetes deferred
+
+**Status.** Decided (plan D-13); implementation pending step R8.3. Number pre-assigned by ruling
+X-15. Remediation step R7.4 recorded this entry because the number was still absent; R8.3 writes
+the full record under this number and replaces this status.
+
+**Context.** The private beta needs a deployment unit. `docker-compose.yml` is local only: it
+publishes every port on loopback, uses development credentials and the `local` profile. The
+audit (sections F and H) lists the missing deployment controls: TLS termination, private
+networks, an egress policy that blocks private and metadata destinations from the application,
+edge rate limiting and a private management listener. Port 9090 has no authentication of its own,
+so its network boundary is a hard prerequisite of any shared deployment (ruling X-07, ADR-022).
+
+**Decision.** Per plan decision D-13 and ruling X-19: the beta runs on one hardened host with
+Docker Compose, Caddy terminating TLS, the application, PostgreSQL and RabbitMQ on internal
+networks, an nftables egress policy for the application network, no published management or
+broker ports, read-only least-capability containers, and edge per-IP rate limiting by a WAF or CDN
+in front of the host. Kubernetes is deferred until paid production scale.
+
+**Alternatives rejected.** Kubernetes now (operational cost for one operator, D-13).
+
+**Consequences.** One host is a single point of failure; backups and restore (pending step R8.5)
+and the runbooks (pending step R8.6) carry the recovery. SSRF is enforced at two layers once the
+egress policy exists: the socket-level checks of ADR-026 and the host firewall.
+
+**Evidence.** None yet: no deployment manifest exists in the repository (pending step R8.3).
+
+## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
+
+**Status.** Decided (plan D-13); implementation pending step R8.4. Number pre-assigned by ruling
+X-15. Remediation step R7.4 recorded this entry because the number was still absent; R8.4 writes
+the full record under this number and replaces this status.
+
+**Context.** The signing master key, the database and broker credentials and the API key material
+are supplied through environment variables today. ADR-010 defines the key ring, the AAD-bound
+ciphertext format and the re-encryption job (R2.3, R2.3b), but no secret store, injection contract
+or rotation runbook exists, and envelope encryption with a KMS is not implemented (audit M-21).
+
+**Decision.** Per plan decision D-13 and ruling X-19: secrets are file-based Compose secrets bound
+through Spring Boot's `configtree` import; the default secret store is SOPS with age; the
+master-key rotation and compromise procedures become runbooks; KMS envelope encryption is
+deferred to paid production as an accepted beta risk, mitigated by the injected master key, the
+AAD binding and rotation.
+
+**Alternatives rejected.** KMS envelope encryption for the beta (cost and operational surface for
+one operator, D-13).
+
+**Consequences.** A host compromise that reads the master key can decrypt every endpoint signing
+secret whose ciphertext the attacker can read. Rotating the master key and re-encrypting the
+secrets (ADR-010) replaces only the stored ciphertext: a ciphertext copied before the rotation
+stays decryptable with the old key, and a plaintext signing secret already read stays valid for
+signing webhooks until that endpoint's secret is rotated. Master-key rotation alone therefore
+protects only ciphertexts the attacker has not copied. The compromise procedure must also rotate
+the signing secret of every endpoint whose ciphertext was readable during the compromise (on the
+beta's single host, which also holds the database, every endpoint), and each receiver must switch
+to its new secret. Today the only rotation path is
+`POST /v1/endpoints/{endpointId}/rotate-secret`, called by the owning project for one endpoint at
+a time; there is no operator rotation API. The existing
+[`docs/runbooks/signing-secret-rotation.md`](runbooks/signing-secret-rotation.md) (an R6.3 stub
+that R8.6 completes) covers that single-endpoint case, not a master-key compromise. The
+master-key rotation and compromise runbooks (`signing-master-key-rotation.md`,
+`secret-compromise.md`) do not exist yet: step R8.4 adds them (ruling X-17), and its compromise
+runbook must include this rotation of every affected endpoint secret.
+
+**Evidence.** None yet beyond ADR-010's re-encryption tests: the injection contract and the
+runbooks are pending step R8.4.
+
+## ADR-026: Outbound webhook transport — connection-time SSRF checks, pinned connections, original-hostname TLS
+
+**Status.** Accepted. Written by remediation step R7.4 (2026-12-03) from the code merged by R0.2
+(address-policy and SSL-bundle seams, ADR-014), R1.2 (TLS verification, raw request target,
+handshake timeout, timing and HTTP codes), R2.2 (failure classification) and R3.1 (total
+deadline, ADR-017). Decision D-08 of the remediation plan; number assigned by ruling X-15 after
+the reserved block. Audit findings C-01, H-04, H-05, H-10, M-06, M-07 and L-09. ADR-008 states
+the registration-time policy; this record is its connection-time counterpart.
+
+**Context.** ADR-008 left three requirements to the delivery client: pin every connection to a
+validated address, keep TLS hostname verification, and disable redirects. The Phase 3 Step 3
+transport pinned addresses but passed `HttpsURLConnection.getDefaultHostnameVerifier()`, the JDK's
+deny-all fallback, to HttpClient, so every real HTTPS delivery failed as a permanent
+`TLS_FAILURE` (C-01). It rebuilt the request target from the decoded path and query, which
+rewrote or refused percent-encoded URLs (H-05); it had no handshake or total deadline, so a
+slow-drip receiver could hold a worker past its lease (H-04); it recorded no error code and a
+duration of about 0 for HTTP responses (M-06, M-07); it classified every DNS failure as permanent
+(H-10); and an oversized `Retry-After` threw and was misclassified (L-09).
+
+**Decision.**
+
+1. **Connection-time SSRF checks.** Before a socket opens, the URL is validated again
+   (`SsrfUrlValidator`: HTTPS, no credentials or fragment, a port the `SsrfAddressPolicy` allows,
+   which is 443 only in production), the host is resolved through `DnsResolver`, and every answer
+   must pass `SsrfAddressPolicy.validate` (`PublicInternetAddressPolicy` in production, ADR-014). A
+   rejected answer, including one of a mixed public and private set, is the permanent
+   `SSRF_REJECTED`; nothing is sent.
+2. **Pinned connection.** The route target is the IP literal of a validated answer (IPv4
+   preferred), so HttpClient performs no DNS lookup of its own and a rebinding answer cannot
+   redirect the connection between check and connect.
+3. **TLS against the original hostname.** `DefaultClientTlsStrategy` with HttpClient's
+   `HttpsSupport.getDefaultHostnameVerifier()`; SNI is the original hostname, and the
+   certificate is verified for it twice (`HostnameVerificationPolicy.BOTH`: JSSE endpoint
+   identification during the handshake and the `DefaultHostnameVerifier` afterwards). Trust is
+   the JDK default trust store unless `hookrelay.delivery.transport.ssl-bundle` names a Spring Boot
+   SSL bundle. A certificate, hostname or handshake-alert failure is the permanent `TLS_FAILURE`.
+   The library's maintained verifier is used instead of a custom one (D-08).
+4. **Raw request target.** The path and query are sent exactly as registered (`HttpPost.setPath`,
+   so percent-encoding and a leading `//` survive); an empty path is `/`. `Host` carries the
+   original hostname.
+5. **Deadlines.** Connect 3 s, TLS handshake 3 s (`handshake-timeout`), 5 s per read
+   (`response-timeout`), and a total deadline of 10 s (`total-timeout`) enforced by a watchdog that
+   aborts the request (`TOTAL_DEADLINE_EXCEEDED`, retryable). The total deadline must end before
+   the lease (startup check, ADR-017).
+6. **No implicit behaviour.** No redirects (a `3xx` is the permanent `HTTP_3XX`), no cookies, no
+   automatic retries, no authentication caching, no connection reuse. Only the three signing
+   headers are added; a reserved or unknown header is refused before connecting.
+7. **Results.** `sentAt` is the instant the request is handed to the client and `durationMs` comes
+   from a monotonic clock. `HTTP_408`, `HTTP_429` and `HTTP_5XX` are retryable, `HTTP_3XX` and
+   `HTTP_4XX` permanent. `Retry-After` (delta-seconds counted from the response's receipt, or an
+   RFC 1123 date) is honoured on retryable responses, bounded to 24 h here and to
+   `max-retry-after` (1 h) by the retry policy (ADR-018); parsing never throws. At most
+   `max-response-body-bytes` (8 KiB) of a response are read, and no body is stored (V10
+   `ck_attempt_response`).
+8. **One classification table.** `TransportException.classify` maps the cause chain to a code:
+   SSRF and TLS rules first, then DNS (`DNS_FAILURE`, `DNS_TIMEOUT`, `DNS_INTERRUPTED`,
+   `DNS_CAPACITY_UNAVAILABLE`, all retryable), then `TIMEOUT` and `TRANSPORT_FAILURE` (R2.2).
+
+**Alternatives rejected.** A custom hostname verifier (D-08: use the library's maintained
+verifier, which implements the RFC 2818 and RFC 6125 matching rules); following redirects with
+re-validation of every target (AGENTS.md section 7.3 disables redirects by default, and no product
+need exists); per-read timeouts alone (they cannot stop a receiver that answers slowly but
+steadily, H-04).
+
+**Consequences.** A receiver behind a certificate for another name, a private address or a
+redirect is never delivered to; the delivery dead-letters with the code above. A name that no
+longer resolves spends the whole retry budget before it dead-letters, because the JDK cannot tell
+NXDOMAIN from a resolver failure (R2.2). Socket-level checks do not replace the host egress policy
+of ADR-024 (pending step R8.3). Two HttpClient calls the transport uses are deprecated in
+HttpClient 5.6 (`RequestConfig.Builder.setConnectTimeout`,
+`CloseableHttpClient.execute(HttpHost, ClassicHttpRequest, HttpContext)`; `-Xlint` warnings), left
+for a later migration.
+
+**Evidence.** `SsrfSafeWebhookTransportTlsIntegrationTest` (real TLS to a loopback receiver:
+valid certificate through a pinned IP, a certificate for another host refused before any request
+line, an untrusted issuer refused, verbatim percent-encoded and `//` targets, status codes,
+redirects not followed, `Retry-After` forms, oversized bodies, reserved headers, the handshake
+timeout), `SsrfSafeWebhookTransportDeadlineIntegrationTest` (slow-drip body, headers never sent,
+watchdog cancelled), `DnsPinningIntegrationTest` (pinning, mixed answers, unresolvable hosts),
+`SsrfSafeWebhookTransportTest`, `TransportExceptionTest`, `RetryAfterParserTest`,
+`WebhookTransportPropertiesTest`, `SsrfSafeWebhookTransportSslBundleTest`, and
+`EndToEndDeliveryIntegrationTest` (the transport inside the whole pipeline; dead-letters with
+`TLS_FAILURE` on the code before R1.2). The Compose end-to-end smoke delivers from the packaged
+image to an HTTPS receiver container and dead-letters `wrong.smoke.test`, a name absent from its
+certificate, with `TLS_FAILURE` (R7.3). All classes exist and run in `./gradlew check`.
+
+## ADR-027: Schema migration policy — forward-only Flyway with stated lock behaviour
+
+**Status.** Accepted. Written by remediation step R7.4 (2026-12-03) from the migrations V1 to V25
+and the rules the remediation steps applied. Decision D-14 of the remediation plan, ruling X-13;
+number assigned by ruling X-15. AGENTS.md section 9. Audit finding L-14 is recorded, not fixed.
+
+**Context.** Flyway owns the schema (AGENTS.md section 9). The remediation added fourteen
+migrations (V12 to V25) to tables that may already hold rows in a deployment, while several
+steps ran in parallel and the plan could only name provisional version numbers. An index build or
+constraint change on a populated table can block every writer of that table, and Flyway 12.4.0
+cannot mix `CONCURRENTLY` statements with transactional ones in one migration.
+
+**Decision.**
+
+1. **Forward-only and append-only.** An applied migration is never edited; a correction is a new
+   migration. There are no undo migrations; rollback means deploying a build that tolerates the
+   newer schema (Flyway's `*:future` ignore pattern, kept by `spring.flyway`) or rolling forward.
+   Destructive `flyway clean` never runs against a shared or production database.
+2. **Provisional numbering.** A plan's version numbers (V12 and later) are placeholders: the
+   implementer takes the next free version, bumps the pins of the migration tests
+   (`SchemaUpgradeIntegrationTest.LATEST_VERSION`, `AbstractDeliveryIntegrationTest.migrate`) and
+   names the version in the commit (ruling X-13). The next free version is V26.
+3. **Stated lock behaviour.** Every migration header states the locks it takes, why they are
+   acceptable on the tables as deployed, and the populated-table procedure. Migrations that build
+   indexes under SHARE locks (V17, V19, V23, V24, V25) and V20 start with
+   `SET LOCAL lock_timeout = '5s'`: behind a long-running writer they fail with SQLSTATE `55P03`,
+   roll back completely and stop startup, instead of queueing every later writer behind them.
+4. **Empty-table guards.** A migration whose data change cannot be correct on existing rows
+   refuses to run on them with an operator-facing error (V8 stops on any pre-Phase-3 delivery
+   history; V16 refuses an existing column or index of its name with another definition and names
+   the runbook).
+5. **Concurrent builds for populated tables.** The migrations build indexes transactionally with
+   `IF NOT EXISTS`; on a populated table the operator first builds the same index out of band with
+   `CREATE INDEX CONCURRENTLY`, checks `pg_index.indisvalid`, and then runs the migration, which
+   becomes a no-op for that index. The procedure is in each migration header; collecting it in the
+   deployment runbook is pending step R8.6. A migration that only drops an index uses
+   `DROP INDEX CONCURRENTLY` on its own (V18, V21), which Flyway runs outside a transaction.
+6. **One table per migration where two builds can overlap.** A migration does not lock two tables
+   that the previous build writes in the opposite order (V15 and V16 were split for this).
+
+**Alternatives rejected.** Undo migrations (not part of the Flyway community edition used here,
+and a schema rollback cannot restore deleted or rewritten data); editing an applied migration to fix it (checksum failure on every
+deployed database); per-script `executeInTransaction=false` configuration files (an extra file per
+migration that reviewers miss; no inline directive is relied on, see V12's header); Hibernate or
+manual DDL (AGENTS.md section 9).
+
+**Consequences.** Every schema change is reviewable as a production data change, and a deploy
+behind a long-running transaction fails fast instead of stalling the fleet. Operators of populated
+databases must follow the per-migration procedures until the R8.6 runbook collects them. L-14
+remains: V6, V10 and V11 run blocking constraint and index builds on tables that may hold rows;
+being applied migrations, they stay as they are, and an operator upgrading a populated database
+from before V6 must plan for their locks.
+
+**Evidence.** `SchemaUpgradeIntegrationTest` (empty and upgraded databases with live rows, the
+V16 guards naming the runbook, out-of-band builds that make the migration a no-op, a write held
+beyond the 5 s `lock_timeout` failing fast with `55P03` and the retry succeeding, an open write of
+the previous build during V15 and V16, V19, V23, V24 and V25 committing without deadlock, Release
+A ignoring V18 as a future migration), and `DeliveryStoreIntegrationTest.upgradesV7ButRefusesUnexpectedLegacyDeliveryHistory`
+(the V8 guard). Both classes exist and run in `./gradlew check`.

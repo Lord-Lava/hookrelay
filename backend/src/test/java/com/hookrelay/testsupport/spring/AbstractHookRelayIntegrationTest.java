@@ -1,8 +1,10 @@
 package com.hookrelay.testsupport.spring;
 
+import com.hookrelay.contract.ContractEvidenceExtension;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.tls.TestCertificates;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
@@ -26,6 +28,8 @@ import org.testcontainers.rabbitmq.RabbitMQContainer;
  *   <li>{@code @DirtiesContext(AFTER_CLASS)} closes each class's context (pools, schedulers,
  *       listener containers), so "database per context" is exact and the shared server stays within
  *       its connection budget.
+ *   <li>{@link ContractEvidenceExtension} names the running test for the OpenAPI contract evidence
+ *       and checks, after the class, that each status the proof map credits it with was asserted.
  * </ul>
  *
  * <p>Subclasses add their own {@code @DynamicPropertySource} for deviations and may override the
@@ -37,6 +41,7 @@ import org.testcontainers.rabbitmq.RabbitMQContainer;
 @ActiveProfiles("test")
 @Import(HookRelayTestConfiguration.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@ExtendWith(ContractEvidenceExtension.class)
 public abstract class AbstractHookRelayIntegrationTest {
 
   public static final String WEBHOOK_TEST_SSL_BUNDLE = "webhook-test";

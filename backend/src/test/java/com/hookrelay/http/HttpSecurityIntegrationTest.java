@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.auth.RateLimitProperties;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.http.RawHttpClient;
 import com.hookrelay.testsupport.http.RawHttpResponse;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -50,6 +51,9 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   private static final String EVENT_DATA_413_DETAIL =
       "Serialized event data exceeds the configured maximum of 512 bytes.";
   private static final byte[] NO_BODY = new byte[0];
+  private static final String ENDPOINTS = "/v1/endpoints";
+  private static final String ENDPOINT = "/v1/endpoints/{endpointId}";
+  private static final String SUBSCRIPTION = ENDPOINT + "/subscriptions/{eventType}";
 
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry r) {
@@ -125,8 +129,9 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     return mapper.readTree(response.body());
   }
 
-  private void problem(HttpResponse<String> response, int status) {
-    assertThat(response.statusCode()).isEqualTo(status);
+  private void problem(HttpResponse<String> response, String pathTemplate, int status) {
+    OpenApiContract.expect(
+        response, CONTEXT_PATH, response.request().method(), pathTemplate, status);
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(value -> assertThat(value).startsWith("application/problem+json"));
     assertThat(json(response).get("status").asInt()).isEqualTo(status);
@@ -140,7 +145,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
             "/v1/endpoints",
             KEY_A,
             "{\"url\":\"https://8.8.8.8/" + UUID.randomUUID() + "\"}");
-    assertThat(response.statusCode()).isEqualTo(201);
+    OpenApiContract.expect(response, CONTEXT_PATH, "POST", "/v1/endpoints", 201);
     assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
     assertThat(json(response).get("signingSecret").asString()).startsWith("whsec_");
     return json(response).get("id").asString();
@@ -148,38 +153,44 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   @Test
   void authenticatesAndRejectsRevokedKeysThroughRegisteredFilters() throws Exception {
-    problem(request("GET", "/v1/endpoints", null, ""), 401);
-    problem(request("GET", "/v1/endpoints", "invalid", ""), 401);
-    assertThat(request("GET", "/v1/endpoints", KEY_A, "").statusCode()).isEqualTo(200);
+    problem(request("GET", "/v1/endpoints", null, ""), ENDPOINTS, 401);
+    problem(request("GET", "/v1/endpoints", "invalid", ""), ENDPOINTS, 401);
+    OpenApiContract.expect(
+        request("GET", "/v1/endpoints", KEY_A, ""), CONTEXT_PATH, "GET", ENDPOINTS, 200);
     jdbc.update("UPDATE api_keys SET revoked_at=clock_timestamp() WHERE project_id=?", projectA);
-    problem(request("GET", "/v1/endpoints", KEY_A, ""), 401);
+    problem(request("GET", "/v1/endpoints", KEY_A, ""), ENDPOINTS, 401);
   }
 
   @Test
   void isolatesAnExistingEndpointAcrossEveryOperation() throws Exception {
     String path = "/v1/endpoints/" + endpoint();
-    assertThat(request("PUT", path + "/subscriptions/test.event", KEY_A, "").statusCode())
-        .isEqualTo(201);
+    OpenApiContract.expect(
+        request("PUT", path + "/subscriptions/test.event", KEY_A, ""),
+        CONTEXT_PATH,
+        "PUT",
+        SUBSCRIPTION,
+        201);
     for (var method : new String[] {"GET", "PATCH", "DELETE"}) {
-      problem(request(method, path, KEY_B, "{}"), 404);
+      problem(request(method, path, KEY_B, "{}"), ENDPOINT, 404);
     }
     for (var operation : new String[] {"enable", "disable", "rotate-secret"}) {
-      problem(request("POST", path + "/" + operation, KEY_B, ""), 404);
+      problem(request("POST", path + "/" + operation, KEY_B, ""), ENDPOINT + "/" + operation, 404);
     }
-    problem(request("PUT", path + "/subscriptions/test.event", KEY_B, ""), 404);
-    problem(request("DELETE", path + "/subscriptions/test.event", KEY_B, ""), 404);
-    problem(request("GET", path + "/subscriptions", KEY_B, ""), 404);
+    problem(request("PUT", path + "/subscriptions/test.event", KEY_B, ""), SUBSCRIPTION, 404);
+    problem(request("DELETE", path + "/subscriptions/test.event", KEY_B, ""), SUBSCRIPTION, 404);
+    problem(request("GET", path + "/subscriptions", KEY_B, ""), ENDPOINT + "/subscriptions", 404);
     var foreignList = request("GET", "/v1/endpoints", KEY_B, "");
-    assertThat(foreignList.statusCode()).isEqualTo(200);
+    OpenApiContract.expect(foreignList, CONTEXT_PATH, "GET", ENDPOINTS, 200);
     assertThat(json(foreignList).get("endpoints").isEmpty()).isTrue();
     var owned = request("GET", path, KEY_A, "");
-    assertThat(owned.statusCode()).isEqualTo(200);
+    OpenApiContract.expect(owned, CONTEXT_PATH, "GET", ENDPOINT, 200);
     assertThat(json(owned).get("enabled").asBoolean()).isTrue();
     var subscriptions = request("GET", path + "/subscriptions", KEY_A, "");
+    OpenApiContract.expect(subscriptions, CONTEXT_PATH, "GET", ENDPOINT + "/subscriptions", 200);
     assertThat(json(subscriptions).get("total").asInt()).isEqualTo(1);
     assertThat(owned.body()).doesNotContain("whsec_", "signingSecret", "ciphertext", "nonce");
     var rotated = request("POST", path + "/rotate-secret", KEY_A, "");
-    assertThat(rotated.statusCode()).isEqualTo(200);
+    OpenApiContract.expect(rotated, CONTEXT_PATH, "POST", ENDPOINT + "/rotate-secret", 200);
     assertThat(rotated.headers().firstValue("Cache-Control")).contains("no-store");
     assertThat(json(rotated).get("signingSecret").asString()).startsWith("whsec_");
   }
@@ -190,13 +201,16 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
         ("{\"description\":\"" + "a".repeat(2000) + "\"}").getBytes(StandardCharsets.UTF_8);
     String endpointPath = "/v1/endpoints/" + endpoint();
     String[] paths = {"/v1/events", "/v1/endpoints", endpointPath};
+    String[] templates = {"/v1/events", ENDPOINTS, ENDPOINT};
     String[] methods = {"POST", "POST", "PATCH"};
     for (int i = 0; i < paths.length; i++) {
       problem(
-          request(methods[i], paths[i], KEY_A, HttpRequest.BodyPublishers.ofByteArray(big)), 413);
+          request(methods[i], paths[i], KEY_A, HttpRequest.BodyPublishers.ofByteArray(big)),
+          templates[i],
+          413);
       var streamed = HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(big));
       assertThat(streamed.contentLength()).isEqualTo(-1);
-      problem(request(methods[i], paths[i], KEY_A, streamed), 413);
+      problem(request(methods[i], paths[i], KEY_A, streamed), templates[i], 413);
     }
   }
 
@@ -208,7 +222,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
             .put("url", "https://8.8.8.8/hook")
             .put("description", "a".repeat(161));
     var response = request("POST", "/v1/endpoints", KEY_A, mapper.writeValueAsString(body));
-    problem(response, 400);
+    problem(response, ENDPOINTS, 400);
     assertThat(json(response).get("errors")).as(response.body()).isNotNull();
     assertThat(json(response).get("errors").get("description").asString())
         .contains("must not exceed");
@@ -229,8 +243,8 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse authenticated = raw("GET", path, KEY_A, NO_BODY);
 
     // Then
-    assertFilterChallenge(anonymous, path);
-    assertRawProblem(authenticated, 404, path);
+    assertUnmatchedChallenge(anonymous, "GET", path);
+    assertUnmatchedProblem(authenticated, "GET", path, 404);
   }
 
   @Test
@@ -246,17 +260,22 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(responses.stream().filter(r -> r.statusCode() == 200)).hasSize(10);
     assertThat(responses.stream().filter(r -> r.statusCode() == 429)).hasSize(14);
     for (var response : responses) {
-      if (response.statusCode() != 429) continue;
-      problem(response, 429);
+      if (response.statusCode() != 429) {
+        OpenApiContract.expect(response, CONTEXT_PATH, "GET", ENDPOINTS, 200);
+        continue;
+      }
+      problem(response, ENDPOINTS, 429);
       int retryAfter = Integer.parseInt(response.headers().firstValue("Retry-After").orElseThrow());
       assertThat(retryAfter).isBetween(1, 60);
       assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
     }
-    assertThat(request("GET", "/v1/endpoints", KEY_B, "").statusCode()).isEqualTo(200);
+    OpenApiContract.expect(
+        request("GET", "/v1/endpoints", KEY_B, ""), CONTEXT_PATH, "GET", ENDPOINTS, 200);
     jdbc.update(
         "UPDATE project_request_limits SET window_end=clock_timestamp()-interval '1 second' WHERE project_id=?",
         projectA);
-    assertThat(request("GET", "/v1/endpoints", KEY_A, "").statusCode()).isEqualTo(200);
+    OpenApiContract.expect(
+        request("GET", "/v1/endpoints", KEY_A, ""), CONTEXT_PATH, "GET", ENDPOINTS, 200);
   }
 
   // ==================== ADMISSION: RATE-LIMIT CONTRACT AND LAST-USED SAMPLING ====================
@@ -270,13 +289,14 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     // Given: project A has used its whole allowance of the current window
     String path = "/v1/endpoints";
     for (int i = 0; i < rateLimit.requests(); i++) {
-      assertThat(raw("GET", path, KEY_A, NO_BODY).status()).isEqualTo(200);
+      OpenApiContract.expect(raw("GET", path, KEY_A, NO_BODY), "GET", ENDPOINTS, 200);
     }
 
     // When
     RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
 
     // Then: status, media type and headers
+    OpenApiContract.expect(response, "GET", ENDPOINTS, 429);
     JsonNode problem = assertShapedProblem(response, 429, path);
     assertThat(response.header("Content-Type")).contains("application/problem+json");
     assertThat(response.header("Retry-After"))
@@ -297,7 +317,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   void givenRequestsWithinSamplingWindow_whenAuthenticatedThroughFilter_thenKeyRowWrittenOnce()
       throws Exception {
     // Given: the key's first request writes last_used_at
-    assertThat(raw("GET", "/v1/endpoints", KEY_A, NO_BODY).status()).isEqualTo(200);
+    OpenApiContract.expect(raw("GET", "/v1/endpoints", KEY_A, NO_BODY), "GET", ENDPOINTS, 200);
     String versionAfterFirstUse = apiKeyRowVersion("testaaa");
     assertThat(
             jdbc.queryForObject(
@@ -307,7 +327,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
 
     // When: more requests inside the default 60 s sampling window
     for (int i = 0; i < 5; i++) {
-      assertThat(raw("GET", "/v1/endpoints", KEY_A, NO_BODY).status()).isEqualTo(200);
+      OpenApiContract.expect(raw("GET", "/v1/endpoints", KEY_A, NO_BODY), "GET", ENDPOINTS, 200);
     }
 
     // Then: the wired service did not rewrite the row again
@@ -326,6 +346,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("POST", "/v1;x/events", null, body);
 
     // Then
+    OpenApiContract.expect(response, "POST", "/v1/events", 401);
     assertFilterChallenge(response, "/v1;x/events");
   }
 
@@ -338,6 +359,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("POST", "/v1;x/events", KEY_A, body);
 
     // Then
+    OpenApiContract.expect(response, "POST", "/v1/events", 413);
     assertAdmissionProblem(response, 413, "/v1;x/events");
   }
 
@@ -350,6 +372,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("POST", "/%76%31/events", null, body);
 
     // Then
+    OpenApiContract.expect(response, "POST", "/v1/events", 401);
     assertFilterChallenge(response, "/%76%31/events");
   }
 
@@ -362,6 +385,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("POST", "/%76%31/events", KEY_A, body);
 
     // Then
+    OpenApiContract.expect(response, "POST", "/v1/events", 413);
     assertAdmissionProblem(response, 413, "/%76%31/events");
   }
 
@@ -376,6 +400,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
 
     // Then
+    OpenApiContract.expectUnmatched(response, "GET", path, 400);
     assertPathRejected(response, path);
   }
 
@@ -388,6 +413,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
 
     // Then
+    OpenApiContract.expectUnmatched(response, "GET", path, 400);
     assertPathRejected(response, path);
   }
 
@@ -415,6 +441,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = rawTarget("GET", target, KEY_A, NO_BODY);
 
     // Then
+    OpenApiContract.expectUnmatched(response, "GET", target, 400);
     assertPathRejected(response, target);
   }
 
@@ -428,7 +455,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
 
     // Then (Tomcat may answer before the application filters run, so only the status is fixed)
-    assertThat(response.status()).as("GET %s -> %s", path, response.bodyAsString()).isEqualTo(400);
+    OpenApiContract.expectContainerRejection(response, 400);
   }
 
   // ==================== ADMISSION: DEFAULT DENY OUTSIDE THE PROBE ALLOWLIST ====================
@@ -452,7 +479,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", path, null, NO_BODY);
 
     // Then
-    assertFilterChallenge(response, path);
+    assertUnmatchedChallenge(response, "GET", path);
   }
 
   @Test
@@ -464,19 +491,33 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("OPTIONS", probePath, null, NO_BODY);
 
     // Then
-    assertFilterChallenge(response, "OPTIONS /actuator/health");
+    assertUnmatchedChallenge(response, "OPTIONS", probePath);
   }
 
   @Test
   void givenApiPath_whenHeadWithoutKey_thenReturns401WithChallenge() throws Exception {
+    // Given: a path without a GET operation, so HEAD matches no operation there (HEAD on a GET
+    // path is that GET operation; ApiStatusContractIntegrationTest proves it)
+    String apiPath = "/v1/events";
+
+    // When
+    RawHttpResponse response = raw("HEAD", apiPath, null, NO_BODY);
+
+    // Then (a HEAD response carries no body, so status and headers are asserted)
+    OpenApiContract.expectUnmatched(response, "HEAD", apiPath, 401);
+    assertChallengeHeaders(response, "HEAD /v1/events");
+  }
+
+  @Test
+  void givenGetPath_whenHeadWithoutKey_thenReturns401LikeTheGetOperation() throws Exception {
     // Given
     String apiPath = "/v1/endpoints";
 
     // When
     RawHttpResponse response = raw("HEAD", apiPath, null, NO_BODY);
 
-    // Then (a HEAD response carries no body, so status and headers are asserted)
-    assertThat(response.status()).as("HEAD /v1/endpoints").isEqualTo(401);
+    // Then: admission answers before routing, with the GET operation's documented 401
+    OpenApiContract.expect(response, "HEAD", apiPath, 401);
     assertChallengeHeaders(response, "HEAD /v1/endpoints");
   }
 
@@ -489,7 +530,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("OPTIONS", apiPath, null, NO_BODY);
 
     // Then
-    assertFilterChallenge(response, "OPTIONS /v1/events");
+    assertUnmatchedChallenge(response, "OPTIONS", apiPath);
   }
 
   @Test
@@ -501,7 +542,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
 
     // Then
-    assertRawProblem(response, 404, path);
+    assertUnmatchedProblem(response, "GET", path, 404);
   }
 
   @Test
@@ -514,7 +555,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
 
     // Then (Tomcat refuses TRACE before the filters run; its error dispatch to /error passes the
     // admission filters unchallenged, so the 405 is not turned into a 401)
-    assertThat(response.status()).as("TRACE /v1/events").isEqualTo(405);
+    OpenApiContract.expectContainerRejection(response, 405);
     assertThat(response.header("WWW-Authenticate")).isEmpty();
   }
 
@@ -542,9 +583,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw(method, path, null, NO_BODY);
 
     // Then
-    assertThat(response.status())
-        .as("%s %s -> %s", method, path, response.bodyAsString())
-        .isEqualTo(401);
+    OpenApiContract.expectUnmatched(response, method, path, 401);
     assertChallengeHeaders(response, method + " " + path);
   }
 
@@ -557,7 +596,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
 
     // Then: the public listener serves no Actuator endpoint at all
-    assertRawProblem(response, 404, path);
+    assertUnmatchedProblem(response, "GET", path, 404);
   }
 
   @Test
@@ -569,7 +608,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
 
     // Then
-    assertRawProblem(response, 404, path);
+    assertUnmatchedProblem(response, "GET", path, 404);
   }
 
   @Test
@@ -581,7 +620,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
 
     // Then
-    assertRawProblem(response, 404, path);
+    assertUnmatchedProblem(response, "GET", path, 404);
   }
 
   // ==================== ERROR CONTRACT: TYPED CLIENT ERRORS ====================
@@ -596,6 +635,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("POST", "/v1/events", KEY_A, body);
 
     // Then
+    OpenApiContract.expect(response, "POST", "/v1/events", 413);
     JsonNode problem = assertShapedProblem(response, 413, "POST /v1/events");
     assertThat(problem.get("detail").asString()).isEqualTo(EVENT_DATA_413_DETAIL);
     assertThat(
@@ -620,6 +660,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("GET", target, KEY_A, NO_BODY);
 
     // Then
+    OpenApiContract.expect(response, "GET", ENDPOINTS, 400);
     JsonNode problem = assertShapedProblem(response, 400, "GET " + target);
     assertThat(problem.get("detail").asString()).doesNotContain("abc");
   }
@@ -633,6 +674,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("PUT", path, KEY_A, NO_BODY);
 
     // Then
+    OpenApiContract.expect(response, "PUT", SUBSCRIPTION, 400);
     JsonNode problem = assertShapedProblem(response, 400, "PUT " + path);
     assertThat(problem.get("detail").asString())
         .isEqualTo(
@@ -644,22 +686,25 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
 
   @ParameterizedTest
   @CsvSource({
-    "GET, /v1/endpoints/not-a-uuid",
-    "DELETE, /v1/endpoints/not-a-uuid",
-    "POST, /v1/endpoints/not-a-uuid/disable",
-    "POST, /v1/endpoints/not-a-uuid/rotate-secret",
-    "PUT, /v1/endpoints/not-a-uuid/subscriptions/test.event",
-    "DELETE, /v1/endpoints/not-a-uuid/subscriptions/test.event",
-    "GET, /v1/endpoints/not-a-uuid/subscriptions"
+    "GET, /v1/endpoints/not-a-uuid, /v1/endpoints/{endpointId}",
+    "DELETE, /v1/endpoints/not-a-uuid, /v1/endpoints/{endpointId}",
+    "POST, /v1/endpoints/not-a-uuid/disable, /v1/endpoints/{endpointId}/disable",
+    "POST, /v1/endpoints/not-a-uuid/rotate-secret, /v1/endpoints/{endpointId}/rotate-secret",
+    "PUT, /v1/endpoints/not-a-uuid/subscriptions/test.event,"
+        + " /v1/endpoints/{endpointId}/subscriptions/{eventType}",
+    "DELETE, /v1/endpoints/not-a-uuid/subscriptions/test.event,"
+        + " /v1/endpoints/{endpointId}/subscriptions/{eventType}",
+    "GET, /v1/endpoints/not-a-uuid/subscriptions, /v1/endpoints/{endpointId}/subscriptions"
   })
   void givenNonUuidEndpointId_whenRequestWithKey_thenReturns400ProblemDetail(
-      String method, String path) throws Exception {
+      String method, String path, String template) throws Exception {
     // Given: a valid key and a path whose endpointId is not a UUID, supplied by the source
 
     // When
     RawHttpResponse response = raw(method, path, KEY_A, NO_BODY);
 
     // Then
+    OpenApiContract.expect(response, method, template, 400);
     JsonNode problem = assertShapedProblem(response, 400, method + " " + path);
     assertThat(problem.get("title").asString()).isEqualTo("Bad Request");
     assertThat(problem.get("detail").asString())
@@ -675,6 +720,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = raw("DELETE", path, KEY_A, NO_BODY);
 
     // Then
+    OpenApiContract.expectUnmatched(response, "DELETE", path, 405);
     JsonNode problem = assertShapedProblem(response, 405, "DELETE " + path);
     assertThat(problem.get("detail").asString()).doesNotContain("DELETE");
     assertThat(response.header("Allow")).hasValueSatisfying(v -> assertThat(v).contains("POST"));
@@ -692,6 +738,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     RawHttpResponse response = rawClient.send("POST", CONTEXT_PATH + "/v1/events", headers, body);
 
     // Then
+    OpenApiContract.expect(response, "POST", "/v1/events", 415);
     JsonNode problem = assertShapedProblem(response, 415, "POST /v1/events text/x-hookrelay-probe");
     assertThat(problem.get("detail").asString()).doesNotContain("x-hookrelay-probe");
     assertThat(response.header("Accept"))
@@ -759,6 +806,19 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(problem.get("title").asString()).isEqualTo("Unauthorized");
     assertThat(problem.get("detail").asString()).as(request).isEqualTo(FILTER_401_DETAIL);
     assertChallengeHeaders(response, request);
+  }
+
+  /** The filter's 401 for a request that matches no documented operation. */
+  private void assertUnmatchedChallenge(RawHttpResponse response, String method, String path) {
+    OpenApiContract.expectUnmatched(response, method, path, 401);
+    assertFilterChallenge(response, method + " " + path);
+  }
+
+  /** A problem for a request that matches no documented operation. */
+  private void assertUnmatchedProblem(
+      RawHttpResponse response, String method, String path, int status) {
+    OpenApiContract.expectUnmatched(response, method, path, status);
+    assertRawProblem(response, status, method + " " + path);
   }
 
   private void assertPathRejected(RawHttpResponse response, String request) {

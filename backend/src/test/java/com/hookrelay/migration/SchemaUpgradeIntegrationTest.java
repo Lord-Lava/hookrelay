@@ -52,7 +52,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 24;
+  private static final int LATEST_VERSION = 25;
 
   private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
@@ -1132,17 +1132,18 @@ class SchemaUpgradeIntegrationTest {
   }
 
   /**
-   * An index migration under SHARE locks (Phase 5's V17, V19, V23 and Phase 6's V24) and a
-   * previous-build write that holds one of its tables longer than the migration's {@code
+   * An index migration under SHARE locks (Phase 5's V17, V19, V23, Phase 6's V24 and Phase 7's V25)
+   * and a previous-build write that holds one of its tables longer than the migration's {@code
    * lock_timeout} (5 s, CodeRabbit PR #32 X5). For V19 the write holds {@code deliveries}, the
    * fifth table it locks, so its earlier index builds and SHARE locks must roll back too; {@code
-   * earlierIndex} is one of them (or the migration's own index for V17, V23 and V24).
+   * earlierIndex} is one of them (or the migration's own first index for V17, V23, V24 and V25).
    */
   private enum MigrationBehindLongWriter {
     V17(16, PreviousBuildWrite.INGESTION.second, "idx_outbox_pending_due"),
     V19(18, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_events_created_at"),
     V23(22, PreviousBuildWrite.INGESTION.second, "idx_outbox_unpublished_created"),
-    V24(23, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_deliveries_dead_lettered");
+    V24(23, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_deliveries_dead_lettered"),
+    V25(24, PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, "idx_deliveries_endpoint_history");
 
     private final int base;
     private final String write;
@@ -1317,6 +1318,121 @@ class SchemaUpgradeIntegrationTest {
                     .contains("ON public.deliveries")
                     .contains("(terminal_at)")
                     .contains("WHERE ((status)::text = 'DEAD_LETTERED'::text)"));
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM deliveries WHERE project_id = ? AND id = ?",
+                String.class,
+                queued.project(),
+                queued.delivery()))
+        .isEqualTo("PENDING");
+  }
+
+  /** The read API indexes of V25 (remediation step R7.1, ADR-023) and their definitions. */
+  private static final Map<String, String> READ_API_INDEXES =
+      Map.of(
+          "idx_deliveries_endpoint_history",
+          "(project_id, endpoint_id, created_at DESC, id DESC)",
+          "idx_deliveries_event",
+          "(project_id, event_id, created_at DESC, id DESC)",
+          "idx_deliveries_project_created",
+          "(project_id, created_at DESC, id DESC)");
+
+  @Test
+  void givenMigratedSchema_whenInspectingPgIndexes_thenReadApiIndexesExist() {
+    // Given: a fresh database migrated to the latest version
+    IsolatedDatabase database = SharedContainers.newDatabase("readapiindexes");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+
+    // When
+    Map<String, String> definitions = new HashMap<>();
+    jdbc.query(
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename = 'deliveries' AND indexname = ANY (?)
+        """,
+        rs -> {
+          definitions.put(rs.getString("indexname"), rs.getString("indexdef"));
+        },
+        (Object) READ_API_INDEXES.keySet().toArray(String[]::new));
+
+    // Then: the three B-tree indexes exist with their columns in the pages' order, are valid,
+    // and are not partial
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(definitions).containsOnlyKeys(READ_API_INDEXES.keySet());
+    READ_API_INDEXES.forEach((name, columns) ->
+        assertThat(definitions.get(name))
+            .as(name)
+            .isEqualTo("CREATE INDEX " + name + " ON public.deliveries USING btree " + columns));
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE i.indisvalid AND i.indpred IS NULL AND c.relname = ANY (?)
+                """,
+                Integer.class,
+                (Object) READ_API_INDEXES.keySet().toArray(String[]::new)))
+        .isEqualTo(3);
+  }
+
+  /**
+   * V25 (remediation step R7.1, ADR-023) builds the three read API indexes in one transaction on
+   * deliveries alone: started while a transaction of the previous build holds a deliveries write,
+   * it waits for that transaction (it needs the SHARE lock), and once the transaction commits
+   * within V25's 5 s lock_timeout both succeed and the indexes are valid. A write held beyond the
+   * timeout is {@code MigrationBehindLongWriter.V25}.
+   */
+  @Test
+  void
+      givenV24DatabaseAndOpenDeliveryWrite_whenMigratingToV25_thenBothCommitAndReadApiIndexesValid()
+          throws Exception {
+    // Given: a V24 database with a queued delivery and an open transaction of the previous build
+    // that has updated it
+    IsolatedDatabase database = SharedContainers.newDatabase("upgradev25");
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target("24").load().migrate();
+    JdbcTemplate jdbc = new JdbcTemplate(source);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/upgrade-v25");
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    MigrateResult result;
+    try (Connection writer = source.getConnection()) {
+      writer.setAutoCommit(false);
+      int writerPid = backendPid(writer);
+      assertThat(
+              PreviousBuildWrite.run(
+                  PreviousBuildWrite.ENDPOINT_URL_CHANGE.second, writer, queued.project()))
+          .isOne();
+
+      // When: V25 starts and waits for that transaction, which then commits
+      migration =
+          executor.submit(
+              () -> Flyway.configure().dataSource(source).target("25").load().migrate());
+      Poll.until(
+          Duration.ofSeconds(30),
+          "V25 waiting for the previous build's open deliveries write",
+          () -> blockedBy(jdbc, writerPid));
+      writer.commit();
+      result = migration.get(60, TimeUnit.SECONDS);
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+
+    // Then: V25 ran alone and succeeded; its three indexes are valid; the row is untouched
+    assertThat(result.migrationsExecuted).isOne();
+    assertThat(latestVersion(jdbc)).isEqualTo(25);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE i.indisvalid AND c.relname = ANY (?)
+                """,
+                Integer.class,
+                (Object) READ_API_INDEXES.keySet().toArray(String[]::new)))
+        .isEqualTo(3);
     assertThat(
             jdbc.queryForObject(
                 "SELECT status FROM deliveries WHERE project_id = ? AND id = ?",

@@ -2,6 +2,8 @@
 
 **Verified on:** 2026-11-23 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
 
+Admission records for dependencies, plugins and images (identity, maintenance, licence, transitive footprint, AGENTS.md section 4.1) are in [`dependency-review.md`](dependency-review.md). What remains of audit finding L-22, an admission record for the explicitly pinned `httpclient5`, is pending step R8.7.
+
 `scripts/check-stack-versions.py` enforces both tables below and the `AGENTS.md` section 2 table: every documented version must equal the version the build pins (version catalog, Gradle lockfile, Wrapper, Dockerfile, CI workflow, scanner script and container image tags), and every machine pin needs a row here. CI runs it before the Gradle build; update the row in the same change as the pin.
 
 ## Production and development baseline
@@ -55,6 +57,20 @@ checked on 2026-12-02.
 | Prometheus | v3.16.0 | `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06`; latest stable (3.17.0 was a release candidate). Also supplies `promtool` to CI. |
 | Grafana | 13.3.2 | `grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101`; latest 13.3 patch, fixes two CVEs of 13.3.1. |
 | Alertmanager | v0.35.1 | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36`; latest stable. Also supplies `amtool` to CI. |
+
+## CI test-harness tools (Compose end-to-end smoke)
+
+Not shipped artefacts: they run only inside `scripts/verify-compose.py --e2e --newman-image`, in
+disposable containers on the smoke network with synthetic credentials (remediation step R7.3;
+admission in [dependency-review.md](dependency-review.md), "CI test-harness images"). The
+receiver image and the Newman image's Node.js base are pinned by tag and multi-platform index
+digest; the check above requires the digests and an exact Newman version. The Newman image's
+Node.js base must equal the Node.js version CI installs (`verify.yml`). Checked on 2026-12-03.
+
+| Tool | Version | Control |
+|---|---:|---|
+| Python (smoke receiver) | 3.13.18 | `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e` in `scripts/verify-compose.py` (`RECEIVER_IMAGE`); runs `scripts/smoke-receiver.py` (standard library only) as a non-root user. |
+| Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216` by `postman/newman/Dockerfile`. |
 
 All Spring framework and third-party runtime dependencies should use the Spring Boot 4.1.2 dependency BOM. Do not add explicit versions to BOM-managed libraries. Versions in this document describe the BOM's selected baseline and should be checked against `./gradlew dependencyInsight` after a trusted dependency resolution.
 

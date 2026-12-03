@@ -56,7 +56,7 @@ SELECT action, created_at FROM endpoint_audit_events WHERE project_id = '2222222
    `endpoint_audit_events` query (`r.created_at` of the first affected `SECRET_ROTATED` row, or
    when the receiver switched). The owning project replays
    each delivery with its own key: `POST /v1/deliveries/{deliveryId}/replay` with an
-   `Idempotency-Key` (README, "`POST /v1/deliveries/{deliveryId}/replay`", ADR-020). A replay
+   `Idempotency-Key` (README [Replay](../../README.md#replay), ADR-020). A replay
    starts a new audited cycle signed with the current secret; at most 10 replay requests per
    project per 60 seconds are admitted (`429` with `Retry-After` beyond), and an event older than
    30 days or a disabled endpoint returns `409`. Replaying before the receiver accepts the new

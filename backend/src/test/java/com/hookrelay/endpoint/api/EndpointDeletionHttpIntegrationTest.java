@@ -9,6 +9,7 @@ import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -90,12 +91,12 @@ class EndpointDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTe
     HttpResponse<String> response = delete(tenant, endpoint);
 
     // Then
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(204);
+    OpenApiContract.expect(response, 204);
     assertThat(response.body()).isEmpty();
     Delivery cancelled = deliveryStore.find(tenant.project(), queued).orElseThrow();
     assertThat(cancelled.status()).isEqualTo(DeliveryStatus.CANCELLED);
     assertThat(cancelled.lastErrorCode()).isEqualTo("ENDPOINT_DELETED");
-    assertThat(delete(tenant, endpoint).statusCode()).isEqualTo(404);
+    OpenApiContract.expect(delete(tenant, endpoint), 404);
   }
 
   // ==================== ERROR MAPPING TESTS ====================
@@ -126,7 +127,7 @@ class EndpointDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTe
     }
 
     // Then: a temporary condition, answered like any other transient database failure
-    assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+    OpenApiContract.expect(response, 503);
     assertThat(response.headers().firstValue("Retry-After")).hasValue("2");
     assertThat(response.headers().firstValue("Cache-Control")).hasValue("no-store");
     assertThat(response.headers().firstValue("Content-Type"))
@@ -141,7 +142,7 @@ class EndpointDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTe
     assertThat(endpointService.getEndpoint(endpoint, tenant.project()).deletedAt()).isNull();
     assertThat(deliveryStore.find(tenant.project(), queued).orElseThrow().status())
         .isEqualTo(DeliveryStatus.PENDING);
-    assertThat(delete(tenant, endpoint).statusCode()).isEqualTo(204);
+    OpenApiContract.expect(delete(tenant, endpoint), 204);
   }
 
   // ==================== HELPERS ====================

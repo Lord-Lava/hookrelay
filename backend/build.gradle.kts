@@ -98,7 +98,8 @@ spotless {
 }
 
 configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension> {
-    // Credentials improve NVD rate limits; they never determine whether the audit fails.
+    // NVD_API_KEY is required: without it the NVD update rejects the empty key and the task fails
+    // (audit L-12), which is "not verified", never a pass. The key does not change the CVSS gate.
     // Missing/stale advisory data and scanner errors must not produce a passing audit.
     autoUpdate = true
     failOnError = true
@@ -125,6 +126,8 @@ tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("../docs/openapi.yaml"))
     inputs.file(rootProject.file("../docs/receiving-webhooks.md"))
     inputs.file(rootProject.file("../docs/observability.md"))
+    // OpenApiContractTest reads the Postman collections (remediation step R7.3).
+    inputs.dir(rootProject.file("../postman"))
     testLogging {
         events("failed", "skipped")
     }
@@ -250,7 +253,7 @@ tasks.register<Test>("bench") {
 
 val verifyImportHygiene = tasks.register("verifyImportHygiene") {
     group = "verification"
-    description = "Reject retired Java EE and Jackson 2 core/databind imports."
+    description = "Reject retired Java EE and Jackson 2 core/databind imports and inline project FQCNs."
 
     val javaSources = fileTree("src") {
         include("**/*.java")
@@ -262,7 +265,7 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
             Regex("""^\s*import\s+com\.fasterxml\.jackson\.(core|databind)\."""),
             Regex("""^\s*import\s+javax\.(servlet|validation|persistence|transaction|annotation)\.""")
         )
-        val violations = javaSources.files.sortedBy { it.path }.flatMap { file ->
+        val importViolations = javaSources.files.sortedBy { it.path }.flatMap { file ->
             file.readLines().mapIndexedNotNull { index, line ->
                 if (forbiddenImports.any { it.containsMatchIn(line) }) {
                     "${file.relativeTo(projectDir)}:${index + 1}: $line"
@@ -271,11 +274,84 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
                 }
             }
         }
-        if (violations.isNotEmpty()) {
-            throw GradleException(
-                "Forbidden legacy imports detected. Use Jackson 3 tools.jackson APIs and Jakarta EE namespaces:\n" +
-                    violations.joinToString("\n")
-            )
+
+        // AGENTS.md section 3.4 (audit L-16): a project class is imported, never written out in
+        // code. import/package lines, comments (Javadoc {@link} included) and string literals,
+        // where class names are data, are exempt; a same-named class from two packages is the
+        // only legitimate inline use and takes an explicit allow comment.
+        val inlineFqcn = Regex("""\bcom\.hookrelay(?:\.[a-z][a-z0-9_]*)+\.[A-Z]\w*""")
+        val importOrPackage = Regex("""^\s*(?:import|package)\b""")
+        val stringOrCharLiteral = Regex(""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'""")
+        val allowMarker = "// import-hygiene: allow"
+        fun codeOnly(line: String, inBlockComment: Boolean): Pair<String, Boolean> {
+            val code = StringBuilder()
+            var rest = line.replace(stringOrCharLiteral, "\"\"")
+            var inComment = inBlockComment
+            while (rest.isNotEmpty()) {
+                if (inComment) {
+                    val end = rest.indexOf("*/")
+                    if (end < 0) return code.toString() to true
+                    rest = rest.substring(end + 2)
+                    inComment = false
+                } else {
+                    val lineComment = rest.indexOf("//")
+                    val blockComment = rest.indexOf("/*")
+                    if (blockComment >= 0 && (lineComment < 0 || blockComment < lineComment)) {
+                        code.append(rest, 0, blockComment)
+                        rest = rest.substring(blockComment + 2)
+                        inComment = true
+                    } else {
+                        code.append(if (lineComment >= 0) rest.substring(0, lineComment) else rest)
+                        rest = ""
+                    }
+                }
+            }
+            return code.toString() to inComment
+        }
+        val textBlockDelimiter = "\"\"\""
+        val fqcnViolations = javaSources.files.sortedBy { it.path }.flatMap { file ->
+            var inBlockComment = false
+            var inTextBlock = false
+            file.readLines().mapIndexedNotNull { index, line ->
+                val textBlockLine = inTextBlock
+                if (line.split(textBlockDelimiter).size % 2 == 0) {
+                    inTextBlock = !inTextBlock
+                }
+                // Text-block content is data. On the line that closes a text block, the code after
+                // the closing delimiter (for example .formatted(...)) is still checked.
+                val checked = when {
+                    importOrPackage.containsMatchIn(line) || line.contains(allowMarker) -> null
+                    textBlockLine && line.contains(textBlockDelimiter) ->
+                        line.substringAfter(textBlockDelimiter).substringBefore(textBlockDelimiter)
+                    textBlockLine -> null
+                    else -> line.substringBefore(textBlockDelimiter)
+                }
+                if (checked == null) {
+                    null
+                } else {
+                    val (code, stillInComment) = codeOnly(checked, inBlockComment)
+                    inBlockComment = stillInComment
+                    if (inlineFqcn.containsMatchIn(code)) "${file.relativeTo(projectDir)}:${index + 1}: $line" else null
+                }
+            }
+        }
+
+        val messages = buildList {
+            if (importViolations.isNotEmpty()) {
+                add(
+                    "Forbidden legacy imports detected. Use Jackson 3 tools.jackson APIs and Jakarta EE namespaces:\n" +
+                        importViolations.joinToString("\n")
+                )
+            }
+            if (fqcnViolations.isNotEmpty()) {
+                add(
+                    "Inline fully-qualified project class names detected. Import the class and use its simple name " +
+                        "(AGENTS.md section 3.4):\n" + fqcnViolations.joinToString("\n")
+                )
+            }
+        }
+        if (messages.isNotEmpty()) {
+            throw GradleException(messages.joinToString("\n\n"))
         }
     }
 }

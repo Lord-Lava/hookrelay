@@ -6,6 +6,7 @@ import com.hookrelay.endpoint.application.EndpointSubscriptionService;
 import com.hookrelay.endpoint.domain.EndpointSubscription;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,6 +16,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Endpoint subscriptions. Every response with subscription data is sent with {@code Cache-Control:
+ * no-store}, as the endpoint responses are ({@link EndpointController}).
+ */
 @RestController
 @RequestMapping("/v1/endpoints")
 public class EndpointSubscriptionController {
@@ -31,10 +36,9 @@ public class EndpointSubscriptionController {
     UUID projectId = TenantContext.require().projectId();
     EndpointSubscriptionService.SubscriptionResult result =
         subscriptionService.createOrUpdateSubscription(projectId, endpointId, eventType);
-    if (result.created()) {
-      return ResponseEntity.status(201).body(result.response());
-    }
-    return ResponseEntity.ok(result.response());
+    return ResponseEntity.status(result.created() ? 201 : 200)
+        .cacheControl(CacheControl.noStore())
+        .body(result.response());
   }
 
   @DeleteMapping("/{endpointId}/subscriptions/{eventType}")
@@ -65,6 +69,8 @@ public class EndpointSubscriptionController {
             .map(
                 s -> new SubscriptionResponse(s.id(), s.endpointId(), s.eventType(), s.createdAt()))
             .toList();
-    return ResponseEntity.ok(new SubscriptionListResponse(responses, page, size, total));
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(new SubscriptionListResponse(responses, page, size, total));
   }
 }

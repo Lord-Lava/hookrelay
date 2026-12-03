@@ -11,6 +11,7 @@ Next.js is planned and has no machine source yet; its rows are skipped.
 Prints a table; exit status 1 on any mismatch. Standard library only (Python 3.11+).
 """
 import argparse
+import json
 import re
 import sys
 import tomllib
@@ -51,6 +52,8 @@ LABEL_ALIASES = {
     'prometheus': 'Prometheus',
     'grafana': 'Grafana',
     'alertmanager': 'Alertmanager',
+    'python (smoke receiver)': 'Python (smoke receiver)',
+    'newman': 'Newman',
 }
 SKIPPED_LABELS = {'next.js'}
 
@@ -101,11 +104,28 @@ TEXT_SOURCES = (
      r'^\s*image:\s*grafana/grafana:([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
     ('docker-compose.yml', 'Alertmanager',
      r'^\s*image:\s*prom/alertmanager:v([0-9][0-9.]*)@sha256:[0-9a-f]{64}\s*$'),
+    # CI test harness of the Compose end-to-end smoke (remediation step R7.3): the receiver image
+    # and the Newman tool image's Node.js base must carry a digest, in every build stage.
+    # (Newman: JSON_SOURCES.)
+    ('scripts/verify-compose.py', 'Python (smoke receiver)',
+     r"^RECEIVER_IMAGE = 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'$"),
+    ('postman/newman/Dockerfile', 'Node.js',
+     r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}(?: AS [a-z]+)?$'),
 ) + tuple(
     (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
     for path in IMAGE_SOURCES
     for label, image in (('PostgreSQL', 'postgres'), ('RabbitMQ', 'rabbitmq'))
 )
+
+# (relative file, label, key path) of JSON pins, read by key rather than by line, so formatting
+# does not matter and a key of the same name elsewhere is not mistaken for the pin. The value must
+# be an exact x.y.z version: a range, a tag or a missing key is "no version found" (CodeRabbit
+# PR #35 M19). Newman is pinned in package.json and resolved in the lock file.
+JSON_SOURCES = (
+    ('postman/newman/package.json', 'Newman', ('dependencies', 'newman')),
+    ('postman/newman/package-lock.json', 'Newman', ('packages', 'node_modules/newman', 'version')),
+)
+EXACT_VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+')
 
 VERSION = re.compile(r'[0-9]+(?:\.[0-9]+)+(?:\+[0-9]+)?')
 
@@ -169,10 +189,30 @@ def machine_observations(root):
             continue
         matches = [(text.count('\n', 0, m.start()) + 1, m.group(1))
                    for m in re.finditer(pattern, text, re.MULTILINE)]
-        if not matches:
+        # Every FROM stage in a checked Dockerfile must match its pinned base-image pattern.
+        stage_mismatch = (
+            relative.endswith('Dockerfile')
+            and len(matches) != len(re.findall(r'^\s*FROM\b', text, re.MULTILINE | re.IGNORECASE))
+        )
+        if not matches or stage_mismatch:
             errors.append(f'{relative}: no {label} version found')
         observations.extend(Observation(label, value, f'{relative}:{line}')
                             for line, value in matches)
+    for relative, label, keys in JSON_SOURCES:
+        text = read(relative)
+        if text is None:
+            continue
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError:
+            errors.append(f'{relative}: not valid JSON')
+            continue
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        if not isinstance(value, str) or not EXACT_VERSION.fullmatch(value):
+            errors.append(f'{relative}: no {label} version found')
+            continue
+        observations.append(Observation(label, value, f'{relative}:{".".join(keys)}'))
     # Missing files are reported once even when several patterns read them.
     return observations, list(dict.fromkeys(errors))
 

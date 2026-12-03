@@ -68,6 +68,8 @@ STACK_ROWS = {
     'Prometheus': 'v3.16.0',
     'Grafana': '13.3.2',
     'Alertmanager': 'v0.35.1',
+    'Python (smoke receiver)': '3.13.18',
+    'Newman': '6.2.3',
 }
 DIGEST = 'sha256:' + '0' * 64
 
@@ -100,8 +102,13 @@ class CheckStackVersionsTest(unittest.TestCase):
                                   f'  prometheus:\n    image: prom/prometheus:v3.16.0@{DIGEST}\n'
                                   f'  grafana:\n    image: grafana/grafana:13.3.2@{DIGEST}\n'
                                   f'  alertmanager:\n    image: prom/alertmanager:v0.35.1@{DIGEST}\n',
-            'scripts/verify-compose.py': "{'image': 'postgres:18.7-alpine'}\n"
+            'scripts/verify-compose.py': f"RECEIVER_IMAGE = 'python:3.13.18-alpine@{DIGEST}'\n"
+                                         "{'image': 'postgres:18.7-alpine'}\n"
                                          "{'image': 'rabbitmq:4.4.0-management'}\n",
+            'postman/newman/Dockerfile': f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n',
+            'postman/newman/package.json': '{\n  "dependencies": {\n    "newman": "6.2.3"\n  }\n}\n',
+            'postman/newman/package-lock.json': '{\n  "packages": {\n    "node_modules/newman": {\n'
+                                                '      "version": "6.2.3"\n    }\n  }\n}\n',
             'backend/src/test/java/com/hookrelay/testsupport/containers/SharedContainers.java':
                 'String POSTGRES_IMAGE = "postgres:18.7-alpine";\n'
                 'String RABBITMQ_IMAGE = "rabbitmq:4.4.0-management";\n',
@@ -191,7 +198,7 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(failures))
         self.assertIn('PostgreSQL: machine sources disagree', failures[0])
-        self.assertIn('scripts/verify-compose.py:1=18.6-alpine', failures[0])
+        self.assertIn('scripts/verify-compose.py:2=18.6-alpine', failures[0])
 
     def test_given_java_source_disagreement_when_compared_then_fails(self):
         # Given
@@ -263,6 +270,116 @@ class CheckStackVersionsTest(unittest.TestCase):
 
         # Then
         self.assertIn('docker-compose.yml: no Grafana version found', failures)
+
+    def test_given_receiver_image_without_digest_when_compared_then_fails(self):
+        # Given
+        self.write({'scripts/verify-compose.py': (f'python:3.13.18-alpine@{DIGEST}', 'python:3.13.18-alpine')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertIn('scripts/verify-compose.py: no Python (smoke receiver) version found', failures)
+
+    def test_given_newman_version_range_when_compared_then_fails(self):
+        # Given
+        self.write({'postman/newman/package.json': ('"newman": "6.2.3"', '"newman": "^6.2.3"')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertIn('postman/newman/package.json: no Newman version found', failures)
+
+    def test_given_single_line_newman_json_when_compared_then_passes(self):
+        # Given: CodeRabbit PR #35 M19; the same pins saved without line breaks
+        self.files['postman/newman/package.json'] = '{"dependencies":{"newman":"6.2.3"}}'
+        self.files['postman/newman/package-lock.json'] = '{"packages":{"node_modules/newman":{"version":"6.2.3"}}}'
+        self.write()
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual([], failures)
+
+    def test_given_newman_key_outside_dependencies_when_compared_then_only_the_pin_counts(self):
+        # Given: a devDependencies or overrides entry named newman is not the pin
+        self.files['postman/newman/package.json'] = (
+            '{\n  "devDependencies": {\n    "newman": "9.9.9"\n  },\n  "overrides": {"newman": "8.8.8"},\n'
+            '  "dependencies": {\n    "newman": "6.2.3"\n  }\n}\n')
+        self.write()
+
+        # When
+        observations, errors = stack_versions.machine_observations(self.root)
+
+        # Then
+        self.assertEqual([], errors)
+        self.assertEqual(['6.2.3', '6.2.3'], [o.value for o in observations if o.label == 'Newman'])
+
+    def test_given_newman_pin_missing_or_malformed_when_compared_then_fails(self):
+        cases = {'no dependencies key': ('postman/newman/package.json', '{"devDependencies": {"newman": "6.2.3"}}',
+                                         'postman/newman/package.json: no Newman version found'),
+                 'lock without the package': ('postman/newman/package-lock.json', '{"packages": {}}',
+                                              'postman/newman/package-lock.json: no Newman version found'),
+                 'tag instead of version': ('postman/newman/package.json', '{"dependencies": {"newman": "latest"}}',
+                                            'postman/newman/package.json: no Newman version found'),
+                 'not JSON': ('postman/newman/package-lock.json', '"newman": "6.2.3"\n}',
+                              'postman/newman/package-lock.json: not valid JSON')}
+        for label, (relative, text, expected) in cases.items():
+            with self.subTest(label):
+                # Given
+                original = self.files[relative]
+                self.files[relative] = text
+                self.write()
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.files[relative] = original
+                self.assertIn(expected, failures)
+
+    def test_given_newman_image_node_differs_from_ci_node_when_compared_then_fails(self):
+        # Given
+        self.write({'postman/newman/Dockerfile': ('node:26.13.0-alpine3.24', 'node:24.12.0-alpine3.24')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('Node.js: machine sources disagree', failures[0])
+        self.assertIn('postman/newman/Dockerfile:1=24.12.0', failures[0])
+
+    def test_given_newman_build_stage_node_differs_when_compared_then_fails(self):
+        # Given: a two-stage Newman image whose install stage drifts from the runtime stage
+        self.files['postman/newman/Dockerfile'] = (
+            f'FROM node:24.12.0-alpine3.24@{DIGEST} AS install\n'
+            f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n')
+        self.write()
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('Node.js: machine sources disagree', failures[0])
+        self.assertIn('postman/newman/Dockerfile:1=24.12.0', failures[0])
+
+    def test_given_newman_build_stage_without_digest_when_compared_then_fails(self):
+        # Given: CodeRabbit PR #35; one stage omits the sha256 digest while another stage carries it
+        self.files['postman/newman/Dockerfile'] = (
+            'FROM node:26.13.0-alpine3.24 AS install\n'
+            f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n')
+        self.write()
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(1, len(failures))
+        self.assertIn('postman/newman/Dockerfile: no Node.js version found', failures[0])
 
     def test_given_observability_doc_row_differs_when_compared_then_fails(self):
         # Given

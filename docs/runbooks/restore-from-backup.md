@@ -68,7 +68,7 @@ sum(rate(hookrelay_events_ingested_total[5m]))
       ```
 
    b. For each listed project, return its rows to the publisher, as the manual re-publication of
-      the README ("Fan-out operations") does. One statement resets at most 500 rows of one
+      the README ([Fan-out operations](../../README.md#fan-out-operations)) does. One statement resets at most 500 rows of one
       project; repeat it until it reports `UPDATE 0`, then continue with the next project:
 
       ```sql
