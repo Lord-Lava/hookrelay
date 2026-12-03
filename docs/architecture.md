@@ -3116,6 +3116,8 @@ trap, decision 7).
   row, nothing read whole). `RetentionPlanIntegrationTest` pinned the old index names; its two
   assertions now accept either index and require every `deliveries` node to be an index probe on
   the per-row equality, and the adapted gate passes on V24 and on V25.
+  Because R7.1 changed a pre-existing test, the change needed the maintainer's sign-off: the
+  maintainer approved the adaptation on 2026-12-03 (`assertNoWholeTableWork` is unchanged).
 
 **Rollback.** Remove the controller mappings. V25 stays (forward-only); an older build only
 maintains the three indexes on writes. Should they ever have to go, add a migration with `DROP
