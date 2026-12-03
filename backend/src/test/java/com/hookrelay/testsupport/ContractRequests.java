@@ -48,7 +48,9 @@ public final class ContractRequests {
 
   /**
    * A request for {@code operation} on {@code base} with its minimal valid body (if any), the
-   * replay's {@code Idempotency-Key} and, unless null, the {@code X-Api-Key}.
+   * replay's {@code Idempotency-Key} and, unless null, the {@code X-Api-Key}. {@code base} is the
+   * application's root, with or without a trailing slash, and keeps its servlet context path:
+   * {@code http://host/relay} sends {@code POST /v1/events} to {@code /relay/v1/events}.
    */
   public static HttpRequest.Builder request(URI base, Operation operation, UUID id, String apiKey) {
     String body = body(operation);
@@ -65,7 +67,7 @@ public final class ContractRequests {
   public static HttpRequest.Builder request(
       URI base, Operation operation, UUID id, String apiKey, byte[] body, String contentType) {
     HttpRequest.Builder builder =
-        HttpRequest.newBuilder(base.resolve(path(operation, id))).timeout(TIMEOUT);
+        HttpRequest.newBuilder(uri(base, path(operation, id))).timeout(TIMEOUT);
     if (apiKey != null) builder.header("X-Api-Key", apiKey);
     if (operation.pathTemplate().endsWith("/replay")) {
       builder.header("Idempotency-Key", "contract-" + UUID.randomUUID());
@@ -76,5 +78,19 @@ public final class ContractRequests {
     return builder
         .header("Content-Type", contentType)
         .method(operation.httpMethod(), HttpRequest.BodyPublishers.ofByteArray(body));
+  }
+
+  /**
+   * {@code path} (absolute within the application) under {@code base}. {@link URI#resolve} with an
+   * absolute path would drop the context path, so the path is resolved relative to {@code base} as
+   * a directory.
+   */
+  static URI uri(URI base, String path) {
+    if (!path.startsWith("/")) {
+      throw new IllegalArgumentException("An operation path starts with /: " + path);
+    }
+    String root = base.toString();
+    URI directory = URI.create(root.endsWith("/") ? root : root + "/");
+    return directory.resolve(path.substring(1));
   }
 }

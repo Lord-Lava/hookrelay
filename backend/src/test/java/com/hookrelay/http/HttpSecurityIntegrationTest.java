@@ -130,7 +130,8 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   private void problem(HttpResponse<String> response, String pathTemplate, int status) {
-    OpenApiContract.expect(response, response.request().method(), pathTemplate, status);
+    OpenApiContract.expect(
+        response, CONTEXT_PATH, response.request().method(), pathTemplate, status);
     assertThat(response.headers().firstValue("Content-Type"))
         .hasValueSatisfying(value -> assertThat(value).startsWith("application/problem+json"));
     assertThat(json(response).get("status").asInt()).isEqualTo(status);
@@ -144,7 +145,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
             "/v1/endpoints",
             KEY_A,
             "{\"url\":\"https://8.8.8.8/" + UUID.randomUUID() + "\"}");
-    OpenApiContract.expect(response, "POST", "/v1/endpoints", 201);
+    OpenApiContract.expect(response, CONTEXT_PATH, "POST", "/v1/endpoints", 201);
     assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
     assertThat(json(response).get("signingSecret").asString()).startsWith("whsec_");
     return json(response).get("id").asString();
@@ -154,7 +155,8 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   void authenticatesAndRejectsRevokedKeysThroughRegisteredFilters() throws Exception {
     problem(request("GET", "/v1/endpoints", null, ""), ENDPOINTS, 401);
     problem(request("GET", "/v1/endpoints", "invalid", ""), ENDPOINTS, 401);
-    OpenApiContract.expect(request("GET", "/v1/endpoints", KEY_A, ""), "GET", ENDPOINTS, 200);
+    OpenApiContract.expect(
+        request("GET", "/v1/endpoints", KEY_A, ""), CONTEXT_PATH, "GET", ENDPOINTS, 200);
     jdbc.update("UPDATE api_keys SET revoked_at=clock_timestamp() WHERE project_id=?", projectA);
     problem(request("GET", "/v1/endpoints", KEY_A, ""), ENDPOINTS, 401);
   }
@@ -163,7 +165,11 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
   void isolatesAnExistingEndpointAcrossEveryOperation() throws Exception {
     String path = "/v1/endpoints/" + endpoint();
     OpenApiContract.expect(
-        request("PUT", path + "/subscriptions/test.event", KEY_A, ""), "PUT", SUBSCRIPTION, 201);
+        request("PUT", path + "/subscriptions/test.event", KEY_A, ""),
+        CONTEXT_PATH,
+        "PUT",
+        SUBSCRIPTION,
+        201);
     for (var method : new String[] {"GET", "PATCH", "DELETE"}) {
       problem(request(method, path, KEY_B, "{}"), ENDPOINT, 404);
     }
@@ -174,17 +180,17 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     problem(request("DELETE", path + "/subscriptions/test.event", KEY_B, ""), SUBSCRIPTION, 404);
     problem(request("GET", path + "/subscriptions", KEY_B, ""), ENDPOINT + "/subscriptions", 404);
     var foreignList = request("GET", "/v1/endpoints", KEY_B, "");
-    OpenApiContract.expect(foreignList, "GET", ENDPOINTS, 200);
+    OpenApiContract.expect(foreignList, CONTEXT_PATH, "GET", ENDPOINTS, 200);
     assertThat(json(foreignList).get("endpoints").isEmpty()).isTrue();
     var owned = request("GET", path, KEY_A, "");
-    OpenApiContract.expect(owned, "GET", ENDPOINT, 200);
+    OpenApiContract.expect(owned, CONTEXT_PATH, "GET", ENDPOINT, 200);
     assertThat(json(owned).get("enabled").asBoolean()).isTrue();
     var subscriptions = request("GET", path + "/subscriptions", KEY_A, "");
-    OpenApiContract.expect(subscriptions, "GET", ENDPOINT + "/subscriptions", 200);
+    OpenApiContract.expect(subscriptions, CONTEXT_PATH, "GET", ENDPOINT + "/subscriptions", 200);
     assertThat(json(subscriptions).get("total").asInt()).isEqualTo(1);
     assertThat(owned.body()).doesNotContain("whsec_", "signingSecret", "ciphertext", "nonce");
     var rotated = request("POST", path + "/rotate-secret", KEY_A, "");
-    OpenApiContract.expect(rotated, "POST", ENDPOINT + "/rotate-secret", 200);
+    OpenApiContract.expect(rotated, CONTEXT_PATH, "POST", ENDPOINT + "/rotate-secret", 200);
     assertThat(rotated.headers().firstValue("Cache-Control")).contains("no-store");
     assertThat(json(rotated).get("signingSecret").asString()).startsWith("whsec_");
   }
@@ -255,7 +261,7 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(responses.stream().filter(r -> r.statusCode() == 429)).hasSize(14);
     for (var response : responses) {
       if (response.statusCode() != 429) {
-        OpenApiContract.expect(response, "GET", ENDPOINTS, 200);
+        OpenApiContract.expect(response, CONTEXT_PATH, "GET", ENDPOINTS, 200);
         continue;
       }
       problem(response, ENDPOINTS, 429);
@@ -263,11 +269,13 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
       assertThat(retryAfter).isBetween(1, 60);
       assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
     }
-    OpenApiContract.expect(request("GET", "/v1/endpoints", KEY_B, ""), "GET", ENDPOINTS, 200);
+    OpenApiContract.expect(
+        request("GET", "/v1/endpoints", KEY_B, ""), CONTEXT_PATH, "GET", ENDPOINTS, 200);
     jdbc.update(
         "UPDATE project_request_limits SET window_end=clock_timestamp()-interval '1 second' WHERE project_id=?",
         projectA);
-    OpenApiContract.expect(request("GET", "/v1/endpoints", KEY_A, ""), "GET", ENDPOINTS, 200);
+    OpenApiContract.expect(
+        request("GET", "/v1/endpoints", KEY_A, ""), CONTEXT_PATH, "GET", ENDPOINTS, 200);
   }
 
   // ==================== ADMISSION: RATE-LIMIT CONTRACT AND LAST-USED SAMPLING ====================

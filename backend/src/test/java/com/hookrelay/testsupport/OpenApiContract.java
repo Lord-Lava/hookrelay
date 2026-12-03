@@ -7,7 +7,9 @@ import com.hookrelay.testsupport.http.RawHttpResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URLDecoder;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -20,6 +22,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import org.springframework.http.InvalidMediaTypeException;
+import org.springframework.http.MediaType;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -43,11 +47,20 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>a contract header ({@link #CONTRACT_HEADERS}) the application sends is documented for that
  *       response, so an emitted {@code Cache-Control}, {@code Retry-After} or challenge cannot go
  *       undocumented;
- *   <li>the media type is a documented one; a problem body has the required {@code Problem}
- *       members, only documented members, the response's status, and the {@code type} and {@code
- *       title} of the documented example; a JSON body has the schema's required top-level members
- *       and no undocumented one; a response documented without content has an empty body.
+ *   <li>the media type is a documented one (type and subtype compared case-insensitively,
+ *       parameters such as {@code charset} allowed); a problem body has the required {@code
+ *       Problem} members, only documented members, the response's status, and the {@code type} and
+ *       {@code title} of the documented example; a JSON body has the schema's JSON type (an object
+ *       or an array), the schema's required top-level members and no undocumented one; a response
+ *       documented without content has an empty body. Every body except a {@code HEAD} response's
+ *       is checked: a {@link HttpResponse} must be read as {@code String} or {@code byte[]}.
  * </ul>
+ *
+ * <p>A request-target that is not canonical as admission defines it ({@code AdmissionPath}: an
+ * empty, {@code .} or {@code ..} segment, also percent-encoded, a malformed escape, or an encoded
+ * separator or control character) matches no operation, whatever the templates would accept; a
+ * canonical target with an invalid parameter value ({@code /v1/endpoints/not-a-uuid}) matches its
+ * operation, which documents the {@code 400}.
  *
  * <p>A {@code HEAD} request is checked against the {@code GET} operation of its path, which serves
  * it without a body (RFC 9110 section 9.3.2). A request that matches no documented operation
@@ -209,6 +222,7 @@ public final class OpenApiContract {
   public static void expect(HttpResponse<?> response, int status) {
     String method = response.request().method();
     String path = response.request().uri().getRawPath();
+    assertCanonical(path);
     List<Operation> matching =
         operations().stream()
             .filter(operation -> operation.httpMethod().equals(documentedMethod(method)))
@@ -223,14 +237,32 @@ public final class OpenApiContract {
     check(observed(response), matching.getFirst(), status);
   }
 
-  /** Asserts the status of a response to {@code method pathTemplate}; see the class description. */
+  /**
+   * Asserts the status of a response to {@code method pathTemplate} of an application served at the
+   * root; see the class description.
+   */
   public static void expect(
       HttpResponse<?> response, String method, String pathTemplate, int status) {
-    String requestPath = response.request().uri().getRawPath();
+    expect(response, "", method, pathTemplate, status);
+  }
+
+  /**
+   * As {@link #expect(HttpResponse, String, String, int)} for an application served under the
+   * servlet context path {@code contextPath} (for example {@code /relay}; empty for the root): the
+   * request path must be exactly the context path followed by a path the template matches.
+   */
+  public static void expect(
+      HttpResponse<?> response,
+      String contextPath,
+      String method,
+      String pathTemplate,
+      int status) {
     assertThat(response.request().method()).as("request method").isEqualToIgnoringCase(method);
-    assertThat(requestPath)
-        .as("request path for template %s", pathTemplate)
-        .matches(Pattern.compile(".*" + template(pathTemplate).pattern()));
+    String path = withinContext(response.request().uri().getRawPath(), contextPath);
+    assertCanonical(path);
+    assertThat(template(pathTemplate).matcher(path).matches())
+        .as("request path %s (context %s) matches template %s", path, contextPath, pathTemplate)
+        .isTrue();
     check(observed(response), operation(documentedMethod(method), pathTemplate), status);
   }
 
@@ -303,14 +335,21 @@ public final class OpenApiContract {
       String request, int status, Function<String, Optional<String>> header, String body) {}
 
   private static Observed observed(HttpResponse<?> response) {
-    Object body = response.body();
+    String request = response.request().method() + " " + response.request().uri();
     return new Observed(
-        response.request().method() + " " + response.request().uri(),
+        request,
         response.statusCode(),
         name -> response.headers().firstValue(name),
-        "HEAD".equals(response.request().method())
-            ? null
-            : body instanceof String text ? text : null);
+        "HEAD".equals(response.request().method()) ? null : text(request, response.body()));
+  }
+
+  /** The body as text; a HEAD response has none, every other body must be checked. */
+  private static String text(String request, Object body) {
+    if (body instanceof String text) return text;
+    if (body instanceof byte[] bytes) return new String(bytes, StandardCharsets.UTF_8);
+    return fail(
+        "%s: a %s body cannot be checked against docs/openapi.yaml; read it as String or byte[]",
+        request, body == null ? "null" : body.getClass().getName());
   }
 
   private static Observed observed(RawHttpResponse response, String method) {
@@ -439,10 +478,11 @@ public final class OpenApiContract {
       return;
     }
     String contentType = observed.header().apply("Content-Type").orElse("");
+    MediaType actual = mediaType(what, contentType);
     String mediaType =
         content.keySet().stream()
             .map(Object::toString)
-            .filter(contentType::startsWith)
+            .filter(documented -> MediaType.parseMediaType(documented).equalsTypeAndSubtype(actual))
             .findFirst()
             .orElse(null);
     assertThat(mediaType)
@@ -452,7 +492,13 @@ public final class OpenApiContract {
     if (!(media.get("schema") instanceof Map<?, ?> declared)) return;
     Map<?, ?> schema = resolve(declared);
     JsonNode body = MAPPER.readTree(observed.body());
-    if (schema.get("properties") instanceof Map<?, ?> properties && body.isObject()) {
+    if ("object".equals(schema.get("type")) || schema.containsKey("properties")) {
+      assertThat(body.isObject()).as("%s: %s is a JSON object", what, observed.body()).isTrue();
+    }
+    if ("array".equals(schema.get("type"))) {
+      assertThat(body.isArray()).as("%s: %s is a JSON array", what, observed.body()).isTrue();
+    }
+    if (schema.get("properties") instanceof Map<?, ?> properties) {
       Set<String> members = Set.copyOf(body.propertyNames());
       assertThat(properties.keySet().stream().map(Object::toString).toList())
           .as("%s: every member of %s is documented", what, observed.body())
@@ -490,7 +536,18 @@ public final class OpenApiContract {
     assertThat(Instant.parse(example.get("timestamp").toString())).as(component).isNotNull();
   }
 
+  /** The parsed {@code Content-Type} of a response with a body; a missing or invalid one fails. */
+  private static MediaType mediaType(String what, String contentType) {
+    assertThat(contentType).as("%s: Content-Type", what).isNotBlank();
+    try {
+      return MediaType.parseMediaType(contentType);
+    } catch (InvalidMediaTypeException invalid) {
+      return fail("%s: Content-Type %s is not a media type", what, contentType);
+    }
+  }
+
   private static void assertNoOperation(String method, String path) {
+    if (!canonical(path)) return;
     List<Operation> matching =
         operations().stream()
             .filter(operation -> operation.httpMethod().equalsIgnoreCase(documentedMethod(method)))
@@ -499,6 +556,54 @@ public final class OpenApiContract {
     assertThat(matching)
         .as("%s %s matches a documented operation; use expect instead", method, path)
         .isEmpty();
+  }
+
+  /** Fails for a request-target that no operation can match; see the class description. */
+  private static void assertCanonical(String path) {
+    assertThat(canonical(path))
+        .as(
+            "%s is not a canonical request-target, so it matches no operation; use"
+                + " expectUnmatched",
+            path)
+        .isTrue();
+  }
+
+  /**
+   * Whether {@code rawPath} is canonical as admission defines it ({@code AdmissionPath}, ADR-016):
+   * no empty segment (a trailing slash excepted), no {@code .} or {@code ..} segment after
+   * percent-decoding, no malformed escape, and no decoded {@code /}, {@code \} or ISO control
+   * character. {@code ;parameters} are ignored, but a segment holding only them is empty.
+   */
+  static boolean canonical(String rawPath) {
+    if (!rawPath.startsWith("/")) return false;
+    String[] segments = rawPath.substring(1).split("/", -1);
+    for (int index = 0; index < segments.length; index++) {
+      String segment = segments[index];
+      boolean trailingSlash = index == segments.length - 1 && segment.isEmpty();
+      int parameters = segment.indexOf(';');
+      String value;
+      try {
+        value =
+            URLDecoder.decode(
+                (parameters < 0 ? segment : segment.substring(0, parameters)).replace("+", "%2B"),
+                StandardCharsets.UTF_8);
+      } catch (IllegalArgumentException malformed) {
+        return false;
+      }
+      if (value.isEmpty() && !trailingSlash) return false;
+      if (".".equals(value) || "..".equals(value)) return false;
+      if (value.chars().anyMatch(c -> c == '/' || c == '\\' || Character.isISOControl(c))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** The request path within the application served under {@code contextPath}. */
+  private static String withinContext(String rawPath, String contextPath) {
+    assertThat(contextPath).as("context path").matches("(/[^/]+)*");
+    assertThat(rawPath).as("request path in context %s", contextPath).startsWith(contextPath + "/");
+    return rawPath.substring(contextPath.length());
   }
 
   /**
