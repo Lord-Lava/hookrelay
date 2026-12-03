@@ -686,31 +686,44 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
     // Given: three attempts in cycle 0 (dead-lettered) and two in replayed cycle 1 (delivered)
     UUID delivery = seedReplayedDelivery(project);
 
-    // When: pages of 2 attempts, and pages of 1 cycle
-    List<DeliveryAttempt> attempts = new ArrayList<>();
-    List<String> attemptCursors = new ArrayList<>();
+    // When: exactly three pages of 2 attempts and two pages of 1 cycle, each continued with the
+    // previous page's cursor (a fixed count, so a repeated cursor cannot keep the loop going)
+    List<Page<DeliveryAttempt>> attemptPages = new ArrayList<>();
     String cursor = null;
-    do {
+    for (int index = 0; index < 3; index++) {
       Page<DeliveryAttempt> page = service.attempts(project, delivery, 2, cursor);
-      assertThat(page.items()).hasSizeLessThanOrEqualTo(2);
-      attempts.addAll(page.items());
+      attemptPages.add(page);
       cursor = page.nextCursor();
-      attemptCursors.add(cursor);
-    } while (cursor != null);
-    List<DeliveryCycle> cycles = new ArrayList<>();
+    }
+    List<Page<DeliveryCycle>> cyclePages = new ArrayList<>();
     cursor = null;
-    do {
+    for (int index = 0; index < 2; index++) {
       Page<DeliveryCycle> page = service.cycles(project, delivery, 1, cursor);
-      cycles.addAll(page.items());
+      cyclePages.add(page);
       cursor = page.nextCursor();
-    } while (cursor != null);
+    }
+    List<DeliveryAttempt> attempts =
+        attemptPages.stream().flatMap(page -> page.items().stream()).toList();
+    List<DeliveryCycle> cycles =
+        cyclePages.stream().flatMap(page -> page.items().stream()).toList();
 
-    // Then: 1..5 in order with their cycles, across three pages; cycles 0 and 1
+    // Then: attempt pages of 2, 2 and 1 and cycle pages of 1 and 1, with a new cursor between
+    // pages and none after the last
+    assertThat(attemptPages.stream().map(page -> page.items().size()).toList())
+        .containsExactly(2, 2, 1);
+    assertThat(attemptPages.get(0).nextCursor()).isNotNull();
+    assertThat(attemptPages.get(1).nextCursor())
+        .isNotNull()
+        .isNotEqualTo(attemptPages.get(0).nextCursor());
+    assertThat(attemptPages.get(2).nextCursor()).isNull();
+    assertThat(cyclePages.stream().map(page -> page.items().size()).toList()).containsExactly(1, 1);
+    assertThat(cyclePages.get(0).nextCursor()).isNotNull();
+    assertThat(cyclePages.get(1).nextCursor()).isNull();
+    // Then: 1..5 in order with their cycles; cycles 0 and 1
     assertThat(attempts.stream().map(DeliveryAttempt::attemptNumber).toList())
         .containsExactly(1, 2, 3, 4, 5);
     assertThat(attempts.stream().map(DeliveryAttempt::cycleNumber).toList())
         .containsExactly(0, 0, 0, 1, 1);
-    assertThat(attemptCursors).hasSize(3).last().isNull();
     assertThat(cycles.stream().map(DeliveryCycle::number).toList()).containsExactly(0, 1);
     assertThat(cycles.getFirst().terminalStatus()).isEqualTo(DeliveryStatus.DEAD_LETTERED);
     assertThat(cycles.getLast().terminalStatus()).isEqualTo(DeliveryStatus.DELIVERED);

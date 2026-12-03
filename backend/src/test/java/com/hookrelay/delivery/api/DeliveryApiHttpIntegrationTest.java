@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -171,16 +172,20 @@ class DeliveryApiHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
       created.add(fanOut(tenant, endpoint).delivery());
     }
 
-    // When: pages of two, following nextCursor
+    // When: exactly three pages of two, each continued with the previous page's cursor, which
+    // must be present and new (a fixed count, so a repeated cursor fails at once)
     List<JsonNode> pages = new ArrayList<>();
+    Set<String> cursors = new HashSet<>();
     String path = "/v1/deliveries?limit=2";
-    while (path != null) {
+    for (int index = 0; index < 3; index++) {
       JsonNode page = ok(get(tenant, path));
       pages.add(page);
-      path =
-          page.has("nextCursor")
-              ? "/v1/deliveries?limit=2&cursor=" + page.get("nextCursor").asString()
-              : null;
+      if (index < 2) {
+        assertThat(page.has("nextCursor")).as("page %s has a cursor", index + 1).isTrue();
+        String cursor = page.get("nextCursor").asString();
+        assertThat(cursors.add(cursor)).as("page %s's cursor advances", index + 1).isTrue();
+        path = "/v1/deliveries?limit=2&cursor=" + cursor;
+      }
     }
 
     // Then: 2, 2 and 1 rows, newest first, each once; the last page has no cursor
