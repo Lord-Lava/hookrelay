@@ -43,16 +43,18 @@ SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED';
 2. Before retention is enabled on any instance with customer data, take a backup: retention
    deletes irreversibly, and application.yml and the README ("Data retention and broker bounds")
    require a backup before the job runs on customer data (the backup tooling is R8.5). Keep your
-   shell in the repository root so `docker compose` finds `docker-compose.yml`, and write to a new
-   timestamped file inside an operator-only directory (`0700`) on a disk that is not full (off
+   shell in the repository root so `docker compose` finds `docker-compose.yml`, and set
+   `HOOKRELAY_BACKUP_DIR` to an operator-owned directory (`0700`) on a disk that is not full (off
    the database volume). Because the dump holds customer data and signing-secret ciphertexts, keep
-   it mode `0600` (`umask 077`), never truncate a prior backup (`set -C`), and proceed only after
-   both `pg_dump` succeeds (`&&`) and `pg_restore` reads the full archive stream without error (when
-   verifying schema and data end to end, restore into a scratch database; R8.5 automates this):
+   the directory `0700` and the file `0600` (`umask 077`), never truncate a prior backup (`set -C`),
+   and proceed only after both `pg_dump` succeeds (`&&`) and `pg_restore` reads the full archive
+   stream without error (when verifying schema and data end to end, restore into a scratch
+   database; R8.5 automates this):
 
    ```shell
-   install -d -m 0700 /var/backups/hookrelay
-   BACKUP_FILE="/var/backups/hookrelay/hookrelay-before-retention-$(date -u +%Y%m%dT%H%M%SZ).dump"
+   BACKUP_DIR="${HOOKRELAY_BACKUP_DIR:-$HOME/hookrelay-backups}"
+   install -d -m 0700 "$BACKUP_DIR"
+   BACKUP_FILE="$BACKUP_DIR/hookrelay-before-retention-$(date -u +%Y%m%dT%H%M%SZ).dump"
    (umask 077 && set -C && docker compose exec -T postgres pg_dump -U hookrelay -d hookrelay -Fc > "$BACKUP_FILE") &&
      docker compose exec -T postgres pg_restore -f /dev/null < "$BACKUP_FILE"
    ```
