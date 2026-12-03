@@ -906,9 +906,16 @@ The test verifies every signature with its own JDK HMAC-SHA256 code written from
 signer. Run against the code before remediation step R1.2, the same test fails: every delivery is
 dead-lettered with `TLS_FAILURE` (audit finding C-01).
 
-The Compose smoke test (`scripts/verify-compose.py --fanout`) still stops at a committed `PENDING`
-delivery because the Compose stack has no receiver. Remediation step R7.3 adds a receiver
-container to it.
+The Compose smoke test proves the same flow against the packaged image (remediation step R7.3):
+`scripts/verify-compose.py --e2e` enables fan-out and the dispatcher and adds an HTTPS receiver
+container (`scripts/smoke-receiver.py`) at `receiver.smoke.test` on a globally routable address of
+the disposable Compose network, trusted through the JVM's standard trust-store properties. It
+reads the outcomes through the public read API and verifies every signature in Python: `200`
+delivered with one `SUCCEEDED` attempt, `410` dead-lettered with `HTTP_4XX` and replayed into a
+second dead-lettered cycle, `503` then `200` delivered on attempt 2, and `wrong.smoke.test` (same
+receiver, name absent from the certificate) dead-lettered with `TLS_FAILURE`. No application
+property is set or relaxed. Without `--e2e`, `--fanout` still stops at a committed `PENDING`
+delivery.
 
 ### Execution-layer verification suite (remediation step R3.5)
 
