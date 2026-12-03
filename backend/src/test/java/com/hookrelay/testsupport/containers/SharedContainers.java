@@ -105,6 +105,26 @@ public final class SharedContainers {
   }
 
   /**
+   * Creates a user {@code hr_<prefix>_<8 hex>} with a random password on the shared broker and
+   * grants it full permissions on {@code vhost}. Use it where the broker's default admin
+   * credentials ({@code guest}) are not acceptable, such as a {@code prod} profile context.
+   *
+   * @param prefix lowercase alphanumeric label (1-16 characters, starting with a letter)
+   * @param vhost an existing virtual host, usually from {@link #newVhost(String)}
+   * @return the new user's credentials
+   */
+  public static BrokerUser newUser(String prefix, String vhost) {
+    String name = uniqueName(prefix);
+    byte[] secret = new byte[16];
+    ThreadLocalRandom.current().nextBytes(secret);
+    String password = HexFormat.of().formatHex(secret);
+    RabbitMQContainer broker = rabbitmq();
+    rabbitmqctl(broker, "add_user", name, password);
+    rabbitmqctl(broker, "set_permissions", "-p", vhost, name, ".*", ".*", ".*");
+    return new BrokerUser(name, password);
+  }
+
+  /**
    * Applies a RabbitMQ policy to the queues of {@code vhost} whose names match {@code pattern}, as
    * {@code rabbitmqctl set_policy} does on a deployed broker (config/rabbitmq/definitions.json).
    * Testcontainers' {@link RabbitMQContainer} has no policy builder.
