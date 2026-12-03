@@ -17,7 +17,16 @@ plugins {
 }
 
 group = "com.hookrelay"
-version = "0.1.0-SNAPSHOT"
+// Release version (remediation step R8.2, docs/release-process.md): the release workflow passes
+// -PappVersion=<tag without the leading v>, and backend/Dockerfile passes its APP_VERSION build
+// argument the same way. Every other build keeps the development version, which is also the
+// Dockerfile's default, so the jar name the image copies stays 0.1.0-SNAPSHOT. The value becomes a
+// file name, so only a SemVer core with an optional pre-release suffix is accepted.
+val appVersion = providers.gradleProperty("appVersion").getOrElse("0.1.0-SNAPSHOT")
+if (!Regex("""^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$""").matches(appVersion)) {
+    throw GradleException("appVersion must be a SemVer version such as 1.2.3 or 1.2.3-rc.1, not '$appVersion'.")
+}
+version = appVersion
 description = "Multi-tenant webhook delivery infrastructure"
 
 java {
