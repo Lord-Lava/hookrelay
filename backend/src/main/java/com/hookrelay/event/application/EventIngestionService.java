@@ -2,6 +2,7 @@ package com.hookrelay.event.application;
 
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.common.FanoutBodyCodec;
+import com.hookrelay.common.IdempotencyKeys;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.common.metrics.HookRelayMeters;
@@ -300,7 +301,9 @@ public class EventIngestionService {
     if (key == null) {
       return;
     }
-    if (key.isBlank() || key.length() > 128 || !key.matches("[A-Za-z0-9._:-]+")) {
+    if (key.isBlank()
+        || key.length() > IdempotencyKeys.MAX_LENGTH
+        || !key.matches(IdempotencyKeys.CHARACTERS)) {
       throw new InvalidRequestException(
           "Idempotency-Key must be 1-128 characters using letters, numbers, dot, underscore, colon or hyphen");
     }

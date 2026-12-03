@@ -2,6 +2,7 @@ package com.hookrelay.delivery.api;
 
 import com.hookrelay.auth.ProjectIdentity;
 import com.hookrelay.auth.TenantContext;
+import com.hookrelay.common.IdempotencyKeys;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.delivery.application.DeliveryReplayService;
 import com.hookrelay.delivery.domain.ReplayResult;
@@ -26,7 +27,8 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/v1/deliveries")
 public class DeliveryReplayController {
 
-  private static final Pattern REPLAY_KEY = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
+  private static final Pattern REPLAY_KEY =
+      Pattern.compile("[A-Za-z0-9._:-]{1," + IdempotencyKeys.MAX_LENGTH + "}");
 
   private final DeliveryReplayService replayService;
 

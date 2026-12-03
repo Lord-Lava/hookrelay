@@ -10,6 +10,7 @@ import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryErrorCodes;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.FanoutSnapshot;
+import com.hookrelay.delivery.domain.WebhookHeaders;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.delivery.signing.WebhookSigner;
@@ -211,9 +212,9 @@ public class DeliveryWorker {
 
     Map<String, String> headers =
         Map.of(
-            "webhook-id", delivery.id().toString(),
-            "webhook-timestamp", Long.toString(timestampSeconds),
-            "webhook-signature", signature);
+            WebhookHeaders.ID, delivery.id().toString(),
+            WebhookHeaders.TIMESTAMP, Long.toString(timestampSeconds),
+            WebhookHeaders.SIGNATURE, signature);
 
     AttemptStart start =
         transactions.execute(
