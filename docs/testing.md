@@ -332,7 +332,14 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   fails on any difference, on disagreeing copies of one pin (for example two image tags), and on a
   pin that has no `docs/stack-versions.md` row.
 
-CI runs both scripts from the repository root before Gradle, and their unit tests with
+- **Configuration hygiene.** `python3 scripts/check-config-hygiene.py` refuses test-only flags
+  (`scheduling-enabled: false`), the `local` profile, unsafe Actuator exposure, error-detail and
+  health-detail values and the Tomcat de-hardening values in `application*.yml` (except
+  `application-local.yml`) and in every deployment file under `deploy/`, and a `hookrelay.*` key
+  of `application.yml` that [`configuration.md`](configuration.md) does not name (remediation
+  step R8.1).
+
+CI runs these scripts from the repository root before Gradle, and their unit tests with
 `python3 -m unittest discover -s scripts -p 'test_*.py'`. Every run uploads the JUnit XML of both
 test tasks as the `junit-xml` artifact (kept 14 days), so test totals in a verification record can
 be checked against the artifact.

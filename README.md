@@ -67,7 +67,7 @@ its own run.
 | Structured ECS logs with correlation identifiers | Implemented, verified in CI | `StructuredLoggingIntegrationTest`, `RequestIdFilterIntegrationTest` |
 | Retention job | Implemented, **disabled by default** (`RETENTION_ENABLED`) | `RetentionStoreIntegrationTest`, `RetentionPlanIntegrationTest`; ADR-021 addendum |
 | Capacity targets (outbox drain, dispatch throughput and isolation) | Measured on the reference runner, approved targets met | nightly run 46956926980; [`docs/capacity/README.md`](docs/capacity/README.md) |
-| Configuration reference, fail-closed `prod` profile | Not implemented | pending step R8.1 |
+| Configuration reference, fail-closed `prod` profile | Implemented on `remediation/phase8` (R8.1); local `check` only | `ProductionConfigurationGuardTest`, `ProdProfileStartupIntegrationTest`, `TomcatHardeningIntegrationTest`, `scripts/check-config-hygiene.py`; [`docs/configuration.md`](docs/configuration.md) |
 | Release pipeline with digest-pinned images and attached SBOM | Partly: CI builds the image and scans it with Trivy | pending step R8.2 |
 | Beta deployment (hardened Compose, Caddy TLS, egress policy) | Not implemented | pending step R8.3; ADR-024 |
 | Secret injection and rotation runbooks; KMS | Not implemented; KMS deferred | pending step R8.4; ADR-025 |
@@ -159,6 +159,14 @@ Services of the local stack:
 
 The `local` Spring profile, which Compose uses, seeds a development organization and project and
 registers the API key from `HOOKRELAY_DEV_API_KEY`; the key is never logged.
+
+**Profiles.** `local` is for laptops and the disposable Compose smoke stacks only; the Gradle
+tests use `test`; the private beta and every later environment run `prod`
+(`SPRING_PROFILES_ACTIVE=prod`, never together with `local`). Before any bean is created, `prod`
+refuses unsafe or incomplete configuration, such as a missing `SIGNING_ENCRYPTION_KEY`, a local or
+default password, the development API key, plain-text logs or test-only flags, and names every
+offending property without its value (rules CFG-01 to CFG-13). Every key, its default and its
+value per environment are in [`docs/configuration.md`](docs/configuration.md).
 
 ## API overview
 
@@ -331,7 +339,7 @@ Operator documentation:
 
 | Topic | Where | State |
 |---|---|---|
-| Configuration reference and environment matrix | `docs/configuration.md` | pending step R8.1; until then this README, [`.env.example`](.env.example) and [`docs/PHASE_3_DELIVERY_ENGINE.md`](docs/PHASE_3_DELIVERY_ENGINE.md) section 8 |
+| Configuration reference and environment matrix | [`docs/configuration.md`](docs/configuration.md) | available; local variables in [`.env.example`](.env.example) |
 | Metrics catalogue, health probes, logs, dashboards, alerts | [`docs/observability.md`](docs/observability.md) | available |
 | Runbooks | [`docs/runbooks/README.md`](docs/runbooks/README.md) | index and stubs; completed by step R8.6 |
 | Deployment and rollback of migrations | [`docs/runbooks/deploy-rollback-rollforward.md`](docs/runbooks/deploy-rollback-rollforward.md), migration headers, ADR-027 | V13 to V16 rules; the rest pending step R8.6 |
@@ -545,13 +553,17 @@ Repository checks, from the repository root (CI runs them before Gradle):
 ```bash
 python3 scripts/check-docs-placeholders.py
 python3 scripts/check-stack-versions.py
+python3 scripts/check-config-hygiene.py
 python3 -m unittest discover -s scripts -p 'test_*.py'
 node postman/check-collections.mjs
 ```
 
 The docs lint rejects template tokens, to-do markers, workstation paths and broken relative links
 ([`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md)); the stack check compares
-[`docs/stack-versions.md`](docs/stack-versions.md) and `AGENTS.md` with the build's pins.
+[`docs/stack-versions.md`](docs/stack-versions.md) and `AGENTS.md` with the build's pins; the
+configuration check refuses test-only flags, the `local` profile and unsafe Actuator, error and
+Tomcat values in the packaged and deployment configuration
+([`docs/configuration.md`](docs/configuration.md#configuration-hygiene-check)).
 
 Compose verification of the packaged image, as in CI (from the repository root; the backend image
 builds the application from source inside Docker):
@@ -656,7 +668,7 @@ hookrelay/
 │       │   ├── security/             # signing-secret encryption
 │       │   │   └── ssrf/             # URL and address policy, DNS resolution
 │       │   └── billing/, dlq/, organization/, project/   # placeholders (package-info only)
-│       ├── main/resources/           # application.yml, application-local.yml, db/migration (V1 to V25)
+│       ├── main/resources/           # application.yml, application-local.yml, application-prod.yml, db/migration (V1 to V25)
 │       └── test/                     # unit, store, Spring, HTTP, e2e and bench tests; testsupport harness
 ├── config/rabbitmq/                  # broker definitions (queue policies) and management config
 ├── deploy/

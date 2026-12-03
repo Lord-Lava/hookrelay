@@ -1,0 +1,291 @@
+# Configuration reference and environment matrix
+
+This document lists every configuration key of HookRelay with its default, its value in each
+environment, its sensitivity and the remediation step that owns it (remediation step R8.1, audit
+M-03). It also defines the Spring profiles, the production configuration guard and the CI hygiene
+check that keep test-only and local-only settings out of deployments.
+
+`backend/src/main/resources/application.yml` holds every default. A value is changed through an
+environment variable (the explicit `${NAME:default}` placeholder where `application.yml` has one,
+otherwise Spring Boot's relaxed name: dots become underscores, dashes are removed, upper case, for
+example `HOOKRELAY_OUTBOX_POLLINTERVAL`), a command-line argument, or, under the `prod` profile, a
+file under `/run/secrets/` whose name is the property name (configuration tree import; the secret
+wiring is remediation step R8.3, the binding tests R8.4). Every record-backed `hookrelay.*` block
+validates its values when the application starts. These blocks also refuse unknown keys, so a
+misspelt key fails startup: `hookrelay.outbox`, `hookrelay.retention`, `hookrelay.endpoints`,
+`hookrelay.replay`, `hookrelay.metrics.sampler`, `hookrelay.delivery.dispatcher`,
+`hookrelay.delivery.retry` and `hookrelay.http.tomcat`.
+
+The local-only variable file is [`.env.example`](../.env.example). The deployment counterpart,
+`deploy/.env.prod.example`, is added by remediation step R8.3.
+
+## Profiles
+
+| Profile | Used for | What it changes |
+|---|---|---|
+| `local` | Developer laptops (`docker-compose.yml`), and the disposable Compose stacks that `scripts/verify-compose.py` and `scripts/verify-observability.py` build with synthetic keys and remove after the run | Seeds a development organization, project and the API key from `HOOKRELAY_DEV_API_KEY` (`LocalDevDataInitializer`); prints human-readable log lines. Never shared, never exposed to a network, never combined with `prod`. |
+| none | A packaged jar started without a profile, for example to inspect it | The defaults of `application.yml`, nothing else. Not a deployment profile: the guard does not run. |
+| `test` | The Gradle `test` and `e2eTest` tasks, locally and in CI (`src/test/resources/application-test.yml`, never packaged) | A synthetic signing key, small pools, outbox, fan-out and dispatcher off unless a test class enables them. |
+| `prod` | Private beta and every later environment | `application-prod.yml`: secrets from `/run/secrets/`, no default for the two operator switches, health details hidden, forwarded headers honoured. The production configuration guard runs. |
+
+Activate a profile with `SPRING_PROFILES_ACTIVE`. Under `prod` the guard below runs; `prod` refuses to start together with `local`
+(rule CFG-01), and the hygiene check refuses `local` in every deployment file.
+
+## Environments
+
+| Environment | Profile | Infrastructure | Data |
+|---|---|---|---|
+| Local | `local` | `docker-compose.yml` on a laptop; every port on loopback | synthetic only |
+| Internal test | `test` (Gradle), `local` (the isolated Compose smoke stacks) | CI runners and Testcontainers; the disposable Compose stacks of `verify-compose.py` and `verify-observability.py` | synthetic only |
+| Private beta | `prod` | One hardened Azure VM with Docker Compose, Caddy TLS, PostgreSQL and RabbitMQ as containers on an internal network (decision D-13, ADR-024; remediation steps R8.3 and R8.3a) | invited customers |
+| Paid production | `prod` | Managed PostgreSQL with `sslmode=verify-full` and a managed broker over AMQPS; KMS envelope encryption for the signing master key (ADR-025) | paying customers |
+| Business-critical | `prod` | As paid production, with the stricter targets and reviews of a business-critical service | customers with contractual availability |
+
+In the tables below, `=` means the value in the Default column. "Required" means the application
+does not start without a value. Sensitivity "secret" means the value is injected from a secret
+store, never committed, never logged and never echoed by the guard.
+
+## Production configuration guard
+
+`com.hookrelay.config.ProductionConfigurationGuard` is a Spring Boot `EnvironmentPostProcessor`
+(registered in `META-INF/spring.factories`). It runs after the configuration files are loaded and
+before any bean is created, so a rejected configuration never connects to PostgreSQL or RabbitMQ,
+never runs a Flyway migration and never seeds data. It is active only under the `prod` profile. It
+evaluates every rule and then fails startup with one `IllegalStateException`:
+
+```text
+Production configuration guard failed: CFG-02 hookrelay.signing.encryption-key must be set; CFG-08 spring.rabbitmq.password must not be a local or default password
+```
+
+The message names properties only, never their values. No property turns the guard off: when a
+rule rejects a legitimate production configuration, change the rule and its test.
+
+| Rule | Property | Requirement under `prod` |
+|---|---|---|
+| CFG-01 | `spring.profiles.active` | does not include `local` |
+| CFG-02 | `hookrelay.signing.encryption-key` | set (the key's format and length are checked by `AesGcmSigningSecretService`) |
+| CFG-03 | `hookrelay.outbox.enabled`, `hookrelay.outbox.scheduling-enabled` | both `true`; `scheduling-enabled` exists only for tests |
+| CFG-04 | `spring.flyway.enabled`, `spring.flyway.clean-disabled` | both `true` |
+| CFG-05 | `management.server.port`, `management.endpoints.web.exposure.include` | a port that differs from `server.port` (`0`, a random port, is allowed); exposure lists only `health`, `prometheus`, `info` |
+| CFG-06 | `server.error.include-message`, `server.error.include-binding-errors`, `server.error.include-stacktrace` | `never`, `never`, unset or `never` |
+| CFG-07 | `logging.level.root`, `logging.level.org.springframework.jdbc.core` and its child loggers | not `DEBUG` or `TRACE` (SQL parameter logging would print payloads and ciphertexts) |
+| CFG-08 | `spring.datasource.password`, `spring.rabbitmq.password` | set, and not `local_only_change_me`, `guest`, `postgres` or `hookrelay` (any case) |
+| CFG-09 | `hookrelay.local.dev-api-key` | unset or empty |
+| CFG-10 | `hookrelay.fanout.enabled`, `hookrelay.delivery.dispatcher.enabled` | `true` or `false`; `false` is legal (an API-only node) and logged as a warning |
+| CFG-11 | `management.endpoint.health.show-details`, `management.endpoint.health.group.<name>.show-details` | unset, `never` or `when_authorized` |
+| CFG-12 | `hookrelay.http.tomcat.*`, `server.tomcat.max-swallow-size` | `reject`, `false`, `false`; the swallow size set and at least `hookrelay.http.max-request-bytes` |
+| CFG-13 | `logging.structured.format.console` | set (structured ECS logs; an empty value prints plain text) |
+
+A value that still contains an unresolved `${...}` placeholder counts as not set. The guard reads
+values through Spring Boot's relaxed binding, so a key set as a YAML key, an environment variable
+or a secret file is evaluated the same way. Outbox-only instances (publisher on, fan-out off) are
+not refused: `PublishOnlyInstanceWarning` logs them, because another instance may consume.
+
+## Configuration hygiene check
+
+`scripts/check-config-hygiene.py` (CI step "Check configuration files for test-only flags and
+unsafe values") scans `backend/src/main/resources/application*.yml` except
+`application-local.yml`, and every `.yml`, `.yaml` and `.env*` file under `deploy/`. It reports
+`file:line: rule: text` and exits 1 for:
+
+- `scheduling-enabled: false` (test-only flag);
+- the `local` profile in `spring.profiles.active`, `include` or `default`, in any form
+  (`SPRING_PROFILES_ACTIVE: local`, `- SPRING_PROFILES_ACTIVE=local`, `--spring.profiles.active=local`);
+- `show-details: always` in `application-prod.yml` and under `deploy/` (the base configuration may
+  show details on the private port, ruling X-17);
+- `include-stacktrace: always` or `on_param`;
+- an Actuator exposure of `*`, `env`, `heapdump`, `threaddump`, `shutdown`, `configprops`, `beans`
+  or `mappings`;
+- the Tomcat de-hardening values `encoded-solidus-handling: decode` or `passthrough`,
+  `allow-backslash: true` and `allow-trace: true`;
+- a `hookrelay.*` key of `application.yml` that this document does not name.
+
+## Tomcat connector hardening
+
+Ruling X-08 pins four Tomcat settings in `application.yml` for every profile, so that a changed
+Tomcat default cannot loosen them silently. Spring Boot 4.1.2 has a property for the swallow size
+(`server.tomcat.max-swallow-size`) but no `server.tomcat.*` property for the connector attributes
+`encodedSolidusHandling`, `allowBackslash` and `allowTrace`. HookRelay therefore binds them as
+`hookrelay.http.tomcat.*` (`TomcatHardeningProperties`) and applies them to every connector with a
+`TomcatConnectorCustomizer` (`TomcatHardeningConfiguration`). If a later Spring Boot release adds
+`server.tomcat.*` equivalents, migrate the three keys to them and keep rule CFG-12 and the hygiene
+patterns in step. `TomcatHardeningIntegrationTest` proves the behaviour over a real socket: an
+encoded `/` (`%2F`) answers 400 and `TRACE` answers 405, both before any application filter runs.
+
+## Accepted risk: plaintext traffic to PostgreSQL and RabbitMQ in the beta
+
+ACCEPT RISK (private beta). On the beta host the application reaches PostgreSQL and RabbitMQ over
+plaintext connections on the internal Compose network, which never leaves the host and has no
+published database or broker port (ADR-024). An attacker who can read that network already
+controls the host. The decision is revisited at paid production, where managed services are used
+with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
+
+## Key reference
+
+### Credentials and secrets
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `spring.datasource.password` | `SPRING_DATASOURCE_PASSWORD` | none: required | `local_only_change_me` (Compose) | Testcontainers credential | required, file secret or variable; never a local/default password (CFG-08) | as beta, managed database credential | as paid production | secret | R8.1 (guard), R8.4 (injection) |
+| `spring.rabbitmq.password` | `SPRING_RABBITMQ_PASSWORD` | none: required | `local_only_change_me` (Compose) | Testcontainers credential, or a generated per-test user under `prod` | required; never `guest` or a local/default password (CFG-08) | as beta, managed broker credential | as paid production | secret | R8.1 (guard), R8.4 (injection) |
+| `hookrelay.signing.encryption-key` | `SIGNING_ENCRYPTION_KEY` | empty | generated per laptop (`openssl rand -base64 32`), Compose requires it | synthetic all-zero key (`application-test.yml`) | required (CFG-02), file secret `/run/secrets/hookrelay.signing.encryption-key` | required; KMS envelope encryption, deferred from the beta (ADR-025) | as paid production | secret | R1.1, R2.3, R8.1 (guard), R8.4 |
+| `hookrelay.signing.key-version` | `SIGNING_KEY_VERSION` | `v1` | = | = | version label of the current key; change on rotation (ADR-010) | = (rotation runbook) | = (rotation runbook) | internal | R2.3, R8.4 |
+| `hookrelay.signing.decryption-keys.<version>` | `SPRING_APPLICATION_JSON` or a YAML map | none | unset | set by key-ring tests only | retired keys during a rotation only (ADR-010, ruling X-10) | as beta | as beta | secret | R2.3, R8.4 |
+| `hookrelay.local.dev-api-key` | `HOOKRELAY_DEV_API_KEY` (read by `application-local.yml` only) | none (not set in `application.yml`) | required by the `local` seed | unset | must be unset (CFG-09) | must be unset (CFG-09) | must be unset (CFG-09) | secret | pre-remediation; R8.1 (guard) |
+
+### Connections and pools
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/hookrelay` | Compose service `postgres` | per-test database (Testcontainers) | container on the internal network, plaintext (accepted risk below) | managed PostgreSQL with `sslmode=verify-full` | as paid production | internal | pre-remediation; R8.3 |
+| `spring.datasource.username` | `SPRING_DATASOURCE_USERNAME` | `hookrelay` | = | Testcontainers user | least-privilege application role (R8.3) | as beta | as beta | internal | pre-remediation; R8.3 |
+| `spring.datasource.hikari.maximum-pool-size` | `DB_POOL_MAX_SIZE` | `24` | = | `19` (`application-test.yml`) | = (startup fails below the connection budget) | =, re-measured with the R5.4 bench | =, re-measured | internal | R3.4 |
+| `spring.datasource.hikari.minimum-idle` | `DB_POOL_MIN_IDLE` | `2` | = | `1` | = | = | = | internal | R3.4 |
+| `spring.datasource.hikari.connection-timeout` | `DB_CONNECTION_TIMEOUT_MS` | `2000` (ms) | = | = | = | = | = | internal | R3.4 |
+| `spring.rabbitmq.host` | `SPRING_RABBITMQ_HOST` | `localhost` | Compose service `rabbitmq` | Testcontainers broker | container on the internal network, plaintext (accepted risk below) | managed broker over AMQPS (`spring.rabbitmq.ssl.enabled=true`) | as paid production | internal | pre-remediation; R8.3 |
+| `spring.rabbitmq.port` | `SPRING_RABBITMQ_PORT` | `5672` | = | Testcontainers port | = | `5671` (AMQPS) | `5671` (AMQPS) | internal | pre-remediation; R8.3 |
+| `spring.rabbitmq.username` | `SPRING_RABBITMQ_USERNAME` | `hookrelay` | = | Testcontainers admin, or a generated per-test user | least-privilege application user (R8.3) | as beta | as beta | internal | pre-remediation; R8.3 |
+
+### HTTP server and Tomcat
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `server.port` | `SERVER_PORT` | `8080` | = | random port in HTTP tests | = (behind Caddy) | = | = | internal | pre-remediation |
+| `server.tomcat.threads.max` | `HTTP_MAX_THREADS` | `48` | = | = | = | =, re-measured with the R5.4 bench | =, re-measured | internal | R3.4 |
+| `server.tomcat.max-swallow-size` | `SERVER_TOMCAT_MAXSWALLOWSIZE` | `1MB` | = | = | =; at least `hookrelay.http.max-request-bytes` (CFG-12) | = (CFG-12) | = (CFG-12) | internal | R8.1 (ruling X-08) |
+| `hookrelay.http.max-request-bytes` | `HOOKRELAY_HTTP_MAXREQUESTBYTES` (relaxed) | `270336` | = | lowered per test where a test needs it | = | = | = | internal | pre-remediation; R2.1 |
+| `hookrelay.http.tomcat.encoded-solidus-handling` | `HOOKRELAY_HTTP_TOMCAT_ENCODEDSOLIDUSHANDLING` (relaxed) | `reject` | = | = | `reject` (CFG-12) | `reject` (CFG-12) | `reject` (CFG-12) | internal | R8.1 (ruling X-08) |
+| `hookrelay.http.tomcat.allow-backslash` | `HOOKRELAY_HTTP_TOMCAT_ALLOWBACKSLASH` (relaxed) | `false` | = | = | `false` (CFG-12) | `false` (CFG-12) | `false` (CFG-12) | internal | R8.1 (ruling X-08) |
+| `hookrelay.http.tomcat.allow-trace` | `HOOKRELAY_HTTP_TOMCAT_ALLOWTRACE` (relaxed) | `false` | = | = | `false` (CFG-12) | `false` (CFG-12) | `false` (CFG-12) | internal | R8.1 (ruling X-08) |
+| `server.error.include-message` | `SERVER_ERROR_INCLUDEMESSAGE` | `never` | = | = | `never` (CFG-06) | `never` (CFG-06) | `never` (CFG-06) | internal | R2.4, R8.1 (guard) |
+| `server.error.include-binding-errors` | `SERVER_ERROR_INCLUDEBINDINGERRORS` | `never` | = | = | `never` (CFG-06) | `never` (CFG-06) | `never` (CFG-06) | internal | R2.4, R8.1 (guard) |
+| `server.error.include-stacktrace` | `SERVER_ERROR_INCLUDESTACKTRACE` | unset (Boot: `never`) | = | = | unset or `never` (CFG-06) | unset or `never` (CFG-06) | unset or `never` (CFG-06) | internal | R8.1 (guard) |
+| `server.forward-headers-strategy` | `SERVER_FORWARDHEADERSSTRATEGY` | unset; `framework` under `prod` | unset | unset | `framework` (Caddy is the only ingress, D-13) | = under `prod` | = under `prod` | internal | R8.1 |
+| `hookrelay.events.max-payload-bytes` | `HOOKRELAY_EVENTS_MAXPAYLOADBYTES` (relaxed) | `262144` | = | lowered per test where a test needs it | = | = | = | internal | pre-remediation; R2.4 |
+| `hookrelay.rate-limit.requests` | `PROJECT_REQUESTS_PER_WINDOW` | `1000` | = | lowered per test where a test needs it | = (per-plan quotas are not implemented) | = | = | internal | pre-remediation |
+| `hookrelay.rate-limit.window-seconds` | `PROJECT_REQUEST_WINDOW_SECONDS` | `60` | = | = | = | = | = | internal | pre-remediation |
+| `hookrelay.replay.requests` | `HOOKRELAY_REPLAY_REQUESTS` (relaxed) | `10` | = | = | = | = | = | internal | R4.3 |
+| `hookrelay.replay.window-seconds` | `HOOKRELAY_REPLAY_WINDOWSECONDS` (relaxed) | `60` | = | = | = | = | = | internal | R4.3 |
+| `hookrelay.auth.last-used-sampling-seconds` | `HOOKRELAY_AUTH_LASTUSEDSAMPLINGSECONDS` (relaxed) | `60` | = | `1` in tests that observe every write | = | = | = | internal | R5.3 |
+| `hookrelay.endpoints.max-subscriptions-per-endpoint` | `HOOKRELAY_ENDPOINTS_MAXSUBSCRIPTIONSPERENDPOINT` (relaxed) | `100` | = | = | = | = | = | internal | R5.2 |
+
+### Management, health and logging
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `management.server.port` | `MANAGEMENT_SERVER_PORT` | `9090` | = (not published by Compose) | =, or random | =; set and different from `server.port` (CFG-05) | = (CFG-05) | = (CFG-05) | internal | R6.1, R8.1 (guard) |
+| `management.server.address` | `MANAGEMENT_SERVER_ADDRESS` | `127.0.0.1`; the image sets `0.0.0.0` | `0.0.0.0` on the Compose network | = | private network only; network policy is the access control (R8.3) | = (R8.3) | = (R8.3) | internal | R6.1, R8.3 |
+| `management.endpoints.web.exposure.include` | `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE` | `health,prometheus,info` | = | = | a subset of `health`, `prometheus`, `info` (CFG-05) | = (CFG-05) | = (CFG-05) | internal | R6.1, R8.1 (guard) |
+| `management.endpoint.health.show-details` | `MANAGEMENT_ENDPOINT_HEALTH_SHOWDETAILS` | `always`; `never` under `prod` | `always` (ruling X-17) | `always` | `never` (CFG-11; `when_authorized` also allowed) | `never` (CFG-11) | `never` (CFG-11) | internal | R6.1, R8.1 |
+| `management.endpoint.health.group.readiness.show-details` | `MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_SHOWDETAILS` | `always`; `never` under `prod` | `always` | `always` | `never` (CFG-11, every health group) | `never` (CFG-11) | `never` (CFG-11) | internal | R6.2, R8.1 |
+| `logging.structured.format.console` | `LOGGING_STRUCTURED_FORMAT_CONSOLE` | `ecs`; empty (plain text) under `local` | empty: human-readable lines | `ecs` | `ecs`; never empty (CFG-13) | `ecs` (CFG-13) | `ecs` (CFG-13) | internal | R6.2, R8.1 (guard) |
+| `logging.structured.ecs.service.environment` | `HOOKRELAY_ENVIRONMENT` | `local` | = | = | `beta` | `production` | `production` | public | R6.2 |
+| `logging.level.root` | `LOGGING_LEVEL_ROOT` | unset (Boot: `INFO`) | = | = | not `DEBUG` or `TRACE` (CFG-07) | not `DEBUG` or `TRACE` (CFG-07) | not `DEBUG` or `TRACE` (CFG-07) | internal | R8.1 (guard) |
+| `logging.level.org.springframework.jdbc.core` | `LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_JDBC_CORE` | `WARN` | = | = | not `DEBUG` or `TRACE`, also for its child loggers (CFG-07): `TRACE` logs bound SQL parameters, ciphertexts included | = (CFG-07) | = (CFG-07) | internal | R2.3b, R8.1 (guard) |
+| `hookrelay.metrics.sampler.enabled` | `HOOKRELAY_METRICS_SAMPLER_ENABLED` (relaxed) | `true` | = | = | = | = | = | internal | R6.1 |
+| `hookrelay.metrics.sampler.interval` | `HOOKRELAY_METRICS_SAMPLER_INTERVAL` (relaxed) | `30s` | = | = | = | = | = | internal | R6.1 |
+
+### Schema migrations
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `spring.flyway.enabled` | `SPRING_FLYWAY_ENABLED` | `true` | = | = | `true` (CFG-04) | `true` (CFG-04) | `true` (CFG-04) | internal | pre-remediation; R8.1 (guard) |
+| `spring.flyway.clean-disabled` | `SPRING_FLYWAY_CLEANDISABLED` | `true` | = | = | `true` (CFG-04) | `true` (CFG-04) | `true` (CFG-04) | internal | pre-remediation; R8.1 (guard) |
+
+### Operator switches
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `hookrelay.fanout.enabled` | `FANOUT_ENABLED` | `false`; no default under `prod` | `false` unless set in `.env` | per test class | required, `true` or `false` (CFG-10; `false` is logged) | required (CFG-10) | required (CFG-10) | internal | pre-remediation; R5.5, R8.1 |
+| `hookrelay.fanout.rollout-reviewed` | `FANOUT_ROLLOUT_REVIEWED` | `false` | = | per test class | `true` where fan-out is enabled (FanoutProperties) | as beta | as beta | internal | pre-remediation |
+| `hookrelay.fanout.accept-events-from` | `FANOUT_ACCEPT_EVENTS_FROM` | empty | empty unless fan-out is enabled | `2000-01-01T00:00:00Z` | the UTC instant of the fan-out rollout, where fan-out is enabled | as beta | as beta | internal | pre-remediation |
+| `hookrelay.delivery.dispatcher.enabled` | `DELIVERY_DISPATCHER_ENABLED` | `false`; no default under `prod` | `false` unless set in `.env` | per test class | required, `true` or `false` (CFG-10; `false` is logged) | required (CFG-10) | required (CFG-10) | internal | R1.1, R8.1 |
+| `hookrelay.retention.enabled` | `RETENTION_ENABLED` | `false` | `true` (Compose default) | per test class | `false` until backups exist (R8.5), then `true` on one or more instances | `true` after R8.5 | `true` after R8.5 | internal | R5.2 |
+| `hookrelay.outbox.enabled` | `HOOKRELAY_OUTBOX_ENABLED` (relaxed) | `true` | = | `false` unless a test class enables it | `true` (CFG-03) | `true` (CFG-03) | `true` (CFG-03) | internal | pre-remediation; R8.1 (guard) |
+| `hookrelay.outbox.scheduling-enabled` | `HOOKRELAY_OUTBOX_SCHEDULINGENABLED` (relaxed) | `true` (test-only switch) | = | `false` where a test invokes the publisher directly | `true` (CFG-03; the hygiene check refuses `false`) | `true` (CFG-03) | `true` (CFG-03) | internal | pre-remediation; R8.1 (guard) |
+| `hookrelay.signing.reencrypt-on-startup` | `SIGNING_REENCRYPT_ON_STARTUP` | `false` | = | per test class | `true` on one instance after a key rotation, then `false` (ADR-010) | as beta | as beta | internal | R2.3 |
+| `hookrelay.signing.verify-on-startup` | `SIGNING_VERIFY_ON_STARTUP` | `false` | = | per test class | `true` for a one-shot verification after a rotation or restore | = (runbooks) | = (runbooks) | internal | PR #26 |
+
+### Tuning: fan-out, outbox and broker
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `hookrelay.fanout.concurrency` | `FANOUT_CONCURRENCY` | `2` | = | = | = | =, re-measured | =, re-measured | internal | pre-remediation; R3.4 |
+| `hookrelay.fanout.prefetch` | `FANOUT_PREFETCH` | `10` | = | = | = | = | = | internal | pre-remediation |
+| `hookrelay.fanout.contention-max-redeliveries` | `HOOKRELAY_FANOUT_CONTENTIONMAXREDELIVERIES` (relaxed) | `10` | = | = | = | = | = | internal | R5.5 |
+| `hookrelay.outbox.poll-interval` | `HOOKRELAY_OUTBOX_POLLINTERVAL` (relaxed) | `1000` (ms) | = | = | = | = | = | internal | pre-remediation; R5.1a |
+| `hookrelay.outbox.batch-size` | `HOOKRELAY_OUTBOX_BATCHSIZE` (relaxed) | `25` | = | = | = | = | = | internal | R5.1a |
+| `hookrelay.outbox.max-batches-per-poll` | `HOOKRELAY_OUTBOX_MAXBATCHESPERPOLL` (relaxed) | `20` | = | = | = | = | = | internal | R5.1a |
+| `hookrelay.outbox.max-immediate-polls` | `HOOKRELAY_OUTBOX_MAXIMMEDIATEPOLLS` (relaxed) | `4` | = | = | = | = | = | internal | R5.4b |
+| `hookrelay.outbox.lease-seconds` | `HOOKRELAY_OUTBOX_LEASESECONDS` (relaxed) | `30` | = | = | = | = | = | internal | pre-remediation; R5.1a |
+| `hookrelay.outbox.confirm-timeout-seconds` | `HOOKRELAY_OUTBOX_CONFIRMTIMEOUTSECONDS` (relaxed) | `5` | = | = | = | = | = | internal | pre-remediation; R5.1a |
+| `hookrelay.outbox.max-publish-backoff-seconds` | `HOOKRELAY_OUTBOX_MAXPUBLISHBACKOFFSECONDS` (relaxed) | `60` | = | = | = | = | = | internal | pre-remediation; R5.1a |
+| `hookrelay.outbox.metrics-sample-interval` | `HOOKRELAY_OUTBOX_METRICSSAMPLEINTERVAL` (relaxed) | `10s` (samples `hookrelay.outbox.backlog` and `hookrelay.outbox.oldest_unpublished_age_seconds`) | = | = | = | = | = | internal | R5.1a |
+| `hookrelay.rabbitmq.exchange` | `HOOKRELAY_RABBITMQ_EXCHANGE` (relaxed) | `hookrelay.events` | = | = | = | = | = | internal | pre-remediation |
+| `hookrelay.rabbitmq.routing-key` | `HOOKRELAY_RABBITMQ_ROUTINGKEY` (relaxed) | `events.ingested` | = | = | = | = | = | internal | pre-remediation |
+| `hookrelay.rabbitmq.queue` | `HOOKRELAY_RABBITMQ_QUEUE` (relaxed) | `hookrelay.events.ingested.v1` | = | = | = | = | = | internal | pre-remediation; ADR-021 |
+| `hookrelay.rabbitmq.dead-letter-exchange` | `HOOKRELAY_RABBITMQ_DEADLETTEREXCHANGE` (relaxed) | `hookrelay.events.dlx` | = | = | = | = | = | internal | pre-remediation |
+| `hookrelay.rabbitmq.dead-letter-queue` | `HOOKRELAY_RABBITMQ_DEADLETTERQUEUE` (relaxed) | `hookrelay.events.ingested.dlq` | = | = | = | = | = | internal | pre-remediation; R5.2 |
+| `hookrelay.rabbitmq.dead-letter-routing-key` | `HOOKRELAY_RABBITMQ_DEADLETTERROUTINGKEY` (relaxed) | `events.ingested.dlq` | = | = | = | = | = | internal | pre-remediation |
+
+### Tuning: dispatcher, retry and transport
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `hookrelay.delivery.dispatcher.instance-id` | `HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID` (relaxed) | empty: `<hostname>-<pid>` | = | = | a stable, unique name per instance | = | = | internal | R3.1 |
+| `hookrelay.delivery.dispatcher.polling-interval` | `HOOKRELAY_DELIVERY_DISPATCHER_POLLINGINTERVAL` (relaxed) | `250ms` | = | = | = | = | = | internal | R3.1 |
+| `hookrelay.delivery.dispatcher.min-claim-interval` | `HOOKRELAY_DELIVERY_DISPATCHER_MINCLAIMINTERVAL` (relaxed) | not set: `25ms`, or `polling-interval` when shorter | = | = | = | = | = | internal | R5.4b |
+| `hookrelay.delivery.dispatcher.max-concurrent-claims` | `HOOKRELAY_DELIVERY_DISPATCHER_MAXCONCURRENTCLAIMS` (relaxed) | `16` | = | = | = | =, re-measured | =, re-measured | internal | R3.1 |
+| `hookrelay.delivery.dispatcher.lease-duration` | `HOOKRELAY_DELIVERY_DISPATCHER_LEASEDURATION` (relaxed) | `60s` (counted by `hookrelay.delivery.lease_budget_exhausted` when too short) | = | = | = | = | = | internal | R3.1, R3.3 |
+| `hookrelay.delivery.dispatcher.recovery-interval` | `HOOKRELAY_DELIVERY_DISPATCHER_RECOVERYINTERVAL` (relaxed) | `5s` | = | = | = | = | = | internal | R3.3 |
+| `hookrelay.delivery.dispatcher.housekeeping-batch-size` | `HOOKRELAY_DELIVERY_DISPATCHER_HOUSEKEEPINGBATCHSIZE` (relaxed) | `500` | = | = | = | = | = | internal | R3.3 |
+| `hookrelay.delivery.dispatcher.max-batches-per-tick` | `HOOKRELAY_DELIVERY_DISPATCHER_MAXBATCHESPERTICK` (relaxed) | `20` | = | = | = | = | = | internal | R3.3 |
+| `hookrelay.delivery.dispatcher.max-concurrent-per-project` | `HOOKRELAY_DELIVERY_DISPATCHER_MAXCONCURRENTPERPROJECT` (relaxed) | `4` | = | = | = | = | = | internal | R3.2 |
+| `hookrelay.delivery.dispatcher.rate-per-project-per-second` | `HOOKRELAY_DELIVERY_DISPATCHER_RATEPERPROJECTPERSECOND` (relaxed) | `20` | = | = | = | = | = | internal | R3.2 |
+| `hookrelay.delivery.retry.schedule` | `HOOKRELAY_DELIVERY_RETRY_SCHEDULE` (relaxed) | `10s,1m,5m,30m,2h,5h,10h` | = | shortened per test class | = | = | = | internal | R4.1 |
+| `hookrelay.delivery.retry.cycle-horizon` | `HOOKRELAY_DELIVERY_RETRY_CYCLEHORIZON` (relaxed) | `24h` | = | = | = | = | = | internal | R4.1 |
+| `hookrelay.delivery.retry.max-retry-after` | `HOOKRELAY_DELIVERY_RETRY_MAXRETRYAFTER` (relaxed) | `1h` | = | = | = | = | = | internal | R4.1 |
+| `hookrelay.delivery.retry.deadline-margin` | `HOOKRELAY_DELIVERY_RETRY_DEADLINEMARGIN` (relaxed) | `60s` | = | = | = | = | = | internal | R4.1 |
+| `hookrelay.delivery.retry.policy-version` | `HOOKRELAY_DELIVERY_RETRY_POLICYVERSION` (relaxed) | `v2` | = | = | = | = | = | internal | R4.1 |
+| `hookrelay.delivery.transport.connect-timeout` | `HOOKRELAY_DELIVERY_TRANSPORT_CONNECTTIMEOUT` (relaxed) | `3s` | = | = | = | = | = | internal | R1.2 |
+| `hookrelay.delivery.transport.handshake-timeout` | `HOOKRELAY_DELIVERY_TRANSPORT_HANDSHAKETIMEOUT` (relaxed) | `3s` | = | = | = | = | = | internal | R1.2 |
+| `hookrelay.delivery.transport.response-timeout` | `HOOKRELAY_DELIVERY_TRANSPORT_RESPONSETIMEOUT` (relaxed) | `5s` | = | = | = | = | = | internal | R1.2 |
+| `hookrelay.delivery.transport.total-timeout` | `HOOKRELAY_DELIVERY_TRANSPORT_TOTALTIMEOUT` (relaxed) | `10s` | = | = | = | = | = | internal | R3.1 |
+| `hookrelay.delivery.transport.max-response-body-bytes` | `HOOKRELAY_DELIVERY_TRANSPORT_MAXRESPONSEBODYBYTES` (relaxed) | `8192` | = | = | = | = | = | internal | R1.2 |
+| `hookrelay.delivery.transport.max-connections` | `HOOKRELAY_DELIVERY_TRANSPORT_MAXCONNECTIONS` (relaxed) | `16` | = | = | = | = | = | internal | R1.2, R3.1 |
+| `hookrelay.delivery.transport.max-connections-per-route` | `HOOKRELAY_DELIVERY_TRANSPORT_MAXCONNECTIONSPERROUTE` (relaxed) | not set: `max-connections` | = | = | = | = | = | internal | R3.1 |
+| `hookrelay.delivery.transport.ssl-bundle` | `HOOKRELAY_DELIVERY_TRANSPORT_SSLBUNDLE` (relaxed) | not set: the JDK trust store | unset | `webhook-test` (generated test CA) | unset | unset | unset | internal | R1.2 |
+
+### Tuning: retention
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `hookrelay.retention.interval` | `HOOKRELAY_RETENTION_INTERVAL` (relaxed) | `10m` | = | = | = | = | = | internal | R5.2 |
+| `hookrelay.retention.initial-delay` | `HOOKRELAY_RETENTION_INITIALDELAY` (relaxed) | `2m` | = | = | = | = | = | internal | R5.2 |
+| `hookrelay.retention.batch-size` | `HOOKRELAY_RETENTION_BATCHSIZE` (relaxed) | `500` | = | = | = | = | = | internal | R5.2 |
+| `hookrelay.retention.max-batches-per-run` | `HOOKRELAY_RETENTION_MAXBATCHESPERRUN` (relaxed) | `100` | = | = | = | = | = | internal | R5.2 |
+| `hookrelay.retention.event-retention` | `HOOKRELAY_RETENTION_EVENTRETENTION` (relaxed) | `30d` | = | = | = (the published window; backups must not outlive it, R8.5) | = | = | internal | R5.2 |
+| `hookrelay.retention.outbox-published-age` | `HOOKRELAY_RETENTION_OUTBOXPUBLISHEDAGE` (relaxed) | `24h` | = | = | = | = | = | internal | R5.2 |
+| `hookrelay.retention.deleted-row-age` | `HOOKRELAY_RETENTION_DELETEDROWAGE` (relaxed) | `30d` | = | = | = | = | = | internal | R5.2 |
+| `hookrelay.retention.audit-age` | `HOOKRELAY_RETENTION_AUDITAGE` (relaxed) | `90d` | = | = | = | = | = | internal | R5.2 |
+| `hookrelay.retention.fanout-rejection-age` | `HOOKRELAY_RETENTION_FANOUTREJECTIONAGE` (relaxed) | `30d` | = | = | = | = | = | internal | R5.5 |
+
+### Local Compose and tooling variables
+
+These variables configure the containers of `docker-compose.yml`, not the application; they are
+local-only (see [`.env.example`](../.env.example)).
+
+| Variable | Default | Used by | Sensitivity |
+|---|---|---|---|
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | `hookrelay`, `hookrelay`, `local_only_change_me` | the `postgres` container and the backend's datasource | password secret |
+| `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS` | `hookrelay`, `local_only_change_me` | the `rabbitmq` container, the definitions import and the backend | password secret |
+| `HOOKRELAY_DEV_API_KEY` | `hr_live_localdev_development_only_change_me` | the `local` profile seed | secret |
+| `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | `admin`, `local_only_change_me` | the observability profile's Grafana | password secret |
+
+## Metric names in `application.yml`
+
+`application.yml` also names meters that are not configuration keys: the histogram settings of
+`management.metrics.distribution` apply to `hookrelay.delivery.attempt.duration` and
+`http.server.requests`, and comments refer to `hookrelay.broker.connected`,
+`hookrelay.delivery.queued` and `hookrelay.delivery.lease_budget_exhausted`. The catalogue of every
+meter is [observability.md](observability.md).

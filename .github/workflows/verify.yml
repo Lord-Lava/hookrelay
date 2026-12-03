@@ -23,6 +23,8 @@ jobs:
         run: python3 scripts/check-docs-placeholders.py
       - name: Check documented stack versions against the build's pins
         run: python3 scripts/check-stack-versions.py
+      - name: Check configuration files for test-only flags and unsafe values
+        run: python3 scripts/check-config-hygiene.py
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -65,7 +67,7 @@ jobs:
           retention-days: 14
       - name: Validate collection JSON and scripts
         run: node postman/check-collections.mjs
-      - name: Test repository scripts (provenance, docs placeholders, stack versions)
+      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Build image from source with strict dependency verification
         run: docker build --progress=plain -t hookrelay-review:local backend

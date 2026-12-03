@@ -24,7 +24,9 @@ Actuator runs on a private management listener, separate from the public API lis
 
 - The management listener serves `GET /actuator/health`, `/actuator/health/liveness`,
   `/actuator/health/readiness`, `/actuator/prometheus` and `/actuator/info`, without credentials.
-  Health shows its details and components there (ruling X-17). Info shows the build coordinates
+  Health shows its details and components there (ruling X-17), except under the `prod` profile,
+  which shows status and components only (`show-details: never`, remediation step R8.1,
+  [configuration.md](configuration.md)). Info shows the build coordinates
   and version only (`management.info.build.enabled`; the build time is excluded so the jar stays
   reproducible).
 - It is a child application context that runs no application filter and no API controller: any
