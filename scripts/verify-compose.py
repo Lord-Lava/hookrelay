@@ -6,8 +6,11 @@ uniquely named Compose project and always removes it with its volumes, and the t
 with every credential, key and certificate, in a finally block.
 
 Modes:
-  (default)   readiness, auth, signing, tenant isolation, ingestion, private management port,
-              Prometheus scrape and plain-text logs of the packaged image.
+  (default)   image contract (non-root user, revision label, HEALTHCHECK on the management port
+              only; --expect-revision pins the label) and container health under a read-only root
+              filesystem without capabilities, then readiness, auth, signing, tenant isolation,
+              ingestion, private management port, Prometheus scrape and plain-text logs of the
+              packaged image.
   --fanout    reviewed fan-out enabled; proves accepted event -> outbox -> RabbitMQ -> committed
               PENDING delivery (no dispatcher).
   --e2e       remediation step R7.3 (audit H-11, Phase 3 Step 10). Implies --fanout and enables the
@@ -94,7 +97,15 @@ NEWMAN_COLLECTIONS = (('newman-smoke', 'HookRelay%20Smoke%20Tests'), ('newman-ap
 # the quota itself is proven by the backend's HTTP tests (HttpSecurityIntegrationTest and
 # ApiStatusContractIntegrationTest, 429 on every operation).
 SMOKE_REQUESTS_PER_WINDOW = '100000'
-ASSERTIONS = ('e2e-delivered', 'e2e-signature', 'e2e-attempt', 'e2e-dead-letter', 'e2e-replay',
+# The packaged image's contract (remediation step R8.2, docs/release-process.md): it runs as the
+# non-root user, carries the build commit as an OCI label and declares a HEALTHCHECK that probes the
+# private management listener only, never the public API listener (guarantee G15).
+IMAGE_USER = '10001:app'
+REVISION_LABEL = 'org.opencontainers.image.revision'
+MANAGEMENT_PROBE_TARGET = '127.0.0.1/9090'
+PUBLIC_PORT = '8080'
+ASSERTIONS = ('image-contract', 'container-healthy',
+              'e2e-delivered', 'e2e-signature', 'e2e-attempt', 'e2e-dead-letter', 'e2e-replay',
               'e2e-replay-idempotent', 'e2e-retry', 'e2e-tls-mismatch',
               'ssrf-private-registration-400', 'management-not-exposed', 'newman-smoke',
               'newman-api')
@@ -217,6 +228,9 @@ def parse_args(argv=None):
     --fanout (both collections wait for delivery rows); only --e2e enables the dispatcher."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--image', default='hookrelay-review:local')
+    parser.add_argument('--expect-revision',
+                        help='Commit the image\'s org.opencontainers.image.revision label must equal '
+                             '(default: any non-empty value)')
     parser.add_argument('--fanout', action='store_true',
                         help='Enable reviewed fan-out in this disposable deployment and verify durable delivery creation')
     parser.add_argument('--e2e', action='store_true',
@@ -293,6 +307,13 @@ def build_compose(image, password, environment, e2e=None):
             # for itself only; docker-compose.yml never publishes 9090 (ADR-022).
             'ports': ['127.0.0.1::8080', '127.0.0.1::9090'],
             'environment': backend_environment,
+            # The runtime shape of a deployment (R8.2/R8.3): read-only root filesystem with a
+            # private /tmp (Tomcat's work directory, JVM performance data), no capabilities, no
+            # privilege escalation. The image's HEALTHCHECK must pass under it.
+            'read_only': True,
+            'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=64m'],
+            'cap_drop': ['ALL'],
+            'security_opt': ['no-new-privileges:true'],
             'depends_on': {'postgres': {'condition': 'service_healthy'},
                            'rabbitmq': {'condition': 'service_healthy'}}},
     }
@@ -335,6 +356,30 @@ def build_compose(image, password, environment, e2e=None):
     compose['networks'] = {'smoke': {'ipam': {'config': [
         {'subnet': e2e['subnet'], 'ip_range': e2e['ip_range']}]}}}
     return compose
+
+
+def image_contract_problems(config, expected_revision=None):
+    """Checks the image configuration (docker image inspect's .Config) against the release
+    contract. Returns the list of problems; empty means the image conforms."""
+    problems = []
+    if config.get('User') != IMAGE_USER:
+        problems.append(f'user is {config.get("User")!r}, expected {IMAGE_USER!r}')
+    healthcheck = config.get('Healthcheck') or {}
+    test = healthcheck.get('Test') or []
+    if not test or test[0] not in ('CMD', 'CMD-SHELL'):
+        problems.append('no HEALTHCHECK command')
+    else:
+        command = ' '.join(test[1:])
+        if MANAGEMENT_PROBE_TARGET not in command or '/actuator/health/liveness' not in command:
+            problems.append('HEALTHCHECK does not probe liveness on the management port 9090')
+        if PUBLIC_PORT in command:
+            problems.append('HEALTHCHECK references the public listener port 8080')
+    revision = (config.get('Labels') or {}).get(REVISION_LABEL, '')
+    if not revision:
+        problems.append(f'label {REVISION_LABEL} is missing or empty')
+    elif expected_revision is not None and revision != expected_revision:
+        problems.append(f'label {REVISION_LABEL} is {revision!r}, expected {expected_revision!r}')
+    return problems
 
 
 def newman_environment(base_url, management_url, destination_base_url, api_key, other_api_key,
@@ -664,6 +709,27 @@ def run_e2e(smoke, report, key_a, key_b, log_dir, secret_sink):
             raise RuntimeError('e2e endpoint cleanup failed')
 
 
+def assert_image_contract_and_health(smoke, report, image, expected_revision):
+    """The image under test conforms to the release contract, and Compose's up --wait returned
+    because the backend container's own HEALTHCHECK reported healthy (remediation step R8.2)."""
+    config = json.loads(subprocess.run(['docker', 'image', 'inspect', '--format', '{{json .Config}}', image],
+                                       check=True, text=True, capture_output=True).stdout)
+    problems = image_contract_problems(config, expected_revision)
+    labels = config.get('Labels') or {}
+    report.check('image-contract', not problems,
+                 '; '.join(problems) if problems else
+                 f'user {config["User"]}, HEALTHCHECK on {MANAGEMENT_PROBE_TARGET} liveness, '
+                 f'{REVISION_LABEL}={labels[REVISION_LABEL]}'
+                 + ('' if expected_revision is None else ' (as expected)'))
+    container = smoke.run('ps', '-q', 'backend', capture_output=True).stdout.strip()
+    health = json.loads(subprocess.run(['docker', 'inspect', '--format', '{{json .State.Health}}', container],
+                                       check=True, text=True, capture_output=True).stdout)
+    status = (health or {}).get('Status')
+    report.check('container-healthy', status == 'healthy',
+                 f'backend container health {status or "absent"} after up --wait '
+                 '(read-only root filesystem, no capabilities)')
+
+
 def assert_management_not_exposed(smoke, report, key_a, compose_ports):
     """Public listener serves no Actuator path; 9090 is published only on loopback for this
     verifier, and the repository's docker-compose.yml never publishes it (ADR-016, ADR-022)."""
@@ -782,6 +848,7 @@ def main(argv=None):
         failed = False
         try:
             smoke.run('up', '-d', '--wait', '--wait-timeout', '180')
+            assert_image_contract_and_health(smoke, report, args.image, args.expect_revision)
             smoke.base = 'http://' + smoke.run('port', 'backend', '8080', capture_output=True).stdout.strip()
             management_port = smoke.run('port', 'backend', '9090', capture_output=True).stdout.strip()
             smoke.management = 'http://' + management_port

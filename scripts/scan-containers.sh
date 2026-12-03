@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
 # Usage: scripts/scan-containers.sh [TOOL_IMAGE[=IGNORE_FILE]...]
-# Scans the tracked files for secrets, the application image hookrelay-review:local
-# (backend/build/reports/trivy-image.json) and every CI test-tool image given as an argument, for
-# example the Newman image hookrelay-newman:ci (trivy-image-<reference>.json), all with the same
-# HIGH/CRITICAL gate. The application image is always scanned with ignore files disabled. A tool
+# Trivy gate: a secret scan of the tracked files, a HIGH/CRITICAL vulnerability scan of the
+# application image plus its CycloneDX SBOM (remediation step R8.2, docs/release-process.md), and
+# the same vulnerability gate for every CI test-tool image given as an argument, for example the
+# Newman image hookrelay-newman:ci. HOOKRELAY_IMAGE selects the application image (default
+# hookrelay-review:local, the image CI builds); the release workflow passes the exact image it is
+# about to publish. The application image is always scanned with ignore files disabled. A tool
 # image may name a tracked, reviewed Trivy ignore file (path relative to the repository root, e.g.
 # hookrelay-newman:ci=postman/newman/trivyignore.yaml); every entry in it needs the maintainer's
-# approval of its record in docs/dependency-review.md and an expiry.
+# approval of its record in docs/dependency-review.md and an expiry. Reports go to
+# backend/build/reports/: trivy-secrets.json, trivy-image.json, trivy-image-sbom.cdx.json and
+# trivy-image-<reference>.json per tool image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Official multi-platform Trivy 0.76.2 image, pinned by digest.
 scanner='aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb'
+image="${HOOKRELAY_IMAGE:-hookrelay-review:local}"
 report_dir="$PWD/backend/build/reports"
 scan_cache="${HOOKRELAY_TRIVY_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/hookrelay/trivy}"
 mkdir -p "$report_dir" "$scan_cache"
 scan_cache=$(cd "$scan_cache" && pwd)
-rm -f "$report_dir"/trivy-image*.json "$report_dir/trivy-secrets.json"
+rm -f "$report_dir"/trivy-image*.json "$report_dir/trivy-secrets.json" "$report_dir/trivy-image-sbom.cdx.json"
 scan_temp=$(mktemp -d)
 trap 'rm -rf "$scan_temp"' EXIT
 # Snapshot tracked files only: never scan a developer's untracked .env or local databases.
@@ -29,7 +34,7 @@ run_scanner() {
     -v "$scan_cache:/cache" -v "$scan_temp:/input:ro" -v "$report_dir:/reports" \
     "$scanner" "$@"
 }
-# Both checks run; either a finding or a scanner failure makes the script fail.
+# Every check runs; a finding, a scanner failure or a missing SBOM makes the script fail.
 scan_status=0
 run_scanner fs --scanners secret --timeout 5m --exit-code 1 \
   --format json --output /reports/trivy-secrets.json /input/source || scan_status=1
@@ -41,10 +46,11 @@ scan_image() {
     if ! git ls-files --error-unmatch -- "$3" >/dev/null 2>&1; then
       echo "scan-containers: ignore file $3 for $1 is not a tracked file; $1 not scanned" >&2
       scan_status=1
-      return
+      return 1
     fi
     ignore_file="/input/source/$3"
   fi
+  echo "Scanning image $1"
   rm -f "$scan_temp/image.tar"
   if docker image save "$1" -o "$scan_temp/image.tar"; then
     chmod a+r "$scan_temp/image.tar"
@@ -57,14 +63,22 @@ scan_image() {
   else
     echo "scan-containers: image $1 could not be exported; not scanned" >&2
     scan_status=1
+    return 1
   fi
 }
-scan_image hookrelay-review:local trivy-image.json
+if scan_image "$image" trivy-image.json; then
+  # Inventory of the application image's contents (OS packages and the application's jars), a
+  # release asset; written while image.tar still holds the application image.
+  run_scanner image --input /input/image.tar --timeout 20m \
+    --format cyclonedx --output /reports/trivy-image-sbom.cdx.json \
+    || scan_status=1
+  [ -s "$report_dir/trivy-image-sbom.cdx.json" ] || scan_status=1
+fi
 for tool_argument in "$@"; do
   tool_image=${tool_argument%%=*}
   tool_ignore_file=''
   [[ $tool_argument == *=* ]] && tool_ignore_file=${tool_argument#*=}
-  scan_image "$tool_image" "trivy-image-${tool_image//[^A-Za-z0-9._-]/-}.json" "$tool_ignore_file"
+  scan_image "$tool_image" "trivy-image-${tool_image//[^A-Za-z0-9._-]/-}.json" "$tool_ignore_file" || true
 done
 rm -f "$scan_temp/image.tar"
 exit "$scan_status"

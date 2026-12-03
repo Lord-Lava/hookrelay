@@ -26,6 +26,11 @@ if [ "$1 $2" = "image save" ]; then
   exit 0
 fi
 case "$*" in *"${FAKE_DOCKER_FINDING:-no-finding}"*) exit 1 ;; esac
+case "$*" in *"--format cyclonedx"*)
+  for argument in "$@"; do
+    case "$argument" in *:/reports) printf '{}' > "${argument%:/reports}/trivy-image-sbom.cdx.json" ;; esac
+  done ;;
+esac
 exit 0
 '''
 
@@ -62,7 +67,11 @@ class ScanContainersTest(unittest.TestCase):
 
     @staticmethod
     def image_scans(calls):
-        return [call for call in calls if ' image --input ' in call]
+        return [call for call in calls if ' image --input ' in call and ' --scanners vuln ' in call]
+
+    @staticmethod
+    def sbom_runs(calls):
+        return [call for call in calls if ' image --input ' in call and '--format cyclonedx' in call]
 
     # ==================== IMAGE SELECTION TESTS ====================
 
@@ -77,6 +86,18 @@ class ScanContainersTest(unittest.TestCase):
         self.assertEqual(1, len(self.image_scans(calls)))
         self.assertIn('--output /reports/trivy-image.json', self.image_scans(calls)[0])
         self.assertEqual(1, sum(' fs --scanners secret ' in call for call in calls))
+        self.assertEqual(1, len(self.sbom_runs(calls)))
+        self.assertIn('--output /reports/trivy-image-sbom.cdx.json', self.sbom_runs(calls)[0])
+
+    def test_given_release_image_when_scanning_then_that_image_is_scanned_and_inventoried(self):
+        # When
+        status, calls, _ = self.scan(HOOKRELAY_IMAGE='ghcr.io/example/hookrelay:1.2.3')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual(['ghcr.io/example/hookrelay:1.2.3'],
+                         [call.split()[2] for call in calls if call.startswith('image save')])
+        self.assertEqual(1, len(self.sbom_runs(calls)))
 
     def test_given_newman_image_when_scanning_then_scanned_with_the_same_gate_into_its_own_report(self):
         # When
@@ -86,6 +107,7 @@ class ScanContainersTest(unittest.TestCase):
         self.assertEqual(0, status)
         saved = [call.split()[2] for call in calls if call.startswith('image save')]
         self.assertEqual(['hookrelay-review:local', 'hookrelay-newman:ci'], saved)
+        self.assertEqual(1, len(self.sbom_runs(calls)), 'only the application image gets an SBOM')
         application, newman = self.image_scans(calls)
         self.assertIn('--output /reports/trivy-image-hookrelay-newman-ci.json', newman)
         for scan in (application, newman):

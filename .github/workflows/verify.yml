@@ -25,6 +25,8 @@ jobs:
         run: python3 scripts/check-stack-versions.py
       - name: Check configuration files for test-only flags and unsafe values
         run: python3 scripts/check-config-hygiene.py
+      - name: Check that Dockerfile base images, deploy images and the scanner are pinned by digest
+        run: python3 scripts/check-image-pins.py
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -67,10 +69,10 @@ jobs:
           retention-days: 14
       - name: Validate collection JSON and scripts
         run: node postman/check-collections.mjs
-      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene)
+      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Build image from source with strict dependency verification
-        run: docker build --progress=plain -t hookrelay-review:local backend
+        run: docker build --progress=plain --build-arg VCS_REF=${{ github.sha }} -t hookrelay-review:local backend
       - name: Build the Newman test-tool image (digest-pinned Node.js base, locked dependency tree)
         # CI-only tool (remediation step R7.3; admission in docs/dependency-review.md): npm ci installs
         # exactly postman/newman/package-lock.json with lifecycle scripts disabled.
@@ -78,8 +80,10 @@ jobs:
       - name: Verify packaged application end to end in isolated Compose services and run the Postman collections
         # Fan-out and dispatcher on, HTTPS receiver container, independent signature checks, dead
         # letter, replay, retry and TLS-mismatch assertions; Newman JUnit XML goes to
-        # backend/build/reports/newman/ (uploaded with build-and-image-reports).
-        run: python3 scripts/verify-compose.py --image hookrelay-review:local --fanout --e2e --newman-image hookrelay-newman:ci
+        # backend/build/reports/newman/ (uploaded with build-and-image-reports). The image contract
+        # (non-root, revision label of this commit, HEALTHCHECK on 9090 only) and a healthy container
+        # under a read-only root filesystem are asserted first.
+        run: python3 scripts/verify-compose.py --image hookrelay-review:local --expect-revision ${{ github.sha }} --fanout --e2e --newman-image hookrelay-newman:ci
       - name: Validate alert rules, Prometheus and Alertmanager configuration
         # The images are the digest-pinned references of docker-compose.yml's observability profile.
         shell: bash
@@ -99,11 +103,13 @@ jobs:
           path: ~/.cache/hookrelay/trivy
           key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: trivy-${{ runner.os }}-0.76.2-
-      - name: Scan the application image, the Newman test-tool image and repository secrets
-        # Same Trivy HIGH/CRITICAL gate for both images; reports trivy-image.json and
-        # trivy-image-hookrelay-newman-ci.json. Only the Newman scan loads the reviewed ignore file
-        # of approved, expiring exceptions (docs/dependency-review.md); the application image
-        # never ignores a finding.
+      - name: Scan the application image, the Newman test-tool image and repository secrets, and write the image SBOM
+        # Same Trivy HIGH/CRITICAL gate for both images; reports trivy-image.json,
+        # trivy-image-sbom.cdx.json and trivy-image-hookrelay-newman-ci.json. Only the Newman scan
+        # loads the reviewed ignore file of approved, expiring exceptions
+        # (docs/dependency-review.md); the application image never ignores a finding.
+        env:
+          HOOKRELAY_IMAGE: hookrelay-review:local
         run: scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml
       - name: Preserve downloaded databases even when a scan fails
         if: always() && steps.trivy-cache.outcome == 'success'
