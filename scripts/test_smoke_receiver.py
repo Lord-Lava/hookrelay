@@ -25,8 +25,16 @@ class SmokeReceiverTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.stopping = threading.Event()
+        # The slow-drip body byte waits for this latch instead of 4.9 s.
+        self.drip_release = threading.Event()
+
+        def drip_wait():
+            self.drip_release.wait(10)
+            return self.stopping.is_set()
+
         handler = receiver.make_handler(receiver.Recorder(self.directory.name), receiver.FlakyState(),
-                                        slowdrip_seconds=4.9, hold_seconds=5, stopping=self.stopping)
+                                        slowdrip_seconds=4.9, hold_seconds=5, stopping=self.stopping,
+                                        drip_wait=drip_wait)
         self.server = receiver.Server(('127.0.0.1', 0), handler, None)
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05},
                                        daemon=True)
@@ -35,6 +43,7 @@ class SmokeReceiverTest(unittest.TestCase):
 
     def tearDown(self):
         self.stopping.set()
+        self.drip_release.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(5)
@@ -90,6 +99,50 @@ class SmokeReceiverTest(unittest.TestCase):
         self.assertEqual(405, status)
         self.assertEqual('POST', headers['Allow'])
 
+    # ==================== CONNECTION REUSE TESTS ====================
+
+    def test_given_refused_request_with_unread_body_when_answered_then_connection_closed_and_body_not_parsed(self):
+        # CodeRabbit PR #35 M20: the unread body is a complete second request; on a reused
+        # connection the receiver would parse it, record it and answer it.
+        smuggled = b'POST /hook/ok HTTP/1.1\r\nHost: receiver\r\nContent-Length: 0\r\n\r\n'
+        cases = [('PUT with a body', b'PUT /hook/ok HTTP/1.1\r\nHost: receiver\r\nContent-Length: '
+                  + str(len(smuggled)).encode() + b'\r\n\r\n', 405),
+                 ('POST without Content-Length', b'POST /hook/ok HTTP/1.1\r\nHost: receiver\r\n\r\n', 411)]
+        for label, head, expected in cases:
+            with self.subTest(label):
+                # Given
+                with socket.create_connection(('127.0.0.1', self.port), timeout=5) as client:
+                    client.sendall(head + smuggled)
+
+                    # When
+                    received = b''
+                    while chunk := client.recv(65536):
+                        received += chunk
+
+                # Then: one response, announced as closing; the server closed the connection
+                self.assertEqual(1, received.count(b'HTTP/1.1 '), received)
+                self.assertTrue(received.startswith(f'HTTP/1.1 {expected} '.encode()), received)
+                self.assertIn(b'\r\nConnection: close\r\n', received)
+                self.assertEqual([], self.logged())
+
+    def test_given_valid_post_when_answered_then_connection_stays_reusable(self):
+        # Given
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        try:
+            # When
+            statuses = []
+            for _ in range(2):
+                connection.request('POST', '/hook/ok', body=b'{}')
+                response = connection.getresponse()
+                response.read()
+                statuses.append((response.status, response.getheader('Connection')))
+        finally:
+            connection.close()
+
+        # Then
+        self.assertEqual([(200, None), (200, None)], statuses)
+        self.assertEqual(2, len(self.logged()))
+
     def test_given_body_above_one_mebibyte_when_posting_then_413_and_not_recorded(self):
         # Given: only the headers are sent; the receiver must answer without reading the body
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
@@ -125,18 +178,24 @@ class SmokeReceiverTest(unittest.TestCase):
 
     # ==================== GAME-DAY MODE TESTS ====================
 
-    def test_given_slowdrip_route_when_posting_then_headers_first_and_body_trickles(self):
-        # Given
+    def test_given_slowdrip_route_when_posting_then_headers_first_and_body_after_the_wait(self):
+        # Given: CodeRabbit PR #35 M15; the body byte waits for the drip latch
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        try:
+            # When
+            connection.request('POST', '/hook/slowdrip', body=b'{}')
+            response = connection.getresponse()
+            headers_before_release = not self.drip_release.is_set()
+            self.drip_release.set()
+            body = response.read()
+        finally:
+            connection.close()
 
-        # When
-        connection.request('POST', '/hook/slowdrip', body=b'{}')
-        response = connection.getresponse()
-
-        # Then: the status line arrives before the first body byte (4.9 s later)
+        # Then: the status line arrived while the body was still held, and the byte followed
+        self.assertTrue(headers_before_release)
         self.assertEqual(200, response.status)
         self.assertEqual('1', response.getheader('Content-Length'))
-        connection.close()
+        self.assertEqual(b'.', body)
 
     def test_given_hold_route_when_posting_then_no_status_line_within_client_timeout(self):
         # Given

@@ -14,7 +14,9 @@ orchestrating script stays independent of the receiver:
 
 Any other path answers 404, any other method 405. Each request is appended to
 <log-dir>/requests.jsonl as one JSON object: path, lower-case headers, base64 body, received_at.
-A body above 1 MiB is refused with 413 without being read. Bodies are never printed.
+A body above 1 MiB is refused with 413 without being read. A response sent without reading the
+request body (405, 411, 413) carries Connection: close and ends the connection, so unread body
+bytes are never parsed as another request. Bodies are never printed.
 
 By default the receiver serves HTTPS (TLS 1.2 or later) with --cert and --key. --plain-http PORT
 serves plain HTTP instead, for a TLS-terminating proxy in front of it (remediation step R8.3's
@@ -75,7 +77,13 @@ class FlakyState:
             return True
 
 
-def make_handler(recorder, flaky, slowdrip_seconds, hold_seconds, stopping):
+def make_handler(recorder, flaky, slowdrip_seconds, hold_seconds, stopping, drip_wait=None):
+    """drip_wait() pauses before each slow-drip body byte and returns True to stop dripping; the
+    default waits DRIP_INTERVAL_SECONDS or until the receiver stops (tests pass a latch)."""
+    if drip_wait is None:
+        def drip_wait():
+            return stopping.wait(DRIP_INTERVAL_SECONDS)
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
         server_version = 'hookrelay-smoke-receiver'
@@ -89,8 +97,7 @@ def make_handler(recorder, flaky, slowdrip_seconds, hold_seconds, stopping):
             # Refuse an oversized body before the client sends it.
             length = self.headers.get('Content-Length', '')
             if length.isdigit() and int(length) > MAX_BODY_BYTES:
-                self.close_connection = True
-                self.answer(413)
+                self.answer(413, close=True)
                 return False
             return super().handle_expect_100()
 
@@ -98,10 +105,9 @@ def make_handler(recorder, flaky, slowdrip_seconds, hold_seconds, stopping):
             path = self.path.split('?', 1)[0]
             length = self.headers.get('Content-Length')
             if length is None or not length.isdigit():
-                return self.answer(411)
+                return self.answer(411, close=True)
             if int(length) > MAX_BODY_BYTES:
-                self.close_connection = True
-                return self.answer(413)
+                return self.answer(413, close=True)
             body = self.rfile.read(int(length))
             recorder.record(self.path, self.headers, body)
             if path == '/hook/ok':
@@ -120,15 +126,19 @@ def make_handler(recorder, flaky, slowdrip_seconds, hold_seconds, stopping):
             return self.answer(404)
 
         def do_GET(self):
-            self.answer(405, {'Allow': 'POST'})
+            # The body of a refused method is never read: close rather than parse it as a request.
+            self.answer(405, {'Allow': 'POST'}, close=True)
 
         do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_GET
 
-        def answer(self, status, headers=None):
+        def answer(self, status, headers=None, close=False):
             self.send_response(status)
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.send_header('Content-Length', '0')
+            if close:
+                # send_header also sets close_connection for this value.
+                self.send_header('Connection', 'close')
             self.end_headers()
 
         def drip(self):
@@ -139,7 +149,7 @@ def make_handler(recorder, flaky, slowdrip_seconds, hold_seconds, stopping):
             self.end_headers()
             self.wfile.flush()
             for _ in range(count):
-                if stopping.wait(DRIP_INTERVAL_SECONDS):
+                if drip_wait():
                     break
                 try:
                     self.wfile.write(b'.')
