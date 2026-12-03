@@ -2,6 +2,8 @@ package com.hookrelay.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.common.FanoutBodyCodec;
+import com.hookrelay.common.IdempotencyKeys;
 import com.hookrelay.delivery.api.DeliveryAttemptListResponse;
 import com.hookrelay.delivery.api.DeliveryAttemptResponse;
 import com.hookrelay.delivery.api.DeliveryController;
@@ -15,6 +17,7 @@ import com.hookrelay.delivery.api.ReplayResponse;
 import com.hookrelay.delivery.application.DeliveryQueryService;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.DeliveryStatus;
+import com.hookrelay.delivery.domain.WebhookHeaders;
 import com.hookrelay.endpoint.api.CreatedEndpointResponse;
 import com.hookrelay.endpoint.api.EndpointController;
 import com.hookrelay.endpoint.api.EndpointCreateRequest;
@@ -25,25 +28,37 @@ import com.hookrelay.endpoint.api.EndpointUpdateRequest;
 import com.hookrelay.endpoint.api.RotateSecretResponse;
 import com.hookrelay.endpoint.api.SubscriptionListResponse;
 import com.hookrelay.endpoint.api.SubscriptionResponse;
+import com.hookrelay.endpoint.application.EndpointUrls;
 import com.hookrelay.event.api.AcceptedEventResponse;
 import com.hookrelay.event.api.EventController;
 import com.hookrelay.event.api.EventResponse;
+import com.hookrelay.testsupport.OpenApiContract;
+import com.hookrelay.testsupport.OpenApiContract.Operation;
 import jakarta.validation.constraints.Size;
+import java.lang.reflect.RecordComponent;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Checks {@code docs/openapi.yaml} against the implementation: every controller operation is
@@ -55,6 +70,16 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  * documents the required {@code Retry-After} and {@code Cache-Control} headers. Any operation can
  * meet an exhausted connection pool, in the admission filter or in its handler, and is then
  * answered with that response.
+ *
+ * <p>Remediation step R7.2 (audit L-04, L-17, L-20, L-24, M-28) makes the document a proven
+ * contract. This class holds the reverse half: every documented non-2xx status of every operation
+ * and of {@code x-unmatched-requests} maps to named HTTP tests ({@link #PROOFS}, the
+ * every-operation proofs and the UUID-route proof), each of which runs the application on a real
+ * port and asserts through {@code OpenApiContract}; every problem example is reproduced by a named
+ * test; the receiver semantics of {@code webhooks.eventDelivered} map to transport tests. The
+ * forward half, every status, header and body an HTTP test sees being documented, is {@code
+ * testsupport.OpenApiContract}. Constraints (URL bytes, Idempotency-Key, replay schema, signing
+ * headers, webhook envelope) are compared with the code's constants and DTOs.
  */
 class OpenApiContractTest {
   private static final String SERVICE_UNAVAILABLE_REF = "#/components/responses/ServiceUnavailable";
@@ -410,6 +435,779 @@ class OpenApiContractTest {
 
   private static List<String> names(Map<?, ?> properties) {
     return properties.keySet().stream().map(Object::toString).toList();
+  }
+
+  // ==================== STATUS PROOF MAP (remediation step R7.2, audit L-04) ====================
+
+  private static final String STATUS = "com.hookrelay.http.ApiStatusContractIntegrationTest#";
+  private static final String SECURITY = "com.hookrelay.http.HttpSecurityIntegrationTest#";
+  private static final String POOL = "com.hookrelay.http.PoolExhaustionHttpIntegrationTest#";
+  private static final String FAULT = "com.hookrelay.http.UnexpectedFaultHttpIntegrationTest#";
+  private static final String SIGNING = "com.hookrelay.http.SigningUnavailableHttpIntegrationTest#";
+  private static final String MANAGEMENT = "com.hookrelay.http.ManagementExposureIntegrationTest#";
+  private static final String INGEST = "com.hookrelay.event.api.EventIngestionHttpIntegrationTest#";
+  private static final String READ = "com.hookrelay.delivery.api.DeliveryApiHttpIntegrationTest#";
+  private static final String REPLAY =
+      "com.hookrelay.delivery.api.DeliveryReplayHttpIntegrationTest#";
+  private static final String DELETION =
+      "com.hookrelay.endpoint.api.EndpointDeletionHttpIntegrationTest#";
+  private static final String SUBSCRIPTION_CAP =
+      "com.hookrelay.endpoint.api.EndpointSubscriptionCapIntegrationTest#";
+  private static final String TRANSPORT =
+      "com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest#";
+  private static final String E2E = "com.hookrelay.delivery.EndToEndDeliveryIntegrationTest#";
+  private static final String SCHEDULER = "com.hookrelay.delivery.application.RetrySchedulerTest#";
+
+  /**
+   * Statuses that apply to every operation, each proven by one HTTP test that calls every operation
+   * of the document ({@code OpenApiContract.operations()}).
+   */
+  private static final Map<String, String> EVERY_OPERATION_PROOFS =
+      Map.of(
+          "401",
+          STATUS
+              + "givenMissingApiKey_whenCallingAnyRoute_then401WithWwwAuthenticateAndCacheControlNoStore",
+          "413",
+          STATUS + "givenOversizedBody_whenCallingEveryOperation_then413Documented",
+          "429",
+          STATUS + "givenExhaustedProjectQuota_whenCallingEveryOperation_then429Documented",
+          "500",
+          FAULT
+              + "givenUnexpectedDatabaseFault_whenCallingEveryOperation_then500GenericProblemDocumented",
+          "503",
+          POOL
+              + "givenPoolExhausted_whenCallingEveryOperation_then503ServiceUnavailableDocumented");
+
+  /** The 400 of every operation with a UUID path parameter, proven on each of them. */
+  private static final String UUID_ROUTE_PROOF =
+      STATUS
+          + "givenMalformedUuidPathVariable_whenCallingEveryIdRoute_then400ProblemDetailDocumented";
+
+  /** Operation-specific proofs: {@code "<method> <path> <status>"} to proving test methods. */
+  private static final Map<String, List<String>> PROOFS =
+      Map.ofEntries(
+          Map.entry(
+              "post /v1/events 400",
+              List.of(
+                  STATUS + "givenInvalidIdempotencyKey_whenIngesting_then400Documented",
+                  STATUS + "givenIdempotencyKeyLongerThan128_whenIngesting_then400Documented",
+                  INGEST
+                      + "givenNumberBeyondDeliverableDigits_whenPostedOverHttp_thenReturns400Problem")),
+          Map.entry(
+              "post /v1/events 409",
+              List.of(
+                  INGEST + "givenSameValueDifferentFloatSpelling_whenRetriedOverHttp_thenConflict",
+                  STATUS
+                      + "givenProblemComponentExamples_whenReproducedOverHttp_thenBodiesMatchDocumentedExamples")),
+          Map.entry(
+              "post /v1/events 413",
+              List.of(
+                  SECURITY + "returns413ForKnownAndUnknownLengthBodiesOnEveryWriteApi",
+                  SECURITY
+                      + "givenOversizedEventDataWithinBodyCap_whenPost_thenReturns413ProblemMentioningEventData",
+                  INGEST
+                      + "givenExpandingNumericLiterals_whenPostedOverHttp_thenReturns413ProblemAndNothingPersisted",
+                  INGEST
+                      + "givenNumbersRenderedBeyondOneMebibyte_whenPostedOverHttp_thenReturns413ProblemAndNothingPersisted")),
+          Map.entry(
+              "post /v1/events 415",
+              List.of(
+                  SECURITY
+                      + "givenUnsupportedMediaType_whenPostWithKey_thenReturns415ProblemDetail",
+                  STATUS + "givenUnsupportedContentType_whenSendingABody_then415Documented")),
+          Map.entry(
+              "get /v1/events/{eventId} 404",
+              List.of(
+                  READ
+                      + "givenForeignApiKey_whenReadingEveryDeliveryAndEventRoute_then404ProblemDetail",
+                  READ + "givenForeignEvent_whenGetEventOrEventDeliveries_then404")),
+          Map.entry(
+              "get /v1/events/{eventId}/deliveries 400",
+              List.of(READ + "givenNonUuidPathId_whenReading_then400NamingTheParameter")),
+          Map.entry(
+              "get /v1/events/{eventId}/deliveries 404",
+              List.of(
+                  READ
+                      + "givenForeignApiKey_whenReadingEveryDeliveryAndEventRoute_then404ProblemDetail",
+                  READ + "givenForeignEvent_whenGetEventOrEventDeliveries_then404")),
+          Map.entry(
+              "get /v1/endpoints 400",
+              List.of(
+                  STATUS + "givenInvalidPagination_whenListingEndpoints_then400Documented",
+                  SECURITY + "givenInvalidPagination_whenListWithKey_thenReturns400ProblemDetail")),
+          Map.entry(
+              "post /v1/endpoints 400",
+              List.of(SECURITY + "validJsonReportsFieldLengthValidation")),
+          Map.entry(
+              "post /v1/endpoints 409",
+              List.of(
+                  STATUS + "givenDuplicateUrl_whenCreatingOrUpdatingEndpoint_then409Documented")),
+          Map.entry(
+              "post /v1/endpoints 415",
+              List.of(STATUS + "givenUnsupportedContentType_whenSendingABody_then415Documented")),
+          Map.entry(
+              "post /v1/endpoints 503",
+              List.of(
+                  SIGNING
+                      + "givenNoSigningKey_whenCreatingEndpoint_then503SigningUnavailableAndNothingWritten")),
+          Map.entry(
+              "get /v1/endpoints/{endpointId} 404",
+              List.of(SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation")),
+          Map.entry(
+              "patch /v1/endpoints/{endpointId} 404",
+              List.of(SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation")),
+          Map.entry(
+              "patch /v1/endpoints/{endpointId} 409",
+              List.of(
+                  STATUS + "givenDuplicateUrl_whenCreatingOrUpdatingEndpoint_then409Documented")),
+          Map.entry(
+              "patch /v1/endpoints/{endpointId} 413",
+              List.of(SECURITY + "returns413ForKnownAndUnknownLengthBodiesOnEveryWriteApi")),
+          Map.entry(
+              "patch /v1/endpoints/{endpointId} 415",
+              List.of(STATUS + "givenUnsupportedContentType_whenSendingABody_then415Documented")),
+          Map.entry(
+              "delete /v1/endpoints/{endpointId} 404",
+              List.of(
+                  SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation",
+                  DELETION
+                      + "givenQueuedDelivery_whenDeleteOverHttp_then204AndDeliveryCancelledWithEndpointDeleted")),
+          Map.entry(
+              "delete /v1/endpoints/{endpointId} 503",
+              List.of(
+                  DELETION
+                      + "givenLockTimeoutWaitingForControlRow_whenDeleteOverHttp_then503WithRetryAfterAndNoInternals")),
+          Map.entry(
+              "post /v1/endpoints/{endpointId}/enable 404",
+              List.of(SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation")),
+          Map.entry(
+              "post /v1/endpoints/{endpointId}/disable 404",
+              List.of(SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation")),
+          Map.entry(
+              "post /v1/endpoints/{endpointId}/rotate-secret 404",
+              List.of(SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation")),
+          Map.entry(
+              "post /v1/endpoints/{endpointId}/rotate-secret 503",
+              List.of(SIGNING + "givenNoSigningKey_whenRotatingSecret_then503SigningUnavailable")),
+          Map.entry(
+              "put /v1/endpoints/{endpointId}/subscriptions/{eventType} 400",
+              List.of(
+                  STATUS + "givenInvalidEventType_whenPutOrDeleteSubscription_then400Documented",
+                  STATUS + "givenOverlongEventType_whenPutOrDeleteSubscription_then400Documented",
+                  SECURITY
+                      + "givenInvalidEventType_whenSubscribeWithKey_thenReturns400ProblemDetail")),
+          Map.entry(
+              "put /v1/endpoints/{endpointId}/subscriptions/{eventType} 404",
+              List.of(SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation")),
+          Map.entry(
+              "put /v1/endpoints/{endpointId}/subscriptions/{eventType} 409",
+              List.of(
+                  SUBSCRIPTION_CAP
+                      + "givenEndpointAtSubscriptionCap_whenSubscribe_then409AndNoRowInserted",
+                  SUBSCRIPTION_CAP
+                      + "givenConcurrentSubscribesAtCapMinusOne_whenRace_thenExactlyOneSucceeds")),
+          Map.entry(
+              "delete /v1/endpoints/{endpointId}/subscriptions/{eventType} 400",
+              List.of(
+                  STATUS + "givenInvalidEventType_whenPutOrDeleteSubscription_then400Documented",
+                  STATUS + "givenOverlongEventType_whenPutOrDeleteSubscription_then400Documented")),
+          Map.entry(
+              "delete /v1/endpoints/{endpointId}/subscriptions/{eventType} 404",
+              List.of(SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation")),
+          Map.entry(
+              "get /v1/endpoints/{endpointId}/subscriptions 400",
+              List.of(
+                  SECURITY
+                      + "givenNonUuidEndpointId_whenRequestWithKey_thenReturns400ProblemDetail")),
+          Map.entry(
+              "get /v1/endpoints/{endpointId}/subscriptions 404",
+              List.of(SECURITY + "isolatesAnExistingEndpointAcrossEveryOperation")),
+          Map.entry(
+              "post /v1/deliveries/{deliveryId}/replay 400",
+              List.of(
+                  REPLAY + "givenMissingHeader_whenPostReplay_then400",
+                  REPLAY + "givenInvalidKeyCharacters_whenPostReplay_then400ProblemJson",
+                  REPLAY + "givenKeyLongerThan128_whenPostReplay_then400",
+                  REPLAY + "givenMalformedJsonBody_whenPostReplay_then400",
+                  REPLAY + "givenInvalidReasonOrBodyShape_whenPostReplay_then400ProblemJson",
+                  REPLAY + "givenReasonLongerThan160Chars_whenPostReplay_then400ProblemJson")),
+          Map.entry(
+              "post /v1/deliveries/{deliveryId}/replay 404",
+              List.of(
+                  REPLAY + "givenUnknownDelivery_whenPostReplay_then404",
+                  REPLAY + "givenOtherProjectsDelivery_whenPostReplay_then404AndNothingWritten")),
+          Map.entry(
+              "post /v1/deliveries/{deliveryId}/replay 409",
+              List.of(
+                  REPLAY
+                      + "givenSameKeyDifferentReason_whenPostReplayTwice_then409ProblemJsonAndNoNewCycle",
+                  REPLAY + "givenDisabledEndpoint_whenPostReplay_then409",
+                  REPLAY + "givenNotDeadLettered_whenPostReplay_then409")),
+          Map.entry(
+              "post /v1/deliveries/{deliveryId}/replay 415",
+              List.of(
+                  REPLAY + "givenTextPlainBody_whenPostReplay_then415",
+                  STATUS + "givenUnsupportedContentType_whenSendingABody_then415Documented")),
+          Map.entry(
+              "post /v1/deliveries/{deliveryId}/replay 429",
+              List.of(REPLAY + "givenQuotaExceeded_whenPostReplay_then429WithRetryAfterHeader")),
+          Map.entry(
+              "post /v1/deliveries/{deliveryId}/replay 503",
+              List.of(
+                  SIGNING
+                      + "givenNoSigningKey_whenReplayingDeadLetter_then503SigningUnavailableAndNoCycle")),
+          Map.entry(
+              "get /v1/deliveries 400",
+              List.of(
+                  READ
+                      + "givenInvalidStatusLimitCursorOrInstantRange_whenListing_then400ProblemDetail",
+                  READ
+                      + "givenCursorFromAnotherProjectFilterOrResource_whenListing_then400InvalidCursor")),
+          Map.entry(
+              "get /v1/deliveries/{deliveryId} 404",
+              List.of(
+                  READ
+                      + "givenForeignApiKey_whenReadingEveryDeliveryAndEventRoute_then404ProblemDetail",
+                  READ + "givenUnknownDelivery_whenGetAttempts_then404NotEmptyList")),
+          Map.entry(
+              "get /v1/deliveries/{deliveryId}/attempts 400",
+              List.of(
+                  READ
+                      + "givenInvalidLimitOrCursor_whenListingAttemptsOrCycles_then400ProblemDetail")),
+          Map.entry(
+              "get /v1/deliveries/{deliveryId}/attempts 404",
+              List.of(
+                  READ
+                      + "givenForeignApiKey_whenReadingEveryDeliveryAndEventRoute_then404ProblemDetail",
+                  READ + "givenUnknownDelivery_whenGetAttempts_then404NotEmptyList")),
+          Map.entry(
+              "get /v1/deliveries/{deliveryId}/cycles 400",
+              List.of(
+                  READ
+                      + "givenInvalidLimitOrCursor_whenListingAttemptsOrCycles_then400ProblemDetail")),
+          Map.entry(
+              "get /v1/deliveries/{deliveryId}/cycles 404",
+              List.of(
+                  READ
+                      + "givenForeignApiKey_whenReadingEveryDeliveryAndEventRoute_then404ProblemDetail",
+                  READ + "givenUnknownDelivery_whenGetAttempts_then404NotEmptyList")),
+          Map.entry(
+              OpenApiContract.UNMATCHED + " 400",
+              List.of(
+                  SECURITY + "givenDoubleSlashPath_whenRequestWithKey_thenRejected400",
+                  SECURITY + "givenDotSegmentPath_whenRequestWithKey_thenRejected400",
+                  SECURITY + "givenOtherNonCanonicalTarget_whenRequestWithKey_thenRejected400",
+                  SECURITY + "givenEncodedSlashNulOrMalformedEscape_whenRequest_thenReturns400")),
+          Map.entry(
+              OpenApiContract.UNMATCHED + " 401",
+              List.of(
+                  SECURITY + "givenUnknownOrMixedCasePath_whenRequestWithoutKey_thenReturns401",
+                  SECURITY + "givenApiPath_whenHeadWithoutKey_thenReturns401WithChallenge",
+                  SECURITY + "givenApiPath_whenOptionsWithoutKey_thenReturns401WithChallenge",
+                  MANAGEMENT + "givenPublicPort_whenRequestingAnyActuatorPath_thenNeverServed")),
+          Map.entry(
+              OpenApiContract.UNMATCHED + " 404",
+              List.of(
+                  SECURITY + "givenUnknownPath_whenRequestWithKey_thenReturns404ProblemDetail",
+                  SECURITY + "givenMixedCasePath_whenRequestWithKey_thenReturns404",
+                  MANAGEMENT + "givenPublicPort_whenRequestingAnyActuatorPath_thenNeverServed")),
+          Map.entry(
+              OpenApiContract.UNMATCHED + " 405",
+              List.of(
+                  SECURITY + "givenWrongMethod_whenRequestWithKey_thenReturns405ProblemDetail",
+                  SECURITY + "givenTraceMethod_whenRequest_thenReturns405")));
+
+  /**
+   * Documented statuses no test can produce, each with the reason. Empty today: every documented
+   * status is produced by a real request. The set is checked against the document so it cannot
+   * outlive a status.
+   */
+  private static final Map<String, String> UNPROVABLE = Map.of();
+
+  /** The test that reproduces each problem component's example over HTTP. */
+  private static final Map<String, String> EXAMPLE_PROOFS =
+      Map.ofEntries(
+          Map.entry("BadRequest", examples()),
+          Map.entry("Unauthorized", examples()),
+          Map.entry("NotFound", examples()),
+          Map.entry("MethodNotAllowed", examples()),
+          Map.entry("Conflict", examples()),
+          Map.entry("PayloadTooLarge", examples()),
+          Map.entry("UnsupportedMediaType", examples()),
+          Map.entry("RateLimited", examples()),
+          Map.entry("PathRejected", examples()),
+          Map.entry(
+              "InternalError",
+              FAULT
+                  + "givenUnexpectedDatabaseFault_whenCallingEveryOperation_then500GenericProblemDocumented"),
+          Map.entry(
+              "ServiceUnavailable",
+              POOL
+                  + "givenPoolExhaustedDuringAuthentication_whenRequest_then503WithRetryAfterProblem"),
+          Map.entry(
+              "SigningUnavailable",
+              SIGNING
+                  + "givenNoSigningKey_whenCreatingEndpoint_then503SigningUnavailableAndNothingWritten"));
+
+  /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
+  private static final Map<String, List<String>> WEBHOOK_PROOFS =
+      Map.of(
+          "2XX",
+          List.of(
+              TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch",
+              E2E
+                  + "givenSubscribedTlsReceiver_whenEventIngestedOverHttp_thenDeliveredAndSignatureVerifiedIndependently"),
+          "408",
+          List.of(TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch"),
+          "429",
+          List.of(
+              TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch",
+              TRANSPORT
+                  + "givenRetryAfterLongMaxOn429_whenSend_thenStatus429AndRetryAtClampedTo24Hours",
+              SCHEDULER + "givenRetryAfterAboveMaxRetryAfter_whenComputing_thenClampedToOneHour"),
+          "5XX",
+          List.of(
+              TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch",
+              E2E
+                  + "givenReceiverReturning503Once_whenEventIngested_thenRetryScheduledWithHttp5xxThenDelivered"),
+          "default",
+          List.of(
+              TRANSPORT + "givenHttpStatus_whenSend_thenOutcomeAndErrorCodeMatch",
+              TRANSPORT + "givenRedirectResponse_whenSend_thenNotFollowed"));
+
+  private static String examples() {
+    return STATUS
+        + "givenProblemComponentExamples_whenReproducedOverHttp_thenBodiesMatchDocumentedExamples";
+  }
+
+  @Test
+  void
+      givenEveryDocumentedNon2xxStatus_whenLookingUpProofMap_thenANamedExistingTestMethodProvesIt() {
+    // Given
+    Map<String, List<String>> documented = documentedErrorStatuses();
+
+    // When
+    List<String> unproven =
+        documented.keySet().stream()
+            .filter(key -> proofsOf(key).isEmpty() && !UNPROVABLE.containsKey(key))
+            .sorted()
+            .toList();
+    List<String> stale =
+        PROOFS.keySet().stream().filter(key -> !documented.containsKey(key)).sorted().toList();
+
+    // Then: every documented error status has a proof, and no proof names an undocumented one
+    assertThat(documented).hasSizeGreaterThan(100);
+    assertThat(unproven).as("documented statuses without a proving test").isEmpty();
+    assertThat(stale).as("proofs of statuses the document no longer lists").isEmpty();
+  }
+
+  @Test
+  void
+      givenProofMapEntries_whenResolvingByReflection_thenEveryReferencedTestClassAndMethodExists() {
+    // Given: every reference of every map
+    Set<String> references = new TreeSet<>(EVERY_OPERATION_PROOFS.values());
+    references.add(UUID_ROUTE_PROOF);
+    PROOFS.values().forEach(references::addAll);
+    references.addAll(EXAMPLE_PROOFS.values());
+    Set<String> webhookReferences = new TreeSet<>();
+    WEBHOOK_PROOFS.values().forEach(webhookReferences::addAll);
+
+    // When / Then: each names a test method; API proofs run against the application on a port
+    for (String reference : references) {
+      Class<?> type = testMethodClass(reference);
+      SpringBootTest boot = AnnotatedElementUtils.findMergedAnnotation(type, SpringBootTest.class);
+      assertThat(boot).as("%s is a Spring Boot test", reference).isNotNull();
+      assertThat(boot.webEnvironment())
+          .as("%s runs the application on a real port", reference)
+          .isEqualTo(SpringBootTest.WebEnvironment.RANDOM_PORT);
+    }
+    webhookReferences.forEach(this::testMethodClass);
+    assertThat(references).hasSizeGreaterThan(50);
+  }
+
+  @Test
+  void
+      givenUnprovableSet_whenCheckingAgainstDocument_thenEveryEntryIsADocumentedStatusWithReason() {
+    // Given
+    Map<String, List<String>> documented = documentedErrorStatuses();
+
+    // When / Then: an unprovable entry is a documented status with a reason and no proof
+    UNPROVABLE.forEach((key, reason) -> {
+      assertThat(documented).as(key).containsKey(key);
+      assertThat(reason).as(key).isNotBlank();
+      assertThat(proofsOf(key)).as("%s is proven, so it is not unprovable", key).isEmpty();
+    });
+    assertThat(documented.keySet()).containsAll(UNPROVABLE.keySet());
+  }
+
+  @Test
+  void givenEveryOperation_whenInspectingResponses_then401And413And429AreDocumented() {
+    // Given
+    List<Operation> operations = OpenApiContract.operations();
+
+    // When / Then: the statuses of admission, body cap, unexpected faults and the database
+    for (Operation operation : operations) {
+      Map<?, ?> responses = at(operation.definition(), "responses");
+      assertThat(ref(responses, "401")).as("%s", operation).isEqualTo(RESPONSES + "Unauthorized");
+      assertThat(ref(responses, "413"))
+          .as("%s", operation)
+          .isEqualTo(RESPONSES + "PayloadTooLarge");
+      assertThat(ref(responses, "429")).as("%s", operation).isEqualTo(RESPONSES + "RateLimited");
+      assertThat(ref(responses, "500")).as("%s", operation).isEqualTo(RESPONSES + "InternalError");
+      assertThat(ref(responses, "503"))
+          .as("%s", operation)
+          .isIn(SERVICE_UNAVAILABLE_REF, SIGNING_UNAVAILABLE_REF);
+    }
+    // Then: the two 503 meanings are distinct components with distinct examples
+    assertThat(OpenApiContract.problemExample("ServiceUnavailable").get("detail"))
+        .isNotEqualTo(OpenApiContract.problemExample("SigningUnavailable").get("detail"));
+    assertThat(operations).hasSize(19);
+  }
+
+  @Test
+  void givenEveryOperationWithUuidPathParameter_whenInspectingResponses_then400IsDocumented() {
+    // Given
+    List<Operation> idRoutes =
+        OpenApiContract.operations().stream().filter(Operation::hasUuidPathParameter).toList();
+
+    // When / Then
+    for (Operation operation : idRoutes) {
+      Map<?, ?> responses = at(operation.definition(), "responses");
+      assertThat(ref(responses, "400")).as("%s", operation).isEqualTo(RESPONSES + "BadRequest");
+      assertThat(at(responses, "400").get("description").toString())
+          .as("%s", operation)
+          .containsPattern("(endpointId|deliveryId|eventId)");
+    }
+    assertThat(idRoutes).hasSize(15);
+  }
+
+  @Test
+  void
+      givenProblemResponseComponents_whenInspectingExamples_thenStatusMatchesEveryReferencingResponseCode() {
+    // Given: every response component with a problem body, and every reference to one
+    Map<?, ?> components = at(spec, "components", "responses");
+    Map<String, Set<String>> referencedWith = new TreeMap<>();
+    for (Map.Entry<String, String> reference : responseReferences()) {
+      referencedWith
+          .computeIfAbsent(reference.getValue(), name -> new TreeSet<>())
+          .add(reference.getKey());
+    }
+
+    // When / Then: each has a five-member example whose status every reference uses
+    components.forEach((name, value) -> {
+      Map<?, ?> problem = at(value, "content", "application/problem+json");
+      Map<?, ?> example = at(problem, "example");
+      assertThat(names(example))
+          .as("%s example", name)
+          .containsExactlyInAnyOrder("type", "title", "status", "detail", "timestamp");
+      assertThat(example.get("type")).as("%s", name).isEqualTo("about:blank");
+      assertThat(Instant.parse(example.get("timestamp").toString())).as("%s", name).isNotNull();
+      assertThat(referencedWith.get(name.toString())).as("references of %s", name).isNotEmpty();
+      assertThat(referencedWith.get(name.toString()))
+          .as("%s is referenced only with its example's status", name)
+          .containsOnly(example.get("status").toString());
+      assertThat(EXAMPLE_PROOFS)
+          .as("%s example is reproduced by a test", name)
+          .containsKey(name.toString());
+    });
+    assertThat(EXAMPLE_PROOFS.keySet()).containsExactlyInAnyOrderElementsOf(names(components));
+  }
+
+  @Test
+  void givenSigningSecretExamples_whenDecoded_thenThirtyTwoBytesStandardBase64() {
+    // Given: every signingSecret property of the document
+    List<Object> examples = new ArrayList<>();
+    collect(spec, "signingSecret", examples);
+
+    // When / Then: whsec_ and the padded standard base64 of 32 bytes (D-09)
+    assertThat(examples).hasSize(2);
+    for (Object value : examples) {
+      String example = at(value).get("example").toString();
+      assertThat(example).startsWith("whsec_").hasSize(50);
+      assertThat(example.substring(6)).matches("[A-Za-z0-9+/]{43}=");
+      assertThat(Base64.getDecoder().decode(example.substring(6))).hasSize(32);
+    }
+  }
+
+  @Test
+  void givenUrlAndIdempotencyKeyConstraints_whenComparingWithBoundaryValidation_thenEqual()
+      throws Exception {
+    // Given
+    var schemas = at(spec, "components", "schemas");
+    List<Map<?, ?>> urls =
+        List.of(
+            at(schemas, "CreateEndpointRequest", "properties", "url"),
+            at(schemas, "UpdateEndpointRequest", "properties", "url"),
+            at(schemas, "WebhookEndpoint", "properties", "url"),
+            at(schemas, "CreatedEndpointResult", "properties", "url"),
+            at(schemas, "RotateSecretResult", "properties", "url"),
+            at(schemas, "Delivery", "properties", "destinationUrl"));
+    List<Map<?, ?>> keys =
+        List.of(
+            header(operation("post", "/v1/events"), "Idempotency-Key"),
+            header(operation("post", "/v1/deliveries/{deliveryId}/replay"), "Idempotency-Key"));
+
+    // When
+    int sizeLimit =
+        EndpointCreateRequest.class.getDeclaredField("url").getAnnotation(Size.class).max();
+
+    // Then: the URL limit is the canonical byte limit, and the request descriptions say bytes
+    assertThat(sizeLimit).isEqualTo(EndpointUrls.MAX_URL_BYTES);
+    for (Map<?, ?> url : urls) {
+      assertThat(url.get("maxLength")).isEqualTo(EndpointUrls.MAX_URL_BYTES);
+    }
+    for (int index = 0; index < 2; index++) {
+      assertThat(urls.get(index).get("description").toString())
+          .contains(EndpointUrls.MAX_URL_BYTES + " UTF-8 bytes in canonical form");
+    }
+    // Then: both Idempotency-Key headers state the boundary's length and alphabet
+    for (Map<?, ?> key : keys) {
+      Map<?, ?> schema = at(key, "schema");
+      assertThat(schema.get("minLength")).isEqualTo(1);
+      assertThat(schema.get("maxLength")).isEqualTo(IdempotencyKeys.MAX_LENGTH);
+      assertThat(schema.get("pattern")).isEqualTo("^" + IdempotencyKeys.CHARACTERS + "$");
+    }
+    assertThat(keys.getFirst().get("required")).isEqualTo(false);
+    assertThat(keys.getLast().get("required")).isEqualTo(true);
+  }
+
+  @Test
+  void givenReplayResponseSchema_whenComparingWithDto_thenPropertiesAndRequiredMatch() {
+    // Given
+    Map<?, ?> schema = at(spec, "components", "schemas", "ReplayResponse");
+    List<String> components =
+        Arrays.stream(ReplayResponse.class.getRecordComponents())
+            .map(RecordComponent::getName)
+            .toList();
+    var responses =
+        at(operation("post", "/v1/deliveries/{deliveryId}/replay").definition(), "responses");
+
+    // When
+    List<String> properties = names(at(schema, "properties"));
+
+    // Then: every component is documented and required (none is ever omitted), cycleNumber
+    // included (D-12); 202 and 200 share the schema and differ in replayed
+    assertThat(properties).containsExactlyInAnyOrderElementsOf(components);
+    assertThat((List<?>) schema.get("required"))
+        .map(Object::toString)
+        .containsExactlyInAnyOrderElementsOf(components);
+    assertThat(properties).contains("cycleNumber").doesNotContain("newCycleNumber");
+    assertThat(at(responses, "202").get("description").toString()).contains("replayed true");
+    assertThat(at(responses, "200").get("description").toString()).contains("replayed false");
+    assertThat(at(responses, "409").get("description").toString())
+        .contains("not DEAD_LETTERED", "disabled", "different reason");
+    assertThat(at(responses, "429").get("description").toString()).contains("replay quota");
+    assertThat(at(responses, "400").get("description").toString()).contains("160 characters");
+  }
+
+  @Test
+  void givenWebhooksObject_whenComparingHeaderNames_thenMatchesDeliveryWorkerHeaderConstants() {
+    // Given
+    Map<?, ?> delivered = at(spec, "webhooks", "eventDelivered", "post");
+
+    // When
+    List<Map<?, ?>> headers =
+        ((List<?>) delivered.get("parameters"))
+            .stream()
+                .map(this::object)
+                .filter(parameter -> "header".equals(parameter.get("in")))
+                .toList();
+
+    // Then: exactly the signing headers the worker sends, each required
+    assertThat(headers.stream().map(header -> header.get("name").toString()).toList())
+        .containsExactlyElementsOf(WebhookHeaders.ALL);
+    headers.forEach(header -> assertThat(header.get("required")).isEqualTo(true));
+    assertThat(at(headers.getFirst(), "schema").get("format")).isEqualTo("uuid");
+    assertThat(delivered.get("description").toString())
+        .contains("docs/receiving-webhooks.md", "300 seconds");
+    // Then: the receiver-response semantics are documented and proven on the transport
+    assertThat(names(at(delivered, "responses")))
+        .containsExactlyInAnyOrderElementsOf(WEBHOOK_PROOFS.keySet());
+  }
+
+  @Test
+  void givenWebhooksBodySchema_whenComparingProperties_thenMatchesFanoutEnvelopeKeys() {
+    // Given: a body encoded exactly as fan-out encodes it
+    byte[] body =
+        FanoutBodyCodec.encode(
+            JsonMapper.builder().build(),
+            UUID.randomUUID(),
+            "order.created",
+            Instant.parse("2026-12-03T10:15:30Z"),
+            "{\"amount\": 10.00}");
+    Map<?, ?> schema =
+        resolve(
+            at(
+                spec,
+                "webhooks",
+                "eventDelivered",
+                "post",
+                "requestBody",
+                "content",
+                "application/json",
+                "schema"));
+
+    // When
+    Set<String> keys = Set.copyOf(JsonMapper.builder().build().readTree(body).propertyNames());
+
+    // Then
+    assertThat(names(at(schema, "properties"))).containsExactlyInAnyOrderElementsOf(keys);
+    assertThat((List<?>) schema.get("required"))
+        .map(Object::toString)
+        .containsExactlyInAnyOrderElementsOf(keys);
+    assertThat(schema.get("additionalProperties")).isEqualTo(false);
+  }
+
+  @Test
+  void givenEveryResponseObject_whenInspected_thenHoldsOnlyResponseObjectFields() {
+    // Given: response objects of operations, webhooks, unmatched requests and components; a
+    // YAML flow mapping cut at an unquoted comma would add stray keys here
+    List<Map<?, ?>> responses = new ArrayList<>();
+    OpenApiContract.operations()
+        .forEach(operation ->
+            at(operation.definition(), "responses")
+                .values()
+                .forEach(value -> responses.add(object(value))));
+    at(spec, "webhooks", "eventDelivered", "post", "responses")
+        .values()
+        .forEach(value -> responses.add(object(value)));
+    at(spec, OpenApiContract.UNMATCHED, "responses")
+        .values()
+        .forEach(value -> responses.add(object(value)));
+    at(spec, "components", "responses").values().forEach(value -> responses.add(object(value)));
+
+    // When / Then
+    for (Map<?, ?> response : responses) {
+      assertThat(names(response))
+          .as("%s", response)
+          .allMatch(
+              Set.of("$ref", "summary", "description", "headers", "content", "links")::contains);
+      assertThat(resolve(response).get("description"))
+          .as("%s", response)
+          .isInstanceOf(String.class);
+    }
+  }
+
+  @Test
+  void givenEveryOperation_whenInspectingParameters_thenRequestIdParameterAccepted() {
+    // Given
+    List<Operation> operations = OpenApiContract.operations();
+
+    // When / Then
+    for (Operation operation : operations) {
+      List<Object> parameters = List.copyOf((List<?>) operation.definition().get("parameters"));
+      assertThat(parameters)
+          .as("%s", operation)
+          .contains(Map.of("$ref", "#/components/parameters/RequestId"));
+    }
+    assertThat(at(spec, "info").get("version")).isEqualTo("0.2.0");
+  }
+
+  // ==================== PROOF MAP HELPERS ====================
+
+  private static final String RESPONSES = "#/components/responses/";
+
+  /** Every documented non-2xx status: proof-map key to the documented response keys. */
+  private Map<String, List<String>> documentedErrorStatuses() {
+    Map<String, List<String>> keys = new TreeMap<>();
+    for (Operation operation : OpenApiContract.operations()) {
+      for (String status : operation.statuses()) {
+        if (!status.startsWith("2")) keys.put(operation.key(status), List.of(status));
+      }
+    }
+    for (Object status : at(spec, OpenApiContract.UNMATCHED, "responses").keySet()) {
+      keys.put(OpenApiContract.UNMATCHED + " " + status, List.of(status.toString()));
+    }
+    return keys;
+  }
+
+  /** The proofs of a key: the every-operation, UUID-route and operation-specific ones. */
+  private List<String> proofsOf(String key) {
+    List<String> proofs = new ArrayList<>(PROOFS.getOrDefault(key, List.of()));
+    String status = key.substring(key.lastIndexOf(' ') + 1);
+    String operationKey = key.substring(0, key.lastIndexOf(' '));
+    for (Operation operation : OpenApiContract.operations()) {
+      if (!(operation.method() + " " + operation.pathTemplate()).equals(operationKey)) continue;
+      if (EVERY_OPERATION_PROOFS.containsKey(status))
+        proofs.add(EVERY_OPERATION_PROOFS.get(status));
+      if ("400".equals(status) && operation.hasUuidPathParameter()) proofs.add(UUID_ROUTE_PROOF);
+    }
+    return proofs;
+  }
+
+  /** Loads the class of {@code Class#method} and asserts the method is a JUnit test. */
+  private Class<?> testMethodClass(String reference) {
+    String[] parts = reference.split("#");
+    assertThat(parts).as(reference).hasSize(2);
+    Class<?> type;
+    try {
+      type = Class.forName(parts[0]);
+    } catch (ClassNotFoundException missing) {
+      throw new AssertionError("Proof class does not exist: " + reference, missing);
+    }
+    assertThat(
+            Arrays.stream(type.getDeclaredMethods())
+                .filter(method -> method.getName().equals(parts[1]))
+                .anyMatch(method ->
+                    method.isAnnotationPresent(Test.class)
+                        || method.isAnnotationPresent(ParameterizedTest.class)))
+        .as("%s is a test method", reference)
+        .isTrue();
+    return type;
+  }
+
+  /** Every {@code (status, component)} of a response reference to {@code components.responses}. */
+  private List<Map.Entry<String, String>> responseReferences() {
+    List<Map.Entry<String, String>> references = new ArrayList<>();
+    List<Map<?, ?>> responseMaps = new ArrayList<>();
+    OpenApiContract.operations()
+        .forEach(operation -> responseMaps.add(at(operation.definition(), "responses")));
+    responseMaps.add(at(spec, OpenApiContract.UNMATCHED, "responses"));
+    for (Map<?, ?> responses : responseMaps) {
+      responses.forEach((code, value) -> {
+        Object reference = object(value).get("$ref");
+        if (reference != null && reference.toString().startsWith(RESPONSES)) {
+          references.add(
+              Map.entry(code.toString(), reference.toString().substring(RESPONSES.length())));
+        }
+      });
+    }
+    return references;
+  }
+
+  private static String ref(Map<?, ?> responses, String status) {
+    Object response = responses.get(status);
+    return response instanceof Map<?, ?> map && map.get("$ref") != null
+        ? map.get("$ref").toString()
+        : null;
+  }
+
+  private static Operation operation(String method, String path) {
+    return OpenApiContract.operations().stream()
+        .filter(
+            operation -> operation.method().equals(method) && operation.pathTemplate().equals(path))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  private static Map<?, ?> header(Operation operation, String name) {
+    return operation.parameters().stream()
+        .filter(
+            parameter -> "header".equals(parameter.get("in")) && name.equals(parameter.get("name")))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  /** Every value of a {@code property} key anywhere in the document. */
+  private void collect(Object node, String property, List<Object> found) {
+    if (node instanceof Map<?, ?> map) {
+      map.forEach((key, value) -> {
+        if (property.equals(key)) found.add(value);
+        collect(value, property, found);
+      });
+    } else if (node instanceof List<?> list) {
+      list.forEach(item -> collect(item, property, found));
+    }
   }
 
   @Test
