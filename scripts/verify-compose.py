@@ -134,7 +134,6 @@ def main():
             assert 'rabbit' not in aggregate['components'], aggregate
             print('Compose management port: readiness reachable as backend:9090 on the Compose network;'
                   ' readiness components ' + ', '.join(sorted(readiness['components'])) + '; no rabbit component.', flush=True)
-            apply_and_assert_queue_policies(run)
             sql = f"""
 INSERT INTO projects(id,organization_id,name,environment)
 VALUES ('{project_b}','11111111-1111-4111-8111-111111111111','Verification B','development');
@@ -154,6 +153,11 @@ VALUES ('{uuid.uuid4()}','{project_b}','Verification B','verifybb','{hashlib.sha
             assert status == 202
             # Every response carries a request ID (R6.2); without a client value it is a UUID.
             assert uuid.UUID(headers['X-Request-Id']).version == 4, headers['X-Request-Id']
+            # The queues exist once the backend has opened its first broker connection (Spring AMQP
+            # declares them then). Without fan-out nothing connects at startup (no health response
+            # consults RabbitMQ, ADR-022), so the policies are checked after the first event, which
+            # the outbox publisher sends within its 1 s poll interval.
+            apply_and_assert_queue_policies(run)
             if args.fanout:
                 # The Compose stack has no webhook receiver, so this smoke stops at a committed
                 # PENDING delivery. Executed delivery is proven by the backend's
