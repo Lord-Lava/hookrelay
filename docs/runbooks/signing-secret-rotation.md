@@ -49,8 +49,12 @@ SELECT action, created_at FROM endpoint_audit_events WHERE project_id = '2222222
    SELECT d.id AS delivery_id, d.event_id, d.terminal_at FROM deliveries d WHERE d.project_id = '22222222-2222-4222-8222-222222222222' AND d.endpoint_id = '33333333-3333-4333-8333-333333333333' AND d.status = 'DEAD_LETTERED' AND d.last_error_code = 'HTTP_4XX' AND EXISTS (SELECT 1 FROM delivery_attempts a WHERE a.project_id = d.project_id AND a.delivery_id = d.id AND a.cycle_number = d.cycle_number AND a.http_status IN (401, 403) AND COALESCE(a.completed_at, a.started_at) >= (SELECT max(r.created_at) FROM endpoint_audit_events r WHERE r.project_id = d.project_id AND r.endpoint_id = d.endpoint_id AND r.action = 'SECRET_ROTATED')) ORDER BY d.terminal_at, d.id LIMIT 100;
    ```
 
-   If the receiver switched to the new secret before the rotation, it rejected deliveries signed
-   with the old one too; move the time bound back to when it switched. The owning project replays
+   If the endpoint rotated more than once during the incident before affected deliveries were
+   replayed (for example, rotating again in Rollback) or the receiver switched to the new secret
+   before the rotation, `max(r.created_at)` only covers the latest rotation: replace the
+   `(SELECT max(r.created_at) ...)` subquery with the earlier literal timestamp from the Diagnosis
+   `endpoint_audit_events` query (`r.created_at` of the first affected `SECRET_ROTATED` row, or
+   when the receiver switched). The owning project replays
    each delivery with its own key: `POST /v1/deliveries/{deliveryId}/replay` with an
    `Idempotency-Key` (README, "`POST /v1/deliveries/{deliveryId}/replay`", ADR-020). A replay
    starts a new audited cycle signed with the current secret; at most 10 replay requests per

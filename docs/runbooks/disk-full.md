@@ -42,15 +42,19 @@ SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED';
    (`docker image prune`), rotated logs. Never delete files inside the PostgreSQL data directory.
 2. Before retention is enabled on any instance with customer data, take a backup: retention
    deletes irreversibly, and application.yml and the README ("Data retention and broker bounds")
-   require a backup before the job runs on customer data (the backup tooling is R8.5). The dump
-   is written to the shell's current directory, so run it from a disk that is not full, in a
-   directory only the operator can access, and keep the file off the database volume; it holds
-   customer data and signing-secret ciphertexts, so create it with a restrictive `umask` (`077`, mode
-   `0600`) and store it with the access controls of the database. Check that it is readable:
+   require a backup before the job runs on customer data (the backup tooling is R8.5). Keep your
+   shell in the repository root so `docker compose` finds `docker-compose.yml`, and write to a new
+   timestamped file inside an operator-only directory (`0700`) on a disk that is not full (off
+   the database volume). Because the dump holds customer data and signing-secret ciphertexts, keep
+   it mode `0600` (`umask 077`), never truncate a prior backup (`set -C`), and proceed only after
+   both `pg_dump` succeeds (`&&`) and `pg_restore` reads the full archive stream without error (when
+   verifying schema and data end to end, restore into a scratch database; R8.5 automates this):
 
    ```shell
-   (umask 077 && docker compose exec -T postgres pg_dump -U hookrelay -d hookrelay -Fc > hookrelay-before-retention.dump)
-   docker compose exec -T postgres pg_restore --list < hookrelay-before-retention.dump
+   install -d -m 0700 /var/backups/hookrelay
+   BACKUP_FILE="/var/backups/hookrelay/hookrelay-before-retention-$(date -u +%Y%m%dT%H%M%SZ).dump"
+   (umask 077 && set -C && docker compose exec -T postgres pg_dump -U hookrelay -d hookrelay -Fc > "$BACKUP_FILE") &&
+     docker compose exec -T postgres pg_restore -f /dev/null < "$BACKUP_FILE"
    ```
 
 3. Retention not running (`RETENTION_ENABLED`), and the backup of action 2 exists: set
