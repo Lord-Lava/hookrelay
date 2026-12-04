@@ -151,6 +151,20 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
         # and the top level is exactly the secrets block of the beta Compose file
         self.assertEqual(compose_secret_names(), sorted(path.name for path in self.target.iterdir()))
 
+    def test_givenRetiredVersionOfEveryAllowedShape_whenRendered_thenKeyringFileNamedAsWritten(self):
+        for version in ('v1', 'V2', 'Prod-2026', 'v0_legacy', '1', 'a' + 'b' * 31):
+            with self.subTest(version=version):
+                # Given
+                values = store_values(**{f'{KEYRING}.v1': None, f'{KEYRING}.{version}': key()})
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then: the configuration tree binds each of these names as written
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([version], [path.name for path in (self.target / KEYRING).iterdir()])
+                self.assertEqual(values[f'{KEYRING}.{version}'], (self.target / KEYRING / version).read_text())
+
     def test_givenValuesWithTrailingNewline_whenRendered_thenFilesHoldTheValueOnly(self):
         # Given: as `openssl rand -base64 32 > file` writes it
         values = store_values()
@@ -277,6 +291,11 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
              'must be standard base64 of 32 bytes'),
             ('retired key not 32 bytes', {f'{KEYRING}.v1': 'bm90LWEta2V5'}, 'must be standard base64 of 32 bytes'),
             ('retired version with a dot', {f'{KEYRING}.v1.old': key()}, 'the version must be'),
+            # SigningPropertiesBindingTest: a configuration tree binds the file -v1 as version v1
+            ('retired version starting with a dash', {f'{KEYRING}.-v1': key()}, 'start with a letter or digit'),
+            ('retired version starting with an underscore', {f'{KEYRING}._v1': key()},
+             'start with a letter or digit'),
+            ('retired version longer than 32', {f'{KEYRING}.{"v" * 33}': key()}, 'the version must be'),
             ('retired key equal to the current one',
              {'hookrelay.signing.encryption-key': current, f'{KEYRING}.v1': current}, 'is the current master key'),
             ('short password', {'spring.rabbitmq.password': 'local_only_change_me'}, 'must be 32 or more letters'),

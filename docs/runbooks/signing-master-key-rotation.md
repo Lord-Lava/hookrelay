@@ -92,6 +92,14 @@ operator's own project, subscribed to a test event type, on the staging receiver
    /opt/hookrelay/deploy/bin/deploy.sh
    ```
 
+   Run the three commands back to back. `render-secrets.sh` updates the mounted files in place,
+   while the running backend keeps `SIGNING_KEY_VERSION=v1` in its environment until `deploy.sh`
+   recreates it. If the backend restarts in that window (a crash, a Docker daemon restart, a
+   reboot), it finds the new key labelled `v1` next to the retired `v1` and refuses to start with
+   `Invalid or duplicate signing key version`; Docker's restart policy then keeps restarting it.
+   This is fail-safe: nothing was written with the wrong label. Resolve it by finishing this step
+   (the `sed` line if it has not run yet, then `deploy.sh`), not by the Rollback section.
+
    The script prints `rendered hookrelay.signing.decryption-keys/v1 (retired signing key v1)`;
    `deploy.sh` refuses a label that is also a retired version and recreates the backend, because
    its environment changed. Verify: readiness, then the first Diagnosis query still shows the `v1`

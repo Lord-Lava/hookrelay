@@ -168,13 +168,17 @@ the same test class now also proves the deployment form and the variable form.
 
 3. Configuration-tree files, the beta deployment's form: `/run/secrets/hookrelay.signing.decryption-keys/<version>`
    (one file per retired version in one mounted directory) or a flat file
-   `hookrelay.signing.decryption-keys.<version>`; the version is the file name as written.
+   `hookrelay.signing.decryption-keys.<version>`; the version is the file name as written, except
+   that a leading dash is dropped (`-v1` binds as `v1`), so the deployment scripts require a letter
+   or digit first.
 4. Relaxed environment variables, `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`, for local use only:
    the map key is derived from the variable name, lower-cased, with every underscore read as a
    level separator, so only versions of lower-case letters and digits can be injected this way
    (`..._V0_LEGACY` binds `v0.legacy`, which the service refuses). A relaxed variable outranks a
    configuration-tree file for the same property, and a file outranks `application.yml` and its
-   placeholder variables (`SIGNING_ENCRYPTION_KEY`, `SIGNING_KEY_VERSION`).
+   placeholder variables (`SIGNING_ENCRYPTION_KEY`, `SIGNING_KEY_VERSION`). Rule
+   `secret-in-environment` of `scripts/verify-compose-prod.py` therefore refuses every
+   `HOOKRELAY_SIGNING_*` variable in `deploy/compose.prod.yml` and in the running backend.
 
 **Re-encryption job.** `SigningSecretReencryptionService.reencryptPending(batchSize)` (1 to 500,
 default 100) migrates every nondeleted row that has a nonce and is not in the current format under
@@ -3452,8 +3456,13 @@ Spring binding), and whether a KMS holds the key. The beta runs on one host with
    `file` provider is the hand-off point for a vendor secret manager.
 3. *Binding contract.* `SigningPropertiesBindingTest` proves the configuration-tree names, the key
    ring directory, the environment-variable spelling `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`
-   with its limit (lower-case letters and digits only) and the precedence (relaxed environment
-   variable, then configuration-tree file, then `application.yml` with its placeholder variables).
+   with its limit (lower-case letters and digits only), the one change a file name undergoes (a
+   leading dash is dropped) and the precedence (relaxed environment variable, then
+   configuration-tree file, then `application.yml` with its placeholder variables). Because a
+   relaxed variable outranks the rendered file, rule `secret-in-environment` of
+   `scripts/verify-compose-prod.py` refuses every `HOOKRELAY_SIGNING_*` variable (and every
+   secret-like name) in `deploy/compose.prod.yml` and, in the `--live` smoke, in the running
+   backend; the signing group is set by the files and the `SIGNING_*` placeholder variables only.
 4. *Rotation and compromise* are runbooks, drilled once in this step (local Compose stack and beta
    topology) and again in R9.2.
 5. *KMS deferred.* Envelope encryption with a KMS is deferred to paid production. The beta accepts
@@ -3481,6 +3490,19 @@ accepted because:
 - a rotation procedure exists, needs no downtime beyond a few seconds per backend restart, and was
   drilled (R8.4; again in R9.2);
 - the beta carries invited customers only, no payment data, and no contractual availability.
+
+**Also accepted, pending maintainer acknowledgement: the plaintext master key persists on the OS
+disk.** The rendered files, the master key among them, live in `/etc/hookrelay/secrets` on the OS
+disk (R8.3, R8.3a), so they persist in every snapshot or image of that disk. This deviates from
+step R8.4 D.2, which recommends a tmpfs-backed target. The disk keeps the unattended restart after
+a reboot or VM start that R8.3 and R8.3a rely on. The tmpfs alternative needs no code change:
+render into a tmpfs (`--target /run/hookrelay/secrets`, with the same `HOOKRELAY_SECRETS_DIR`)
+before every start, and keep the encrypted store off the disk that holds the host identity
+([secrets.md](secrets.md#the-secret-store-sops-with-age-private-beta), "Where the files live").
+Until the maintainer chooses, OS-disk snapshots and images of the beta VM are secret material. The
+file modes (0444 files in a root-owned 0700 directory, instead of D.2's `chown 10001` and 0400)
+follow from how Compose mounts file secrets; [secrets.md](secrets.md#injection-contract-private-beta)
+explains them.
 
 **Residual risk.** Whoever controls the host (root, the `docker` group, a container escape)
 obtains the master key and the database together, can decrypt every endpoint signing secret and
@@ -3513,8 +3535,9 @@ a host compromise or a suspected one.
   rotation.
 
 **Alternatives rejected.** Environment-variable injection (exposure through `docker inspect` and
-process listings; rule `secret-in-environment` of `scripts/verify-compose-prod.py` now forbids
-it). HashiCorp Vault or a cloud secret manager for the beta (new infrastructure to run and secure
+process listings; rule `secret-in-environment` of `scripts/verify-compose-prod.py` now refuses
+secret-like names and every relaxed `HOOKRELAY_SIGNING_*` binding in `deploy/compose.prod.yml`,
+and its `--live` smoke refuses them in the running backend). HashiCorp Vault or a cloud secret manager for the beta (new infrastructure to run and secure
 for one host; the render script keeps the path open). KMS envelope encryption now (a vendor SDK
 dependency, a network dependency in the signing path, and operating cost for one operator,
 D-13). Storing the age identity in CI so that CI could deploy (production decryption in a shared

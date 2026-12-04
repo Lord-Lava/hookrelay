@@ -275,6 +275,38 @@ class SigningPropertiesBindingTest {
     }
   }
 
+  /**
+   * A key-ring file name keeps its case, digits, dashes and underscores, but a leading dash is
+   * dropped: the file {@code -v1} binds as version {@code v1}, so its rows would no longer decrypt
+   * after a rotation, or the label would collide with the active one. deploy/bin/render-secrets.sh
+   * and deploy/bin/deploy.sh therefore require a letter or digit first (docs/secrets.md).
+   */
+  @ParameterizedTest(name = "file {0} -> version {1}")
+  @CsvSource({
+    "v1, v1",
+    "V2, V2",
+    "Prod-2026, Prod-2026",
+    "v0_legacy, v0_legacy",
+    "1, 1",
+    "-lead, lead",
+    "_lead, _lead"
+  })
+  void givenKeyringFileName_whenBoundFromConfigTree_thenOnlyALeadingDashIsDropped(
+      String fileName, String boundVersion, @TempDir Path secrets) throws IOException {
+    // Given
+    Path keyring = Files.createDirectory(secrets.resolve("hookrelay.signing.decryption-keys"));
+    write(keyring.resolve(fileName), RETIRED_KEY);
+
+    // When
+    try (ConfigurableApplicationContext context =
+        start(SigningPropertiesOnly.class, Map.of(), configTreeImport(secrets))) {
+
+      // Then
+      assertThat(context.getBean(SigningProperties.class).decryptionKeys())
+          .containsExactly(entry(boundVersion, RETIRED_KEY));
+    }
+  }
+
   @Test
   void givenEnvironmentVariableForDecryptionKey_whenEnvironmentLoads_thenKeyringContainsVersion() {
     // Given: the relaxed name of hookrelay.signing.decryption-keys.v1 (dots to underscores, the

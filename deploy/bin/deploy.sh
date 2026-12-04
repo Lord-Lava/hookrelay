@@ -120,8 +120,10 @@ check_environment_file() {
 	for name in SIGNING_REENCRYPT_ON_STARTUP SIGNING_VERIFY_ON_STARTUP; do
 		[[ $(setting "$name") =~ ^(true|false)?$ ]] || fail "$name must be true or false"
 	done
-	[[ $(setting SIGNING_KEY_VERSION) =~ ^[A-Za-z0-9_-]{1,32}$ ]] ||
-		fail "SIGNING_KEY_VERSION must be 1 to 32 of [A-Za-z0-9_-] (ADR-010)"
+	# ADR-010 allows [A-Za-z0-9_-]{1,32}; a letter or digit first as well, because the label becomes a
+	# key-ring file name at the next rotation and the binding drops a leading dash (docs/secrets.md).
+	[[ $(setting SIGNING_KEY_VERSION) =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]] ||
+		fail "SIGNING_KEY_VERSION must be 1 to 32 of [A-Za-z0-9_-] and start with a letter or digit (ADR-010)"
 	if [ "$(setting FANOUT_ENABLED)" = true ]; then
 		[ "$(setting FANOUT_ROLLOUT_REVIEWED)" = true ] || fail "FANOUT_ENABLED=true requires FANOUT_ROLLOUT_REVIEWED=true"
 		[[ $(setting FANOUT_ACCEPT_EVENTS_FROM) =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] ||
@@ -196,7 +198,8 @@ check_keyring() {
 	for path in "$keyring"/* "$keyring"/.[!.]*; do
 		[ -e "$path" ] || [ -L "$path" ] || continue
 		version=${path##*/}
-		[[ $version =~ ^[A-Za-z0-9_-]{1,32}$ ]] || fail "retired signing key $version: a version is 1 to 32 of [A-Za-z0-9_-]"
+		[[ $version =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]] ||
+			fail "retired signing key $version: a version is 1 to 32 of [A-Za-z0-9_-] and starts with a letter or digit"
 		if [ ! -f "$path" ] || [ -L "$path" ]; then fail "retired signing key $version is not a regular file"; fi
 		[ "$(owner_of "$path")" = 0 ] || fail "retired signing key $version must be owned by root"
 		[ "$(mode_of "$path")" = 444 ] || fail "retired signing key $version must have mode 0444 (it is $(mode_of "$path"))"

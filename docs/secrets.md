@@ -16,8 +16,9 @@ Rules that hold everywhere (AGENTS.md sections 7.4, 7.5 and 13):
   repository in CI.
 - Outside local development a secret is a **file**, never an environment variable: environment
   variables are visible in `docker inspect`, `/proc/<pid>/environ` and crash dumps.
-  `scripts/verify-compose-prod.py` (rule `secret-in-environment`) refuses a secret-like variable in
-  `deploy/compose.prod.yml`.
+  `scripts/verify-compose-prod.py` (rule `secret-in-environment`) refuses a secret-like variable
+  and every relaxed binding of `hookrelay.signing.*` (any `HOOKRELAY_SIGNING_*` name) in
+  `deploy/compose.prod.yml`, and its `--live` smoke refuses both in the running backend.
 - One script turns the secret store into files: `deploy/bin/render-secrets.sh`. It is the only
   extension point for another store (a vendor secret manager at paid production).
 
@@ -101,16 +102,19 @@ environment, and establishes:
 |---|---|
 | Files named `hookrelay.signing.encryption-key`, `hookrelay.signing.key-version` and `hookrelay.signing.decryption-keys.v1` in an imported configuration tree bind all three properties | `givenConfigTreeSecretFiles_whenEnvironmentLoads_thenSigningPropertiesBound` |
 | A directory `hookrelay.signing.decryption-keys/` binds each file as a retired version, the name as written (`v0_legacy` included); one trailing newline is removed (`openssl rand -base64 32 > file` is fine); the service decrypts a ciphertext of the retired key | `givenConfigTreeKeyringDirectory_whenServiceStarts_thenEveryFileIsARetiredVersion` |
+| A key-ring file name keeps its case, digits, dashes and underscores (`V2`, `Prod-2026`, `v0_legacy`, `1`, `_lead`), but a leading dash is dropped: the file `-lead` binds as version `lead`. `render-secrets.sh` and `deploy.sh` therefore require a version (and `SIGNING_KEY_VERSION`, which becomes a file name at the next rotation) to start with a letter or digit | `givenKeyringFileName_whenBoundFromConfigTree_thenOnlyALeadingDashIsDropped` |
 | The environment-variable spelling of a retired key is `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`: dots become underscores, the dash of `decryption-keys` is removed, upper case. `HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1` binds version `v1` | `givenEnvironmentVariableForDecryptionKey_whenEnvironmentLoads_thenKeyringContainsVersion` |
-| Limitation: a variable lower-cases the version and reads every underscore as a level separator. `HOOKRELAY_SIGNING_DECRYPTIONKEYS_V0_LEGACY` binds the key `v0.legacy`, not `v0_legacy`, and the service then refuses to start (`Invalid or duplicate signing key version`, no key in the message). Versions injected through variables must be lower-case letters and digits; files have no such limit | `givenUnderscoreVersionViaEnvironmentVariable_whenEnvironmentLoads_thenVersionNotBoundAsWritten`, `givenUnderscoreVersionViaEnvironmentVariable_whenServiceStarts_thenStartupFailsWithoutKeys` |
+| Limitation: a variable lower-cases the version and reads every underscore as a level separator. `HOOKRELAY_SIGNING_DECRYPTIONKEYS_V0_LEGACY` binds the key `v0.legacy`, not `v0_legacy`, and the service then refuses to start (`Invalid or duplicate signing key version`, no key in the message). Versions injected through variables must be lower-case letters and digits; files only lose a leading dash (row above) | `givenUnderscoreVersionViaEnvironmentVariable_whenEnvironmentLoads_thenVersionNotBoundAsWritten`, `givenUnderscoreVersionViaEnvironmentVariable_whenServiceStarts_thenStartupFailsWithoutKeys` |
 | Precedence: a relaxed environment variable (`HOOKRELAY_SIGNING_ENCRYPTIONKEY`, `HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1`) outranks a configuration-tree file for the same property; map entries from both sources are merged | `givenConfigTreeAndEnvironmentBothPresent_whenEnvironmentLoads_thenEnvironmentVariableWins` |
 | Precedence: a configuration-tree file outranks `application.yml`, and with it the placeholder variables `SIGNING_ENCRYPTION_KEY` and `SIGNING_KEY_VERSION` that only fill `application.yml`'s values | `givenConfigTreeFileAndApplicationYamlPlaceholderVariable_whenEnvironmentLoads_thenFileWins` |
 
 Both precedence tests run twice: with the import as a default property and declared in a
 profile-specific document, as `application-prod.yml` declares `optional:configtree:/run/secrets/`;
 the order is the same. Operational consequences: on the beta host no `HOOKRELAY_SIGNING_*`
-variable may exist (it would replace the rendered file without a trace), and `SIGNING_KEY_VERSION`
-works because no version file exists. The YAML-map and `SPRING_APPLICATION_JSON` forms of ADR-010
+variable may exist (it would replace the rendered file without a trace, or override
+`SIGNING_KEY_VERSION` and the `SIGNING_*_ON_STARTUP` switches), so rule `secret-in-environment`
+refuses every such name in `deploy/compose.prod.yml` and in the running backend of the `--live`
+smoke; and `SIGNING_KEY_VERSION` works because no version file exists. The YAML-map and `SPRING_APPLICATION_JSON` forms of ADR-010
 remain proven by the same class.
 
 ## The secret store: SOPS with age (private beta)
@@ -173,10 +177,10 @@ remain proven by the same class.
 
   The script checks everything before it writes: required names present, keys standard base64 of
   32 bytes, passwords of at least 32 letters or digits and the two database passwords different,
-  retired versions of `[A-Za-z0-9_-]{1,32}` and not equal to the current key, a backup SAS scoped to
-  one container with an expiry or policy, no unknown name, the source owned by root and closed to
-  others (the SOPS file not writable by others, the age identity not readable by them), and a
-  target outside any Git work tree. SOPS runs with an empty environment and home directory, so
+  retired versions of 1 to 32 of `[A-Za-z0-9_-]` starting with a letter or digit and not equal to
+  the current key, a backup SAS scoped to one container with an expiry or policy, no unknown name,
+  the source owned by root and closed to others (the SOPS file not writable by others, the age
+  identity not readable by them), and a target outside any Git work tree. SOPS runs with an empty environment and home directory, so
   only the given age identity decrypts and no token or cloud credential of the operator's shell is
   visible to it (advisory GHSA-jgf3-f6rg-8x3h). The target is then updated in place, each file
   replaced atomically, and the directories keep their identity, which Docker's bind mounts need.
@@ -187,7 +191,9 @@ remain proven by the same class.
   plaintext off the disk and its snapshots, at the price of rendering before the stack can start
   after every boot; it protects only if the encrypted store is not kept on the same disk as the
   host identity. Either way the files never go into a backup that outlives the retired-key escrow
-  (ADR-010).
+  (ADR-010). Keeping them on the OS disk deviates from step R8.4 D.2's tmpfs recommendation; ADR-025
+  records it as an accepted risk pending the maintainer's acknowledgement, and until then OS-disk
+  snapshots and images of the beta VM are secret material.
 - **The `file` provider** reads a plain directory with one file per store name (owned by the caller,
   no group or other permission bits). It serves the tests (`scripts/test_render_secrets.py`, the
   `--live` smoke) and is the hand-off point for a vendor CLI that writes such a directory into a

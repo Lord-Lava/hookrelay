@@ -17,7 +17,12 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         SPRING_DATASOURCE_PASSWORD, SPRING_RABBITMQ_PASSWORD, POSTGRES_PASSWORD,
                         RABBITMQ_DEFAULT_PASS, HOOKRELAY_DEV_API_KEY, SPRING_APPLICATION_JSON, or any
                         name with PASS, SECRET, TOKEN, KEY or CREDENTIAL that is not a *_FILE
-                        reference)
+                        reference) and no relaxed binding of hookrelay.signing.* (a name that starts
+                        with HOOKRELAY_SIGNING once upper-cased with dots and dashes read as
+                        underscores, such as HOOKRELAY_SIGNING_ENCRYPTIONKEY,
+                        HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1 or HOOKRELAY_SIGNING_KEYVERSION): it
+                        would outrank the rendered secret files (SigningPropertiesBindingTest); the
+                        signing group is set by those files and the SIGNING_* placeholders only
   secret-files          the backend's secrets are mounted under /run/secrets/ named after their
                         property: three files and the key-ring directory of retired signing keys;
                         PostgreSQL reads its passwords from mounted secret files
@@ -62,7 +67,8 @@ with its volumes:
   live-prod-profile           the backend log says the prod profile is active
   live-secrets-as-files       the backend's /run/secrets holds the three files and the key-ring
                               directory, rendered by deploy/bin/render-secrets.sh; no generated secret
-                              value appears in docker inspect of any container
+                              value appears in docker inspect of any container; the running backend's
+                              environment has no variable that rule secret-in-environment refuses
   live-least-privilege        the PostgreSQL application role is no superuser, owns the database
                               and ran the migrations; RabbitMQ has only the tag-less application user
                               with ^hookrelay\\. permissions
@@ -139,6 +145,11 @@ FORBIDDEN_ENVIRONMENT = frozenset({
 SECRET_NAME = re.compile(r'(PASS|SECRET|TOKEN|CREDENTIAL|(^|_)KEY($|_))')
 # Variables whose name matches SECRET_NAME but whose value is not secret.
 NOT_SECRET = frozenset({'SIGNING_KEY_VERSION'})
+# Relaxed binding of hookrelay.signing.* from the environment (HOOKRELAY_SIGNING_ENCRYPTIONKEY,
+# HOOKRELAY_SIGNING_DECRYPTIONKEYS_<V>, HOOKRELAY_SIGNING_KEYVERSION, ...). Such a variable outranks
+# the rendered configuration-tree file (SigningPropertiesBindingTest), so it would put the master key
+# into docker inspect or silently replace a file or a placeholder. Matched after relaxed_name().
+RELAXED_SIGNING = re.compile(r'^HOOKRELAY_SIGNING($|_)')
 OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED')
 # One-shot jobs of a master-key rotation (remediation step R8.4); false unless the runbook says so.
 ROTATION_SWITCHES = ('SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP')
@@ -241,14 +252,27 @@ def check_networks(config):
     return found
 
 
+def relaxed_name(variable):
+    """The name as Spring's relaxed binding reads it: upper case, dots and dashes as underscores."""
+    return re.sub(r'[.-]', '_', variable.upper())
+
+
+def secret_variables(variables):
+    """The variable names that rule secret-in-environment refuses, in their given order."""
+    refused = []
+    for variable in variables:
+        upper = variable.upper()
+        secret_like = SECRET_NAME.search(upper) and not upper.endswith('_FILE') and upper not in NOT_SECRET
+        if upper in FORBIDDEN_ENVIRONMENT or secret_like or RELAXED_SIGNING.match(relaxed_name(variable)):
+            refused.append(variable)
+    return refused
+
+
 def check_secrets(config):
     found = []
     for name, service in config.get('services', {}).items():
-        for variable in environment_of(service):
-            upper = variable.upper()
-            secret_like = SECRET_NAME.search(upper) and not upper.endswith('_FILE') and upper not in NOT_SECRET
-            if upper in FORBIDDEN_ENVIRONMENT or secret_like:
-                found.append(Violation('secret-in-environment', f'{name} sets {variable} in its environment'))
+        for variable in secret_variables(environment_of(service)):
+            found.append(Violation('secret-in-environment', f'{name} sets {variable} in its environment'))
     backend = config.get('services', {}).get('backend') or {}
     targets = {item.get('target') for item in backend.get('secrets') or []}
     for secret in BACKEND_SECRETS:
@@ -846,13 +870,13 @@ def run_live(image):
             mounted = live.exec('backend', 'ls', '/run/secrets').stdout.split()
             retired = live.exec('backend', 'ls', f'/run/secrets/{KEYRING_SECRET}').stdout.split()
             inspected = {service: json.dumps(live.inspect(service)) for service in ADDRESSES}
-            backend_env = {item.split('=', 1)[0] for item in live.inspect('backend')['Config']['Env']}
+            refused = secret_variables(item.split('=', 1)[0] for item in live.inspect('backend')['Config']['Env'])
             report.check('live-secrets-as-files',
                          sorted(mounted) == sorted(BACKEND_SECRETS) and retired == ['v0']
-                         and not find_leaks(inspected, values) and not backend_env & FORBIDDEN_ENVIRONMENT,
+                         and not find_leaks(inspected, values) and not refused,
                          f'backend /run/secrets: {sorted(mounted)}, key ring {retired} (rendered by '
                          f'render-secrets.sh); no generated secret value in docker inspect of any container; '
-                         f'no secret variable in the backend environment')
+                         f'secret or HOOKRELAY_SIGNING_* variables in the backend environment: {refused or "none"}')
 
             role = live.psql("SELECT rolsuper, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = 'hookrelay';"
                              "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'hookrelay';"

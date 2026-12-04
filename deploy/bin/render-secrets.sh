@@ -16,10 +16,12 @@
 # Store names (docs/secrets.md, inventory). Each becomes one file named as the property or
 # Compose secret it feeds; a value may end with one newline, which is dropped:
 #   hookrelay.signing.encryption-key       required  standard base64 of 32 bytes: the master key
-#   hookrelay.signing.decryption-keys.<v>  optional  a retired master key of version <v>
-#                                                    ([A-Za-z0-9_-]{1,32}), rendered as the file <v>
-#                                                    of the directory hookrelay.signing.decryption-keys
-#                                                    (one Compose secret; the backend binds it as
+#   hookrelay.signing.decryption-keys.<v>  optional  a retired master key of version <v> (1 to 32 of
+#                                                    [A-Za-z0-9_-], a letter or digit first: the
+#                                                    binding drops a leading dash), rendered as the
+#                                                    file <v> of the directory
+#                                                    hookrelay.signing.decryption-keys (one Compose
+#                                                    secret; the backend binds it as
 #                                                    hookrelay.signing.decryption-keys.<v>)
 #   spring.datasource.password             required  32 or more letters or digits
 #   spring.rabbitmq.password               required  32 or more letters or digits
@@ -234,7 +236,8 @@ for path in "$store"/* "$store"/.[!.]*; do
 	case "$name" in
 	"$keyring".*)
 		version=${name#"$keyring".}
-		[[ $version =~ ^[A-Za-z0-9_-]{1,32}$ ]] || fail "$name: the version must be 1 to 32 of [A-Za-z0-9_-]"
+		[[ $version =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]] ||
+			fail "$name: the version must be 1 to 32 of [A-Za-z0-9_-] and start with a letter or digit"
 		py key "$path" || fail "$name must be standard base64 of 32 bytes"
 		retired=$((retired + 1))
 		;;

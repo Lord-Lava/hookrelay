@@ -370,6 +370,37 @@ class ComposePolicyTest(unittest.TestCase):
                 # Then
                 self.assertIn('secret-in-environment', rules(violations))
 
+    def test_givenRelaxedSigningVariableInBackend_whenChecked_thenViolation(self):
+        # Spring's relaxed binding of hookrelay.signing.*: each would outrank the rendered file.
+        for name in ('HOOKRELAY_SIGNING_ENCRYPTIONKEY', 'HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1',
+                     'HOOKRELAY_SIGNING_KEYVERSION', 'HOOKRELAY_SIGNING_REENCRYPTONSTARTUP',
+                     'HOOKRELAY_SIGNING_VERIFYONSTARTUP', 'hookrelay_signing_decryptionkeys_v2',
+                     'hookrelay.signing.encryption-key', 'HOOKRELAY_SIGNING'):
+            with self.subTest(name=name):
+                # Given
+                config = compliant()
+                config['services']['backend']['environment'][name] = 'value'
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('secret-in-environment', f'backend sets {name} in its environment'),
+                              violations)
+
+    def test_givenSigningPlaceholdersAndOtherHookRelayVariables_whenChecked_thenNoSecretViolation(self):
+        # Given: the placeholder variables of application.yml and the non-signing HOOKRELAY_* settings
+        config = compliant()
+        config['services']['backend']['environment'].update({
+            'SIGNING_KEY_VERSION': 'v2', 'SIGNING_REENCRYPT_ON_STARTUP': 'true', 'SIGNING_VERIFY_ON_STARTUP': 'true',
+            'HOOKRELAY_ENVIRONMENT': 'beta', 'HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID': 'beta-1'})
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertNotIn('secret-in-environment', rules(violations))
+
     def test_givenFileReferenceVariables_whenChecked_thenNoSecretViolation(self):
         # Given
         config = compliant()
@@ -791,6 +822,19 @@ class LiveHelpersTest(unittest.TestCase):
         # When / Then
         self.assertTrue(verify.profile_active(lines, 'prod'))
         self.assertFalse(verify.profile_active(lines[:1], 'prod'))
+
+    def test_givenInspectedBackendEnvironment_whenSecretVariablesListed_thenOnlyRefusedNamesReturned(self):
+        # Given: names as docker inspect lists them (image, Compose file and two stray variables)
+        names = ['PATH', 'JAVA_HOME', 'LANG', 'LC_ALL', 'JAVA_VERSION', 'MANAGEMENT_SERVER_ADDRESS',
+                 'SPRING_PROFILES_ACTIVE', 'SIGNING_KEY_VERSION', 'SIGNING_REENCRYPT_ON_STARTUP',
+                 'SIGNING_VERIFY_ON_STARTUP', 'HOOKRELAY_ENVIRONMENT', 'HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID',
+                 'HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1', 'SPRING_DATASOURCE_PASSWORD']
+
+        # When
+        refused = verify.secret_variables(names)
+
+        # Then
+        self.assertEqual(['HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1', 'SPRING_DATASOURCE_PASSWORD'], refused)
 
     def test_givenSecretValues_whenSearchedInTexts_thenLeaksNamed(self):
         # Given
