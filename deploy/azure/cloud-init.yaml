@@ -102,6 +102,10 @@ write_files:
           containerd.io=2.4.2-4~ubuntu.24.04~noble
           docker-compose-plugin=5.8.1-1~ubuntu.24.04~noble
       )
+      # apt lock waits (apt_retry): up to about ten minutes for each apt command.
+      APT_ATTEMPTS=60
+      APT_RETRY_SECONDS=10
+      export DEBIAN_FRONTEND=noninteractive
 
       log() { printf 'hookrelay-prepare-host: %s\n' "$*"; }
       fail() {
@@ -194,13 +198,28 @@ write_files:
               >/etc/apt/sources.list.d/docker.sources
       }
 
+      # apt-daily or unattended-upgrades may hold apt's locks at first boot, and apt fails at once
+      # on a held lock. Every apt command is therefore retried, a bounded number of times.
+      # DPkg::Lock::Timeout is not enough: with noble's apt 2.8 only apt-get install waits for the
+      # dpkg frontend lock with it; apt-get update (lists lock), the download of apt-get install
+      # (archives lock) and apt-mark still fail at once.
+      apt_retry() {
+          local attempt
+          for ((attempt = 1; ; attempt++)); do
+              "$@" && return 0
+              [ "$attempt" -lt "$APT_ATTEMPTS" ] || fail "'$*' failed $attempt times"
+              log "'$*' failed (attempt $attempt of $APT_ATTEMPTS); retrying in ${APT_RETRY_SECONDS}s"
+              sleep "$APT_RETRY_SECONDS"
+          done
+      }
+
       # Installs the pinned versions without recommended extras and holds them: apt upgrades and
       # unattended-upgrades never move them, and a different installed version fails the install.
       install_docker_packages() {
           local package
-          DEBIAN_FRONTEND=noninteractive apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends "${DOCKER_PACKAGES[@]}"
-          apt-mark hold "${DOCKER_PACKAGES[@]%%=*}"
+          apt_retry apt-get update
+          apt_retry apt-get install --yes --no-install-recommends "${DOCKER_PACKAGES[@]}"
+          apt_retry apt-mark hold "${DOCKER_PACKAGES[@]%%=*}"
           for package in "${DOCKER_PACKAGES[@]}"; do
               [ "$(dpkg-query --show --showformat '${Version}' "${package%%=*}")" = "${package#*=}" ] ||
                   fail "${package%%=*} is not at the pinned version ${package#*=}"
@@ -214,6 +233,7 @@ write_files:
       }
 
       configure_access() {
+          local sshd_settings setting
           id "$DEPLOY_USER" >/dev/null 2>&1 ||
               fail "user $DEPLOY_USER does not exist; create the VM with --admin-username $DEPLOY_USER"
           usermod --append --groups docker "$DEPLOY_USER"
@@ -221,9 +241,13 @@ write_files:
           # it first starts (Ubuntu 24.04 starts it on the first connection).
           install -d -m 0755 /run/sshd
           sshd -t
-          sshd -T | grep -qx 'passwordauthentication no' || fail 'sshd still allows password authentication'
-          sshd -T | grep -qx 'kbdinteractiveauthentication no' || fail 'sshd still allows keyboard-interactive authentication'
-          sshd -T | grep -qx 'permitrootlogin no' || fail 'sshd still allows root login'
+          # Captured once, never piped into grep -q: grep would exit at its match, sshd -T (more
+          # than one pipe buffer of output) would die of SIGPIPE, and pipefail would fail the check.
+          sshd_settings=$(sshd -T)
+          for setting in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin no'; do
+              grep -qx "$setting" <<<"$sshd_settings" ||
+                  fail "sshd does not apply '$setting' (see /etc/ssh/sshd_config.d)"
+          done
           systemctl try-reload-or-restart ssh.service
           systemctl mask nftables.service
           systemctl enable --now apt-daily.timer apt-daily-upgrade.timer

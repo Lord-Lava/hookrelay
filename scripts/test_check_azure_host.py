@@ -265,6 +265,14 @@ class CheckAzureHostTest(unittest.TestCase):
             ('partitioning', '      set -euo pipefail\n', '      set -euo pipefail\n      sgdisk --zap-all /dev/sdc\n'),
             ('deploy user not in docker group', '          usermod --append --groups docker "$DEPLOY_USER"\n', ''),
             ('no unattended package', '  - unattended-upgrades\n', ''),
+            ('pipe into grep -q under pipefail', '      set -euo pipefail\n',
+             "      set -euo pipefail\n      sshd -T | grep -qx 'permitrootlogin no'\n"),
+            ('pipe into grep --quiet', '      set -euo pipefail\n',
+             "      set -euo pipefail\n      sshd -T | grep --quiet -x 'permitrootlogin no'\n"),
+            ('pipe into head', '      set -euo pipefail\n', '      set -euo pipefail\n      sshd -T | head -1\n'),
+            ('apt-get update without retry', 'apt_retry apt-get update', 'apt-get update'),
+            ('apt-get install without retry', 'apt_retry apt-get install', 'apt-get install'),
+            ('apt-mark without retry', 'apt_retry apt-mark hold', 'apt-mark hold'),
         )
         for label, old, new in cases:
             with self.subTest(label):
@@ -318,11 +326,28 @@ class CheckAzureHostTest(unittest.TestCase):
              'docker run -p 15672:15672 rabbitmq\naz group create --name <resource-group>'),
             (azure_host.README, 'az group create --name <resource-group>',
              'ssh -L 5432:127.0.0.1:5432 deploy@host\naz group create --name <resource-group>'),
+            (azure_host.README, '--destination-port-ranges 80\n', '--destination-port-ranges 80 5432\n'),
+            (azure_host.README, '--destination-port-ranges 80\n', '--destination-port-ranges=5672\n'),
+            (azure_host.README, 'az group create --name <resource-group>',
+             'az vm open-port --resource-group <resource-group> --name <vm-name> --port 8443 15672\n'
+             'az group create --name <resource-group>'),
             (azure_host.CLOUD_INIT, '      DATA_LUN=0\n', '      DATA_LUN=0\n      MANAGEMENT_PORT=9090\n'),
         )
         for relative, old, new in cases:
             with self.subTest(relative=relative, new=new):
                 self.assertReported('private-ports', relative, old, new)
+
+    def test_givenPortOptionFollowedByOtherOptions_whenChecked_thenOnlyItsOwnValuesScanned(self):
+        # Given
+        self.write(azure_host.README, 'az group create --name <resource-group>',
+                   'az vm open-port --resource-group <resource-group> --port 8443 --name 5432\n'
+                   'az group create --name <resource-group>')
+
+        # When
+        violations, _ = azure_host.check(self.root)
+
+        # Then
+        self.assertEqual([], [violation for violation in violations if violation.rule == 'private-ports'])
 
     # ==================== VM-CREATE TESTS ====================
 

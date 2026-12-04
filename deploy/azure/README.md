@@ -22,6 +22,7 @@ no Azure resource has been created from it yet.
 | `README.md` | this checklist |
 | `cloud-init.yaml` | custom data of the VM: package updates, unattended security upgrades, key-only SSH, the data disk, Docker Engine and the Compose plugin at pinned versions |
 | [`scripts/check-azure-host.py`](../../scripts/check-azure-host.py) | the static checker of both files, run in CI |
+| [`scripts/check-azure-host-access.sh`](../../scripts/check-azure-host-access.sh) | runs the host script's sshd and access check against the real OpenSSH of Ubuntu 24.04, in the CI container |
 
 ## What gets created
 
@@ -317,7 +318,9 @@ never reformatted; an existing ext4 filesystem is kept), mounts it by UUID with 
 makes Docker refuse to start while the disk is not mounted), installs Docker Engine and the Compose
 plugin at the pinned versions of `docs/stack-versions.md` from Docker's repository after checking
 the signing key's fingerprint, holds them, adds `deploy` to the `docker` group, checks sshd, and
-masks Ubuntu's `nftables.service` (its `flush ruleset` would remove the HookRelay table).
+masks Ubuntu's `nftables.service` (its `flush ruleset` would remove the HookRelay table). When
+`apt-daily` or unattended upgrades hold apt's locks at that moment, each apt command is retried
+for about ten minutes before the script fails.
 
 From your workstation:
 
@@ -523,9 +526,10 @@ Check the costs of the past days in **Cost Management > Cost analysis**.
 ## Variant: the staging webhook receiver host
 
 [deploy/staging-receiver/](../staging-receiver/README.md) needs ports 80 and 443 of its own, so it
-runs on a third, small VM in the staging resource group. Run steps 3 to 6 and 8 with its own
+runs on a third, small VM in the staging resource group. Run steps 3 to 8 with its own
 `<vm-name>` and `<dns-label>`, size `Standard_B2ts_v2` (2 vCPU, 1 GiB; `Standard_B1ms` on the
-v1 family), and a 16 GiB data disk; skip the budget (one per subscription) and step 10. Then follow that README's host preparation. Its host name is the
+v1 family), and a 16 GiB data disk. In step 7 set only the auto-shutdown (the budget exists once
+per subscription); skip step 10. Then follow that README's host preparation. Its host name is the
 receiver's `RECEIVER_PUBLIC_HOST`, `<dns-label>.<region>.cloudapp.azure.com`. It runs no HookRelay
 service, so the host firewall of deploy/egress is not installed there; the NSG is its boundary.
 
@@ -544,9 +548,11 @@ BSL 1.1, Bicep is Azure-only), as ADR-024 records.
 | Check | Where | Result (2026-12-04) |
 |---|---|---|
 | `python3 scripts/check-azure-host.py` (cloud-config, secrets, pins, host baseline, NSG ports, private ports, VM, costs, storage, placeholders) | CI step and locally | passed |
-| `cloud-init schema --config-file deploy/azure/cloud-init.yaml`, YAML parsed by PyYAML equals the checker's parse, `bash -n` and `shellcheck` of the host script | CI step in `ubuntu:24.04` (cloud-init of noble-updates); locally with cloud-init 26.2 and ShellCheck 0.9.0 | valid, equal, clean |
+| `cloud-init schema --config-file deploy/azure/cloud-init.yaml`, YAML parsed by PyYAML equals the checker's parse, `bash -n` and `shellcheck` of the host script, `scripts/check-azure-host-access.sh` | CI step in `ubuntu:24.04` (cloud-init of noble-updates); locally with cloud-init 26.2 and ShellCheck 0.9.0 | valid, equal, clean, passed |
 | Data-disk logic against loop devices: an empty disk formatted; an ext4 disk kept byte for byte on a second run; a GPT or DOS partition table and a swap signature refused and untouched; fstab line added once, a conflicting one refused; LUN 0 found under both symlink schemes | locally, privileged `ubuntu:24.04` container (mounting is stubbed: Docker Desktop allows no block-device mount) | as described |
 | Docker key and packages: the real key accepted, a wrong key and a two-key file refused; the four pinned versions installed from a hash-checked copy of Docker's signed noble repository without recommended extras, held, unchanged by a second run, a different version refused, a tampered `InRelease` rejected | locally, `ubuntu:24.04` for linux/amd64 | as described |
+| The whole host script as cloud-init runs it (its own `set -euo pipefail`): first run with apt's list and frontend locks held by other processes (apt-get update and apt-get install retried until they are free), an empty data disk formatted, the pins installed and held, `deploy` in the `docker` group, sshd checked; a second run changes nothing (disk image byte for byte, one fstab line, nothing newly installed) | locally, privileged `ubuntu:24.04` container for linux/amd64 with openssh-server (systemctl, mounting, the key download and `docker info` stubbed; packages from the hash-checked repository copy) | exit 0 both times |
+| sshd check of the host script against the real `sshd -T` (4404 bytes of output, more than one pipe buffer) | locally, the same container, 100 runs | 100 passed; a drop-in enabling password or root login is refused |
 | Named volumes under the data root with Docker Engine 29.10.1 | locally, Docker-in-Docker with `--data-root /srv/hookrelay-data/docker` | `/srv/hookrelay-data/docker/volumes/hookrelay-prod_postgres_data/_data` |
 | Creating the resources and the checks of steps 1 to 11 | Azure | not run (needs the maintainer's subscription) |
 

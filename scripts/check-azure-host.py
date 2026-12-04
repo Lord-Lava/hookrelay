@@ -25,7 +25,10 @@ Rules:
                  keyboard-interactive and root login off; unattended upgrades on; Docker's data
                  root on the data-disk mount with the RequiresMountsFor and mountpoint drop-in;
                  the disk mounted by UUID with nofail and never wiped (no wipefs -a, no forced
-                 mkfs, no partitioning tool, no dd); the deploy user added to the docker group
+                 mkfs, no partitioning tool, no dd); the deploy user added to the docker group;
+                 no pipe into a reader that exits early (grep -q, grep -m, head: SIGPIPE under
+                 pipefail); every apt-get and apt-mark runs through apt_retry, because apt fails
+                 at once on a held lock
   egress-source  the cloud-init file embeds no copy of the host firewall (no nftables table, no
                  hookrelay-egress unit); the README hands it off to deploy/README.md
   nsg-rules      the README's `az network nsg rule create` commands allow inbound exactly 22/tcp
@@ -659,6 +662,19 @@ def check_host_script(text, document, stack_text):
                          ('systemctl mask nftables.service', 'masks the flush-ruleset service')):
         if needle not in script:
             violation('host-baseline', f'the host script must contain {needle!r} ({what})')
+    # A reader that exits before its input ends (grep -q, grep -m, head) kills the writer with SIGPIPE
+    # once the output exceeds a pipe buffer, and pipefail turns that into a failure of a correct check.
+    for match in re.finditer(r'(?<!\|)\|(?!\|)[ \t]*(?:grep[ \t](?:[^|\n]*[ \t])?(?:-[A-Za-z]*[qm][A-Za-z]*|--quiet|'
+                             r'--silent|--max-count)\b|head\b)', script):
+        start, end = script.rfind('\n', 0, match.start()) + 1, script.find('\n', match.end())
+        violation('host-baseline', 'the host script pipes into a reader that exits early (SIGPIPE under '
+                                   'pipefail); capture the output first', script[start:end].strip())
+    # apt-daily or unattended-upgrades may hold apt's locks at first boot.
+    for match in re.finditer(r'^[ \t]*(.*\bapt-(?:get|mark)\b.*)$', script, re.MULTILINE):
+        line = match.group(1)
+        if not line.startswith(('#', 'apt_retry apt-')):
+            violation('host-baseline', 'every apt-get and apt-mark of the host script runs through apt_retry '
+                                       '(apt fails at once on a held lock)', line)
     if len(re.findall(r'\bmkfs', script)) != 1:
         violation('host-baseline', 'the host script must format in exactly one place')
     for pattern, what in ((r'wipefs[ \t]+(?:\S+[ \t]+)*(?:-a|--all)\b', 'wipes signatures'),
@@ -727,8 +743,14 @@ def check_readme(text, commands, heredocs, errors):
     for command in commands:
         for position, token in enumerate(command.argv):
             values = []
-            if command.argv[0] == 'az' and token.startswith('--') and 'port' in token and token != '--source-port-ranges':
-                values = list(command.argv[position + 1:position + 2])
+            name, _, inline = token.partition('=')
+            if command.argv[0] == 'az' and name.startswith('--') and 'port' in name and name != '--source-port-ranges':
+                # An az option takes every value up to the next option (as az_parts reads them).
+                values = [inline] if inline else []
+                for value in command.argv[position + 1:]:
+                    if value.startswith('--'):
+                        break
+                    values.append(value)
             elif command.argv[0] in ('docker', 'ssh') and token in ('-p', '--publish', '-L', '-R'):
                 values = list(command.argv[position + 1:position + 2])
             for value in values:

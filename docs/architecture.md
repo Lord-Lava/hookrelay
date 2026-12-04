@@ -3393,8 +3393,11 @@ release checkout and the operator's addresses; the hand-off step enables it from
 
 Evidence (2026-12-04, local; no Azure resource was created): `scripts/check-azure-host.py` and its
 unit tests; `cloud-init schema` (cloud-init 26.2 of noble-updates) valid, PyYAML's parse equal to
-the checker's, `bash -n` and ShellCheck clean; the data-disk logic against loop devices (an empty
-disk formatted, an ext4 disk kept byte for byte, partition tables and other signatures refused);
+the checker's, `bash -n` and ShellCheck clean; the host script's sshd check run against the real
+OpenSSH of Ubuntu 24.04 (`scripts/check-azure-host-access.sh`, also in CI) and the whole script run
+twice in a container with apt's locks held at the start; the data-disk logic against loop devices
+(an empty disk formatted, an ext4 disk kept byte for byte, partition tables and other signatures
+refused);
 the pinned packages installed for linux/amd64 from a hash-checked copy of Docker's signed
 repository, held, a tampered `InRelease` rejected; named volumes under the moved data root with
 Docker Engine 29.10.1. The live checks of `deploy/azure/README.md` need the maintainer's
