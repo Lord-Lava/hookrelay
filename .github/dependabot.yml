@@ -1,14 +1,47 @@
 version: 2
+# Dependabot is the repository's dependency updater (AGENTS.md 4.6; Renovate was evaluated and not
+# adopted, docs/dependency-update-procedure.md). It does not regenerate Gradle lockfiles or
+# backend/gradle/verification-metadata.xml, so every Gradle pull request needs the maintainer
+# refresh described in docs/dependency-update-procedure.md before it can merge.
 updates:
   - package-ecosystem: gradle
     directory: /backend
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
+    groups:
+      # Routine patch and minor updates arrive as one pull request, so the lockfile and
+      # verification-metadata refresh is done once. Spring Boot (plugin and BOM) is excluded: a
+      # foundational upgrade stays an individual pull request that carries the AGENTS.md 2.2
+      # evidence (release notes, compatibility, scans).
+      gradle-routine:
+        update-types:
+          - minor
+          - patch
+        exclude-patterns:
+          - "org.springframework.boot"
+          - "org.springframework.boot:*"
+    ignore:
+      # Major upgrades of the framework are a maintainer decision (AGENTS.md 4.6). Minor and
+      # patch Spring Boot releases still arrive individually.
+      - dependency-name: "org.springframework.boot"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "org.springframework.boot:*"
+        update-types:
+          - "version-update:semver-major"
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
     groups:
       codeql-action:
         patterns:
@@ -17,18 +50,41 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
+  # The PostgreSQL image of the beta deployment (remediation step R8.5) and the Newman test-tool
+  # image (R7.3) pin <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and digest
+  # together.
+  - package-ecosystem: docker
+    directories:
+      - /deploy/postgres
+      - /postman/newman
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
   # Beta deployment images (remediation step R8.3): compose.prod.yml, compose.smoke.yml and the staging
   # receiver's compose.yml pin <name>:<tag>@sha256:<digest>; Dependabot proposes tag and digest
   # together. The backend image is a release digest supplied at deploy time and is not tracked here.
-  # The docker ecosystem is not listed for these directories: they hold no Dockerfile. R8.7 reviews
-  # grouping and schedules for the whole file.
   - package-ecosystem: docker-compose
     directories:
       - /deploy
       - /deploy/staging-receiver
     schedule:
       interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
