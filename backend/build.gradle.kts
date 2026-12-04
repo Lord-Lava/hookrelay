@@ -78,7 +78,9 @@ testAnnotationProcessor("org.projectlombok:lombok:${libs.versions.lombok.get()}"
 
 
 // Apache HttpClient 5 for SSRF-safe outbound webhook delivery (Phase 3 Step 3).
-// Spring Boot 4.1.2 BOM does not manage httpclient5; pinned explicitly.
+// The Spring Boot 4.1.2 BOM manages httpclient5 at the same 5.6.5 (dependencyInsight, 2026-12-04);
+// the explicit pin is a deliberate floor, see "Admission review - httpclient5 5.6.5" in
+// docs/dependency-review.md.
 // Apache HttpClient 5.6.x is actively maintained, widely used, and supported by
 // Spring Framework 6.x/7.x through HttpComponentsClientHttpRequestFactory.
 // Provides connection-level control needed for address pinning, TLS enforcement,

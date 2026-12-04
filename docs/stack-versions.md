@@ -1,8 +1,8 @@
 # HookRelay technology and version baseline
 
-**Verified on:** 2026-11-23 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
+**Verified on:** 2026-12-04 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
 
-Admission records for dependencies, plugins and images (identity, maintenance, licence, transitive footprint, AGENTS.md section 4.1) are in [`dependency-review.md`](dependency-review.md). What remains of audit finding L-22, an admission record for the explicitly pinned `httpclient5`, is pending step R8.7.
+Admission records for dependencies, plugins and images (identity, maintenance, licence, transitive footprint, AGENTS.md section 4.1) are in [`dependency-review.md`](dependency-review.md). The admission record for the explicitly pinned `httpclient5` and the Netty decision are there too (remediation step R8.7); `scripts/check-dependency-records.py` requires a record and a row here for every library in the version catalog.
 
 `scripts/check-stack-versions.py` enforces both tables below and the `AGENTS.md` section 2 table: every documented version must equal the version the build pins (version catalog, Gradle lockfile, Wrapper, Dockerfile, CI workflow, scanner script and container image tags), and every machine pin needs a row here. CI runs it before the Gradle build; update the row in the same change as the pin.
 
@@ -31,8 +31,13 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Library | Version | Control |
 |---|---:|---|
 | Lombok | 1.18.48 | Annotation processor (`compileOnly`/`annotationProcessor`); not Boot-managed, pinned in `backend/gradle/libs.versions.toml`. |
-| RabbitMQ AMQP client | 5.34.0 | Security override of the Boot-managed version; see the comment in `backend/build.gradle.kts` and `docs/dependency-review.md`. |
-| Apache HttpClient 5 | 5.6.5 | Explicit pin for the outbound webhook transport; not Boot-managed. Admission record pending (remediation step R8.7). |
+| RabbitMQ AMQP client | 5.34.0 | `amqp-client`: security override of the Boot-managed version; see the comment in `backend/build.gradle.kts` and `docs/dependency-review.md`. |
+| Apache HttpClient 5 | 5.6.5 | `httpclient5`, outbound webhook transport. The Spring Boot 4.1.2 BOM manages the same 5.6.5 (`dependencyInsight`, 2026-12-04), so the explicit catalog pin is a redundant floor; admission record "Admission review - httpclient5 5.6.5" in `docs/dependency-review.md`. Transitive: `httpcore5` and `httpcore5-h2` 5.4.4. |
+
+Transitive libraries recorded for completeness (no catalog pin, so `check-stack-versions.py` does not compare them):
+
+- Awaitility 4.3.0: test-only, transitive through `spring-boot-starter-test` (Boot-managed); not a declared dependency.
+- Netty 4.2.19.Final (eleven `io.netty` jars): on the production classpath through `amqp-client`; kept after the exclusion experiment failed, see "Netty decision" in `docs/dependency-review.md`.
 
 ## Quality and supply-chain tooling
 

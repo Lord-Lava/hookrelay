@@ -15,9 +15,11 @@
 > - "234 tests" (M-28): the Step 3 and Step 4 records were written in one commit after both
 >   merges and report the same total, although Step 4 added 14 tests. The real totals were never
 >   recorded.
-> - Apache HttpClient 5 "managed by the Spring Boot BOM" (L-22): `httpclient5` is pinned in
->   `backend/build.gradle.kts` (the Boot BOM does not manage it); its admission record in
->   [`dependency-review.md`](dependency-review.md) is pending step R8.7.
+> - Apache HttpClient 5 "managed by the Spring Boot BOM" (L-22, corrected by R8.7): the Boot 4.1.2
+>   BOM does manage `httpclient5` (5.6.5, `dependencyInsight` on 2026-12-04), so the explicit pin in
+>   `backend/build.gradle.kts` equals the managed version and is a redundant override. The
+>   admission record is "Admission review - httpclient5 5.6.5" in
+>   [`dependency-review.md`](dependency-review.md).
 > - The transport tests listed below mocked `CloseableHttpClient` and opened no connection
 >   (H-11); executed TLS coverage starts with `SsrfSafeWebhookTransportTlsIntegrationTest` (R1.2).
 >
@@ -115,7 +117,7 @@ Commands run from repository root unless noted.
 - [RabbitMQ queue limits and overflow policies](https://www.rabbitmq.com/docs/maxlength)
 
 ## Notes
-- ~~No new application runtime dependency version was introduced beyond Apache HttpClient 5, managed by the Spring Boot BOM.~~ Refuted by audit L-22: `httpclient5` is an explicitly pinned dependency.
+- No new application runtime dependency version was introduced beyond Apache HttpClient 5. Corrected by R8.7: Spring Boot 4.1.2's BOM manages `httpclient5` at 5.6.5 and the build also pins 5.6.5 explicitly (a redundant override, recorded in `dependency-review.md`).
 - `WebhookTransportProperties` uses `@ConfigurationProperties("hookrelay.delivery.transport")` with sensible defaults; no environment variable overrides are required for operation.
 - The transport is not yet wired into the delivery dispatcher; it is available for Step 5 (dispatch/retry) to use.
 - Outbound delivery remains disabled by default; no worker is enabled by this step.

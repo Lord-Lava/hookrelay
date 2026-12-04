@@ -148,8 +148,8 @@ the Prometheus and Alertmanager images for `promtool` and `amtool`.
 - Selection: the latest stable release of each on 2026-12-02 (Prometheus 3.17.0 was only a release
   candidate; Grafana 13.3.2 fixes two CVEs of 13.3.1). Grafana runs with plugin preinstallation,
   update checks, usage reporting, the news feed, sign-up and anonymous access disabled.
-- Updates: digests are refreshed by hand until remediation step R8.7 adds automated image-update
-  pull requests; re-check release notes and re-run the observability smoke with every change.
+- Updates: digests are refreshed by hand (the directory is not listed in `.github/dependabot.yml`,
+  reviewed in remediation step R8.7); re-check release notes and re-run the observability smoke with every change.
 
 ## CI test-harness images — 2026-12-03 (remediation step R7.3)
 
@@ -271,8 +271,8 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
     approve one. Only after that approval may an entry be added to the ignore file, in a separate
     reviewed change. Until then a reported finding keeps the build red; prefer an upgrade (a newer
     Newman, base image or override) where one exists.
-- Updates: digests and the lock file are refreshed by hand until remediation step R8.7 automates
-  image and npm update pull requests; re-run `npm audit`, both collections and the image scan with
+- Updates: the Newman image digest is proposed by Dependabot (`docker`, `/postman/newman`, R8.7);
+  the npm lock file is refreshed by hand (no npm ecosystem is configured); re-run `npm audit`, both collections and the image scan with
   every change.
 
 ## Beta deployment images — 2026-12-04 (remediation step R8.3)
@@ -455,3 +455,137 @@ lockfile, verification-metadata or image changed, and CI does not install either
   1.4.0 (2026-12-01).
 - Updates: unattended security upgrades of the host (R8.3a cloud-init).
 
+
+## Dependency governance - 2026-12-04 (remediation step R8.7)
+
+Evidence of this review was produced on 2026-12-04 on branch `remediation/phase8`. Commands were run
+through `./gradlew --no-daemon` (the local helper adds only a JDK path and a truststore).
+
+### Admission review - httpclient5 5.6.5
+
+AGENTS.md 4.1 checklist for `org.apache.httpcomponents.client5:httpclient5:5.6.5` (audit finding L-22).
+
+| Item | Record |
+|---|---|
+| Identity | `org.apache.httpcomponents.client5:httpclient5:5.6.5`, Apache HttpComponents (Apache Software Foundation), Maven Central, https://hc.apache.org/httpcomponents-client-5.6.x/. Used directly by `SsrfSafeWebhookTransport` for address pinning, TLS enforcement, disabled redirects and bounded response bodies. |
+| Maintainer health | Active ASF top-level project with a regular release cadence in the 5.6 line (5.6.5 is the version the build resolves) and an ASF security process (https://www.apache.org/security/ and the project's security page). Two advisories were fixed in 2026 (below), which shows a working response path. Not re-checked against the project's release history beyond the OSV query. |
+| Compatibility | Compiles and runs on the Java 25 toolchain; the full `clean check` of this step (see the step report) exercises the transport against real sockets and TLS (`SsrfSafeWebhookTransportTlsIntegrationTest`). Spring Framework 7 integrates the same client through `HttpComponentsClientHttpRequestFactory`, and Spring Boot 4.1.2 manages it. |
+| Vulnerabilities | Checked 2026-12-04. CVE-2026-71290 (TLS hostname verification silently disabled on the async transport; https://osv.dev/vulnerability/CVE-2026-71290) and CVE-2026-64607 (connection leak on a content-decoding error, GHSA-hjcp-jmpx-g3qm; https://osv.dev/vulnerability/GHSA-hjcp-jmpx-g3qm) affect releases before 5.6.5. An OSV `querybatch` for `org.apache.httpcomponents.client5:httpclient5` 5.6.5 returned no vulnerabilities on 2026-12-04, and the same query over every coordinate of `backend/gradle.lockfile` flagged only `amqp-client` (see below). The suppressions file covers only the build-tool copies 5.5.1 (shaded in docker-java) and `httpclient5-cache` 5.6.2. |
+| Licence | Apache-2.0 (as published by the project). Flagged for maintainer confirmation per AGENTS.md 4.1 item 5; this review does not decide licence compatibility. |
+| Transitive footprint | `org.apache.httpcomponents.core5:httpcore5` 5.4.4 and `httpcore5-h2` 5.4.4 (both in `backend/gradle.lockfile`); `slf4j-api` is already on the classpath. No overlap with another HTTP client at runtime. |
+| Alternatives rejected | JDK `java.net.http.HttpClient` and Spring `RestClient` over it cannot connect to a pre-validated IP address while still using the original host name for SNI and certificate verification, which is the SSRF control the transport exists for (AGENTS.md 7.3). Adding another client would add a second dependency for the same job. |
+| Provenance | Maven Central; the sha256 of every artifact is in `backend/gradle/verification-metadata.xml` and was matched against the official repository (provenance review below). |
+| BOM status | Established by command. `dependencyInsight --dependency org.apache.httpcomponents.client5:httpclient5 --configuration productionRuntimeClasspath` reports `httpclient5:5.6.5` selected "By constraint: Dependency version enforced by Dependency Locking" and "By ancestor", with two incoming paths: the build's own strict `5.6.5` and `org.springframework.boot:spring-boot-dependencies:4.1.2` (the BOM manages 5.6.5). The Boot 4.1.2 BOM therefore does manage `httpclient5`; the build comment and `libs.versions.toml` claiming otherwise were wrong and the comment is corrected. |
+
+Decision: the catalog pin `apacheHttpClient5 = 5.6.5` equals the BOM-managed version, so it changes
+nothing today. It is kept as a deliberate floor so that a BOM downgrade cannot silently move the
+SSRF-critical client below 5.6.5 (AGENTS.md 4.2 allows an explicit version for an approved,
+documented reason; this section is the record). Removal condition: drop the pin and the catalog entry
+when a Boot release manages a version at or above the vetted one and the maintainer prefers the pure
+BOM path; then update `scripts/check-dependency-records.py`.
+
+### Admission review - Lombok 1.18.48
+
+Lombok (`org.projectlombok:lombok`, https://projectlombok.org/) is not managed by the Boot BOM and
+is pinned in `libs.versions.toml`. Identity: Project Lombok, Maven Central. Used only as
+`compileOnly` and `annotationProcessor` (main and test): it generates boilerplate at compile time and
+is not part of the runtime classpath or the image. Maintenance: active project with regular releases;
+1.18.48 is the version in use and compiles on the Java 25 toolchain (the build of this step).
+Vulnerabilities: the OSV query of 2026-12-04 over `backend/gradle.lockfile` reported none for it.
+Licence: MIT as published by the project; flagged for maintainer confirmation (AGENTS.md 4.1 item 5).
+Transitive footprint: none. Alternatives: Java records (preferred by AGENTS.md 3.4) cover most
+carriers; Lombok remains for `@Slf4j` and builders where records cannot be used. Provenance: sha256 in
+the verification metadata, matched by the provenance review.
+
+### Override record - amqp-client 5.34.0
+
+The explicit `com.rabbitmq:amqp-client` 5.34.0 override is justified in "Security triage - 2026-11-20"
+above (four High advisories fixed by 5.33.0 to 5.34.0; the Boot 4.1.2 BOM manages 5.31.0) and by the
+comment in `backend/build.gradle.kts`. State on 2026-12-04: three newer MODERATE advisories apply to
+5.34.0 (see "Software-composition scanning without an NVD key"); removal condition: a Boot release
+that manages a fixed `amqp-client`, or the next reviewed upgrade to 5.36.1 or later.
+
+### Netty decision
+
+Audit finding L-26: eleven `io.netty:*:4.2.19.Final` jars sit on `productionRuntimeClasspath`. Decided
+by experiment on 2026-12-04.
+
+(a) `dependencyInsight --dependency io.netty:netty-handler --configuration productionRuntimeClasspath`:
+`io.netty:netty-handler:4.2.16.Final -> 4.2.19.Final` is reached through `com.rabbitmq:amqp-client:5.34.0`
+(directly, and through `spring-rabbit:4.1.2` <- `spring-boot-amqp` <- `spring-boot-starter-amqp`), and
+the Boot BOM only constrains it to 4.2.19.Final; no other path brings Netty in.
+
+(b) The `amqp-client` 5.34.0 POM declares `netty-transport`, `netty-codec` and `netty-handler` with
+no `<scope>` and no `<optional>` flag, so they are compile-scope and always transitive (the other
+Netty jars follow from them). Netty is documented as an optional connection path selected explicitly
+through `ConnectionFactory.netty()`; the release notes were not re-read online in this step.
+
+(c) `grep -rn "io.netty" backend/src` returns nothing. Neither `spring-rabbit-4.1.2.jar` nor
+`spring-boot-amqp-4.1.2.jar` contains Netty references; Boot's Rabbit auto-configuration creates the
+connection factory through `RabbitConnectionFactoryBean`.
+
+(d) Experiment: `exclude(group = "io.netty")` on the explicit `amqp-client` dependency did not change the
+lock (Gradle still reached Netty through `spring-boot-starter-amqp`), so the exclusion was added to
+the starter as well. `./gradlew --no-daemon dependencies --write-locks` then removed exactly the 11
+`io.netty` lines of `gradle.lockfile`, and removing the 12 matching components from
+`verification-metadata.xml` (eleven jars plus `netty-parent`; `netty-bom` stays, the Boot BOM
+imports it) was reviewed as a pure deletion; `--write-verification-metadata sha256 help` added
+nothing. The real-broker tests then failed at application start-up:
+
+```
+Caused by: java.lang.NoClassDefFoundError: io/netty/channel/Channel
+  at com.rabbitmq.client.ConnectionFactory$NettyConfiguration.<init>(ConnectionFactory.java:1506)
+  at com.rabbitmq.client.ConnectionFactory.<init>(ConnectionFactory.java:168)
+  at org.springframework.amqp.rabbit.connection.RabbitConnectionFactoryBean.<init>(RabbitConnectionFactoryBean.java:115)
+  at org.springframework.boot.amqp.autoconfigure.RabbitAutoConfiguration$RabbitConnectionFactoryCreator.rabbitConnectionFactory(...)
+```
+
+`OutboxIntegrationTest` (15 tests), `EventIngestionIntegrationTest$Idempotency` and the other
+Spring-context tests could not load the application context. The `ConnectionFactory` constructor of
+5.34.0 itself instantiates `NettyConfiguration`, so the default path loads a Netty class.
+
+(e) Decision: KEEP Netty. The exclusion rule (exclude only if no default path loads Netty) is not met.
+The exclusion, lockfile and metadata changes were reverted (the experiment patch and the failing
+test report are under `/tmp/hr-impl/R8.7/netty-experiment/`, not committed), and no `NettyAbsenceTest`
+exists. Tracking obligation: the eleven jars stay in the SBOM and in every scan; `scripts/check-dependency-records.py`
+requires this section. Revisit when `amqp-client` no longer touches Netty classes in its constructor
+or Netty becomes optional upstream; re-run the experiment in the amqp-client upgrade step.
+
+### Provenance re-review of the verification metadata
+
+`python3 scripts/verify-dependency-provenance.py` compares every sha256 of
+`backend/gradle/verification-metadata.xml` with the official repository. Result on 2026-12-04:
+**1279/1279 artifacts matched** (545 components), zero mismatches. The script's own `urllib` could not
+verify the corporate TLS-inspection certificate on the review machine, so it was run with the same
+script and `fetch` replaced by `curl` (which trusts the machine keystore); CI runs the script as is.
+This supersedes the 2026-11-20 review of 1,104 entries. The `dependency-provenance` job of
+`.github/workflows/nightly.yml` repeats the check every night.
+
+Signature (PGP) evaluation, scratch copy only, nothing committed: a fresh
+`--write-verification-metadata pgp,sha256 --export-keys` run over `compileTestJava` produced 117
+trusted keys, 5 keys that could not be downloaded from a key server, and 110 artifacts without a
+verifiable signature that would still need a sha256 entry (the scope is the `compileTestJava`
+resolution, not every configuration). Decision, staged: the private beta keeps `verify-signatures=false`
+with sha256 plus the nightly provenance cross-check; before paid production the maintainer enables
+`verify-signatures=true` with a reviewed, committed keyring and individually justified
+`ignored-keys` and `trusted-artifacts`. Follow-up owner: platform engineering; target: the release
+that first takes paying customers (the maintainer to assign a date).
+
+### Software-composition scanning without an NVD key
+
+- Authoritative gate: `./gradlew --no-daemon dependencyCheckAnalyze` (CVSS >= 7 fails) needs
+  `NVD_API_KEY`; request one at https://nvd.nist.gov/developers/request-an-api-key and export it
+  before running. It is unchanged by R8.7. Without a key it cannot run: report it as not verified.
+- Key-less gate: the `osv-lockfile` job of `.github/workflows/verify.yml` runs OSV-Scanner
+  (`google/osv-scanner-action` v2.7.1, SHA-pinned) over `backend/gradle.lockfile` on every pull
+  request, forks included. Locally: `osv-scanner --config=backend/osv-scanner.toml --lockfile=backend/gradle.lockfile`
+  or the container `ghcr.io/google/osv-scanner-action:v2.7.1`.
+- First run, 2026-12-04: the lockfile (152 packages) has one vulnerable component. `amqp-client` 5.34.0
+  carries three MODERATE advisories (GHSA-7822-rcf6-97fx fixed in 5.36.0, GHSA-cqgh-8p3p-mx4m fixed
+  in 5.36.1, GHSA-h6w7-qmcm-q6xr fixed in 5.35.0), published after the 2026-11-20 override. They are below the
+  Dependency-Check threshold and none is reachable in HookRelay (no RPC client or server, no JSON-RPC
+  mapper, no `ConnectionFactoryConfigurator`). They are recorded as three narrow, expiring exceptions
+  in `backend/osv-scanner.toml` (until 2027-01-31). The fix is an `amqp-client` upgrade to 5.36.1, a
+  maintainer decision outside this step (AGENTS.md 2.2); it should also re-run the Netty experiment.
+- `scripts/check-suppression-expiry.py` (nightly) fails when a dependency-check suppression
+  (`until="2027-02-20"`) or an OSV exception is within 30 days of expiry.
