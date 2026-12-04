@@ -8,6 +8,9 @@
 #                                        Compose sees no change: after deploy/bin/render-secrets.sh
 #                                        changed only secret files, which a container reads when it
 #                                        starts (docs/secrets.md, step R8.4)
+#   sudo deploy/bin/deploy.sh --rollback
+#                                        redeploy the release before the current one
+#                                        (deploy/.last-good.previous); refused when none is recorded
 #   sudo HOOKRELAY_IMAGE=<reference> deploy/bin/deploy.sh
 #                                        deploy another release: roll forward, or roll back (schema
 #                                        rules: docs/runbooks/deploy-rollback-rollforward.md)
@@ -44,11 +47,13 @@ compose_file=$deploy_dir/compose.prod.yml
 last_good=$deploy_dir/.last-good
 check_only=false
 recreate_backend=false
+rollback=false
 case "${1:-}" in
 '') ;;
 --check) check_only=true ;;
 --recreate-backend) recreate_backend=true ;;
-*) echo "usage: deploy.sh [--check | --recreate-backend]" >&2; exit 2 ;;
+--rollback) rollback=true ;;
+*) echo "usage: deploy.sh [--check | --recreate-backend | --rollback]" >&2; exit 2 ;;
 esac
 
 # Secret files of compose.prod.yml, rendered by render-secrets.sh; each is root-owned, mode 0444,
@@ -281,6 +286,7 @@ rollback_hint() {
 		if [ -n "$recorded" ]; then
 			echo "deploy: $image was not recorded; redeploy the release that was running before it with:" >&2
 			echo "deploy:   HOOKRELAY_IMAGE=$recorded $deploy_dir/bin/deploy.sh" >&2
+			echo "deploy: (when this deployment was itself a --rollback, that release is the one to deploy again)" >&2
 		else
 			echo "deploy: no earlier release is recorded in $last_good (first deployment): fix the cause and deploy again" >&2
 		fi
@@ -312,6 +318,16 @@ smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuat
 exec 9>/run/lock/hookrelay-deploy.lock
 flock -n 9 || fail "another deployment is running"
 
+if $rollback; then
+	# Remediation step R8.6: the previous release is the one recorded before the current one. Schema
+	# rules for a rollback: docs/runbooks/deploy-rollback-rollforward.md ("no-rollback" releases).
+	[ -z "${HOOKRELAY_IMAGE:-}" ] || fail "--rollback chooses the image itself: unset HOOKRELAY_IMAGE"
+	previous_release=$(cat "$last_good.previous" 2>/dev/null || true)
+	[ -n "$previous_release" ] ||
+		fail "no earlier release is recorded in $last_good.previous: deploy a named release with HOOKRELAY_IMAGE=<reference>"
+	note "rolling back from $(cat "$last_good" 2>/dev/null || echo 'an unrecorded release') to $previous_release"
+	export HOOKRELAY_IMAGE=$previous_release
+fi
 check_environment_file
 image=$(setting HOOKRELAY_IMAGE)
 check_secrets
@@ -358,5 +374,5 @@ printf '%s\n' "$image" >"$last_good"
 release_started=false
 note "deployed $image (image $running); recorded in $last_good"
 if [ -s "$last_good.previous" ]; then
-	note "to roll this deployment back: HOOKRELAY_IMAGE=$(cat "$last_good.previous") $deploy_dir/bin/deploy.sh"
+	note "to roll this deployment back: $deploy_dir/bin/deploy.sh --rollback (redeploys $(cat "$last_good.previous"))"
 fi
