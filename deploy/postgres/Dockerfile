@@ -19,6 +19,21 @@ ARG PGBACKREST_VERSION=2.60.1-1.pgdg13+1
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends "pgbackrest=${PGBACKREST_VERSION}"; \
+    # Debian security fixes newer than the pinned base (Trivy on hookrelay-postgres, CI run
+    # 47349090431): Kerberos, OpenSSL, zlib and zstd. The floors make the build fail rather than
+    # ship an unfixed package.
+    apt-get install -y --no-install-recommends --only-upgrade libgssapi-krb5-2 libk5crypto3 \
+        libkrb5-3 libkrb5support0 libssl3t64 openssl openssl-provider-legacy zlib1g libzstd1 zstd; \
+    for floor in libkrb5-3=1.21.3-5+deb13u2 libgssapi-krb5-2=1.21.3-5+deb13u2 \
+        libk5crypto3=1.21.3-5+deb13u2 libkrb5support0=1.21.3-5+deb13u2 \
+        libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
+        libzstd1=1.5.7+dfsg-1+deb13u1 zstd=1.5.7+dfsg-1+deb13u1; do \
+        installed=$(dpkg-query -W -f='${Version}' "${floor%%=*}"); \
+        dpkg --compare-versions "$installed" ge "${floor#*=}" || { echo "${floor%%=*} $installed is below ${floor#*=}" >&2; exit 1; }; \
+    done; \
+    # GnuPG is needed only to verify the apt sources while building; PostgreSQL never uses it.
+    apt-get purge -y --auto-remove gnupg dirmngr gpg gpg-agent gpgconf gpgsm gnupg-l10n; \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /usr/local/bin/gosu; \
     install -d -o postgres -g postgres -m 0700 /run/pgbackrest

@@ -230,6 +230,7 @@ class NewmanIgnoreFileTest(unittest.TestCase):
 
 SCAN_SCRIPT = REPOSITORY / 'scripts' / 'scan-containers.sh'
 DEPLOY_IGNORE_FILE = REPOSITORY / 'deploy' / 'trivyignore.yaml'
+POSTGRES_IGNORE_FILE = REPOSITORY / 'deploy' / 'postgres' / 'trivyignore.yaml'
 DOCKER_STUB_EXIT = 97
 
 
@@ -264,6 +265,18 @@ class ScanIgnoreFileTest(unittest.TestCase):
                 self.assertEqual(2, result.returncode, result.stderr)
                 self.assertIn('never scanned with an ignore file', result.stderr)
 
+    def test_givenPostgresImage_whenScannedWithItsIgnoreFile_thenNotRefused(self):
+        for image in ('hookrelay-postgres:local', 'ghcr.io/lord-lava/hookrelay-postgres:v0.1.0',
+                      'ghcr.io/lord-lava/hookrelay-postgres@sha256:' + 'a' * 64):
+            with self.subTest(image=image):
+                # Given the database image and its tracked, reviewed ignore file
+                # When the scan starts
+                result = run_scan(image, 'deploy/postgres/trivyignore.yaml')
+
+                # Then it is not refused (the stub docker then fails the scan itself)
+                self.assertNotIn('never scanned with an ignore file', result.stderr)
+                self.assertNotEqual(2, result.returncode, result.stderr)
+
     # ==================== IGNORE FILE PROVENANCE ====================
 
     def test_givenUntrackedIgnoreFile_whenScanned_thenRefusedBeforeScanning(self):
@@ -278,8 +291,13 @@ class ScanIgnoreFileTest(unittest.TestCase):
     # ==================== DEPLOY IGNORE FILE SHAPE ====================
 
     def test_givenDeployIgnoreFile_whenRead_thenEveryEntryIsVersionScopedAndExpires(self):
-        # Given the reviewed exceptions of the deployed third-party images
-        text = DEPLOY_IGNORE_FILE.read_text(encoding='utf-8')
+        for ignore_file in (DEPLOY_IGNORE_FILE, POSTGRES_IGNORE_FILE):
+            with self.subTest(ignore_file=ignore_file.name, directory=ignore_file.parent.name):
+                self.assertVersionScopedAndExpiring(ignore_file)
+
+    def assertVersionScopedAndExpiring(self, ignore_file):
+        # Given the reviewed exceptions of a deployed image
+        text = ignore_file.read_text(encoding='utf-8')
         body = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
 
         # When its entries, package URLs and expiry dates are read

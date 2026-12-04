@@ -155,7 +155,10 @@ cosign verify-attestation --type cyclonedx \
   (HIGH/CRITICAL, scanner errors fail; a database that cannot be downloaded is "not verified", not
   clean). The repository's tracked files are scanned for secrets in the same script. The backend
   image is always scanned with ignore files disabled: the script refuses
-  `HOOKRELAY_TRIVY_IGNORE_FILE` for a HookRelay image.
+  `HOOKRELAY_TRIVY_IGNORE_FILE` for a HookRelay image. The one exception is `hookrelay-postgres`
+  (the official Debian PostgreSQL base plus pgBackRest): `Verify` and `Release` scan it with the
+  reviewed, expiring `deploy/postgres/trivyignore.yaml`, which lists only base-package advisories
+  that Debian has not fixed; packages with a fix are upgraded in its Dockerfile.
 - **Images HookRelay deploys but does not build**: every digest-pinned image of
   `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` (Caddy, PostgreSQL, RabbitMQ,
   and the staging receiver's `python:3.13.18-alpine`), scanned on every `Verify` run by

@@ -117,7 +117,8 @@ jobs:
         run: |
           set -euo pipefail
           docker build --progress=plain -t "$IMAGE-postgres:$TAG" deploy/postgres
-          HOOKRELAY_IMAGE="$IMAGE-postgres:$TAG" scripts/scan-containers.sh
+          HOOKRELAY_IMAGE="$IMAGE-postgres:$TAG" HOOKRELAY_TRIVY_IGNORE_FILE=deploy/postgres/trivyignore.yaml \
+            scripts/scan-containers.sh
       - name: Preserve downloaded databases even when a scan fails
         if: always() && steps.trivy-cache.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

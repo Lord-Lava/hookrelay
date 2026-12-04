@@ -1,0 +1,164 @@
+# Trivy exceptions for hookrelay-postgres, the beta database image built from deploy/postgres/Dockerfile
+# (remediation step R8.5; record: docs/dependency-review.md, "hookrelay-postgres").
+#
+# STATUS: PROPOSED on 2026-12-04; the maintainer chose this approach (a reviewed, expiring ignore file
+# instead of --ignore-unfixed) and approves the entries in the review of the Phase 8 pull request
+# (AGENTS.md section 4.5). Owner: the maintainer.
+#
+# Scope. scripts/scan-containers.sh loads this file only for an image named hookrelay-postgres
+# (verify.yml and release.yml pass it); the application image is never scanned with an ignore file.
+# Source: Trivy 0.76.2 on CI run 47349090431. Every entry is a HIGH or CRITICAL advisory in a package of
+# the official postgres:18.7 (Debian 13) base for which Debian publishes no fix yet ("affected" or
+# "fix_deferred"); fixed packages are upgraded in the Dockerfile instead, with version floors, and
+# GnuPG is removed. Each entry is scoped to the exact package version and expires on 2027-01-04:
+# re-run the scan monthly, upgrade what Debian has fixed, and drop or re-review the rest.
+vulnerabilities:
+  - id: CVE-2026-76642
+    purls:
+      - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
+    statement: >-
+      HIGH, util-linux tools and libraries of the Debian base; PostgreSQL does not execute mount, login or the other util-linux programs at runtime, the container runs as uid 999 with no capabilities and a read-only root file system, and no untrusted input reaches them.
+    expired_at: 2027-01-04
+  - id: CVE-2026-78408
+    purls:
+      - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
+    statement: >-
+      HIGH, util-linux tools and libraries of the Debian base; PostgreSQL does not execute mount, login or the other util-linux programs at runtime, the container runs as uid 999 with no capabilities and a read-only root file system, and no untrusted input reaches them.
+    expired_at: 2027-01-04
+  - id: CVE-2026-78409
+    purls:
+      - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
+    statement: >-
+      HIGH, util-linux tools and libraries of the Debian base; PostgreSQL does not execute mount, login or the other util-linux programs at runtime, the container runs as uid 999 with no capabilities and a read-only root file system, and no untrusted input reaches them.
+    expired_at: 2027-01-04
+  - id: CVE-2026-78410
+    purls:
+      - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
+    statement: >-
+      HIGH, util-linux tools and libraries of the Debian base; PostgreSQL does not execute mount, login or the other util-linux programs at runtime, the container runs as uid 999 with no capabilities and a read-only root file system, and no untrusted input reaches them.
+    expired_at: 2027-01-04
+  - id: CVE-2026-54369
+    purls:
+      - pkg:deb/debian/libacl1@2.3.2-2%2Bb1
+    statement: >-
+      HIGH, ACL library of the base; no untrusted file-system ACL data is processed, and the data directory is created by the image itself.
+    expired_at: 2027-01-04
+  - id: CVE-2025-69720
+    purls:
+      - pkg:deb/debian/libncursesw6@6.5%2B20250216-2
+      - pkg:deb/debian/libtinfo6@6.5%2B20250216-2
+      - pkg:deb/debian/ncurses-base@6.5%2B20250216-2
+      - pkg:deb/debian/ncurses-bin@6.5%2B20250216-2
+    statement: >-
+      HIGH, terminal libraries used only by interactive psql sessions of the operator; the server never reads terminal input from clients.
+    expired_at: 2027-01-04
+  - id: CVE-2026-9538
+    purls:
+      - pkg:deb/debian/libperl5.40@5.40.1-6%2Bdeb13u1
+      - pkg:deb/debian/perl@5.40.1-6%2Bdeb13u1
+      - pkg:deb/debian/perl-base@5.40.1-6%2Bdeb13u1
+      - pkg:deb/debian/perl-modules-5.40@5.40.1-6%2Bdeb13u1
+    statement: >-
+      HIGH, perl of the Debian base (Debian marks the fix deferred); the image installs no plperl extension and runs no perl scripts at runtime.
+    expired_at: 2027-01-04
+  - id: CVE-2026-119373
+    purls:
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+    statement: >-
+      HIGH, libsqlite3 is pulled in by liblastlog2 of the base; PostgreSQL does not use SQLite and no untrusted database file is opened.
+    expired_at: 2027-01-04
+  - id: CVE-2026-119374
+    purls:
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+    statement: >-
+      HIGH, libsqlite3 is pulled in by liblastlog2 of the base; PostgreSQL does not use SQLite and no untrusted database file is opened.
+    expired_at: 2027-01-04
+  - id: CVE-2026-119379
+    purls:
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+    statement: >-
+      HIGH, libsqlite3 is pulled in by liblastlog2 of the base; PostgreSQL does not use SQLite and no untrusted database file is opened.
+    expired_at: 2027-01-04
+  - id: CVE-2026-16742
+    purls:
+      - pkg:deb/debian/libsystemd-shared@257.13-1~deb13u1
+      - pkg:deb/debian/libsystemd0@257.13-1~deb13u1
+      - pkg:deb/debian/libudev1@257.13-1~deb13u1
+      - pkg:deb/debian/systemd@257.13-1~deb13u1
+    statement: >-
+      HIGH, systemd libraries of the Debian base; the container runs no init system, journald or udev, and PostgreSQL does not call systemd at runtime.
+    expired_at: 2027-01-04
+  - id: CVE-2026-6653
+    purls:
+      - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
+    statement: >-
+      CRITICAL, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
+    expired_at: 2027-01-04
+  - id: CVE-2026-74860
+    purls:
+      - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
+    statement: >-
+      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
+    expired_at: 2027-01-04
+  - id: CVE-2026-86138
+    purls:
+      - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
+    statement: >-
+      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
+    expired_at: 2027-01-04
+  - id: CVE-2026-86140
+    purls:
+      - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
+    statement: >-
+      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
+    expired_at: 2027-01-04
+  - id: CVE-2026-86142
+    purls:
+      - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
+    statement: >-
+      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
+    expired_at: 2027-01-04
+  - id: CVE-2026-86143
+    purls:
+      - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
+    statement: >-
+      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
+    expired_at: 2027-01-04
+  - id: CVE-2026-86144
+    purls:
+      - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
+    statement: >-
+      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
+    expired_at: 2027-01-04

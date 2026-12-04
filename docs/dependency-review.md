@@ -320,7 +320,28 @@ Removed on 2026-12-04 (review finding 15 of remediation step R8.5): the exceptio
 The deploy image is now the Debian-based `hookrelay-postgres` image (`deploy/postgres/Dockerfile`),
 which `compose.prod.yml` references through `${HOOKRELAY_POSTGRES_IMAGE}`; `scan-deploy-images.sh`
 scans only literal pinned `image:` lines, so nothing matched the entries any more (AGENTS.md section
-4.5: remove exceptions that no longer apply). The `hookrelay-postgres` image is scanned without exceptions.
+4.5: remove exceptions that no longer apply).
+
+### hookrelay-postgres (Debian PostgreSQL 18.7 with pgBackRest; remediation step R8.5)
+
+- First CI scan (run 47349090431, Trivy 0.76.2): 131 HIGH and CRITICAL findings, all in packages of
+  the official `postgres:18.7` (Debian 13) base, none in pgBackRest or HookRelay's files.
+- Fixed by upgrade (65): Kerberos (`libkrb5-3`, `libgssapi-krb5-2`, `libk5crypto3`,
+  `libkrb5support0` to 1.21.3-5+deb13u2), OpenSSL (`libssl3t64`, `openssl`,
+  `openssl-provider-legacy` to 3.5.10-1~deb13u1), `zlib1g` and `libzstd1`/`zstd` from Debian
+  Security, enforced by version floors in the Dockerfile; GnuPG and its libraries are purged after
+  the build (7 findings), because only `apt` needs them.
+- Remaining (59 findings, 18 advisories, 1 CRITICAL in libxml2): no Debian fix exists yet
+  ("affected" or "fix_deferred"). The maintainer chose reviewed exceptions over `--ignore-unfixed`
+  (2026-12-04). `deploy/postgres/trivyignore.yaml` lists each advisory with the exact package versions
+  and the reason it is not reachable: util-linux tools and libraries are not executed by PostgreSQL;
+  systemd libraries without an init system; ncurses only for interactive `psql`; perl without plperl;
+  sqlite pulled in by liblastlog2; libacl1 without untrusted ACL data; libxml2 only behind the xml type
+  and XML functions, which HookRelay does not use (payloads are `jsonb`). Compensating controls: the
+  container runs as uid 999 with no capabilities and a read-only root file system on an internal
+  network. **Status: proposed, pending the maintainer's approval** in the Phase 8 pull request.
+  Owner: the maintainer. Every entry expires on 2027-01-04: re-scan monthly, upgrade what Debian has
+  fixed, and drop or re-review the rest.
 
 - Evidence for the reachability statements: `apk info -v` and `busybox --list` in each image;
   `ldd` (Caddy's binary is static); `caddy build-info` (quic-go v0.63.0, go-jose v3.0.5 and v4) and

@@ -29,7 +29,14 @@ if ! [[ $report_name =~ ^[a-z0-9-]+$ ]]; then
 fi
 image_ignore_file="${HOOKRELAY_TRIVY_IGNORE_FILE:-}"
 if [ -n "$image_ignore_file" ]; then
-  case "${image##*/}" in
+  # A HookRelay image is never scanned with an ignore file, except hookrelay-postgres: the official
+  # Debian PostgreSQL base plus pgBackRest, whose unfixed base-package advisories are reviewed in
+  # deploy/postgres/trivyignore.yaml (remediation step R8.5).
+  repository="${image##*/}"
+  repository="${repository%%@*}"
+  repository="${repository%%:*}"
+  case "$repository" in
+  hookrelay-postgres) ;;
   hookrelay*)
     echo "scan-containers: $image is a HookRelay image; it is never scanned with an ignore file" >&2
     exit 2
