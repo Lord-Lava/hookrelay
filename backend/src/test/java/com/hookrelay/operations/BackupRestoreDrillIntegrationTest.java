@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -161,7 +162,10 @@ class BackupRestoreDrillIntegrationTest extends AbstractDeliveryIntegrationTest 
     seedEveryReachableTable(schema, project, endpoint, event);
     UUID inProgress = UUID.randomUUID();
     UUID leaseToken = UUID.randomUUID();
-    Timestamp leaseExpires = Timestamp.from(Instant.now().minusSeconds(120));
+    // PostgreSQL stores microseconds and pgJDBC rounds a finer value; Linux clocks give
+    // nanoseconds.
+    Timestamp leaseExpires =
+        Timestamp.from(Instant.now().minusSeconds(120).truncatedTo(ChronoUnit.MICROS));
     insertDelivery(inProgress, event, "IN_PROGRESS", "drill-worker-1", leaseToken, leaseExpires);
     Map<String, Object> before = deliveryLease(jdbc, inProgress);
 
