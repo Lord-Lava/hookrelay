@@ -11,8 +11,12 @@
 #   HOOKRELAY_PGBACKREST_AZURE_ACCOUNT   storage account name (azure)
 #   HOOKRELAY_PGBACKREST_AZURE_CONTAINER container name (default hookrelay-backups)
 # The repository is always encrypted (repo1-cipher-type=aes-256-cbc); there is no unencrypted mode.
-# Backups expire by time: full backups after 28 days (never beyond the 30-day payload retention of
-# docs/operations/backup-restore.md), differentials after 7.
+# Backups expire by time: pgBackRest keeps the newest full backup that is at least 21 days old, so
+# with weekly fulls the oldest full is under 28 days old; with Blob soft delete (7 days) no backup
+# outlives 35 days (the maximum backup lifetime of docs/operations/backup-restore.md). Differentials:
+# the last 7 (a count, not days); they expire with their full backup in any case.
+# File logging is off: the log path is a 16 MiB tmpfs that only a restart clears, and a full log would
+# make archive-push fail. Warnings reach PostgreSQL's stderr log through log-level-console.
 set -euo pipefail
 umask 077
 
@@ -60,14 +64,14 @@ $repo_lines
 repo1-cipher-type=aes-256-cbc
 repo1-cipher-pass=$cipher_pass
 repo1-retention-full-type=time
-repo1-retention-full=28
+repo1-retention-full=21
 repo1-retention-diff=7
 start-fast=y
 compress-type=zst
 archive-async=n
 process-max=2
 log-level-console=warn
-log-level-file=info
+log-level-file=off
 log-path=/run/pgbackrest/log
 lock-path=/run/pgbackrest/lock
 spool-path=/run/pgbackrest/spool

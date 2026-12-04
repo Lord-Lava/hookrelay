@@ -93,14 +93,17 @@ on a small data set; the host drill measures the real number including the downl
 
 - **Retention rule:** backup retention never exceeds the published data retention of the payload tables
   ([configuration](../configuration.md), `hookrelay.retention.event-retention`, default 30 days, R5.2).
-  pgBackRest expires full backups after 28 days (`repo1-retention-full-type=time`,
-  `repo1-retention-full=28`) and differentials after 7; its WAL follows. Logical dumps: 7 days on the
-  host (`pg-dump.sh --keep-days`), 28 days in the container (a lifecycle rule on the `logical/` prefix,
-  set with step 10 of the Azure guide; soft delete adds 7 days of recoverability for the credential's
-  mistakes). Raising `event-retention` or the audit ages does not raise these; lowering
+  pgBackRest uses `repo1-retention-full-type=time` with `repo1-retention-full=21`: it keeps the
+  newest full backup that is at least 21 days old, so with weekly fulls the oldest full (and its WAL
+  and differentials) is under 28 days old. Differentials: `repo1-retention-diff=7` keeps the last 7
+  (a count, not days). Logical dumps: 7 days on the host (`pg-dump.sh --keep-days`), 21 days in the
+  container (the lifecycle rule on the `logical/` prefix, step 10 of the Azure guide). Blob soft delete
+  keeps every deleted file 7 more days. **Maximum backup lifetime: 35 days** after a backup is taken
+  (under 28 days of retention plus 7 days of soft delete); every other rule here derives from this
+  number. Raising `event-retention` or the audit ages does not raise these; lowering
   `event-retention` below 28 days requires lowering them too. Residual: an event purged from the
-  database at day 30 can still sit in a backup for up to 28 more days; the public statement of the
-  retention promise must say that backups expire within 28 days after the data is purged.
+  database at day 30 can still sit in a backup for up to 35 more days; the public statement of the
+  retention promise must say that backups expire within 35 days after the data is purged.
 - **Encryption:** repository AES-256-CBC (pgBackRest) with the passphrase `pgbackrest-repo1-cipher-pass`;
   dumps age-encrypted to a recipient public key; Azure encrypts at rest and the SAS is HTTPS-only.
   Neither the passphrase nor the age key is in the repository or the image. Drill reports hold counts
@@ -129,7 +132,8 @@ After a restore to time T:
   [restore-from-backup.md](../runbooks/restore-from-backup.md) step 3, completed by R8.6).
 - The restored database is useless for delivery without the signing master key of its era
   (`hookrelay.signing.encryption-key` and the retired keys of the key ring). A retired key must outlive
-  every backup that holds ciphertext under it, which is 28 days after the last rotation
+  every backup that holds ciphertext under it: keep it in escrow for the maximum backup lifetime plus a
+  10-day margin, **45 days after the last rotation**
   ([signing-master-key-rotation.md](../runbooks/signing-master-key-rotation.md)).
 
 ### Post-restore checklist

@@ -32,13 +32,15 @@ report_dir=$(cd "$report_dir" && pwd)
 project=hrdrill-ci-$(date +%s)$$
 work=$(mktemp -d)
 secrets="$work/secrets"
-mkdir -m 0755 "$secrets"
+# 0700 with 0600 files like the beta host's secrets directory, so a restore that mounts it
+# directly into the uid-999 container fails here instead of on the host.
+mkdir -m 0700 "$secrets"
 secret() { python3 -c 'import secrets; print(secrets.token_hex(24))'; }
 for file in postgres-superuser-password spring.datasource.password spring.rabbitmq.password; do
 	secret >"$secrets/$file"
 done
 python3 -c 'import secrets; print(secrets.token_urlsafe(48))' >"$secrets/pgbackrest-repo1-cipher-pass"
-chmod 0644 "$secrets"/*
+chmod 0600 "$secrets"/*
 app_password=$(cat "$secrets/spring.datasource.password")
 rabbit_password=$(cat "$secrets/spring.rabbitmq.password")
 api_key="hr_live_drillaaa_$(secret)"

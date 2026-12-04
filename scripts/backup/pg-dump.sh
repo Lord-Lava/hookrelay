@@ -15,7 +15,8 @@
 # prefix logical/ (HOOKRELAY_BACKUP_AZURE_ACCOUNT, HOOKRELAY_BACKUP_AZURE_CONTAINER, default
 # hookrelay-backups; the SAS is read from $HOOKRELAY_SECRETS_DIR/pgbackrest-repo1-azure-key and handed
 # to curl on stdin, never on a command line). Local artefacts older than --keep-days (default 7) are
-# deleted; the container's lifecycle rule expires uploaded ones (backup-restore.md, "Retention").
+# deleted; the container's lifecycle rule deletes uploaded ones after 21 days (Azure guide step 10;
+# backup-restore.md, "Retention").
 #
 # Environment: HOOKRELAY_COMPOSE (default "docker compose --env-file deploy/.env.prod -f
 # deploy/compose.prod.yml"), HOOKRELAY_PG_SERVICE (postgres), HOOKRELAY_PG_SUPERUSER (postgres),

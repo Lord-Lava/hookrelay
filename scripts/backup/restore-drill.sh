@@ -144,7 +144,20 @@ docker volume create "$name-data" >/dev/null
 
 # Secrets of the throwaway server (dump drill) or the real ones (PITR: the restored cluster keeps its roles).
 if [ -n "$secrets_dir" ]; then
-	secrets_mount=$(cd "$secrets_dir" && pwd)
+	# The host's secrets directory is root-owned 0700, which the container's uid 999 cannot traverse
+	# through a directory bind mount. Copy only the files this container needs into the drill's work
+	# directory with Compose's secret modes (0755 directory, 0444 files); rm -rf "$work" removes them.
+	secrets_mount="$work/secrets"
+	mkdir -m 0755 "$secrets_mount"
+	for file in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key postgres-superuser-password \
+		spring.datasource.password; do
+		if [ -f "$secrets_dir/$file" ]; then
+			cp "$secrets_dir/$file" "$secrets_mount/$file"
+			chmod 0444 "$secrets_mount/$file"
+		fi
+	done
+	[ -s "$secrets_mount/pgbackrest-repo1-cipher-pass" ] ||
+		{ echo "restore-drill: $secrets_dir has no pgbackrest-repo1-cipher-pass" >&2; exit 1; }
 else
 	secrets_mount="$work/secrets"
 	mkdir -m 0755 "$secrets_mount"

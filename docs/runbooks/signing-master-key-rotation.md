@@ -136,7 +136,8 @@ operator's own project, subscribed to a test event type, on the staging receiver
    ciphertexts, and restoring one needs `v1` again (ADR-010). In `sops edit
    hookrelay.escrow.enc.yaml` add `hookrelay.signing.decryption-keys.v1` with the old key's value
    and a comment with today's date and the date the last backup containing `v1` rows expires
-   (today plus the backup retention of step R8.5, 30 days in the beta). Set a calendar reminder
+   (today plus 45 days: the 35-day maximum backup lifetime of
+   [backup-restore.md](../operations/backup-restore.md#retention-and-encryption-rules) plus a 10-day margin). Set a calendar reminder
    for that date (step 7).
 6. **Remove the old key from the host.** In `sops edit hookrelay.prod.enc.yaml` delete
    `hookrelay.signing.decryption-keys.v1`, commit, copy to the host, then:

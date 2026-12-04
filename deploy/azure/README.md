@@ -472,6 +472,20 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   which the host policy denies to containers on purpose. R8.5 may revisit the managed identity if
   pgBackRest runs on the host itself. Retention: soft-deleted blobs stay 7 days beyond the backup
   retention; R8.5 counts them against the published 30-day window.
+- **Lifecycle rule for logical dumps (required):** the nightly `pg_dump` files under `logical/` are
+  deleted 21 days after upload (plus 7 days of soft delete = 28 days, within the 35-day maximum
+  backup lifetime of [backup-restore.md](../../docs/operations/backup-restore.md#retention-and-encryption-rules)):
+
+  ```bash
+  policy='{"rules":[{"enabled":true,"name":"hookrelay-logical-expiry","type":"Lifecycle","definition":{"filters":{"blobTypes":["blockBlob"],"prefixMatch":["hookrelay-backups/logical/"]},"actions":{"baseBlob":{"delete":{"daysAfterCreationGreaterThan":21}}}}}]}'
+  az storage account management-policy create --account-name <storage-account> \
+    --resource-group <resource-group> --policy "$policy"
+  az storage account management-policy show --account-name <storage-account> \
+    --resource-group <resource-group> --query 'policy.rules[].{name:name,prefix:definition.filters.prefixMatch}'
+  ```
+
+  The rule is scoped to `logical/` on purpose. Never add a lifecycle rule for the whole container:
+  it would delete pgBackRest files outside pgBackRest's own expiry and corrupt the repository.
 
 ### 11. Teardown
 
