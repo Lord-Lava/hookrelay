@@ -205,7 +205,12 @@ verify the firewall, backups.
    (`docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml exec postgres psql -U postgres -d hookrelay`),
    and hand the raw key to the customer once.
 7. **Verify the firewall.** `/opt/hookrelay/deploy/egress/verify-egress.sh` (expected output below).
-8. **Backups** (remediation step R8.5) before `RETENTION_ENABLED=true` and before customer data.
+8. **Backups** (remediation step R8.5) before `RETENTION_ENABLED=true` and before customer data: the
+   database runs the `hookrelay-postgres` image (`HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_BACKUP_AZURE_ACCOUNT` in
+   `deploy/.env.prod`; the two backup secrets rendered by `bin/render-secrets.sh`); then `stanza-create`,
+   `check`, the first full backup, the schedules and the first drill of
+   [docs/operations/backup-restore.md](../docs/operations/backup-restore.md). A data directory made by the
+   earlier Alpine image must never be reused (dump and restore only).
 
 ## Operating
 

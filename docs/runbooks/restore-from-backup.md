@@ -86,7 +86,10 @@ sum(rate(hookrelay_events_ingested_total[5m]))
    at-least-once).
 
 Procedure completed by R8.6 with the backup tooling of R8.5 (restore commands, point-in-time
-recovery, broker state after a restore).
+recovery, broker state after a restore). The tooling, schedules, targets, restore semantics and
+the post-restore checklist are in [../operations/backup-restore.md](../operations/backup-restore.md);
+`scripts/backup/restore-drill.sh` performs the restore into a fresh container and is the tested
+form of these commands.
 
 ## Verification
 

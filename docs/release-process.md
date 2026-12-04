@@ -45,6 +45,7 @@ requests for CodeQL). Every action is pinned by commit SHA with a version commen
 |---|---|---|
 | Image | `ghcr.io/lord-lava/hookrelay:vX.Y.Z` and `:sha-<12>` | the backend image; deploy it by digest, never by tag |
 | `image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay@sha256:<digest>`, the reference a deployment uses |
+| `postgres-image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay-postgres@sha256:<digest>` (PostgreSQL with pgBackRest, step R8.5; Trivy-gated and signed like the application image), the `HOOKRELAY_POSTGRES_IMAGE` of a deployment |
 | `hookrelay-api-X.Y.Z.cdx.json` | GitHub Release asset; cosign attestation on the image | CycloneDX 1.6 SBOM of the resolved Gradle dependencies (`backend/build/reports/cyclonedx/application.cdx.json`). It also lists build- and test-scope libraries; those carry the property `cdx:maven:package:test` = `true` and are not in the image |
 | `hookrelay-image-X.Y.Z.cdx.json` | GitHub Release asset | CycloneDX inventory of the image as built (Ubuntu packages, the JRE, the application's jars), produced by Trivy |
 | `trivy-image-X.Y.Z.json` | GitHub Release asset | the HIGH/CRITICAL vulnerability report the gate evaluated |

@@ -1,0 +1,200 @@
+# Backups and restore drill
+
+Remediation step R8.5 (audit section H, "no backup, restore or point-in-time procedure"; AGENTS.md
+section 13). This page is the contract for backing up and restoring HookRelay's PostgreSQL. The
+step-by-step incident runbook is [restore-from-backup.md](../runbooks/restore-from-backup.md)
+(completed by step R8.6); the secret handling is [secrets.md](../secrets.md).
+
+## What is protected
+
+PostgreSQL is the source of truth: events and outbox rows with customer payloads, fan-out bodies, the
+delivery state and attempt history, and the endpoints' AES-GCM encrypted signing secrets. RabbitMQ holds
+only transient notifications; the application redeclares its topology at start-up. **The signing master
+key is not in the database**: a restored database cannot sign or decrypt anything without the key and
+the retired keys of its era (escrow in [secrets.md](../secrets.md), ADR-025 and ADR-010).
+
+## Tooling
+
+| Layer | Tool | Why |
+|---|---|---|
+| Physical backups and WAL archiving (point in time) | pgBackRest 2.60.1 inside the database container (`deploy/postgres/Dockerfile`) | `archive_command` must run next to PostgreSQL; verification, retention expiry, parallelism, encryption and PITR are tested features, not bespoke scripts on the recovery path |
+| Logical second copy | `pg_dump -Fc` (`scripts/backup/pg-dump.sh`), encrypted with age | independent of PostgreSQL's binary layout, restores into any 18.x, and it is the artefact the nightly drill exercises |
+| Repository | Azure Blob Storage, container `hookrelay-backups` (pgBackRest `repo1-type=azure`; the dumps under `logical/`) | off host; created in [deploy/azure/README.md](../../deploy/azure/README.md) step 10 |
+| CI and local drills | the same image with a `posix` repository | `scripts/backup/drill-ci.sh` |
+
+The repository is always encrypted (`repo1-cipher-type=aes-256-cbc`); the image refuses to start with
+archiving on and no passphrase. Dumps are age-encrypted before they leave the host; `pg-dump.sh`
+refuses `--upload` without `--recipient` and writes no unencrypted dump without
+`--plaintext-local-only` (tests: `scripts/test_pg_dump_script.py`).
+
+Fallback that was not chosen: `archive_command` copy, weekly `pg_basebackup` and rclone (no new
+dependency, but verification, retention and encryption become untested scripts).
+
+### Alpine to Debian: never reuse a volume
+
+The image is Debian (glibc), not the earlier `postgres:18.7-alpine` (musl): Debian packages pgBackRest.
+The two C libraries order text differently, so an Alpine data directory started under the Debian image
+can have silently wrong text indexes. **A database that already lives on an Alpine volume moves by
+dump and restore, never by reusing the volume**: `pg_dump -Fc` on the old container, a new volume and
+the new image, `pg_restore --no-owner --no-acl --role=hookrelay`, then the verification below. Do this
+before any customer data exists on the beta host; local development (`docker-compose.yml`) stays on
+Alpine and is unaffected.
+
+## Schedules (private beta host)
+
+| What | When (UTC) | Command (from the repository on the host, `HOOKRELAY_COMPOSE` as default) |
+|---|---|---|
+| WAL archiving | continuous; `archive_timeout=60s` bounds an idle gap | `archive_command` of the image |
+| Full backup | weekly, Sunday 01:30 | `scripts/backup/pgbackrest.sh backup full` |
+| Differential backup | daily except Sunday, 01:30 | `scripts/backup/pgbackrest.sh backup diff` |
+| Repository verification | weekly, Sunday 03:30 | `scripts/backup/pgbackrest.sh verify` (also `check` after every deployment) |
+| Encrypted logical dump | nightly 02:15 | `scripts/backup/pg-dump.sh --recipient <age public key> --upload --out-dir /var/backups/hookrelay` |
+| RabbitMQ definitions (informational) | nightly 02:45 | `scripts/backup/rabbitmq-export-definitions.sh --out-dir /var/backups/hookrelay` |
+| Restore drill on the host | monthly (first run: step R9.2) | `scripts/backup/restore-drill.sh --pitr ...` below |
+| Restore drill in CI | nightly (`.github/workflows/nightly.yml`, job `restore-drill`) | `scripts/backup/drill-ci.sh` |
+
+Use systemd timers or cron on the host; export `HOOKRELAY_BACKUP_AZURE_ACCOUNT`,
+`HOOKRELAY_SECRETS_DIR` and the compose variables of `deploy/.env.prod` for the dump upload. A failing
+job must page the operator (alerting is step R6.x); a failed nightly drill is a release blocker for the
+beta host until explained, because it means restores cannot be trusted.
+
+### First setup on the host
+
+1. Storage and credentials: [deploy/azure/README.md](../../deploy/azure/README.md) step 10 (container,
+   stored access policy, service SAS). Put `pgbackrest-repo1-azure-key` and a new
+   `pgbackrest-repo1-cipher-pass` (`openssl rand -base64 48`) into the secret store and render
+   (`deploy/bin/render-secrets.sh`; both files are required since compose mounts them).
+2. `deploy/.env.prod`: `HOOKRELAY_POSTGRES_IMAGE` (release asset `postgres-image-digest.txt`),
+   `HOOKRELAY_BACKUP_AZURE_ACCOUNT`. Deploy (`deploy/bin/deploy.sh`).
+3. Once, after the first start of a new data directory: `scripts/backup/pgbackrest.sh stanza-create`,
+   then `check`, then the first `backup full`. WAL archiving fails (and is retried) until the stanza
+   exists; do not run customer traffic before `check` succeeds.
+4. Install the schedules. Keep `RETENTION_ENABLED=false` until the first full backup and the first
+   host drill have succeeded.
+5. Store the age **private** key off the host (escrow, separate from the signing master key and from
+   the pgBackRest passphrase: a backup and the means to open it must not sit in one place).
+
+## Targets per environment
+
+| Environment | Mechanism | RPO | RTO | Drill |
+|---|---|---|---|---|
+| Local development | nothing required (`pg-dump.sh --plaintext-local-only` works against `docker-compose.yml`) | none | none | none |
+| Internal test (CI) | JUnit dump/restore on every PR (`BackupRestoreDrillIntegrationTest`) plus the nightly `drill-ci.sh` with a posix repository | n/a | CI limit 600 s, measured in `drill-report.json` | every PR; nightly |
+| Private beta (one Azure VM) | pgBackRest to Azure Blob (weekly full, daily differential, continuous WAL, weekly `verify`) plus the nightly encrypted dump | <= 15 min (the archive delay bound, `archive_timeout` 60 s, plus the upload time of a segment) | <= 2 h | monthly on the host (first: R9.2) |
+| Paid production | managed PostgreSQL automated backups with PITR, plus logical dumps to a second account or provider | <= 5 min | <= 1 h | quarterly, from a provider snapshot, `restore-drill.sh --app-check` |
+| Business-critical | cross-region streaming replica, object-lock (immutable) backups | <= 1 min | <= 15 min | semi-annual full DR exercise |
+
+The beta RPO assumes the Azure storage firewall admits the VM (a blocked archive stops the RPO from
+holding; `pgbackrest check` and an alert on `pg_stat_archiver.failed_count` catch it). The measured
+RTO of the CI drill covers container start, restore, WAL replay, verification and application readiness
+on a small data set; the host drill measures the real number including the download.
+
+## Retention and encryption rules
+
+- **Retention rule:** backup retention never exceeds the published data retention of the payload tables
+  ([configuration](../configuration.md), `hookrelay.retention.event-retention`, default 30 days, R5.2).
+  pgBackRest expires full backups after 28 days (`repo1-retention-full-type=time`,
+  `repo1-retention-full=28`) and differentials after 7; its WAL follows. Logical dumps: 7 days on the
+  host (`pg-dump.sh --keep-days`), 28 days in the container (a lifecycle rule on the `logical/` prefix,
+  set with step 10 of the Azure guide; soft delete adds 7 days of recoverability for the credential's
+  mistakes). Raising `event-retention` or the audit ages does not raise these; lowering
+  `event-retention` below 28 days requires lowering them too. Residual: an event purged from the
+  database at day 30 can still sit in a backup for up to 28 more days; the public statement of the
+  retention promise must say that backups expire within 28 days after the data is purged.
+- **Encryption:** repository AES-256-CBC (pgBackRest) with the passphrase `pgbackrest-repo1-cipher-pass`;
+  dumps age-encrypted to a recipient public key; Azure encrypts at rest and the SAS is HTTPS-only.
+  Neither the passphrase nor the age key is in the repository or the image. Drill reports hold counts
+  only, never payloads.
+- **Credential scope:** one service SAS of the backup container (read, write, delete, list; pgBackRest
+  needs delete to expire its backups), bound to a stored access policy that expires within 90 days.
+  Rotation and compromise: [secrets.md](../secrets.md), compromise case 8. A new cipher passphrase
+  starts a new repository (a full backup into a new `repo1-path`); keep the old repository until the
+  new one is verified and the old backups have aged out.
+
+## Restore semantics
+
+After a restore to time T:
+
+- Events accepted after T are lost; clients re-submit, and idempotency keys make that safe.
+- Deliveries completed after T reappear as due and are sent again: **duplicate webhooks** are expected
+  (at-least-once, guarantees G1 and G2); receivers dedupe by `webhook-id`
+  ([receiving-webhooks.md](../receiving-webhooks.md)).
+- Outbox rows that were `PENDING` or `IN_FLIGHT` at T are published again; fan-out is idempotent
+  (`event_fanouts`), so a notification that is both still queued and re-published fans out once.
+- Deliveries that were `IN_PROGRESS` at T keep their lease columns; they are recovered by lease expiry
+  (set-based `recoverExpiredLeases`, R3.3, reason `LEASE_EXPIRED`) once the application runs.
+  `verify-restore.sql` reports their number; it is information, not an error.
+- RabbitMQ contents are not restored. If the broker volume is lost too, re-publish the `PUBLISHED`
+  outbox rows that have no fan-out marker (the SQL is in
+  [restore-from-backup.md](../runbooks/restore-from-backup.md) step 3, completed by R8.6).
+- The restored database is useless for delivery without the signing master key of its era
+  (`hookrelay.signing.encryption-key` and the retired keys of the key ring). A retired key must outlive
+  every backup that holds ciphertext under it, which is 28 days after the last rotation
+  ([signing-master-key-rotation.md](../runbooks/signing-master-key-rotation.md)).
+
+### Post-restore checklist
+
+1. `flyway_schema_history` max version equals the migrations of the deployed image (the drill's
+   `flyway_version`; the application's start-up validation enforces it).
+2. Start the backend; `/actuator/health/readiness` returns 200.
+3. `recoverExpiredLeases` activity in the logs or metrics; the number of `IN_PROGRESS` deliveries falls
+   to zero within the lease time.
+4. Send a smoke event and watch it delivered.
+5. Run `pgbackrest check`, take a new full backup (a restore starts a new timeline).
+6. Tell affected customers about the RPO window (events after T) and the possible duplicates.
+
+## The drill
+
+`scripts/backup/restore-drill.sh` starts a fresh container of the same image on a private network and a
+new volume, restores, compares and tears everything down; the restored server runs with archiving off
+so it can never write into the real repository. Contract (`drill-report.json`, counts only):
+`status` PASS only if `manifest.sql` counts equal the expected manifest (`compare-manifest.py`), the
+Flyway installed rank and version match, no migration failed, the server is out of recovery and (with
+`--app-check <backend image>`) the application, started with the `prod` profile with fan-out and the
+dispatcher off against the restored database, answers readiness 200 (this proves Flyway
+validate-on-migrate accepts the restored schema); `rto_seconds` is the time from the start of the
+drill to the end of those checks, and `--max-rto` makes a slower drill fail.
+
+```shell
+# dump drill (the dump must be decrypted; an .age file is decrypted with --identity)
+scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --dump hookrelay-<UTC>.dump \
+  --lower hookrelay-<UTC>.manifest.json --upper hookrelay-<UTC>.manifest-after.json \
+  --app-check "$HOOKRELAY_IMAGE" --report drill-report.json --max-rto 7200
+
+# point-in-time drill on the host (reads the Azure repository; the secrets directory is read-only)
+export HOOKRELAY_PGBACKREST_REPO_TYPE=azure HOOKRELAY_PGBACKREST_AZURE_ACCOUNT=<storage-account>
+scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --pitr "2026-12-04 10:15:00+00" \
+  --secrets-dir "$HOOKRELAY_SECRETS_DIR" --lower <manifest at the earlier state> --upper <manifest now> \
+  --report drill-report.json --max-rto 7200
+```
+
+A dump taken while the system runs cannot equal a manifest taken before it, so `pg-dump.sh` writes the
+manifest before and after the dump and the drill requires the restored counts to lie between them (a
+quiet system makes the bounds equal). A PITR drill uses the manifest of the earlier state as the lower
+bound and `--exact-tables` for the tables that must equal it. pgBackRest compares the target with a
+backup's stop time in whole seconds, so a target must lie more than a second after the backup it is
+meant to start from.
+
+`scripts/backup/drill-ci.sh` is the end-to-end version on disposable containers: seed batch 1 through
+`POST /v1/events`, full backup, `T1` from the database clock, seed batch 2, then the dump drill with
+application readiness (expects both batches) and the PITR drill to `T1` (expects batch 1 only); both
+must report PASS with `rto_seconds` <= 600. The JUnit class `BackupRestoreDrillIntegrationTest` runs on
+every PR: a seeded schema is dumped with `pg_dump -Fc` and restored with `pg_restore` into a second
+fresh server; row counts of every table, the Flyway head, Flyway validation, the lease columns of an
+`IN_PROGRESS` delivery and the schema scope of the dump are checked.
+
+## Real restore on the host (summary; the runbook is R8.6)
+
+1. Stop writers: `docker compose stop backend`. Never restore over the only remaining copy: restore
+   into a new volume and keep the damaged one.
+2. Point in time: `restore-drill.sh --pitr` shows the exact commands working; for the real restore run
+   `pgbackrest --stanza=hookrelay --type=time --target="<UTC>" --target-action=promote restore` in a
+   container of the image with the new volume mounted (archiving off until the result is verified).
+   From a dump: `pg_restore --no-owner --no-acl --role=hookrelay` into a new database of the same image.
+3. Run the post-restore checklist, then switch the compose project to the new volume.
+
+## Not covered here
+
+Retention and purge jobs (R5.2), the broker-loss and incident runbook texts (R8.6), replica or HA
+topology, application-level export APIs. The first host drill and the first successful dispatch of the
+nightly workflow are recorded as open items of step R8.5 until they have run.
