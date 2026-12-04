@@ -42,7 +42,7 @@ SELECT project_id, endpoint_id, last_error_code, count(*) FROM deliveries WHERE 
    [stuck-leases.md](stuck-leases.md) and [dispatcher-stalled.md](dispatcher-stalled.md).
 3. `SSRF_REJECTED`: the destination resolves to a forbidden address class; this is the policy
    working and is not replayed until the endpoint URL changes.
-4. Never reset dead letters with `UPDATE deliveries`; replay creates a new cycle and keeps the
+4. Never reset dead letters with a manual update of `deliveries`; replay creates a new cycle and keeps the
    history.
 
 5. Bulk replay: customers replay their own dead letters through the public replay API (quota 10

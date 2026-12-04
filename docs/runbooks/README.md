@@ -60,7 +60,7 @@ Every runbook has a level-1 title and exactly these seven level-2 sections, in t
    (http://localhost:9091 with the Compose profile).
 4. **Actions**: what is safe to do, in order: restart, scale, pause fan-out, disable the
    dispatcher (`hookrelay.delivery.dispatcher.enabled`, environment `DELIVERY_DISPATCHER_ENABLED`),
-   use the public API. Never a manual `UPDATE deliveries`: delivery state changes only through the
+   use the public API. Never a manual update of `deliveries`: delivery state changes only through the
    application, which fences every transition with the lease.
 5. **Verification**: how to tell that the action worked (the alert resolves, a query returns to normal).
 6. **Rollback**: how to undo the action.
