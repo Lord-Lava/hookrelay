@@ -1,0 +1,23 @@
+# Code owners (remediation step R8.7). Branch protection must enable "Require review from Code
+# Owners" for this file to take effect; that is a repository setting the maintainer switches on
+# (CONTRIBUTING.md, "Operator settings"). The last matching pattern wins, so the default owner
+# comes first and each sensitive path repeats it explicitly.
+*                                                    @Lord-Lava
+
+# Authentication, authorization, tenant isolation, secrets and signing
+/backend/src/main/java/com/hookrelay/security/       @Lord-Lava
+/backend/src/main/java/com/hookrelay/auth/           @Lord-Lava
+
+# Schema changes are production data changes (AGENTS.md 9)
+/backend/src/main/resources/db/migration/            @Lord-Lava
+
+# Deployment, CI and supply chain
+/deploy/                                             @Lord-Lava
+/.github/                                            @Lord-Lava
+/backend/gradle.lockfile                             @Lord-Lava
+/backend/buildscript-gradle.lockfile                 @Lord-Lava
+/backend/settings-gradle.lockfile                    @Lord-Lava
+/backend/gradle/verification-metadata.xml            @Lord-Lava
+/backend/gradle/dependency-check-suppressions.xml    @Lord-Lava
+/backend/osv-scanner.toml                            @Lord-Lava
+/SECURITY.md                                         @Lord-Lava
