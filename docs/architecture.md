@@ -136,7 +136,9 @@ authenticated its row. Pairing the migration with a master-key rotation closes t
 has moved every row to the new key and the old key leaves the keyring (operator procedure below),
 a planted format-1 ciphertext names a retired key version and no longer decrypts. Without a key
 change, the gap stays open until a later forward migration restricts the CHECK to format 2 and
-removes the legacy decryption path (follow-up with the rotation runbook, remediation step R8.4).
+removes the legacy decryption path. The rotation runbook
+([runbooks/signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md), remediation
+step R8.4) lists retiring format-1 ciphertexts as a trigger and removes the old key in its step 6.
 
 **HMAC key cache removed.** `HmacSha256WebhookSigner` derives the HMAC key from the secret on every
 call and keeps no map keyed by plaintext secrets. The cost is one base64 decode per attempt.
@@ -159,9 +161,20 @@ call and keeps no map keyed by plaintext secrets. The cost is one base64 decode 
 
 Entries whose value is blank are dropped, so an unset placeholder such as the one above does not
 fail startup. A retired version equal to `key-version` or outside `[A-Za-z0-9_-]{1,32}` still fails
-startup, and every key must decode to exactly 32 bytes. Relaxed environment-variable names for
-map entries (`HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`) are not a supported form: no test proves
-them, and the map key is derived from the variable name.
+startup, and every key must decode to exactly 32 bytes.
+
+Updated by remediation step R8.4 (ADR-025, [secrets.md](secrets.md#what-the-binding-tests-prove)):
+the same test class now also proves the deployment form and the variable form.
+
+3. Configuration-tree files, the beta deployment's form: `/run/secrets/hookrelay.signing.decryption-keys/<version>`
+   (one file per retired version in one mounted directory) or a flat file
+   `hookrelay.signing.decryption-keys.<version>`; the version is the file name as written.
+4. Relaxed environment variables, `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`, for local use only:
+   the map key is derived from the variable name, lower-cased, with every underscore read as a
+   level separator, so only versions of lower-case letters and digits can be injected this way
+   (`..._V0_LEGACY` binds `v0.legacy`, which the service refuses). A relaxed variable outranks a
+   configuration-tree file for the same property, and a file outranks `application.yml` and its
+   placeholder variables (`SIGNING_ENCRYPTION_KEY`, `SIGNING_KEY_VERSION`).
 
 **Re-encryption job.** `SigningSecretReencryptionService.reencryptPending(batchSize)` (1 to 500,
 default 100) migrates every nondeleted row that has a nonce and is not in the current format under
@@ -230,7 +243,9 @@ ordered after `SigningSecretReencryptionRunner` when both flags are set—when
 never fails startup, and logs INFO on zero failures, WARN with ids plus a rotation hint otherwise,
 or ERROR with the exception class only on failure.
 
-**Operator procedure** (mechanism only; remediation step R8.4 writes the rotation runbook):
+**Operator procedure** (mechanism only; the full procedure, with the beta host's commands, escrow
+and rollback, is [runbooks/signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md),
+remediation step R8.4):
 
 1. Deploy this build on every instance and verify it. Endpoints created or rotated from now on are
    format 2. Cut over with a stop-start, never a rolling overlap: stop every pre-V13 instance (API
@@ -3211,7 +3226,8 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
 6. *Secrets as files* (ruling X-19): Compose file secrets bound by the `prod` profile's configuration
    tree (`/run/secrets/<property name>`), from a root-owned 0700 directory with 0444 files (Compose
    ignores `uid`, `gid` and `mode` of file secrets, and the readers are different non-root users).
-   Sourcing and rotation are ADR-025 (step R8.4).
+   Sourcing and rotation are ADR-025 (step R8.4: `deploy/bin/render-secrets.sh`, the key-ring
+   directory `hookrelay.signing.decryption-keys/`, and the rotation and compromise runbooks).
 7. *Caddy at the edge* (2.11.9, digest-pinned): ACME certificate, HSTS, `nosniff`, `no-referrer`,
    no `Server`/`Via`, 1 MB body cap (above the application's 270,336-byte cap, so its 413 stays
    authoritative), slow-client timeouts and a 16 KB header cap (ADR-011), 404 for `/actuator/*`,
@@ -3405,43 +3421,115 @@ subscription.
 
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
-**Status.** Decided (plan D-13); implementation pending step R8.4. Number pre-assigned by ruling
-X-15. Remediation step R7.4 recorded this entry because the number was still absent; R8.4 writes
-the full record under this number and replaces this status.
+**Status.** Accepted (plan decision D-13, rulings X-10 and X-19). Written by remediation step R8.4
+(2026-12-04) under the number ruling X-15 pre-assigned; remediation step R7.4 had recorded the
+decision with its implementation pending. Audit findings M-21 and L-19. Inventory, store and
+binding facts: [secrets.md](secrets.md); procedures:
+[runbooks/signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md) and
+[runbooks/secret-compromise.md](runbooks/secret-compromise.md).
 
-**Context.** The signing master key, the database and broker credentials and the API key material
-are supplied through environment variables today. ADR-010 defines the key ring, the AAD-bound
-ciphertext format and the re-encryption job (R2.3, R2.3b), but no secret store, injection contract
-or rotation runbook exists, and envelope encryption with a KMS is not implemented (audit M-21).
+**Context.** ADR-010 encrypts every endpoint signing secret with AES-256-GCM under a master key
+that the application reads from configuration, keeps retired keys in a key ring, binds each
+ciphertext to its row (R2.3) and provides the re-encryption and verification jobs (R2.3, R2.3b).
+It left open where the master key and the other credentials come from in a deployment, how they
+reach the containers, how the key ring is injected (audit M-21: undocumented and untested through
+Spring binding), and whether a KMS holds the key. The beta runs on one host with Docker Compose
+(ADR-024) and one operator.
 
-**Decision.** Per plan decision D-13 and ruling X-19: secrets are file-based Compose secrets bound
-through Spring Boot's `configtree` import; the default secret store is SOPS with age; the
-master-key rotation and compromise procedures become runbooks; KMS envelope encryption is
-deferred to paid production as an accepted beta risk, mitigated by the injected master key, the
-AAD binding and rotation.
+**Decision.**
 
-**Alternatives rejected.** KMS envelope encryption for the beta (cost and operational surface for
-one operator, D-13).
+1. *Files, not environment variables.* Every production secret reaches a container as a Compose
+   file secret, bind-mounted read-only at `/run/secrets/<name>`; the backend binds them through the
+   `prod` profile's `optional:configtree:/run/secrets/` import (R8.1). The retired keys are one
+   directory, `hookrelay.signing.decryption-keys/<version>`, mounted as a single secret, so a new
+   version needs no change to `deploy/compose.prod.yml`. `SIGNING_KEY_VERSION` stays a variable: it
+   is not secret, and a configuration-tree file would override it. This refines D-13's
+   "env-injected": variables are visible in `docker inspect`, `/proc/<pid>/environ` and crash dumps.
+2. *Store.* SOPS with age (ruling X-19): the encrypted store lives in a private operations
+   repository, encrypted to the beta host's age identity and to the maintainer's; an escrow store,
+   encrypted to the maintainer only, holds retired master keys until the backups that need them
+   have expired. `deploy/bin/render-secrets.sh` is the only path from a store to the files; its
+   `file` provider is the hand-off point for a vendor secret manager.
+3. *Binding contract.* `SigningPropertiesBindingTest` proves the configuration-tree names, the key
+   ring directory, the environment-variable spelling `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`
+   with its limit (lower-case letters and digits only) and the precedence (relaxed environment
+   variable, then configuration-tree file, then `application.yml` with its placeholder variables).
+4. *Rotation and compromise* are runbooks, drilled once in this step (local Compose stack and beta
+   topology) and again in R9.2.
+5. *KMS deferred.* Envelope encryption with a KMS is deferred to paid production. The beta accepts
+   the risk below.
 
-**Consequences.** A host compromise that reads the master key can decrypt every endpoint signing
-secret whose ciphertext the attacker can read. Rotating the master key and re-encrypting the
-secrets (ADR-010) replaces only the stored ciphertext: a ciphertext copied before the rotation
-stays decryptable with the old key, and a plaintext signing secret already read stays valid for
-signing webhooks until that endpoint's secret is rotated. Master-key rotation alone therefore
-protects only ciphertexts the attacker has not copied. The compromise procedure must also rotate
-the signing secret of every endpoint whose ciphertext was readable during the compromise (on the
-beta's single host, which also holds the database, every endpoint), and each receiver must switch
-to its new secret. Today the only rotation path is
-`POST /v1/endpoints/{endpointId}/rotate-secret`, called by the owning project for one endpoint at
-a time; there is no operator rotation API. The existing
-[`docs/runbooks/signing-secret-rotation.md`](runbooks/signing-secret-rotation.md) (an R6.3 stub
-that R8.6 completes) covers that single-endpoint case, not a master-key compromise. The
-master-key rotation and compromise runbooks (`signing-master-key-rotation.md`,
-`secret-compromise.md`) do not exist yet: step R8.4 adds them (ruling X-17), and its compromise
-runbook must include this rotation of every affected endpoint secret.
+**Consequences.** Rotating the master key and re-encrypting the secrets (ADR-010) replaces only
+the stored ciphertext: a ciphertext copied before the rotation stays decryptable with the old key,
+and a plaintext signing secret already read stays valid until that endpoint's secret is rotated.
+After a master-key compromise, every endpoint signing secret whose ciphertext was readable (on the
+beta's single host, every endpoint) must therefore be rotated as well
+([runbooks/secret-compromise.md](runbooks/secret-compromise.md)).
 
-**Evidence.** None yet beyond ADR-010's re-encryption tests: the injection contract and the
-runbooks are pending step R8.4.
+**ACCEPT RISK (private beta).** The master key is a plaintext file on the beta host. This is
+accepted because:
+
+- the host is single-tenant and runs nothing but HookRelay; the key file is readable only by root
+  on the host (0444 inside a root-owned 0700 directory) and mounted only into the backend
+  container, where only the application user runs, with a read-only root filesystem, no
+  capabilities and no privilege escalation (ADR-024);
+- row binding (R2.3, audit M-20) stops a database writer from transplanting a ciphertext to
+  another endpoint, and a rotation that removes the old key from the key ring stops planted old
+  ciphertexts (ADR-010);
+- backups are encrypted and stored off the host, away from the key (R8.5); the key is not in the
+  database, so a stolen backup alone reveals no endpoint secret;
+- a rotation procedure exists, needs no downtime beyond a few seconds per backend restart, and was
+  drilled (R8.4; again in R9.2);
+- the beta carries invited customers only, no payment data, and no contractual availability.
+
+**Residual risk.** Whoever controls the host (root, the `docker` group, a container escape)
+obtains the master key and the database together, can decrypt every endpoint signing secret and
+can forge webhooks to every customer. Recovery then requires every customer to rotate every
+endpoint secret ([runbooks/secret-compromise.md](runbooks/secret-compromise.md), case 2), with
+customer impact; a master-key rotation alone does not help. A KMS would not prevent use of the key
+while the attacker controls the host, but it would end that use at revocation, make bulk
+decryption visible in the KMS audit log, and keep the key out of backups and disk snapshots.
+
+**Revisit triggers.** The first paying customer; a customer or compliance requirement for KMS or
+HSM key custody; more than one host or backend instance (secrets would then need distribution);
+a host compromise or a suspected one.
+
+**Target design (paid production).**
+
+- Envelope encryption: each endpoint secret is encrypted with its own data key, and the data key is
+  stored wrapped by a KMS key (on Azure: Key Vault, or Managed HSM for business-critical). The
+  wrapping key never leaves the KMS.
+- KMS calls (unwrap on delivery, wrap on creation and rotation) happen outside database
+  transactions, as `docs/PHASE_3_WEBHOOK_DELIVERY_ENGINE.md` already requires for network I/O:
+  read the row, commit, then unwrap.
+- `signing_secret_key_version` becomes the identifier of the wrapping key version; the
+  re-encryption job re-wraps data keys instead of re-encrypting secrets, so a rotation of the
+  wrapping key does not touch the secrets.
+- Unwrapped data keys are cached in memory only, bounded in size and lifetime and never keyed by
+  plaintext (R2.3 removed the plaintext-keyed HMAC key cache, audit L-02); a KMS outage then
+  degrades to `SIGNING_UNAVAILABLE` preflight failures, which consume no attempt.
+- `render-secrets.sh` gains a provider for the vendor's secret manager for the remaining
+  credentials, and the database and broker become managed services with their own credential
+  rotation.
+
+**Alternatives rejected.** Environment-variable injection (exposure through `docker inspect` and
+process listings; rule `secret-in-environment` of `scripts/verify-compose-prod.py` now forbids
+it). HashiCorp Vault or a cloud secret manager for the beta (new infrastructure to run and secure
+for one host; the render script keeps the path open). KMS envelope encryption now (a vendor SDK
+dependency, a network dependency in the signing path, and operating cost for one operator,
+D-13). Storing the age identity in CI so that CI could deploy (production decryption in a shared
+system; deployments stay operator-initiated in the beta).
+
+**Consequences.** Rendering and rotation are operator procedures with checks at both ends
+(`render-secrets.sh` before writing, `deploy.sh` before any container changes). After a store
+change the backend must be recreated (`deploy.sh --recreate-backend`), because a container reads
+its secret files when it starts. Retired keys must be escrowed outside the host for the backup
+retention, and destroyed only afterwards.
+
+**Evidence.** `SigningPropertiesBindingTest` (24 invocations), `scripts/test_render_secrets.py`, the
+real SOPS 3.13.3 and age 1.1.1 render as root in `ubuntu:24.04`, `scripts/verify-compose-prod.py
+--live` with files rendered by the script and one retired key, and the rotation drill recorded in
+the rotation runbook's Verification section.
 
 ## ADR-026: Outbound webhook transport — connection-time SSRF checks, pinned connections, original-hostname TLS
 

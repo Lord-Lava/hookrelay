@@ -374,11 +374,14 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
    In `/etc/hookrelay/egress.conf` set `HOOKRELAY_SSH_ALLOW_V4=<admin-ip>/32`, the same address as
    NSG rule `allow-ssh-admin`. Leave `HOOKRELAY_DNS_RESOLVERS_V4` empty: the host resolves through
    Azure's resolver and `daemon.json` sets no `dns`.
-3. **Secrets.** Into `HOOKRELAY_SECRETS_DIR` (`/etc/hookrelay/secrets`, on the OS disk):
-   `hookrelay.signing.encryption-key`, `spring.datasource.password`, `spring.rabbitmq.password`,
-   `postgres-superuser-password` and `rabbitmq-application-password.conf` (the files of
-   `deploy/compose.prod.yml`). Step R8.4's `deploy/bin/render-secrets.sh` renders them from the
-   secret store; until it exists, create them as step 3 shows.
+3. **Secrets.** Step 3 unchanged: generate the host's age identity, install SOPS, and render the
+   store with `deploy/bin/render-secrets.sh` into `HOOKRELAY_SECRETS_DIR` (`/etc/hookrelay/secrets`,
+   on the OS disk, so the stack restarts unattended after the daily auto-shutdown;
+   [docs/secrets.md](../../docs/secrets.md) explains the tmpfs alternative). It writes the files of
+   `deploy/compose.prod.yml`: `hookrelay.signing.encryption-key`, the key-ring directory
+   `hookrelay.signing.decryption-keys/`, `spring.datasource.password`, `spring.rabbitmq.password`,
+   `postgres-superuser-password` and `rabbitmq-application-password.conf`, and the backup
+   credential of step 10 when the store holds it.
 4. **Environment.** In `deploy/.env.prod`: `HOOKRELAY_PUBLIC_HOST=<dns-label>.<region>.cloudapp.azure.com`,
    `ACME_EMAIL=<alert-email>`, `HOOKRELAY_ENVIRONMENT` `staging` or `beta`, the rest as step 4 says.
 5. **Deploy** with `deploy/bin/deploy.sh`, then check that the volumes are on the data disk: the
@@ -450,8 +453,11 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
 - **Handling:** `generate-sas` writes the token to `hookrelay-backups.sas` with mode 0600 and
   prints nothing; the account key is fetched by the CLI from the management plane and never shown.
   Put the token into the secret store that `deploy/bin/render-secrets.sh` renders from (step R8.4,
-  ADR-025), then delete the local file. R8.5 fixes the file name on the host and how pgBackRest
-  reads it. Never paste it into a shell command, a commit, an issue or a log.
+  ADR-025) under the name `pgbackrest-repo1-azure-key` (`sops edit`, then delete the local file);
+  the script refuses a token that is not scoped to one container (`sr=c`) or lacks an expiry or
+  stored access policy (`se=` or `si=`), and renders it as `HOOKRELAY_SECRETS_DIR/pgbackrest-repo1-azure-key`.
+  R8.5 mounts that file and decides how pgBackRest reads it. Never paste it into a shell command, a
+  commit, an issue or a log.
 - **Rotation** (before `<sas-expiry>`, and at once on suspicion): create a new policy with a new
   name, generate its token as above, replace it in the secret store, render and redeploy (R8.4),
   check with `pgbackrest check` (R8.5), then delete the old policy, which revokes its token within

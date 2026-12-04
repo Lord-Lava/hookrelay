@@ -10,8 +10,9 @@ environment variable (the explicit `${NAME:default}` placeholder where `applicat
 otherwise Spring Boot's relaxed name: dots become underscores, dashes are removed, upper case, for
 example `HOOKRELAY_OUTBOX_POLLINTERVAL`), a command-line argument, or, under the `prod` profile, a
 file under `/run/secrets/` whose name is the property name (configuration tree import; the secret
-wiring of the beta deployment is remediation step R8.3, `deploy/compose.prod.yml`; the binding tests
-are R8.4). Every record-backed `hookrelay.*` block
+wiring of the beta deployment is remediation step R8.3, `deploy/compose.prod.yml`; rendering from
+the secret store, the binding tests and the precedence between files and variables are R8.4,
+[secrets.md](secrets.md)). Every record-backed `hookrelay.*` block
 validates its values when the application starts. These blocks also refuse unknown keys, so a
 misspelt key fails startup: `hookrelay.outbox`, `hookrelay.retention`, `hookrelay.endpoints`,
 `hookrelay.replay`, `hookrelay.metrics.sampler`, `hookrelay.delivery.dispatcher`,
@@ -45,7 +46,10 @@ Activate a profile with `SPRING_PROFILES_ACTIVE`. Under `prod` the guard below r
 
 In the tables below, `=` means the value in the Default column. "Required" means the application
 does not start without a value. Sensitivity "secret" means the value is injected from a secret
-store, never committed, never logged and never echoed by the guard.
+store, never committed, never logged and never echoed by the guard; from the private beta on, it
+is a file under `/run/secrets/` rendered by `deploy/bin/render-secrets.sh`, never an environment
+variable ([secrets.md](secrets.md) lists every secret with its rotation and blast radius).
+"internal" means not secret, but not for customers either.
 
 ## Production configuration guard
 
@@ -128,11 +132,11 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 
 | Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
 |---|---|---|---|---|---|---|---|---|---|
-| `spring.datasource.password` | `SPRING_DATASOURCE_PASSWORD` | none: required | `local_only_change_me` (Compose) | Testcontainers credential | required, file secret or variable; never a local/default password (CFG-08) | as beta, managed database credential | as paid production | secret | R8.1 (guard), R8.4 (injection) |
-| `spring.rabbitmq.password` | `SPRING_RABBITMQ_PASSWORD` | none: required | `local_only_change_me` (Compose) | Testcontainers credential, or a generated per-test user under `prod` | required; never `guest` or a local/default password (CFG-08) | as beta, managed broker credential | as paid production | secret | R8.1 (guard), R8.4 (injection) |
-| `hookrelay.signing.encryption-key` | `SIGNING_ENCRYPTION_KEY` | empty | generated per laptop (`openssl rand -base64 32`), Compose requires it | synthetic all-zero key (`application-test.yml`) | required (CFG-02), file secret `/run/secrets/hookrelay.signing.encryption-key` | required; KMS envelope encryption, deferred from the beta (ADR-025) | as paid production | secret | R1.1, R2.3, R8.1 (guard), R8.4 |
-| `hookrelay.signing.key-version` | `SIGNING_KEY_VERSION` | `v1` | = | = | version label of the current key; change on rotation (ADR-010) | = (rotation runbook) | = (rotation runbook) | internal | R2.3, R8.4 |
-| `hookrelay.signing.decryption-keys.<version>` | `SPRING_APPLICATION_JSON` or a YAML map | none | unset | set by key-ring tests only | retired keys during a rotation only (ADR-010, ruling X-10) | as beta | as beta | secret | R2.3, R8.4 |
+| `spring.datasource.password` | `SPRING_DATASOURCE_PASSWORD` | none: required | `local_only_change_me` (Compose) | Testcontainers credential | required; file secret `/run/secrets/spring.datasource.password`, never a variable; never a local/default password (CFG-08) | as beta, managed database credential, rotated every 90 days | as paid production | secret (file) | R8.1 (guard), R8.4 (injection, rotation) |
+| `spring.rabbitmq.password` | `SPRING_RABBITMQ_PASSWORD` | none: required | `local_only_change_me` (Compose) | Testcontainers credential, or a generated per-test user under `prod` | required; file secret `/run/secrets/spring.rabbitmq.password`, never a variable; never `guest` or a local/default password (CFG-08) | as beta, managed broker credential, rotated every 90 days | as paid production | secret (file) | R8.1 (guard), R8.4 (injection, rotation) |
+| `hookrelay.signing.encryption-key` | `SIGNING_ENCRYPTION_KEY` | empty | generated per laptop (`openssl rand -base64 32`), Compose requires it | synthetic all-zero key (`application-test.yml`) | required (CFG-02), file secret `/run/secrets/hookrelay.signing.encryption-key` | required; KMS envelope encryption, deferred from the beta (ADR-025) | as paid production | secret (file) | R1.1, R2.3, R8.1 (guard), R8.4 |
+| `hookrelay.signing.key-version` | `SIGNING_KEY_VERSION` | `v1` | = | = | version label of the current key in `deploy/.env.prod`, never a file (a `hookrelay.signing.key-version` file would override it); a new label on every rotation | = ([rotation runbook](runbooks/signing-master-key-rotation.md)) | = (rotation runbook) | internal | R2.3, R8.4 |
+| `hookrelay.signing.decryption-keys.<version>` | `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>` (relaxed; versions of lower-case letters and digits only), `SPRING_APPLICATION_JSON` or a YAML map | none | unset; an override file during a local rotation | set by key-ring tests only | retired keys during a rotation only: files of `/run/secrets/hookrelay.signing.decryption-keys/` (runbook steps 1 to 5; ADR-010, rulings X-10, X-19) | as beta | as beta | secret (file) | R2.3, R8.4 |
 | `hookrelay.local.dev-api-key` | `HOOKRELAY_DEV_API_KEY` (read by `application-local.yml` only) | none (not set in `application.yml`) | required by the `local` seed | unset | must be unset (CFG-09) | must be unset (CFG-09) | must be unset (CFG-09) | secret | pre-remediation; R8.1 (guard) |
 
 ### Connections and pools
@@ -205,8 +209,8 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 | `hookrelay.retention.enabled` | `RETENTION_ENABLED` | `false` | `true` (Compose default) | per test class | `false` until backups exist (R8.5), then `true` on one or more instances | `true` after R8.5 | `true` after R8.5 | internal | R5.2 |
 | `hookrelay.outbox.enabled` | `HOOKRELAY_OUTBOX_ENABLED` (relaxed) | `true` | = | `false` unless a test class enables it | `true` (CFG-03) | `true` (CFG-03) | `true` (CFG-03) | internal | pre-remediation; R8.1 (guard) |
 | `hookrelay.outbox.scheduling-enabled` | `HOOKRELAY_OUTBOX_SCHEDULINGENABLED` (relaxed) | `true` (test-only switch) | = | `false` where a test invokes the publisher directly | `true` (CFG-03; the hygiene check refuses `false`) | `true` (CFG-03) | `true` (CFG-03) | internal | pre-remediation; R8.1 (guard) |
-| `hookrelay.signing.reencrypt-on-startup` | `SIGNING_REENCRYPT_ON_STARTUP` | `false` | = | per test class | `true` on one instance after a key rotation, then `false` (ADR-010) | as beta | as beta | internal | R2.3 |
-| `hookrelay.signing.verify-on-startup` | `SIGNING_VERIFY_ON_STARTUP` | `false` | = | per test class | `true` for a one-shot verification after a rotation or restore | = (runbooks) | = (runbooks) | internal | PR #26 |
+| `hookrelay.signing.reencrypt-on-startup` | `SIGNING_REENCRYPT_ON_STARTUP` | `false` | = | per test class | `true` in `deploy/.env.prod` for one deployment after a key rotation, then `false` (runbook step 3; ADR-010) | as beta, on one instance | as paid production | internal | R2.3, R8.4 (Compose pass-through) |
+| `hookrelay.signing.verify-on-startup` | `SIGNING_VERIFY_ON_STARTUP` | `false` | = | per test class | `true` in `deploy/.env.prod` for a one-shot verification after a rotation or restore | = (runbooks) | = (runbooks) | internal | PR #26, R8.4 (Compose pass-through) |
 
 ### Tuning: fan-out, outbox and broker
 
@@ -298,10 +302,11 @@ placeholders and unpinned images. None is secret: passwords and keys are files.
 | `ACME_EMAIL` | Caddy ACME account | operations contact address | yes |
 | `HOOKRELAY_SECRETS_DIR` | every Compose secret | root-owned 0700 directory of the secret files below | yes |
 | `SIGNING_KEY_VERSION`, `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`, `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED`, `RETENTION_ENABLED`, `HOOKRELAY_ENVIRONMENT`, `DB_POOL_MAX_SIZE` | backend | as in the key tables above; the switches must be `true` or `false` | yes, except `FANOUT_ROLLOUT_REVIEWED` and `FANOUT_ACCEPT_EVENTS_FROM` (needed when fan-out is on) and `DB_POOL_MAX_SIZE` (default 24) |
+| `SIGNING_REENCRYPT_ON_STARTUP`, `SIGNING_VERIFY_ON_STARTUP` | backend | `true` or `false`, `false` outside a master-key rotation ([runbook](runbooks/signing-master-key-rotation.md)); `deploy.sh` refuses other values | no (default `false`) |
 | `HOOKRELAY_INSTANCE_ID` | backend `hookrelay.delivery.dispatcher.instance-id` | stable lease-owner name, default `beta-1` | no |
 
-Secret files in `HOOKRELAY_SECRETS_DIR` (each root-owned, mode 0444; generation commands in
-`deploy/README.md`):
+Secret files in `HOOKRELAY_SECRETS_DIR` (each root-owned, mode 0444; rendered from the secret
+store by `deploy/bin/render-secrets.sh`, [secrets.md](secrets.md)):
 
 | File | Read by | Content |
 |---|---|---|
@@ -309,7 +314,9 @@ Secret files in `HOOKRELAY_SECRETS_DIR` (each root-owned, mode 0444; generation 
 | `spring.datasource.password` | backend, as `spring.datasource.password`; PostgreSQL's init script for the application role | at least 32 letters or digits |
 | `spring.rabbitmq.password` | backend, as `spring.rabbitmq.password` | at least 32 letters or digits |
 | `postgres-superuser-password` | PostgreSQL (`POSTGRES_PASSWORD_FILE`) for the operator superuser | at least 32 letters or digits, different from the application's |
-| `rabbitmq-application-password.conf` | RabbitMQ `conf.d` | the line `default_pass = <spring.rabbitmq.password>` |
+| `rabbitmq-application-password.conf` | RabbitMQ `conf.d` | the line `default_pass = <spring.rabbitmq.password>` (derived by the script) |
+| `hookrelay.signing.decryption-keys/` (directory, mode 0555) | backend, each file `<version>` as `hookrelay.signing.decryption-keys.<version>` | one file per retired key during a master-key rotation; empty otherwise |
+| `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass` | pgBackRest (mounted by remediation step R8.5) | the container-scoped backup SAS and the repository passphrase; optional |
 
 ## Metric names in `application.yml`
 

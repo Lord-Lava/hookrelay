@@ -2,7 +2,7 @@
 
 Procedure runbook for rotating the webhook signing secret of an endpoint (remediation step R6.3
 stub; R8.6 completes the procedure). Rotating the signing encryption key that protects all secrets
-at rest is `signing-master-key-rotation.md`, added by R8.4.
+at rest is [signing-master-key-rotation.md](signing-master-key-rotation.md) (remediation step R8.4).
 
 ## Trigger
 

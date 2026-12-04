@@ -52,7 +52,8 @@ SEVERITIES = ('critical', 'warning', 'info')
 RUNBOOK_URL_PREFIX = 'https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/'
 RUNBOOK_SECTIONS = ('Trigger', 'Severity', 'Diagnosis', 'Actions', 'Verification', 'Rollback',
                     'Escalation')
-# The canonical runbook set (ruling X-17): 21 files created by R6.3 plus two written by R8.4.
+# The canonical runbook set (ruling X-17): 21 files created by R6.3 plus the two secrets runbooks
+# written by R8.4, which the README index links and marks "written by R8.4".
 RUNBOOK_STUBS = (
     'backend-down.md', 'broker-outage.md', 'outbox-backlog.md', 'fanout-paused.md',
     'broker-dlq-growth.md', 'dispatcher-stalled.md', 'stuck-leases.md', 'worker-saturation.md',
@@ -531,8 +532,8 @@ def index_problems(readme, rules):
             problems.append(f'README: canonical runbook {name} not listed')
     for name in RUNBOOKS_ADDED_BY_R84:
         row = next((line for line in readme.splitlines() if name in line), '')
-        if 'added by R8.4' not in row:
-            problems.append(f'README: {name} is not marked "added by R8.4"')
+        if f']({name})' not in row or 'written by R8.4' not in row:
+            problems.append(f'README: {name} is not linked and marked "written by R8.4"')
     schema = runbook_section_text(readme, 'Section schema')
     positions = [schema.find(f'**{section}**') for section in RUNBOOK_SECTIONS]
     if -1 in positions or positions != sorted(positions):

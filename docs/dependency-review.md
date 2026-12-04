@@ -407,3 +407,51 @@ verification-metadata entry changed, and nothing of either is in the image or th
 - Updates: Dependabot's `github-actions` ecosystem proposes action updates; the cosign release is
   documented in [stack-versions.md](stack-versions.md) and enforced by
   `scripts/check-stack-versions.py`.
+
+## Secret-store tooling — 2026-12-04 (remediation step R8.4)
+
+The beta host's secret store (ADR-025, [secrets.md](secrets.md)) needs two operator tools on the
+host and on the maintainer's machine. Neither is a Gradle dependency or part of an image: no
+lockfile, verification-metadata or image changed, and CI does not install either
+(`scripts/test_render_secrets.py` runs the SOPS path against a stub).
+
+### SOPS 3.13.3
+
+- Identity: [getsops/sops](https://github.com/getsops/sops), a CNCF project; the static release
+  binary `sops-v3.13.3.linux.amd64` (2026-07-23, the latest release on 2026-12-04, checked with the
+  GitHub API).
+- Licence: **MPL-2.0**, a file-level copyleft licence. HookRelay neither modifies nor distributes
+  SOPS (operators install it on their own machines), but AGENTS.md section 4.1 requires a
+  copyleft licence to be flagged: **open maintainer decision**.
+- Provenance: SHA-256 `e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b` from the
+  release's `sops-v3.13.3.checksums.txt`; that file's Sigstore bundle verified with cosign 3.1.6
+  (`verify-blob`, identity `https://github.com/getsops/sops/.github/workflows/release.yml@refs/tags/v3.13.3`,
+  issuer `https://token.actions.githubusercontent.com`, Sigstore trusted root from
+  `sigstore/root-signing`). The arm64 binary used for the local test was checked the same way
+  (`53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77`).
+- Advisories (GitHub, 2026-12-04): GHSA-hqjv-fvgv-rh27 and GHSA-x4cm-pcq4-39j4 (fixed in 3.13.0),
+  GHSA-pvcx-747w-54qw (fixed in 3.13.2), all fixed in 3.13.3. GHSA-jgf3-f6rg-8x3h (high: a crafted
+  SOPS file can exfiltrate a HashiCorp Vault or OpenBao token while it is decrypted) has no fixed
+  version; HookRelay uses age only, decrypts only its own store, and `render-secrets.sh` runs SOPS
+  with an empty environment and home directory, so no token is visible to it. GHSA-x5c7-x7m2-rhmf
+  is Windows-only (fixed in 3.7.1).
+- Use: `sops edit`, `updatekeys` and `rotate` on the maintainer's machine; `sops --decrypt` inside
+  `render-secrets.sh` on the host. Verified for real with this binary in `ubuntu:24.04`.
+- Alternatives: the age CLI alone (no structured file, every secret a separate encrypted file),
+  HashiCorp Vault or a cloud secret manager (infrastructure to run for one host; the paid-production
+  path, ADR-025).
+- Updates: no automated updater covers a host binary; check the release page at each beta
+  maintenance window and when GitHub publishes an advisory, and record the new checksum here.
+
+### age 1.1.1 (Ubuntu 24.04 package)
+
+- Identity: [FiloSottile/age](https://github.com/FiloSottile/age), BSD-3-Clause; the Ubuntu package
+  `age` 1.1.1-1ubuntu0.24.04.3 from noble-security (signed by the Ubuntu archive), for
+  `age-keygen` only: SOPS contains its own age implementation for decryption.
+- Advisories: GHSA-32gq-x56h-299c (plugin names, recipients or identities can run a binary; fixed
+  upstream in 1.2.1) concerns age plugins, which HookRelay does not use, and parsing untrusted
+  recipients or identities, which `age-keygen` does not do. Whether Ubuntu's security update
+  1.1.1-1ubuntu0.24.04.3 carries that fix was not verified here. The latest upstream release is
+  1.4.0 (2026-12-01).
+- Updates: unattended security upgrades of the host (R8.3a cloud-init).
+

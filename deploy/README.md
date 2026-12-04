@@ -27,7 +27,8 @@ host. See [What is verified](#what-is-verified) and the two open maintainer deci
 | `egress/load-egress-policy.sh`, `egress/egress.conf.example` | loads the firewall with the host's SSH allowlist (and optional edge ranges) in one transaction |
 | `egress/hookrelay-egress.service`, `egress/docker-requires-egress.conf` | systemd unit, and a Docker drop-in that refuses to start Docker without the firewall |
 | `egress/verify-egress.sh` | proves the firewall at runtime on the host |
-| `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release |
+| `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release; `--recreate-backend` after a secrets-only change |
+| `bin/render-secrets.sh` | renders `HOOKRELAY_SECRETS_DIR` from the SOPS store (or a plain directory) after checking every value and permission (remediation step R8.4, [docs/secrets.md](../docs/secrets.md)) |
 | `trivyignore.yaml` | the proposed, version-scoped and expiring Trivy exceptions for the deployed third-party images ([Image scan findings](#image-scan-findings-open-maintainer-decision)) |
 | `compose.smoke.yml`, `caddy/Caddyfile.smoke` | CI only: loopback port and Caddy's internal CA instead of ACME |
 | `staging-receiver/` | the publicly trusted HTTPS webhook receiver for staging and the R9.2 game day ([README](staging-receiver/README.md)) |
@@ -130,7 +131,8 @@ address's Azure DNS label is the public name (an A record only).
 
 ## Provisioning order
 
-Run everything as root. Firewall first, then secrets, deploy, verify the firewall, backups.
+Run everything as root. Firewall first, then the age identity and the rendered secrets, deploy,
+verify the firewall, backups.
 
 1. **Release checkout.** Check out the release tag in `/opt/hookrelay` (root-owned) and verify it:
    `git -C /opt/hookrelay fetch --tags && git -C /opt/hookrelay checkout vX.Y.Z`.
@@ -150,34 +152,49 @@ Run everything as root. Firewall first, then secrets, deploy, verify the firewal
 
    Keep an open SSH session while loading it the first time: the input chain admits new SSH
    connections only from the allowlist.
-3. **Secrets.** Until remediation step R8.4 adds rendering from the secret store, create them by
-   hand; nothing is echoed or stored in the shell history:
+3. **Secrets: age identity, store, render** (remediation step R8.4, [docs/secrets.md](../docs/secrets.md)).
+   Install the tools: `age` from Ubuntu, and SOPS 3.13.3 by its verified checksum
+   ([docs/secrets.md, the secret store](../docs/secrets.md#the-secret-store-sops-with-age-private-beta)).
+   Generate the host's age identity; it never leaves the host:
 
    ```bash
-   install -d -m 0700 -o root -g root /etc/hookrelay/secrets && cd /etc/hookrelay/secrets
-   umask 0077
-   openssl rand -base64 32 | tr -d '\n' > hookrelay.signing.encryption-key
-   for name in spring.datasource.password spring.rabbitmq.password postgres-superuser-password; do
-     openssl rand -hex 32 | tr -d '\n' > "$name"
-   done
-   printf 'default_pass = %s\n' "$(cat spring.rabbitmq.password)" > rabbitmq-application-password.conf
-   chmod 0444 ./*
+   (umask 077 && age-keygen -o /etc/hookrelay/age.key) && chmod 0400 /etc/hookrelay/age.key
+   age-keygen -y /etc/hookrelay/age.key        # the recipient: add it to .sops.yaml of the operations repository
    ```
 
-   The files are bind-mounted read-only into containers that run as different non-root users, and
-   Compose ignores `uid`, `gid` and `mode` for file secrets, so each file is mode 0444; the 0700 root
-   directory keeps every other host user out. The backend reads `/run/secrets/<property name>`
-   through the `prod` profile's configuration tree. PostgreSQL and RabbitMQ read their passwords only
-   when they initialise an empty volume; to change one later, change it in the database or broker
-   and in the file together (rotation runbooks: step R8.4). Keep the files out of backups that
-   outlive the signing-key retention (ADR-010).
+   On the maintainer's machine, create or re-encrypt the store `hookrelay.prod.enc.yaml` for this
+   recipient and the maintainer's (`sops updatekeys --yes hookrelay.prod.enc.yaml`), with
+   `hookrelay.signing.encryption-key` (`openssl rand -base64 32`), `spring.datasource.password`,
+   `spring.rabbitmq.password` and `postgres-superuser-password` (`openssl rand -hex 32` each),
+   generated inside `sops edit`. Copy the encrypted file to
+   `/etc/hookrelay/hookrelay.prod.enc.yaml` (`install -m 0600`), then render:
+
+   ```bash
+   /opt/hookrelay/deploy/bin/render-secrets.sh --provider sops \
+     --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
+   ```
+
+   It refuses a missing or malformed secret, an unknown name and loose permissions before it
+   writes anything, prints names only, and writes `HOOKRELAY_SECRETS_DIR` (root, 0700) with one
+   file per Compose secret (root, 0444), the derived `rabbitmq-application-password.conf`, and the
+   key-ring directory `hookrelay.signing.decryption-keys/` (0555, empty outside a master-key
+   rotation). The files are bind-mounted read-only into containers that run as different non-root
+   users, and Compose ignores `uid`, `gid` and `mode` for file secrets, so each file is mode 0444;
+   the 0700 root directory keeps every other host user out. The backend reads
+   `/run/secrets/<property name>` through the `prod` profile's configuration tree. PostgreSQL and
+   RabbitMQ read their passwords only when they initialise an empty volume; to change one later,
+   follow [secret-compromise.md](../docs/runbooks/secret-compromise.md) cases 3 and 4, and for
+   the signing key [signing-master-key-rotation.md](../docs/runbooks/signing-master-key-rotation.md).
+   After any later store change: render again, then `deploy.sh --recreate-backend` (a container
+   reads its secret files when it starts). Keep the files out of backups that outlive the
+   signing-key escrow (ADR-010).
 4. **Environment.** `install -m 0600 /opt/hookrelay/deploy/.env.prod.example /opt/hookrelay/deploy/.env.prod`,
    then set every value: the release digest from `image-digest.txt`, the public host name, the ACME
    contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and
    `RETENTION_ENABLED=false` until backups exist. Keep the file's format: comments and plain
    `KEY=VALUE` lines only (see Operating).
 5. **Deploy.** `/opt/hookrelay/deploy/bin/deploy.sh` checks the environment file, the secrets (modes,
-   key length, password strength, the broker file matching its password) and the firewall, refuses
+   key length, password strength, the broker file matching its password, the key ring) and the firewall, refuses
    placeholders and unpinned images, verifies the signature when `HOOKRELAY_REQUIRE_SIGNATURE=true`,
    pulls by digest, starts with `up --wait`, imports the broker policies
    (`rabbitmqctl import_definitions`), checks `https://<host>/v1/endpoints` for 401 with HSTS under
@@ -271,7 +288,9 @@ finding again after its expiry.
 | Check | Where | Result (2026-12-04) |
 |---|---|---|
 | `python3 scripts/verify-compose-prod.py` (14 static rules) | CI step and locally | passed |
-| `python3 scripts/verify-compose-prod.py --live --image <image>` (12 runtime assertions) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed |
+| `python3 scripts/verify-compose-prod.py --live --image <image>` (12 runtime assertions; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed |
+| `bin/render-secrets.sh` (`scripts/test_render_secrets.py`; the SOPS provider with the real SOPS 3.13.3 and age 1.1.1 as root in `ubuntu:24.04`) | CI step (unit tests) and locally | passed |
+| Master-key rotation drill with the re-encryption job, a verified canary delivery and the rollback ([runbook](../docs/runbooks/signing-master-key-rotation.md#verification)) | locally, on this topology with the smoke override and on the local Compose stack | passed; not yet on a beta host (R9.2) |
 | `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed |
 | `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running, edge admission on and off | every expectation met; not yet on a beta host |
 | Edge admission against an outside client over IPv4 and IPv6 | locally, the same Docker-in-Docker host on a dual-stack network, production port publishing | a client outside `HOOKRELAY_EDGE_SOURCES_V4` gets no answer over IPv4 or IPv6; an admitted IPv4 client gets the API's 401 |
@@ -295,6 +314,6 @@ host's IPv4 address) gets no answer on 443 or 80; without it the admission is re
 |---|---|---|
 | Local | root `docker-compose.yml` | loopback ports, `local` profile, development credentials |
 | Internal test | `verify-compose.py` and `verify-compose-prod.py --live` in CI | disposable projects, generated secrets, no ACME, no host firewall |
-| Private beta | this directory on one host | firewall unit, file secrets, ACME, edge rate limiting (open decision), backups (R8.5) |
+| Private beta | this directory on one host | firewall unit, file secrets rendered from the SOPS store (docs/secrets.md), ACME, edge rate limiting (open decision), backups (R8.5) |
 | Paid production | this directory without the `postgres` and `rabbitmq` services | managed PostgreSQL (`sslmode=verify-full`) and broker (AMQPS) with egress rules for their addresses, two or more backend instances behind Caddy (needs R3.2 fairness, measured in R5.4), `HOOKRELAY_REQUIRE_SIGNATURE=true` |
 | Business-critical | multi-host or Kubernetes per ADR-024's revisit triggers | cross-region replica (R8.5) |

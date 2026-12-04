@@ -1,0 +1,216 @@
+# Secrets: inventory, store, injection and rotation
+
+Remediation step R8.4 (audit findings M-21 and L-19, plan decision D-13, rulings X-10 and X-19,
+[ADR-025](architecture.md#adr-025-secrets-handling--file-secrets-rotation-procedure-kms-deferred)).
+This document names every secret HookRelay needs in production, where each one lives per
+environment, how it reaches the application, how it is rotated and what a leak exposes. The
+procedures are the runbooks
+[signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md) and
+[secret-compromise.md](runbooks/secret-compromise.md).
+
+Rules that hold everywhere (AGENTS.md sections 7.4, 7.5 and 13):
+
+- No secret value is committed, logged, echoed by a script, put on a command line or shown in an
+  error message. The repository holds placeholders only (`.env.example`,
+  `deploy/.env.prod.example`); `scripts/scan-containers.sh` runs Trivy's secret scanner over the
+  repository in CI.
+- Outside local development a secret is a **file**, never an environment variable: environment
+  variables are visible in `docker inspect`, `/proc/<pid>/environ` and crash dumps.
+  `scripts/verify-compose-prod.py` (rule `secret-in-environment`) refuses a secret-like variable in
+  `deploy/compose.prod.yml`.
+- One script turns the secret store into files: `deploy/bin/render-secrets.sh`. It is the only
+  extension point for another store (a vendor secret manager at paid production).
+
+## Inventory
+
+| Secret | Lives in (private beta) | Owner | Rotation trigger and cadence | Blast radius of a leak | Procedure |
+|---|---|---|---|---|---|
+| Signing master key `hookrelay.signing.encryption-key` (standard base64 of 32 random bytes) and its label `SIGNING_KEY_VERSION` | the store; rendered to `HOOKRELAY_SECRETS_DIR/hookrelay.signing.encryption-key`; the label (not secret) in `deploy/.env.prod` | maintainer | before the first paying customer, on every trigger of the rotation runbook (suspected exposure, operator with store access leaves, L-19 hygiene, retiring format-1 ciphertexts); paid production: yearly | alone: nothing until combined with the database or a backup; with either: every endpoint signing secret, so webhooks to every customer can be forged | [rotation runbook](runbooks/signing-master-key-rotation.md); [compromise](runbooks/secret-compromise.md) cases 1 and 2 |
+| Retired master keys `hookrelay.signing.decryption-keys.<version>` | the store only during a rotation (runbook steps 1 to 5); then the escrow store until every backup holding their ciphertexts has expired (R8.5 retention), then destroyed | maintainer | follows the master key | as the master key, for rows and backups under that version | rotation runbook steps 5 to 7 |
+| Endpoint signing secrets (per endpoint, `whsec_` and 32 random bytes) | PostgreSQL `endpoints.signing_secret_ciphertext`, AES-256-GCM under the master key, bound to `(project_id, endpoint_id)` (format 2, ADR-010); the raw value is returned once by creation and rotation | the customer's project | on the customer's request (`POST /v1/endpoints/{id}/rotate-secret`); forced after case 2 | webhooks to that endpoint's receiver can be forged | [signing-secret-rotation.md](runbooks/signing-secret-rotation.md); compromise case 2 |
+| API keys (`hr_live_<prefix>_<secret>`) | PostgreSQL `api_keys.key_hash` (SHA-256 only; no raw key at rest) | the customer's project; issued by the operator (no management API yet) | on a leak: revoke (`revoked_at`) and issue a new key | one project: send events, manage its endpoints, read its deliveries | [api-key-compromise.md](runbooks/api-key-compromise.md); compromise case 6 |
+| PostgreSQL application password `spring.datasource.password` | the store; rendered file read by the backend, and by PostgreSQL's init script once, for a new data directory | operator | on a trigger; paid production: every 90 days | read and write of every tenant's data, from the internal data network only (5432 is never published) | compromise case 3 |
+| PostgreSQL superuser password `postgres-superuser-password` | the store; rendered file read by PostgreSQL once, for a new data directory | operator | as the application password | everything in the database, roles included | compromise case 3 |
+| RabbitMQ application password `spring.rabbitmq.password` (and the derived `rabbitmq-application-password.conf`) | the store; rendered files read by the backend and, for a new broker volume, by RabbitMQ | operator | as the database passwords | publish to and consume from `hookrelay.*` on the data network: a forged notification is rejected unless it names an existing outbox row, and fan-out deduplicates by event; a consumed one delays fan-out until the outbox row is published again; notifications carry identifiers only | compromise case 4 |
+| Backup credential `pgbackrest-repo1-azure-key` (step R8.5): a service SAS of the `hookrelay-backups` container, bound to a stored access policy | the store; rendered file (R8.5 mounts it) | operator | before the policy expires (at most 90 days), and at once on suspicion | read, overwrite and delete the backups (soft delete keeps deleted blobs 7 days); backups are encrypted with the cipher passphrase | [deploy/azure/README.md](../deploy/azure/README.md#10-storage-for-off-host-backups-beta) step 10; compromise case 8 |
+| Backup cipher passphrase `pgbackrest-repo1-cipher-pass` (step R8.5) | the store; rendered file (R8.5 mounts it) | operator | on exposure (a new passphrase needs a new pgBackRest repository, R8.5) | with the SAS: every backup, so the database contents and, with a master key, the endpoint secrets | compromise case 8 |
+| Caddy ACME account key and certificate keys | the `caddy_data` volume on the host (`/data/caddy`) | operator | Caddy renews certificates by itself; account key only on exposure | revocation of the API's certificates (an outage), never issuance for a name the attacker cannot validate | compromise case 7 |
+| Host age identity `/etc/hookrelay/age.key` (root, 0400) | generated on the beta host, never copied off it | operator | on exposure, operator departure, host rebuild | with the encrypted store: every secret in it | compromise case 5 |
+| Maintainer age identity | the maintainer's password manager | maintainer | as the host identity | the live and the escrow store | compromise case 5 |
+| CI: `NVD_API_KEY` | GitHub Actions secret | maintainer | on exposure (regenerate at nvd.nist.gov) | NVD API quota only | GitHub settings |
+| CI: `GITHUB_TOKEN`; cosign keyless signing | issued per job by GitHub Actions, scoped by each workflow's `permissions` | GitHub | per job, nothing to rotate | the job's own permissions for the job's lifetime | not applicable |
+| Local only: `.env` values (`SIGNING_ENCRYPTION_KEY`, `local_only_change_me` passwords, the development API key, the Grafana admin password) | the developer's git-ignored `.env` | developer | whenever; never reused anywhere else | a laptop's synthetic data | [README.md](../README.md) local setup |
+
+L-19 history: two intermediate commits of PR #16 (`aa3947e`, `30873a7`, reverted before merge)
+logged the raw `X-Api-Key` of failed authentications. API keys used in any environment that ran
+those builds are treated as exposed; the checklist is in
+[secret-compromise.md](runbooks/secret-compromise.md#actions) (case 9).
+
+## Environment matrix
+
+| Environment | Store | Reaches the application as | Rotation | Key management |
+|---|---|---|---|---|
+| Local | the developer's `.env` (git-ignored) | environment variables of `docker-compose.yml`; a retired key as `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>` in an override file, or `SPRING_APPLICATION_JSON` | whenever | none |
+| Internal test | generated per run and discarded: the synthetic key of `application-test.yml`, random values in `verify-compose.py`; `verify-compose-prod.py --live` renders its random secrets with `render-secrets.sh --provider file` | Testcontainers properties, environment variables, or files as on the beta host | every run | none |
+| Private beta | SOPS file encrypted with age, in the private operations repository (never this one) | `render-secrets.sh --provider sops` on the host, files in `HOOKRELAY_SECRETS_DIR`, Compose file secrets, `/run/secrets/<property>`, the `prod` profile's configuration tree | master key before the first paying customer and on every trigger; passwords on a trigger; backup SAS within 90 days; the rotation drill again in R9.2 | the master key is a file (ADR-025: KMS deferred, risk accepted) |
+| Paid production | a vendor secret manager (on Azure: Key Vault), through a new `render-secrets.sh` provider using the vendor CLI | as the beta | database and broker passwords every 90 days, master or wrapping key yearly and on every incident | KMS envelope encryption of the endpoint secrets (ADR-025 target design) |
+| Business-critical | as paid production | as paid production | as paid production, plus a quarterly rotation drill | HSM-backed KMS keys (Key Vault Managed HSM), two-person control of the KMS administrator role, audited key access |
+
+## Injection contract (private beta)
+
+```text
+operations repository                       beta host                                     backend container
+hookrelay.prod.enc.yaml  --copy-->  /etc/hookrelay/hookrelay.prod.enc.yaml
+(SOPS, age recipients)              render-secrets.sh --provider sops (host identity /etc/hookrelay/age.key)
+                                    /etc/hookrelay/secrets/ (HOOKRELAY_SECRETS_DIR, 0700)  --Compose secrets-->  /run/secrets/<name>
+                                                                                          prod profile: optional:configtree:/run/secrets/
+```
+
+The files of `HOOKRELAY_SECRETS_DIR` are exactly the `secrets:` block of `deploy/compose.prod.yml`
+(`scripts/test_render_secrets.py` compares them):
+
+| File | Read by | Bound as | Mode |
+|---|---|---|---|
+| `hookrelay.signing.encryption-key` | backend | `hookrelay.signing.encryption-key` | 0444 |
+| `hookrelay.signing.decryption-keys/` (directory, one file per retired version, usually empty) | backend | `hookrelay.signing.decryption-keys.<file name>` | directory 0555, files 0444 |
+| `spring.datasource.password` | backend; PostgreSQL's init script, once | `spring.datasource.password` | 0444 |
+| `spring.rabbitmq.password` | backend | `spring.rabbitmq.password` | 0444 |
+| `postgres-superuser-password` | PostgreSQL (`POSTGRES_PASSWORD_FILE`), once | not a property | 0444 |
+| `rabbitmq-application-password.conf` | RabbitMQ `conf.d`, once (derived: `default_pass = <spring.rabbitmq.password>`) | not a property | 0444 |
+| `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass` (optional) | pgBackRest; mounted by step R8.5 | not properties | 0444 |
+
+Every file is owned by root (render as root); `deploy/bin/deploy.sh` refuses anything else. The
+files are 0444 inside the root-owned 0700 directory because Compose bind-mounts each into a
+container that runs as its own non-root user (backend 10001, PostgreSQL 70, RabbitMQ 999) and
+ignores `uid`, `gid` and `mode` of file secrets; one file, `spring.datasource.password`, has two
+readers. The 0700 directory keeps every other host user out; inside a container only the files
+mounted into it exist.
+
+The signing key version is not a secret and not a file: it is `SIGNING_KEY_VERSION` in
+`deploy/.env.prod`. A `hookrelay.signing.key-version` file would silently override it (precedence
+below), so `render-secrets.sh` refuses one in the store. Keep the key and its label in step: a new
+key always gets a new label, and `deploy.sh` refuses a label that is also a retired version.
+
+### What the binding tests prove
+
+`backend/src/test/java/com/hookrelay/security/SigningPropertiesBindingTest.java` starts a real
+`SpringApplication` with the packaged `application.yml` and a replaced operating-system
+environment, and establishes:
+
+| Fact | Test |
+|---|---|
+| Files named `hookrelay.signing.encryption-key`, `hookrelay.signing.key-version` and `hookrelay.signing.decryption-keys.v1` in an imported configuration tree bind all three properties | `givenConfigTreeSecretFiles_whenEnvironmentLoads_thenSigningPropertiesBound` |
+| A directory `hookrelay.signing.decryption-keys/` binds each file as a retired version, the name as written (`v0_legacy` included); one trailing newline is removed (`openssl rand -base64 32 > file` is fine); the service decrypts a ciphertext of the retired key | `givenConfigTreeKeyringDirectory_whenServiceStarts_thenEveryFileIsARetiredVersion` |
+| The environment-variable spelling of a retired key is `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`: dots become underscores, the dash of `decryption-keys` is removed, upper case. `HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1` binds version `v1` | `givenEnvironmentVariableForDecryptionKey_whenEnvironmentLoads_thenKeyringContainsVersion` |
+| Limitation: a variable lower-cases the version and reads every underscore as a level separator. `HOOKRELAY_SIGNING_DECRYPTIONKEYS_V0_LEGACY` binds the key `v0.legacy`, not `v0_legacy`, and the service then refuses to start (`Invalid or duplicate signing key version`, no key in the message). Versions injected through variables must be lower-case letters and digits; files have no such limit | `givenUnderscoreVersionViaEnvironmentVariable_whenEnvironmentLoads_thenVersionNotBoundAsWritten`, `givenUnderscoreVersionViaEnvironmentVariable_whenServiceStarts_thenStartupFailsWithoutKeys` |
+| Precedence: a relaxed environment variable (`HOOKRELAY_SIGNING_ENCRYPTIONKEY`, `HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1`) outranks a configuration-tree file for the same property; map entries from both sources are merged | `givenConfigTreeAndEnvironmentBothPresent_whenEnvironmentLoads_thenEnvironmentVariableWins` |
+| Precedence: a configuration-tree file outranks `application.yml`, and with it the placeholder variables `SIGNING_ENCRYPTION_KEY` and `SIGNING_KEY_VERSION` that only fill `application.yml`'s values | `givenConfigTreeFileAndApplicationYamlPlaceholderVariable_whenEnvironmentLoads_thenFileWins` |
+
+Both precedence tests run twice: with the import as a default property and declared in a
+profile-specific document, as `application-prod.yml` declares `optional:configtree:/run/secrets/`;
+the order is the same. Operational consequences: on the beta host no `HOOKRELAY_SIGNING_*`
+variable may exist (it would replace the rendered file without a trace), and `SIGNING_KEY_VERSION`
+works because no version file exists. The YAML-map and `SPRING_APPLICATION_JSON` forms of ADR-010
+remain proven by the same class.
+
+## The secret store: SOPS with age (private beta)
+
+- **Files.** The live store `hookrelay.prod.enc.yaml` and the escrow store
+  `hookrelay.escrow.enc.yaml` live in a private operations repository, never in this one. Both are
+  one flat YAML map whose keys are the store names of the inventory (the file names above, a
+  retired key as `hookrelay.signing.decryption-keys.<version>`); SOPS encrypts every value and
+  leaves the names readable. `rabbitmq-application-password.conf` is not in the store:
+  `render-secrets.sh` derives it.
+- **Recipients.** The live store is encrypted to two age recipients: the host identity (generated
+  on the beta host, `/etc/hookrelay/age.key`, root, 0400, never copied) and the maintainer identity
+  (in the maintainer's password manager, used on the maintainer's machine to edit the store). The
+  escrow store is encrypted to the maintainer identity only, so a host compromise never exposes a
+  retired key. Each is a separate key, so one can be revoked without the other
+  (compromise case 5). A `.sops.yaml` in the operations repository fixes the recipients:
+
+  ```yaml
+  creation_rules:
+    - path_regex: hookrelay\.prod\.enc\.yaml$
+      age: <host-recipient>,<maintainer-recipient>
+    - path_regex: hookrelay\.escrow\.enc\.yaml$
+      age: <maintainer-recipient>
+  ```
+
+- **Editing.** On the maintainer's machine: `sops edit hookrelay.prod.enc.yaml` (the decrypted
+  text exists only in SOPS's private temporary file and the editor). Generate values inside the
+  editor (for example with vim's `:r !openssl rand -base64 32`); never echo them, paste them into a
+  terminal or copy them through the clipboard. Commit the encrypted file, then copy it to the host:
+  `install -m 0600 hookrelay.prod.enc.yaml /etc/hookrelay/hookrelay.prod.enc.yaml` (as root over
+  SSH). The git history of the operations repository keeps every earlier revision, readable by any
+  identity that was a recipient then: a key is destroyed only once it is removed from the stores
+  and the recipients that could read those revisions are retired (rotation runbook step 7).
+- **Tools on the host** (none is needed to build HookRelay):
+  - `age` from Ubuntu 24.04 (`apt-get install age`, 1.1.1-1ubuntu0.24.04.3 from noble-security
+    on 2026-12-04), for `age-keygen` only. Generate the host identity with
+    `(umask 077 && age-keygen -o /etc/hookrelay/age.key) && chmod 0400 /etc/hookrelay/age.key`; its
+    public key, the recipient, is `age-keygen -y /etc/hookrelay/age.key`.
+  - SOPS 3.13.3 (2026-07-23), the static release binary, verified before installing:
+
+    ```bash
+    curl -fsSLO https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+    echo 'e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops-v3.13.3.linux.amd64' | sha256sum --check
+    install -m 0755 sops-v3.13.3.linux.amd64 /usr/local/bin/sops && rm sops-v3.13.3.linux.amd64
+    ```
+
+    The checksum is the release's `sops-v3.13.3.checksums.txt`, whose Sigstore bundle was verified
+    with cosign 3.1.6 against the identity
+    `https://github.com/getsops/sops/.github/workflows/release.yml@refs/tags/v3.13.3` (issuer
+    `https://token.actions.githubusercontent.com`) on 2026-12-04. The admission record, including
+    the MPL-2.0 licence flag, is in
+    [dependency-review.md](dependency-review.md#secret-store-tooling--2026-12-04-remediation-step-r84).
+- **Rendering** (as root, after every change of the store):
+
+  ```bash
+  /opt/hookrelay/deploy/bin/render-secrets.sh --provider sops \
+    --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
+  /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend   # or deploy.sh when deploy/.env.prod changed too
+  ```
+
+  The script checks everything before it writes: required names present, keys standard base64 of
+  32 bytes, passwords of at least 32 letters or digits and the two database passwords different,
+  retired versions of `[A-Za-z0-9_-]{1,32}` and not equal to the current key, a backup SAS scoped to
+  one container with an expiry or policy, no unknown name, the source owned by root and closed to
+  others (the SOPS file not writable by others, the age identity not readable by them), and a
+  target outside any Git work tree. SOPS runs with an empty environment and home directory, so
+  only the given age identity decrypts and no token or cloud credential of the operator's shell is
+  visible to it (advisory GHSA-jgf3-f6rg-8x3h). The target is then updated in place, each file
+  replaced atomically, and the directories keep their identity, which Docker's bind mounts need.
+  It prints names only. `deploy.sh` checks the rendered files again before any container changes.
+- **Where the files live.** `HOOKRELAY_SECRETS_DIR` is `/etc/hookrelay/secrets` on the OS disk
+  (R8.3, R8.3a), so Docker can restart the stack unattended after a reboot or a VM start. A tmpfs
+  target (`--target /run/hookrelay/secrets` with the same `HOOKRELAY_SECRETS_DIR`) keeps the
+  plaintext off the disk and its snapshots, at the price of rendering before the stack can start
+  after every boot; it protects only if the encrypted store is not kept on the same disk as the
+  host identity. Either way the files never go into a backup that outlives the retired-key escrow
+  (ADR-010).
+- **The `file` provider** reads a plain directory with one file per store name (owned by the caller,
+  no group or other permission bits). It serves the tests (`scripts/test_render_secrets.py`, the
+  `--live` smoke) and is the hand-off point for a vendor CLI that writes such a directory into a
+  private tmpfs.
+
+## Handling rules
+
+- Values never appear in tickets, chat, commit messages, screenshots, shell history or command
+  arguments. Commands in the runbooks read values from files through standard input: `psql`
+  `\set` from a pipe for PostgreSQL (`ALTER ROLE ... PASSWORD :'name'` in a session that disables
+  statement logging), `rabbitmqctl change_password <user>` with the password on standard input.
+- Logs never carry key material, ciphertexts or passwords; `scripts/verify-compose.py` and
+  `verify-compose-prod.py --live` assert it for every generated value, and so does the rotation
+  drill. Keep `org.springframework.jdbc.core` at `WARN` or above (rule CFG-07): its `TRACE` output
+  would print bound parameters, ciphertexts included.
+- A secret that may have been exposed is rotated; it is never "probably fine".
+
+## Verification record (2026-12-04)
+
+| Check | Result |
+|---|---|
+| `SigningPropertiesBindingTest` (24 test invocations, 11 of them for this step's sources; a mutation that drops the imports turns all 7 configuration-tree cases red) | passed |
+| `scripts/test_render_secrets.py` (file provider for real; SOPS provider against a stub) | passed |
+| `render-secrets.sh --provider sops` with the real SOPS 3.13.3 binary and Ubuntu's age 1.1.1, as root in `ubuntu:24.04` | rendered root-owned 0700/0555/0444 files equal to the store; refused an identity that is not a recipient and an identity readable by others; no value printed |
+| `scripts/verify-compose-prod.py --live` (secrets rendered by `render-secrets.sh`, one retired key in the key ring) | passed |
+| Rotation drill of [the runbook](runbooks/signing-master-key-rotation.md), once on the local Compose stack and once on the `deploy/compose.prod.yml` topology, each with the R2.3 job, a canary delivery whose signature was verified, and the rollback tried once | passed (record in the runbook's Verification section) |

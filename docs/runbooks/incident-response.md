@@ -50,7 +50,7 @@ SELECT status, count(*), min(created_at) FROM outbox_messages WHERE status <> 'P
 3. Preserve evidence before restarts: `docker compose logs --no-color > incident-logs.txt` (logs
    hold no payloads or secrets by design, but treat them as internal).
 4. Security incidents: revoke first ([api-key-compromise.md](api-key-compromise.md)), then
-   investigate; `secret-compromise.md` (added by R8.4) covers signing keys and credentials.
+   investigate; [secret-compromise.md](secret-compromise.md) (remediation step R8.4) covers signing keys and credentials.
 
 Procedure completed by R8.6 (roles, severity declaration, customer communication, post-incident
 review).

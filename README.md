@@ -70,7 +70,7 @@ its own run.
 | Configuration reference, fail-closed `prod` profile | Implemented on `remediation/phase8` (R8.1); local `check` only | `ProductionConfigurationGuardTest`, `ProdProfileStartupIntegrationTest`, `TomcatHardeningIntegrationTest`, `scripts/check-config-hygiene.py`; [`docs/configuration.md`](docs/configuration.md) |
 | Release pipeline with digest-pinned images, HEALTHCHECK, Trivy gate, signed image and attached SBOM | Implemented on `remediation/phase8` (R8.2); the release workflow has not run on GitHub yet | `.github/workflows/release.yml`, `scripts/check-image-pins.py`, the compose smoke's `image-contract` and `container-healthy` assertions; [`docs/release-process.md`](docs/release-process.md) |
 | Beta deployment (hardened Compose, Caddy TLS, egress policy) | Implemented on `remediation/phase8` (R8.3); verified locally, not yet on a beta host | `scripts/verify-compose-prod.py` (static and `--live`), `deploy/egress/verify-egress.sh`; [`deploy/README.md`](deploy/README.md), ADR-024 |
-| Secret injection and rotation runbooks; KMS | Not implemented; KMS deferred | pending step R8.4; ADR-025 |
+| Secret store, file injection and rotation runbooks; KMS | Implemented on `remediation/phase8` (R8.4); rotation drilled locally, not yet on a beta host; KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
 | Backups and restore drill | Not implemented | pending step R8.5 |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
@@ -440,12 +440,18 @@ endpoint as additional authenticated data (format 2, ADR-010). There is no defau
 | `SIGNING_REENCRYPT_ON_STARTUP` | `false` | Run the one-shot re-encryption job after startup (format-1 rows and rows under a retired key version, batches of 100). Enable on one instance after a key rotation, read the logged report, set back to `false`. |
 | `SIGNING_VERIFY_ON_STARTUP` | `false` | Run the read-only decryption check of every signed endpoint after startup and log the failures. |
 
-Keep retired keys under `hookrelay.signing.decryption-keys.<version>` (YAML or
-`SPRING_APPLICATION_JSON`, for example `{"hookrelay":{"signing":{"decryption-keys":{"v1":"<base64 key>"}}}}`)
-until no row uses them:
+Keep retired keys under `hookrelay.signing.decryption-keys.<version>` until no row uses them:
 `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM '<current version>')`
-must return 0. Once format-2 rows exist, roll forward rather than back to a build older than
-remediation step R2.3. ADR-010 has the procedure; the rotation runbook is pending step R8.4.
+must return 0. On the beta host a retired key is a file of the mounted directory
+`/run/secrets/hookrelay.signing.decryption-keys/` (rendered by `deploy/bin/render-secrets.sh`);
+locally it can be YAML, `SPRING_APPLICATION_JSON` (for example
+`{"hookrelay":{"signing":{"decryption-keys":{"v1":"<base64 key>"}}}}`) or the variable
+`HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1` (variables carry only versions of lower-case letters and
+digits; [`docs/secrets.md`](docs/secrets.md#what-the-binding-tests-prove) has the binding and
+precedence rules). Once format-2 rows exist, roll forward rather than back to a build older than
+remediation step R2.3. The procedure is
+[`docs/runbooks/signing-master-key-rotation.md`](docs/runbooks/signing-master-key-rotation.md)
+(mechanism: ADR-010).
 
 ### Outbox and broker
 
@@ -634,10 +640,12 @@ Risks accepted for the beta, with the decision that accepts them:
   ADR-011, ADR-016, ruling X-19). The deployment supports it (`deploy/README.md`, "Edge rate
   limiting"); the provider is an open maintainer decision, and the beta takes no customer traffic
   before it is made.
-- **KMS deferral.** The signing master key is injected, not held in a KMS (ADR-025, decision
-  D-13); secret injection and rotation runbooks are pending step R8.4. After a master-key
-  compromise, rotating the master key does not end the exposure: every endpoint signing secret
-  whose ciphertext was readable must be rotated too (ADR-025, Consequences).
+- **KMS deferral.** The signing master key is a file rendered from the SOPS store, not held in a
+  KMS (ADR-025, decision D-13): whoever controls the beta host can decrypt every endpoint secret.
+  After a master-key compromise, rotating the master key does not end the exposure: every endpoint
+  signing secret whose ciphertext was readable must be rotated too. The accepted risk, its
+  compensating controls and the revisit triggers are in ADR-025; the rotation and compromise
+  procedures in [`docs/runbooks/`](docs/runbooks/README.md).
 - **Management port without authentication.** Port 9090 relies on the network boundary (ADR-022):
   in the beta topology it is never published and only Caddy's readiness probe reaches it (ADR-024).
 - **Per-instance project limits.** Per-project dispatch limits are approximate per instance (audit
