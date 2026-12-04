@@ -18,9 +18,12 @@
 # Secrets are files (Compose secrets, bind-mounted read-only), never environment variables. The
 # backend binds /run/secrets/<property name> through the prod profile's configtree import
 # (application-prod.yml). HOOKRELAY_SECRETS_DIR is a root-owned 0700 directory holding the files
-# listed under secrets: below, each root-owned, mode 0444, rendered by the operator (deploy/README.md;
-# sourcing and rotation are step R8.4). A Compose file secret is a bind mount, so its uid, gid and
-# mode attributes are ignored: the host directory's 0700 mode is what keeps other host users out.
+# listed under secrets: below, each root-owned, mode 0444, rendered from the secret store by
+# deploy/bin/render-secrets.sh (remediation step R8.4, docs/secrets.md). The retired signing keys of a
+# master-key rotation are the files of one directory, hookrelay.signing.decryption-keys/<version>
+# (mode 0555, usually empty), which the backend binds as hookrelay.signing.decryption-keys.<version>.
+# A Compose file secret is a bind mount, so its uid, gid and mode attributes are ignored: the host
+# directory's 0700 mode is what keeps other host users out.
 #
 # Images: the backend is a release digest supplied at deploy time (docs/release-process.md);
 # every other image is pinned by tag and multi-platform index digest (scripts/check-image-pins.py).
@@ -96,6 +99,9 @@ services:
       SPRING_RABBITMQ_PORT: "5672"
       SPRING_RABBITMQ_USERNAME: hookrelay
       SIGNING_KEY_VERSION: ${SIGNING_KEY_VERSION:?set the version label of the signing key}
+      # One-shot startup jobs of a master-key rotation (ADR-010; docs/runbooks/signing-master-key-rotation.md).
+      SIGNING_REENCRYPT_ON_STARTUP: ${SIGNING_REENCRYPT_ON_STARTUP:-false}
+      SIGNING_VERIFY_ON_STARTUP: ${SIGNING_VERIFY_ON_STARTUP:-false}
       # The operator switches have no default under the prod profile (rule CFG-10).
       FANOUT_ENABLED: ${FANOUT_ENABLED:?set true or false}
       FANOUT_ROLLOUT_REVIEWED: ${FANOUT_ROLLOUT_REVIEWED:-false}
@@ -108,6 +114,7 @@ services:
       DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-24}
     secrets:
       - hookrelay.signing.encryption-key
+      - hookrelay.signing.decryption-keys
       - spring.datasource.password
       - spring.rabbitmq.password
     deploy:
@@ -278,6 +285,9 @@ networks:
 secrets:
   hookrelay.signing.encryption-key:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/hookrelay.signing.encryption-key
+  # A directory: one file per retired key version (render-secrets.sh always creates it).
+  hookrelay.signing.decryption-keys:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/hookrelay.signing.decryption-keys
   spring.datasource.password:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/spring.datasource.password
   spring.rabbitmq.password:

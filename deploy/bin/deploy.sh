@@ -3,6 +3,11 @@
 #
 #   sudo deploy/bin/deploy.sh            check everything, pull by digest, start, smoke, record
 #   sudo deploy/bin/deploy.sh --check    check the environment file, the secrets and the host policy only
+#   sudo deploy/bin/deploy.sh --recreate-backend
+#                                        as the first form, but recreate the backend container even if
+#                                        Compose sees no change: after deploy/bin/render-secrets.sh
+#                                        changed only secret files, which a container reads when it
+#                                        starts (docs/secrets.md, step R8.4)
 #   sudo HOOKRELAY_IMAGE=<reference> deploy/bin/deploy.sh
 #                                        deploy another release: roll forward, or roll back (schema
 #                                        rules: docs/runbooks/deploy-rollback-rollforward.md)
@@ -38,15 +43,19 @@ env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 compose_file=$deploy_dir/compose.prod.yml
 last_good=$deploy_dir/.last-good
 check_only=false
+recreate_backend=false
 case "${1:-}" in
 '') ;;
 --check) check_only=true ;;
-*) echo "usage: deploy.sh [--check]" >&2; exit 2 ;;
+--recreate-backend) recreate_backend=true ;;
+*) echo "usage: deploy.sh [--check | --recreate-backend]" >&2; exit 2 ;;
 esac
 
-# Secret files of compose.prod.yml; each is root-owned, mode 0444, inside a root-owned 0700 directory.
+# Secret files of compose.prod.yml, rendered by render-secrets.sh; each is root-owned, mode 0444,
+# inside a root-owned 0700 directory. The retired signing keys are the directory keyring_dir below.
 secret_files=(hookrelay.signing.encryption-key spring.datasource.password spring.rabbitmq.password
 	postgres-superuser-password rabbitmq-application-password.conf)
+keyring_dir=hookrelay.signing.decryption-keys
 required_settings=(HOOKRELAY_IMAGE HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
 	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_ENVIRONMENT)
 # Rule CFG-08 of the production configuration guard refuses these passwords as well.
@@ -107,6 +116,12 @@ check_environment_file() {
 	for name in FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED; do
 		[[ $(setting "$name") =~ ^(true|false)$ ]] || fail "$name must be true or false"
 	done
+	# Optional one-shot jobs of a master-key rotation (Compose defaults them to false).
+	for name in SIGNING_REENCRYPT_ON_STARTUP SIGNING_VERIFY_ON_STARTUP; do
+		[[ $(setting "$name") =~ ^(true|false)?$ ]] || fail "$name must be true or false"
+	done
+	[[ $(setting SIGNING_KEY_VERSION) =~ ^[A-Za-z0-9_-]{1,32}$ ]] ||
+		fail "SIGNING_KEY_VERSION must be 1 to 32 of [A-Za-z0-9_-] (ADR-010)"
 	if [ "$(setting FANOUT_ENABLED)" = true ]; then
 		[ "$(setting FANOUT_ROLLOUT_REVIEWED)" = true ] || fail "FANOUT_ENABLED=true requires FANOUT_ROLLOUT_REVIEWED=true"
 		[[ $(setting FANOUT_ACCEPT_EVENTS_FROM) =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] ||
@@ -164,6 +179,35 @@ check_secrets() {
 	[ "$database" != "$superuser" ] || fail "postgres-superuser-password must differ from spring.datasource.password"
 	[ "$(cat "$directory/rabbitmq-application-password.conf")" = "default_pass = $broker" ] ||
 		fail "rabbitmq-application-password.conf must be the single line 'default_pass = <spring.rabbitmq.password>'"
+	check_keyring "$directory/$keyring_dir"
+}
+
+# The retired signing keys of a master-key rotation (docs/runbooks/signing-master-key-rotation.md):
+# a root-owned 0555 directory, empty outside a rotation, of root-owned 0444 files named after their
+# version. The backend binds each as hookrelay.signing.decryption-keys.<version>.
+check_keyring() {
+	local keyring=$1 path version current
+	current=$(setting SIGNING_KEY_VERSION)
+	if [ ! -d "$keyring" ] || [ -L "$keyring" ]; then
+		fail "secret directory $keyring_dir is missing (deploy/bin/render-secrets.sh creates it, empty when no key is retired)"
+	fi
+	[ "$(owner_of "$keyring")" = 0 ] || fail "$keyring_dir must be owned by root"
+	[ "$(mode_of "$keyring")" = 555 ] || fail "$keyring_dir must have mode 0555 (it is $(mode_of "$keyring"))"
+	for path in "$keyring"/* "$keyring"/.[!.]*; do
+		[ -e "$path" ] || [ -L "$path" ] || continue
+		version=${path##*/}
+		[[ $version =~ ^[A-Za-z0-9_-]{1,32}$ ]] || fail "retired signing key $version: a version is 1 to 32 of [A-Za-z0-9_-]"
+		if [ ! -f "$path" ] || [ -L "$path" ]; then fail "retired signing key $version is not a regular file"; fi
+		[ "$(owner_of "$path")" = 0 ] || fail "retired signing key $version must be owned by root"
+		[ "$(mode_of "$path")" = 444 ] || fail "retired signing key $version must have mode 0444 (it is $(mode_of "$path"))"
+		[ "$(tr -d '\n' <"$path" | base64 -d 2>/dev/null | wc -c | tr -d ' ')" = 32 ] ||
+			fail "retired signing key $version must be standard base64 of 32 bytes"
+		[ "$version" != "$current" ] ||
+			fail "SIGNING_KEY_VERSION $current is also a retired key version; give the new key a new version"
+		if cmp -s <(tr -d '\n' <"$path") <(tr -d '\n' <"$(dirname "$keyring")/hookrelay.signing.encryption-key"); then
+			fail "retired signing key $version is the current key"
+		fi
+	done
 }
 
 check_host_policy() {
@@ -273,8 +317,14 @@ fi
 compose pull --quiet
 trap rollback_hint EXIT
 release_started=true
-compose up --detach --wait --wait-timeout 300 --remove-orphans ||
-	fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
+if $recreate_backend; then
+	# Compose sees no configuration change when only the content of a secret file changed.
+	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate backend ||
+		fail "the backend did not become healthy; inspect 'docker compose ... ps' and the logs"
+else
+	compose up --detach --wait --wait-timeout 300 --remove-orphans ||
+		fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
+fi
 
 # Queue bounds of config/rabbitmq/definitions.json (ADR-021 addendum), imported through the Erlang
 # cookie inside the container: the application user has no management permission.

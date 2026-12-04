@@ -6,6 +6,7 @@ exercised against real containers by `verify-compose-prod.py --live` in CI.
 """
 import copy
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -53,14 +54,16 @@ COMPLIANT_CONFIG = {
                 'SPRING_RABBITMQ_HOST': 'rabbitmq',
                 'SPRING_RABBITMQ_USERNAME': 'hookrelay',
                 'SIGNING_KEY_VERSION': 'v1',
+                'SIGNING_REENCRYPT_ON_STARTUP': 'false',
+                'SIGNING_VERIFY_ON_STARTUP': 'false',
                 'FANOUT_ENABLED': 'false',
                 'DELIVERY_DISPATCHER_ENABLED': 'false',
                 'RETENTION_ENABLED': 'false',
                 'DB_POOL_MAX_SIZE': '24',
             },
             'secrets': [{'source': name, 'target': f'/run/secrets/{name}'}
-                        for name in ('hookrelay.signing.encryption-key', 'spring.datasource.password',
-                                     'spring.rabbitmq.password')],
+                        for name in ('hookrelay.signing.encryption-key', 'hookrelay.signing.decryption-keys',
+                                     'spring.datasource.password', 'spring.rabbitmq.password')],
             'deploy': {'resources': {'limits': {'memory': '1610612736', 'pids': 512}}},
             'stop_grace_period': '30s',
             'networks': {'edge': {'ipv4_address': '172.30.0.20'},
@@ -112,8 +115,9 @@ COMPLIANT_CONFIG = {
                    'ipam': {'config': [{'subnet': '172.28.0.0/24'}]}},
     },
     'secrets': {name: {'file': f'/etc/hookrelay/secrets/{name}'} for name in (
-        'hookrelay.signing.encryption-key', 'spring.datasource.password', 'spring.rabbitmq.password',
-        'postgres-superuser-password', 'rabbitmq-application-password.conf')},
+        'hookrelay.signing.encryption-key', 'hookrelay.signing.decryption-keys',
+        'spring.datasource.password', 'spring.rabbitmq.password', 'postgres-superuser-password',
+        'rabbitmq-application-password.conf')},
 }
 
 COMPLIANT_CADDYFILE = '''{
@@ -388,6 +392,21 @@ class ComposePolicyTest(unittest.TestCase):
         # Then
         self.assertIn('secret-files', rules(violations))
 
+    def test_givenBackendWithoutOneOfItsSecrets_whenChecked_thenThatSecretIsNamed(self):
+        for name in verify.BACKEND_SECRETS:
+            with self.subTest(secret=name):
+                # Given: the key ring of retired signing keys included (remediation step R8.4)
+                config = compliant()
+                backend = config['services']['backend']
+                backend['secrets'] = [item for item in backend['secrets'] if item['source'] != name]
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('secret-files', f'backend does not mount /run/secrets/{name}'),
+                              violations)
+
     # ==================== BACKEND AND CONTAINER HARDENING (criterion 4) ====================
 
     def test_givenBackendHardeningRemoved_whenChecked_thenViolation(self):
@@ -417,7 +436,8 @@ class ComposePolicyTest(unittest.TestCase):
                 self.assertIn('backend-hardening', rules(violations))
 
     def test_givenOperatorSwitchMissing_whenChecked_thenViolation(self):
-        for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED'):
+        for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'SIGNING_REENCRYPT_ON_STARTUP',
+                     'SIGNING_VERIFY_ON_STARTUP'):
             with self.subTest(name=name):
                 # Given
                 config = compliant()
@@ -729,6 +749,25 @@ class LiveHelpersTest(unittest.TestCase):
         # When / Then
         with self.assertRaises(ValueError):
             verify.parse_duration('soon')
+
+    # ==================== GENERATED SECRETS ====================
+
+    def test_givenLiveSmoke_whenSecretsGenerated_thenRenderedByRenderSecretsWithAKeyRing(self):
+        with tempfile.TemporaryDirectory(prefix='verify-compose-prod-test-') as scratch:
+            # Given
+            temp = Path(scratch).resolve()
+            temp.chmod(0o700)
+
+            # When
+            values = verify.generate_secrets(temp / 'secrets')
+
+            # Then: exactly the secrets block of compose.prod.yml, rendered by the real script
+            target = temp / 'secrets'
+            self.assertEqual(sorted(verify.secret_names()), sorted(path.name for path in target.iterdir()))
+            self.assertEqual(['v0'], [path.name for path in (target / verify.KEYRING_SECRET).iterdir()])
+            self.assertEqual(values['spring.datasource.password'],
+                             (target / 'spring.datasource.password').read_text())
+            self.assertFalse((temp / 'secrets-store').exists())
 
     # ==================== RUNTIME OBSERVATIONS ====================
 

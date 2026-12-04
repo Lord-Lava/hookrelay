@@ -11,7 +11,7 @@
 # Environment (set by deploy/compose.prod.yml, never a secret value):
 #   HOOKRELAY_DB_APP_ROLE            the role name, equal to the backend's SPRING_DATASOURCE_USERNAME
 #   HOOKRELAY_DB_APP_PASSWORD_FILE   the mounted secret file with that role's password
-# A changed password after initialisation is applied with ALTER ROLE (secret rotation, step R8.4);
+# A changed password after initialisation is applied with ALTER ROLE (docs/runbooks/secret-compromise.md, case 3);
 # this script never runs again on an existing data directory.
 set -eu
 

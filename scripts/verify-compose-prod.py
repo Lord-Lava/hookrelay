@@ -18,8 +18,9 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         RABBITMQ_DEFAULT_PASS, HOOKRELAY_DEV_API_KEY, SPRING_APPLICATION_JSON, or any
                         name with PASS, SECRET, TOKEN, KEY or CREDENTIAL that is not a *_FILE
                         reference)
-  secret-files          the backend's three secrets are files under /run/secrets/ named after their
-                        property; PostgreSQL reads its passwords from mounted secret files
+  secret-files          the backend's secrets are mounted under /run/secrets/ named after their
+                        property: three files and the key-ring directory of retired signing keys;
+                        PostgreSQL reads its passwords from mounted secret files
   backend-hardening     read-only root filesystem, every capability dropped and none added,
                         no-new-privileges, a /tmp tmpfs, a memory limit, stop_grace_period >= 30 s,
                         SPRING_PROFILES_ACTIVE=prod, both operator switches true or false, no trust
@@ -59,7 +60,8 @@ with its volumes:
   live-read-only              touch /app/probe fails in the backend, /tmp is writable, and every
                               container has a read-only root filesystem
   live-prod-profile           the backend log says the prod profile is active
-  live-secrets-as-files       the backend's /run/secrets holds the three files; no generated secret
+  live-secrets-as-files       the backend's /run/secrets holds the three files and the key-ring
+                              directory, rendered by deploy/bin/render-secrets.sh; no generated secret
                               value appears in docker inspect of any container
   live-least-privilege        the PostgreSQL application role is no superuser, owns the database
                               and ran the migrations; RabbitMQ has only the tag-less application user
@@ -126,8 +128,10 @@ ADDRESSES = {
 CADDY_PORTS = {(80, 'tcp'), (443, 'tcp'), (443, 'udp')}
 IPV4_ANY = '0.0.0.0'
 EDGE_PORTS = frozenset({'80', '443'})
-BACKEND_SECRETS = ('hookrelay.signing.encryption-key', 'spring.datasource.password',
+KEYRING_SECRET = 'hookrelay.signing.decryption-keys'
+BACKEND_SECRETS = ('hookrelay.signing.encryption-key', KEYRING_SECRET, 'spring.datasource.password',
                    'spring.rabbitmq.password')
+RENDER_SECRETS = DEPLOY / 'bin' / 'render-secrets.sh'
 FORBIDDEN_ENVIRONMENT = frozenset({
     'SIGNING_ENCRYPTION_KEY', 'SPRING_DATASOURCE_PASSWORD', 'SPRING_RABBITMQ_PASSWORD',
     'POSTGRES_PASSWORD', 'RABBITMQ_DEFAULT_PASS', 'RABBITMQ_DEFAULT_PASS_FILE',
@@ -136,6 +140,8 @@ SECRET_NAME = re.compile(r'(PASS|SECRET|TOKEN|CREDENTIAL|(^|_)KEY($|_))')
 # Variables whose name matches SECRET_NAME but whose value is not secret.
 NOT_SECRET = frozenset({'SIGNING_KEY_VERSION'})
 OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED')
+# One-shot jobs of a master-key rotation (remediation step R8.4); false unless the runbook says so.
+ROTATION_SWITCHES = ('SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP')
 MIN_STOP_GRACE_SECONDS = 30
 PINNED_IMAGE = re.compile(r'^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
 APPLICATION_BODY_CAP = 270_336
@@ -290,7 +296,7 @@ def check_backend(config):
     environment = environment_of(backend)
     if environment.get('SPRING_PROFILES_ACTIVE') != 'prod':
         problem(f'backend SPRING_PROFILES_ACTIVE is {environment.get("SPRING_PROFILES_ACTIVE")!r}, expected prod')
-    for switch in OPERATOR_SWITCHES:
+    for switch in OPERATOR_SWITCHES + ROTATION_SWITCHES:
         if environment.get(switch) not in ('true', 'false'):
             problem(f'backend {switch} is {environment.get(switch)!r}, expected true or false')
     if (environment.get('LOGGING_STRUCTURED_FORMAT_CONSOLE') or 'ecs') != 'ecs':
@@ -602,7 +608,10 @@ def run_static():
     with tempfile.TemporaryDirectory(prefix='hookrelay-prod-static-') as scratch:
         secrets_dir = Path(scratch)
         for name in secret_names():
-            (secrets_dir / name).write_text('placeholder')
+            if name == KEYRING_SECRET:
+                (secrets_dir / name).mkdir()
+            else:
+                (secrets_dir / name).write_text('placeholder')
         config = resolved_config([COMPOSE_FILE], ENV_EXAMPLE, secrets_dir)
     staging = json.loads(subprocess.run(
         compose_command([STAGING_COMPOSE], STAGING_ENV_EXAMPLE) + ['config', '--format', 'json'],
@@ -653,20 +662,27 @@ LIVENESS_PROBE = ("exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /actuator/heal
 
 
 def generate_secrets(directory):
-    """Fresh secret files (mode 0444) in a 0700 directory, as deploy/README.md renders them."""
-    directory.mkdir(mode=0o700)
+    """Fresh secrets rendered into directory by deploy/bin/render-secrets.sh from a plain store, as
+    the beta host renders them (files 0444, the key ring 0555, the directory 0700). The store holds
+    one synthetic retired signing key, so the key-ring directory binds through the prod profile."""
     values = {
         'hookrelay.signing.encryption-key': base64.b64encode(secrets.token_bytes(32)).decode(),
+        f'{KEYRING_SECRET}.v0': base64.b64encode(secrets.token_bytes(32)).decode(),
         'spring.datasource.password': secrets.token_hex(32),
         'spring.rabbitmq.password': secrets.token_hex(32),
         'postgres-superuser-password': secrets.token_hex(32),
     }
-    files = dict(values)
-    files['rabbitmq-application-password.conf'] = f'default_pass = {values["spring.rabbitmq.password"]}\n'
-    for name, content in files.items():
-        path = directory / name
+    store = directory.with_name(directory.name + '-store')
+    store.mkdir(mode=0o700)
+    for name, content in values.items():
+        path = store / name
         path.write_text(content)
-        path.chmod(0o444)
+        path.chmod(0o600)
+    rendered = subprocess.run(['bash', str(RENDER_SECRETS), '--provider', 'file', '--source', str(store),
+                               '--target', str(directory)], text=True, capture_output=True, check=False)
+    shutil.rmtree(store)
+    if rendered.returncode != 0:
+        raise RuntimeError('render-secrets.sh failed: ' + rendered.stderr.strip()[-300:])
     return values
 
 
@@ -828,13 +844,15 @@ def run_live(image):
                          'backend log: The following 1 profile is active: "prod"')
 
             mounted = live.exec('backend', 'ls', '/run/secrets').stdout.split()
+            retired = live.exec('backend', 'ls', f'/run/secrets/{KEYRING_SECRET}').stdout.split()
             inspected = {service: json.dumps(live.inspect(service)) for service in ADDRESSES}
             backend_env = {item.split('=', 1)[0] for item in live.inspect('backend')['Config']['Env']}
             report.check('live-secrets-as-files',
-                         sorted(mounted) == sorted(BACKEND_SECRETS) and not find_leaks(inspected, values)
-                         and not backend_env & FORBIDDEN_ENVIRONMENT,
-                         f'backend /run/secrets: {sorted(mounted)}; no generated secret value in docker inspect '
-                         f'of any container; no secret variable in the backend environment')
+                         sorted(mounted) == sorted(BACKEND_SECRETS) and retired == ['v0']
+                         and not find_leaks(inspected, values) and not backend_env & FORBIDDEN_ENVIRONMENT,
+                         f'backend /run/secrets: {sorted(mounted)}, key ring {retired} (rendered by '
+                         f'render-secrets.sh); no generated secret value in docker inspect of any container; '
+                         f'no secret variable in the backend environment')
 
             role = live.psql("SELECT rolsuper, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = 'hookrelay';"
                              "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'hookrelay';"
