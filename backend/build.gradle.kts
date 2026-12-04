@@ -137,6 +137,8 @@ tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("../docs/observability.md"))
     // OpenApiContractTest reads the Postman collections (remediation step R7.3).
     inputs.dir(rootProject.file("../postman"))
+    // RunbookQueriesIntegrationTest EXPLAINs every SQL block of the runbooks (remediation step R8.6).
+    inputs.dir(rootProject.file("../docs/runbooks"))
     testLogging {
         events("failed", "skipped")
     }
