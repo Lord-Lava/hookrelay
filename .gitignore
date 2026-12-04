@@ -21,3 +21,6 @@ deploy/.env.prod
 deploy/.last-good
 deploy/.last-good.previous
 deploy/staging-receiver/.env
+
+# Restore-drill reports written by scripts/backup/drill-ci.sh (uploaded as CI artifacts)
+drill-reports/
