@@ -7,6 +7,7 @@
 **/.next/
 coverage/
 *.log
+*.sas
 **/.gradle/
 **/build/
 *:Zone.Identifier

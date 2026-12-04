@@ -195,11 +195,16 @@ Each backend recreation took 3 to 7 s until the API answered again.
   failure consumes no attempt. Deliveries already dead-lettered with `SIGNING_UNAVAILABLE` are
   replayed by their projects ([signing-secret-rotation.md](signing-secret-rotation.md), Actions
   step 3). This path was tried in the drill.
-- **Before step 3, to abandon the rotation:** if no row was written under `v2` yet (the first
-  Diagnosis query shows none), restore the previous store revision, set `SIGNING_KEY_VERSION=v1`,
-  render and run `deploy/bin/deploy.sh`. If `v2` rows exist, keep the new key as
-  `hookrelay.signing.decryption-keys.v2` while `v1` is current again: a key that encrypted a row
-  stays in the key ring until the job has migrated that row.
+- **Before step 3, to abandon the rotation:** first stop the backend so no new secret write and no
+  `unless-stopped` restart can load the restored `v1` key while `SIGNING_KEY_VERSION` is still
+  `v2`:
+  `docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop backend`.
+  Then run the first Diagnosis query again while the backend is stopped.
+  - If no `v2` row exists: restore the previous store revision, set `SIGNING_KEY_VERSION=v1`, render
+    and run `deploy/bin/deploy.sh` (which starts the backend with `v1`).
+  - If any `v2` row exists: keep the new key as `hookrelay.signing.decryption-keys.v2` while `v1` is
+    current again, set `SIGNING_KEY_VERSION=v1`, render and run `deploy/bin/deploy.sh` (a key that
+    encrypted a row stays in the key ring until the job has migrated that row).
 - The re-encryption job is not undone and needs no undo: its rows stay readable with the new key,
   and the plaintext secrets did not change.
 

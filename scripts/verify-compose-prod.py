@@ -124,11 +124,12 @@ NETWORKS = {
     'edge': {'internal': True, 'subnet': '172.30.0.0/24', 'bridge': 'hr-edge'},
     'data': {'internal': True, 'subnet': '172.29.0.0/24', 'bridge': 'hr-data'},
     'egress': {'internal': False, 'subnet': '172.28.0.0/24', 'bridge': 'hr-egress'},
+    'backup': {'internal': False, 'subnet': '172.31.0.0/24', 'bridge': 'hr-backup'},
 }
 ADDRESSES = {
     'caddy': {'ingress': '172.27.0.10', 'edge': '172.30.0.10'},
     'backend': {'edge': '172.30.0.20', 'data': '172.29.0.20', 'egress': '172.28.0.20'},
-    'postgres': {'data': '172.29.0.10'},
+    'postgres': {'data': '172.29.0.10', 'backup': '172.31.0.10'},
     'rabbitmq': {'data': '172.29.0.11'},
 }
 CADDY_PORTS = {(80, 'tcp'), (443, 'tcp'), (443, 'udp')}
@@ -400,6 +401,46 @@ def size_bytes(text):
     return int(match.group(1)) * units[(match.group(2) or 'b').lower()]
 
 
+def global_options_block(body):
+    """Return the leading Caddyfile global options `{ ... }` block, or empty string."""
+    stripped = body.lstrip()
+    if not stripped.startswith('{'):
+        return ''
+    depth = 0
+    for index, char in enumerate(stripped):
+        if char == '{':
+            depth += 1
+        elif char == '}':
+            depth -= 1
+            if depth == 0:
+                return stripped[:index + 1]
+    return ''
+
+
+def log_filter_blocks(text):
+    """Extract top-level `log ... { ... }` blocks by brace matching."""
+    blocks = []
+    for match in re.finditer(r'^\s*log(?:\s+default)?\s*\{', text, re.MULTILINE):
+        start = match.end() - 1
+        depth = 0
+        for index in range(start, len(text)):
+            if text[index] == '{':
+                depth += 1
+            elif text[index] == '}':
+                depth -= 1
+                if depth == 0:
+                    blocks.append(text[match.start():index + 1])
+                    break
+    return blocks
+
+
+def caddy_redacts_secrets(block):
+    return (re.search(r'\bformat\s+filter\b', block) is not None
+            and re.search(r'\bwrap\s+json\b', block) is not None
+            and all(re.search(rf'request>headers>{header}\s+delete\b', block) is not None
+                    for header in ('X-Api-Key', 'Authorization', 'Proxy-Authorization', 'Cookie')))
+
+
 def check_caddyfile(text):
     """Edge rules of an effective (imports resolved) production Caddyfile."""
     found = []
@@ -432,6 +473,12 @@ def check_caddyfile(text):
     for header in ('X-Forwarded-Prefix', 'Forwarded'):
         require(re.search(rf'header_up\s+-{header}\s*$', body, re.MULTILINE),
                 f'client {header} is not removed before proxying')
+    global_block = global_options_block(body)
+    require(any(caddy_redacts_secrets(block) for block in log_filter_blocks(global_block)),
+            'the global log options do not redact X-Api-Key and credentials (default error log)')
+    site_body = body[body.find(global_block) + len(global_block):] if global_block else body
+    require(any(caddy_redacts_secrets(block) for block in log_filter_blocks(site_body)),
+            'the site log does not redact X-Api-Key and credentials')
     return found
 
 
@@ -440,6 +487,9 @@ def check_smoke_caddyfile(prod_text, smoke_text):
     for name, text in (('Caddyfile', prod_text), ('Caddyfile.smoke', smoke_text)):
         if not re.search(rf'^\s*import\s+/etc/caddy/{re.escape(SITE_SNIPPET)}\s*$', strip_comments(text), re.MULTILINE):
             found.append(Violation('caddy-edge', f'{name} does not import the shared {SITE_SNIPPET}'))
+    if not any(caddy_redacts_secrets(block)
+               for block in log_filter_blocks(global_options_block(strip_comments(smoke_text)))):
+        found.append(Violation('caddy-edge', 'Caddyfile.smoke global log does not redact X-Api-Key and credentials'))
     if re.search(r'^\s*tls\s+internal', strip_comments(prod_text), re.MULTILINE):
         found.append(Violation('caddy-edge', 'the production Caddyfile uses tls internal'))
     return found
@@ -472,6 +522,9 @@ def check_egress_policy(text):
     forward = nft_chain(text, 'forward')
     require(re.search(r'iifname\s+"hr-egress"\s+jump\s+from_egress', forward), 'hr-egress is not filtered')
     require(re.search(r'iifname\s+"hr-data"\s+jump\s+from_data', forward), 'hr-data is not filtered')
+    require(re.search(r'iifname\s+"hr-backup"\s+jump\s+from_backup', forward), 'hr-backup egress is not filtered')
+    require(re.search(r'oifname\s+"hr-backup"\s+ct\s+state\s+new\b.*\bdrop\b', forward),
+            'new inbound connections into hr-backup are not dropped')
     egress = nft_chain(text, 'from_egress')
     require(re.search(r'^\s*meta\s+nfproto\s+ipv6\b.*\bdrop\s*$', egress, re.MULTILINE),
             'IPv6 from the egress bridge is not dropped')
@@ -487,6 +540,23 @@ def check_egress_policy(text):
                 f'from_data does not allow the backend to {address}:{port}')
     require(data.strip().splitlines()[-1].strip().endswith('drop') if data.strip() else False,
             'the data chain does not end with a drop')
+    backup = nft_chain(text, 'from_backup')
+    require(re.search(r'^\s*meta\s+nfproto\s+ipv6\b.*\bdrop\s*$', backup, re.MULTILINE),
+            'IPv6 from the backup bridge is not dropped')
+    require(re.search(r'ip\s+saddr\s+!=\s+172\.31\.0\.10\b.*\bdrop', backup),
+            'from_backup does not restrict source to PostgreSQL 172.31.0.10')
+    require(re.search(r'ip\s+daddr\s+@bogons_v4\b.*\bdrop', backup),
+            'from_backup does not drop special-purpose destinations')
+    require(re.search(r'ip\s+daddr\s+@platform_v4\b.*\bdrop', backup),
+            'from_backup does not drop the platform address')
+    backup_ports = re.findall(r'^\s*tcp\s+dport\s+(\S.*?)\s+accept\s*$', backup, re.MULTILINE)
+    require(backup_ports == ['443'], f'from_backup accepts TCP ports {backup_ports}, expected only 443')
+    require(backup.strip().splitlines()[-1].strip().endswith('drop') if backup.strip() else False,
+            'the backup chain does not end with a drop')
+    backup_targets = nft_chain(text, 'backup_targets_only')
+    require(re.search(r'ip\s+daddr\s+@backup_endpoints_v4\s+tcp\s+dport\s+443\s+accept', backup_targets)
+            and (backup_targets.strip().splitlines()[-1].strip().endswith('drop') if backup_targets.strip() else False),
+            'backup_targets_only must admit only @backup_endpoints_v4 on TCP 443 and end with a drop')
     found.extend(check_edge_admission(text))
     return found
 
@@ -605,11 +675,33 @@ def compose_command(files, env_file, project=None):
     return command
 
 
+EXTRA_DEPLOYMENT_VARS = ('HOOKRELAY_ARCHIVE', 'HOOKRELAY_BACKUP_AZURE_CONTAINER',
+                           'HOOKRELAY_BACKUP_EGRESS_V4')
+
+
+def deployment_env_variables():
+    """Every interpolation variable in deploy/.env.prod.example plus Compose deployment overrides."""
+    names = set(EXTRA_DEPLOYMENT_VARS)
+    if ENV_EXAMPLE.is_file():
+        for line in ENV_EXAMPLE.read_text(encoding='utf-8').splitlines():
+            match = re.match(r'^([A-Z][A-Z0-9_]*)=', line)
+            if match:
+                names.add(match.group(1))
+    return names
+
+
+def isolated_compose_env(base_env=None, **overrides):
+    """Copy base_env keeping Docker connection settings while removing deployment/Compose overrides."""
+    env = dict(os.environ if base_env is None else base_env)
+    for name in list(env):
+        if name in deployment_env_variables() or name.startswith('COMPOSE_'):
+            env.pop(name, None)
+    env.update(overrides)
+    return env
+
+
 def resolved_config(files, env_file, secrets_dir):
-    environment = dict(os.environ, HOOKRELAY_SECRETS_DIR=str(secrets_dir))
-    for variable in ('HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_BACKUP_AZURE_ACCOUNT',
-                     'HOOKRELAY_PUBLIC_HOST', 'ACME_EMAIL'):
-        environment.pop(variable, None)
+    environment = isolated_compose_env(HOOKRELAY_SECRETS_DIR=str(secrets_dir))
     result = subprocess.run(compose_command(files, env_file) + ['config', '--format', 'json'],
                             check=True, text=True, capture_output=True, env=environment)
     return json.loads(result.stdout)
@@ -736,12 +828,13 @@ class Live:
 
     def __init__(self, project, env_file):
         self.command = compose_command([COMPOSE_FILE, SMOKE_FILE], env_file, project)
+        self.environment = isolated_compose_env()
         self.port = None
         self.cafile = None
 
     def compose(self, *arguments, check=True, input=None, timeout=None):
         return subprocess.run(self.command + list(arguments), check=check, text=True,
-                              capture_output=True, input=input, timeout=timeout)
+                              capture_output=True, env=self.environment, input=input, timeout=timeout)
 
     def container(self, service):
         return self.compose('ps', '-a', '-q', service).stdout.strip()
@@ -940,10 +1033,16 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
                          f'rabbitmqctl import_definitions (as deploy/bin/deploy.sh runs it): policies '
                          f'{sorted(p["name"] for p in policies)}')
 
+            # Force a proxy error with X-Api-Key sent so Caddy's default/error logger is also verified.
+            live.compose('stop', 'backend')
+            proxy_error_status, _, _ = live.https(
+                'POST', '/v1/events', authenticated, {'eventType': 'smoke.proxy.error', 'data': {'synthetic': True}})
+
             texts = {f'{service} logs': live.compose('logs', '--no-color', service).stdout for service in ADDRESSES}
             leaks = find_leaks(texts, sensitive)
-            report.check('live-no-secrets-in-logs', not leaks,
-                         'no generated password, signing key or the API key in any container log'
+            report.check('live-no-secrets-in-logs', not leaks and proxy_error_status in (502, 503, 504),
+                         f'no generated password, signing key or the API key in any container log '
+                         f'(forced backend outage HTTP {proxy_error_status})'
                          + (f'; leaked: {leaks}' if leaks else ''))
         except helpers.SmokeFailure:
             failed = True

@@ -3202,13 +3202,16 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
    deployment unit stays provider-neutral). No Kubernetes, Helm or infrastructure-as-code tool.
 2. *Networks with fixed addressing.* `ingress` (bridge, Caddy only, the only published ports
    80/tcp, 443/tcp, 443/udp, on IPv4 only), `edge` (internal: Caddy to the API on 8080 and the
-   readiness probe on 9090, see Deviations), `data` (internal: PostgreSQL, RabbitMQ, backend) and
-   `egress` (bridge, IPv6 off, backend only: outbound webhooks). Fixed subnets, addresses and bridge
+   readiness probe on 9090, see Deviations), `data` (internal: PostgreSQL, RabbitMQ, backend),
+   `egress` (bridge, IPv6 off, backend only: outbound webhooks) and `backup` (bridge, IPv6 off,
+   PostgreSQL only: outbound Azure Blob Storage backups over TCP 443). Fixed subnets, addresses and bridge
    names let the host policy key on them. The management port, the database and the broker are
    never published.
 3. *Host nftables policy* (`deploy/egress/hookrelay-egress.nft`, loaded by a systemd unit before the
    network and before Docker; a Docker drop-in refuses to start Docker without it). From the egress
-   bridge only TCP 443 to public addresses leaves; special-purpose IPv4 ranges (including
+   bridge only TCP 443 to public addresses leaves; from the backup bridge only PostgreSQL may open
+   TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned), with new inbound
+   connections to `hr-backup` dropped; special-purpose IPv4 ranges (including
    169.254.169.254), the Azure platform address and all IPv6 are dropped and counted. On `data` the
    backend may open PostgreSQL and AMQP only; on `edge` Caddy may open 8080 and 9090 only; Caddy's
    own egress is TCP 80/443 to public addresses; host input admits SSH from an operator allowlist

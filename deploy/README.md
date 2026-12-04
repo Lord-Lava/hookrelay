@@ -27,7 +27,7 @@ host. See [What is verified](#what-is-verified) and the two open maintainer deci
 | `egress/load-egress-policy.sh`, `egress/egress.conf.example` | loads the firewall with the host's SSH allowlist (and optional edge ranges) in one transaction |
 | `egress/hookrelay-egress.service`, `egress/docker-requires-egress.conf` | systemd unit, and a Docker drop-in that refuses to start Docker without the firewall |
 | `egress/verify-egress.sh` | proves the firewall at runtime on the host |
-| `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release; `--recreate-backend` after a secrets-only change |
+| `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release; `--recreate-backend` or `--recreate-postgres` after a secrets-only change |
 | `bin/render-secrets.sh` | renders `HOOKRELAY_SECRETS_DIR` from the SOPS store (or a plain directory) after checking every value and permission (remediation step R8.4, [docs/secrets.md](../docs/secrets.md)) |
 | `trivyignore.yaml` | the proposed, version-scoped and expiring Trivy exceptions for the deployed third-party images ([Image scan findings](#image-scan-findings-open-maintainer-decision)) |
 | `compose.smoke.yml`, `caddy/Caddyfile.smoke` | CI only: loopback port and Caddy's internal CA instead of ACME |
@@ -43,6 +43,7 @@ host. See [What is verified](#what-is-verified) and the two open maintainer deci
 | `edge` | internal | `172.30.0.0/24`, `hr-edge` | Caddy `.10` to backend `.20`: API 8080, readiness on 9090 |
 | `data` | internal | `172.29.0.0/24`, `hr-data` | PostgreSQL `.10`, RabbitMQ `.11`, backend `.20` |
 | `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks |
+| `backup` | bridge, IPv6 off | `172.31.0.0/24`, `hr-backup` | PostgreSQL `.10` only: Azure Blob Storage backups over TCP 443 |
 
 - Nothing but Caddy publishes a port, and Caddy publishes on IPv4 only (`host_ip: 0.0.0.0`):
   otherwise Docker would also listen on `[::]` through `docker-proxy`, a path into Caddy that
@@ -82,6 +83,7 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 |---|---|---|
 | `hr-egress` (backend) | replies; TCP 443 to public addresses | dropped and counted: special-purpose IPv4 ranges (private, loopback, link-local and the 169.254.169.254 metadata service, CGNAT, documentation, multicast, reserved), the Azure platform address 168.63.129.16, other ports, all IPv6 |
 | `hr-data` | backend to PostgreSQL 5432 and AMQP 5672; replies | dropped: PostgreSQL and RabbitMQ open nothing; the backend reaches nothing else (15672 included) |
+| `hr-backup` | replies; PostgreSQL (`172.31.0.10`) outbound TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned) | dropped and counted (`backup_denied`): bogons/metadata, platform `168.63.129.16`, other ports, IPv6, any non-PostgreSQL source, and every new inbound connection into `hr-backup` |
 | `hr-edge` | Caddy to backend 8080 and 9090; replies | dropped |
 | `hr-ingress` (Caddy) | replies; TCP 80 and 443 to public addresses (ACME) | dropped |
 | new connections to Caddy, on the forward and on the input path (edge admission) | every client; with `HOOKRELAY_EDGE_SOURCES_V4` set, only those IPv4 ranges | dropped and counted (`edge_admission_denied`), every IPv6 client included |
@@ -185,9 +187,9 @@ verify the firewall, backups.
    RabbitMQ read their passwords only when they initialise an empty volume; to change one later,
    follow [secret-compromise.md](../docs/runbooks/secret-compromise.md) cases 3 and 4, and for
    the signing key [signing-master-key-rotation.md](../docs/runbooks/signing-master-key-rotation.md).
-   After any later store change: render again, then `deploy.sh --recreate-backend` (a container
-   reads its secret files when it starts). Keep the files out of backups that outlive the
-   signing-key escrow (ADR-010).
+   After any later store change: render again, then run `deploy.sh --recreate-backend` (backend secrets)
+   or `deploy.sh --recreate-postgres` (PostgreSQL backup secrets — a container reads its secret files
+   when it starts). Keep the files out of backups that outlive the signing-key escrow (ADR-010).
 4. **Environment.** `install -m 0600 /opt/hookrelay/deploy/.env.prod.example /opt/hookrelay/deploy/.env.prod`,
    then set every value: the release digest from `image-digest.txt`, the public host name, the ACME
    contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and

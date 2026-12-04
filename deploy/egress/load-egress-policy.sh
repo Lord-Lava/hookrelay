@@ -80,6 +80,7 @@ if [ -z "$dns_v4" ] && [ -f /etc/docker/daemon.json ] && grep -q '"dns"' /etc/do
 	fail "/etc/docker/daemon.json sets \"dns\": set HOOKRELAY_DNS_RESOLVERS_V4 to the same servers (containers query them from their own namespace)"
 fi
 edge_v4=$(ipv4_list HOOKRELAY_EDGE_SOURCES_V4 "$(setting HOOKRELAY_EDGE_SOURCES_V4)")
+backup_v4=$(ipv4_list HOOKRELAY_BACKUP_EGRESS_V4 "$(setting HOOKRELAY_BACKUP_EGRESS_V4)")
 
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
@@ -93,6 +94,10 @@ batch="$workdir/hookrelay-egress-load.nft"
 		# Both paths into Caddy (forward and input chain) already jump to edge_admission.
 		printf 'add element inet hookrelay_egress edge_sources_v4 { %s }\n' "$edge_v4"
 		printf 'add rule inet hookrelay_egress edge_admission jump edge_sources_only\n'
+	fi
+	if [ -n "$backup_v4" ]; then
+		printf 'add element inet hookrelay_egress backup_endpoints_v4 { %s }\n' "$backup_v4"
+		printf 'add rule inet hookrelay_egress backup_targets jump backup_targets_only\n'
 	fi
 } >"$batch"
 
@@ -118,4 +123,4 @@ sysctl -q -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6t
 	fail "net.bridge.bridge-nf-call-iptables could not be set to 1 (rules between containers of one bridge would not apply)"
 nft -c -f "$batch"
 nft -f "$batch"
-echo "load-egress-policy: table inet hookrelay_egress loaded (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off})"
+echo "load-egress-policy: table inet hookrelay_egress loaded (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443})"

@@ -32,8 +32,10 @@ report_dir=$(cd "$report_dir" && pwd)
 project=hrdrill-ci-$(date +%s)$$
 work=$(mktemp -d)
 secrets="$work/secrets"
-# 0700 with 0600 files like the beta host's secrets directory, so a restore that mounts it
-# directly into the uid-999 container fails here instead of on the host.
+# 0700 with 0600 files like the beta host's secrets directory, passed to restore-drill.sh --secrets-dir
+# so a restore that mounts the caller's directory directly into the uid-999 container fails here
+# instead of on the host. The drill's own postgres container mounts postgres-secrets below (0755 with
+# 0444 files, as render-secrets.sh renders Compose secrets).
 mkdir -m 0700 "$secrets"
 secret() { python3 -c 'import secrets; print(secrets.token_hex(24))'; }
 for file in postgres-superuser-password spring.datasource.password spring.rabbitmq.password; do
@@ -41,6 +43,12 @@ for file in postgres-superuser-password spring.datasource.password spring.rabbit
 done
 python3 -c 'import secrets; print(secrets.token_urlsafe(48))' >"$secrets/pgbackrest-repo1-cipher-pass"
 chmod 0600 "$secrets"/*
+pg_secrets="$work/postgres-secrets"
+mkdir -m 0755 "$pg_secrets"
+for file in postgres-superuser-password spring.datasource.password pgbackrest-repo1-cipher-pass; do
+	cp "$secrets/$file" "$pg_secrets/$file"
+	chmod 0444 "$pg_secrets/$file"
+done
 app_password=$(cat "$secrets/spring.datasource.password")
 rabbit_password=$(cat "$secrets/spring.rabbitmq.password")
 api_key="hr_live_drillaaa_$(secret)"
@@ -69,7 +77,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
       - repo:/var/lib/pgbackrest
-      - $secrets:/run/secrets:ro
+      - $pg_secrets:/run/secrets:ro
       - $repo/deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "hookrelay"]

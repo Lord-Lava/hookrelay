@@ -12,8 +12,10 @@
 #   edge     internal, 172.30.0.0/24, hr-edge:    Caddy (.10) -> backend (.20) 8080, readiness 9090
 #   data     internal, 172.29.0.0/24, hr-data:    postgres (.10), rabbitmq (.11), backend (.20)
 #   egress   bridge,   172.28.0.0/24, hr-egress:  backend (.20) only; outbound webhooks, IPv6 off
+#   backup   bridge,   172.31.0.0/24, hr-backup:  postgres (.10) only; Azure Blob backups over 443, IPv6 off
 # The management port 9090 is never published (ADR-022): only Caddy's readiness probe reaches it,
-# over edge. PostgreSQL and RabbitMQ are on the internal data network only.
+# over edge. PostgreSQL (5432) and RabbitMQ (5672, 15672) are reachable from backend on data only;
+# hr-backup permits only outbound pgBackRest traffic from PostgreSQL and drops all new inbound connections.
 #
 # Secrets are files (Compose secrets, bind-mounted read-only), never environment variables. The
 # backend binds /run/secrets/<property name> through the prod profile's configtree import
@@ -214,6 +216,10 @@ services:
     networks:
       data:
         ipv4_address: 172.29.0.10
+      backup:
+        ipv4_address: 172.31.0.10
+        # The only non-internal network of postgres: pgBackRest Azure Blob uploads leave through it.
+        gw_priority: 1
 
   rabbitmq:
     image: rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
@@ -295,6 +301,14 @@ networks:
     ipam:
       config:
         - subnet: 172.28.0.0/24
+  backup:
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: hr-backup
+    ipam:
+      config:
+        - subnet: 172.31.0.0/24
 
 secrets:
   hookrelay.signing.encryption-key:

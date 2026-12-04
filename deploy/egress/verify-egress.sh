@@ -127,6 +127,7 @@ results = {
     'metadata-http': tcp('169.254.169.254', 80),
     'private-10.0.0.1': tcp('10.0.0.1', 80),
     'data-postgres': tcp('172.29.0.10', 5432),
+    'backup-postgres': tcp('172.31.0.10', 5432),
     'platform-168.63.129.16': tcp('168.63.129.16', 80),
     'public-port-80': tcp('1.1.1.1', 80),
     'direct-dns-1.1.1.1': direct_dns('1.1.1.1'),
@@ -143,7 +144,7 @@ result() { # name -> outcome
 	printf '%s' "$output" | python3 -c "import json, sys; print(json.load(sys.stdin).get('$1', 'missing'))" 2>/dev/null || echo missing
 }
 blocked=0
-for name in metadata-https metadata-http private-10.0.0.1 data-postgres platform-168.63.129.16 public-port-80; do
+for name in metadata-https metadata-http private-10.0.0.1 data-postgres backup-postgres platform-168.63.129.16 public-port-80; do
 	outcome=$(result "$name")
 	if [ "$outcome" = timeout ]; then
 		pass "$name blocked (no answer)"
@@ -235,6 +236,14 @@ if [ -n "$backend" ]; then
 	echo "edge probe results (from 172.30.0.99): $edge_output"
 	expect_blocked "$edge_output" "edge, not Caddy" 172.30.0.20:9090 172.30.0.20:8080
 	expect_growth edge_denied "$edge_before" 2
+
+	if docker network inspect "${project}_backup" >/dev/null 2>&1; then
+		backup_before=$(counter backup_denied)
+		backup_output=$(probe_from "${project}_backup" 172.31.0.99 1.1.1.1:443 169.254.169.254:443)
+		echo "backup probe results (from non-postgres 172.31.0.99): $backup_output"
+		expect_blocked "$backup_output" "backup, non-postgres source" 1.1.1.1:443 169.254.169.254:443
+		expect_growth backup_denied "$backup_before" 2
+	fi
 else
 	echo "[NOT VERIFIED] backend data-network and edge-network rules: no running backend in Compose project $project"
 fi

@@ -345,4 +345,4 @@ for path in "$target/$keyring"/*; do
 	note "rendered $keyring/$(basename "$path") (retired signing key $(basename "$path"))"
 done
 note "$target holds $(find "$target" -type f | wc -l | tr -d ' ') secret files, $retired of them retired signing keys;" \
-	"containers read them when they start (deploy/bin/deploy.sh; deploy.sh --recreate-backend when only secrets changed)"
+	"containers read them when they start (deploy/bin/deploy.sh; deploy.sh --recreate-backend or --recreate-postgres when only secrets changed)"

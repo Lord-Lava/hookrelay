@@ -9,6 +9,17 @@
 	# No admin API: configuration changes are a container restart with a reviewed Caddyfile.
 	admin off
 	persist_config off
+	# Default/error logger (stderr): match the access log filter so upstream proxy errors never leak X-Api-Key.
+	log {
+		format filter {
+			request>headers>X-Api-Key delete
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			wrap json
+		}
+	}
 	servers {
 		# Slow-client protection for unauthenticated traffic (ADR-011).
 		timeouts {

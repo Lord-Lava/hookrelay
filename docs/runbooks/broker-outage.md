@@ -57,25 +57,31 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
    back (about 2,400 rows per second per instance on the reference laptop, R5.4b).
 
 5. **The broker lost its data** (volume damaged, queue deleted, node replaced): events that the
-   outbox marked `PUBLISHED` but that were never fanned out are missing from the broker. Re-queue
-   them. This is safe because fan-out is idempotent on the `event_fanouts` primary key (a duplicate
-   notification is dropped) and delivery is at-least-once. First count them, then re-queue them:
+   outbox marked `PUBLISHED` but that were never fanned out are missing from the broker, including
+   events published **before** the broker loss whose notifications were still waiting in RabbitMQ
+   when data was lost. Re-queue them. This is safe because fan-out is idempotent on the
+   `event_fanouts` primary key (a duplicate notification is dropped) and delivery is at-least-once.
+   First inspect counts per project and the oldest candidate timestamp, then re-queue them:
 
    ```sql
-   SELECT count(*) FROM outbox_messages o WHERE o.status = 'PUBLISHED' AND o.published_at >= '2026-01-01T00:00:00Z' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id);
+   SELECT o.project_id, count(*) AS candidates, min(o.published_at) AS oldest_published_at FROM outbox_messages o WHERE o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED' AND o.created_at >= '2026-12-01T00:00:00Z' AND o.published_at < clock_timestamp() - interval '60 seconds' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id) AND NOT EXISTS (SELECT 1 FROM fanout_rejections r WHERE r.project_id = o.project_id AND r.event_id = o.aggregate_id) GROUP BY o.project_id ORDER BY candidates DESC LIMIT 100;
    ```
 
    ```sql
    -- DANGEROUS: mutates state
-   UPDATE outbox_messages o SET status = 'PENDING', available_at = now(), locked_by = NULL, locked_until = NULL WHERE o.status = 'PUBLISHED' AND o.published_at >= '2026-01-01T00:00:00Z' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id);
+   UPDATE outbox_messages o SET status = 'PENDING', available_at = now(), published_at = NULL, locked_by = NULL, locked_until = NULL WHERE o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED' AND o.created_at >= '2026-12-01T00:00:00Z' AND o.published_at < clock_timestamp() - interval '60 seconds' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id) AND NOT EXISTS (SELECT 1 FROM fanout_rejections r WHERE r.project_id = o.project_id AND r.event_id = o.aggregate_id);
    ```
 
-   Replace the example timestamp with the start of the loss window (UTC) before running the
-   statement. The retention job purges `PUBLISHED` outbox rows after 24 hours
-   (`hookrelay.retention.outbox-published-age`, [configuration.md](../configuration.md)), so this
-   recovers only events published within that window. Events accepted earlier are in `events`
-   but have no outbox row: re-creating their outbox rows is a code change (the envelope version
-   must match the running build) and is recorded as a gap, not an operator procedure. Never delete
+   Replace `'2026-12-01T00:00:00Z'` with the deployment's `FANOUT_ACCEPT_EVENTS_FROM` (UTC) — **do
+   not** cut off at the broker-loss timestamp, or queued notifications published before the outage
+   will be missed. Retention purges `PUBLISHED` outbox rows older than 24 hours
+   (`hookrelay.retention.outbox-published-age`, [configuration.md](../configuration.md)) **only once
+   an `event_fanouts` row exists**, so unfanned `PUBLISHED` outbox rows remain in `outbox_messages`;
+   note that `fanout_rejections` records are purged after 30 days
+   (`hookrelay.retention.fanout-rejection-age`), so check `oldest_published_at` first to ensure old
+   rejected events ([broker-dlq-growth.md](broker-dlq-growth.md)) are not swept in. Events whose
+   outbox row is no longer present cannot have outbox rows recreated manually (the envelope version
+   must match the running build). Never delete
    outbox rows. After a broker restore, re-apply the policies:
    `docker compose -f deploy/compose.prod.yml exec -T rabbitmq rabbitmqctl -q import_definitions /etc/rabbitmq/definitions.json`
    (the topology itself is redeclared by the backend on start).

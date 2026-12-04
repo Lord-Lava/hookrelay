@@ -53,10 +53,20 @@ SELECT version, description, success, installed_on FROM flyway_schema_history OR
    `docker compose restart backend` and keep the logs of the old container first
    (`docker compose logs --no-color backend > backend-before-restart.log`).
 
-6. A crash loop that began with a deployment: roll back with `sudo deploy/bin/deploy.sh --rollback`
-   ([deploy-rollback-rollforward.md](deploy-rollback-rollforward.md#rollback-and-roll-forward-procedure)),
-   unless the release is labelled `no-rollback`. The beta runs one backend instance, so a restart
-   is an outage of ingestion for its duration; HookRelay accepts nothing meanwhile.
+6. A crash loop that began with a deployment: first check schema compatibility in
+   [deploy-rollback-rollforward.md](deploy-rollback-rollforward.md#rollback-and-roll-forward-procedure)
+   (never roll back a release labelled `no-rollback` or after format-2 writes exist):
+   - If the deployment completed and was recorded in `deploy/.last-good`: roll back to
+     `deploy/.last-good.previous` with `sudo deploy/bin/deploy.sh --rollback`.
+   - If the deployment failed (health check, broker policies or smoke failed, so `deploy.sh` did not
+     update `deploy/.last-good`): do **not** run `--rollback` (which skips `.last-good` and deploys
+     `.last-good.previous`, an older release that may be incompatible with applied migrations).
+     Instead, redeploy the release that was running before the failed attempt, as `deploy.sh` printed
+     from `deploy/.last-good`:
+     `sudo HOOKRELAY_IMAGE=$(cat deploy/.last-good) deploy/bin/deploy.sh`.
+
+   The beta runs one backend instance, so a restart or redeploy is an ingestion outage for its
+   duration; HookRelay accepts nothing meanwhile.
 
 ## Verification
 

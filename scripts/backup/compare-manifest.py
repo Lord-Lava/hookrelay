@@ -73,6 +73,7 @@ def compare_range(lower, upper, actual, exact_tables=()):
         if name not in lower_tables:
             problems.append(f'exact table {name} is not in the manifest')
     problems += _flyway_problems(lower, actual, 'lower bound')
+    problems += _flyway_problems(upper, actual, 'upper bound')
     return problems
 
 

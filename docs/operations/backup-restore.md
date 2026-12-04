@@ -53,12 +53,18 @@ Alpine and is unaffected.
 | Restore drill on the host | monthly (first run: step R9.2) | `scripts/backup/restore-drill.sh --pitr ...` below |
 | Restore drill in CI | nightly (`.github/workflows/nightly.yml`, job `restore-drill`) | `scripts/backup/drill-ci.sh` |
 
-Use systemd timers or cron on the host (the scripts resolve the compose files from their own checkout,
-so a unit needs no working directory; `rabbitmq-export-definitions.sh` and `pg-dump.sh` both delete
-their files after `--keep-days`, default 7); export `HOOKRELAY_BACKUP_AZURE_ACCOUNT`,
-`HOOKRELAY_SECRETS_DIR` and the compose variables of `deploy/.env.prod` for the dump upload. A failing
-job must page the operator (alerting is step R6.x); a failed nightly drill is a release blocker for the
-beta host until explained, because it means restores cannot be trusted.
+Use systemd timers with `Persistent=true` on the host (the scripts resolve the compose files from
+their own checkout, so a unit needs no working directory; `rabbitmq-export-definitions.sh` and
+`pg-dump.sh` both delete their files after `--keep-days`, default 7); export
+`HOOKRELAY_BACKUP_AZURE_ACCOUNT`, `HOOKRELAY_SECRETS_DIR` and the compose variables of
+`deploy/.env.prod` for the dump upload. **Keep daily auto-shutdown disabled on an active beta VM**
+(`az vm auto-shutdown ... --off`, [deploy/azure/README.md](../../deploy/azure/README.md#7-auto-shutdown-and-budget)
+step 7): the 19:00 UTC auto-shutdown intended for `staging` stops backups scheduled at 01:30–03:30 UTC
+from running, and `pgbackrest` uploads require `postgres` to reach Azure Blob Storage over the
+isolated `backup` network (`hr-backup`, TCP 443; optionally pinned via `HOOKRELAY_BACKUP_EGRESS_V4`
+in `/etc/hookrelay/egress.conf`). A failing job must page the operator (alerting is step R6.x); a
+failed nightly drill is a release blocker for the beta host until explained, because it means
+restores cannot be trusted.
 
 ### First setup on the host
 

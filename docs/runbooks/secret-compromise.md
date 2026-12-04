@@ -193,11 +193,18 @@ every request. Preserve evidence before restarting anything
    Respect Let's Encrypt's rate limits (five duplicate certificates per exact set of names per
    week): do it once, and check `https://<host>/v1/endpoints` before trying again
    ([certificate-acme-failure.md](certificate-acme-failure.md)).
-8. **Backup credentials** (step R8.5). The SAS token: delete its stored access policy, which revokes
-   it within 30 seconds, then create a new policy and token, put the token into the store, render
-   and redeploy ([deploy/azure/README.md](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta),
-   step 10, "Rotation"); undelete blobs deleted meanwhile (soft delete keeps them 7 days). The
-   cipher passphrase: follow step R8.5's procedure for a new repository with a new passphrase and
+8. **Backup credentials** (step R8.5). The SAS token: create a new stored access policy and token
+   first (keeping the container limit of five policies in mind), put the new token into the store,
+   render (`render-secrets.sh`) and recreate `postgres` with `/opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres`
+   so PostgreSQL regenerates `/run/pgbackrest/pgbackrest.conf` with the new credential. Then delete
+   the compromised stored access policy, which revokes its token within 30 seconds
+   ([deploy/azure/README.md](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta),
+   step 10, "Rotation"), wait 35 seconds for revocation propagation, run `scripts/backup/pgbackrest.sh check`
+   to verify PostgreSQL succeeds with the new credential, and undelete any blobs deleted meanwhile
+   (soft delete keeps them 7 days). If active attacker abuse cannot wait seconds for rotation, delete
+   the exposed policy immediately (WAL archiving fails and retries safely while PostgreSQL waits),
+   then create the replacement policy/token, render, recreate `postgres` and run `pgbackrest check`.
+   The cipher passphrase: follow step R8.5's procedure for a new repository with a new passphrase and
    take a new full backup; existing backups stay readable with the old one, so if the SAS leaked
    with it, this is case 2.
 9. **L-19 historical key hygiene** (audit finding L-19: commits `aa3947e` and `30873a7` of PR #16

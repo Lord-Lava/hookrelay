@@ -727,6 +727,7 @@ def check_readme(text, commands, heredocs, errors):
         violation(1, 'nsg-rules', f'missing inbound allow {absent}')
     deny_all = [(command, options) for command, options in denies
                 if all(options[option] == ['*'] for option in ('--protocol', '--source-address-prefixes',
+                                                                '--destination-address-prefixes',
                                                                 '--destination-port-ranges'))]
     if not deny_all:
         violation(1, 'nsg-rules', 'missing the inbound deny-all rule')
@@ -847,19 +848,23 @@ def check(root):
             texts[relative] = ''
         else:
             texts[relative] = path.read_text(encoding='utf-8')
+            if not texts[relative].strip():
+                violations.append(Violation(relative, 1, 'missing', 'file is empty'))
     cloud_init, readme = texts[CLOUD_INIT], texts[README]
-    document = None
-    if cloud_init:
+    document, parsed = None, False
+    if cloud_init.strip():
         try:
             document = load_yaml(cloud_init)
+            parsed = True
         except YamlError as error:
             violations.append(Violation(CLOUD_INIT, error.line, 'cloud-config', str(error)))
-    if document is not None:
+    if parsed:
         violations.extend(check_cloud_config(cloud_init, document))
-        violations.extend(check_host_script(cloud_init, document, texts[STACK_VERSIONS]))
+        if isinstance(document, dict):
+            violations.extend(check_host_script(cloud_init, document, texts[STACK_VERSIONS]))
     for relative in (CLOUD_INIT, README):
         violations.extend(check_secrets(relative, texts[relative]))
-    if readme:
+    if readme.strip():
         commands, heredocs, errors = readme_commands(readme)
         violations.extend(check_readme(readme, commands, heredocs, errors))
     return violations, document

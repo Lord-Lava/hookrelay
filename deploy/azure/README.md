@@ -32,11 +32,11 @@ One set per environment, in its own resource group:
 |---|---|---|
 | Resource group | `<resource-group>` | deleting it removes everything below |
 | Network security group | `<vm-name>-nsg` | inbound 22/tcp from `<admin-ip>/32`, 80/tcp, 443/tcp and 443/udp from the Internet, everything else denied |
-| Virtual network and subnet | `<vm-name>-vnet`, `<vm-name>-subnet` | `10.42.0.0/24` and `10.42.0.0/27`; must not overlap Docker's `172.27.0.0/24` to `172.30.0.0/24` |
+| Virtual network and subnet | `<vm-name>-vnet`, `<vm-name>-subnet` | `10.42.0.0/24` and `10.42.0.0/27`; must not overlap Docker's `172.27.0.0/24` to `172.31.0.0/24` |
 | Public IPv4 address | `<vm-name>-ip` | Standard SKU, static, DNS name `<dns-label>.<region>.cloudapp.azure.com` |
 | Managed data disk | `<vm-name>-data` | 64 GiB Standard SSD at LUN 0: Docker's data root, so every named volume (PostgreSQL, RabbitMQ, Caddy) |
 | Virtual machine | `<vm-name>` | Ubuntu 24.04 LTS, Trusted Launch, SSH keys only, user `deploy`, custom data `cloud-init.yaml` |
-| Auto-shutdown schedule | (on the VM) | daily, with mail to `<alert-email>` |
+| Auto-shutdown schedule | (on the VM) | daily for staging, the receiver and idle test VMs (`--off` on an active beta VM so nightly backups run), with mail to `<alert-email>` |
 | Storage account and container | `<storage-account>`, `hookrelay-backups` | beta only: off-host backups of step R8.5 |
 
 Per subscription: one monthly budget with alerts.
@@ -270,7 +270,8 @@ are only detached, so a VM can be rebuilt on the same data ([Operating](#operati
 ### 7. Auto-shutdown and budget
 
 Portal: **Virtual machine > Operations > Auto-shutdown** (time in UTC, notification to
-`<alert-email>`); **Cost Management > Budgets > Add** (scope: the subscription, monthly, amount
+`<alert-email>`, for `staging` and the staging receiver VM — see the beta backup note below);
+**Cost Management > Budgets > Add** (scope: the subscription, monthly, amount
 50, alert conditions "Actual" at 20, 50 and 100 percent, recipient `<alert-email>`).
 
 ```bash
@@ -299,15 +300,23 @@ az rest --method put \
 rm -f "$budget_file"
 ```
 
-Check: `az consumption budget list --output table` lists `hookrelay-monthly`; after the first
-shutdown time, `az vm get-instance-view --resource-group <resource-group> --name <vm-name> --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" --output tsv`
+Check: `az consumption budget list --output table` lists `hookrelay-monthly`; on VMs using daily shutdown, after the first
+shutdown time `az vm get-instance-view --resource-group <resource-group> --name <vm-name> --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" --output tsv`
 prints `VM deallocated` (if it prints `VM stopped`, the VM is still billed: run `az vm deallocate`).
 
+- **Beta VM backup window:** [docs/operations/backup-restore.md](../../docs/operations/backup-restore.md#schedules-private-beta-host)
+  schedules pgBackRest backups at 01:30 UTC, encrypted logical dumps at 02:15 UTC, RabbitMQ definition
+  exports at 02:45 UTC and repository verification at 03:30 UTC. A VM shut down at 19:00 UTC misses
+  every one of those jobs. Keep auto-shutdown disabled on an active `beta` VM
+  (`az vm auto-shutdown --resource-group <resource-group> --name <vm-name> --off`) once step 10 and
+  the backup schedules are active; use `--time 1900` only for `staging`, the staging receiver VM, and
+  idle setups before beta data exists (and if an intermittently used VM must be deallocated at night,
+  schedule with systemd `Persistent=true` timers and run a backup and dump before deallocating).
 - The budget is created once per subscription (the auto-shutdown once per VM). The thresholds are
   percentages of the amount, so 20, 50 and 100 percent of 50 are 10, 25 and 50 in the billing
   currency. The subscription identifier stays in a shell variable and is never printed or saved.
 - Budgets only send mail; they never stop a resource. What happens when the credit is used up
-  depends on the offer's spending limit: check your subscription. Deallocate between uses.
+  depends on the offer's spending limit: check your subscription. Deallocate idle staging VMs between uses.
 - The budget REST API is used because the `az consumption` commands that take notifications are
   in preview; `az rest` sends the documented request body unchanged.
 
@@ -378,7 +387,7 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
    Azure's resolver and `daemon.json` sets no `dns`.
 3. **Secrets.** Step 3 unchanged: generate the host's age identity, install SOPS, and render the
    store with `deploy/bin/render-secrets.sh` into `HOOKRELAY_SECRETS_DIR` (`/etc/hookrelay/secrets`,
-   on the OS disk, so the stack restarts unattended after the daily auto-shutdown;
+   on the OS disk, so the stack restarts unattended after a reboot or on VMs with auto-shutdown;
    [docs/secrets.md](../../docs/secrets.md) explains the tmpfs alternative). It writes the files of
    `deploy/compose.prod.yml`: `hookrelay.signing.encryption-key`, the key-ring directory
    `hookrelay.signing.decryption-keys/`, `spring.datasource.password`, `spring.rabbitmq.password`,
@@ -461,10 +470,16 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   R8.5 mounts that file and decides how pgBackRest reads it. Never paste it into a shell command, a
   commit, an issue or a log.
 - **Rotation** (before `<sas-expiry>`, and at once on suspicion): create a new policy with a new
-  name, generate its token as above, replace it in the secret store, render and redeploy (R8.4),
-  check with `pgbackrest check` (R8.5), then delete the old policy, which revokes its token within
-  30 seconds: `az storage container policy delete --account-name <storage-account> --container-name hookrelay-backups --name <sas-policy> --auth-mode key`
-  with the old policy's name as `<sas-policy>`. A container holds at most five policies.
+  name, generate its token as above, replace `pgbackrest-repo1-azure-key` in the secret store (then
+  delete the local `.sas` file), render (`deploy/bin/render-secrets.sh`) and recreate `postgres` with
+  `/opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres` (never `--recreate-backend` alone:
+  PostgreSQL renders `/run/pgbackrest/pgbackrest.conf` once at container start, so recreating only
+  the backend leaves pgBackRest on the old SAS). Run `scripts/backup/pgbackrest.sh check`, then
+  delete the old policy, which revokes its token within 30 seconds:
+  `az storage container policy delete --account-name <storage-account> --container-name hookrelay-backups --name <sas-policy> --auth-mode key`
+  with the old policy's name as `<sas-policy>`. Wait 35 seconds for revocation to take effect and
+  run `scripts/backup/pgbackrest.sh check` again to confirm PostgreSQL succeeds on the new credential.
+  A container holds at most five policies.
   Renewing the account key that signed a token (`az storage account keys renew`) revokes every
   token it signed: do it yearly and after a compromise, then rotate as above.
 - **Restore drills use their own, read-only credential.** A drill (`restore-drill.sh --pitr`) only

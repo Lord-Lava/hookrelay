@@ -156,9 +156,10 @@ remain proven by the same class.
   - SOPS 3.13.3 (2026-07-23), the static release binary, verified before installing:
 
     ```bash
-    curl -fsSLO https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
-    echo 'e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops-v3.13.3.linux.amd64' | sha256sum --check
-    install -m 0755 sops-v3.13.3.linux.amd64 /usr/local/bin/sops && rm sops-v3.13.3.linux.amd64
+    curl -fsSLO https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64 && \
+      echo 'e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops-v3.13.3.linux.amd64' | sha256sum --check && \
+      install -m 0755 sops-v3.13.3.linux.amd64 /usr/local/bin/sops && \
+      rm sops-v3.13.3.linux.amd64
     ```
 
     The checksum is the release's `sops-v3.13.3.checksums.txt`, whose Sigstore bundle was verified
@@ -172,7 +173,11 @@ remain proven by the same class.
   ```bash
   /opt/hookrelay/deploy/bin/render-secrets.sh --provider sops \
     --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
-  /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend   # or deploy.sh when deploy/.env.prod changed too
+  # After changing backend secrets (signing key, spring.datasource.password, spring.rabbitmq.password):
+  /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend
+  # After changing PostgreSQL or backup secrets (pgbackrest-repo1-azure-key, pgbackrest-repo1-cipher-pass):
+  /opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres
+  # Or run deploy.sh without flags first when deploy/.env.prod changed too, then recreate any service whose secret file changed.
   ```
 
   The script checks everything before it writes: required names present, keys standard base64 of

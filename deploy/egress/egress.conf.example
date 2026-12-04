@@ -16,3 +16,8 @@ HOOKRELAY_DNS_RESOLVERS_V4=
 # only these ranges may open connections to Caddy (every path into it; no IPv6 client at all);
 # leave empty without an edge provider.
 HOOKRELAY_EDGE_SOURCES_V4=
+
+# Optional IPv4 CIDRs of Azure Blob Storage for pgBackRest inside postgres (e.g. Storage.<region>
+# ServiceTag prefixes). When set, hr-backup permits TCP 443 only to these ranges; when empty,
+# hr-backup permits TCP 443 to public non-bogon, non-platform IPv4 addresses only.
+HOOKRELAY_BACKUP_EGRESS_V4=

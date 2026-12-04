@@ -106,6 +106,14 @@ table inet hookrelay_egress {
 		flags interval
 	}
 
+	# Filled by the loader when the operator pins Azure Storage ServiceTag IPv4 ranges for backups
+	# (HOOKRELAY_BACKUP_EGRESS_V4). When non-empty, chain backup_targets restricts backup egress
+	# to these ranges on TCP 443.
+	set backup_endpoints_v4 {
+		type ipv4_addr
+		flags interval
+	}
+
 	# Packet counters per denial reason; deploy/egress/verify-egress.sh reads them.
 	counter egress_denied_special {
 	}
@@ -117,6 +125,9 @@ table inet hookrelay_egress {
 	}
 
 	counter data_denied {
+	}
+
+	counter backup_denied {
 	}
 
 	counter edge_denied {
@@ -135,6 +146,8 @@ table inet hookrelay_egress {
 		type filter hook forward priority -10; policy accept;
 		iifname "hr-egress" jump from_egress
 		iifname "hr-data" jump from_data
+		iifname "hr-backup" jump from_backup
+		oifname "hr-backup" ct state new counter name "backup_denied" drop
 		iifname "hr-edge" jump from_edge
 		iifname "hr-ingress" jump from_ingress
 		# New connections to Caddy that Docker's DNAT forwards (IPv4 clients of the published ports).
@@ -157,7 +170,7 @@ table inet hookrelay_egress {
 		counter name "egress_denied_port" drop
 	}
 
-	# PostgreSQL and RabbitMQ are reachable from the backend only, and open nothing themselves.
+	# PostgreSQL and RabbitMQ are reachable from the backend only, and open nothing themselves on data.
 	chain from_data {
 		meta nfproto ipv6 counter name "data_denied" drop
 		ct state established,related accept
@@ -166,6 +179,36 @@ table inet hookrelay_egress {
 		ip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-data-deny: " level warn
 		counter name "data_denied" drop
+	}
+
+	# Optional destination-IP restriction for PostgreSQL backup uploads (when HOOKRELAY_BACKUP_EGRESS_V4
+	# is populated, the loader adds "jump backup_targets_only" here in the same transaction).
+	chain backup_targets {
+	}
+
+	chain backup_targets_only {
+		ip daddr @backup_endpoints_v4 tcp dport 443 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny target: " level warn
+		counter name "backup_denied" drop
+	}
+
+	# PostgreSQL's backup uploads (172.31.0.10 -> Azure Blob Storage over TCP 443) and nothing else.
+	# No bogons/metadata, no Azure platform endpoint, no IPv6, and inbound new connections to hr-backup
+	# are dropped in forward so port 5432 stays reachable from backend on hr-data only.
+	chain from_backup {
+		meta nfproto ipv6 counter name "backup_denied" drop
+		ip saddr != 172.31.0.10 counter name "backup_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @bogons_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny special: " level warn
+		ip daddr @bogons_v4 counter name "backup_denied" drop
+		ip daddr @platform_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny special: " level warn
+		ip daddr @platform_v4 counter name "backup_denied" drop
+		jump backup_targets
+		tcp dport 443 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny port: " level warn
+		counter name "backup_denied" drop
 	}
 
 	# Caddy reaches the backend's API listener and its readiness probe on the management port.

@@ -92,6 +92,20 @@ class CompareManifestTest(unittest.TestCase):
         self.assertEqual(len(above), 1)
         self.assertIn('above', above[0])
 
+    def test_givenFlywayVersionDiffersFromUpperBound_whenRangeCompared_thenFail(self):
+        problems = self.module.compare_range(manifest(version='25', rank=25),
+                                             manifest(version='26', rank=26),
+                                             manifest(version='25', rank=25))
+        self.assertEqual(len(problems), 1)
+        self.assertIn('upper bound', problems[0])
+
+    def test_givenFlywayVersionDiffersFromLowerBound_whenRangeCompared_thenFail(self):
+        problems = self.module.compare_range(manifest(version='25', rank=25),
+                                             manifest(version='26', rank=26),
+                                             manifest(version='26', rank=26))
+        self.assertEqual(len(problems), 1)
+        self.assertIn('lower bound', problems[0])
+
     def test_givenMismatchingManifests_whenRunAsCommand_thenExitsNonZeroWithoutPayload(self):
         with tempfile.TemporaryDirectory() as directory:
             expected, actual = Path(directory) / 'e.json', Path(directory) / 'a.json'

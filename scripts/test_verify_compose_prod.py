@@ -87,7 +87,8 @@ COMPLIANT_CONFIG = {
                          'target': '/run/secrets/spring.datasource.password'}],
             'deploy': {'resources': {'limits': {'memory': '1073741824'}}},
             'stop_grace_period': '1m0s',
-            'networks': {'data': {'ipv4_address': '172.29.0.10'}},
+            'networks': {'data': {'ipv4_address': '172.29.0.10'},
+                         'backup': {'ipv4_address': '172.31.0.10', 'gw_priority': 1}},
         },
         'rabbitmq': {
             **HARDENED,
@@ -114,6 +115,9 @@ COMPLIANT_CONFIG = {
         'egress': {'driver': 'bridge', 'enable_ipv6': False,
                    'driver_opts': {'com.docker.network.bridge.name': 'hr-egress'},
                    'ipam': {'config': [{'subnet': '172.28.0.0/24'}]}},
+        'backup': {'driver': 'bridge', 'enable_ipv6': False,
+                   'driver_opts': {'com.docker.network.bridge.name': 'hr-backup'},
+                   'ipam': {'config': [{'subnet': '172.31.0.0/24'}]}},
     },
     'secrets': {name: {'file': f'/etc/hookrelay/secrets/{name}'} for name in (
         'hookrelay.signing.encryption-key', 'hookrelay.signing.decryption-keys',
@@ -124,6 +128,16 @@ COMPLIANT_CONFIG = {
 COMPLIANT_CADDYFILE = '''{
 \temail {$ACME_EMAIL}
 \tadmin off
+\tlog {
+\t\tformat filter {
+\t\t\trequest>headers>X-Api-Key delete
+\t\t\trequest>headers>Authorization delete
+\t\t\trequest>headers>Proxy-Authorization delete
+\t\t\trequest>headers>Cookie delete
+\t\t\tresp_headers>Set-Cookie delete
+\t\t\twrap json
+\t\t}
+\t}
 \tservers {
 \t\ttimeouts {
 \t\t\tread_body 10s
@@ -156,6 +170,17 @@ COMPLIANT_CADDYFILE = '''{
 \t\thealth_uri /actuator/health/readiness
 \t\thealth_port 9090
 \t}
+\tlog {
+\t\toutput stdout
+\t\tformat filter {
+\t\t\trequest>headers>X-Api-Key delete
+\t\t\trequest>headers>Authorization delete
+\t\t\trequest>headers>Proxy-Authorization delete
+\t\t\trequest>headers>Cookie delete
+\t\t\tresp_headers>Set-Cookie delete
+\t\t\twrap json
+\t\t}
+\t}
 }
 '''
 
@@ -168,10 +193,21 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tflags interval
 \t\telements = {{ {BOGONS} }}
 \t}}
+\tset platform_v4 {{
+\t\ttype ipv4_addr
+\t\tflags interval
+\t\telements = {{ 168.63.129.16/32 }}
+\t}}
+\tset backup_endpoints_v4 {{
+\t\ttype ipv4_addr
+\t\tflags interval
+\t}}
 \tchain forward {{
 \t\ttype filter hook forward priority -10; policy accept;
 \t\tiifname "hr-egress" jump from_egress
 \t\tiifname "hr-data" jump from_data
+\t\tiifname "hr-backup" jump from_backup
+\t\toifname "hr-backup" ct state new counter name "backup_denied" drop
 \t\toifname "hr-ingress" ct state new jump edge_admission
 \t}}
 \tchain edge_admission {{
@@ -193,6 +229,22 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tip saddr 172.29.0.20 ip daddr 172.29.0.10 tcp dport 5432 accept
 \t\tip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
 \t\tcounter drop
+\t}}
+\tchain backup_targets {{
+\t}}
+\tchain backup_targets_only {{
+\t\tip daddr @backup_endpoints_v4 tcp dport 443 accept
+\t\tcounter name "backup_denied" drop
+\t}}
+\tchain from_backup {{
+\t\tmeta nfproto ipv6 counter name "backup_denied" drop
+\t\tip saddr != 172.31.0.10 counter name "backup_denied" drop
+\t\tct state established,related accept
+\t\tip daddr @bogons_v4 counter name "backup_denied" drop
+\t\tip daddr @platform_v4 counter name "backup_denied" drop
+\t\tjump backup_targets
+\t\ttcp dport 443 accept
+\t\tcounter name "backup_denied" drop
 \t}}
 \tchain input {{
 \t\ttype filter hook input priority 0; policy drop;
@@ -598,6 +650,16 @@ class ComposePolicyTest(unittest.TestCase):
         # Then
         self.assertIn('caddy-edge', rules(violations))
 
+    def test_givenGlobalOrSmokeLogWithoutApiKeyRedaction_whenChecked_thenViolation(self):
+        # Global logger redaction missing (Caddy error log would leak X-Api-Key)
+        no_global_filter = COMPLIANT_CADDYFILE.replace('\t\t\trequest>headers>X-Api-Key delete\n', '', 1)
+        self.assertIn('caddy-edge', rules(verify.check_caddyfile(no_global_filter)))
+
+        # Smoke Caddyfile global logger redaction missing
+        prod = '{\n\tlog {\n\t\tformat filter {\n\t\t\trequest>headers>X-Api-Key delete\n\t\t\trequest>headers>Authorization delete\n\t\t\trequest>headers>Proxy-Authorization delete\n\t\t\trequest>headers>Cookie delete\n\t\t\twrap json\n\t\t}\n\t}\n}\n{$HOST} {\n\timport /etc/caddy/hookrelay-site.caddy\n}\n'
+        smoke_unfiltered = '{\n\tadmin off\n}\n{$HOST} {\n\timport /etc/caddy/hookrelay-site.caddy\n}\n'
+        self.assertIn('caddy-edge', rules(verify.check_smoke_caddyfile(prod, smoke_unfiltered)))
+
     def test_givenImportedSite_whenResolved_thenSnippetIsInlined(self):
         # Given
         files = {'/etc/caddy/site.caddy': '@actuator path /actuator/*\n'}
@@ -651,6 +713,26 @@ class ComposePolicyTest(unittest.TestCase):
 
         # Then
         self.assertIn('egress-policy', rules(violations))
+
+    def test_givenBackupEgressPolicyWeakened_whenChecked_thenViolation(self):
+        mutations = {
+            'missing forward backup egress jump': lambda p: p.replace(
+                '\t\tiifname "hr-backup" jump from_backup\n', ''),
+            'missing inbound hr-backup drop': lambda p: p.replace(
+                '\t\toifname "hr-backup" ct state new counter name "backup_denied" drop\n', ''),
+            'backup allows non-postgres source': lambda p: p.replace(
+                '\t\tip saddr != 172.31.0.10 counter name "backup_denied" drop\n', ''),
+            'backup omits platform drop': lambda p: p.replace(
+                '\t\tip daddr @platform_v4 counter name "backup_denied" drop\n', ''),
+            'backup allows port 80': lambda p: p.replace(
+                '\tchain from_backup {\n\t\tmeta nfproto ipv6',
+                '\tchain from_backup {\n\t\ttcp dport 80 accept\n\t\tmeta nfproto ipv6'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                policy = mutate(COMPLIANT_POLICY)
+                self.assertNotEqual(COMPLIANT_POLICY, policy)
+                self.assertIn('egress-policy', rules(verify.check_egress_policy(policy)))
 
     # ==================== EDGE ADMISSION (decision D-07) ====================
 
@@ -847,6 +929,31 @@ class LiveHelpersTest(unittest.TestCase):
 
         # Then
         self.assertEqual([('api key', 'caddy logs')], leaks)
+
+    def test_givenExportedDeploymentVars_whenIsolatedComposeEnvBuilt_thenDeploymentAndComposeOverridesRemoved(self):
+        # Given: exported deployment variables alongside Docker connection settings
+        exported = {
+            'PATH': '/usr/bin', 'HOME': '/home/runner',
+            'DOCKER_HOST': 'unix:///run/docker.sock', 'DOCKER_CONTEXT': 'default',
+            'DOCKER_CONFIG': '/home/runner/.docker', 'DOCKER_TLS_VERIFY': '1',
+            'HOOKRELAY_IMAGE': 'evil/other:latest', 'HOOKRELAY_POSTGRES_IMAGE': 'postgres:other',
+            'HOOKRELAY_SECRETS_DIR': '/tmp/wrong-secrets', 'HOOKRELAY_ARCHIVE': 'on',
+            'FANOUT_ENABLED': 'false', 'DELIVERY_DISPATCHER_ENABLED': 'true',
+            'RETENTION_ENABLED': 'true', 'SIGNING_KEY_VERSION': 'v99',
+            'COMPOSE_PROJECT_NAME': 'wrong-project', 'COMPOSE_FILE': 'docker-compose.yml',
+        }
+
+        # When
+        cleaned = verify.isolated_compose_env(exported)
+
+        # Then: Docker settings kept; deployment and Compose overrides removed
+        self.assertEqual('unix:///run/docker.sock', cleaned['DOCKER_HOST'])
+        self.assertEqual('default', cleaned['DOCKER_CONTEXT'])
+        self.assertEqual('/home/runner/.docker', cleaned['DOCKER_CONFIG'])
+        for key in ('HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_SECRETS_DIR',
+                    'HOOKRELAY_ARCHIVE', 'FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED',
+                    'RETENTION_ENABLED', 'SIGNING_KEY_VERSION', 'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE'):
+            self.assertNotIn(key, cleaned)
 
 
 

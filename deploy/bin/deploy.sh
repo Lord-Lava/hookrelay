@@ -6,8 +6,14 @@
 #   sudo deploy/bin/deploy.sh --recreate-backend
 #                                        as the first form, but recreate the backend container even if
 #                                        Compose sees no change: after deploy/bin/render-secrets.sh
-#                                        changed only secret files, which a container reads when it
+#                                        changed only backend secret files, which a container reads when it
 #                                        starts (docs/secrets.md, step R8.4)
+#   sudo deploy/bin/deploy.sh --recreate-postgres
+#                                        as the first form, but recreate the postgres container even if
+#                                        Compose sees no change: after deploy/bin/render-secrets.sh
+#                                        changed backup credentials (pgbackrest-repo1-azure-key or
+#                                        pgbackrest-repo1-cipher-pass), which the container renders at
+#                                        start into /run/pgbackrest/pgbackrest.conf (docs/secrets.md, R8.5)
 #   sudo deploy/bin/deploy.sh --rollback
 #                                        redeploy the release before the current one
 #                                        (deploy/.last-good.previous); refused when none is recorded
@@ -47,13 +53,15 @@ compose_file=$deploy_dir/compose.prod.yml
 last_good=$deploy_dir/.last-good
 check_only=false
 recreate_backend=false
+recreate_postgres=false
 rollback=false
 case "${1:-}" in
 '') ;;
 --check) check_only=true ;;
 --recreate-backend) recreate_backend=true ;;
+--recreate-postgres) recreate_postgres=true ;;
 --rollback) rollback=true ;;
-*) echo "usage: deploy.sh [--check | --recreate-backend | --rollback]" >&2; exit 2 ;;
+*) echo "usage: deploy.sh [--check | --recreate-backend | --recreate-postgres | --rollback]" >&2; exit 2 ;;
 esac
 
 # Secret files of compose.prod.yml, rendered by render-secrets.sh; each is root-owned, mode 0444,
@@ -349,6 +357,10 @@ if $recreate_backend; then
 	# Compose sees no configuration change when only the content of a secret file changed.
 	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate backend ||
 		fail "the backend did not become healthy; inspect 'docker compose ... ps' and the logs"
+elif $recreate_postgres; then
+	# Postgres renders /run/pgbackrest/pgbackrest.conf from mounted secret files only at startup.
+	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate postgres ||
+		fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
 else
 	compose up --detach --wait --wait-timeout 300 --remove-orphans ||
 		fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"

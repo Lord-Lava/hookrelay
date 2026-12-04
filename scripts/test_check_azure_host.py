@@ -306,6 +306,13 @@ class CheckAzureHostTest(unittest.TestCase):
             ('outbound rule', '--name allow-http --priority 110 --direction Inbound',
              '--name allow-http --priority 110 --direction Outbound'),
             ('no deny-all', "--access Deny --protocol '*'", "--access Deny --protocol Tcp"),
+            ('narrowed deny destination',
+             "--name deny-all-inbound --priority 4096 --direction Inbound --access Deny --protocol '*' \\\n"
+             "  --source-address-prefixes '*' --source-port-ranges '*' \\\n"
+             "  --destination-address-prefixes '*' --destination-port-ranges '*'",
+             "--name deny-all-inbound --priority 4096 --direction Inbound --access Deny --protocol '*' \\\n"
+             "  --source-address-prefixes '*' --source-port-ranges '*' \\\n"
+             "  --destination-address-prefixes 10.42.0.4/32 --destination-port-ranges '*'"),
             ('deny-all first', '--name deny-all-inbound --priority 4096', '--name deny-all-inbound --priority 90'),
             ('open-port', 'az group create --name <resource-group>',
              'az vm open-port --resource-group <resource-group> --name <vm-name> --port 8443\naz group create --name <resource-group>'),
@@ -414,6 +421,15 @@ class CheckAzureHostTest(unittest.TestCase):
     def test_givenUnparsableShellInReadme_whenChecked_thenReadmeSyntaxReported(self):
         self.assertReported('readme-syntax', azure_host.README, 'az group create --name <resource-group>',
                             "az group create --name '<resource-group>")
+
+    def test_givenEmptyOrCommentOnlyRequiredFile_whenChecked_thenViolation(self):
+        for relative in (azure_host.CLOUD_INIT, azure_host.README, azure_host.STACK_VERSIONS):
+            with self.subTest(empty=relative):
+                self.write(relative, self.texts[relative], '')
+                self.assertIn('missing', self.rules())
+        with self.subTest(comment_only_cloud_init=True):
+            self.write(azure_host.CLOUD_INIT, self.texts[azure_host.CLOUD_INIT], '#cloud-config\n# comment\n')
+            self.assertIn('cloud-config', self.rules())
 
 
 if __name__ == '__main__':
