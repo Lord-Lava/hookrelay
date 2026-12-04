@@ -16,7 +16,7 @@ groups:
         annotations:
           summary: "HookRelay backend scrape target is down"
           description: "Prometheus has not scraped the backend management port (backend:9090) for 2 minutes. The instance is down or restarting, or its management listener is unreachable."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/backend-down.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/backend-down.md#diagnosis
       - alert: HookRelayBrokerDisconnected
         expr: hookrelay_broker_connected == 0
         for: 2m
@@ -25,7 +25,7 @@ groups:
         annotations:
           summary: "HookRelay backend has no RabbitMQ connection"
           description: "The backend has had no open RabbitMQ connection for 2 minutes. Ingestion still commits events to the PostgreSQL outbox, but nothing is published or fanned out until the broker is back."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-outage.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-outage.md#diagnosis
       - alert: HookRelayOutboxBacklogAgeWarning
         expr: max(hookrelay_outbox_oldest_unpublished_age_seconds) > 120
         for: 5m
@@ -34,7 +34,7 @@ groups:
         annotations:
           summary: "Outbox rows wait longer than 2 minutes to be published"
           description: "The oldest unpublished outbox row is older than 120 seconds (about 100 publisher poll intervals) and has been for 5 minutes. Accepted events are durable but not yet published."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md#diagnosis
       - alert: HookRelayOutboxBacklogAgeCritical
         expr: max(hookrelay_outbox_oldest_unpublished_age_seconds) > 900
         for: 5m
@@ -43,7 +43,7 @@ groups:
         annotations:
           summary: "Outbox rows wait longer than 15 minutes to be published"
           description: "The oldest unpublished outbox row is older than 900 seconds and has been for 5 minutes. Webhook delivery of accepted events is delayed by at least that long."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md#diagnosis
       - alert: HookRelayOutboxPublishFailureRatio
         expr: |-
           sum(rate(hookrelay_outbox_publish_failures_total[5m]))
@@ -56,7 +56,7 @@ groups:
         annotations:
           summary: "More than 10 % of outbox publish attempts fail"
           description: "For 10 minutes more than one in ten outbox rows was not confirmed by the broker. Break the failures down by the reason label of hookrelay_outbox_publish_failures_total."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md#diagnosis
       - alert: HookRelayFanoutPaused
         expr: hookrelay_fanout_paused == 1
         for: 5m
@@ -65,7 +65,7 @@ groups:
         annotations:
           summary: "The fan-out consumer is paused"
           description: "The fan-out listener container has been paused for 5 minutes after an infrastructure failure. Published events wait in hookrelay.events.ingested.v1 and no deliveries are created."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/fanout-paused.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/fanout-paused.md#diagnosis
       - alert: HookRelayFanoutRejected
         expr: sum by (reason) (increase(hookrelay_fanout_rejections_total[15m])) > 0
         labels:
@@ -73,7 +73,7 @@ groups:
         annotations:
           summary: "The fan-out consumer rejected notifications"
           description: "Fan-out rejected at least one notification in the last 15 minutes (reason label). Each rejection is recorded in fanout_rejections and the message goes to the broker DLQ."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md#diagnosis
       - alert: HookRelayFanoutRejectionRecordFailure
         expr: sum(increase(hookrelay_fanout_messages_total{outcome="rejection_record_failure"}[15m])) > 0
         labels:
@@ -81,7 +81,7 @@ groups:
         annotations:
           summary: "A fan-out rejection could not be recorded"
           description: "In the last 15 minutes the fan-out consumer failed to write the fanout_rejections record of a rejected notification, so the rejection is not visible in PostgreSQL."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md#diagnosis
       - alert: HookRelayFanoutRequeueCountEvicted
         expr: sum by (job, instance) (increase(hookrelay_fanout_messages_total{outcome="requeue_count_evicted"}[15m])) > 0
         labels:
@@ -89,7 +89,7 @@ groups:
         annotations:
           summary: "Fan-out contention requeues are no longer bounded per message"
           description: "In the last 15 minutes the fan-out consumer of this instance forgot the requeue count of a contended notification because it already tracked 10,000 distinct contended messages. A forgotten message that is still contended starts a fresh requeue budget instead of being rejected as CONTENTION_EXHAUSTED. Nothing is lost; the database is under sustained lock contention."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md#diagnosis
       - alert: HookRelayBrokerDlqNotEmpty
         expr: rabbitmq_detailed_queue_messages_ready{queue="hookrelay.events.ingested.dlq"} > 0
         for: 10m
@@ -98,7 +98,7 @@ groups:
         annotations:
           summary: "The broker dead-letter queue holds messages"
           description: "hookrelay.events.ingested.dlq has held ready messages for 10 minutes. The queue is bounded (drop-head, 7-day TTL), so old messages are lost to the broker; fanout_rejections keeps the durable record."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md#diagnosis
       - alert: HookRelayDispatchLagWarning
         expr: max(hookrelay_delivery_due_oldest_age_seconds) > 60
         for: 5m
@@ -107,7 +107,7 @@ groups:
         annotations:
           summary: "Due deliveries wait longer than 1 minute"
           description: "The oldest due delivery of an enabled endpoint has been due for more than 60 seconds, for 5 minutes. Dispatch is behind or stalled."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis
       - alert: HookRelayDispatchLagCritical
         expr: max(hookrelay_delivery_due_oldest_age_seconds) > 300
         for: 5m
@@ -116,7 +116,7 @@ groups:
         annotations:
           summary: "Due deliveries wait longer than 5 minutes"
           description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis
       - alert: HookRelaySchedulerLoopStalled
         expr: |-
           (time() - hookrelay_scheduler_loop_last_success_seconds > 120)
@@ -127,7 +127,7 @@ groups:
         annotations:
           summary: "A scheduled loop has not completed a tick for 2 minutes"
           description: "The loop named by the loop label has not finished a tick without failure for more than 120 seconds on an instance that has been up longer than that. Every loop ticks at least every 5 seconds."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis
       - alert: HookRelayMetricsSamplerFailing
         expr: |-
           (time() - hookrelay_metrics_sampler_last_success_seconds > 300)
@@ -138,7 +138,7 @@ groups:
         annotations:
           summary: "The delivery queue sampler has not succeeded for 5 minutes"
           description: "The delivery queue gauges of this instance are older than 300 seconds (ten 30-second samples). Queue and dispatch-lag alerts read stale values."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis
       - alert: HookRelayLeaseExpiryStorm
         expr: sum(increase(hookrelay_delivery_leases_recovered_total[15m])) > 10
         labels:
@@ -146,7 +146,7 @@ groups:
         annotations:
           summary: "More than 10 delivery leases expired in 15 minutes"
           description: "Lease recovery returned more than 10 claimed deliveries in the last 15 minutes. Workers crash, hang or run past their lease."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md#diagnosis
       - alert: HookRelayDeliveryResultFenced
         expr: sum(increase(hookrelay_delivery_fenced_total{operation="finish_attempt"}[15m])) > 0
         labels:
@@ -154,7 +154,7 @@ groups:
         annotations:
           summary: "A delivery attempt result was refused by fencing"
           description: "In the last 15 minutes an attempt finished after its lease was lost. The remote call may have succeeded and the delivery will be sent again (at-least-once)."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md#diagnosis
       - alert: HookRelayWorkerSaturated
         expr: |-
           executor_active_threads{name="delivery-worker"}
@@ -167,7 +167,7 @@ groups:
         annotations:
           summary: "Delivery workers are more than 90 % busy"
           description: "More than 90 % of the delivery worker threads of this instance have been busy for 10 minutes. Dispatch is close to its concurrency limit."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md#diagnosis
       - alert: HookRelayWorkerRejection
         expr: increase(hookrelay_dispatcher_rejections_total[5m]) > 0
         labels:
@@ -175,7 +175,7 @@ groups:
         annotations:
           summary: "The delivery worker pool refused a claim"
           description: "The dispatcher handed back a claim the worker pool refused (WORKER_SATURATED). The dispatcher reserves workers before claiming, so this is an invariant breach."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md#diagnosis
       - alert: HookRelayAttemptLatencyP95High
         expr: histogram_quantile(0.95, sum by (le) (rate(hookrelay_delivery_attempt_duration_seconds_bucket[5m]))) > 5
         for: 15m
@@ -184,7 +184,7 @@ groups:
         annotations:
           summary: "Delivery attempt p95 latency is above 5 seconds"
           description: "The 95th percentile of webhook attempt duration has exceeded 5 seconds for 15 minutes. Slow receivers hold workers and HTTP connections."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md#diagnosis
       - alert: HookRelayDeadLetterRatio
         expr: |-
           sum(rate(hookrelay_delivery_terminal_total{status="DEAD_LETTERED"}[30m]))
@@ -197,7 +197,7 @@ groups:
         annotations:
           summary: "More than 20 % of finished deliveries are dead-lettered"
           description: "Over 30 minutes more than one in five deliveries that reached a terminal status was dead-lettered, for 15 minutes. Break it down by the reason label of hookrelay_delivery_terminal_total."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/delivery-dlq-growth.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/delivery-dlq-growth.md#diagnosis
       - alert: HookRelayDeadLetterAge
         expr: max(hookrelay_delivery_dead_lettered_oldest_age_seconds) > 86400
         for: 1h
@@ -206,7 +206,7 @@ groups:
         annotations:
           summary: "Dead letters older than one day are waiting"
           description: "The oldest dead-lettered delivery has been terminal for more than a day. Review it in the weekly dead-letter review; replay or accept it."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/delivery-dlq-growth.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/delivery-dlq-growth.md#diagnosis
       - alert: HookRelayDbPoolPending
         expr: hikaricp_connections_pending > 0
         for: 5m
@@ -215,7 +215,7 @@ groups:
         annotations:
           summary: "Threads wait for a database connection"
           description: "Threads of this instance have waited for a pooled PostgreSQL connection for 5 minutes. The pool is exhausted or the database is slow."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md#diagnosis
       - alert: HookRelayDbPoolTimeouts
         expr: increase(hikaricp_connections_timeout_total[5m]) > 0
         labels:
@@ -223,7 +223,7 @@ groups:
         annotations:
           summary: "Database connection requests time out"
           description: "A request for a pooled PostgreSQL connection timed out in the last 5 minutes. Requests answer 503 and background work fails until connections are available."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md#diagnosis
       - alert: HookRelayApiKeyUsageWriteFailing
         expr: sum(increase(hookrelay_auth_last_used_write_failures_total[15m])) > 0
         for: 15m
@@ -232,7 +232,7 @@ groups:
         annotations:
           summary: "API key usage timestamps cannot be written"
           description: "For 15 minutes the sampled last_used_at write of api_keys has failed. Authentication still works; the api_keys table is not writable."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md#diagnosis
       - alert: HookRelayApi5xxRatio
         expr: |-
           sum(rate(http_server_requests_seconds_count{status=~"5..",uri!~"/actuator(/.*)?"}[5m]))
@@ -245,7 +245,7 @@ groups:
         annotations:
           summary: "More than 5 % of API responses are server errors"
           description: "For 5 minutes more than one in twenty API responses had a 5xx status."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/api-error-rate.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/api-error-rate.md#diagnosis
       - alert: HookRelayErrorLogRate
         expr: sum(rate(logback_events_total{level="error"}[5m])) > 0.5
         for: 10m
@@ -254,7 +254,7 @@ groups:
         annotations:
           summary: "The backend logs more than one ERROR line every 2 seconds"
           description: "For 10 minutes the backend has logged more than 0.5 ERROR lines per second."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/api-error-rate.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/api-error-rate.md#diagnosis
       - alert: HookRelayAuthFailureSpike
         expr: sum(rate(hookrelay_auth_requests_total{outcome="unauthenticated"}[5m])) > 5
         for: 10m
@@ -263,7 +263,7 @@ groups:
         annotations:
           summary: "More than 5 requests per second fail authentication"
           description: "For 10 minutes more than 5 requests per second were answered 401. A client uses a revoked key, or someone is guessing keys."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/auth-failure-spike.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/auth-failure-spike.md#diagnosis
       - alert: HookRelayJvmHeapHigh
         expr: |-
           sum by (job, instance) (jvm_memory_used_bytes{area="heap"})
@@ -276,4 +276,4 @@ groups:
         annotations:
           summary: "Backend heap usage is above 90 %"
           description: "More than 90 % of the maximum heap of this instance has been in use for 10 minutes."
-          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/jvm-resources.md
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/jvm-resources.md#diagnosis

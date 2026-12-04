@@ -247,18 +247,22 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertNotIn('9090:9090', text)
         self.assertNotIn(':9090"', '\n'.join(observability.compose_service_block(text, 'backend')))
 
-    def test_given_alertmanager_config_when_parsed_then_only_placeholder_receiver_and_no_inhibition(self):
+    def test_given_alertmanager_config_when_parsed_then_routes_by_severity_with_three_inhibition_rules(self):
         # Given
-        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+        text = read(observability.ALERTMANAGER_CONFIG)
 
         # When
-        receivers = config['receivers']
+        receivers = re.findall(r'^  - name: (\S+)$', text, re.M)
+        sources = re.findall(r'source_matchers: \[alertname="(\w+)"\]', text)
 
         # Then
-        self.assertEqual([{'name': 'placeholder'}], receivers)
-        self.assertNotIn('inhibit_rules', config)
-        self.assertEqual({'receiver': 'placeholder', 'group_by': ['alertname'], 'group_wait': '30s',
-                          'group_interval': '5m', 'repeat_interval': '4h'}, config['route'])
+        self.assertEqual(['page', 'ticket'], receivers)
+        self.assertNotIn('placeholder', text.replace('placeholder receiver', ''))
+        self.assertEqual(['HookRelayTargetDown', 'HookRelayBrokerDisconnected', 'HookRelayDbPoolTimeouts'], sources)
+        self.assertIn('matchers: [severity="critical"]', text)
+        self.assertIn('matchers: [severity=~"warning|info"]', text)
+        self.assertIn('group_by: [alertname]', text)
+        self.assertNotRegex(re.sub(r'(?m)^\s*#.*$', '', text), r'https?://')  # receivers read their URL from a file at send time
 
     def test_given_prometheus_config_when_parsed_then_scrapes_backend_rabbitmq_and_alerts(self):
         # Given

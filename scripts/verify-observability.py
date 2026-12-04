@@ -385,7 +385,7 @@ def runbook_name(url):
     """Return the runbook file name of a runbook_url, or None when it is not a repository runbook."""
     if not isinstance(url, str) or not url.startswith(RUNBOOK_URL_PREFIX):
         return None
-    name = url[len(RUNBOOK_URL_PREFIX):]
+    name = url[len(RUNBOOK_URL_PREFIX):].split('#', 1)[0]  # the anchor is checked by check-runbooks.py
     return name if re.fullmatch(r'[a-z0-9-]+\.md', name) else None
 
 

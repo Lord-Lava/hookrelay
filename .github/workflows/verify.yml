@@ -25,6 +25,8 @@ jobs:
           persist-credentials: false
       - name: Reject unfilled placeholders and workstation paths in documentation
         run: python3 scripts/check-docs-placeholders.py
+      - name: Lint runbooks, alert runbook links and the Alertmanager inhibition names
+        run: python3 scripts/check-runbooks.py
       - name: Check documented stack versions against the build's pins
         run: python3 scripts/check-stack-versions.py
       - name: Check configuration files for test-only flags and unsafe values
@@ -156,6 +158,10 @@ jobs:
           docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$prometheus" test rules /alerts/tests/hookrelay.rules.test.yml
           docker run --rm --entrypoint promtool -v "$PWD/deploy/observability/prometheus:/cfg:ro" -v "$PWD/deploy/alerts:/etc/prometheus/alerts:ro" "$prometheus" check config /cfg/prometheus.yml
           docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/cfg:ro" "$alertmanager" check-config /cfg/alertmanager.yml
+          route() { docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/cfg:ro" "$alertmanager" config routes test --config.file=/cfg/alertmanager.yml "$@"; }
+          [ "$(route severity=critical alertname=HookRelayTargetDown)" = page ]
+          [ "$(route severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
+          [ "$(route severity=info alertname=HookRelayDeadLetterAge)" = ticket ]
       - name: Verify the observability profile against the packaged application
         run: python3 scripts/verify-observability.py --image hookrelay-review:local
       - name: Restore Trivy databases

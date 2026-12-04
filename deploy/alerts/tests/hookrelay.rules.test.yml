@@ -24,7 +24,7 @@ tests:
             exp_annotations:
               summary: "HookRelay backend scrape target is down"
               description: "Prometheus has not scraped the backend management port (backend:9090) for 2 minutes. The instance is down or restarting, or its management listener is unreachable."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/backend-down.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/backend-down.md#diagnosis"
   - name: givenBrokerConnectedZeroForThreeMinutes_whenEvaluated_thenHookRelayBrokerDisconnectedFires
     interval: 15s
     input_series:
@@ -42,7 +42,7 @@ tests:
             exp_annotations:
               summary: "HookRelay backend has no RabbitMQ connection"
               description: "The backend has had no open RabbitMQ connection for 2 minutes. Ingestion still commits events to the PostgreSQL outbox, but nothing is published or fanned out until the broker is back."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-outage.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-outage.md#diagnosis"
   - name: givenOutboxOldestAgeAboveNineHundredSeconds_whenEvaluated_thenCriticalFiresAndWarningFires
     interval: 15s
     input_series:
@@ -57,7 +57,7 @@ tests:
             exp_annotations:
               summary: "Outbox rows wait longer than 15 minutes to be published"
               description: "The oldest unpublished outbox row is older than 900 seconds and has been for 5 minutes. Webhook delivery of accepted events is delayed by at least that long."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md#diagnosis"
       - eval_time: 6m
         alertname: HookRelayOutboxBacklogAgeWarning
         exp_alerts:
@@ -66,7 +66,7 @@ tests:
             exp_annotations:
               summary: "Outbox rows wait longer than 2 minutes to be published"
               description: "The oldest unpublished outbox row is older than 120 seconds (about 100 publisher poll intervals) and has been for 5 minutes. Accepted events are durable but not yet published."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/outbox-backlog.md#diagnosis"
   - name: givenDispatchLagAboveThreeHundredSeconds_whenEvaluated_thenCriticalFires
     interval: 15s
     input_series:
@@ -81,7 +81,7 @@ tests:
             exp_annotations:
               summary: "Due deliveries wait longer than 5 minutes"
               description: "The oldest due delivery of an enabled endpoint has been due for more than 300 seconds (beyond the 60 s lease plus lease recovery), for 5 minutes."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
       - eval_time: 6m
         alertname: HookRelayDispatchLagWarning
         exp_alerts:
@@ -90,7 +90,7 @@ tests:
             exp_annotations:
               summary: "Due deliveries wait longer than 1 minute"
               description: "The oldest due delivery of an enabled endpoint has been due for more than 60 seconds, for 5 minutes. Dispatch is behind or stalled."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
   - name: givenWorkerRejectionIncrease_whenEvaluated_thenCriticalFiresImmediately
     interval: 15s
     input_series:
@@ -112,7 +112,7 @@ tests:
             exp_annotations:
               summary: "The delivery worker pool refused a claim"
               description: "The dispatcher handed back a claim the worker pool refused (WORKER_SATURATED). The dispatcher reserves workers before claiming, so this is an invariant breach."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/worker-saturation.md#diagnosis"
   - name: givenHikariTimeoutIncrease_whenEvaluated_thenCriticalFires
     interval: 15s
     input_series:
@@ -131,7 +131,7 @@ tests:
             exp_annotations:
               summary: "Database connection requests time out"
               description: "A request for a pooled PostgreSQL connection timed out in the last 5 minutes. Requests answer 503 and background work fails until connections are available."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/database-outage.md#diagnosis"
   - name: givenLoopNotYetTickedAfterStartup_whenEvaluated_thenSchedulerLoopStalledDoesNotFire
     interval: 15s
     input_series:
@@ -163,7 +163,7 @@ tests:
             exp_annotations:
               summary: "A scheduled loop has not completed a tick for 2 minutes"
               description: "The loop named by the loop label has not finished a tick without failure for more than 120 seconds on an instance that has been up longer than that. Every loop ticks at least every 5 seconds."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/dispatcher-stalled.md#diagnosis"
   - name: givenFanoutRejectionIncrease_whenEvaluated_thenHookRelayFanoutRejectedFiresWithReason
     interval: 15s
     input_series:
@@ -179,7 +179,7 @@ tests:
             exp_annotations:
               summary: "The fan-out consumer rejected notifications"
               description: "Fan-out rejected at least one notification in the last 15 minutes (reason label). Each rejection is recorded in fanout_rejections and the message goes to the broker DLQ."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md#diagnosis"
   - name: givenFirstRequeueCountEviction_whenEvaluated_thenHookRelayFanoutRequeueCountEvictedFires
     interval: 15s
     input_series:
@@ -201,7 +201,7 @@ tests:
             exp_annotations:
               summary: "Fan-out contention requeues are no longer bounded per message"
               description: "In the last 15 minutes the fan-out consumer of this instance forgot the requeue count of a contended notification because it already tracked 10,000 distinct contended messages. A forgotten message that is still contended starts a fresh requeue budget instead of being rejected as CONTENTION_EXHAUSTED. Nothing is lost; the database is under sustained lock contention."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/broker-dlq-growth.md#diagnosis"
   - name: givenFinishAttemptFenced_whenEvaluated_thenHookRelayDeliveryResultFencedFires
     interval: 15s
     input_series:
@@ -218,7 +218,7 @@ tests:
             exp_annotations:
               summary: "A delivery attempt result was refused by fencing"
               description: "In the last 15 minutes an attempt finished after its lease was lost. The remote call may have succeeded and the delivery will be sent again (at-least-once)."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/stuck-leases.md#diagnosis"
   # Management requests would enter http_server_requests only if the management listener shared
   # the API port (the shipped configuration records none, ManagementExposureIntegrationTest); the
   # ratio excludes their /actuator URIs from both operands either way.
@@ -243,7 +243,7 @@ tests:
             exp_annotations:
               summary: "More than 5 % of API responses are server errors"
               description: "For 5 minutes more than one in twenty API responses had a 5xx status."
-              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/api-error-rate.md"
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/api-error-rate.md#diagnosis"
   - name: givenOnlyManagementRequestsFail_whenEvaluated_thenHookRelayApi5xxRatioDoesNotFire
     interval: 15s
     input_series:
