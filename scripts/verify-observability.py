@@ -860,7 +860,7 @@ def verify(rules, dashboards, api_key, grafana_auth, backend, prometheus, grafan
     wait_for('Alertmanager ready', lambda: http('GET', alertmanager + '/-/ready')[0] == 200, 60)
     receivers = [receiver['name'] for receiver in
                  json.loads(http('GET', alertmanager + '/api/v2/receivers')[1])]
-    assert receivers == ['placeholder'], receivers
+    assert sorted(receivers) == ['page', 'ticket'], receivers  # remediation step R8.6
 
     def registered():
         data = json.loads(http('GET', prometheus + '/api/v1/alertmanagers')[1])['data']
