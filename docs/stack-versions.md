@@ -102,7 +102,8 @@ after checking that its signing key has the fingerprint `9DC858229FC7DD38854AE2D
 ("Docker Release (CE deb)"; the key served by Docker and by keyserver.ubuntu.com agreed on
 2026-12-04, and it signs the `noble` `InRelease`). It installs them without recommended packages
 and holds them, so neither `apt upgrade` nor unattended upgrades move them; an upgrade is a
-reviewed change of this table and of the cloud-init file together. Versions
+reviewed change of this table and of the cloud-init file together ([deploy/azure/README.md](../deploy/azure/README.md#operating)).
+`scripts/check-azure-host.py` requires every full version below in the cloud-init file. Versions
 checked against the repository's `Packages` index on 2026-12-04: the newest of each package.
 Docker Engine 29.10.1 (2026-11-24) fixes two Engine advisories of 29.10.0 and is the version the
 R8.3 host policy was verified with.

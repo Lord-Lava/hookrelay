@@ -27,7 +27,8 @@ R9.2.
 
 It is a separate Compose project with its own network; it never joins `compose.prod.yml`'s networks.
 It needs ports 80 and 443, which Caddy of the application already holds, so it runs on **a host other
-than the application's**: a second small VM is the simplest (R8.3a documents the Azure host).
+than the application's**: a second small VM is the simplest
+([the Azure variant](../azure/README.md#variant-the-staging-webhook-receiver-host), R8.3a).
 
 ## Host preparation
 

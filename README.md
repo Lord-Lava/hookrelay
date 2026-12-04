@@ -343,7 +343,7 @@ Operator documentation:
 | Metrics catalogue, health probes, logs, dashboards, alerts | [`docs/observability.md`](docs/observability.md) | available |
 | Runbooks | [`docs/runbooks/README.md`](docs/runbooks/README.md) | index and stubs; completed by step R8.6 |
 | Deployment and rollback of migrations | [`docs/runbooks/deploy-rollback-rollforward.md`](docs/runbooks/deploy-rollback-rollforward.md), migration headers, ADR-027 | V13 to V16 rules; the rest pending step R8.6 |
-| Beta host deployment | [`deploy/README.md`](deploy/README.md) (R8.3) | available; the Azure host setup (one Ubuntu VM, maintainer decision 2026-12-03) is pending step R8.3a |
+| Beta host deployment | [`deploy/README.md`](deploy/README.md) (R8.3); the Azure host: [`deploy/azure/README.md`](deploy/azure/README.md) (R8.3a) | available; the Azure setup (one Ubuntu 24.04 VM per environment, manual `az` steps and one cloud-init file, no infrastructure-as-code tool) is checked statically, no VM created yet |
 | Backups and restore | R8.5 | pending step R8.5; planned: backups to Azure Blob storage |
 | Capacity | [`docs/capacity/README.md`](docs/capacity/README.md) | available |
 

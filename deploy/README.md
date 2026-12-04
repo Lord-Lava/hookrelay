@@ -4,8 +4,10 @@ Remediation step R8.3 (decision D-13, rulings X-07, X-19 and X-20, [ADR-024](../
 This directory is the private-beta deployment unit: one hardened Linux host running Docker Compose,
 with Caddy terminating TLS, the application, PostgreSQL and RabbitMQ on internal networks, a host
 nftables policy for egress and input, and file-based secrets. The local development stack is the
-root `docker-compose.yml`; never use it on a shared host. The provider-specific host setup (one
-Azure VM) is remediation step R8.3a; everything here is provider-neutral.
+root `docker-compose.yml`; never use it on a shared host. Everything here is provider-neutral; the
+provider-specific host setup (one Azure VM per environment, remediation step R8.3a) is
+[azure/README.md](azure/README.md), which ends by handing off to the
+[provisioning order](#provisioning-order) below.
 
 **Status (2026-12-04):** verified in CI-equivalent runs on a developer machine, not yet on a beta
 host. See [What is verified](#what-is-verified) and the two open maintainer decisions
@@ -29,6 +31,7 @@ host. See [What is verified](#what-is-verified) and the two open maintainer deci
 | `trivyignore.yaml` | the proposed, version-scoped and expiring Trivy exceptions for the deployed third-party images ([Image scan findings](#image-scan-findings-open-maintainer-decision)) |
 | `compose.smoke.yml`, `caddy/Caddyfile.smoke` | CI only: loopback port and Caddy's internal CA instead of ACME |
 | `staging-receiver/` | the publicly trusted HTTPS webhook receiver for staging and the R9.2 game day ([README](staging-receiver/README.md)) |
+| `azure/` | the Azure host: manual setup with `az` commands and the VM's cloud-init file (remediation step R8.3a, [README](azure/README.md)) |
 | `alerts/`, `observability/` | alert rules and dashboards (remediation step R6.3); not part of the beta topology yet |
 
 ## Topology
@@ -110,6 +113,10 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
   policy (Docker keeps running): in production that is a security incident to record.
 
 ## Host prerequisites
+
+On Azure, [azure/README.md](azure/README.md) provides all of this: its network security group is
+the cloud firewall, its cloud-init file installs and configures the packages, and the public
+address's Azure DNS label is the public name (an A record only).
 
 - Ubuntu 24.04 LTS with unattended security upgrades, SSH key authentication only, and a cloud
   firewall that admits 22/tcp from the operator addresses only and 80/tcp, 443/tcp and 443/udp.

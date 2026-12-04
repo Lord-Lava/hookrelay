@@ -31,6 +31,9 @@ jobs:
         run: python3 scripts/check-config-hygiene.py
       - name: Check that Dockerfile base images, deploy images and the scanner are pinned by digest
         run: python3 scripts/check-image-pins.py
+      - name: Check the Azure host setup statically (NSG ports, cloud-init, Docker pins, no secrets)
+        # Remediation step R8.3a: deploy/azure/README.md and deploy/azure/cloud-init.yaml.
+        run: python3 scripts/check-azure-host.py
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -73,8 +76,31 @@ jobs:
           retention-days: 14
       - name: Validate collection JSON and scripts
         run: node postman/check-collections.mjs
-      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins)
+      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Validate the Azure host cloud-init with cloud-init's schema and lint its host script
+        # Remediation step R8.3a: cloud-init and ShellCheck of Ubuntu 24.04 (noble-updates, the
+        # versions the VM runs) in the digest-pinned ubuntu:24.04 image. PyYAML's parse of the file
+        # must equal the strict parse that scripts/check-azure-host.py checks.
+        shell: bash
+        run: |
+          python3 scripts/check-azure-host.py --print-json > "$RUNNER_TEMP/cloud-init.checker.json"
+          python3 scripts/check-azure-host.py --print-script > "$RUNNER_TEMP/hookrelay-prepare-host"
+          docker run --rm -v "$PWD/deploy/azure:/azure:ro" -v "$RUNNER_TEMP:/work" \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends cloud-init shellcheck > /dev/null
+              cloud-init --version
+              shellcheck --version | head -n 2
+              cloud-init schema --config-file /azure/cloud-init.yaml
+              python3 -c "import json, sys, yaml; json.dump(yaml.safe_load(open(sys.argv[1])), open(sys.argv[2], \"w\"), indent=2, sort_keys=True)" \
+                /azure/cloud-init.yaml /work/cloud-init.pyyaml.json
+              bash -n /work/hookrelay-prepare-host
+              shellcheck --shell=bash /work/hookrelay-prepare-host'
+          diff <(python3 -m json.tool --sort-keys "$RUNNER_TEMP/cloud-init.pyyaml.json") \
+            <(python3 -m json.tool --sort-keys "$RUNNER_TEMP/cloud-init.checker.json")
       - name: Build image from source with strict dependency verification
         run: docker build --progress=plain --build-arg VCS_REF=${{ github.sha }} -t hookrelay-review:local backend
       - name: Check the beta deployment topology statically (ports, networks, secrets, hardening, edge, egress policy)
