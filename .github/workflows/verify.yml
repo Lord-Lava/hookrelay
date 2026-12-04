@@ -29,6 +29,8 @@ jobs:
         run: python3 scripts/check-runbooks.py
       - name: Check documented stack versions against the build's pins
         run: python3 scripts/check-stack-versions.py
+      - name: Check that every pinned library has a dependency-review record and a stack-versions row
+        run: python3 scripts/check-dependency-records.py
       - name: Check configuration files for test-only flags and unsafe values
         run: python3 scripts/check-config-hygiene.py
       - name: Check that Dockerfile base images, deploy images and the scanner are pinned by digest
@@ -242,6 +244,23 @@ jobs:
           name: dependency-reports
           path: backend/build/reports/dependency-check/
           retention-days: 14
+  osv-lockfile:
+    # Key-less SCA gate (remediation step R8.7, audit finding L-12): OSV-Scanner reads the
+    # production and test lockfile and fails on known vulnerabilities without an NVD key, so pull
+    # requests from forks are scanned too. dependencyCheckAnalyze above stays the authoritative
+    # gate (CVSS >= 7). Reviewed exceptions live in backend/osv-scanner.toml, each with an expiry.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan backend/gradle.lockfile for known vulnerabilities
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --config=backend/osv-scanner.toml
+            --lockfile=backend/gradle.lockfile
   static-analysis:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

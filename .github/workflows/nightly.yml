@@ -1,6 +1,7 @@
 name: Nightly
 # Scheduled and manually dispatched jobs only; never on push or pull_request. Jobs: bench (R5.4) and
-# restore-drill (R8.5, ruling X-16 placed the benchmark job in this file; R8.7 adds its jobs here).
+# restore-drill (R8.5, ruling X-16 placed the benchmark job in this file), and dependency-provenance and
+# suppression-expiry (R8.7).
 on:
   schedule:
     - cron: '41 2 * * *'
@@ -94,3 +95,35 @@ jobs:
           name: restore-drill-reports
           path: ${{ runner.temp }}/drill-reports/
           retention-days: 90
+  dependency-provenance:
+    # Re-verifies every sha256 in backend/gradle/verification-metadata.xml against the official
+    # repositories (remediation step R8.7, audit finding L-12). The metadata is trust-on-first-use,
+    # so this is the continuous publisher cross-check. Network-dependent, hence nightly and not
+    # per pull request. A mismatch is a supply-chain incident until explained; "unverified" entries
+    # (repository unreachable) also fail so a silent skip cannot pass.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the verification metadata with the official repositories
+        run: python3 scripts/verify-dependency-provenance.py
+      - name: Upload the provenance report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-provenance-report
+          path: backend/build/reports/dependency-provenance.json
+          retention-days: 30
+  suppression-expiry:
+    # Fails when a dependency-check suppression or an OSV exception expires within 30 days
+    # (remediation step R8.7), so the 2027-02-20 review date cannot pass unnoticed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check suppression and exception expiry dates
+        run: python3 scripts/check-suppression-expiry.py
