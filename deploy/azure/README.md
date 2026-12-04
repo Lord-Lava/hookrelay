@@ -64,6 +64,8 @@ Replace every placeholder in the commands before you run them. None of them belo
 | `<storage-account>` | globally unique storage account name: 3 to 24 lower-case letters and digits |
 | `<sas-policy>` | name of the container's stored access policy, for example `pgbackrest-202612` |
 | `<sas-expiry>` | UTC expiry of that policy, at most 90 days ahead, as `2027-03-01T00:00:00Z` |
+| `<drill-policy>` | name of the short-lived read-and-list stored access policy of a restore drill, for example `drill-20261204` |
+| `<drill-expiry>` | UTC expiry of that policy, at most 24 hours ahead, as `2026-12-05T00:00:00Z` |
 
 ## Before you start
 
@@ -438,7 +440,7 @@ az storage container policy list --account-name <storage-account> --container-na
 ```
 
 expects `TLS1_2`, `true`, `false`, `true`, `Deny`, `None`; the subnet and `<admin-ip>`; one policy
-with permissions `rwdl` and the intended expiry. Network rules can take a minute to apply.
+with permissions `rwdl` and the intended expiry (plus a `rl` policy only while a drill runs). Network rules can take a minute to apply.
 
 **The credential.** What R8.4 renders for R8.5 is a service SAS for the `hookrelay-backups`
 container only (pgBackRest `repo1-azure-account=<storage-account>`,
@@ -465,6 +467,25 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   with the old policy's name as `<sas-policy>`. A container holds at most five policies.
   Renewing the account key that signed a token (`az storage account keys renew`) revokes every
   token it signed: do it yearly and after a compromise, then rotate as above.
+- **Restore drills use their own, read-only credential.** A drill (`restore-drill.sh --pitr`) only
+  reads the repository, so it must not mount the read, write and delete token above into its
+  throwaway container. Create a second stored access policy that allows read and list only and
+  expires within a day, a token for it, and a drill-only secrets directory that holds that token and
+  a copy of the cipher passphrase; give that directory to `--secrets-dir`, and delete the policy
+  afterwards (a container holds at most five, and deleting one revokes its token within 30 seconds).
+  The production policy and token are not changed:
+
+  ```bash
+  az storage container policy create --account-name <storage-account> --container-name hookrelay-backups \
+    --name <drill-policy> --permissions rl --expiry <drill-expiry> --auth-mode key
+  (umask 077 && az storage container generate-sas --account-name <storage-account> --name hookrelay-backups \
+    --policy-name <drill-policy> --https-only --auth-mode key --output tsv >hookrelay-drill.sas)
+  # install -d -m 0700 a drill secrets directory, install the token as pgbackrest-repo1-azure-key and
+  # the passphrase as pgbackrest-repo1-cipher-pass in it (mode 0400), run the drill, then:
+  az storage container policy delete --account-name <storage-account> --container-name hookrelay-backups \
+    --name <drill-policy> --auth-mode key
+  ```
+
 - **Why the account key stays enabled** (`--allow-shared-key-access true`): a service SAS is signed
   with an account key. The alternatives without it are a user delegation SAS, which lives at most 7
   days and needs an Entra ID sign-in to renew, and a managed identity of the VM

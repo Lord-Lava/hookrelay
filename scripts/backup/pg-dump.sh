@@ -9,7 +9,8 @@
 # the dump, counts only), and hookrelay-<UTC>.sha256. A dump holds customer payloads and encrypted
 # signing secrets, so ENCRYPTION IS REQUIRED: without --recipient the script refuses unless
 # --plaintext-local-only is given, and --upload is refused without --recipient (the dump is then
-# age-encrypted and the plaintext removed). The dump never goes through a pipe that logs content.
+# streamed through age and the plaintext is never written to disk). The dump never goes through a
+# pipe that logs content.
 #
 # --upload sends the artefacts to the Azure Blob container of the pgBackRest repository under the
 # prefix logical/ (HOOKRELAY_BACKUP_AZURE_ACCOUNT, HOOKRELAY_BACKUP_AZURE_CONTAINER, default
@@ -19,7 +20,8 @@
 # backup-restore.md, "Retention").
 #
 # Environment: HOOKRELAY_COMPOSE (default "docker compose --env-file deploy/.env.prod -f
-# deploy/compose.prod.yml"), HOOKRELAY_PG_SERVICE (postgres), HOOKRELAY_PG_SUPERUSER (postgres),
+# deploy/compose.prod.yml", with both paths resolved from this script's checkout so that cron and
+# systemd units need no cd), HOOKRELAY_PG_SERVICE (postgres), HOOKRELAY_PG_SUPERUSER (postgres),
 # HOOKRELAY_DB (hookrelay).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -53,7 +55,8 @@ if [ -n "$recipient" ] && ! command -v age >/dev/null 2>&1; then
 	exit 2
 fi
 
-read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml}"
+repo=$(cd "$here/../.." && pwd)
+read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $repo/deploy/.env.prod -f $repo/deploy/compose.prod.yml}"
 service=${HOOKRELAY_PG_SERVICE:-postgres}
 superuser=${HOOKRELAY_PG_SUPERUSER:-postgres}
 database=${HOOKRELAY_DB:-hookrelay}
@@ -64,18 +67,24 @@ mkdir -p "$out_dir"
 umask 077
 name=hookrelay-$(date -u +%Y%m%dT%H%M%SZ)
 base="$out_dir/$name"
-trap 'rm -f "$base.dump.partial"' EXIT
+trap 'rm -f "$base.dump.partial" "$base.dump.age.partial"' EXIT
 
+dump_command=("${compose[@]}" exec -T "$service" pg_dump -Fc --no-owner --no-acl -U "$superuser" -d "$database")
 psql_manifest >"$base.manifest.json"
-"${compose[@]}" exec -T "$service" pg_dump -Fc --no-owner --no-acl -U "$superuser" -d "$database" >"$base.dump.partial"
-psql_manifest >"$base.manifest-after.json"
-[ -s "$base.dump.partial" ] || { echo "pg-dump: the dump is empty" >&2; exit 1; }
-mv "$base.dump.partial" "$base.dump"
-artefact="$base.dump"
 if [ -n "$recipient" ]; then
-	age -r "$recipient" -o "$base.dump.age" "$base.dump"
-	rm -f "$base.dump"
+	# The plaintext dump never touches the disk: pg_dump streams into age (pipefail fails the pipeline
+	# when either side fails) and the partial file is renamed only on success.
+	"${dump_command[@]}" | age -r "$recipient" -o "$base.dump.age.partial"
+	psql_manifest >"$base.manifest-after.json"
+	[ -s "$base.dump.age.partial" ] || { echo "pg-dump: the encrypted dump is empty" >&2; exit 1; }
+	mv "$base.dump.age.partial" "$base.dump.age"
 	artefact="$base.dump.age"
+else
+	"${dump_command[@]}" >"$base.dump.partial"
+	psql_manifest >"$base.manifest-after.json"
+	[ -s "$base.dump.partial" ] || { echo "pg-dump: the dump is empty" >&2; exit 1; }
+	mv "$base.dump.partial" "$base.dump"
+	artefact="$base.dump"
 fi
 (cd "$out_dir" && sha256 "$(basename "$artefact")" "$name.manifest.json" "$name.manifest-after.json") >"$base.sha256"
 echo "pg-dump: wrote $artefact ($(wc -c <"$artefact" | tr -d ' ') bytes) with manifests and checksums"
@@ -97,4 +106,4 @@ if [ "$upload" = 1 ]; then
 	echo "pg-dump: uploaded to $container/logical/ (encrypted)"
 fi
 
-find "$out_dir" -maxdepth 1 -name 'hookrelay-*' -type f -mtime "+$keep_days" -delete
+find "$out_dir" -maxdepth 1 -name 'hookrelay-*' -type f -mmin "+$((keep_days * 1440))" -delete

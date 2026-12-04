@@ -57,10 +57,14 @@ def compare_range(lower, upper, actual, exact_tables=()):
             problems.append(f'table {name} is missing from the restored database')
             continue
         count = actual_tables[name]
-        if count < lower_tables[name]:
-            problems.append(f'table {name}: {count} rows, below the lower bound {lower_tables[name]}')
-        elif count > upper_tables.get(name, lower_tables[name]):
-            problems.append(f'table {name}: {count} rows, above the upper bound {upper_tables.get(name)}')
+        # A table can shrink between the two manifests (retention and outbox cleanup run while the
+        # dump is taken), so the bounds are ordered per table before they are compared.
+        bound_a, bound_b = lower_tables[name], upper_tables.get(name, lower_tables[name])
+        low, high = min(bound_a, bound_b), max(bound_a, bound_b)
+        if count < low:
+            problems.append(f'table {name}: {count} rows, below the lower bound {low}')
+        elif count > high:
+            problems.append(f'table {name}: {count} rows, above the upper bound {high}')
         elif name in exact_tables and count != lower_tables[name]:
             problems.append(f'table {name}: {count} rows, expected exactly {lower_tables[name]}')
     for name in sorted(set(actual_tables) - set(lower_tables)):

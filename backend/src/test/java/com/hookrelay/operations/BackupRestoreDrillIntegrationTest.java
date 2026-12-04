@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.output.ValidateResult;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -126,7 +127,7 @@ class BackupRestoreDrillIntegrationTest extends AbstractDeliveryIntegrationTest 
       assertThat(restoredCounts.get(table)).as("rows restored into %s", table).isPositive();
     }
     assertThat(flywayHead(restored, schema)).isEqualTo(flywayHead(jdbc, schema));
-    assertThat(flywayHead(restored, schema)).isEqualTo(new FlywayHead(25, "25"));
+    assertThat(flywayHead(restored, schema).version()).isEqualTo(latestMigrationVersion());
   }
 
   @Test
@@ -149,7 +150,8 @@ class BackupRestoreDrillIntegrationTest extends AbstractDeliveryIntegrationTest 
     assertThat(result.validationSuccessful).isTrue();
     assertThat(result.errorDetails).isNull();
     assertThat(flyway.info().pending()).isEmpty();
-    assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("25");
+    assertThat(flyway.info().current().getVersion().getVersion())
+        .isEqualTo(latestMigrationVersion());
   }
 
   @Test
@@ -303,6 +305,19 @@ class BackupRestoreDrillIntegrationTest extends AbstractDeliveryIntegrationTest 
               "SELECT count(*) FROM \"" + schemaName + "\".\"" + table + "\"", Long.class));
     }
     return counts;
+  }
+
+  /** The newest migration on the classpath, so adding a migration does not break this test. */
+  private String latestMigrationVersion() {
+    MigrationInfo[] migrations =
+        Flyway.configure()
+            .dataSource(targetSource(null))
+            .schemas(schema)
+            .defaultSchema(schema)
+            .load()
+            .info()
+            .all();
+    return migrations[migrations.length - 1].getVersion().getVersion();
   }
 
   private record FlywayHead(int installedRank, String version) {}

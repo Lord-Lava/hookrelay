@@ -53,7 +53,9 @@ Alpine and is unaffected.
 | Restore drill on the host | monthly (first run: step R9.2) | `scripts/backup/restore-drill.sh --pitr ...` below |
 | Restore drill in CI | nightly (`.github/workflows/nightly.yml`, job `restore-drill`) | `scripts/backup/drill-ci.sh` |
 
-Use systemd timers or cron on the host; export `HOOKRELAY_BACKUP_AZURE_ACCOUNT`,
+Use systemd timers or cron on the host (the scripts resolve the compose files from their own checkout,
+so a unit needs no working directory; `rabbitmq-export-definitions.sh` and `pg-dump.sh` both delete
+their files after `--keep-days`, default 7); export `HOOKRELAY_BACKUP_AZURE_ACCOUNT`,
 `HOOKRELAY_SECRETS_DIR` and the compose variables of `deploy/.env.prod` for the dump upload. A failing
 job must page the operator (alerting is step R6.x); a failed nightly drill is a release blocker for the
 beta host until explained, because it means restores cannot be trusted.
@@ -110,6 +112,9 @@ on a small data set; the host drill measures the real number including the downl
   only, never payloads.
 - **Credential scope:** one service SAS of the backup container (read, write, delete, list; pgBackRest
   needs delete to expire its backups), bound to a stored access policy that expires within 90 days.
+  Restore drills must not use it: give `--secrets-dir` a drill-only directory with a second token from
+  a stored access policy that allows read and list only and expires within a day (Azure guide step 10,
+  "Restore drills use their own, read-only credential").
   Rotation and compromise: [secrets.md](../secrets.md), compromise case 8. A new cipher passphrase
   starts a new repository (a full backup into a new `repo1-path`); keep the old repository until the
   new one is verified and the old backups have aged out.
@@ -144,7 +149,8 @@ After a restore to time T:
 3. `recoverExpiredLeases` activity in the logs or metrics; the number of `IN_PROGRESS` deliveries falls
    to zero within the lease time.
 4. Send a smoke event and watch it delivered.
-5. Run `pgbackrest check`, take a new full backup (a restore starts a new timeline).
+5. With archiving on, run `pgbackrest check` and take a new full backup before customer traffic (a
+   restore starts a new timeline; see "Real restore on the host", step 4).
 6. Tell affected customers about the RPO window (events after T) and the possible duplicates.
 
 ## The drill
@@ -165,10 +171,11 @@ scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --dump hookr
   --lower hookrelay-<UTC>.manifest.json --upper hookrelay-<UTC>.manifest-after.json \
   --app-check "$HOOKRELAY_IMAGE" --report drill-report.json --max-rto 7200
 
-# point-in-time drill on the host (reads the Azure repository; the secrets directory is read-only)
+# point-in-time drill on the host (reads the Azure repository; --secrets-dir is a drill-only directory
+# with the read-and-list token, never $HOOKRELAY_SECRETS_DIR, see "Credential scope")
 export HOOKRELAY_PGBACKREST_REPO_TYPE=azure HOOKRELAY_PGBACKREST_AZURE_ACCOUNT=<storage-account>
 scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --pitr "2026-12-04 10:15:00+00" \
-  --secrets-dir "$HOOKRELAY_SECRETS_DIR" --lower <manifest at the earlier state> --upper <manifest now> \
+  --secrets-dir "$HOOKRELAY_DRILL_SECRETS_DIR" --lower <manifest at the earlier state> --upper <manifest now> \
   --report drill-report.json --max-rto 7200
 ```
 
@@ -191,11 +198,31 @@ fresh server; row counts of every table, the Flyway head, Flyway validation, the
 
 1. Stop writers: `docker compose stop backend`. Never restore over the only remaining copy: restore
    into a new volume and keep the damaged one.
-2. Point in time: `restore-drill.sh --pitr` shows the exact commands working; for the real restore run
-   `pgbackrest --stanza=hookrelay --type=time --target="<UTC>" --target-action=promote restore` in a
-   container of the image with the new volume mounted (archiving off until the result is verified).
-   From a dump: `pg_restore --no-owner --no-acl --role=hookrelay` into a new database of the same image.
-3. Run the post-restore checklist, then switch the compose project to the new volume.
+2. Choose the source.
+   - **Point in time or latest.** `restore-drill.sh --pitr` shows the exact commands working; for the
+     real restore run `pgbackrest --stanza=hookrelay --type=time --target="<UTC>" --target-action=promote restore`
+     in a container of the image with the new volume mounted (archiving off until the result is
+     verified). For "the latest possible point" use `--type=default` (no `--target`): recovery replays
+     every archived WAL segment and promotes at the end. A `--type=time` target later than the last
+     archived segment does not promote: PostgreSQL stops with "recovery ended before configured
+     recovery target was reached". Recovery follows `recovery_target_timeline=latest` (the
+     PostgreSQL 12+ default), so after an earlier restore it follows the newest timeline in the
+     repository; to return to a state on an older timeline pass `--target-timeline=<n>` (the
+     `0000000N.history` files in `pgbackrest info` and the repository show the timelines).
+   - **From a dump.** First verify it: `cd <dump directory> && sha256sum -c hookrelay-<UTC>.sha256`
+     (`shasum -a 256 -c` on macOS) checks the `.age` file and the manifests, and `restore-drill.sh`
+     does the same for its `--dump` file whenever the `.sha256` sits next to it. Then decrypt with
+     `age -d -i <identity>` and run `pg_restore --no-owner --no-acl --role=hookrelay` into a new
+     database of the same image.
+3. Run the post-restore checklist against the restored server while archiving is still off.
+4. Switch the compose project to the new volume **with archiving on** (the default; never set
+   `HOOKRELAY_ARCHIVE=off` on the production project, `deploy.sh` refuses any variable that is not in `deploy/.env.prod.example`, and `HOOKRELAY_ARCHIVE` is not), keeping the backend
+   stopped, and before any customer traffic run `scripts/backup/pgbackrest.sh check`, then
+   `scripts/backup/pgbackrest.sh backup full`. Archiving was off between the promotion and the
+   switch, so the WAL of that window and possibly the new timeline's `0000000N.history` are not in
+   the repository: PITR into the window is impossible, and the new full backup is the first
+   recoverable point of the new timeline. Note the window in the incident record, then start the
+   backend.
 
 ## Not covered here
 

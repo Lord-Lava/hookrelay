@@ -12,6 +12,7 @@
 #           (posix volume --repo-volume for CI; for the Azure repository export the
 #           HOOKRELAY_PGBACKREST_* settings of deploy/postgres/render-pgbackrest.sh and give
 #           --secrets-dir with pgbackrest-repo1-cipher-pass and pgbackrest-repo1-azure-key),
+# (a <base>.sha256 written by pg-dump.sh next to the dump is verified first and a mismatch aborts),
 # runs manifest.sql and verify-restore.sql, compares the manifest (compare-manifest.py), optionally
 # starts the backend image (prod profile, dispatcher and fan-out off) against the restored database
 # with a throwaway RabbitMQ and requires readiness 200 (proves Flyway validate-on-migrate accepts
@@ -203,6 +204,16 @@ done
 
 if [ "$mode" = dump ]; then
 	file=$dump
+	# pg-dump.sh writes <base>.sha256 next to the dump; when it is there, the dump must match it.
+	checksums=${dump%.age}
+	checksums=${checksums%.dump}.sha256
+	if [ -f "$checksums" ]; then
+		entry=$(grep -F -- "  $(basename "$dump")" "$checksums" || true)
+		[ -n "$entry" ] || abort "$checksums does not list $(basename "$dump")"
+		if command -v sha256sum >/dev/null 2>&1; then verify=(sha256sum -c -); else verify=(shasum -a 256 -c -); fi
+		(cd "$(dirname "$dump")" && printf '%s\n' "$entry" | "${verify[@]}") >/dev/null 2>&1 ||
+			abort "the checksum of $(basename "$dump") does not match $checksums"
+	fi
 	if [[ $dump == *.age ]]; then
 		[ -n "$identity" ] || abort "an .age dump needs --identity"
 		age -d -i "$identity" -o "$work/decrypted.dump" "$dump" || abort "cannot decrypt the dump"

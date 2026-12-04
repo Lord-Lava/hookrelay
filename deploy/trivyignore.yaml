@@ -9,16 +9,17 @@
 # Every entry names one advisory and the exact installed package version of the pinned images it was
 # reviewed against, and states why the flaw is not reachable in the beta topology:
 #   caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-#   postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
 #   python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
-# (rabbitmq:4.4.1-management@sha256:d74949457982... has no HIGH or CRITICAL finding.)
+# (rabbitmq:4.4.1-management@sha256:d74949457982... has no HIGH or CRITICAL finding. The Alpine
+# PostgreSQL image is no longer deployed: the database runs the Debian hookrelay-postgres image, which
+# compose.prod.yml references through ${HOOKRELAY_POSTGRES_IMAGE}, so its exceptions were removed.)
 #
 # Removal. A package URL with a version stops matching as soon as an upstream rebuild ships a
 # different version: delete the entry in the digest-update pull request that brings the rebuild.
 # Trivy reports the finding again once expired_at has passed; renew an entry only after a new review.
 # Suppressed findings stay visible in the JSON reports (scan-containers.sh passes --show-suppressed).
 vulnerabilities:
-  # ---- Alpine 3.24.4 base of the Caddy, PostgreSQL and Python images -------------------------------
+  # ---- Alpine 3.24.4 base of the Caddy and Python images -------------------------------
   - id: CVE-2026-140044
     purls:
       - pkg:apk/alpine/busybox@1.37.0-r31
@@ -35,10 +36,8 @@ vulnerabilities:
       - pkg:apk/alpine/libcrypto3@3.5.9-r0
     statement: &openssl-quic >-
       Denial of service in OpenSSL's QUIC stack. Not reachable: no process in these images uses
-      OpenSSL QUIC. Caddy is a static Go binary (Go crypto/tls, HTTP/3 through quic-go); PostgreSQL
-      uses libssl for TLS over TCP only and runs with server TLS off on the internal data network;
-      the staging receiver serves plain HTTP behind Caddy, and Python 3.13's ssl module has no QUIC
-      API. Fixed in 3.5.10-r0; the upstream images are not rebuilt yet.
+      OpenSSL QUIC. Caddy is a static Go binary (Go crypto/tls, HTTP/3 through quic-go), the staging
+      receiver serves plain HTTP behind Caddy, and Python 3.13's ssl module has no QUIC API. Fixed in 3.5.10-r0; the upstream images are not rebuilt yet.
     expired_at: 2027-01-04
   - id: CVE-2026-124709
     purls: *openssl
@@ -67,83 +66,6 @@ vulnerabilities:
       log, none of which parses HTML, so no request or response body reaches the parser. No fixed
       Caddy release exists yet.
     expired_at: 2027-01-04
-
-  # ---- PostgreSQL 18.7: libxml2 2.13.9-r2 -----------------------------------------------------------
-  - id: CVE-2026-11979
-    purls: &libxml2
-      - pkg:apk/alpine/libxml2@2.13.9-r2
-    statement: >-
-      Stack overflow in the xmlcatalog utility's --shell mode. Not reachable: the image does not
-      install xmlcatalog. Fixed in 2.13.9-r5; the upstream image is not rebuilt yet.
-    expired_at: 2027-01-04
-  - id: CVE-2026-86138
-    purls: *libxml2
-    statement: &libxml2-sql >-
-      PostgreSQL uses libxml2 only for the SQL xml type and XML functions. Not reachable: the
-      HookRelay schema has no xml column and the application calls no XML function (payloads are
-      jsonb, every statement is parameterized); only the backend reaches 5432 (internal data
-      network, host policy), as a non-superuser role. Exploitation needs arbitrary SQL. Fixed in
-      2.13.9-r4; the upstream image is not rebuilt yet.
-    expired_at: 2027-01-04
-  - id: CVE-2026-86139
-    purls: *libxml2
-    statement: *libxml2-sql
-    expired_at: 2027-01-04
-  - id: CVE-2026-86140
-    purls: *libxml2
-    statement: *libxml2-sql
-    expired_at: 2027-01-04
-  - id: CVE-2026-86142
-    purls: *libxml2
-    statement: *libxml2-sql
-    expired_at: 2027-01-04
-  - id: CVE-2026-86143
-    purls: *libxml2
-    statement: *libxml2-sql
-    expired_at: 2027-01-04
-  - id: CVE-2026-86144
-    purls: *libxml2
-    statement: *libxml2-sql
-    expired_at: 2027-01-04
-
-  # ---- PostgreSQL 18.7: gosu 1.20 (go1.24.6), the entrypoint's privilege-dropping helper ------------
-  # The same statement for each Go standard-library advisory Trivy reports for usr/local/bin/gosu.
-  - id: CVE-2025-68121
-    paths: &gosu-path [usr/local/bin/gosu]
-    purls: &gosu
-      - pkg:golang/stdlib@v1.24.6
-    statement: &gosu-unused >-
-      Go 1.24.6 standard-library advisory in gosu 1.20. Not reachable: the entrypoint executes gosu
-      only when the container starts as root, and compose.prod.yml starts PostgreSQL as 70:70; gosu
-      also links none of the affected packages (its symbol table has no crypto/tls, crypto/x509,
-      encoding/asn1, encoding/xml, html/template, mime, net, net/http, net/mail, net/url or os.Root
-      code). The postgres image has not shipped a gosu built with a fixed Go release yet.
-    expired_at: 2027-03-04
-  - {id: CVE-2025-61726, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2025-61729, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-111943, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-25679, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-27145, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-32280, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-32281, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-32283, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-33811, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-33814, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-33818, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-39820, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-39821, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-39822, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-39836, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-42499, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-42504, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-56853, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-56858, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-56859, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-56860, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-56862, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-78667, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-78669, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
-  - {id: CVE-2026-97031, paths: *gosu-path, purls: *gosu, statement: *gosu-unused, expired_at: 2027-03-04}
 
   # ---- Python 3.13.18 (staging receiver, verify-egress.sh probe): pip 26.2.2's vendored packages ----
   - id: CVE-2026-114613

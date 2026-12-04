@@ -80,7 +80,15 @@ sum(rate(hookrelay_events_ingested_total[5m]))
    the restored database does not have; fan-out rejects them as `UNKNOWN_IDENTITY` and records
    them in `fanout_rejections` (`HookRelayFanoutRejected` fires). That is expected after a restore;
    those events are lost unless their clients resend them (Severity).
-4. Start the backend; Flyway applies only missing forward migrations, and the outbox publishes
+4. Before the backend starts, bring the restored database under the production compose project
+   with WAL archiving **on** and re-establish the backups: `scripts/backup/pgbackrest.sh check`,
+   then `scripts/backup/pgbackrest.sh backup full`. The restore started a new timeline, and the WAL
+   written between promotion and this switch (archiving was off) and possibly its `.history` file
+   are not in the repository, so the new full backup is the first recoverable point of the new
+   timeline. For a dump, verify `sha256sum -c <base>.sha256` before decrypting. Details and the
+   `--type=default` variant for "the latest point":
+   [backup-restore.md](../operations/backup-restore.md#real-restore-on-the-host-summary-the-runbook-is-r86).
+5. Start the backend; Flyway applies only missing forward migrations, and the outbox publishes
    every unpublished row again, including the rows of step 3 (consumers deduplicate, delivery is
    at-least-once).
 

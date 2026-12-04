@@ -79,6 +79,19 @@ class CompareManifestTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn('above', problems[0])
 
+    def test_givenShrinkingTable_whenRestoredCountBetweenBounds_thenPass(self):
+        # Retention or outbox cleanup deleted rows between the before and after manifests.
+        problems = self.module.compare_range(manifest(events=200), manifest(events=100), manifest(events=150))
+        self.assertEqual(problems, [])
+
+    def test_givenShrinkingTable_whenRestoredCountOutsideBounds_thenFail(self):
+        below = self.module.compare_range(manifest(events=200), manifest(events=100), manifest(events=99))
+        above = self.module.compare_range(manifest(events=200), manifest(events=100), manifest(events=201))
+        self.assertEqual(len(below), 1)
+        self.assertIn('below', below[0])
+        self.assertEqual(len(above), 1)
+        self.assertIn('above', above[0])
+
     def test_givenMismatchingManifests_whenRunAsCommand_thenExitsNonZeroWithoutPayload(self):
         with tempfile.TemporaryDirectory() as directory:
             expected, actual = Path(directory) / 'e.json', Path(directory) / 'a.json'

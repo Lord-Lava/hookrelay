@@ -299,36 +299,32 @@ resolves to the pinned digest (`docker buildx imagetools inspect`, including `ca
   equals the layer digest of the OCI manifest. The local scan saw the linux/arm64 members of the
   pinned indexes; CI scans linux/amd64, and the exceptions match both (they suppress every Alpine
   finding of the CI report of the Newman image, the same packages with x86_64 package URLs).
-- Without exceptions: Caddy 9 findings (HIGH), PostgreSQL 40 (1 CRITICAL, 39 HIGH), Python 12
+- Without exceptions (measured on 2026-12-04, when the database still ran `postgres:18.7-alpine`,
+  whose 40 findings are listed in the removal note below): Caddy 9 findings (HIGH), Python 12
   (HIGH), RabbitMQ none; the secret scan of the tracked files found nothing.
-- With `deploy/trivyignore.yaml`: all four images pass, and each JSON report lists the suppressed
+- With `deploy/trivyignore.yaml`: every image `scan-deploy-images.sh` still scans passes, and each JSON report lists the suppressed
   findings with their statements (`--show-suppressed`). Changing an entry's package version, its
   path or its expiry to a past date makes the finding fail the gate again (checked with
   `trivy convert` against the reports).
 
 | Image | Advisories | Component and version | Why it is not reachable in the beta topology | Expires |
 |---|---|---|---|---|
-| Caddy, PostgreSQL, Python (Alpine 3.24.4) | CVE-2026-140044 | busybox, busybox-binsh, ssl_client 1.37.0-r31 (fixed in 1.37.0-r32) | BusyBox httpd started by busybox-extras-openrc: the images' BusyBox has no httpd applet, and busybox-extras and OpenRC are not installed | 2027-01-04 |
-| the same | CVE-2026-107494, CVE-2026-124709 | libssl3, libcrypto3 3.5.9-r0 (fixed in 3.5.10-r0) | denial of service in OpenSSL's QUIC stack: Caddy is a static Go binary (HTTP/3 through quic-go), PostgreSQL uses TLS over TCP only and runs with server TLS off, the receiver serves plain HTTP, and Python 3.13's `ssl` module has no QUIC API | 2027-01-04 |
+| Caddy, Python (Alpine 3.24.4) | CVE-2026-140044 | busybox, busybox-binsh, ssl_client 1.37.0-r31 (fixed in 1.37.0-r32) | BusyBox httpd started by busybox-extras-openrc: the images' BusyBox has no httpd applet, and busybox-extras and OpenRC are not installed | 2027-01-04 |
+| the same | CVE-2026-107494, CVE-2026-124709 | libssl3, libcrypto3 3.5.9-r0 (fixed in 3.5.10-r0) | denial of service in OpenSSL's QUIC stack: Caddy is a static Go binary (HTTP/3 through quic-go), the receiver serves plain HTTP, and Python 3.13's `ssl` module has no QUIC API | 2027-01-04 |
 | Caddy 2.11.9 | CVE-2026-116587 | go-jose v3.0.5 in `/usr/bin/caddy` (fixed only in v4.1.6; no Caddy release yet) | go-jose v3 serves the smallstep libraries of Caddy's internal CA; client-supplied JWKs reach them through Caddy's ACME server (`acme_server`), which neither Caddyfile configures | 2027-01-04 |
 | Caddy 2.11.9 | CVE-2026-78661 | golang.org/x/net v0.60.0 in `/usr/bin/caddy` (fixed in 0.62.0; no Caddy release yet) | HTML parser: the Caddyfiles use only `encode`, `request_body`, `header`, `respond`, `reverse_proxy` and `log`, none of which parses HTML | 2027-01-04 |
-| PostgreSQL 18.7 | CVE-2026-11979, CVE-2026-86138, CVE-2026-86139, CVE-2026-86140, CVE-2026-86142, CVE-2026-86143, CVE-2026-86144 | libxml2 2.13.9-r2 (fixed in 2.13.9-r4 and -r5) | used only by the SQL `xml` type and XML functions: the schema has no `xml` column, the application's parameterized SQL calls no XML function, and only the backend reaches 5432, as a non-superuser; the `xmlcatalog` utility (CVE-2026-11979) is not installed | 2027-01-04 |
-| PostgreSQL 18.7 | 26 Go standard-library advisories (list below; CVE-2025-68121 is CRITICAL) | Go 1.24.6 in `/usr/local/bin/gosu` (gosu 1.20) | the entrypoint runs gosu only when the container starts as root, and PostgreSQL starts as `70:70`; gosu's symbol table also has no code of the affected packages (`crypto/tls`, `crypto/x509`, `encoding/asn1`, `encoding/xml`, `html/template`, `mime`, `net`, `net/http`, `net/mail`, `net/url`, `os.Root`) | 2027-03-04 |
 | Python 3.13.18 | CVE-2026-114613, GHSA-6v7p-g79w-8964, CVE-2025-47273, CVE-2026-97687, CVE-2026-97689 | pip 26.2.2's vendored msgpack 1.1.2, setuptools 70.3.0 and urllib3 2.7.0 | pip never runs: the containers run `scripts/smoke-receiver.py` or the probe of `verify-egress.sh`, which import only the standard library | 2027-03-04 |
 
-The gosu advisories: CVE-2025-61726, CVE-2025-61729, CVE-2025-68121, CVE-2026-111943,
-CVE-2026-25679, CVE-2026-27145, CVE-2026-32280, CVE-2026-32281, CVE-2026-32283, CVE-2026-33811,
-CVE-2026-33814, CVE-2026-33818, CVE-2026-39820, CVE-2026-39821, CVE-2026-39822, CVE-2026-39836,
-CVE-2026-42499, CVE-2026-42504, CVE-2026-56853, CVE-2026-56858, CVE-2026-56859, CVE-2026-56860,
-CVE-2026-56862, CVE-2026-78667, CVE-2026-78669, CVE-2026-97031.
+Removed on 2026-12-04 (review finding 15 of remediation step R8.5): the exceptions for
+`postgres:18.7-alpine` (libxml2 2.13.9-r2 and the 26 Go standard-library advisories of gosu 1.20).
+The deploy image is now the Debian-based `hookrelay-postgres` image (`deploy/postgres/Dockerfile`),
+which `compose.prod.yml` references through `${HOOKRELAY_POSTGRES_IMAGE}`; `scan-deploy-images.sh`
+scans only literal pinned `image:` lines, so nothing matched the entries any more (AGENTS.md section
+4.5: remove exceptions that no longer apply). The `hookrelay-postgres` image is scanned without exceptions.
 
 - Evidence for the reachability statements: `apk info -v` and `busybox --list` in each image;
-  `ldd` (Caddy's binary is static; PostgreSQL links libssl, libcrypto and libxml2); `caddy
-  build-info` (quic-go v0.63.0, go-jose v3.0.5 and v4) and the HookRelay Caddyfiles; the
-  `docker-entrypoint.sh` branch `if [ "$(id -u)" = '0' ]; then exec gosu ...`; the symbol table of
-  the gosu binary (only `os`, `os/exec`, `os/signal`, `syscall`, `golang.org/x/sys/unix` and
-  `github.com/moby/sys/user` among the system packages); `pip/_vendor/vendor.txt`; the imports of
-  `scripts/smoke-receiver.py`; and the absence of XML in `backend/src/main`.
+  `ldd` (Caddy's binary is static); `caddy build-info` (quic-go v0.63.0, go-jose v3.0.5 and v4) and
+  the HookRelay Caddyfiles; `pip/_vendor/vendor.txt`; and the imports of `scripts/smoke-receiver.py`.
 - Compensating controls: read-only root filesystems, non-root users, no capabilities,
   `no-new-privileges`, memory and process limits; PostgreSQL only on the internal data network,
   which only the backend reaches (host policy); Caddy's admin API off.

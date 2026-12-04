@@ -7,10 +7,11 @@
 #   pgbackrest.sh verify               repository integrity: checksums of backups and WAL segments
 #   pgbackrest.sh info                 backups, WAL range, repository size
 # Environment: HOOKRELAY_COMPOSE (default "docker compose --env-file deploy/.env.prod -f
-# deploy/compose.prod.yml"), HOOKRELAY_PG_SERVICE (postgres). The repository settings and the
+# deploy/compose.prod.yml", resolved from this script's checkout), HOOKRELAY_PG_SERVICE (postgres). The repository settings and the
 # passphrase are rendered inside the container from its secret files (deploy/postgres/render-pgbackrest.sh).
 set -euo pipefail
-read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml}"
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $repo/deploy/.env.prod -f $repo/deploy/compose.prod.yml}"
 service=${HOOKRELAY_PG_SERVICE:-postgres}
 stanza=hookrelay
 run() { "${compose[@]}" exec -T "$service" pgbackrest --stanza="$stanza" "$@"; }

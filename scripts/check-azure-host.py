@@ -92,7 +92,8 @@ DEPLOY_USER = 'deploy'
 
 PLACEHOLDERS = frozenset({
     'resource-group', 'region', 'vm-name', 'dns-label', 'admin-ip', 'ssh-public-key-file',
-    'image-version', 'alert-email', 'storage-account', 'sas-policy', 'sas-expiry'})
+    'image-version', 'alert-email', 'storage-account', 'sas-policy', 'sas-expiry',
+    'drill-policy', 'drill-expiry'})
 PRIVATE_PORTS = frozenset({8080, 9090, 5432, 5672, 15672})
 EXPECTED_ALLOWS = frozenset({
     ('Tcp', 22, '<admin-ip>/32'),
@@ -803,8 +804,9 @@ def check_readme(text, commands, heredocs, errors):
         if options.get('--public-access') != ['off']:
             violation(command.line, 'storage', 'the backup container must be private (--public-access off)')
     for command, options in select('storage', 'container', 'policy', 'create'):
-        if options.get('--permissions') != ['rwdl'] or not options.get('--expiry'):
-            violation(command.line, 'storage', 'the stored access policy grants rwdl with an expiry')
+        # rwdl is the pgBackRest credential; rl is the read-only credential of a restore drill.
+        if options.get('--permissions') not in (['rwdl'], ['rl']) or not options.get('--expiry'):
+            violation(command.line, 'storage', 'the stored access policy grants rwdl (backups) or rl (drills) with an expiry')
     sas = select('storage', 'container', 'generate-sas')
     if not sas:
         violation(1, 'storage', 'no SAS generation')
