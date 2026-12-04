@@ -1,7 +1,6 @@
 # Delivery retry storm
 
-Procedure runbook for many deliveries retrying at the same time (remediation step R6.3 stub; R8.6
-completes the procedure). No alert maps here directly; the symptoms come with the dispatch-lag and
+Procedure runbook for many deliveries retrying at the same time (remediation steps R6.3 and R8.6). No alert maps here directly; the symptoms come with the dispatch-lag and
 worker alerts.
 
 ## Trigger
@@ -40,8 +39,6 @@ SELECT date_trunc('minute', next_attempt_at) AS due_minute, count(*) FROM delive
    the queue drains at the per-project start rate.
 3. Never shorten backoff or reset `next_attempt_at` by updating `deliveries`.
 
-Procedure completed by R8.6.
-
 ## Verification
 
 - `sum(rate(hookrelay_delivery_retries_total[5m]))` returns to its usual level and
@@ -49,9 +46,9 @@ Procedure completed by R8.6.
 
 ## Rollback
 
-Re-enable an endpoint with `POST /v1/endpoints/{endpointId}/enable`. Procedure completed by R8.6.
+Re-enable an endpoint with `POST /v1/endpoints/{endpointId}/enable`.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when retries do not fall within an hour after the cause is
-fixed. The paging route is defined by R8.6.
+fixed. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

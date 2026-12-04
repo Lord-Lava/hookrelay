@@ -1,7 +1,7 @@
 # Worker saturation
 
 First-response runbook for a delivery worker pool that is full or slowed down by receivers
-(remediation step R6.3 stub; R8.6 completes the procedure).
+(remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -50,8 +50,6 @@ docker compose logs --since 15m backend | grep -E "WORKER_SATURATED|Delivery att
    dispatch capacity (R5.4b measurements).
 3. `HookRelayWorkerRejection`: capture the logs of the instance, restart it, and escalate.
 
-Procedure completed by R8.6 (tuning of `hookrelay.delivery.*` worker and transport limits).
-
 ## Verification
 
 - The busy ratio falls under 0.9 and the p95 under 5 s; the alerts resolve.
@@ -60,9 +58,9 @@ Procedure completed by R8.6 (tuning of `hookrelay.delivery.*` worker and transpo
 ## Rollback
 
 Remove the added instance once load has fallen; re-enable a disabled endpoint with
-`POST /v1/endpoints/{endpointId}/enable`. Procedure completed by R8.6.
+`POST /v1/endpoints/{endpointId}/enable`.
 
 ## Escalation
 
 Escalate every `HookRelayWorkerRejection` to the HookRelay maintainer immediately (a defect), and
-saturation that persists after scaling. The paging route is defined by R8.6.
+saturation that persists after scaling. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

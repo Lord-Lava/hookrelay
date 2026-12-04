@@ -1,7 +1,6 @@
 # Backend down
 
-First-response runbook for a backend instance that Prometheus cannot scrape (remediation step
-R6.3 stub; R8.6 completes the procedure).
+First-response runbook for a backend instance that Prometheus cannot scrape (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -54,7 +53,10 @@ SELECT version, description, success, installed_on FROM flyway_schema_history OR
    `docker compose restart backend` and keep the logs of the old container first
    (`docker compose logs --no-color backend > backend-before-restart.log`).
 
-Procedure completed by R8.6 (multi-instance hosts, image rollback).
+6. A crash loop that began with a deployment: roll back with `sudo deploy/bin/deploy.sh --rollback`
+   ([deploy-rollback-rollforward.md](deploy-rollback-rollforward.md#rollback-and-roll-forward-procedure)),
+   unless the release is labelled `no-rollback`. The beta runs one backend instance, so a restart
+   is an outage of ingestion for its duration; HookRelay accepts nothing meanwhile.
 
 ## Verification
 
@@ -65,11 +67,11 @@ Procedure completed by R8.6 (multi-instance hosts, image rollback).
 ## Rollback
 
 A restart has nothing to roll back. If a new image caused the failure, roll back as described in
-[deploy-rollback-rollforward.md](deploy-rollback-rollforward.md). Procedure completed by R8.6.
+[deploy-rollback-rollforward.md](deploy-rollback-rollforward.md).
 
 ## Escalation
 
 Escalate to the HookRelay maintainer (CODEOWNERS) when no instance is up after 15 minutes, when
 the cause is a failed migration, or when the instance restarts more than three times in an hour.
-The paging route is defined by R8.6. Open an incident as described in
+Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging). Open an incident as described in
 [incident-response.md](incident-response.md).

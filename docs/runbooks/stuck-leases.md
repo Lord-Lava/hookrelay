@@ -1,7 +1,6 @@
 # Stuck leases
 
-First-response runbook for delivery leases that expire instead of finishing (remediation step R6.3
-stub; R8.6 completes the procedure).
+First-response runbook for delivery leases that expire instead of finishing (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -50,8 +49,6 @@ docker compose logs --since 30m backend | grep -E "Attempt result rejected by fe
 4. Never release or extend a lease by updating `deliveries` by hand; lease recovery is the only
    safe path.
 
-Procedure completed by R8.6.
-
 ## Verification
 
 - `sum(increase(hookrelay_delivery_leases_recovered_total[15m]))` is back under 10 and the fenced
@@ -59,10 +56,10 @@ Procedure completed by R8.6.
 
 ## Rollback
 
-The actions change no state. Procedure completed by R8.6.
+The actions change no state.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when fenced results continue without restarts or slow
 receivers (possible duplicate sends from a defect), or when leases expire on every instance at once.
-The paging route is defined by R8.6.
+Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

@@ -1,7 +1,6 @@
 # Database outage and connection-pool exhaustion
 
-First-response runbook for a PostgreSQL that is lost, slow or out of connections (remediation step
-R6.3 stub; R8.6 completes the procedure). One runbook covers pool exhaustion and a lost database
+First-response runbook for a PostgreSQL that is lost, slow or out of connections (remediation steps R6.3 and R8.6). One runbook covers pool exhaustion and a lost database
 because the symptoms overlap.
 
 ## Trigger
@@ -60,8 +59,6 @@ SELECT setting AS max_connections FROM pg_settings WHERE name = 'max_connections
    `max_connections` has room for another pool.
 4. Disk full on the database: follow [disk-full.md](disk-full.md).
 
-Procedure completed by R8.6 (failover, restore: [restore-from-backup.md](restore-from-backup.md)).
-
 ## Verification
 
 - `hikaricp_connections_pending` is 0, the timeout counter stops increasing and the alerts resolve.
@@ -73,9 +70,9 @@ Restarts need no rollback. A changed pool size is reverted by restoring the prev
 `DB_POOL_MAX_SIZE` in the backend's environment and recreating the container
 (`docker compose up -d --no-deps backend`; a restart keeps the old environment).
 `docker-compose.yml` does not forward `DB_POOL_MAX_SIZE` yet (`.env.example`), so on the Compose
-stack the variable is set in the backend service's `environment`. Procedure completed by R8.6.
+stack the variable is set in the backend service's `environment`.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer immediately when PostgreSQL does not start, when data
-corruption is suspected, or when a restore may be needed. The paging route is defined by R8.6.
+corruption is suspected, or when a restore may be needed. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

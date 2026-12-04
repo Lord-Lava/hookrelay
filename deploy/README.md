@@ -231,8 +231,9 @@ verify the firewall, backups.
     `deploy/.last-good` still names the release that was running before it; redeploy that one:
     `HOOKRELAY_IMAGE=$(cat deploy/.last-good) deploy/bin/deploy.sh`.
   - **Rolling back a deployment that succeeded**: `deploy/.last-good` is that deployment and
-    `deploy/.last-good.previous` the release before it:
-    `HOOKRELAY_IMAGE=$(cat deploy/.last-good.previous) deploy/bin/deploy.sh`.
+    `deploy/.last-good.previous` the release before it: `sudo deploy/bin/deploy.sh --rollback`
+    (remediation step R8.6; refused when no previous release is recorded; schema rule and
+    `no-rollback` releases in the runbook).
 - `deploy.sh` makes Compose use exactly the values it checked:
   - `.env.prod` may hold only comments, blank lines and plain `KEY=VALUE` lines whose key is a
     variable of `.env.prod.example`, each at most once, with values of letters, digits and

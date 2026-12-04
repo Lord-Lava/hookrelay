@@ -1,7 +1,6 @@
 # Outbox backlog
 
-First-response runbook for accepted events that are not published in time (remediation step R6.3
-stub; R8.6 completes the procedure).
+First-response runbook for accepted events that are not published in time (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -56,8 +55,10 @@ docker compose exec -T rabbitmq rabbitmqctl list_queues name messages_ready mess
 4. Sustained ingest above one instance's drain rate: add an instance (R8.3 topology). Do not edit
    `outbox_messages` by hand.
 
-Procedure completed by R8.6 (including the V23 out-of-band index procedure and the rollback levers
-`hookrelay.outbox.max-immediate-polls` and the poll interval).
+5. Rollback levers of the publisher (R5.4b): `hookrelay.outbox.max-immediate-polls` (default 4)
+   and the poll interval; set them back to the defaults of [configuration.md](../configuration.md)
+   and recreate the backend (`docker compose up -d --no-deps backend`) if a tuning change made
+   things worse.
 
 ## Verification
 
@@ -68,10 +69,8 @@ Procedure completed by R8.6 (including the V23 out-of-band index procedure and t
 ## Rollback
 
 Restarts and added instances need no rollback; remove an added instance once the backlog is gone.
-Procedure completed by R8.6.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when the critical alert fires, when the backlog grows for
-30 minutes with the broker connected, or when `unroutable_return` appears (a topology defect). The
-paging route is defined by R8.6.
+30 minutes with the broker connected, or when `unroutable_return` appears (a topology defect). Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

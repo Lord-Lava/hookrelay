@@ -1,7 +1,6 @@
 # Broker outage
 
-First-response runbook for a backend that has lost RabbitMQ (remediation step R6.3 stub; R8.6
-completes the procedure).
+First-response runbook for a backend that has lost RabbitMQ (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -57,10 +56,33 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
 4. Leave the outbox alone: rows stay `PENDING` and the publisher drains them after the broker is
    back (about 2,400 rows per second per instance on the reference laptop, R5.4b).
 
-Procedure completed by R8.6 (broker host failure, queue recovery, policy re-import).
+5. **The broker lost its data** (volume damaged, queue deleted, node replaced): events that the
+   outbox marked `PUBLISHED` but that were never fanned out are missing from the broker. Re-queue
+   them. This is safe because fan-out is idempotent on the `event_fanouts` primary key (a duplicate
+   notification is dropped) and delivery is at-least-once. First count them, then re-queue them:
+
+   ```sql
+   SELECT count(*) FROM outbox_messages o WHERE o.status = 'PUBLISHED' AND o.published_at >= '2026-01-01T00:00:00Z' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id);
+   ```
+
+   ```sql
+   -- DANGEROUS: mutates state
+   UPDATE outbox_messages o SET status = 'PENDING', available_at = now(), locked_by = NULL, locked_until = NULL WHERE o.status = 'PUBLISHED' AND o.published_at >= '2026-01-01T00:00:00Z' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id);
+   ```
+
+   Replace the example timestamp with the start of the loss window (UTC) before running the
+   statement. The retention job purges `PUBLISHED` outbox rows after 24 hours
+   (`hookrelay.retention.outbox-published-age`, [configuration.md](../configuration.md)), so this
+   recovers only events published within that window. Events accepted earlier are in `events`
+   but have no outbox row: re-creating their outbox rows is a code change (the envelope version
+   must match the running build) and is recorded as a gap, not an operator procedure. Never delete
+   outbox rows. After a broker restore, re-apply the policies:
+   `docker compose -f deploy/compose.prod.yml exec -T rabbitmq rabbitmqctl -q import_definitions /etc/rabbitmq/definitions.json`
+   (the topology itself is redeclared by the backend on start).
 
 ## Verification
 
+- After step 5, the first query above returns 0 once the outbox has drained (re-run it).
 - `hookrelay_broker_connected` is 1 and `HookRelayBrokerDisconnected` resolves.
 - `max(hookrelay_outbox_oldest_unpublished_age_seconds)` falls back under 120 s.
 - The queue policies are still effective: `docker compose exec -T rabbitmq rabbitmqctl list_queues name policy`
@@ -72,10 +94,10 @@ Procedure completed by R8.6 (broker host failure, queue recovery, policy re-impo
 Nothing to roll back for a restart. A broker configuration change is reverted by restoring the
 previous `config/rabbitmq/` files, then restarting `rabbitmq` for `rabbitmq-management.conf` and
 re-running `docker compose up rabbitmq-definitions` for the policies of `definitions.json` (a
-broker restart does not re-import them). Procedure completed by R8.6.
+broker restart does not re-import them).
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when the broker is not back within 30 minutes, when the
 oldest unpublished row passes 900 s (`HookRelayOutboxBacklogAgeCritical`), or when the broker's
-data volume is damaged. The paging route is defined by R8.6.
+data volume is damaged. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

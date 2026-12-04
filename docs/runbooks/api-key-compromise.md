@@ -1,7 +1,6 @@
 # API key compromise
 
-Procedure runbook for a leaked project API key (remediation step R6.3 stub; R8.6 completes the
-procedure; the API-key management API is later work, README [Status by capability](../../README.md#status-by-capability)).
+Procedure runbook for a leaked project API key (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -44,11 +43,23 @@ not every request.
 
    The `local` profile re-seeds the development key on startup and clears its `revoked_at`; that key
    is never used outside local development.
-2. Issue a new key to the project through the operator procedure of R8.6, and tell the project.
+2. Issue a new key (no key-management API exists yet, audit finding C; recorded as a gap). The key
+   has the form `hr_live_<prefix>_<secret>` (prefix 4 to 16 alphanumeric characters, secret 16 or
+   more characters of `A-Za-z0-9_-`) and only the SHA-256 of the whole key is stored. On the
+   maintainer's workstation, never on a shared host:
+   `key="hr_live_$(openssl rand -hex 4)_$(openssl rand -hex 24)"; printf '%s' "$key" | shasum -a 256`
+   (keep `$key` out of shell history and logs). Insert the hash, not the key, and hand the key to
+   the project once over a channel the project trusts:
+
+   ```sql
+   -- DANGEROUS: mutates state
+   INSERT INTO api_keys (id, project_id, name, key_prefix, key_hash) VALUES ('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', 'replacement key', 'a1b2c3d4', '0000000000000000000000000000000000000000000000000000000000000000');
+   ```
+
+   Tell the project which key was revoked and when, and that requests with it were refused from
+   that moment.
 3. Review the endpoint audit trail for endpoints the holder created or changed, and have the project
    disable or delete them.
-
-Procedure completed by R8.6 (key issuance and customer communication).
 
 ## Verification
 
@@ -57,9 +68,9 @@ Procedure completed by R8.6 (key issuance and customer communication).
 
 ## Rollback
 
-A revocation is not undone; issue a new key instead. Procedure completed by R8.6.
+A revocation is not undone; issue a new key instead (step 2).
 
 ## Escalation
 
 Every compromise is a security incident: escalate to the HookRelay maintainer and follow
-[incident-response.md](incident-response.md). The paging route is defined by R8.6.
+[incident-response.md](incident-response.md). Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

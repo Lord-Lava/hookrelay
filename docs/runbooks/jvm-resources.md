@@ -1,7 +1,7 @@
 # JVM resources
 
 First-response runbook for heap, garbage collection, thread and file-descriptor pressure of the
-backend (remediation step R6.3 stub; R8.6 completes the procedure).
+backend (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -47,7 +47,10 @@ SELECT count(*) FROM deliveries WHERE status = 'IN_PROGRESS';
 3. File descriptors near the limit: check the webhook HTTP pool and Tomcat connection counts before
    raising `ulimit`.
 
-Procedure completed by R8.6 (heap dump procedure and its handling as sensitive data).
+4. Heap dumps: take none without the maintainer's approval. A dump holds event payloads and
+   secrets in memory, so it is sensitive data: write it only to an encrypted location, never attach
+   it to a ticket, delete it after use. The class histogram
+   (`jcmd 1 GC.class_histogram | head -30`) is the safe first look.
 
 ## Verification
 
@@ -57,10 +60,9 @@ Procedure completed by R8.6 (heap dump procedure and its handling as sensitive d
 ## Rollback
 
 Restore the previous memory limit and recreate the instance with
-`docker compose up -d --no-deps backend`. Procedure completed by R8.6.
+`docker compose up -d --no-deps backend`.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when heap use grows steadily without load growth (a possible
-leak) or when instances restart for memory more than once a day. The paging route is defined by
-R8.6.
+leak) or when instances restart for memory more than once a day. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

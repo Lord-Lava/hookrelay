@@ -1,7 +1,6 @@
 # Endpoint signing-secret rotation
 
-Procedure runbook for rotating the webhook signing secret of an endpoint (remediation step R6.3
-stub; R8.6 completes the procedure). Rotating the signing encryption key that protects all secrets
+Procedure runbook for rotating the webhook signing secret of an endpoint (remediation steps R6.3 and R8.6). Rotating the signing encryption key that protects all secrets
 at rest is [signing-master-key-rotation.md](signing-master-key-rotation.md) (remediation step R8.4).
 
 ## Trigger
@@ -64,8 +63,6 @@ SELECT action, created_at FROM endpoint_audit_events WHERE project_id = '2222222
    replay keeps (docs/receiving-webhooks.md).
 4. HookRelay operators never read or copy a secret; there is no API that returns an existing one.
 
-Procedure completed by R8.6 (coordinated rotation with receivers).
-
 ## Verification
 
 - Attempts of the endpoint succeed again (`outcome="SUCCEEDED"` in `hookrelay_delivery_attempts_total`).
@@ -75,10 +72,10 @@ Procedure completed by R8.6 (coordinated rotation with receivers).
 
 ## Rollback
 
-A rotation cannot be undone; rotate again if the new secret was lost. Procedure completed by R8.6.
+A rotation cannot be undone; rotate again if the new secret was lost.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when preflight failures with `SIGNING_UNAVAILABLE` appear
 (the signing key or ciphertext cannot be read; see ADR-010), or when a leaked secret is suspected
-([incident-response.md](incident-response.md)). The paging route is defined by R8.6.
+([incident-response.md](incident-response.md)). Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

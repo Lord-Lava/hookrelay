@@ -1,7 +1,6 @@
 # Dispatcher stalled
 
-First-response runbook for due deliveries that are not dispatched (remediation step R6.3 stub;
-R8.6 completes the procedure).
+First-response runbook for due deliveries that are not dispatched (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -64,8 +63,6 @@ docker compose logs --since 30m backend | grep -E "DeliveryDispatcher|metrics-sa
    the old environment and dispatch would continue. Deliveries wait as `PENDING` or
    `RETRY_SCHEDULED`. Never change delivery rows by hand.
 
-Procedure completed by R8.6.
-
 ## Verification
 
 - `max(hookrelay_delivery_due_oldest_age_seconds)` is under 60 s and the lag alerts resolve.
@@ -75,9 +72,9 @@ Procedure completed by R8.6.
 
 Re-enable the dispatcher (`DELIVERY_DISPATCHER_ENABLED=true`; startup then requires
 `SIGNING_ENCRYPTION_KEY`) and recreate the backend: `docker compose up -d --no-deps backend`. The
-diagnosis command above prints the value the container really has. Procedure completed by R8.6.
+diagnosis command above prints the value the container really has.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when the critical lag alert fires with idle workers and a
-healthy database, or when a loop stalls again after a restart. The paging route is defined by R8.6.
+healthy database, or when a loop stalls again after a restart. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).
