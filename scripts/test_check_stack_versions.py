@@ -82,6 +82,9 @@ STACK_ROWS = {
     'Newman': '6.2.3',
     'cosign': '3.1.6',
     'Caddy': '2.11.9',
+    'Docker Engine': '29.10.1',
+    'containerd': '2.4.2',
+    'Docker Compose plugin': '5.8.1',
 }
 DIGEST = 'sha256:' + '0' * 64
 
@@ -131,6 +134,12 @@ class CheckStackVersionsTest(unittest.TestCase):
             'deploy/staging-receiver/compose.yml': f'services:\n  receiver:\n    image: python:3.13.18-alpine@{DIGEST}\n'
                                                    f'  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n',
             'deploy/egress/verify-egress.sh': f"probe_image='python:3.13.18-alpine@{DIGEST}'\n",
+            'deploy/azure/cloud-init.yaml': '      DOCKER_PACKAGES=(\n'
+                                            '          docker-ce=5:29.10.1-1~ubuntu.24.04~noble\n'
+                                            '          docker-ce-cli=5:29.10.1-1~ubuntu.24.04~noble\n'
+                                            '          containerd.io=2.4.2-4~ubuntu.24.04~noble\n'
+                                            '          docker-compose-plugin=5.8.1-1~ubuntu.24.04~noble\n'
+                                            '      )\n',
             'AGENTS.md': '# Rules\n\n## 2. Current technology baseline\n\n'
                          + table('Area', {'Java': '25 LTS (Temurin 25.0.5+8)',
                                           'CycloneDX Gradle plugin': '3.6.1',
@@ -338,6 +347,37 @@ class CheckStackVersionsTest(unittest.TestCase):
                 # Then
                 self.assertEqual(1, len(failures), failures)
                 self.assertIn(expected, failures[0])
+
+    def test_given_azure_host_docker_pin_drift_when_compared_then_fails(self):
+        cases = (
+            (('docker-ce-cli=5:29.10.1-1', 'docker-ce-cli=5:29.10.0-1'),
+             'Docker Engine: machine sources disagree'),
+            (('containerd.io=2.4.2-4', 'containerd.io=2.4.1-1'), 'containerd'),
+            (('docker-compose-plugin=5.8.1-1', 'docker-compose-plugin=5.8.0-1'),
+             'Docker Compose plugin'),
+        )
+        for replacement, expected in cases:
+            with self.subTest(expected):
+                # Given: a Docker package pin of the Azure host (remediation step R8.3a) changes
+                self.write({'deploy/azure/cloud-init.yaml': replacement})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertEqual(1, len(failures), failures)
+                self.assertIn(expected, failures[0])
+
+    def test_given_azure_host_docker_package_unpinned_when_compared_then_fails(self):
+        # Given: the engine is installed without a version
+        self.write({'deploy/azure/cloud-init.yaml': (
+            'docker-ce=5:29.10.1-1~ubuntu.24.04~noble\n', 'docker-ce\n')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(['deploy/azure/cloud-init.yaml: no Docker Engine version found'], failures)
 
     def test_given_deploy_caddy_image_without_digest_when_compared_then_fails(self):
         # Given

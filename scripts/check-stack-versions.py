@@ -56,6 +56,9 @@ LABEL_ALIASES = {
     'newman': 'Newman',
     'cosign': 'cosign',
     'caddy': 'Caddy',
+    'docker engine': 'Docker Engine',
+    'containerd': 'containerd',
+    'docker compose plugin': 'Docker Compose plugin',
 }
 SKIPPED_LABELS = {'next.js'}
 
@@ -130,6 +133,14 @@ TEXT_SOURCES = (
      r'^\s*image:\s*python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
     ('deploy/egress/verify-egress.sh', 'Python (smoke receiver)',
      r'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'),
+    # Azure host (remediation step R8.3a): the exact Docker packages that cloud-init installs from
+    # Docker's apt repository. The engine and the CLI must agree; check-azure-host.py also requires
+    # the full Debian versions in docs/stack-versions.md.
+    ('deploy/azure/cloud-init.yaml', 'Docker Engine', r'^\s*docker-ce=(?:[0-9]+:)?([0-9][0-9.]*)-'),
+    ('deploy/azure/cloud-init.yaml', 'Docker Engine', r'^\s*docker-ce-cli=(?:[0-9]+:)?([0-9][0-9.]*)-'),
+    ('deploy/azure/cloud-init.yaml', 'containerd', r'^\s*containerd\.io=(?:[0-9]+:)?([0-9][0-9.]*)-'),
+    ('deploy/azure/cloud-init.yaml', 'Docker Compose plugin',
+     r'^\s*docker-compose-plugin=(?:[0-9]+:)?([0-9][0-9.]*)-'),
 ) + tuple(
     (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
     for path in IMAGE_SOURCES

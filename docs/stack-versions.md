@@ -94,6 +94,28 @@ The other deployment images, with the versions of the baseline table above:
 - the receiver and egress-probe image, the smoke receiver's
   `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e`.
 
+## Azure host packages (remediation step R8.3a)
+
+`deploy/azure/cloud-init.yaml` installs these exact versions on the Azure staging and beta VMs
+(Ubuntu 24.04 LTS, `noble`, amd64) from Docker's apt repository `https://download.docker.com/linux/ubuntu`,
+after checking that its signing key has the fingerprint `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`
+("Docker Release (CE deb)"; the key served by Docker and by keyserver.ubuntu.com agreed on
+2026-12-04, and it signs the `noble` `InRelease`). It installs them without recommended packages
+and holds them, so neither `apt upgrade` nor unattended upgrades move them; an upgrade is a
+reviewed change of this table and of the cloud-init file together. Versions
+checked against the repository's `Packages` index on 2026-12-04: the newest of each package.
+Docker Engine 29.10.1 (2026-11-24) fixes two Engine advisories of 29.10.0 and is the version the
+R8.3 host policy was verified with.
+
+| Tool | Version | Control |
+|---|---:|---|
+| Docker Engine | 29.10.1 | `docker-ce` and `docker-ce-cli` `5:29.10.1-1~ubuntu.24.04~noble` |
+| containerd | 2.4.2 | `containerd.io` `2.4.2-4~ubuntu.24.04~noble` |
+| Docker Compose plugin | 5.8.1 | `docker-compose-plugin` `5.8.1-1~ubuntu.24.04~noble` |
+
+Ubuntu's own packages (including nftables 1.0.9, cloud-init and OpenSSH) are not pinned: they come
+from the Ubuntu archive and receive security updates through unattended upgrades.
+
 ## Release pipeline (remediation step R8.2)
 
 The release workflow (`.github/workflows/release.yml`, [release-process.md](release-process.md))
