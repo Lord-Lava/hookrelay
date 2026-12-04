@@ -54,9 +54,9 @@ esac
 # Secret files of compose.prod.yml, rendered by render-secrets.sh; each is root-owned, mode 0444,
 # inside a root-owned 0700 directory. The retired signing keys are the directory keyring_dir below.
 secret_files=(hookrelay.signing.encryption-key spring.datasource.password spring.rabbitmq.password
-	postgres-superuser-password rabbitmq-application-password.conf)
+	postgres-superuser-password rabbitmq-application-password.conf pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass)
 keyring_dir=hookrelay.signing.decryption-keys
-required_settings=(HOOKRELAY_IMAGE HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
+required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
 	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_ENVIRONMENT)
 # Rule CFG-08 of the production configuration guard refuses these passwords as well.
 forbidden_passwords='^(local_only_change_me|guest|postgres|hookrelay)$'
@@ -129,7 +129,7 @@ check_environment_file() {
 		[[ $(setting FANOUT_ACCEPT_EVENTS_FROM) =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] ||
 			fail "FANOUT_ENABLED=true requires FANOUT_ACCEPT_EVENTS_FROM, a UTC instant such as 2026-12-01T00:00:00Z"
 	fi
-	local host email image
+	local host email image postgres_image account
 	host=$(setting HOOKRELAY_PUBLIC_HOST)
 	email=$(setting ACME_EMAIL)
 	image=$(setting HOOKRELAY_IMAGE)
@@ -147,6 +147,15 @@ check_environment_file() {
 	fi
 	python3 "$repository/scripts/check-image-pins.py" --reference "$image" >/dev/null ||
 		fail "HOOKRELAY_IMAGE is not pinned by digest: $image"
+	postgres_image=$(setting HOOKRELAY_POSTGRES_IMAGE)
+	if [[ $postgres_image =~ @sha256:0{64}$ ]]; then
+		fail "HOOKRELAY_POSTGRES_IMAGE is still the placeholder digest (use the release's postgres-image-digest.txt)"
+	fi
+	python3 "$repository/scripts/check-image-pins.py" --reference "$postgres_image" >/dev/null ||
+		fail "HOOKRELAY_POSTGRES_IMAGE is not pinned by digest: $postgres_image"
+	account=$(setting HOOKRELAY_BACKUP_AZURE_ACCOUNT)
+	[[ $account =~ ^[a-z0-9]{3,24}$ ]] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is not a storage account name"
+	[ "$account" != examplebackups ] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is still the placeholder"
 }
 
 check_secrets() {

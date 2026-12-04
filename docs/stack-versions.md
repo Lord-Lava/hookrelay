@@ -16,7 +16,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Gradle | 9.9.3 | Boot 4.1.2 supports Gradle 9.x; patch release in the 9.9 line. |
 | Gradle Wrapper | 9.9.3 `-bin` | Distribution SHA-256 is pinned in `gradle-wrapper.properties`; wrapper JAR checksum is verified by the generation script. |
 | Gradle DSL | Kotlin DSL | `build.gradle.kts` and `settings.gradle.kts`. |
-| PostgreSQL | 18.7 | Latest 18.x patch at review date; Docker image `postgres:18.7-alpine`. |
+| PostgreSQL | 18.7 | Latest 18.x patch at review date; Docker image `postgres:18.7-alpine` (local development, CI); the beta host runs `postgres:18.7` (Debian) with pgBackRest 2.60.1, built from `deploy/postgres/Dockerfile` (remediation step R8.5). |
 | PostgreSQL JDBC | 42.7.14 | Latest pgJDBC at review date; version selected through Spring Boot's BOM. |
 | RabbitMQ | 4.4.1 | Stable 4.4.x RabbitMQ patch release; use the official management image for local development. |
 | Spring AMQP | 4.1.2 line | Boot-managed; do not pin separately. |

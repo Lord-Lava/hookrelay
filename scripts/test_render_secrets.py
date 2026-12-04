@@ -19,7 +19,8 @@ SCRIPT = REPOSITORY / 'deploy' / 'bin' / 'render-secrets.sh'
 COMPOSE_FILE = REPOSITORY / 'deploy' / 'compose.prod.yml'
 KEYRING = 'hookrelay.signing.decryption-keys'
 REQUIRED = ('hookrelay.signing.encryption-key', 'spring.datasource.password',
-            'spring.rabbitmq.password', 'postgres-superuser-password')
+            'spring.rabbitmq.password', 'postgres-superuser-password',
+            'pgbackrest-repo1-azure-key', 'pgbackrest-repo1-cipher-pass')
 # The names the backend binds through the prod profile's configuration tree (application-prod.yml).
 SPRING_PROPERTIES = ('hookrelay.signing.encryption-key', 'spring.datasource.password',
                      'spring.rabbitmq.password')
@@ -39,6 +40,8 @@ def store_values(**overrides):
         'spring.datasource.password': secrets.token_hex(32),
         'spring.rabbitmq.password': secrets.token_hex(32),
         'postgres-superuser-password': secrets.token_hex(32),
+        'pgbackrest-repo1-azure-key': SAS_TOKEN,
+        'pgbackrest-repo1-cipher-pass': secrets.token_urlsafe(48),
     }
     values.update(overrides)
     return {name: value for name, value in values.items() if value is not None}
@@ -146,7 +149,9 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
         properties = {name.replace('/', '.') for name in relative_files(self.target)}
         expected = set(SPRING_PROPERTIES) | {f'{KEYRING}.v1', f'{KEYRING}.v0_legacy',
                                              'postgres-superuser-password',
-                                             'rabbitmq-application-password.conf'}
+                                             'rabbitmq-application-password.conf',
+                                             'pgbackrest-repo1-azure-key',
+                                             'pgbackrest-repo1-cipher-pass'}
         self.assertEqual(expected, properties)
         # and the top level is exactly the secrets block of the beta Compose file
         self.assertEqual(compose_secret_names(), sorted(path.name for path in self.target.iterdir()))
@@ -215,6 +220,17 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
         self.assertEqual(SAS_TOKEN, (self.target / 'pgbackrest-repo1-azure-key').read_text())
         self.assertNoValuePrinted(result, values)
 
+    def test_givenStoreWithoutBackupCredentials_whenRendered_thenRefused(self):
+        # Given: compose.prod.yml mounts both files, so the store must hold them (step R8.5)
+        values = store_values(**{'pgbackrest-repo1-azure-key': None})
+
+        # When
+        result = self.render_file_provider(values)
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('pgbackrest-repo1-azure-key', result.stderr)
+
     def test_givenPreviousRender_whenRenderedAgain_thenFilesReplacedAndStaleOnesRemoved(self):
         # Given
         self.assertEqual(0, self.render_file_provider(
@@ -229,7 +245,6 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
         self.assertEqual(['v2'], sorted(path.name for path in (self.target / KEYRING).iterdir()))
         self.assertEqual(rotated['hookrelay.signing.encryption-key'],
                          (self.target / 'hookrelay.signing.encryption-key').read_text())
-        self.assertFalse((self.target / 'pgbackrest-repo1-cipher-pass').exists())
         self.assertEqual([], [path.name for path in self.target.rglob('*.render-new')])
         self.assertEqual((0o700, 0o555), (mode(self.target), mode(self.target / KEYRING)))
 

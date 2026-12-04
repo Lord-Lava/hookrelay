@@ -26,10 +26,10 @@
 #   spring.datasource.password             required  32 or more letters or digits
 #   spring.rabbitmq.password               required  32 or more letters or digits
 #   postgres-superuser-password            required  32 or more letters or digits, not the application's
-#   pgbackrest-repo1-azure-key             optional  backups (step R8.5): a service SAS of one Blob
+#   pgbackrest-repo1-azure-key             required  backups (step R8.5): a service SAS of one Blob
 #                                                    container (sr=c) with an expiry (se=) or a stored
 #                                                    access policy (si=)
-#   pgbackrest-repo1-cipher-pass           optional  backups (step R8.5): repository passphrase, 32 or
+#   pgbackrest-repo1-cipher-pass           required  backups (step R8.5): repository passphrase, 32 or
 #                                                    more of [A-Za-z0-9+/=_-]
 # The script derives rabbitmq-application-password.conf ("default_pass = <spring.rabbitmq.password>").
 # The key version is SIGNING_KEY_VERSION in deploy/.env.prod and never a file here: an imported
@@ -97,8 +97,7 @@ target=${target%/}
 [ -n "$target" ] || fail "--target must not be /"
 
 required=(hookrelay.signing.encryption-key spring.datasource.password spring.rabbitmq.password
-	postgres-superuser-password)
-optional=(pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass)
+	postgres-superuser-password pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass)
 keyring=hookrelay.signing.decryption-keys
 derived=rabbitmq-application-password.conf
 
@@ -282,7 +281,7 @@ for path in "$store/$keyring".*; do
 done
 
 # The new file set, complete, in the private directory.
-for name in "${required[@]}" "${optional[@]}"; do
+for name in "${required[@]}"; do
 	[ -f "$store/$name" ] || continue
 	cp "$store/$name" "$render/$name"
 done

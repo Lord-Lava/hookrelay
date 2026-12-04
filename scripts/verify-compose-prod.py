@@ -607,7 +607,8 @@ def compose_command(files, env_file, project=None):
 
 def resolved_config(files, env_file, secrets_dir):
     environment = dict(os.environ, HOOKRELAY_SECRETS_DIR=str(secrets_dir))
-    for variable in ('HOOKRELAY_IMAGE', 'HOOKRELAY_PUBLIC_HOST', 'ACME_EMAIL'):
+    for variable in ('HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_BACKUP_AZURE_ACCOUNT',
+                     'HOOKRELAY_PUBLIC_HOST', 'ACME_EMAIL'):
         environment.pop(variable, None)
     result = subprocess.run(compose_command(files, env_file) + ['config', '--format', 'json'],
                             check=True, text=True, capture_output=True, env=environment)
@@ -695,6 +696,9 @@ def generate_secrets(directory):
         'spring.datasource.password': secrets.token_hex(32),
         'spring.rabbitmq.password': secrets.token_hex(32),
         'postgres-superuser-password': secrets.token_hex(32),
+        # Never used for a real repository: the smoke stack starts PostgreSQL with archiving off.
+        'pgbackrest-repo1-azure-key': 'si=smoke&sv=2025-11-05&sr=c&sig=' + secrets.token_hex(16),
+        'pgbackrest-repo1-cipher-pass': secrets.token_urlsafe(48),
     }
     store = directory.with_name(directory.name + '-store')
     store.mkdir(mode=0o700)
@@ -710,8 +714,9 @@ def generate_secrets(directory):
     return values
 
 
-def smoke_env_file(path, image, secrets_dir):
-    overrides = {'HOOKRELAY_IMAGE': image, 'HOOKRELAY_PUBLIC_HOST': 'localhost',
+def smoke_env_file(path, image, secrets_dir, postgres_image):
+    overrides = {'HOOKRELAY_IMAGE': image, 'HOOKRELAY_POSTGRES_IMAGE': postgres_image,
+                 'HOOKRELAY_BACKUP_AZURE_ACCOUNT': 'smokebackups', 'HOOKRELAY_ARCHIVE': 'off', 'HOOKRELAY_PUBLIC_HOST': 'localhost',
                  'ACME_EMAIL': 'smoke@example.invalid', 'HOOKRELAY_SECRETS_DIR': str(secrets_dir),
                  'FANOUT_ENABLED': 'true', 'FANOUT_ROLLOUT_REVIEWED': 'true',
                  'FANOUT_ACCEPT_EVENTS_FROM': '2000-01-01T00:00:00Z',
@@ -774,7 +779,7 @@ class Live:
             connection.close()
 
 
-def run_live(image):
+def run_live(image, postgres_image):
     helpers = load_compose_helpers()
     report = helpers.Report(LIVE_ASSERTIONS)
     project = 'hookrelay-prod-smoke-' + secrets.token_hex(4)
@@ -786,7 +791,7 @@ def run_live(image):
         values = generate_secrets(temp / 'secrets')
         sensitive = dict(values, **{'api key': api_key})
         env_file = temp / 'env'
-        smoke_env_file(env_file, image, temp / 'secrets')
+        smoke_env_file(env_file, image, temp / 'secrets', postgres_image)
         live = Live(project, env_file)
         try:
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '300', check=False)
@@ -963,6 +968,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--live', action='store_true', help='also start the topology and assert its runtime behaviour')
     parser.add_argument('--image', default='hookrelay-review:local', help='backend image for --live')
+    parser.add_argument('--postgres-image', default='hookrelay-postgres:local', help='hookrelay-postgres image for --live')
     args = parser.parse_args(argv)
     if shutil.which('docker') is None:
         print('NOT VERIFIED: docker is required', flush=True)
@@ -970,7 +976,7 @@ def main(argv=None):
     status = run_static()
     if status or not args.live:
         return status
-    return run_live(args.image)
+    return run_live(args.image, args.postgres_image)
 
 
 if __name__ == '__main__':

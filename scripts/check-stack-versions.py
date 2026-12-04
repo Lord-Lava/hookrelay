@@ -89,8 +89,6 @@ IMAGE_SOURCES = (
     'docker-compose.yml',
     'scripts/verify-compose.py',
     'backend/src/test/java/com/hookrelay/testsupport/containers/SharedContainers.java',
-    # The beta deployment (remediation step R8.3) runs the same PostgreSQL and RabbitMQ versions.
-    'deploy/compose.prod.yml',
 )
 # (relative file, label, regex with one group). Every pattern must match at least once.
 TEXT_SOURCES = (
@@ -142,9 +140,16 @@ TEXT_SOURCES = (
     ('deploy/azure/cloud-init.yaml', 'Docker Compose plugin',
      r'^\s*docker-compose-plugin=(?:[0-9]+:)?([0-9][0-9.]*)-'),
 ) + tuple(
-    (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
+    (path, label, r'(?<![\w/.-])' + image + (r':([0-9]+\.[0-9]+)(?:-alpine)?' if image == 'postgres'
+                                              else r':([0-9]+\.[0-9][\w.-]*)'))
     for path in IMAGE_SOURCES
     for label, image in (('PostgreSQL', 'postgres'), ('RabbitMQ', 'rabbitmq'))
+) + (
+    # The beta deployment (remediation steps R8.3 and R8.5) runs the same RabbitMQ and PostgreSQL
+    # versions: the broker from compose.prod.yml, the database from the image deploy/postgres builds.
+    ('deploy/compose.prod.yml', 'RabbitMQ', r'(?<![\w/.-])rabbitmq:([0-9]+\.[0-9][\w.-]*)'),
+    # The Debian image has no -alpine suffix; compare the version only.
+    ('deploy/postgres/Dockerfile', 'PostgreSQL', r'^FROM postgres:([0-9]+\.[0-9]+)@'),
 )
 
 # (relative file, label, key path) of JSON pins, read by key rather than by line, so formatting

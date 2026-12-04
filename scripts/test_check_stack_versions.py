@@ -131,6 +131,7 @@ class CheckStackVersionsTest(unittest.TestCase):
             'deploy/compose.prod.yml': f'services:\n  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n'
                                        f'  postgres:\n    image: postgres:18.7-alpine@{DIGEST}\n'
                                        f'  rabbitmq:\n    image: rabbitmq:4.4.0-management@{DIGEST}\n',
+            'deploy/postgres/Dockerfile': f'FROM postgres:18.7@{DIGEST}\nUSER postgres\n',
             'deploy/staging-receiver/compose.yml': f'services:\n  receiver:\n    image: python:3.13.18-alpine@{DIGEST}\n'
                                                    f'  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n',
             'deploy/egress/verify-egress.sh': f"probe_image='python:3.13.18-alpine@{DIGEST}'\n",
@@ -226,7 +227,7 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(failures))
         self.assertIn('PostgreSQL: machine sources disagree', failures[0])
-        self.assertIn('scripts/verify-compose.py:2=18.6-alpine', failures[0])
+        self.assertIn('scripts/verify-compose.py:2=18.6', failures[0])
 
     def test_given_java_source_disagreement_when_compared_then_fails(self):
         # Given
@@ -329,8 +330,10 @@ class CheckStackVersionsTest(unittest.TestCase):
 
     def test_given_deploy_image_drift_when_compared_then_fails(self):
         cases = (
-            ('deploy/compose.prod.yml', ('postgres:18.7-alpine', 'postgres:18.6-alpine'),
+            ('deploy/postgres/Dockerfile', ('FROM postgres:18.7@', 'FROM postgres:18.6@'),
              'PostgreSQL: machine sources disagree'),
+            ('deploy/compose.prod.yml', ('rabbitmq:4.4.0-management@', 'rabbitmq:4.4.1-management@'),
+             'RabbitMQ: machine sources disagree'),
             ('deploy/staging-receiver/compose.yml', ('caddy:2.11.9-alpine', 'caddy:2.11.8-alpine'),
              'Caddy: machine sources disagree'),
             ('deploy/egress/verify-egress.sh', ('python:3.13.18-alpine', 'python:3.13.17-alpine'),

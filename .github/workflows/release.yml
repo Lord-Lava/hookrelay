@@ -108,6 +108,16 @@ jobs:
         env:
           HOOKRELAY_IMAGE: ${{ steps.coordinates.outputs.image }}:${{ steps.coordinates.outputs.tag }}
         run: scripts/scan-containers.sh
+      - name: Build the PostgreSQL image (pgBackRest) and run the same Trivy gate on it
+        shell: bash
+        env:
+          IMAGE: ${{ steps.coordinates.outputs.image }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+          HOOKRELAY_SCAN_REPORT_NAME: postgres
+        run: |
+          set -euo pipefail
+          docker build --progress=plain -t "$IMAGE-postgres:$TAG" deploy/postgres
+          HOOKRELAY_IMAGE="$IMAGE-postgres:$TAG" scripts/scan-containers.sh
       - name: Preserve downloaded databases even when a scan fails
         if: always() && steps.trivy-cache.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -154,6 +164,8 @@ jobs:
           cp backend/build/reports/cyclonedx/application.cdx.json "$assets/hookrelay-api-$VERSION.cdx.json"
           cp backend/build/reports/trivy-image-sbom.cdx.json "$assets/hookrelay-image-$VERSION.cdx.json"
           cp backend/build/reports/trivy-image.json "$assets/trivy-image-$VERSION.json"
+          cp backend/build/reports/trivy-postgres-sbom.cdx.json "$assets/hookrelay-postgres-image-$VERSION.cdx.json"
+          cp backend/build/reports/trivy-postgres.json "$assets/trivy-postgres-$VERSION.json"
           ls -l "$assets"
       - name: Dry run - publication skipped
         if: steps.coordinates.outputs.publish != 'true'
@@ -180,6 +192,14 @@ jobs:
           docker tag "$IMAGE:$TAG" "$IMAGE:$commit_tag"
           docker push "$IMAGE:$TAG"
           docker push "$IMAGE:$commit_tag"
+          docker tag "$IMAGE-postgres:$TAG" "$IMAGE-postgres:$commit_tag"
+          docker push "$IMAGE-postgres:$TAG"
+          docker push "$IMAGE-postgres:$commit_tag"
+          postgres_reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE-postgres:$TAG")
+          case "$postgres_reference" in "$IMAGE-postgres@sha256:"*) ;; *) echo "::error::Unexpected digest reference '$postgres_reference'."; exit 1 ;; esac
+          python3 scripts/check-image-pins.py --reference "$postgres_reference"
+          printf '%s\n' "$postgres_reference" > "$RUNNER_TEMP/release-assets/postgres-image-digest.txt"
+          echo "postgres_reference=$postgres_reference" >> "$GITHUB_OUTPUT"
           reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
           case "$reference" in "$IMAGE@sha256:"*) ;; *) echo "::error::Unexpected digest reference '$reference'."; exit 1 ;; esac
           python3 scripts/check-image-pins.py --reference "$reference"
@@ -196,11 +216,13 @@ jobs:
         shell: bash
         env:
           REFERENCE: ${{ steps.push.outputs.reference }}
+          POSTGRES_REFERENCE: ${{ steps.push.outputs.postgres_reference }}
           VERSION: ${{ steps.coordinates.outputs.version }}
         run: |
           set -euo pipefail
           sbom="$RUNNER_TEMP/release-assets/hookrelay-api-$VERSION.cdx.json"
           cosign sign --yes "$REFERENCE"
+          cosign sign --yes "$POSTGRES_REFERENCE"
           cosign attest --yes --type cyclonedx --predicate "$sbom" "$REFERENCE"
           # Prove that what an operator will verify at deploy time verifies now.
           identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
@@ -208,6 +230,7 @@ jobs:
           cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$REFERENCE" > /dev/null
           cosign verify-attestation --type cyclonedx --certificate-identity "$identity" \
             --certificate-oidc-issuer "$issuer" "$REFERENCE" > /dev/null
+          cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$POSTGRES_REFERENCE" > /dev/null
       - name: Create the GitHub Release with the digest, SBOMs and scan report
         if: steps.coordinates.outputs.publish == 'true'
         shell: bash

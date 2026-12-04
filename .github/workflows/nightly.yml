@@ -1,6 +1,6 @@
 name: Nightly
-# Scheduled and manually dispatched jobs only; never on push or pull_request. Remediation step R8.5
-# adds its backup-restore drill here (ruling X-16 placed the benchmark job in this file).
+# Scheduled and manually dispatched jobs only; never on push or pull_request. Jobs: bench (R5.4) and
+# restore-drill (R8.5, ruling X-16 placed the benchmark job in this file; R8.7 adds its jobs here).
 on:
   schedule:
     - cron: '41 2 * * *'
@@ -56,4 +56,41 @@ jobs:
             backend/build/reports/bench/
             backend/build/reports/bench-summary/
             backend/build/test-results/bench/
+          retention-days: 90
+  restore-drill:
+    # Backup and restore drill of remediation step R8.5 (docs/operations/backup-restore.md): the
+    # custom PostgreSQL image with a posix pgBackRest repository, RabbitMQ and the backend in a
+    # disposable Compose project; a dump drill with application readiness and a point-in-time drill,
+    # each ending in a drill-report.json (counts only). A failing drill means restores cannot be
+    # trusted and blocks the beta host until explained.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the application image
+        run: docker build --progress=plain -t hookrelay-review:local backend
+      - name: Build the PostgreSQL image
+        run: docker build --progress=plain -t hookrelay-postgres:local deploy/postgres
+      - name: Unit-test the drill's comparison and encryption rules
+        run: python3 -m unittest scripts/test_compare_manifest.py scripts/test_pg_dump_script.py
+      - name: Run the restore drills (dump with application readiness, point in time)
+        run: |
+          scripts/backup/drill-ci.sh --app-image hookrelay-review:local --postgres-image hookrelay-postgres:local \
+            --report-dir "$RUNNER_TEMP/drill-reports"
+      - name: Summarise the drill reports
+        if: always()
+        shell: bash
+        run: |
+          for report in "$RUNNER_TEMP"/drill-reports/drill-report-*.json; do
+            [ -f "$report" ] || continue
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s: %s, rto_seconds=%s, flyway=%s, events=%s" % (d["mode"], d["status"], d["rto_seconds"], d["flyway_version"], d["counts"].get("events")))' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Upload the drill reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restore-drill-reports
+          path: ${{ runner.temp }}/drill-reports/
           retention-days: 90

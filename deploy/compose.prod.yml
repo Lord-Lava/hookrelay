@@ -107,7 +107,8 @@ services:
       FANOUT_ROLLOUT_REVIEWED: ${FANOUT_ROLLOUT_REVIEWED:-false}
       FANOUT_ACCEPT_EVENTS_FROM: ${FANOUT_ACCEPT_EVENTS_FROM:-}
       DELIVERY_DISPATCHER_ENABLED: ${DELIVERY_DISPATCHER_ENABLED:?set true or false}
-      # Deletes data past its approved ages; false until backups exist (step R8.5).
+      # Deletes data past its approved ages; keep false until the first backup and the first drill
+      # (docs/operations/backup-restore.md) have succeeded.
       RETENTION_ENABLED: ${RETENTION_ENABLED:?set true or false}
       HOOKRELAY_ENVIRONMENT: ${HOOKRELAY_ENVIRONMENT:?set the deployment name, for example beta}
       HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID: ${HOOKRELAY_INSTANCE_ID:-beta-1}
@@ -144,14 +145,20 @@ services:
         gw_priority: 1
 
   postgres:
-    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    # The release's hookrelay-postgres image by digest (deploy/postgres/Dockerfile, step R8.5): the
+    # Debian (glibc) PostgreSQL with pgBackRest. Never start it on a data directory made by the
+    # previous Alpine (musl) image: collation order differs (docs/operations/backup-restore.md).
+    image: ${HOOKRELAY_POSTGRES_IMAGE:?set the release digest of the hookrelay-postgres image}
     restart: unless-stopped
-    # Started as the image's postgres user, so the entrypoint needs no capability (it changes no
-    # ownership and switches no user). The volume's mount point is world-writable in the image.
-    user: "70:70"
+    # Started as the image's postgres user (uid 999), so the entrypoint needs no capability (it
+    # changes no ownership and switches no user). The volume's mount point is world-writable in the image.
+    user: "999:999"
     read_only: true
     tmpfs:
       - /run/postgresql:rw,nosuid,nodev,noexec,size=1m
+      # pgBackRest's configuration (it holds the repository credentials), log, lock and spool files,
+      # rendered at every start from the secret files below.
+      - /run/pgbackrest:rw,nosuid,nodev,noexec,size=16m,uid=999,gid=999,mode=0700
       - /tmp:rw,nosuid,nodev,noexec,size=64m
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -163,6 +170,11 @@ services:
       # The application's non-superuser role, created by postgres/initdb/10-application-role.sh.
       HOOKRELAY_DB_APP_ROLE: hookrelay
       HOOKRELAY_DB_APP_PASSWORD_FILE: /run/secrets/spring.datasource.password
+      # WAL archiving and base backups to the Azure Blob container (docs/operations/backup-restore.md).
+      # With archiving on the container refuses to start without the repository secrets.
+      HOOKRELAY_PGBACKREST_REPO_TYPE: azure
+      HOOKRELAY_PGBACKREST_AZURE_ACCOUNT: ${HOOKRELAY_BACKUP_AZURE_ACCOUNT:?set the storage account of the backup container}
+      HOOKRELAY_ARCHIVE: ${HOOKRELAY_ARCHIVE:-on}
     # Statement logging without bound parameter values (AGENTS.md section 7.5): slow statements
     # (1 s) and lock waits are logged, payload and ciphertext parameters never are.
     command:
@@ -179,6 +191,8 @@ services:
     secrets:
       - postgres-superuser-password
       - spring.datasource.password
+      - pgbackrest-repo1-azure-key
+      - pgbackrest-repo1-cipher-pass
     volumes:
       # The data directory contract of docker-compose.yml (PGDATA /var/lib/postgresql/18/docker);
       # step R8.5 keeps this service name and volume path.
@@ -296,6 +310,11 @@ secrets:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/postgres-superuser-password
   rabbitmq-application-password.conf:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/rabbitmq-application-password.conf
+  # Backups (step R8.5): the service SAS of the backup container and the repository passphrase.
+  pgbackrest-repo1-azure-key:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/pgbackrest-repo1-azure-key
+  pgbackrest-repo1-cipher-pass:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/pgbackrest-repo1-cipher-pass
 
 volumes:
   postgres_data:
