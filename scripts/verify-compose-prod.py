@@ -734,9 +734,9 @@ class Live:
         self.port = None
         self.cafile = None
 
-    def compose(self, *arguments, check=True, input=None):
+    def compose(self, *arguments, check=True, input=None, timeout=None):
         return subprocess.run(self.command + list(arguments), check=check, text=True,
-                              capture_output=True, input=input)
+                              capture_output=True, input=input, timeout=timeout)
 
     def container(self, service):
         return self.compose('ps', '-a', '-q', service).stdout.strip()
@@ -745,22 +745,22 @@ class Live:
         return json.loads(subprocess.run(['docker', 'inspect', self.container(service)], check=True,
                                          text=True, capture_output=True).stdout)[0]
 
-    def exec(self, service, *arguments, check=False, input=None):
-        return self.compose('exec', '-T', service, *arguments, check=check, input=input)
+    def exec(self, service, *arguments, check=False, input=None, timeout=None):
+        return self.compose('exec', '-T', service, *arguments, check=check, input=input, timeout=timeout)
 
-    def psql(self, sql, user='postgres'):
+    def psql(self, sql, user='postgres', timeout=None):
         result = self.exec('postgres', 'psql', '-U', user, '-d', 'hookrelay', '-At', '-v',
-                           'ON_ERROR_STOP=1', input=sql)
+                           'ON_ERROR_STOP=1', input=sql, timeout=timeout)
         if result.returncode != 0:
             raise RuntimeError(f'psql failed: {result.stderr.strip()[:300]}')
         return result.stdout.strip()
 
-    def https(self, method, path, headers=None, body=None):
+    def https(self, method, path, headers=None, body=None, timeout=10):
         """A TLS request through Caddy that verifies its certificate for localhost against the
         internal CA's root; returns (status, headers, body)."""
         context = ssl.create_default_context(cafile=str(self.cafile))
-        raw = socket.create_connection(('127.0.0.1', self.port), timeout=10)
-        connection = http.client.HTTPSConnection('localhost', self.port, context=context, timeout=10)
+        raw = socket.create_connection(('127.0.0.1', self.port), timeout=timeout)
+        connection = http.client.HTTPSConnection('localhost', self.port, context=context, timeout=timeout)
         connection.sock = context.wrap_socket(raw, server_hostname='localhost')
         try:
             data = None if body is None else json.dumps(body).encode()
@@ -810,17 +810,22 @@ def run_live(image):
             live.port = int(caddy_bindings[0][2])
 
             live.cafile = temp / 'caddy-root.crt'
-            def root_certificate():
-                result = live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt')
+            # helpers.poll_until passes each probe the remaining budget, which bounds its calls.
+            def root_certificate(remaining):
+                try:
+                    result = live.exec('caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt',
+                                       timeout=helpers.call_timeout(remaining))
+                except subprocess.TimeoutExpired:
+                    return None
                 return result.stdout if result.returncode == 0 and 'BEGIN CERTIFICATE' in result.stdout else None
             certificate = helpers.poll_until(root_certificate, 30, interval=0.5)
             if not certificate:
                 raise RuntimeError('Caddy internal CA root not available')
             live.cafile.write_text(certificate)
 
-            def edge_ready():
+            def edge_ready(remaining):
                 try:
-                    return live.https('GET', '/v1/endpoints')[0] == 401
+                    return live.https('GET', '/v1/endpoints', timeout=helpers.call_timeout(remaining))[0] == 401
                 except (OSError, ssl.SSLError, http.client.HTTPException):
                     return False
             if not helpers.poll_until(edge_ready, 120, interval=0.5):
@@ -903,10 +908,13 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
             status, _, accepted = live.https('POST', '/v1/events', authenticated,
                                              {'eventType': 'smoke.prod', 'data': {'synthetic': True}})
             event_id = str(uuid.UUID(json.loads(accepted)['eventId'])) if status == 202 else None
-            def fanned_out():
-                return event_id and live.psql(
-                    f"SELECT count(*) FROM event_fanouts WHERE project_id = '{SMOKE_PROJECT_ID}' "
-                    f"AND event_id = '{event_id}';") == '1'
+            def fanned_out(remaining):
+                try:
+                    return event_id and live.psql(
+                        f"SELECT count(*) FROM event_fanouts WHERE project_id = '{SMOKE_PROJECT_ID}' "
+                        f"AND event_id = '{event_id}';", timeout=helpers.call_timeout(remaining)) == '1'
+                except subprocess.TimeoutExpired:
+                    return False
             fanout = helpers.poll_until(fanned_out, 60, interval=0.5)
             unknown = f'/v1/endpoints/{uuid.uuid4()}'
             status_404, _, problem = live.https('GET', unknown, dict(authenticated, **{

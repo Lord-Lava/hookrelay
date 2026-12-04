@@ -4,6 +4,7 @@ The policy checks run against fixtures shaped like `docker compose config --form
 deploy/compose.prod.yml, plus Caddyfile and nftables texts; no Docker is needed. The live mode is
 exercised against real containers by `verify-compose-prod.py --live` in CI.
 """
+import ast
 import copy
 import importlib.util
 import tempfile
@@ -846,6 +847,34 @@ class LiveHelpersTest(unittest.TestCase):
 
         # Then
         self.assertEqual([('api key', 'caddy logs')], leaks)
+
+
+
+class LiveProbeContractTest(unittest.TestCase):
+    """verify-compose.py's poll_until calls probe(remaining) (CodeRabbit PR #35 M16). The live
+    check's probes are nested in run_live and only run against a live stack, so this test checks
+    their signatures in the source: a zero-argument probe failed the first CI run of the live
+    check with TypeError."""
+
+    # ==================== POLLING CONTRACT ====================
+
+    def test_givenLiveCheckSource_whenProbesPassedToPollUntil_thenEachTakesTheRemainingBudget(self):
+        # Given
+        tree = ast.parse(Path(spec.origin).read_text(encoding='utf-8'))
+        functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+        # When
+        probes = [call.args[0].id for call in ast.walk(tree)
+                  if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                  and call.func.attr == 'poll_until' and call.args and isinstance(call.args[0], ast.Name)]
+
+        # Then
+        self.assertTrue(probes)
+        for name in probes:
+            with self.subTest(probe=name):
+                arguments = functions[name].args
+                self.assertEqual(1, len(arguments.args) + len(arguments.posonlyargs),
+                                 f'{name} must take exactly one positional argument (remaining)')
 
 
 if __name__ == '__main__':
