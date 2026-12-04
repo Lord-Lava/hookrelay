@@ -189,7 +189,15 @@ jobs:
           HOOKRELAY_IMAGE: hookrelay-postgres:local
           HOOKRELAY_SCAN_REPORT_NAME: postgres
           HOOKRELAY_TRIVY_IGNORE_FILE: deploy/postgres/trivyignore.yaml
-        run: scripts/scan-containers.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          postgres_id=$(docker image inspect --format '{{.Id}}' "$HOOKRELAY_IMAGE")
+          [[ "$postgres_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p backend/build/reports
+          printf '%s\n' "$postgres_id" > backend/build/reports/postgres-scan-image-id.txt
+          scripts/scan-containers.sh
+          test "$(docker image inspect --format '{{.Id}}' "$HOOKRELAY_IMAGE")" = "$postgres_id"
       - name: Scan the third-party images of the beta deployment
         # Caddy, PostgreSQL, RabbitMQ and the staging receiver's Python image, pinned by digest under
         # deploy/ (remediation step R8.3; docs/release-process.md, "Scan scope"); same threshold, with

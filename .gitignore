@@ -19,6 +19,7 @@ __pycache__/
 
 # Beta deployment host state (remediation step R8.3, deploy/README.md): never committed
 deploy/.env.prod
+deploy/postgres-image-digest.txt
 deploy/.last-good
 deploy/.last-good.previous
 deploy/staging-receiver/.env

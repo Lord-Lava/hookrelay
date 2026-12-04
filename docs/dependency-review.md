@@ -324,6 +324,13 @@ scans only literal pinned `image:` lines, so nothing matched the entries any mor
 
 ### hookrelay-postgres (Debian PostgreSQL 18.7 with pgBackRest; remediation step R8.5)
 
+Verify and Release record the Docker image ID that passes the Trivy gate
+in `postgres-scan-image-id.txt` alongside the scan reports. Release also checks that the published
+registry digest resolves to that same image before publishing `postgres-image-digest.txt`.
+Before pulling or starting containers, `deploy.sh` requires `HOOKRELAY_POSTGRES_IMAGE` to be
+digest-pinned and match that release asset installed on the host; see
+[the deployment procedure](../deploy/README.md#provisioning-order).
+
 - First CI scan (run 47349090431, Trivy 0.76.2): 131 HIGH and CRITICAL findings, all in packages of
   the official `postgres:18.7` (Debian 13) base, none in pgBackRest or HookRelay's files.
 - Fixed by upgrade (65): Kerberos (`libkrb5-3`, `libgssapi-krb5-2`, `libk5crypto3`,

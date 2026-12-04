@@ -313,6 +313,9 @@ class CheckAzureHostTest(unittest.TestCase):
              "--name deny-all-inbound --priority 4096 --direction Inbound --access Deny --protocol '*' \\\n"
              "  --source-address-prefixes '*' --source-port-ranges '*' \\\n"
              "  --destination-address-prefixes 10.42.0.4/32 --destination-port-ranges '*'"),
+            ('narrowed deny source port',
+             "--source-address-prefixes '*' --source-port-ranges '*'",
+             "--source-address-prefixes '*' --source-port-ranges 12345"),
             ('deny-all first', '--name deny-all-inbound --priority 4096', '--name deny-all-inbound --priority 90'),
             ('open-port', 'az group create --name <resource-group>',
              'az vm open-port --resource-group <resource-group> --name <vm-name> --port 8443\naz group create --name <resource-group>'),

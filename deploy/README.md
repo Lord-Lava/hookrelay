@@ -191,13 +191,18 @@ verify the firewall, backups.
    or `deploy.sh --recreate-postgres` (PostgreSQL backup secrets — a container reads its secret files
    when it starts). Keep the files out of backups that outlive the signing-key escrow (ADR-010).
 4. **Environment.** `install -m 0600 /opt/hookrelay/deploy/.env.prod.example /opt/hookrelay/deploy/.env.prod`,
-   then set every value: the release digest from `image-digest.txt`, the public host name, the ACME
+   then set every value: `HOOKRELAY_IMAGE` from the release's `image-digest.txt`,
+   `HOOKRELAY_POSTGRES_IMAGE` from its `postgres-image-digest.txt`, the public host name, the ACME
    contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and
-   `RETENTION_ENABLED=false` until backups exist. Keep the file's format: comments and plain
-   `KEY=VALUE` lines only (see Operating).
+   `RETENTION_ENABLED=false` until backups exist. Download `postgres-image-digest.txt` from the
+   GitHub Release for the database image and install the asset on the host:
+   `sudo install -o root -g root -m 0644 postgres-image-digest.txt /opt/hookrelay/deploy/postgres-image-digest.txt`.
+   Keep the reference in `.env.prod` and this file in sync when changing the PostgreSQL image.
+   Keep the environment file's format: comments and plain `KEY=VALUE` lines only (see Operating).
 5. **Deploy.** `/opt/hookrelay/deploy/bin/deploy.sh` checks the environment file, the secrets (modes,
    key length, password strength, the broker file matching its password, the key ring) and the firewall, refuses
-   placeholders and unpinned images, verifies the signature when `HOOKRELAY_REQUIRE_SIGNATURE=true`,
+   placeholders and unpinned images, refuses a PostgreSQL reference that differs from the installed
+   `postgres-image-digest.txt`, verifies the signature when `HOOKRELAY_REQUIRE_SIGNATURE=true`,
    pulls by digest, starts with `up --wait`, imports the broker policies
    (`rabbitmqctl import_definitions`), checks `https://<host>/v1/endpoints` for 401 with HSTS under
    the publicly trusted certificate and `/actuator/health` for 404, and records the release in
@@ -228,7 +233,8 @@ verify the firewall, backups.
   in `from_data` or `from_edge` for its scrape of 9090 and 15692.
 - Rollback (never move a tag; schema compatibility rules:
   `docs/runbooks/deploy-rollback-rollforward.md`). `deploy.sh` records a release only when it
-  succeeds, and prints the exact command in both cases:
+  successfully deploys a backend image. `--recreate-postgres` preserves both backend release
+  records. For a backend deployment, the script prints the recovery command:
   - **A deployment failed** (health check, broker policies or smoke): nothing was recorded, so
     `deploy/.last-good` still names the release that was running before it; redeploy that one:
     `HOOKRELAY_IMAGE=$(cat deploy/.last-good) deploy/bin/deploy.sh`.

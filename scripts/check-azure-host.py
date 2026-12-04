@@ -727,7 +727,7 @@ def check_readme(text, commands, heredocs, errors):
         violation(1, 'nsg-rules', f'missing inbound allow {absent}')
     deny_all = [(command, options) for command, options in denies
                 if all(options[option] == ['*'] for option in ('--protocol', '--source-address-prefixes',
-                                                                '--destination-address-prefixes',
+                                                                '--destination-address-prefixes', '--source-port-ranges',
                                                                 '--destination-port-ranges'))]
     if not deny_all:
         violation(1, 'nsg-rules', 'missing the inbound deny-all rule')

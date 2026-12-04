@@ -9,8 +9,8 @@
 #                                        changed only backend secret files, which a container reads when it
 #                                        starts (docs/secrets.md, step R8.4)
 #   sudo deploy/bin/deploy.sh --recreate-postgres
-#                                        as the first form, but recreate the postgres container even if
-#                                        Compose sees no change: after deploy/bin/render-secrets.sh
+#                                        recreate only postgres and leave the backend release records
+#                                        unchanged: after deploy/bin/render-secrets.sh
 #                                        changed backup credentials (pgbackrest-repo1-azure-key or
 #                                        pgbackrest-repo1-cipher-pass), which the container renders at
 #                                        start into /run/pgbackrest/pgbackrest.conf (docs/secrets.md, R8.5)
@@ -50,6 +50,7 @@ deploy_dir=$(cd "$(dirname "$0")/.." && pwd)
 repository=$(dirname "$deploy_dir")
 env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 compose_file=$deploy_dir/compose.prod.yml
+postgres_digest_file=$deploy_dir/postgres-image-digest.txt
 last_good=$deploy_dir/.last-good
 check_only=false
 recreate_backend=false
@@ -166,6 +167,14 @@ check_environment_file() {
 	fi
 	python3 "$repository/scripts/check-image-pins.py" --reference "$postgres_image" >/dev/null ||
 		fail "HOOKRELAY_POSTGRES_IMAGE is not pinned by digest: $postgres_image"
+	[ -f "$postgres_digest_file" ] && [ ! -L "$postgres_digest_file" ] ||
+		fail "$postgres_digest_file is missing or not a regular file (install the release asset)"
+	[ "$(owner_of "$postgres_digest_file")" = 0 ] ||
+		fail "$postgres_digest_file must be owned by root"
+	[ $((8#$(mode_of "$postgres_digest_file") & 8#022)) -eq 0 ] ||
+		fail "$postgres_digest_file must not be writable by group or others"
+	[ "$postgres_image" = "$(cat "$postgres_digest_file")" ] ||
+		fail "HOOKRELAY_POSTGRES_IMAGE does not match the scanned release reference in $postgres_digest_file"
 	account=$(setting HOOKRELAY_BACKUP_AZURE_ACCOUNT)
 	[[ $account =~ ^[a-z0-9]{3,24}$ ]] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is not a storage account name"
 	[ "$account" != examplebackups ] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is still the placeholder"
@@ -351,8 +360,10 @@ if [ "${HOOKRELAY_REQUIRE_SIGNATURE:-false}" = true ]; then
 	verify_signature
 fi
 compose pull --quiet
-trap rollback_hint EXIT
-release_started=true
+if ! $recreate_postgres; then
+	trap rollback_hint EXIT
+	release_started=true
+fi
 if $recreate_backend; then
 	# Compose sees no configuration change when only the content of a secret file changed.
 	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate backend ||
@@ -376,6 +387,10 @@ done
 note "broker policies hookrelay-events and hookrelay-dlq applied"
 
 smoke
+if $recreate_postgres; then
+	note "recreated postgres; backend release records unchanged"
+	exit 0
+fi
 
 running=$(docker inspect --format '{{.Image}}' "$(compose ps --quiet backend)")
 previous=$(cat "$last_good" 2>/dev/null || true)

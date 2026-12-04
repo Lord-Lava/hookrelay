@@ -52,7 +52,10 @@ requests for CodeQL). Every action is pinned by commit SHA with a version commen
 | Signature | GHCR, Rekor transparency log | keyless cosign signature of the digest; the certificate names this repository's `release.yml` at the tag |
 
 The workflow also uploads the assets and `backend/build/reports/` as the run artifact
-`release-assets-and-reports` (30 days), including for dry runs.
+`release-assets-and-reports` (30 days), including for dry runs. Verify and Release include
+`postgres-scan-image-id.txt` next to the PostgreSQL scan reports. Release confirms that the
+registry digest resolves to the scanned image ID before making `postgres-image-digest.txt`
+available for deployment.
 
 ## Cutting a release (operator)
 
@@ -123,8 +126,12 @@ HOOKRELAY_IMAGE=ghcr.io/lord-lava/hookrelay@sha256:<digest>
 python3 scripts/check-image-pins.py --reference "$HOOKRELAY_IMAGE"
 ```
 
-`deploy/compose.prod.yml` (remediation step R8.3) reads it as `image: ${HOOKRELAY_IMAGE:?...}`,
-a required variable without a default, which `scripts/check-image-pins.py` accepts; every other
+For PostgreSQL, set `HOOKRELAY_POSTGRES_IMAGE` from `postgres-image-digest.txt` and install that
+asset on the host as described in [the deployment procedure](../deploy/README.md#provisioning-order).
+`deploy.sh` rejects a missing asset or a different PostgreSQL image reference before pulling images.
+
+`deploy/compose.prod.yml` (remediation step R8.3) reads the backend reference as `image: ${HOOKRELAY_IMAGE:?...}`,
+a required variable without a default, like `HOOKRELAY_POSTGRES_IMAGE`. Every third-party
 `image:` under `deploy/` must be a literal `<name>:<tag>@sha256:<digest>`. Before a deployment that
 requires signatures, verify the signature and the SBOM attestation:
 

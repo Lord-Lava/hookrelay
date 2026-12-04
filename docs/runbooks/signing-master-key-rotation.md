@@ -202,9 +202,11 @@ Each backend recreation took 3 to 7 s until the API answered again.
   Then run the first Diagnosis query again while the backend is stopped.
   - If no `v2` row exists: restore the previous store revision, set `SIGNING_KEY_VERSION=v1`, render
     and run `deploy/bin/deploy.sh` (which starts the backend with `v1`).
-  - If any `v2` row exists: keep the new key as `hookrelay.signing.decryption-keys.v2` while `v1` is
-    current again, set `SIGNING_KEY_VERSION=v1`, render and run `deploy/bin/deploy.sh` (a key that
-    encrypted a row stays in the key ring until the job has migrated that row).
+  - If any `v2` row exists: in the store, save the current `hookrelay.signing.encryption-key`
+    under `hookrelay.signing.decryption-keys.v2`. Restore `hookrelay.signing.encryption-key` from
+    the current value of `hookrelay.signing.decryption-keys.v1`, then remove that `v1` decryption
+    entry. Set `SIGNING_KEY_VERSION=v1`, render and run `deploy/bin/deploy.sh`. Keep the `v2`
+    decryption entry until the job has migrated the rows encrypted with that key.
 - The re-encryption job is not undone and needs no undo: its rows stay readable with the new key,
   and the plaintext secrets did not change.
 
