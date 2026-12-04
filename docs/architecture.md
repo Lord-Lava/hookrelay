@@ -3331,6 +3331,75 @@ environment refused each of them on its own). The deploy-image scans (Trivy 0.76
 pass with the proposed exceptions. Not yet run: `verify-egress.sh` on the beta host and the staging
 receiver with public DNS (both mandatory before the first beta deployment and in R9.2).
 
+**Amendment (remediation step R8.3a, 2026-12-04): the host on Azure, set up without an
+infrastructure-as-code tool.** Maintainer decisions of 2026-12-03; procedure in
+[`deploy/azure/README.md`](../deploy/azure/README.md).
+
+- *Provider and shape.* Microsoft Azure, an Azure for Students subscription. One Ubuntu 24.04 LTS VM
+  per environment, each in its own resource group: `staging` for the R9.2 game day (ruling X-20: a
+  separate staging VM) and `beta`, plus a small VM for the staging webhook receiver. Decision D-13 is
+  unchanged: the hardened Compose unit of `deploy/` with Caddy TLS and the host nftables policy;
+  PostgreSQL and RabbitMQ run as its containers, with their volumes on a managed data disk.
+  Kubernetes, Helm, managed databases and brokers, and KMS stay deferred (ADR-025).
+- *No infrastructure-as-code tool.* No Terraform, OpenTofu, Bicep or ARM template: an ordered
+  checklist whose every portal step has the equivalent Azure CLI command and a check, and one
+  cloud-init file (`deploy/azure/cloud-init.yaml`). For about a dozen resources per environment,
+  created rarely by one operator, a reviewed checklist is shorter than a tool with state and provider
+  versions, and admits no new dependency. Accepted cost: environments are only as alike as the steps
+  were followed. Revisit when a second operator or more than two environments must stay identical,
+  when hosts are recreated often, or at paid production; choose the tool then after a licence
+  review (OpenTofu MPL-2.0, Terraform BSL 1.1, Bicep Azure-only).
+- *Network boundary.* The network security group allows inbound exactly 22/tcp from the
+  operator's `/32`, 80/tcp (ACME HTTP-01, redirect), 443/tcp and 443/udp (HTTP/3, which Caddy
+  publishes) from the Internet, and ends with an explicit deny-all that also overrides Azure's
+  `AllowVnetInBound`. 8080, 9090, 5432, 5672 and 15672 are never opened (ADR-022). Outbound stays at
+  Azure's defaults: egress is enforced per container network by the host policy, which an NSG
+  cannot do (it sees only the VM's address), and Azure does not apply NSG rules to the platform
+  addresses 168.63.129.16 and 169.254.169.254, which the host policy denies to containers.
+  `scripts/check-azure-host.py` proves the rule set and the absence of private ports in CI.
+- *Address and name.* A static Standard public IPv4 address with an Azure DNS label,
+  `<label>.<region>.cloudapp.azure.com`, is Caddy's site address, with a Let's Encrypt certificate
+  and no purchased domain. `cloudapp.azure.com` is not on the Public Suffix List, so a first
+  certificate shares Let's Encrypt's per-domain limit with every Azure customer (renewals are
+  exempt; Caddy falls back to ZeroSSL).
+- *Host.* Trusted Launch, SSH keys only (`ssh_pwauth: false`, an sshd drop-in with password,
+  keyboard-interactive and root login off), one operator user `deploy` in the `docker` group (root
+  equivalent, documented), package upgrade at first boot and unattended security upgrades
+  afterwards. The data disk at LUN 0 is formatted only when it carries no signature at all, mounted
+  by UUID with `nofail`, and holds Docker's data root, so `deploy/compose.prod.yml` is unchanged;
+  a systemd drop-in makes Docker refuse to start without it. Docker Engine, CLI, containerd and the
+  Compose plugin come from Docker's apt repository at exact versions (`docs/stack-versions.md`),
+  after a check of the signing key's fingerprint, and are held. Ubuntu's `nftables.service` is
+  masked (its `flush ruleset` would remove the HookRelay table). The host firewall itself is
+  installed from the release checkout by `deploy/README.md`'s provisioning order, never copied into
+  cloud-init.
+- *Costs.* A daily auto-shutdown per VM, one monthly budget with mail alerts at 20, 50 and 100
+  percent; deallocate between uses. Quotas, regions and credit are read from the subscription,
+  never assumed.
+- *Off-host backups (for R8.5).* A StorageV2 account (HTTPS only, TLS 1.2, no anonymous access,
+  firewall: the VM's subnet through a service endpoint and the operator's address, soft delete 7
+  days) with one private container. The credential R8.4 renders is a container SAS bound to a
+  stored access policy: read, write, delete and list, at most 90 days, revocable by deleting the
+  policy, rotated before expiry. Account keys stay enabled because they sign that SAS; a managed
+  identity (`repo1-azure-key-type=auto`) would need the metadata service, which the host policy
+  denies to containers, and is left to R8.5.
+
+Deviations from the step specification, for sign-off: (1) the default size is `Standard_B2s_v2`
+(and `Standard_B4s_v2` for measurement windows), because Microsoft lists the specified
+`Standard_B2ms`/`Standard_B4ms` family as End of Life with an announced retirement; the v1 sizes
+remain the documented fallback. (2) 443/udp is open besides 443/tcp, as `deploy/compose.prod.yml`
+publishes it. (3) cloud-init installs nftables but does not enable the HookRelay unit, which needs the
+release checkout and the operator's addresses; the hand-off step enables it from the checkout.
+
+Evidence (2026-12-04, local; no Azure resource was created): `scripts/check-azure-host.py` and its
+unit tests; `cloud-init schema` (cloud-init 26.2 of noble-updates) valid, PyYAML's parse equal to
+the checker's, `bash -n` and ShellCheck clean; the data-disk logic against loop devices (an empty
+disk formatted, an ext4 disk kept byte for byte, partition tables and other signatures refused);
+the pinned packages installed for linux/amd64 from a hash-checked copy of Docker's signed
+repository, held, a tampered `InRelease` rejected; named volumes under the moved data root with
+Docker Engine 29.10.1. The live checks of `deploy/azure/README.md` need the maintainer's
+subscription.
+
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
 **Status.** Decided (plan D-13); implementation pending step R8.4. Number pre-assigned by ruling
