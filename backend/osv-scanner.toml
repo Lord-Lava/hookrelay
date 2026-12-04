@@ -1,0 +1,27 @@
+# OSV-Scanner exceptions for backend/gradle.lockfile (remediation step R8.7, AGENTS.md 4.5).
+# The key-less gate in .github/workflows/verify.yml (job osv-lockfile) fails on any known
+# vulnerability; every exception below names the advisory, component and version, the reason it is
+# not exploitable here, the compensating control, the owner, and an expiry that
+# scripts/check-suppression-expiry.py (nightly) enforces. Remove an entry as soon as the component
+# is upgraded. No wildcard or ecosystem-wide ignores.
+#
+# Component for all three: com.rabbitmq:amqp-client 5.34.0 (explicit security override, see
+# docs/dependency-review.md "Security triage - 2026-11-20"). All three are MODERATE and fixed in
+# 5.35.0 (GHSA-h6w7-qmcm-q6xr), 5.36.0 (GHSA-7822-rcf6-97fx) and 5.36.1 (GHSA-cqgh-8p3p-mx4m).
+# Found 2026-12-04 by the first OSV run; the upgrade is a maintainer decision (AGENTS.md 2.2).
+# Owner: platform engineering.
+
+[[IgnoredVulns]]
+id = "GHSA-7822-rcf6-97fx"
+ignoreUntil = 2027-01-31
+reason = "CVE-2026-106122: malformed UTF-8 in shortstr properties disables RPC consumers. HookRelay uses no RabbitMQ RPC client or server (grep of backend/src, 2026-12-04); publishers and consumers use plain AMQP queues. Compensating control: the broker is on a private network. Review by 2027-01-31 or upgrade amqp-client to 5.36.1."
+
+[[IgnoredVulns]]
+id = "GHSA-cqgh-8p3p-mx4m"
+ignoreUntil = 2027-01-31
+reason = "CVE-2026-106121: the default JSON-RPC mapper's JSONReader does not terminate on truncated input. HookRelay does not use the amqp-client JSON-RPC mapper (grep of backend/src, 2026-12-04); message bodies are parsed by Jackson 3. Review by 2027-01-31 or upgrade amqp-client to 5.36.1."
+
+[[IgnoredVulns]]
+id = "GHSA-h6w7-qmcm-q6xr"
+ignoreUntil = 2027-01-31
+reason = "CVE-2026-106123: ConnectionFactoryConfigurator.load() leaks broker credentials in an exception message. HookRelay never calls it (grep of backend/src, 2026-12-04); Spring Boot builds the connection factory from spring.rabbitmq.* properties and the credentials come from the secret store. Compensating control: logs redact credentials (AGENTS.md 7.4). Review by 2027-01-31 or upgrade amqp-client to 5.35.0 or later."
