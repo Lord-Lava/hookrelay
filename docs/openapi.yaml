@@ -46,6 +46,10 @@ info:
     A client may send its own X-Request-Id (components.parameters.RequestId) of 1 to 64
     characters from A-Z a-z 0-9 . _ : - to correlate its request with HookRelay's logs; it is
     echoed unchanged. Any other value, or none, is replaced by a random UUID.
+    Transport security is the edge's: a deployment behind the reference edge (deploy/caddy; the
+    staging, beta and production topology) is served over HTTPS only, and the edge adds
+    Strict-Transport-Security (max-age=31536000; includeSubDomains) to every response. The
+    application does not set that header, so a plain-HTTP local or test run has none.
     Delivery history (ADR-023): GET /v1/deliveries, GET /v1/deliveries/{deliveryId} with its
     attempts and cycles, and GET /v1/events/{eventId}/deliveries read the authenticated project's
     deliveries; GET /v1/events/{eventId}/deliveries is how a client finds the delivery IDs of an

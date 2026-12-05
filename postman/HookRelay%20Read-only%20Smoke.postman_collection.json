@@ -1,0 +1,201 @@
+{
+  "info": {
+    "name": "HookRelay Read-only Smoke",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Read-only checks for any environment (local, staging, beta, production): a few GET requests with project A's key, no request body, no idempotency key, nothing that creates or changes state, no loops. The Health request runs only when management_url is set (postman/README.md)."
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "management_url",
+      "value": "http://localhost:9090"
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "if (!pm.variables.get('readOnlyRequestId')) {",
+          "    const missing = ['base_url', 'api_key', 'project_id'].filter(function (name) { const value = pm.variables.get(name); return !value || value.includes('PLACEHOLDER'); });",
+          "    if (missing.length > 0) {",
+          "        const refusal = 'Configure ' + missing.join(', ') + ' as current values of the selected environment (postman/README.md).';",
+          "        pm.test('Environment configured', function () { throw new Error(refusal); });",
+          "        pm.execution.setNextRequest(null);",
+          "        pm.execution.skipRequest();",
+          "    } else {",
+          "        // Correlates this run's requests with HookRelay's logs (X-Request-Id, docs/openapi.yaml).",
+          "        pm.variables.set('readOnlyRequestId', 'postman-read-only-' + pm.variables.replaceIn('{{$guid}}'));",
+          "        pm.variables.set('unknownEventId', pm.variables.replaceIn('{{$guid}}'));",
+          "    }",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Health (management port readiness)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{management_url}}/actuator/health/readiness"
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// The management port is private (ADR-022). Without a reachable address (postman/README.md,",
+              "// management_url) the readiness check is skipped.",
+              "const managementUrl = pm.variables.get('management_url') || '';",
+              "if (managementUrl.includes('PLACEHOLDER')) {",
+              "    console.log('management_url is a placeholder: Health request skipped');",
+              "    pm.execution.skipRequest();",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Ready', function () { pm.expect(pm.response.json().status).to.equal('UP'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List endpoints (first page of one)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Api-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "X-Request-Id",
+            "value": "{{readOnlyRequestId}}"
+          }
+        ],
+        "url": "{{base_url}}/v1/endpoints?page=0&size=1"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Cache-Control: no-store', function () { pm.expect(pm.response.headers.get('Cache-Control')).to.equal('no-store'); });",
+              "pm.test('X-Request-Id echoed', function () { pm.expect(pm.response.headers.get('X-Request-Id')).to.equal(pm.variables.get('readOnlyRequestId')); });",
+              "pm.test('Page shape and tenant', function () { const b=pm.response.json(); pm.expect(b).to.have.all.keys('endpoints', 'page', 'size', 'total'); pm.expect(b.page).to.equal(0); pm.expect(b.size).to.equal(1); pm.expect(b.endpoints.length).to.be.at.most(1); pm.expect(b.total).to.be.at.least(b.endpoints.length); b.endpoints.forEach(function (e) { pm.expect(e.projectId).to.equal(pm.variables.get('project_id')); }); });",
+              "pm.test('Only documented endpoint fields, no secret', function () { const allowed=['id', 'projectId', 'url', 'description', 'enabled', 'createdAt', 'updatedAt']; pm.response.json().endpoints.forEach(function (e) { pm.expect(allowed).to.include.members(Object.keys(e)); }); pm.expect(pm.response.text()).not.to.include('whsec_'); });",
+              "if (pm.variables.get('base_url').startsWith('https://')) {",
+              "    pm.test('Strict-Transport-Security on HTTPS', function () { pm.expect(pm.response.headers.get('Strict-Transport-Security')).to.match(/max-age=[1-9][0-9]*/); });",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List endpoints without credentials",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Request-Id",
+            "value": "{{readOnlyRequestId}}"
+          }
+        ],
+        "url": "{{base_url}}/v1/endpoints?page=0&size=1"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 401', function () { pm.response.to.have.status(401); });",
+              "pm.test('Problem response', function () { pm.expect(pm.response.headers.get('Content-Type')).to.match(/^application\\/problem\\+json/); const p=pm.response.json(); pm.expect(p.status).to.equal(pm.response.code); pm.expect(p).to.include.all.keys('title', 'detail'); });",
+              "pm.test('WWW-Authenticate challenge', function () { pm.expect(pm.response.headers.get('WWW-Authenticate')).to.equal('ApiKey realm=\"hookrelay\"'); });",
+              "pm.test('X-Request-Id echoed', function () { pm.expect(pm.response.headers.get('X-Request-Id')).to.equal(pm.variables.get('readOnlyRequestId')); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List deliveries (first page of one)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Api-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "X-Request-Id",
+            "value": "{{readOnlyRequestId}}"
+          }
+        ],
+        "url": "{{base_url}}/v1/deliveries?limit=1"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Cache-Control: no-store', function () { pm.expect(pm.response.headers.get('Cache-Control')).to.equal('no-store'); });",
+              "pm.test('X-Request-Id echoed', function () { pm.expect(pm.response.headers.get('X-Request-Id')).to.equal(pm.variables.get('readOnlyRequestId')); });",
+              "pm.test('Page shape and tenant', function () { const b=pm.response.json(); pm.expect(b).to.include.all.keys('deliveries', 'limit'); pm.expect(b.limit).to.equal(1); pm.expect(b.deliveries.length).to.be.at.most(1); b.deliveries.forEach(function (d) { pm.expect(d.projectId).to.equal(pm.variables.get('project_id')); }); });",
+              "pm.test('Only documented delivery fields (no payload, secret or lease)', function () { const allowed=['id', 'projectId', 'eventId', 'endpointId', 'destinationUrl', 'status', 'attemptCount', 'cycleNumber', 'cycleAttemptCount', 'maxAttempts', 'policyVersion', 'cycleStartedAt', 'cycleDeadline', 'nextAttemptAt', 'lastErrorCode', 'terminalAt', 'createdAt', 'updatedAt']; pm.response.json().deliveries.forEach(function (d) { pm.expect(allowed).to.include.members(Object.keys(d)); }); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Unknown event",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-Api-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "X-Request-Id",
+            "value": "{{readOnlyRequestId}}"
+          }
+        ],
+        "url": "{{base_url}}/v1/events/{{unknownEventId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+              "pm.test('Problem response', function () { pm.expect(pm.response.headers.get('Content-Type')).to.match(/^application\\/problem\\+json/); const p=pm.response.json(); pm.expect(p.status).to.equal(pm.response.code); pm.expect(p).to.include.all.keys('title', 'detail'); });",
+              "pm.test('X-Request-Id echoed', function () { pm.expect(pm.response.headers.get('X-Request-Id')).to.equal(pm.variables.get('readOnlyRequestId')); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
