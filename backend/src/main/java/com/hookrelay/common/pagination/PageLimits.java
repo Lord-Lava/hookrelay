@@ -1,8 +1,11 @@
-package com.hookrelay.organization.application;
+package com.hookrelay.common.pagination;
 
 import com.hookrelay.common.InvalidRequestException;
 
-/** Page sizes of the console's lists ({@code docs/AUTH_PLAN.md} step A.3, F). */
+/**
+ * Page sizes of the console's keyset lists ({@code docs/AUTH_PLAN.md} steps A.3 to A.5, F): one
+ * rule for every console list, whichever feature package serves it.
+ */
 public final class PageLimits {
 
   /** Largest page. */

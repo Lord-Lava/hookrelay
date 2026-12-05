@@ -2,11 +2,11 @@ package com.hookrelay.organization.api;
 
 import static com.hookrelay.console.ConsolePermission.Scope.ORGANIZATION;
 
+import com.hookrelay.common.pagination.Page;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsolePermission;
 import com.hookrelay.console.Permission;
 import com.hookrelay.organization.application.OrganizationAuditService;
-import com.hookrelay.organization.application.Page;
 import com.hookrelay.organization.domain.AuditEvent;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;

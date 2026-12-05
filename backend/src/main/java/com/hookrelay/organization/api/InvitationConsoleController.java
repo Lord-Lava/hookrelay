@@ -2,13 +2,13 @@ package com.hookrelay.organization.api;
 
 import static com.hookrelay.console.ConsolePermission.Scope.ORGANIZATION;
 
+import com.hookrelay.common.pagination.Page;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsolePermission;
 import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
 import com.hookrelay.organization.application.InvitationService;
 import com.hookrelay.organization.application.InvitationService.CreatedInvitation;
-import com.hookrelay.organization.application.Page;
 import com.hookrelay.organization.domain.Invitation;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
