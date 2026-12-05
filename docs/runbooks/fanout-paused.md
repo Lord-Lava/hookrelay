@@ -1,7 +1,6 @@
 # Fan-out paused
 
-First-response runbook for a paused fan-out consumer (remediation step R6.3 stub; R8.6 completes
-the procedure).
+First-response runbook for a paused fan-out consumer (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -53,8 +52,6 @@ SELECT reason, count(*), max(rejected_at) FROM fanout_rejections WHERE rejected_
 3. If the consumer stays paused after the cause is gone and the configuration is unchanged,
    restart the instance (`docker compose restart backend`).
 
-Procedure completed by R8.6.
-
 ## Verification
 
 - `hookrelay_fanout_paused` is 0 and `hookrelay_fanout_messages_total{outcome="created"}` increases.
@@ -64,9 +61,9 @@ Procedure completed by R8.6.
 
 Set `FANOUT_ENABLED=true` again, keeping the deployment's reviewed `FANOUT_ROLLOUT_REVIEWED=true`
 and its `FANOUT_ACCEPT_EVENTS_FROM` instant (startup fails without both), and recreate the backend:
-`docker compose up -d --no-deps backend`. Procedure completed by R8.6.
+`docker compose up -d --no-deps backend`.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when fan-out stays paused for 30 minutes with a healthy
-database, or when the main queue reaches its bound. The paging route is defined by R8.6.
+database, or when the main queue reaches its bound. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

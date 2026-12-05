@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+# Restore drill with a measurable contract (remediation step R8.5, docs/operations/backup-restore.md).
+#
+#   restore-drill.sh --image <postgres image> (--dump FILE | --pitr "<UTC timestamp>") \
+#       (--expected MANIFEST | --lower MANIFEST --upper MANIFEST [--exact-tables a,b]) \
+#       [--app-check <backend image>] [--secrets-dir DIR] [--repo-volume NAME] \
+#       [--identity AGE_IDENTITY_FILE] [--report FILE] [--max-rto SECONDS]
+#
+# Starts a FRESH container of the same PostgreSQL image on a private network and a new volume, restores
+#   --dump: pg_restore of a pg_dump -Fc file (an .age file is decrypted with --identity first), or
+#   --pitr: pgbackrest restore --type=time --target=<UTC> --target-action=promote from the repository
+#           (posix volume --repo-volume for CI; for the Azure repository export the
+#           HOOKRELAY_PGBACKREST_* settings of deploy/postgres/render-pgbackrest.sh and give
+#           --secrets-dir with pgbackrest-repo1-cipher-pass and pgbackrest-repo1-azure-key),
+# (a <base>.sha256 written by pg-dump.sh next to the dump is verified first and a mismatch aborts),
+# runs manifest.sql and verify-restore.sql, compares the manifest (compare-manifest.py), optionally
+# starts the backend image (prod profile, dispatcher and fan-out off) against the restored database
+# with a throwaway RabbitMQ and requires readiness 200 (proves Flyway validate-on-migrate accepts
+# the restored schema), and writes drill-report.json: status, started_at, restored_at, rto_seconds,
+# flyway_version, counts (never row contents). The restored server runs with archiving OFF so it can
+# never write into the real repository. Everything it creates is removed on exit. Exit 0 = PASS.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+
+image='' dump='' pitr='' expected='' lower='' upper='' exact_tables='' app_image='' secrets_dir='' repo_volume=''
+identity='' report=./drill-report.json max_rto=''
+while [ $# -gt 0 ]; do
+	case $1 in
+	--image) image=${2:?}; shift 2 ;;
+	--dump) dump=${2:?}; shift 2 ;;
+	--pitr) pitr=${2:?}; shift 2 ;;
+	--expected) expected=${2:?}; shift 2 ;;
+	--lower) lower=${2:?}; shift 2 ;;
+	--upper) upper=${2:?}; shift 2 ;;
+	--exact-tables) exact_tables=${2:?}; shift 2 ;;
+	--app-check) app_image=${2:?}; shift 2 ;;
+	--secrets-dir) secrets_dir=${2:?}; shift 2 ;;
+	--repo-volume) repo_volume=${2:?}; shift 2 ;;
+	--identity) identity=${2:?}; shift 2 ;;
+	--report) report=${2:?}; shift 2 ;;
+	--max-rto) max_rto=${2:?}; shift 2 ;;
+	*) echo "restore-drill: unknown argument $1" >&2; exit 2 ;;
+	esac
+done
+[ -n "$image" ] || { echo "restore-drill: --image is required" >&2; exit 2; }
+if { [ -n "$dump" ] && [ -n "$pitr" ]; } || { [ -z "$dump" ] && [ -z "$pitr" ]; }; then
+	echo "restore-drill: give exactly one of --dump and --pitr" >&2
+	exit 2
+fi
+if [ -z "$expected" ] && { [ -z "$lower" ] || [ -z "$upper" ]; }; then
+	echo "restore-drill: give --expected, or --lower and --upper" >&2
+	exit 2
+fi
+if [ -n "$pitr" ] && [ -z "$secrets_dir" ]; then
+	echo "restore-drill: --pitr needs --secrets-dir (the repository passphrase and credentials)" >&2
+	exit 2
+fi
+
+mode=dump
+[ -z "$pitr" ] || mode=pitr
+suffix=$(date +%s)$$
+name=hrdrill-$suffix
+work=$(mktemp -d)
+problems=()
+app_readiness=''
+actual_json="$work/actual.json"
+started=$(date +%s)
+started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+restored_at=''
+rto=''
+flyway_version=''
+
+teardown() {
+	docker rm -f "$name-app" "$name-rabbit" "$name-db" >/dev/null 2>&1 || true
+	docker volume rm -f "$name-data" >/dev/null 2>&1 || true
+	docker network rm "$name" >/dev/null 2>&1 || true
+	rm -rf "$work"
+}
+finished=''
+on_exit() {
+	local status=$?
+	if [ -z "$finished" ]; then
+		problems+=("the drill script aborted unexpectedly (exit status $status)")
+		write_report FAIL || true
+		status=1
+	fi
+	teardown
+	exit "$status"
+}
+trap on_exit EXIT
+
+problem() { problems+=("$*"); echo "restore-drill: PROBLEM: $*" >&2; }
+
+write_report() {
+	local status=$1
+	[ -n "$restored_at" ] || { restored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ); rto=$(($(date +%s) - started)); }
+	python3 - "$report" "$status" "$mode" "$started_at" "$restored_at" "$rto" "$flyway_version" \
+		"$actual_json" "$app_readiness" "${problems[@]+"${problems[@]}"}" <<'PY'
+import json, os, sys
+report, status, mode, started_at, restored_at, rto, flyway, actual, readiness, *problems = sys.argv[1:]
+counts = {}
+if os.path.exists(actual):
+    try:
+        counts = json.load(open(actual))['tables']
+    except (ValueError, KeyError):
+        pass
+document = {'status': status, 'mode': mode, 'started_at': started_at, 'restored_at': restored_at,
+            'rto_seconds': int(rto), 'flyway_version': flyway or None, 'counts': counts,
+            'app_readiness_http_status': int(readiness) if readiness else None, 'problems': problems}
+with open(report, 'w', encoding='utf-8') as handle:
+    json.dump(document, handle, indent=2, sort_keys=True)
+    handle.write('\n')
+print(f'restore-drill: {status} ({mode}), rto_seconds={rto}, report {report}')
+PY
+}
+
+finish() {
+	local status=PASS
+	[ ${#problems[@]} -eq 0 ] || status=FAIL
+	if [ -n "$max_rto" ] && [ -n "$rto" ] && [ "$rto" -gt "$max_rto" ]; then
+		problems+=("rto_seconds $rto exceeds the limit $max_rto")
+		status=FAIL
+	fi
+	finished=1
+	write_report "$status"
+	[ "$status" = PASS ] || exit 1
+	exit 0
+}
+
+abort() { problem "$*"; finish; }
+
+# http_status <container network> <host> <port> <path>: the status code of a plain HTTP GET, using
+# bash's /dev/tcp inside the PostgreSQL image (no HTTP client is needed in any image).
+http_status() {
+	docker run --rm --network "$name" --entrypoint bash "$image" -c \
+		'exec 3<>"/dev/tcp/$0/$1" && printf "GET %s HTTP/1.0\r\nHost: x\r\n\r\n" "$2" >&3 && head -n1 <&3 | cut -d" " -f2' \
+		"$1" "$2" "$3" 2>/dev/null || true
+}
+
+random_secret() { python3 -c 'import secrets; print(secrets.token_hex(24))'; }
+
+docker network create "$name" >/dev/null
+docker volume create "$name-data" >/dev/null
+
+# Secrets of the throwaway server (dump drill) or the real ones (PITR: the restored cluster keeps its roles).
+if [ -n "$secrets_dir" ]; then
+	# The host's secrets directory is root-owned 0700, which the container's uid 999 cannot traverse
+	# through a directory bind mount. Copy only the files this container needs into the drill's work
+	# directory with Compose's secret modes (0755 directory, 0444 files); rm -rf "$work" removes them.
+	secrets_mount="$work/secrets"
+	mkdir -m 0755 "$secrets_mount"
+	for file in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key postgres-superuser-password \
+		spring.datasource.password; do
+		if [ -f "$secrets_dir/$file" ]; then
+			cp "$secrets_dir/$file" "$secrets_mount/$file"
+			chmod 0444 "$secrets_mount/$file"
+		fi
+	done
+	[ -s "$secrets_mount/pgbackrest-repo1-cipher-pass" ] ||
+		{ echo "restore-drill: $secrets_dir has no pgbackrest-repo1-cipher-pass" >&2; exit 1; }
+else
+	secrets_mount="$work/secrets"
+	mkdir -m 0755 "$secrets_mount"
+	for file in postgres-superuser-password spring.datasource.password spring.rabbitmq.password; do
+		random_secret >"$secrets_mount/$file"
+		chmod 0644 "$secrets_mount/$file"
+	done
+fi
+db_environment=(-e POSTGRES_DB=hookrelay -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres-superuser-password
+	-e HOOKRELAY_DB_APP_ROLE=hookrelay -e HOOKRELAY_DB_APP_PASSWORD_FILE=/run/secrets/spring.datasource.password
+	-e HOOKRELAY_ARCHIVE=off)
+for setting in HOOKRELAY_PGBACKREST_REPO_TYPE HOOKRELAY_PGBACKREST_REPO_PATH HOOKRELAY_PGBACKREST_AZURE_ACCOUNT HOOKRELAY_PGBACKREST_AZURE_CONTAINER; do
+	[ -z "${!setting:-}" ] || db_environment+=(-e "$setting=${!setting}")
+done
+volumes=(-v "$name-data:/var/lib/postgresql" -v "$secrets_mount:/run/secrets:ro")
+[ -z "$repo_volume" ] || volumes+=(-v "$repo_volume:/var/lib/pgbackrest:ro")
+tmpfs=(--tmpfs /run/pgbackrest:uid=999,gid=999,mode=0700,size=8m --tmpfs /run/postgresql:uid=999,gid=999,size=1m)
+
+if [ "$mode" = pitr ]; then
+	[[ $pitr =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:.]+(\+00|Z|\ UTC)?$ ]] || abort "--pitr must be a UTC timestamp like '2026-12-04 10:15:00+00'"
+	docker run --rm --name "$name-restore" --user 999:999 "${volumes[@]}" "${tmpfs[@]}" "${db_environment[@]}" \
+		--entrypoint bash "$image" -c \
+		'render-pgbackrest.sh && exec pgbackrest --stanza=hookrelay --type=time --target="$0" --target-action=promote restore' \
+		"$pitr" >"$work/restore.log" 2>&1 || {
+		tail -n 5 "$work/restore.log" >&2
+		abort "pgbackrest restore failed"
+	}
+fi
+
+docker run -d --name "$name-db" --network "$name" --user 999:999 "${volumes[@]}" "${tmpfs[@]}" "${db_environment[@]}" \
+	-v "$repo/deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro" "$image" postgres >/dev/null
+psql_db() { docker exec -i "$name-db" psql -h 127.0.0.1 -U postgres -d hookrelay -At -v ON_ERROR_STOP=1 "$@"; }
+ready=0
+for _ in $(seq 1 180); do
+	if [ "$(docker inspect -f '{{.State.Running}}' "$name-db" 2>/dev/null)" != true ]; then
+		docker logs --tail 15 "$name-db" >&2 || true
+		abort "the restored PostgreSQL container stopped"
+	fi
+	if [ "$(psql_db -c 'SELECT NOT pg_is_in_recovery()' 2>/dev/null || true)" = t ]; then ready=1; break; fi
+	sleep 1
+done
+[ "$ready" = 1 ] || abort "the restored server did not become ready within 180 s"
+
+if [ "$mode" = dump ]; then
+	file=$dump
+	# pg-dump.sh writes <base>.sha256 next to the dump; when it is there, the dump must match it.
+	checksums=${dump%.age}
+	checksums=${checksums%.dump}.sha256
+	if [ -f "$checksums" ]; then
+		entry=$(grep -F -- "  $(basename "$dump")" "$checksums" || true)
+		[ -n "$entry" ] || abort "$checksums does not list $(basename "$dump")"
+		if command -v sha256sum >/dev/null 2>&1; then verify=(sha256sum -c -); else verify=(shasum -a 256 -c -); fi
+		(cd "$(dirname "$dump")" && printf '%s\n' "$entry" | "${verify[@]}") >/dev/null 2>&1 ||
+			abort "the checksum of $(basename "$dump") does not match $checksums"
+	fi
+	if [[ $dump == *.age ]]; then
+		[ -n "$identity" ] || abort "an .age dump needs --identity"
+		age -d -i "$identity" -o "$work/decrypted.dump" "$dump" || abort "cannot decrypt the dump"
+		file="$work/decrypted.dump"
+	fi
+	docker cp "$file" "$name-db:/tmp/restore.dump"
+	docker exec -u 0 "$name-db" chmod 0644 /tmp/restore.dump
+	docker exec "$name-db" pg_restore --no-owner --no-acl --role=hookrelay --exit-on-error -U postgres -d hookrelay /tmp/restore.dump \
+		>"$work/pg_restore.log" 2>&1 || {
+		tail -n 5 "$work/pg_restore.log" >&2
+		abort "pg_restore failed"
+	}
+	docker exec -u 0 "$name-db" rm -f /tmp/restore.dump
+fi
+
+psql_db -f - <"$here/manifest.sql" >"$actual_json" || abort "manifest.sql failed on the restored database"
+verify=$(psql_db -f - <"$here/verify-restore.sql") || abort "verify-restore.sql failed on the restored database"
+python3 - "$verify" <<'PY' || problem "verify-restore.sql: the restored database is in recovery or has failed migrations"
+import json, sys
+checks = json.loads(sys.argv[1])
+print('restore-drill: in-progress deliveries %s, in-flight outbox rows %s (recovered by lease expiry)'
+      % (checks['in_progress_deliveries'], checks['in_flight_outbox_rows']))
+sys.exit(1 if checks['in_recovery'] or checks['failed_migrations'] != 0 else 0)
+PY
+flyway_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["flyway"]["version"])' "$actual_json")
+if [ -n "$expected" ]; then
+	python3 "$here/compare-manifest.py" --expected "$expected" --actual "$actual_json" || problem "restored manifest differs from $expected"
+else
+	python3 "$here/compare-manifest.py" --lower "$lower" --upper "$upper" --exact-tables "$exact_tables" --actual "$actual_json" ||
+		problem "restored manifest is outside the expected range"
+fi
+
+if [ -n "$app_image" ]; then
+	app_secrets="$work/app-secrets"
+	mkdir -m 0755 "$app_secrets" "$app_secrets/hookrelay.signing.decryption-keys"
+	rabbit_password=$(random_secret)
+	cp "$secrets_mount/spring.datasource.password" "$app_secrets/spring.datasource.password"
+	printf '%s' "$rabbit_password" >"$app_secrets/spring.rabbitmq.password"
+	python3 -c 'import base64,secrets,sys; sys.stdout.write(base64.b64encode(secrets.token_bytes(32)).decode())' \
+		>"$app_secrets/hookrelay.signing.encryption-key"
+	find "$app_secrets" -type f -exec chmod 0644 {} +
+	rabbit_image=$(sed -n -E 's/^[[:space:]]*image:[[:space:]]*(rabbitmq:[^[:space:]]+).*$/\1/p' "$repo/deploy/compose.prod.yml" | head -n1)
+	docker run -d --name "$name-rabbit" --network "$name" -e RABBITMQ_DEFAULT_USER=hookrelay -e "RABBITMQ_DEFAULT_PASS=$rabbit_password" \
+		"$rabbit_image" >/dev/null
+	docker run -d --name "$name-app" --network "$name" --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+		--cap-drop ALL --security-opt no-new-privileges:true -v "$app_secrets:/run/secrets:ro" \
+		-e SPRING_PROFILES_ACTIVE=prod -e "SPRING_DATASOURCE_URL=jdbc:postgresql://$name-db:5432/hookrelay" \
+		-e SPRING_DATASOURCE_USERNAME=hookrelay -e "SPRING_RABBITMQ_HOST=$name-rabbit" -e SPRING_RABBITMQ_USERNAME=hookrelay \
+		-e SIGNING_KEY_VERSION=drill -e FANOUT_ENABLED=false -e DELIVERY_DISPATCHER_ENABLED=false -e RETENTION_ENABLED=false \
+		-e HOOKRELAY_ENVIRONMENT=drill "$app_image" >/dev/null
+	for _ in $(seq 1 120); do
+		app_readiness=$(http_status "$name-app" 9090 /actuator/health/readiness)
+		[ "$app_readiness" != 200 ] || break
+		[ "$(docker inspect -f '{{.State.Running}}' "$name-app" 2>/dev/null)" = true ] || break
+		sleep 1
+	done
+	if [ "$app_readiness" != 200 ]; then
+		docker logs --tail 12 "$name-app" 2>&1 | cut -c1-240 >&2 || true
+		problem "application readiness is '${app_readiness:-none}', not 200"
+	fi
+fi
+
+restored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+rto=$(($(date +%s) - started))
+finish

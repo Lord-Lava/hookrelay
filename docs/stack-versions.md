@@ -1,8 +1,8 @@
 # HookRelay technology and version baseline
 
-**Verified on:** 2026-11-23 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
+**Verified on:** 2026-12-04 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
 
-Admission records for dependencies, plugins and images (identity, maintenance, licence, transitive footprint, AGENTS.md section 4.1) are in [`dependency-review.md`](dependency-review.md). What remains of audit finding L-22, an admission record for the explicitly pinned `httpclient5`, is pending step R8.7.
+Admission records for dependencies, plugins and images (identity, maintenance, licence, transitive footprint, AGENTS.md section 4.1) are in [`dependency-review.md`](dependency-review.md). The admission record for the explicitly pinned `httpclient5` and the Netty decision are there too (remediation step R8.7); `scripts/check-dependency-records.py` requires a record and a row here for every library in the version catalog.
 
 `scripts/check-stack-versions.py` enforces both tables below and the `AGENTS.md` section 2 table: every documented version must equal the version the build pins (version catalog, Gradle lockfile, Wrapper, Dockerfile, CI workflow, scanner script and container image tags), and every machine pin needs a row here. CI runs it before the Gradle build; update the row in the same change as the pin.
 
@@ -16,7 +16,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Gradle | 9.9.3 | Boot 4.1.2 supports Gradle 9.x; patch release in the 9.9 line. |
 | Gradle Wrapper | 9.9.3 `-bin` | Distribution SHA-256 is pinned in `gradle-wrapper.properties`; wrapper JAR checksum is verified by the generation script. |
 | Gradle DSL | Kotlin DSL | `build.gradle.kts` and `settings.gradle.kts`. |
-| PostgreSQL | 18.7 | Latest 18.x patch at review date; Docker image `postgres:18.7-alpine`. |
+| PostgreSQL | 18.7 | Latest 18.x patch at review date; Docker image `postgres:18.7-alpine` (local development, CI); the beta host runs `postgres:18.7` (Debian) with pgBackRest 2.60.1, built from `deploy/postgres/Dockerfile` (remediation step R8.5). |
 | PostgreSQL JDBC | 42.7.14 | Latest pgJDBC at review date; version selected through Spring Boot's BOM. |
 | RabbitMQ | 4.4.1 | Stable 4.4.x RabbitMQ patch release; use the official management image for local development. |
 | Spring AMQP | 4.1.2 line | Boot-managed; do not pin separately. |
@@ -31,8 +31,13 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Library | Version | Control |
 |---|---:|---|
 | Lombok | 1.18.48 | Annotation processor (`compileOnly`/`annotationProcessor`); not Boot-managed, pinned in `backend/gradle/libs.versions.toml`. |
-| RabbitMQ AMQP client | 5.34.0 | Security override of the Boot-managed version; see the comment in `backend/build.gradle.kts` and `docs/dependency-review.md`. |
-| Apache HttpClient 5 | 5.6.5 | Explicit pin for the outbound webhook transport; not Boot-managed. Admission record pending (remediation step R8.7). |
+| RabbitMQ AMQP client | 5.34.0 | `amqp-client`: security override of the Boot-managed version; see the comment in `backend/build.gradle.kts` and `docs/dependency-review.md`. |
+| Apache HttpClient 5 | 5.6.5 | `httpclient5`, outbound webhook transport. The Spring Boot 4.1.2 BOM manages the same 5.6.5 (`dependencyInsight`, 2026-12-04), so the explicit catalog pin is a redundant floor; admission record "Admission review - httpclient5 5.6.5" in `docs/dependency-review.md`. Transitive: `httpcore5` and `httpcore5-h2` 5.4.4. |
+
+Transitive libraries recorded for completeness (no catalog pin, so `check-stack-versions.py` does not compare them):
+
+- Awaitility 4.3.0: test-only, transitive through `spring-boot-starter-test` (Boot-managed); not a declared dependency.
+- Netty 4.2.19.Final (eleven `io.netty` jars): on the production classpath through `amqp-client`; kept after the exclusion experiment failed, see "Netty decision" in `docs/dependency-review.md`.
 
 ## Quality and supply-chain tooling
 
@@ -72,6 +77,68 @@ Node.js base must equal the Node.js version CI installs (`verify.yml`). Checked 
 | Python (smoke receiver) | 3.13.18 | `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e` in `scripts/verify-compose.py` (`RECEIVER_IMAGE`); runs `scripts/smoke-receiver.py` (standard library only) as a non-root user. |
 | Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216` by `postman/newman/Dockerfile`. |
 
+## Beta deployment images (remediation step R8.3)
+
+`deploy/compose.prod.yml` and the staging receiver (`deploy/staging-receiver/compose.yml`) pin every
+third-party image by tag and multi-platform index digest, resolved with `docker buildx imagetools
+inspect` on 2026-12-04; `scripts/check-image-pins.py` requires the digests and this document's check
+requires the versions to agree with the rest of the build. The backend image is the release digest
+supplied at deploy time ([release-process.md](release-process.md)). Caddy 2.11.9 (2026-11-05) is the
+latest stable release; it fixes the FastCGI and `client_auth` advisories of 2.11.8 (HookRelay uses
+neither) and is the first line that binds 80/443 through `net.ipv4.ip_unprivileged_port_start`
+without a capability, which the non-root edge relies on.
+
+| Tool | Version | Control |
+|---|---:|---|
+| Caddy | 2.11.9 | `caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` (Linux-only index of the official image) in `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml`. |
+
+The other deployment images, with the versions of the baseline table above:
+
+- `postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71`;
+- `rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52`;
+- the receiver and egress-probe image, the smoke receiver's
+  `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e`.
+
+## Azure host packages (remediation step R8.3a)
+
+`deploy/azure/cloud-init.yaml` installs these exact versions on the Azure staging and beta VMs
+(Ubuntu 24.04 LTS, `noble`, amd64) from Docker's apt repository `https://download.docker.com/linux/ubuntu`,
+after checking that its signing key has the fingerprint `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`
+("Docker Release (CE deb)"; the key served by Docker and by keyserver.ubuntu.com agreed on
+2026-12-04, and it signs the `noble` `InRelease`). It installs them without recommended packages
+and holds them, so neither `apt upgrade` nor unattended upgrades move them; an upgrade is a
+reviewed change of this table and of the cloud-init file together ([deploy/azure/README.md](../deploy/azure/README.md#operating)).
+`scripts/check-azure-host.py` requires every full version below in the cloud-init file. Versions
+checked against the repository's `Packages` index on 2026-12-04: the newest of each package.
+Docker Engine 29.10.1 (2026-11-24) fixes two Engine advisories of 29.10.0 and is the version the
+R8.3 host policy was verified with.
+
+| Tool | Version | Control |
+|---|---:|---|
+| Docker Engine | 29.10.1 | `docker-ce` and `docker-ce-cli` `5:29.10.1-1~ubuntu.24.04~noble` |
+| containerd | 2.4.2 | `containerd.io` `2.4.2-4~ubuntu.24.04~noble` |
+| Docker Compose plugin | 5.8.1 | `docker-compose-plugin` `5.8.1-1~ubuntu.24.04~noble` |
+
+Ubuntu's own packages (including nftables 1.0.9, cloud-init and OpenSSH) are not pinned: they come
+from the Ubuntu archive and receive security updates through unattended upgrades.
+
+## Release pipeline (remediation step R8.2)
+
+The release workflow (`.github/workflows/release.yml`, [release-process.md](release-process.md))
+builds `backend/Dockerfile` on two Eclipse Temurin base images, each pinned by tag and
+multi-platform index digest (resolved with `docker buildx imagetools inspect` on 2026-12-03), and
+signs and attests the published image with cosign. `scripts/check-image-pins.py` requires the
+digests; this document's check requires the cosign row.
+
+| Tool | Version | Control |
+|---|---:|---|
+| cosign | 3.1.6 | Installed by `sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab` (v4.1.4), which verifies the requested release with its checksum-pinned bootstrap cosign. 3.1.6 fixes four cosign advisories of 3.1.5 (the installer's default). Keyless signing through GitHub's OIDC token. |
+
+Base images of `backend/Dockerfile` (the Java row above names their Temurin version):
+
+- build stage: `eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e`;
+- runtime stage: `eclipse-temurin:25.0.5_8-jre-noble@sha256:23481dc33a759b79d62814ceb1ec27a0d1a84da9d7aab0609577427176fbb1b7`.
+
 All Spring framework and third-party runtime dependencies should use the Spring Boot 4.1.2 dependency BOM. Do not add explicit versions to BOM-managed libraries. Versions in this document describe the BOM's selected baseline and should be checked against `./gradlew dependencyInsight` after a trusted dependency resolution.
 
 ## Compatibility checks verified
@@ -88,7 +155,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 1. Never invoke a random system `gradle` executable for project work. Use `./gradlew` / `gradlew.bat` after the Wrapper launchers and JAR have been generated and committed.
 2. The archive contains the exact Wrapper properties and a checksum-verifying generator. The launcher scripts/JAR are not included because this build environment cannot execute Gradle or Docker to generate them. From the repository root, run `./backend/generate-wrapper.sh` (Linux/macOS) or `./backend/generate-wrapper.ps1` (Windows) once, then commit the generated Wrapper files.
 3. Dependency locking is enabled in the build. The first trusted online dependency resolution must generate and commit lock state. Generate Gradle artifact verification metadata with `--write-verification-metadata sha256`, review it against official publishers, then commit it. Do not treat unreviewed generated checksums as trustworthy.
-4. Docker tags are version-pinned but mutable. For production releases, resolve and pin each base image by its verified digest, then use an automated image-update PR process. Scan every final image with Trivy or an equivalent scanner.
+4. Docker tags are version-pinned but mutable, so every image HookRelay builds from or deploys is pinned by tag and multi-platform index digest: the `FROM` lines of every Dockerfile, every `image:` under `deploy/`, and the Trivy image of `scripts/scan-containers.sh`. `scripts/check-image-pins.py` enforces it in CI (`docker-compose.yml`, the local development stack, is exempt and listed). To refresh a pin, resolve the index digest of the same tag with `docker buildx imagetools inspect <image>:<tag>`, read the image's release notes, replace tag and digest together, and let `Verify` (build, compose smoke, Trivy) pass. Dependabot's `docker` ecosystem for `/backend` proposes tag-and-digest updates weekly; `/deploy` coverage is added with `deploy/compose.prod.yml` (remediation steps R8.3 and R8.7). If a pinned digest disappears from the registry, the build fails closed: re-pin to the tag's current digest only after checking why it changed. Every final backend image is scanned by Trivy (HIGH/CRITICAL fail) in `Verify` and again in `Release` before it is published ([release-process.md](release-process.md)).
 5. OWASP Dependency-Check requires a current vulnerability database; an API key (`NVD_API_KEY`) is recommended in CI. An unavailable/stale database means the audit is inconclusive, not clean.
 
 ## Official references

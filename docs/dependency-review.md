@@ -141,13 +141,15 @@ the Prometheus and Alertmanager images for `promtool` and `amtool`.
 - They are operator tooling, not shipped artefacts: no HookRelay image or jar contains them, they
   run only with `--profile observability`, publish loopback ports only, and hold no product data.
   No Gradle dependency, lockfile entry or verification-metadata entry changed.
-- They are not scanned by `scripts/scan-containers.sh`; whether operator images are scanned is
-  remediation step R8.2's decision. They are not "verified clean".
+- They are not scanned by `scripts/scan-containers.sh`. Remediation step R8.2 decided: when an
+  image is deployed on a host, it is scanned with the same script and HIGH/CRITICAL threshold
+  ([release-process.md](release-process.md#scan-scope)). The beta topology of R8.3 does not deploy
+  them yet, so they are still not "verified clean".
 - Selection: the latest stable release of each on 2026-12-02 (Prometheus 3.17.0 was only a release
   candidate; Grafana 13.3.2 fixes two CVEs of 13.3.1). Grafana runs with plugin preinstallation,
   update checks, usage reporting, the news feed, sign-up and anonymous access disabled.
-- Updates: digests are refreshed by hand until remediation step R8.7 adds automated image-update
-  pull requests; re-check release notes and re-run the observability smoke with every change.
+- Updates: digests are refreshed by hand (the directory is not listed in `.github/dependabot.yml`,
+  reviewed in remediation step R8.7); re-check release notes and re-run the observability smoke with every change.
 
 ## CI test-harness images — 2026-12-03 (remediation step R7.3)
 
@@ -167,10 +169,10 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
   user's uid, with a read-only root filesystem, all capabilities dropped and `no-new-privileges`;
   binding 443 is allowed by the network namespace's `net.ipv4.ip_unprivileged_port_start`. Never
   published; only the backend and Newman reach it inside the bridge.
-- Not scanned: `scripts/scan-containers.sh` scans the backend image and the images CI builds
-  (the Newman image below), not this pulled image, and a local Trivy run is not possible behind
-  the corporate proxy. Whether pulled CI test images are scanned is remediation step R8.2's
-  decision. The image is not "verified clean".
+- Scan: the same pinned image runs the staging receiver, so `scripts/scan-deploy-images.sh` scans it
+  on every `Verify` run with the HIGH/CRITICAL threshold (remediation step R8.3,
+  [release-process.md](release-process.md#scan-scope)). A local Trivy run is not possible behind the
+  corporate proxy.
 
 ### Newman: `postman/newman/Dockerfile` (Newman 6.2.3 on `node:26.13.0-alpine3.24`)
 
@@ -269,6 +271,345 @@ Versions are in `docs/stack-versions.md` ("CI test-harness tools") and enforced 
     approve one. Only after that approval may an entry be added to the ignore file, in a separate
     reviewed change. Until then a reported finding keeps the build red; prefer an upgrade (a newer
     Newman, base image or override) where one exists.
-- Updates: digests and the lock file are refreshed by hand until remediation step R8.7 automates
-  image and npm update pull requests; re-run `npm audit`, both collections and the image scan with
+- Updates: the Newman image digest is proposed by Dependabot (`docker`, `/postman/newman`, R8.7);
+  the npm lock file is refreshed by hand (no npm ecosystem is configured); re-run `npm audit`, both collections and the image scan with
   every change.
+
+## Beta deployment images — 2026-12-04 (remediation step R8.3)
+
+`deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` deploy four third-party images,
+each pinned by tag and multi-platform index digest (`docs/stack-versions.md`, "Beta deployment
+images"; `scripts/check-image-pins.py` and `scripts/check-stack-versions.py` enforce them). No Gradle
+dependency, lockfile entry or verification-metadata entry changed. Every one is scanned on every
+`Verify` run by `scripts/scan-deploy-images.sh` with the backend's HIGH/CRITICAL threshold. None of
+them is "verified clean": the three Alpine-based images carry HIGH and CRITICAL findings (next
+section).
+
+### Scan results and proposed exceptions (2026-12-04)
+
+**Status: proposed, pending the maintainer's approval** in the review of the Phase 8 pull request
+(AGENTS.md section 4.5). The fixes are not available as images: on 2026-12-04 every tag still
+resolves to the pinned digest (`docker buildx imagetools inspect`, including `caddy:2-alpine`,
+`postgres:18-alpine` and `python:3.13-alpine`), and some findings have no fixed release at all.
+
+- Scan: Trivy 0.76.2 (the pinned scanner image of `scripts/scan-containers.sh`) with the
+  vulnerability database of 2026-12-03 19:06 UTC, run locally through `scripts/scan-deploy-images.sh`.
+  Trivy cannot download its database through the development proxy, so the database layer was
+  fetched on the host from `mirror.gcr.io/aquasec/trivy-db:2` and used only because its SHA-256
+  equals the layer digest of the OCI manifest. The local scan saw the linux/arm64 members of the
+  pinned indexes; CI scans linux/amd64, and the exceptions match both (they suppress every Alpine
+  finding of the CI report of the Newman image, the same packages with x86_64 package URLs).
+- Without exceptions (measured on 2026-12-04, when the database still ran `postgres:18.7-alpine`,
+  whose 40 findings are listed in the removal note below): Caddy 9 findings (HIGH), Python 12
+  (HIGH), RabbitMQ none; the secret scan of the tracked files found nothing.
+- With `deploy/trivyignore.yaml`: every image `scan-deploy-images.sh` still scans passes, and each JSON report lists the suppressed
+  findings with their statements (`--show-suppressed`). Changing an entry's package version, its
+  path or its expiry to a past date makes the finding fail the gate again (checked with
+  `trivy convert` against the reports).
+
+| Image | Advisories | Component and version | Why it is not reachable in the beta topology | Expires |
+|---|---|---|---|---|
+| Caddy, Python (Alpine 3.24.4) | CVE-2026-140044 | busybox, busybox-binsh, ssl_client 1.37.0-r31 (fixed in 1.37.0-r32) | BusyBox httpd started by busybox-extras-openrc: the images' BusyBox has no httpd applet, and busybox-extras and OpenRC are not installed | 2027-01-04 |
+| the same | CVE-2026-107494, CVE-2026-124709 | libssl3, libcrypto3 3.5.9-r0 (fixed in 3.5.10-r0) | denial of service in OpenSSL's QUIC stack: Caddy is a static Go binary (HTTP/3 through quic-go), the receiver serves plain HTTP, and Python 3.13's `ssl` module has no QUIC API | 2027-01-04 |
+| Caddy 2.11.9 | CVE-2026-116587 | go-jose v3.0.5 in `/usr/bin/caddy` (fixed only in v4.1.6; no Caddy release yet) | go-jose v3 serves the smallstep libraries of Caddy's internal CA; client-supplied JWKs reach them through Caddy's ACME server (`acme_server`), which neither Caddyfile configures | 2027-01-04 |
+| Caddy 2.11.9 | CVE-2026-78661 | golang.org/x/net v0.60.0 in `/usr/bin/caddy` (fixed in 0.62.0; no Caddy release yet) | HTML parser: the Caddyfiles use only `encode`, `request_body`, `header`, `respond`, `reverse_proxy` and `log`, none of which parses HTML | 2027-01-04 |
+| Python 3.13.18 | CVE-2026-114613, GHSA-6v7p-g79w-8964, CVE-2025-47273, CVE-2026-97687, CVE-2026-97689 | pip 26.2.2's vendored msgpack 1.1.2, setuptools 70.3.0 and urllib3 2.7.0 | pip never runs: the containers run `scripts/smoke-receiver.py` or the probe of `verify-egress.sh`, which import only the standard library | 2027-03-04 |
+
+Removed on 2026-12-04 (review finding 15 of remediation step R8.5): the exceptions for
+`postgres:18.7-alpine` (libxml2 2.13.9-r2 and the 26 Go standard-library advisories of gosu 1.20).
+The deploy image is now the Debian-based `hookrelay-postgres` image (`deploy/postgres/Dockerfile`),
+which `compose.prod.yml` references through `${HOOKRELAY_POSTGRES_IMAGE}`; `scan-deploy-images.sh`
+scans only literal pinned `image:` lines, so nothing matched the entries any more (AGENTS.md section
+4.5: remove exceptions that no longer apply).
+
+### hookrelay-postgres (Debian PostgreSQL 18.7 with pgBackRest; remediation step R8.5)
+
+Verify and Release record the Docker image ID that passes the Trivy gate
+in `postgres-scan-image-id.txt` alongside the scan reports. Release also checks that the published
+registry digest resolves to that same image before publishing `postgres-image-digest.txt`.
+Before pulling or starting containers, `deploy.sh` requires `HOOKRELAY_POSTGRES_IMAGE` to be
+digest-pinned and match that release asset installed on the host; see
+[the deployment procedure](../deploy/README.md#provisioning-order).
+
+- First CI scan (run 47349090431, Trivy 0.76.2): 131 HIGH and CRITICAL findings, all in packages of
+  the official `postgres:18.7` (Debian 13) base, none in pgBackRest or HookRelay's files.
+- Fixed by upgrade (65): Kerberos (`libkrb5-3`, `libgssapi-krb5-2`, `libk5crypto3`,
+  `libkrb5support0` to 1.21.3-5+deb13u2), OpenSSL (`libssl3t64`, `openssl`,
+  `openssl-provider-legacy` to 3.5.10-1~deb13u1), `zlib1g` and `libzstd1`/`zstd` from Debian
+  Security, enforced by version floors in the Dockerfile; GnuPG and its libraries are purged after
+  the build (7 findings), because only `apt` needs them.
+- Remaining (59 findings, 18 advisories, 1 CRITICAL in libxml2): no Debian fix exists yet
+  ("affected" or "fix_deferred"). The maintainer chose reviewed exceptions over `--ignore-unfixed`
+  (2026-12-04). `deploy/postgres/trivyignore.yaml` lists each advisory with the exact package versions
+  and the reason it is not reachable: util-linux tools and libraries are not executed by PostgreSQL;
+  systemd libraries without an init system; ncurses only for interactive `psql`; perl without plperl;
+  sqlite pulled in by liblastlog2; libacl1 without untrusted ACL data; libxml2 only behind the xml type
+  and XML functions, which HookRelay does not use (payloads are `jsonb`). Compensating controls: the
+  container runs as uid 999 with no capabilities and a read-only root file system on an internal
+  network. **Status: proposed, pending the maintainer's approval** in the Phase 8 pull request.
+  Owner: the maintainer. Every entry expires on 2027-01-04: re-scan monthly, upgrade what Debian has
+  fixed, and drop or re-review the rest.
+
+- Evidence for the reachability statements: `apk info -v` and `busybox --list` in each image;
+  `ldd` (Caddy's binary is static); `caddy build-info` (quic-go v0.63.0, go-jose v3.0.5 and v4) and
+  the HookRelay Caddyfiles; `pip/_vendor/vendor.txt`; and the imports of `scripts/smoke-receiver.py`.
+- Compensating controls: read-only root filesystems, non-root users, no capabilities,
+  `no-new-privileges`, memory and process limits; PostgreSQL only on the internal data network,
+  which only the backend reaches (host policy); Caddy's admin API off.
+- Owner: the maintainer. Review date: 2026-12-04. Removal: each entry names the installed version,
+  so it stops matching once an upstream rebuild ships a fixed package. Dependabot's
+  `docker-compose` updates for `/deploy` propose the new digests; the pull request that takes a
+  rebuild deletes the entries it makes obsolete. Trivy reports a finding again after its expiry;
+  renew an entry only after a new review.
+- Only `scripts/scan-deploy-images.sh` loads the file; `scripts/scan-containers.sh` refuses an
+  ignore file for a HookRelay image, so the application image is always gated without exceptions.
+- Rejected alternative, for now: derivative images (`apk upgrade` on the pinned bases, gosu
+  removed) built, scanned, signed and digest-pinned by the release workflow. They would fix the
+  Alpine packages and gosu but not Caddy's Go dependencies, and they add a build and publication
+  path for three more images and change the deployment unit. They are the fallback if the
+  maintainer rejects an exception; remediation step R8.5's `deploy/postgres/Dockerfile` (pgBackRest)
+  can take the Alpine fixes for PostgreSQL in any case.
+
+### Caddy: `caddy:2.11.9-alpine` (new)
+
+- Identity: the Docker Official Image `caddy` (docker-library, maintained with the Caddy project),
+  <https://hub.docker.com/_/caddy>; source <https://github.com/caddyserver/caddy>. The `-alpine`
+  index is the Linux-only variant (Alpine 3.24 base) of the same build as `caddy:2.11.9`.
+- Maintenance and advisories: active project with a published security policy and GitHub security
+  advisories. 2.11.9 (2026-11-05) is the latest stable release; every advisory published for Caddy
+  up to 2026-12-04 is fixed in 2.11.8 or earlier (checked with
+  `gh api repos/caddyserver/caddy/security-advisories`), and 2.11.9 adds the FastCGI,
+  `client_auth` and go-jose fixes of its release notes. HookRelay uses neither FastCGI nor
+  `file_server` nor `client_auth`. Its binary still contains go-jose v3.0.5 and
+  golang.org/x/net v0.60.0 with one advisory each (section above).
+- Licence: Apache-2.0.
+- Footprint: one static Go binary on Alpine; the image's binary carries only the permitted
+  `cap_net_bind_service` file capability, which HookRelay does not use (non-root, no capability, the
+  namespaced unprivileged-port sysctl). No plugin or module beyond the standard build.
+- Use: the public edge and the staging receiver's edge; admin API off, configuration persistence
+  off, read-only root filesystem.
+
+### PostgreSQL `postgres:18.7-alpine` and RabbitMQ `rabbitmq:4.4.1-management` (now deployed)
+
+The same Docker Official Images as the local stack and the Testcontainers harness (versions in the
+baseline table), now deployed on the beta host. PostgreSQL is under the PostgreSQL License and
+RabbitMQ under MPL-2.0. Both start as their images' own unprivileged users; PostgreSQL's
+application role and RabbitMQ's application user are least-privilege (ADR-024).
+
+### Python `python:3.13.18-alpine` (now deployed on the staging host)
+
+Admitted by remediation step R7.3 as a CI test-harness image (section above). The staging receiver
+now runs it on a public host as the R9.2 game-day destination, so it is scanned like the other
+deployed images (findings above); `deploy/egress/verify-egress.sh` uses it for its probe container.
+
+## Release tooling — 2026-12-03 (remediation step R8.2)
+
+The release workflow (`.github/workflows/release.yml`, [release-process.md](release-process.md))
+adds one GitHub Action and the tool it installs. Neither is a Gradle dependency: no lockfile or
+verification-metadata entry changed, and nothing of either is in the image or the jar.
+
+### `sigstore/cosign-installer` v4.1.4 and cosign 3.1.6
+
+- Identity: the Sigstore project's official action
+  ([sigstore/cosign-installer](https://github.com/sigstore/cosign-installer)) and CLI
+  ([sigstore/cosign](https://github.com/sigstore/cosign)), both Apache-2.0, both active (latest
+  pushes 2026-11-24 and 2026-12-03), not archived. The Sigstore project publishes security
+  advisories on GitHub; cosign 3.1.6 (2026-11-25) fixes four of them (GHSA-2x42-5f92-cm4x,
+  GHSA-vv3j-mww7-7h5p, GHSA-m887-h3mp-ww97, GHSA-8984-84r5-8mvx).
+- Pin: the action by commit `881c63bd87e38389154debd8331404ce7ca8a3ab` (tag v4.1.4, checked with
+  the GitHub API); the cosign release explicitly as `v3.1.6` (the installer's default is 3.1.5).
+- Provenance: the installer downloads its bootstrap cosign 3.1.5 and checks it against SHA-256
+  values written into the action; it then verifies the requested release's keyless signature with
+  that bootstrap binary before installing it.
+- Use: runs only in the `release` job, and only when the run publishes (never in a dry run), with
+  the job's `id-token: write` for keyless signing. It signs the image by digest and attests the
+  CycloneDX SBOM; the transparency-log entries are public by design and contain the image digest
+  and the workflow identity, no secret.
+- Alternatives: key-based cosign (needs key custody and rotation), GitHub's artifact attestations
+  (a second mechanism next to cosign for the same purpose). Keyless cosign is auditable and needs
+  no stored key.
+- Updates: Dependabot's `github-actions` ecosystem proposes action updates; the cosign release is
+  documented in [stack-versions.md](stack-versions.md) and enforced by
+  `scripts/check-stack-versions.py`.
+
+## Secret-store tooling — 2026-12-04 (remediation step R8.4)
+
+The beta host's secret store (ADR-025, [secrets.md](secrets.md)) needs two operator tools on the
+host and on the maintainer's machine. Neither is a Gradle dependency or part of an image: no
+lockfile, verification-metadata or image changed, and CI does not install either
+(`scripts/test_render_secrets.py` runs the SOPS path against a stub).
+
+### SOPS 3.13.3
+
+- Identity: [getsops/sops](https://github.com/getsops/sops), a CNCF project; the static release
+  binary `sops-v3.13.3.linux.amd64` (2026-07-23, the latest release on 2026-12-04, checked with the
+  GitHub API).
+- Licence: **MPL-2.0**, a file-level copyleft licence. HookRelay neither modifies nor distributes
+  SOPS (operators install it on their own machines), but AGENTS.md section 4.1 requires a
+  copyleft licence to be flagged: **open maintainer decision**.
+- Provenance: SHA-256 `e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b` from the
+  release's `sops-v3.13.3.checksums.txt`; that file's Sigstore bundle verified with cosign 3.1.6
+  (`verify-blob`, identity `https://github.com/getsops/sops/.github/workflows/release.yml@refs/tags/v3.13.3`,
+  issuer `https://token.actions.githubusercontent.com`, Sigstore trusted root from
+  `sigstore/root-signing`). The arm64 binary used for the local test was checked the same way
+  (`53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77`).
+- Advisories (GitHub, 2026-12-04): GHSA-hqjv-fvgv-rh27 and GHSA-x4cm-pcq4-39j4 (fixed in 3.13.0),
+  GHSA-pvcx-747w-54qw (fixed in 3.13.2), all fixed in 3.13.3. GHSA-jgf3-f6rg-8x3h (high: a crafted
+  SOPS file can exfiltrate a HashiCorp Vault or OpenBao token while it is decrypted) has no fixed
+  version; HookRelay uses age only, decrypts only its own store, and `render-secrets.sh` runs SOPS
+  with an empty environment and home directory, so no token is visible to it. GHSA-x5c7-x7m2-rhmf
+  is Windows-only (fixed in 3.7.1).
+- Use: `sops edit`, `updatekeys` and `rotate` on the maintainer's machine; `sops --decrypt` inside
+  `render-secrets.sh` on the host. Verified for real with this binary in `ubuntu:24.04`.
+- Alternatives: the age CLI alone (no structured file, every secret a separate encrypted file),
+  HashiCorp Vault or a cloud secret manager (infrastructure to run for one host; the paid-production
+  path, ADR-025).
+- Updates: no automated updater covers a host binary; check the release page at each beta
+  maintenance window and when GitHub publishes an advisory, and record the new checksum here.
+
+### age 1.1.1 (Ubuntu 24.04 package)
+
+- Identity: [FiloSottile/age](https://github.com/FiloSottile/age), BSD-3-Clause; the Ubuntu package
+  `age` 1.1.1-1ubuntu0.24.04.3 from noble-security (signed by the Ubuntu archive), for
+  `age-keygen` only: SOPS contains its own age implementation for decryption.
+- Advisories: GHSA-32gq-x56h-299c (plugin names, recipients or identities can run a binary; fixed
+  upstream in 1.2.1) concerns age plugins, which HookRelay does not use, and parsing untrusted
+  recipients or identities, which `age-keygen` does not do. Whether Ubuntu's security update
+  1.1.1-1ubuntu0.24.04.3 carries that fix was not verified here. The latest upstream release is
+  1.4.0 (2026-12-01).
+- Updates: unattended security upgrades of the host (R8.3a cloud-init).
+
+
+## Dependency governance - 2026-12-04 (remediation step R8.7)
+
+Evidence of this review was produced on 2026-12-04 on branch `remediation/phase8`. Commands were run
+through `./gradlew --no-daemon` (the local helper adds only a JDK path and a truststore).
+
+### Admission review - httpclient5 5.6.5
+
+AGENTS.md 4.1 checklist for `org.apache.httpcomponents.client5:httpclient5:5.6.5` (audit finding L-22).
+
+| Item | Record |
+|---|---|
+| Identity | `org.apache.httpcomponents.client5:httpclient5:5.6.5`, Apache HttpComponents (Apache Software Foundation), Maven Central, https://hc.apache.org/httpcomponents-client-5.6.x/. Used directly by `SsrfSafeWebhookTransport` for address pinning, TLS enforcement, disabled redirects and bounded response bodies. |
+| Maintainer health | Active ASF top-level project with a regular release cadence in the 5.6 line (5.6.5 is the version the build resolves) and an ASF security process (https://www.apache.org/security/ and the project's security page). Two advisories were fixed in 2026 (below), which shows a working response path. Not re-checked against the project's release history beyond the OSV query. |
+| Compatibility | Compiles and runs on the Java 25 toolchain; the full `clean check` of this step (see the step report) exercises the transport against real sockets and TLS (`SsrfSafeWebhookTransportTlsIntegrationTest`). Spring Framework 7 integrates the same client through `HttpComponentsClientHttpRequestFactory`, and Spring Boot 4.1.2 manages it. |
+| Vulnerabilities | Checked 2026-12-04. CVE-2026-71290 (TLS hostname verification silently disabled on the async transport; https://osv.dev/vulnerability/CVE-2026-71290) and CVE-2026-64607 (connection leak on a content-decoding error, GHSA-hjcp-jmpx-g3qm; https://osv.dev/vulnerability/GHSA-hjcp-jmpx-g3qm) affect releases before 5.6.5. An OSV `querybatch` for `org.apache.httpcomponents.client5:httpclient5` 5.6.5 returned no vulnerabilities on 2026-12-04, and the same query over every coordinate of `backend/gradle.lockfile` flagged only `amqp-client` (see below). The suppressions file covers only the build-tool copies 5.5.1 (shaded in docker-java) and `httpclient5-cache` 5.6.2. |
+| Licence | Apache-2.0 (as published by the project). Flagged for maintainer confirmation per AGENTS.md 4.1 item 5; this review does not decide licence compatibility. |
+| Transitive footprint | `org.apache.httpcomponents.core5:httpcore5` 5.4.4 and `httpcore5-h2` 5.4.4 (both in `backend/gradle.lockfile`); `slf4j-api` is already on the classpath. No overlap with another HTTP client at runtime. |
+| Alternatives rejected | JDK `java.net.http.HttpClient` and Spring `RestClient` over it cannot connect to a pre-validated IP address while still using the original host name for SNI and certificate verification, which is the SSRF control the transport exists for (AGENTS.md 7.3). Adding another client would add a second dependency for the same job. |
+| Provenance | Maven Central; the sha256 of every artifact is in `backend/gradle/verification-metadata.xml` and was matched against the official repository (provenance review below). |
+| BOM status | Established by command. `dependencyInsight --dependency org.apache.httpcomponents.client5:httpclient5 --configuration productionRuntimeClasspath` reports `httpclient5:5.6.5` selected "By constraint: Dependency version enforced by Dependency Locking" and "By ancestor", with two incoming paths: the build's own strict `5.6.5` and `org.springframework.boot:spring-boot-dependencies:4.1.2` (the BOM manages 5.6.5). The Boot 4.1.2 BOM therefore does manage `httpclient5`; the build comment and `libs.versions.toml` claiming otherwise were wrong and the comment is corrected. |
+
+Decision: the catalog pin `apacheHttpClient5 = 5.6.5` equals the BOM-managed version, so it changes
+nothing today. It is kept as a deliberate floor so that a BOM downgrade cannot silently move the
+SSRF-critical client below 5.6.5 (AGENTS.md 4.2 allows an explicit version for an approved,
+documented reason; this section is the record). Removal condition: drop the pin and the catalog entry
+when a Boot release manages a version at or above the vetted one and the maintainer prefers the pure
+BOM path; then update `scripts/check-dependency-records.py`.
+
+### Admission review - Lombok 1.18.48
+
+Lombok (`org.projectlombok:lombok`, https://projectlombok.org/) is not managed by the Boot BOM and
+is pinned in `libs.versions.toml`. Identity: Project Lombok, Maven Central. Used only as
+`compileOnly` and `annotationProcessor` (main and test): it generates boilerplate at compile time and
+is not part of the runtime classpath or the image. Maintenance: active project with regular releases;
+1.18.48 is the version in use and compiles on the Java 25 toolchain (the build of this step).
+Vulnerabilities: the OSV query of 2026-12-04 over `backend/gradle.lockfile` reported none for it.
+Licence: MIT as published by the project; flagged for maintainer confirmation (AGENTS.md 4.1 item 5).
+Transitive footprint: none. Alternatives: Java records (preferred by AGENTS.md 3.4) cover most
+carriers; Lombok remains for `@Slf4j` and builders where records cannot be used. Provenance: sha256 in
+the verification metadata, matched by the provenance review.
+
+### Override record - amqp-client 5.34.0
+
+The explicit `com.rabbitmq:amqp-client` 5.34.0 override is justified in "Security triage - 2026-11-20"
+above (four High advisories fixed by 5.33.0 to 5.34.0; the Boot 4.1.2 BOM manages 5.31.0) and by the
+comment in `backend/build.gradle.kts`. State on 2026-12-04: three newer MODERATE advisories apply to
+5.34.0 (see "Software-composition scanning without an NVD key"); removal condition: a Boot release
+that manages a fixed `amqp-client`, or the next reviewed upgrade to 5.36.1 or later.
+
+### Netty decision
+
+Audit finding L-26: eleven `io.netty:*:4.2.19.Final` jars sit on `productionRuntimeClasspath`. Decided
+by experiment on 2026-12-04.
+
+(a) `dependencyInsight --dependency io.netty:netty-handler --configuration productionRuntimeClasspath`:
+`io.netty:netty-handler:4.2.16.Final -> 4.2.19.Final` is reached through `com.rabbitmq:amqp-client:5.34.0`
+(directly, and through `spring-rabbit:4.1.2` <- `spring-boot-amqp` <- `spring-boot-starter-amqp`), and
+the Boot BOM only constrains it to 4.2.19.Final; no other path brings Netty in.
+
+(b) The `amqp-client` 5.34.0 POM declares `netty-transport`, `netty-codec` and `netty-handler` with
+no `<scope>` and no `<optional>` flag, so they are compile-scope and always transitive (the other
+Netty jars follow from them). Netty is documented as an optional connection path selected explicitly
+through `ConnectionFactory.netty()`; the release notes were not re-read online in this step.
+
+(c) `grep -rn "io.netty" backend/src` returns nothing. Neither `spring-rabbit-4.1.2.jar` nor
+`spring-boot-amqp-4.1.2.jar` contains Netty references; Boot's Rabbit auto-configuration creates the
+connection factory through `RabbitConnectionFactoryBean`.
+
+(d) Experiment: `exclude(group = "io.netty")` on the explicit `amqp-client` dependency did not change the
+lock (Gradle still reached Netty through `spring-boot-starter-amqp`), so the exclusion was added to
+the starter as well. `./gradlew --no-daemon dependencies --write-locks` then removed exactly the 11
+`io.netty` lines of `gradle.lockfile`, and removing the 12 matching components from
+`verification-metadata.xml` (eleven jars plus `netty-parent`; `netty-bom` stays, the Boot BOM
+imports it) was reviewed as a pure deletion; `--write-verification-metadata sha256 help` added
+nothing. The real-broker tests then failed at application start-up:
+
+```
+Caused by: java.lang.NoClassDefFoundError: io/netty/channel/Channel
+  at com.rabbitmq.client.ConnectionFactory$NettyConfiguration.<init>(ConnectionFactory.java:1506)
+  at com.rabbitmq.client.ConnectionFactory.<init>(ConnectionFactory.java:168)
+  at org.springframework.amqp.rabbit.connection.RabbitConnectionFactoryBean.<init>(RabbitConnectionFactoryBean.java:115)
+  at org.springframework.boot.amqp.autoconfigure.RabbitAutoConfiguration$RabbitConnectionFactoryCreator.rabbitConnectionFactory(...)
+```
+
+`OutboxIntegrationTest` (15 tests), `EventIngestionIntegrationTest$Idempotency` and the other
+Spring-context tests could not load the application context. The `ConnectionFactory` constructor of
+5.34.0 itself instantiates `NettyConfiguration`, so the default path loads a Netty class.
+
+(e) Decision: KEEP Netty. The exclusion rule (exclude only if no default path loads Netty) is not met.
+The exclusion, lockfile and metadata changes were reverted (the experiment patch and the failing
+test report are under `/tmp/hr-impl/R8.7/netty-experiment/`, not committed), and no `NettyAbsenceTest`
+exists. Tracking obligation: the eleven jars stay in the SBOM and in every scan; `scripts/check-dependency-records.py`
+requires this section. Revisit when `amqp-client` no longer touches Netty classes in its constructor
+or Netty becomes optional upstream; re-run the experiment in the amqp-client upgrade step.
+
+### Provenance re-review of the verification metadata
+
+`python3 scripts/verify-dependency-provenance.py` compares every sha256 of
+`backend/gradle/verification-metadata.xml` with the official repository. Result on 2026-12-04:
+**1279/1279 artifacts matched** (545 components), zero mismatches. The script's own `urllib` could not
+verify the corporate TLS-inspection certificate on the review machine, so it was run with the same
+script and `fetch` replaced by `curl` (which trusts the machine keystore); CI runs the script as is.
+This supersedes the 2026-11-20 review of 1,104 entries. The `dependency-provenance` job of
+`.github/workflows/nightly.yml` repeats the check every night.
+
+Signature (PGP) evaluation, scratch copy only, nothing committed: a fresh
+`--write-verification-metadata pgp,sha256 --export-keys` run over `compileTestJava` produced 117
+trusted keys, 5 keys that could not be downloaded from a key server, and 110 artifacts without a
+verifiable signature that would still need a sha256 entry (the scope is the `compileTestJava`
+resolution, not every configuration). Decision, staged: the private beta keeps `verify-signatures=false`
+with sha256 plus the nightly provenance cross-check; before paid production the maintainer enables
+`verify-signatures=true` with a reviewed, committed keyring and individually justified
+`ignored-keys` and `trusted-artifacts`. Follow-up owner: platform engineering; target: the release
+that first takes paying customers (the maintainer to assign a date).
+
+### Software-composition scanning without an NVD key
+
+- Authoritative gate: `./gradlew --no-daemon dependencyCheckAnalyze` (CVSS >= 7 fails) needs
+  `NVD_API_KEY`; request one at https://nvd.nist.gov/developers/request-an-api-key and export it
+  before running. It is unchanged by R8.7. Without a key it cannot run: report it as not verified.
+- Key-less gate: the `osv-lockfile` job of `.github/workflows/verify.yml` runs OSV-Scanner
+  (`google/osv-scanner-action` v2.7.1, SHA-pinned) over `backend/gradle.lockfile` on every pull
+  request, forks included. Locally: `osv-scanner --config=backend/osv-scanner.toml --lockfile=backend/gradle.lockfile`
+  or the container `ghcr.io/google/osv-scanner-action:v2.7.1`.
+- First run, 2026-12-04: the lockfile (152 packages) has one vulnerable component. `amqp-client` 5.34.0
+  carries three MODERATE advisories (GHSA-7822-rcf6-97fx fixed in 5.36.0, GHSA-cqgh-8p3p-mx4m fixed
+  in 5.36.1, GHSA-h6w7-qmcm-q6xr fixed in 5.35.0), published after the 2026-11-20 override. They are below the
+  Dependency-Check threshold and none is reachable in HookRelay (no RPC client or server, no JSON-RPC
+  mapper, no `ConnectionFactoryConfigurator`). They are recorded as three narrow, expiring exceptions
+  in `backend/osv-scanner.toml` (until 2027-01-31). The fix is an `amqp-client` upgrade to 5.36.1, a
+  maintainer decision outside this step (AGENTS.md 2.2); it should also re-run the Netty experiment.
+- `scripts/check-suppression-expiry.py` (nightly) fails when a dependency-check suppression
+  (`until="2027-02-20"`) or an OSV exception is within 30 days of expiry.

@@ -1,20 +1,53 @@
-# Alertmanager of the Compose "observability" profile (remediation step R6.3, ruling X-17).
+# Alertmanager of the Compose "observability" profile (remediation steps R6.3 and R8.6).
 #
-# Skeleton only: one receiver named "placeholder" with no integrations. It is valid and delivers
-# nowhere, so alerts stay visible in Prometheus (http://localhost:9091/alerts) and in the
-# Alertmanager UI (http://localhost:9093) without paging anyone.
+# Routing: by the label "severity" (docs/runbooks/README.md "Severity policy"). critical goes to the
+# "page" receiver, warning and info to the "ticket" receiver. Alerts are grouped by alertname;
+# repeat_interval is 4 h for pages and 24 h for tickets. Every alert carries the annotation
+# "runbook_url", which the receivers see in the webhook payload.
 #
-# Remediation step R8.6 owns this file from here on: it adds the real receivers, routes by the
-# label "severity" (critical, warning, info; docs/runbooks/README.md "Severity policy"), the
-# inhibition rules (which reference the alert names of deploy/alerts/hookrelay.rules.yml), and
-# templates that link the annotation "runbook_url". Never commit a webhook URL, token or other
-# credential here: receivers take them from files or secrets.
+# Receivers are generic webhooks whose URL is read from a file at send time (url_file), so no URL or
+# token is ever committed: put one URL per file in deploy/observability/alert-secrets/
+# (page-webhook-url, ticket-webhook-url; the directory is mounted at /etc/alertmanager/secrets and
+# git-ignored). Which paging and ticket provider sits behind the URLs is a maintainer decision
+# (docs/runbooks/incident-response.md "Alert routing and paging"). Without the files the notification
+# fails and is logged by Alertmanager; the alerts stay visible in Prometheus
+# (http://localhost:9091/alerts) and in the Alertmanager UI (http://localhost:9093).
+#
+# Inhibition rules name alerts of deploy/alerts/hookrelay.rules.yml; scripts/check-runbooks.py fails
+# when one names an alert that does not exist.
 route:
-  receiver: placeholder
+  receiver: ticket
   group_by: [alertname]
   group_wait: 30s
   group_interval: 5m
-  repeat_interval: 4h
+  repeat_interval: 24h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: page
+      repeat_interval: 4h
+    - matchers: [severity=~"warning|info"]
+      receiver: ticket
+      repeat_interval: 24h
+
+inhibit_rules:
+  # The backend is not scraped: every other HookRelay alert is noise until it is back.
+  - source_matchers: [alertname="HookRelayTargetDown"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!="HookRelayTargetDown"]
+  # No broker connection explains the publish and fan-out symptoms.
+  - source_matchers: [alertname="HookRelayBrokerDisconnected"]
+    target_matchers:
+      - alertname=~"HookRelayOutboxBacklogAgeWarning|HookRelayOutboxBacklogAgeCritical|HookRelayOutboxPublishFailureRatio|HookRelayFanoutPaused"
+  # Connection-pool timeouts explain the dispatch, scheduler and lease symptoms.
+  - source_matchers: [alertname="HookRelayDbPoolTimeouts"]
+    target_matchers:
+      - alertname=~"HookRelayDispatchLagWarning|HookRelayDispatchLagCritical|HookRelaySchedulerLoopStalled|HookRelayLeaseExpiryStorm|HookRelayMetricsSamplerFailing"
 
 receivers:
-  - name: placeholder
+  - name: page
+    webhook_configs:
+      - url_file: /etc/alertmanager/secrets/page-webhook-url
+        send_resolved: true
+  - name: ticket
+    webhook_configs:
+      - url_file: /etc/alertmanager/secrets/ticket-webhook-url
+        send_resolved: true

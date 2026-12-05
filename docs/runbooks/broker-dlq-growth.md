@@ -1,7 +1,7 @@
 # Broker DLQ growth and rejected notifications
 
 First-response runbook for fan-out notifications that were rejected to the broker's dead-letter
-queue (remediation step R6.3 stub; R8.6 completes the procedure). This is the broker-level DLQ of
+queue (remediation steps R6.3 and R8.6). This is the broker-level DLQ of
 ingestion notifications, not the customer-visible delivery dead letters of
 [delivery-dlq-growth.md](delivery-dlq-growth.md).
 
@@ -85,7 +85,7 @@ docker compose logs --since 1h backend | grep -E "FanoutConsumer" | tail -50
    HookRelay outbox, or a version mismatch during a rollout; check that every instance runs the same
    build.
 5. Do not move messages from the DLQ back to the main queue by hand. Re-publishing an event whose
-   fan-out is missing is an outbox operation; procedure completed by R8.6.
+   fan-out is missing is an outbox operation; see [broker-outage.md](broker-outage.md#actions) for the re-publish procedure.
 
 ## Verification
 
@@ -97,7 +97,7 @@ docker compose logs --since 1h backend | grep -E "FanoutConsumer" | tail -50
 ## Rollback
 
 The diagnosis changes nothing. A rollout that caused version mismatches is rolled back as in
-[deploy-rollback-rollforward.md](deploy-rollback-rollforward.md). Procedure completed by R8.6.
+[deploy-rollback-rollforward.md](deploy-rollback-rollforward.md).
 
 ## Escalation
 
@@ -105,4 +105,4 @@ Escalate to the HookRelay maintainer for any `INVARIANT_FAILURE`, for rejections
 unknown producers (`UNKNOWN_IDENTITY`; also a security question, see
 [incident-response.md](incident-response.md)), and when the DLQ approaches its 10,000-message
 bound, or when requeue-count evictions continue for more than an hour (the durable delivery count
-of a quorum queue is the recorded follow-up, ADR-013). The paging route is defined by R8.6.
+of a quorum queue is the recorded follow-up, ADR-013). Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

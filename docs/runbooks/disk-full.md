@@ -1,7 +1,6 @@
 # Disk full
 
-Procedure runbook for disk space of PostgreSQL, RabbitMQ, Prometheus or the host (remediation step
-R6.3 stub; R8.6 completes the procedure).
+Procedure runbook for disk space of PostgreSQL, RabbitMQ, Prometheus or the host (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -68,8 +67,6 @@ SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED';
    without product data loss.
 5. Grow the volume if product data has legitimately grown.
 
-Procedure completed by R8.6.
-
 ## Verification
 
 - Free space is above 15 %, the broker alarm is cleared, and PostgreSQL accepts writes
@@ -79,9 +76,8 @@ Procedure completed by R8.6.
 
 Disable retention again if it was enabled only for this (`RETENTION_ENABLED=false`, then
 `docker compose up -d --no-deps backend`). Deleted rows come back only from the backup of action 2.
-Procedure completed by R8.6.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer before deleting any product data or when the database volume
-cannot be grown. The paging route is defined by R8.6.
+cannot be grown. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

@@ -1,0 +1,32 @@
+# CI and local smoke only (scripts/verify-compose-prod.py --live, deploy/compose.smoke.yml): the
+# production edge of Caddyfile with a certificate from Caddy's internal CA instead of ACME, because
+# the smoke host has no public DNS name. Never deploy this file.
+{
+	admin off
+	persist_config off
+	# The smoke trusts the internal root explicitly; never install it into a trust store.
+	skip_install_trust
+	log {
+		format filter {
+			request>headers>X-Api-Key delete
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			wrap json
+		}
+	}
+	servers {
+		timeouts {
+			read_body 10s
+			read_header 5s
+			idle 2m
+		}
+		max_header_size 16KB
+	}
+}
+
+{$HOOKRELAY_PUBLIC_HOST} {
+	tls internal
+	import /etc/caddy/hookrelay-site.caddy
+}

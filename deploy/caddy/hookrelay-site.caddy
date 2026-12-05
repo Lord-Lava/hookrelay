@@ -1,0 +1,69 @@
+# HookRelay public edge: the site configuration shared by Caddyfile (ACME) and Caddyfile.smoke
+# (tls internal, CI). Remediation step R8.3, decision D-13, ADR-024. Imported inside the site block;
+# the directive names were checked with `caddy validate` of the pinned Caddy 2.11.9.
+
+# Response compression for clients that ask for it (the application also compresses large JSON).
+encode zstd gzip
+
+# Edge body cap: above the application's own cap (hookrelay.http.max-request-bytes, 270,336 bytes),
+# so the application's 413 and 400 problem responses stay the authoritative contract. Equal to the
+# application's server.tomcat.max-swallow-size (1MB, ruling X-08).
+request_body {
+	max_size 1MB
+}
+
+header {
+	Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	X-Content-Type-Options "nosniff"
+	Referrer-Policy "no-referrer"
+	# No server or proxy banner (Caddy adds Via to proxied responses).
+	-Server
+	-Via
+}
+
+# The public listener exposes no management surface, even if a later change moved an Actuator
+# endpoint back to port 8080: health, metrics and info live on the private port 9090 only (ADR-022).
+@actuator path /actuator /actuator/*
+respond @actuator 404
+
+reverse_proxy backend:8080 {
+	# Caddy is the only ingress and the application trusts its forwarded headers
+	# (server.forward-headers-strategy: framework under the prod profile), so a client must never
+	# supply one. Caddy itself replaces X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host with
+	# values from the connection and ignores incoming ones (no trusted_proxies is configured; an edge
+	# provider in front of Caddy would be named there). Every other forwarded header that Spring's
+	# ForwardedHeaderFilter reads is passed through by default, so it is removed here.
+	header_up -X-Forwarded-Prefix
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Ssl
+	header_up -X-Real-IP
+	header_up -Forwarded
+
+	# Route only to an instance that is ready (readiness: the readiness state and PostgreSQL, D-11).
+	# The probe uses the private management port on the internal edge network; a graceful shutdown
+	# answers 503 there first, so Caddy stops routing before the API listener closes.
+	health_uri /actuator/health/readiness
+	health_port 9090
+	health_interval 5s
+	health_timeout 3s
+	health_status 200
+
+	transport http {
+		dial_timeout 3s
+		response_header_timeout 30s
+	}
+}
+
+# Access log on stdout (json-file rotation of the container). The API key header is deleted and the
+# client's credential and cookie headers are redacted; request bodies are never logged.
+log {
+	output stdout
+	format filter {
+		request>headers>X-Api-Key delete
+		request>headers>Authorization delete
+		request>headers>Proxy-Authorization delete
+		request>headers>Cookie delete
+		resp_headers>Set-Cookie delete
+		wrap json
+	}
+}

@@ -1,0 +1,203 @@
+# Release process
+
+Remediation step R8.2 (audit B.2 "Supply chain and CI"). This document describes how a HookRelay
+release is cut, what it contains, how a deployment consumes it, and which checks stand between a
+commit and a published image. The workflow is `.github/workflows/release.yml`; the image is built
+from `backend/Dockerfile`.
+
+**Status (2026-12-03):** the workflow exists but has not run on GitHub yet. Nothing has been
+published to GHCR and no release tag exists. The first run must be a maintainer-triggered dry run
+(see [Dry run](#dry-run)).
+
+## What a release is
+
+A release is an annotated SemVer tag `vX.Y.Z` (no leading zeros, no suffix) on a commit of `main`
+whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
+
+1. **`verify` job**: the whole of `verify.yml`, called as a reusable workflow on the tagged commit
+   (build, unit/integration/e2e tests, docs, stack-version, configuration and image-pin checks,
+   compose smoke with Newman, observability checks, Trivy, OWASP Dependency-Check, CodeQL).
+2. **`release` job** (only after `verify` passed):
+   1. resolves the coordinates and refuses a tag that is not `vX.Y.Z` or whose commit is not on
+      `main`;
+   2. builds `ghcr.io/lord-lava/hookrelay:vX.Y.Z` from source with
+      `--build-arg APP_VERSION=X.Y.Z --build-arg VCS_REF=<commit>` (strict Gradle dependency
+      verification inside the build stage) and checks the version label;
+   3. **Trivy gate**: `HOOKRELAY_IMAGE=<image> scripts/scan-containers.sh`, which fails on any
+      HIGH or CRITICAL vulnerability, any secret in the tracked files, or a scanner error, and
+      writes the image SBOM. Nothing is pushed before this step passes;
+   4. **compose smoke of the exact artefact**: `scripts/verify-compose.py --image <image>
+      --expect-revision <commit> --e2e` (image contract, healthy container under a read-only root
+      filesystem, then the end-to-end delivery assertions);
+   5. generates the application SBOM with `./gradlew cyclonedxBom -PappVersion=X.Y.Z`;
+   6. pushes `vX.Y.Z` and `sha-<first 12 characters of the commit>` and records the digest;
+   7. signs the image by digest with keyless cosign and attests the application SBOM
+      (`--type cyclonedx`), then verifies both with the identity a deployment will require;
+   8. creates the GitHub Release with generated notes and the assets below.
+
+The `release` job holds `contents: write`, `packages: write` and `id-token: write`; every other
+job keeps `contents: read` (the called `verify` jobs additionally get what `verify.yml` already
+requests for CodeQL). Every action is pinned by commit SHA with a version comment.
+
+## Release artefacts
+
+| Artefact | Where | Content |
+|---|---|---|
+| Image | `ghcr.io/lord-lava/hookrelay:vX.Y.Z` and `:sha-<12>` | the backend image; deploy it by digest, never by tag |
+| `image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay@sha256:<digest>`, the reference a deployment uses |
+| `postgres-image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay-postgres@sha256:<digest>` (PostgreSQL with pgBackRest, step R8.5; Trivy-gated and signed like the application image), the `HOOKRELAY_POSTGRES_IMAGE` of a deployment |
+| `hookrelay-api-X.Y.Z.cdx.json` | GitHub Release asset; cosign attestation on the image | CycloneDX 1.6 SBOM of the resolved Gradle dependencies (`backend/build/reports/cyclonedx/application.cdx.json`). It also lists build- and test-scope libraries; those carry the property `cdx:maven:package:test` = `true` and are not in the image |
+| `hookrelay-image-X.Y.Z.cdx.json` | GitHub Release asset | CycloneDX inventory of the image as built (Ubuntu packages, the JRE, the application's jars), produced by Trivy |
+| `trivy-image-X.Y.Z.json` | GitHub Release asset | the HIGH/CRITICAL vulnerability report the gate evaluated |
+| Signature | GHCR, Rekor transparency log | keyless cosign signature of the digest; the certificate names this repository's `release.yml` at the tag |
+
+The workflow also uploads the assets and `backend/build/reports/` as the run artifact
+`release-assets-and-reports` (30 days), including for dry runs. Verify and Release include
+`postgres-scan-image-id.txt` next to the PostgreSQL scan reports. Release confirms that the
+registry digest resolves to the scanned image ID before making `postgres-image-digest.txt`
+available for deployment.
+
+## Cutting a release (operator)
+
+1. Confirm that `Verify` is green on the `main` commit to release.
+2. Create and push an annotated tag on that commit (this is the outward action that publishes):
+
+   ```bash
+   git tag -a v0.2.0 -m "HookRelay v0.2.0" <commit on main>
+   git push origin v0.2.0
+   ```
+
+3. Watch the `Release` run. If any step fails before the push, nothing is published: fix the cause
+   on `main` and release the next patch version. Never move, delete or re-push a released tag; a
+   bad release is superseded by a new version and handled by redeploying the previous digest
+   ([deploy-rollback-rollforward.md](runbooks/deploy-rollback-rollforward.md), remediation step
+   R8.6).
+
+Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
+update or deletion). That is a repository setting and an operator task; it is not configured yet.
+
+## Dry run
+
+A manual run defaults to `dry_run: true`. It builds the image, runs the Trivy gate, the compose
+smoke and the SBOM generation, and skips the push, the signature, the attestation and the GitHub
+Release; the skipped steps show as skipped and the run summary says so. On a branch the version is
+`0.0.0-dryrun.<first 12 characters of the commit>`. A run with `dry_run: false` publishes only
+from a `vX.Y.Z` tag on `main`; on a branch it fails before building.
+
+```bash
+gh workflow run release.yml --ref <branch> -f dry_run=true
+```
+
+## Image contract
+
+`backend/Dockerfile` and `scripts/verify-compose.py` (assertion `image-contract`) agree on:
+
+- **Base images** pinned by tag and multi-platform index digest
+  ([stack-versions.md](stack-versions.md), note 4).
+- **User** `10001:app`; no root process.
+- **Labels** `org.opencontainers.image.source`, `.revision` (the commit; empty when built without
+  `VCS_REF`, which the smoke rejects), `.version`, `.title`, `.description`.
+- **Ports**: 8080 is the public API listener; 9090 is the private management listener
+  (ADR-022). 9090 must never be published to a public interface (R8.3 enforces it in `deploy/`).
+- **HEALTHCHECK**: `GET /actuator/health/liveness` on `127.0.0.1:9090` with bash's `/dev/tcp` (no
+  extra package; nothing is written, so it works on a read-only root filesystem as the non-root
+  user). Interval 15 s, timeout 3 s, start period 90 s with a 2 s start interval (Docker Engine 25
+  or later), 3 retries. Liveness has no dependency, so a database or broker outage does not mark the
+  container unhealthy. It never probes the public listener (guarantee G15). A deployment that
+  changes `management.server.port` must override the healthcheck.
+
+Docker does not restart an unhealthy container by itself, and Compose's `restart:` policy reacts to
+the process exiting, not to health. The health status is consumed by `depends_on: condition:
+service_healthy`, `docker compose up --wait` and operators; readiness (`/actuator/health/readiness`)
+is for the reverse proxy (R8.3). Kubernetes ignores `HEALTHCHECK` (deferred, D-13).
+
+Inspect a built image:
+
+```bash
+docker image inspect --format '{{json .Config.Healthcheck}} {{.Config.User}} {{json .Config.Labels}}' <image>
+```
+
+## Consuming a release (deployments)
+
+A deployment names the image by digest only, taken from `image-digest.txt`:
+
+```bash
+HOOKRELAY_IMAGE=ghcr.io/lord-lava/hookrelay@sha256:<digest>
+python3 scripts/check-image-pins.py --reference "$HOOKRELAY_IMAGE"
+```
+
+For PostgreSQL, set `HOOKRELAY_POSTGRES_IMAGE` from `postgres-image-digest.txt` and install that
+asset on the host as described in [the deployment procedure](../deploy/README.md#provisioning-order).
+`deploy.sh` rejects a missing asset or a different PostgreSQL image reference before pulling images.
+
+`deploy/compose.prod.yml` (remediation step R8.3) reads the backend reference as `image: ${HOOKRELAY_IMAGE:?...}`,
+a required variable without a default, like `HOOKRELAY_POSTGRES_IMAGE`. Every third-party
+`image:` under `deploy/` must be a literal `<name>:<tag>@sha256:<digest>`. Before a deployment that
+requires signatures, verify the signature and the SBOM attestation:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/Lord-Lava/hookrelay/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "$HOOKRELAY_IMAGE"
+cosign verify-attestation --type cyclonedx \
+  --certificate-identity-regexp '^https://github\.com/Lord-Lava/hookrelay/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "$HOOKRELAY_IMAGE"
+```
+
+## Rules per environment
+
+| Environment | Image source | Additional rule |
+|---|---|---|
+| Local development | built from source (`docker build backend`) or the host jar | none |
+| Internal test (CI) | `hookrelay-review:local`, built by `Verify` with `VCS_REF` | compose smoke and Trivy on every run |
+| Private beta | only GHCR digests from a tagged release | `HOOKRELAY_IMAGE` checked with `--reference`; rollback by the previous digest |
+| Paid production | as private beta | `cosign verify` and `cosign verify-attestation` at deploy time, failing the deployment |
+| Business-critical | as paid production | nightly Trivy rescan of the deployed digest; a registry mirror so a registry outage does not block a rollback |
+
+## Scan scope
+
+- **Gated**: the backend image, on every `Verify` run and again in `Release` before publication
+  (HIGH/CRITICAL, scanner errors fail; a database that cannot be downloaded is "not verified", not
+  clean). The repository's tracked files are scanned for secrets in the same script. The backend
+  image is always scanned with ignore files disabled: the script refuses
+  `HOOKRELAY_TRIVY_IGNORE_FILE` for a HookRelay image. The one exception is `hookrelay-postgres`
+  (the official Debian PostgreSQL base plus pgBackRest): `Verify` and `Release` scan it with the
+  reviewed, expiring `deploy/postgres/trivyignore.yaml`, which lists only base-package advisories
+  that Debian has not fixed; packages with a fix are upgraded in its Dockerfile.
+- **Images HookRelay deploys but does not build**: every digest-pinned image of
+  `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` (Caddy, PostgreSQL, RabbitMQ,
+  and the staging receiver's `python:3.13.18-alpine`), scanned on every `Verify` run by
+  `scripts/scan-deploy-images.sh` (remediation step R8.3), which runs this script with the same
+  threshold for each (`HOOKRELAY_IMAGE=<reference> HOOKRELAY_SCAN_REPORT_NAME=deploy-<image>
+  HOOKRELAY_TRIVY_IGNORE_FILE=deploy/trivyignore.yaml`; reports `trivy-deploy-<image>.json`, with
+  the suppressed findings). Their fixes come from upstream, so a finding that is not fixed upstream
+  yet needs a time-boxed exception in `deploy/trivyignore.yaml` that names the advisory, the exact
+  component version (and the binary for language packages), the reason it is not exploitable, the
+  owner and the expiry date (AGENTS.md section 4.5), recorded in `dependency-review.md`.
+  **Current state (2026-12-04):** Caddy, PostgreSQL and Python carry HIGH and CRITICAL findings
+  (Alpine 3.24.4 base packages, Caddy's go-jose and x/net, PostgreSQL's libxml2 and gosu, pip's
+  vendored packages) that their latest digests do not fix; `deploy/trivyignore.yaml` holds the
+  proposed exceptions, pending the maintainer's approval
+  ([dependency-review.md](dependency-review.md#scan-results-and-proposed-exceptions-2026-12-04)).
+  RabbitMQ has no finding. The observability images are not part of the beta topology yet and are
+  not scanned.
+- **CI test-tool image, gated in `Verify`**: the Newman image built from `postman/newman/Dockerfile`
+  (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and its own reviewed, expiring
+  ignore file `postman/newman/trivyignore.yaml`, passed as a tool-image argument
+  (`scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml`; record in
+  [dependency-review.md](dependency-review.md)). It is never deployed or released. The smoke
+  receiver's `python:3.13.18-alpine` is scanned as a deploy image (the staging receiver uses the
+  same pinned image).
+
+## Not verified yet
+
+- The workflow has not run on GitHub: no dry run, no published image, signature, attestation or
+  release (each needs a push and maintainer authorization).
+- Tag protection is not configured.
+- Locally, `docker build backend` cannot download Gradle behind the development proxy and Trivy
+  cannot download its databases, so the local evidence uses the Dockerfile's runtime stage on a
+  host-built jar; CI builds the real Dockerfile and runs Trivy. The deploy-image scans of
+  2026-12-04 ran locally with a database fetched on the host and checked against its OCI digest
+  (`dependency-review.md`); the backend image was not scanned locally.

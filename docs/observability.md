@@ -24,7 +24,9 @@ Actuator runs on a private management listener, separate from the public API lis
 
 - The management listener serves `GET /actuator/health`, `/actuator/health/liveness`,
   `/actuator/health/readiness`, `/actuator/prometheus` and `/actuator/info`, without credentials.
-  Health shows its details and components there (ruling X-17). Info shows the build coordinates
+  Health shows its details and components there (ruling X-17), except under the `prod` profile,
+  which shows status and components only (`show-details: never`, remediation step R8.1,
+  [configuration.md](configuration.md)). Info shows the build coordinates
   and version only (`management.info.build.enabled`; the build time is excluded so the jar stays
   reproducible).
 - It is a child application context that runs no application filter and no API controller: any
@@ -33,8 +35,9 @@ Actuator runs on a private management listener, separate from the public API lis
   `/actuator/...` path answers 401 (default-deny, ADR-016), with a key 404. The former
   unauthenticated health-probe exemption of the public listener was removed (ruling X-07).
 - Port 9090 has no authentication of its own. Never publish it to the host or the internet.
-  `docker-compose.yml` publishes only 8080; network policy (remediation step R8.3) is the access
-  control on shared hosts. Project API keys are tenant credentials, not operator credentials, and
+  `docker-compose.yml` publishes only 8080; on the beta host the port is never published and the
+  host policy admits only Caddy's readiness probe over the internal edge network (ADR-024,
+  `deploy/README.md`). Project API keys are tenant credentials, not operator credentials, and
   are never accepted as management credentials.
 
 Prometheus scrape configuration for a scraper on the same private network as the backend
@@ -63,7 +66,7 @@ so the public listener has no `/livez` or `/readyz`). Remediation step R6.2 fixe
 | Probe (port 9090) | Components | 503 when | Consumer |
 |---|---|---|---|
 | `/actuator/health/readiness` | `readinessState`, `db` | the application refuses traffic (`OUT_OF_SERVICE`, also while a graceful shutdown drains) or PostgreSQL does not answer the pool's validation (`DOWN`) | load balancer, Caddy (R8.3), Compose smoke |
-| `/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself `BROKEN` | container restart policy (R8.2 `HEALTHCHECK`) |
+| `/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself `BROKEN` | the image `HEALTHCHECK` (R8.2; Compose `service_healthy`, `up --wait`, operators; [release-process.md](release-process.md#image-contract)) |
 | `/actuator/health` (aggregate) | `db`, `diskSpace`, `livenessState`, `ping`, `readinessState`, `ssl` | any component is down | operators |
 
 - RabbitMQ is in none of them: `management.health.rabbit.enabled` is `false`. During a broker
@@ -414,8 +417,10 @@ docker compose --profile observability up --build
 - Rollback: the profile is opt-in, so leaving out `--profile observability` (or removing the three
   services) changes nothing for the application. The volumes `prometheus_data`,
   `alertmanager_data` and `grafana_data` hold no product data and can be dropped.
-- Shared hosts: the profile is local and beta tooling. Exposing Grafana beyond loopback (behind
-  Caddy or an SSH tunnel) is remediation step R8.3.
+- Shared hosts: the profile is local tooling and not part of the beta topology of
+  `deploy/compose.prod.yml` (ADR-024). Adding it there means an internal network, no published port,
+  Grafana reached through an SSH tunnel (or Caddy with authentication), and host-policy rules for
+  its scrapes of 9090 and 15692 (`deploy/README.md`, "Operating").
 
 ### Pinned images
 

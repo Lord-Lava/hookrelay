@@ -1,0 +1,36 @@
+# HookRelay private-beta edge (remediation step R8.3, decision D-13, ADR-024): Caddy terminates TLS
+# with an ACME certificate for HOOKRELAY_PUBLIC_HOST and proxies to the backend's public API
+# listener on the internal edge network. The site configuration is shared with Caddyfile.smoke, so
+# the CI smoke run proves the same headers, limits, Actuator block and proxy rules.
+{
+	# ACME account contact (Let's Encrypt by default). Certificates and the account key live in the
+	# caddy_data volume; keep it across deployments to stay inside the CA's rate limits.
+	email {$ACME_EMAIL}
+	# No admin API: configuration changes are a container restart with a reviewed Caddyfile.
+	admin off
+	persist_config off
+	# Default/error logger (stderr): match the access log filter so upstream proxy errors never leak X-Api-Key.
+	log {
+		format filter {
+			request>headers>X-Api-Key delete
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			wrap json
+		}
+	}
+	servers {
+		# Slow-client protection for unauthenticated traffic (ADR-011).
+		timeouts {
+			read_body 10s
+			read_header 5s
+			idle 2m
+		}
+		max_header_size 16KB
+	}
+}
+
+{$HOOKRELAY_PUBLIC_HOST} {
+	import /etc/caddy/hookrelay-site.caddy
+}

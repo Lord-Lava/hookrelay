@@ -38,7 +38,8 @@ SCOPE_FILES = (
     'infrastructure/README.md',
     'frontend/README.md',
 )
-SCOPE_GLOBS = ('docs/**/*.md',)
+# deploy/**: the deployment READMEs (remediation step R8.3) are operator procedures with links.
+SCOPE_GLOBS = ('docs/**/*.md', 'deploy/**/*.md')
 
 # Narrow per-file rule exemptions. Each entry needs a reason; never exempt a whole file.
 RULE_EXEMPTIONS = {

@@ -1,0 +1,35 @@
+# Production profile: private beta and above (remediation step R8.1, docs/configuration.md).
+# Activate with SPRING_PROFILES_ACTIVE=prod, never together with local. Only the production deltas
+# live here; every other value comes from application.yml. ProductionConfigurationGuard refuses
+# to start this profile with unsafe or incomplete configuration (rules CFG-01 to CFG-13), before
+# any bean is created, so a rejected configuration never connects to a database or migrates it.
+spring:
+  config:
+    # File-based secrets (Compose secrets, R8.3/R8.4): each file under /run/secrets/ is a property
+    # whose name is the file name, for example /run/secrets/hookrelay.signing.encryption-key.
+    # optional: the directory may be absent (environment variables are used instead).
+    import: optional:configtree:/run/secrets/
+
+hookrelay:
+  # The two operator switches have no default in production: an unset variable aborts startup, so
+  # every instance's role is an explicit decision. false is legal (an API-only node) and logged.
+  fanout:
+    enabled: ${FANOUT_ENABLED}
+  delivery:
+    dispatcher:
+      enabled: ${DELIVERY_DISPATCHER_ENABLED}
+
+management:
+  endpoint:
+    health:
+      # The private management port reports status only in production (CFG-11); the base
+      # configuration's details are for local, CI and Compose diagnostics (ruling X-17).
+      show-details: never
+      group:
+        readiness:
+          show-details: never
+
+server:
+  # Caddy is the only ingress (decision D-13) and sets X-Forwarded-*; the application never uses
+  # the client address for authorization, so a forged header cannot raise privileges.
+  forward-headers-strategy: framework

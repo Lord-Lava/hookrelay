@@ -1,7 +1,6 @@
 # Restore from backup
 
-Procedure runbook for restoring PostgreSQL (remediation step R6.3 stub; R8.6 completes the
-procedure with the backup tooling and drill of R8.5).
+Procedure runbook for restoring PostgreSQL (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -81,12 +80,22 @@ sum(rate(hookrelay_events_ingested_total[5m]))
    the restored database does not have; fan-out rejects them as `UNKNOWN_IDENTITY` and records
    them in `fanout_rejections` (`HookRelayFanoutRejected` fires). That is expected after a restore;
    those events are lost unless their clients resend them (Severity).
-4. Start the backend; Flyway applies only missing forward migrations, and the outbox publishes
+4. Before the backend starts, bring the restored database under the production compose project
+   with WAL archiving **on** and re-establish the backups: `scripts/backup/pgbackrest.sh check`,
+   then `scripts/backup/pgbackrest.sh backup full`. The restore started a new timeline, and the WAL
+   written between promotion and this switch (archiving was off) and possibly its `.history` file
+   are not in the repository, so the new full backup is the first recoverable point of the new
+   timeline. For a dump, verify `sha256sum -c <base>.sha256` before decrypting. Details and the
+   `--type=default` variant for "the latest point":
+   [backup-restore.md](../operations/backup-restore.md#real-restore-on-the-host-summary-the-runbook-is-r86).
+5. Start the backend; Flyway applies only missing forward migrations, and the outbox publishes
    every unpublished row again, including the rows of step 3 (consumers deduplicate, delivery is
    at-least-once).
 
-Procedure completed by R8.6 with the backup tooling of R8.5 (restore commands, point-in-time
-recovery, broker state after a restore).
+The backup tooling of remediation step R8.5 is described in full elsewhere: the tooling, schedules, targets, restore semantics and
+the post-restore checklist are in [../operations/backup-restore.md](../operations/backup-restore.md);
+`scripts/backup/restore-drill.sh` performs the restore into a fresh container and is the tested
+form of these commands.
 
 ## Verification
 
@@ -99,9 +108,8 @@ recovery, broker state after a restore).
 
 ## Rollback
 
-Switch back to the kept original volume if the restored data is worse. Procedure completed by R8.6.
+Switch back to the kept original volume if the restored data is worse.
 
 ## Escalation
 
-Every restore is escalated to the HookRelay maintainer before step 2. The paging route is defined
-by R8.6.
+Every restore is escalated to the HookRelay maintainer before step 2. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

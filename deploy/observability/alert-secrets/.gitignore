@@ -1,0 +1,4 @@
+# Webhook URLs of the Alertmanager receivers (page-webhook-url, ticket-webhook-url): one URL per file,
+# supplied at deploy time, never committed (remediation step R8.6; docs/runbooks/incident-response.md).
+*
+!.gitignore

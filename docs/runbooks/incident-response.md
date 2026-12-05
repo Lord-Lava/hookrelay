@@ -1,7 +1,6 @@
 # Incident response
 
-Procedure runbook for running an incident (remediation step R6.3 stub; R8.6 completes the incident
-process, roles and communication templates).
+Procedure runbook for running an incident (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -44,28 +43,126 @@ SELECT status, count(*), min(created_at) FROM outbox_messages WHERE status <> 'P
 
 ## Actions
 
-1. Name an incident lead and keep a timeline (UTC) of observations and actions.
-2. Follow the runbook of the first alert that fired; it is usually the cause, later alerts are
-   consequences (broker outage before outbox backlog, database outage before fan-out paused).
-3. Preserve evidence before restarts: `docker compose logs --no-color > incident-logs.txt` (logs
-   hold no payloads or secrets by design, but treat them as internal).
-4. Security incidents: revoke first ([api-key-compromise.md](api-key-compromise.md)), then
-   investigate; `secret-compromise.md` (added by R8.4) covers signing keys and credentials.
+HookRelay is run by one operator in the private beta, the maintainer, who holds every role below.
+The roles stay separate in the writing so that a second responder can take one over.
 
-Procedure completed by R8.6 (roles, severity declaration, customer communication, post-incident
-review).
+### Support levels (private beta)
+
+This is what the beta promises and what it does not. No alert is staffed around the clock.
+
+| Severity | Examples | Acknowledge | First update to affected customers |
+|---|---|---|---|
+| SEV1 | no event accepted or no delivery leaves the platform for all projects; suspected breach or cross-tenant exposure | within 1 hour during business hours; best effort outside them | within 2 hours of acknowledging |
+| SEV2 | one project degraded, backlog or dead letters growing, one runbook alert that does not resolve | within 4 business hours | within 1 business day |
+| SEV3 | single failed delivery, cosmetic or documentation defect | next business day | on resolution |
+
+There is **no 24/7 coverage, no on-call rotation and no uptime or recovery commitment** in the
+beta. A page reaches the maintainer's phone through the configured receiver; if it is asleep or
+away, the incident waits. These targets are proposed values for the maintainer to confirm (see
+the report of remediation step R8.6, "PROPOSED maintainer decisions"); paid production adds a
+second responder and a staffed rotation.
+
+### Roles
+
+- **Incident commander**: declares the severity, decides what is done and when to stop. Alone, the
+  commander does the next three roles in turn and writes down which one is being played.
+- **Operator**: runs the commands of the runbooks; one change at a time, each noted in the timeline.
+- **Communicator**: writes the customer messages below.
+- **Scribe**: keeps the timeline.
+
+### Declare and run
+
+1. Declare a severity from the table (SEV1 for any security suspicion) and open the timeline. All
+   times are UTC.
+2. Follow the runbook of the first alert that fired; later alerts are usually consequences
+   (broker outage before outbox backlog, database outage before fan-out paused). The alert to
+   runbook table is in [README.md](README.md#alert-to-runbook-mapping).
+3. Stop the bleeding before diagnosing deeply: roll back a bad release
+   ([deploy-rollback-rollforward.md](deploy-rollback-rollforward.md)), disable one misbehaving
+   endpoint ([delivery-retry-storm.md](delivery-retry-storm.md)), or pause the dispatcher.
+4. Security incidents: revoke first ([api-key-compromise.md](api-key-compromise.md)), then
+   investigate; [secret-compromise.md](secret-compromise.md) covers signing keys and credentials,
+   [signing-master-key-rotation.md](signing-master-key-rotation.md) the rotation. Data loss or
+   corruption: [restore-from-backup.md](restore-from-backup.md).
+5. Never repair state by editing `deliveries` or `delivery_attempts`: leases and statuses are fenced
+   and recovery is a code path. Never delete outbox rows or WAL.
+
+### Evidence rules
+
+Capture before restarting: `docker compose logs --no-color --since 2h backend > incident-backend.log`
+and the output of the Diagnosis queries. Logs hold no payloads or secrets by design, but they are
+internal. **Never capture payload columns** (`events.payload`, `outbox_messages.payload`,
+`event_fanouts.body`), destination URLs with credentials, API keys, signing secrets or heap dumps.
+Share per-project figures only with that project.
+
+### Timeline template
+
+```text
+2026-01-01T00:00Z  detected by <alert or report>; severity SEV2 declared
+2026-01-01T00:05Z  runbook <name>: <action> -> <observation>
+2026-01-01T00:40Z  mitigated: <what changed>; monitoring
+2026-01-01T01:10Z  resolved: <verification result>
+```
+
+### Customer communication
+
+There is no status-page tool in the beta (the choice is a PROPOSED maintainer decision); messages
+go by e-mail to the registered project contacts.
+
+```text
+Subject: HookRelay incident: webhook delivery delayed
+What happened: <one sentence, no internal names>.
+Since when: <UTC time>.
+Who is affected: <all projects | project names>.
+What you need to do: <nothing | replay the dead letters between <time> and <time>>.
+Next update: by <UTC time>.
+```
+
+Send an update at the promised time even if nothing changed, and a resolution message that states
+the impact window, the number of events that were delayed or lost (zero is a statement to verify,
+not assume) and whether any replay is needed.
+
+### Alert routing and paging
+
+Alertmanager (Compose profile `observability`, `deploy/observability/alertmanager.yml`) routes
+`critical` alerts to the `page` receiver (repeat every 4 hours) and `warning` and `info` alerts to
+the `ticket` receiver (repeat every 24 hours). Both are webhook receivers whose URL is read from a
+git-ignored file, `deploy/observability/alert-secrets/page-webhook-url` and
+`ticket-webhook-url`; the provider behind each URL is a maintainer decision. Three inhibition rules
+silence symptoms: `HookRelayTargetDown` silences every other HookRelay alert,
+`HookRelayBrokerDisconnected` silences the outbox-age, publish-failure and fan-out-paused alerts,
+and `HookRelayDbPoolTimeouts` silences the dispatch-lag, scheduler, lease-expiry and sampler
+alerts. Known gaps: the beta host does not run Prometheus or Alertmanager yet
+([deploy/README.md](../../deploy/README.md)), so on the host nothing pages until the observability
+profile or an external scraper is deployed there; and without the two URL files notifications fail
+(logged by Alertmanager) while alerts stay visible in its UI.
+
+### Post-incident review
+
+Blameless, written within 5 business days of every SEV1 and SEV2.
+
+```text
+Summary: <two sentences>.   Impact: <who, how long, how many events>.
+Timeline: <from the incident timeline>.
+Root cause and contributing factors: <systems and process, not people>.
+What went well / what was lucky / what went badly.
+Action items: <one per line: owner, due date, remediation step or issue id>.
+```
 
 ## Verification
 
 - No critical alert is firing, ingestion, publishing and dispatch metrics are back to normal, and
   the customer-reported symptom is gone.
+- The resolution message went out, and the review is scheduled for SEV1 and SEV2.
 
 ## Rollback
 
-Undo each action with the rollback section of the runbook that prescribed it. Procedure completed
-by R8.6.
+Undo each action with the rollback section of the runbook that prescribed it. A severity declared
+too high is lowered in the timeline with the reason.
 
 ## Escalation
 
-The incident lead escalates to the HookRelay maintainer for every critical incident and every
-security incident. The paging route and contacts are defined by R8.6.
+The commander escalates to the HookRelay maintainer for every critical incident and every
+security incident (in the beta the maintainer is the commander; there is no further escalation
+level, which is itself a beta limitation). For a suspected breach, also follow the notification
+duties of the customer contracts in force.

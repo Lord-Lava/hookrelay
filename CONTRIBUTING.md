@@ -47,8 +47,8 @@ anyone with access. When R0.1 read them on 2026-11-23 they were:
 
 On that date the protection had no `required_pull_request_reviews` block, so GitHub did not
 enforce approving reviews on `main`. Reviews are a process rule; the remediation programme below
-defines when an independent review is mandatory (ruling X-22: until remediation step R8.7 adds
-CODEOWNERS and a required review).
+defines when an independent review is mandatory (ruling X-22). R8.7 added `.github/CODEOWNERS`; the
+code-owner requirement below is a repository setting that still has to be switched on.
 
 PRs should:
 
@@ -95,9 +95,23 @@ Do not commit directly to `main`, administrators included: every change flows th
 - Auto-delete head branches after merge: enabled (`deleteBranchOnMerge: true`, verified 2026-11-23 with `gh repo view Lord-Lava/hookrelay --json deleteBranchOnMerge`)
 - Tag protection: none (`gh api repos/Lord-Lava/hookrelay/rulesets` returned `[]` on 2026-11-23)
 
+## Operator settings (not enforceable from the repository contents)
+
+These GitHub settings belong to the maintainer; the repository files only prepare them, and the
+state was not verified in remediation step R8.7:
+
+- Branch protection on `main`: require pull request reviews with **Require review from Code Owners**
+  (uses `.github/CODEOWNERS`), keep the required status checks above, and add the new
+  `osv-lockfile` job to them.
+- **Private vulnerability reporting** (Settings, Code security), which [SECURITY.md](SECURITY.md) relies on.
+- A licence has not been chosen (no `LICENSE` file); decide it, and a DCO or CLA for contributions,
+  before inviting external contributions.
+
+Dependency updates follow [docs/dependency-update-procedure.md](docs/dependency-update-procedure.md).
+
 ## Security
 
-Do not commit secrets, credentials, API keys, or real customer payloads. Use `.env.example` placeholders only. Report security vulnerabilities through the project's security advisory process, not through public issues or PRs.
+Do not commit secrets, credentials, API keys, or real customer payloads. Use `.env.example` placeholders only. Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not through public issues or PRs.
 
 ## Before your first contribution
 

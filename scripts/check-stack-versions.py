@@ -54,6 +54,11 @@ LABEL_ALIASES = {
     'alertmanager': 'Alertmanager',
     'python (smoke receiver)': 'Python (smoke receiver)',
     'newman': 'Newman',
+    'cosign': 'cosign',
+    'caddy': 'Caddy',
+    'docker engine': 'Docker Engine',
+    'containerd': 'containerd',
+    'docker compose plugin': 'Docker Compose plugin',
 }
 SKIPPED_LABELS = {'next.js'}
 
@@ -96,6 +101,11 @@ TEXT_SOURCES = (
     ('.github/workflows/verify.yml', 'Node.js', r"node-version:\s*'([^']+)'"),
     ('.github/workflows/verify.yml', 'Trivy', r'trivy-\$\{\{ runner\.os \}\}-([0-9][0-9.]*)-'),
     ('scripts/scan-containers.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+    # Release workflow (remediation step R8.2): its JDK, Trivy cache key and the cosign release the
+    # SHA-pinned installer installs must match the documented versions.
+    ('.github/workflows/release.yml', 'Java', r"java-version:\s*'([^']+)'"),
+    ('.github/workflows/release.yml', 'Trivy', r'trivy-\$\{\{ runner\.os \}\}-([0-9][0-9.]*)-'),
+    ('.github/workflows/release.yml', 'cosign', r"^\s*cosign-release:\s*'v([0-9][0-9.]*)'\s*$"),
     # Operator tooling of the Compose observability profile (remediation step R6.3). A reference
     # without its sha256 digest does not match, so an unpinned image fails as "no version found".
     ('docker-compose.yml', 'Prometheus',
@@ -111,10 +121,35 @@ TEXT_SOURCES = (
      r"^RECEIVER_IMAGE = 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'$"),
     ('postman/newman/Dockerfile', 'Node.js',
      r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}(?: AS [a-z]+)?$'),
+    # Beta deployment and staging receiver (remediation step R8.3): every image is pinned by digest,
+    # and the probe of verify-egress.sh uses the smoke receiver's image.
+    ('deploy/compose.prod.yml', 'Caddy',
+     r'^\s*image:\s*caddy:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
+    ('deploy/staging-receiver/compose.yml', 'Caddy',
+     r'^\s*image:\s*caddy:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
+    ('deploy/staging-receiver/compose.yml', 'Python (smoke receiver)',
+     r'^\s*image:\s*python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
+    ('deploy/egress/verify-egress.sh', 'Python (smoke receiver)',
+     r'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'),
+    # Azure host (remediation step R8.3a): the exact Docker packages that cloud-init installs from
+    # Docker's apt repository. The engine and the CLI must agree; check-azure-host.py also requires
+    # the full Debian versions in docs/stack-versions.md.
+    ('deploy/azure/cloud-init.yaml', 'Docker Engine', r'^\s*docker-ce=(?:[0-9]+:)?([0-9][0-9.]*)-'),
+    ('deploy/azure/cloud-init.yaml', 'Docker Engine', r'^\s*docker-ce-cli=(?:[0-9]+:)?([0-9][0-9.]*)-'),
+    ('deploy/azure/cloud-init.yaml', 'containerd', r'^\s*containerd\.io=(?:[0-9]+:)?([0-9][0-9.]*)-'),
+    ('deploy/azure/cloud-init.yaml', 'Docker Compose plugin',
+     r'^\s*docker-compose-plugin=(?:[0-9]+:)?([0-9][0-9.]*)-'),
 ) + tuple(
-    (path, label, r'(?<![\w/.-])' + image + r':([0-9]+\.[0-9][\w.-]*)')
+    (path, label, r'(?<![\w/.-])' + image + (r':([0-9]+\.[0-9]+)(?:-alpine)?' if image == 'postgres'
+                                              else r':([0-9]+\.[0-9][\w.-]*)'))
     for path in IMAGE_SOURCES
     for label, image in (('PostgreSQL', 'postgres'), ('RabbitMQ', 'rabbitmq'))
+) + (
+    # The beta deployment (remediation steps R8.3 and R8.5) runs the same RabbitMQ and PostgreSQL
+    # versions: the broker from compose.prod.yml, the database from the image deploy/postgres builds.
+    ('deploy/compose.prod.yml', 'RabbitMQ', r'(?<![\w/.-])rabbitmq:([0-9]+\.[0-9][\w.-]*)'),
+    # The Debian image has no -alpine suffix; compare the version only.
+    ('deploy/postgres/Dockerfile', 'PostgreSQL', r'^FROM postgres:([0-9]+\.[0-9]+)@'),
 )
 
 # (relative file, label, key path) of JSON pins, read by key rather than by line, so formatting

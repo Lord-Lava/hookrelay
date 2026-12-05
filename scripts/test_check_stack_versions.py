@@ -44,6 +44,16 @@ NIGHTLY_WORKFLOW = """jobs:
       - with:
           java-version: '25.0.5+8'
 """
+RELEASE_WORKFLOW = """jobs:
+  release:
+    steps:
+      - with:
+          java-version: '25.0.5+8'
+      - with:
+          key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}
+      - with:
+          cosign-release: 'v3.1.6'
+"""
 STACK_ROWS = {
     'Java': 'Eclipse Temurin 25.0.5+8 (LTS)',
     'Spring Boot': '4.1.2',
@@ -70,6 +80,11 @@ STACK_ROWS = {
     'Alertmanager': 'v0.35.1',
     'Python (smoke receiver)': '3.13.18',
     'Newman': '6.2.3',
+    'cosign': '3.1.6',
+    'Caddy': '2.11.9',
+    'Docker Engine': '29.10.1',
+    'containerd': '2.4.2',
+    'Docker Compose plugin': '5.8.1',
 }
 DIGEST = 'sha256:' + '0' * 64
 
@@ -95,6 +110,7 @@ class CheckStackVersionsTest(unittest.TestCase):
                                   'FROM eclipse-temurin:25.0.5_8-jre-noble\n',
             '.github/workflows/verify.yml': WORKFLOW,
             '.github/workflows/nightly.yml': NIGHTLY_WORKFLOW,
+            '.github/workflows/release.yml': RELEASE_WORKFLOW,
             'scripts/scan-containers.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
                                   '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
@@ -112,6 +128,19 @@ class CheckStackVersionsTest(unittest.TestCase):
             'backend/src/test/java/com/hookrelay/testsupport/containers/SharedContainers.java':
                 'String POSTGRES_IMAGE = "postgres:18.7-alpine";\n'
                 'String RABBITMQ_IMAGE = "rabbitmq:4.4.0-management";\n',
+            'deploy/compose.prod.yml': f'services:\n  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n'
+                                       f'  postgres:\n    image: postgres:18.7-alpine@{DIGEST}\n'
+                                       f'  rabbitmq:\n    image: rabbitmq:4.4.0-management@{DIGEST}\n',
+            'deploy/postgres/Dockerfile': f'FROM postgres:18.7@{DIGEST}\nUSER postgres\n',
+            'deploy/staging-receiver/compose.yml': f'services:\n  receiver:\n    image: python:3.13.18-alpine@{DIGEST}\n'
+                                                   f'  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n',
+            'deploy/egress/verify-egress.sh': f"probe_image='python:3.13.18-alpine@{DIGEST}'\n",
+            'deploy/azure/cloud-init.yaml': '      DOCKER_PACKAGES=(\n'
+                                            '          docker-ce=5:29.10.1-1~ubuntu.24.04~noble\n'
+                                            '          docker-ce-cli=5:29.10.1-1~ubuntu.24.04~noble\n'
+                                            '          containerd.io=2.4.2-4~ubuntu.24.04~noble\n'
+                                            '          docker-compose-plugin=5.8.1-1~ubuntu.24.04~noble\n'
+                                            '      )\n',
             'AGENTS.md': '# Rules\n\n## 2. Current technology baseline\n\n'
                          + table('Area', {'Java': '25 LTS (Temurin 25.0.5+8)',
                                           'CycloneDX Gradle plugin': '3.6.1',
@@ -198,7 +227,7 @@ class CheckStackVersionsTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(failures))
         self.assertIn('PostgreSQL: machine sources disagree', failures[0])
-        self.assertIn('scripts/verify-compose.py:2=18.6-alpine', failures[0])
+        self.assertIn('scripts/verify-compose.py:2=18.6', failures[0])
 
     def test_given_java_source_disagreement_when_compared_then_fails(self):
         # Given
@@ -222,6 +251,24 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertEqual(1, len(failures))
         self.assertIn('Java: machine sources disagree', failures[0])
         self.assertIn('.github/workflows/nightly.yml', failures[0])
+
+    def test_given_release_workflow_pin_differs_when_compared_then_fails(self):
+        cases = (
+            ('java', ("'25.0.5+8'", "'25.0.4+7'"), 'Java: machine sources disagree'),
+            ('trivy cache key', ('-0.76.2-', '-0.76.1-'), 'Trivy: machine sources disagree'),
+            ('cosign', ("'v3.1.6'", "'v3.1.5'"), 'cosign documented 3.1.6, build uses 3.1.5'),
+        )
+        for label, replacement, expected in cases:
+            with self.subTest(label):
+                # Given: the release workflow (remediation step R8.2) drifts from the documented pin
+                self.write({'.github/workflows/release.yml': replacement})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertEqual(1, len(failures), failures)
+                self.assertIn(expected, failures[0])
 
     # ==================== COMPLETENESS TESTS ====================
 
@@ -280,6 +327,70 @@ class CheckStackVersionsTest(unittest.TestCase):
 
         # Then
         self.assertIn('scripts/verify-compose.py: no Python (smoke receiver) version found', failures)
+
+    def test_given_deploy_image_drift_when_compared_then_fails(self):
+        cases = (
+            ('deploy/postgres/Dockerfile', ('FROM postgres:18.7@', 'FROM postgres:18.6@'),
+             'PostgreSQL: machine sources disagree'),
+            ('deploy/compose.prod.yml', ('rabbitmq:4.4.0-management@', 'rabbitmq:4.4.1-management@'),
+             'RabbitMQ: machine sources disagree'),
+            ('deploy/staging-receiver/compose.yml', ('caddy:2.11.9-alpine', 'caddy:2.11.8-alpine'),
+             'Caddy: machine sources disagree'),
+            ('deploy/egress/verify-egress.sh', ('python:3.13.18-alpine', 'python:3.13.17-alpine'),
+             'Python (smoke receiver): machine sources disagree'),
+        )
+        for relative, replacement, expected in cases:
+            with self.subTest(relative):
+                # Given: a beta deployment image (remediation step R8.3) drifts from the others
+                self.write({relative: replacement})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertEqual(1, len(failures), failures)
+                self.assertIn(expected, failures[0])
+
+    def test_given_azure_host_docker_pin_drift_when_compared_then_fails(self):
+        cases = (
+            (('docker-ce-cli=5:29.10.1-1', 'docker-ce-cli=5:29.10.0-1'),
+             'Docker Engine: machine sources disagree'),
+            (('containerd.io=2.4.2-4', 'containerd.io=2.4.1-1'), 'containerd'),
+            (('docker-compose-plugin=5.8.1-1', 'docker-compose-plugin=5.8.0-1'),
+             'Docker Compose plugin'),
+        )
+        for replacement, expected in cases:
+            with self.subTest(expected):
+                # Given: a Docker package pin of the Azure host (remediation step R8.3a) changes
+                self.write({'deploy/azure/cloud-init.yaml': replacement})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertEqual(1, len(failures), failures)
+                self.assertIn(expected, failures[0])
+
+    def test_given_azure_host_docker_package_unpinned_when_compared_then_fails(self):
+        # Given: the engine is installed without a version
+        self.write({'deploy/azure/cloud-init.yaml': (
+            'docker-ce=5:29.10.1-1~ubuntu.24.04~noble\n', 'docker-ce\n')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertEqual(['deploy/azure/cloud-init.yaml: no Docker Engine version found'], failures)
+
+    def test_given_deploy_caddy_image_without_digest_when_compared_then_fails(self):
+        # Given
+        self.write({'deploy/compose.prod.yml': (f'caddy:2.11.9-alpine@{DIGEST}', 'caddy:2.11.9-alpine')})
+
+        # When
+        failures = self.failures()
+
+        # Then
+        self.assertIn('deploy/compose.prod.yml: no Caddy version found', failures)
 
     def test_given_newman_version_range_when_compared_then_fails(self):
         # Given

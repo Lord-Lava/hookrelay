@@ -1,0 +1,36 @@
+# Staging receiver edge (remediation step R8.3, ruling X-20): a Let's Encrypt certificate for
+# RECEIVER_PUBLIC_HOST and a plain-HTTP proxy to scripts/smoke-receiver.py. Validated with
+# `caddy validate` of the pinned Caddy 2.11.9.
+{
+	email {$ACME_EMAIL}
+	admin off
+	persist_config off
+	servers {
+		timeouts {
+			read_body 10s
+			read_header 5s
+			idle 2m
+		}
+		max_header_size 16KB
+	}
+}
+
+{$RECEIVER_PUBLIC_HOST} {
+	# The receiver refuses bodies above 1 MiB with 413 itself; this cap only stops abuse earlier.
+	request_body {
+		max_size 2MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		-Via
+	}
+
+	reverse_proxy receiver:8080 {
+		# Forward every byte as soon as the receiver writes it, so /hook/slowdrip drips through the
+		# edge instead of being buffered; /hook/hold is never answered, and HookRelay's own deadline
+		# (hookrelay.delivery.transport.total-timeout) ends the attempt.
+		flush_interval -1
+	}
+}

@@ -136,6 +136,33 @@ class RepositoryRulesTest(unittest.TestCase):
                 self.assertEqual(list(observability.RUNBOOK_SECTIONS),
                                  observability.runbook_sections(text))
 
+    def test_given_secrets_runbook_when_parsed_then_has_the_seven_canonical_sections_in_order(self):
+        for name in observability.RUNBOOKS_ADDED_BY_R84:
+            with self.subTest(runbook=name):
+                # Given
+                text = read(observability.RUNBOOK_DIR / name)
+
+                # When
+                problems = observability.runbook_problems(name, text)
+
+                # Then
+                self.assertEqual([], problems)
+                self.assertEqual(list(observability.RUNBOOK_SECTIONS),
+                                 observability.runbook_sections(text))
+
+    def test_given_index_without_link_to_a_secrets_runbook_when_cross_checked_then_problem(self):
+        # Given: the row of the rotation runbook as R6.3 left it, unlinked and "added by R8.4"
+        readme = read(observability.RUNBOOK_DIR / 'README.md').replace(
+            '| [`signing-master-key-rotation.md`](signing-master-key-rotation.md) |',
+            '| `signing-master-key-rotation.md` |')
+
+        # When
+        problems = observability.index_problems(readme, repository_rules())
+
+        # Then
+        self.assertIn('README: signing-master-key-rotation.md is not linked and marked "written by R8.4"',
+                      problems)
+
     def test_given_runbook_index_when_cross_checked_then_lists_every_canonical_file(self):
         # Given
         readme = read(observability.RUNBOOK_DIR / 'README.md')
@@ -154,8 +181,8 @@ class RepositoryRulesTest(unittest.TestCase):
         # When
         files = {path.name for path in directory.glob('*.md')}
 
-        # Then
-        self.assertEqual(set(observability.RUNBOOK_STUBS) | {'README.md'}, files)
+        # Then: the 21 runbooks of R6.3, the two secrets runbooks of R8.4 and the index
+        self.assertEqual(set(observability.CANONICAL_RUNBOOKS) | {'README.md'}, files)
 
     # ==================== DASHBOARD TESTS ====================
 
@@ -220,18 +247,22 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertNotIn('9090:9090', text)
         self.assertNotIn(':9090"', '\n'.join(observability.compose_service_block(text, 'backend')))
 
-    def test_given_alertmanager_config_when_parsed_then_only_placeholder_receiver_and_no_inhibition(self):
+    def test_given_alertmanager_config_when_parsed_then_routes_by_severity_with_three_inhibition_rules(self):
         # Given
-        config = observability.parse_yaml(read(observability.ALERTMANAGER_CONFIG))
+        text = read(observability.ALERTMANAGER_CONFIG)
 
         # When
-        receivers = config['receivers']
+        receivers = re.findall(r'^  - name: (\S+)$', text, re.M)
+        sources = re.findall(r'source_matchers: \[alertname="(\w+)"\]', text)
 
         # Then
-        self.assertEqual([{'name': 'placeholder'}], receivers)
-        self.assertNotIn('inhibit_rules', config)
-        self.assertEqual({'receiver': 'placeholder', 'group_by': ['alertname'], 'group_wait': '30s',
-                          'group_interval': '5m', 'repeat_interval': '4h'}, config['route'])
+        self.assertEqual(['page', 'ticket'], receivers)
+        self.assertNotIn('placeholder', text.replace('placeholder receiver', ''))
+        self.assertEqual(['HookRelayTargetDown', 'HookRelayBrokerDisconnected', 'HookRelayDbPoolTimeouts'], sources)
+        self.assertIn('matchers: [severity="critical"]', text)
+        self.assertIn('matchers: [severity=~"warning|info"]', text)
+        self.assertIn('group_by: [alertname]', text)
+        self.assertNotRegex(re.sub(r'(?m)^\s*#.*$', '', text), r'https?://')  # receivers read their URL from a file at send time
 
     def test_given_prometheus_config_when_parsed_then_scrapes_backend_rabbitmq_and_alerts(self):
         # Given

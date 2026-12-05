@@ -1,0 +1,278 @@
+#!/usr/sbin/nft -f
+# HookRelay host firewall for the private beta (remediation step R8.3, decision D-13, ADR-024).
+#
+# Loaded by deploy/egress/load-egress-policy.sh (systemd unit hookrelay-egress.service), which also
+# fills the sets marked "filled by the loader" from /etc/hookrelay/egress.conf, in the same
+# transaction. `nft -c -f` of this file alone checks the syntax.
+#
+# What it enforces, keyed on the fixed bridge names, subnets and addresses of deploy/compose.prod.yml
+# (change both together; scripts/verify-compose-prod.py checks that they agree):
+#   - egress (hr-egress, 172.28.0.0/24, the backend's outbound network): never a special-purpose or
+#     platform address, TCP 443 to public addresses, nothing else, and no IPv6 at all. SSRF is therefore enforced twice: by the application's connection-time
+#     checks (ADR-026) and here, independently of the JVM (guarantee G13).
+#   - data (hr-data): the backend (172.29.0.20) may open PostgreSQL (172.29.0.10:5432) and AMQP
+#     (172.29.0.11:5672) only; PostgreSQL and RabbitMQ open nothing.
+#   - edge (hr-edge): Caddy (172.30.0.10) may open the backend's API (8080) and readiness (9090) only.
+#   - ingress (hr-ingress, Caddy's outbound network): TCP 80 and 443 to public addresses (ACME,
+#     certificate status), nothing else.
+#   - edge admission (decision D-07): every new connection to Caddy passes chain edge_admission, on
+#     both paths into Caddy: the forward chain (clients that Docker's DNAT sends to 172.27.0.10) and
+#     the input chain (clients that a Docker host listener, docker-proxy, relays to Caddy). Open
+#     without an edge provider; with HOOKRELAY_EDGE_SOURCES_V4 only its IPv4 ranges, and no IPv6
+#     client at all. compose.prod.yml publishes Caddy's ports on IPv4 only, so Docker opens no [::]
+#     listener in the first place.
+#   - host input: loopback, replies, essential ICMP, DHCP, SSH from the operator allowlist only, and
+#     80/443 after the edge admission. The application, management, database and broker ports are
+#     never published anyway.
+#
+# The forward chain runs at priority -10, before Docker's own filter chains (priority 0). Its accept
+# verdicts are not final, so Docker's rules still apply; its drop verdicts are final. Rules for
+# traffic between two containers of one bridge (data, edge) need br_netfilter with
+# net.bridge.bridge-nf-call-iptables=1, which the loader sets.
+#
+# DNS. Docker's embedded resolver (127.0.0.11 in each container) queries the resolvers of the host's
+# resolv.conf from the host's own network namespace, so name resolution needs no forwarded DNS and
+# none is allowed. Only the servers of a Docker "dns" override are queried from the container's
+# namespace; they go into dns_resolvers_v4 (HOOKRELAY_DNS_RESOLVERS_V4) and only port 53 to them is
+# allowed. Verified with Docker Engine 29.10.1: an empty set still resolves names and denies a
+# query sent straight to 1.1.1.1:53 (deploy/egress/verify-egress.sh).
+#
+# Remove the policy with `systemctl stop hookrelay-egress` (nft delete table inet hookrelay_egress).
+# In production that is a security incident: record it (docs/runbooks/incident-response.md).
+
+# Replace the table atomically: create it when it is missing, then delete and redefine it, all in
+# the one transaction of `nft -f`.
+table inet hookrelay_egress
+delete table inet hookrelay_egress
+
+table inet hookrelay_egress {
+	# IPv4 special-purpose ranges (RFC 6890 and the IANA registry): this host, private, shared
+	# (carrier-grade NAT), loopback, link-local (including the 169.254.169.254 metadata service),
+	# IETF protocol assignments, documentation, 6to4 relay anycast, benchmarking, multicast, reserved
+	# and broadcast.
+	set bogons_v4 {
+		type ipv4_addr
+		flags interval
+		elements = {
+			0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+			169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24,
+			192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+			203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4
+		}
+	}
+
+	# Cloud platform service addresses outside the ranges above, never a webhook destination: the
+	# Azure platform endpoint (wireserver, DNS, health probes). DNS to it is still allowed when it is
+	# one of the host's resolvers, because the resolver rule comes first.
+	set platform_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 168.63.129.16/32 }
+	}
+
+	# IPv6 special-purpose ranges. Every IPv6 packet from a HookRelay bridge is dropped today (the
+	# networks have IPv6 disabled); this set is what a future IPv6-enabled egress must keep blocking.
+	set bogons_v6 {
+		type ipv6_addr
+		flags interval
+		elements = {
+			::/128, ::1/128, ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48,
+			100::/64, 2001::/23, 2001:db8::/32, 2002::/16, fc00::/7,
+			fe80::/10, ff00::/8
+		}
+	}
+
+	# Filled by the loader: the servers of a Docker "dns" override (empty without one).
+	set dns_resolvers_v4 {
+		type ipv4_addr
+	}
+
+	# Filled by the loader: operator addresses allowed to open SSH (HOOKRELAY_SSH_ALLOW_V4/_V6).
+	set ssh_allowed_v4 {
+		type ipv4_addr
+		flags interval
+	}
+
+	set ssh_allowed_v6 {
+		type ipv6_addr
+		flags interval
+	}
+
+	# Filled by the loader when an edge provider (WAF/CDN) fronts the host: its published IPv4 ranges
+	# (HOOKRELAY_EDGE_SOURCES_V4). Then only they may open connections to Caddy (chain
+	# edge_sources_only).
+	set edge_sources_v4 {
+		type ipv4_addr
+		flags interval
+	}
+
+	# Filled by the loader when the operator pins Azure Storage ServiceTag IPv4 ranges for backups
+	# (HOOKRELAY_BACKUP_EGRESS_V4). When non-empty, chain backup_targets restricts backup egress
+	# to these ranges on TCP 443.
+	set backup_endpoints_v4 {
+		type ipv4_addr
+		flags interval
+	}
+
+	# Packet counters per denial reason; deploy/egress/verify-egress.sh reads them.
+	counter egress_denied_special {
+	}
+
+	counter egress_denied_port {
+	}
+
+	counter egress_denied_ipv6 {
+	}
+
+	counter data_denied {
+	}
+
+	counter backup_denied {
+	}
+
+	counter edge_denied {
+	}
+
+	counter ingress_denied {
+	}
+
+	counter edge_admission_denied {
+	}
+
+	counter input_denied {
+	}
+
+	chain forward {
+		type filter hook forward priority -10; policy accept;
+		iifname "hr-egress" jump from_egress
+		iifname "hr-data" jump from_data
+		iifname "hr-backup" jump from_backup
+		oifname "hr-backup" ct state new counter name "backup_denied" drop
+		iifname "hr-edge" jump from_edge
+		iifname "hr-ingress" jump from_ingress
+		# New connections to Caddy that Docker's DNAT forwards (IPv4 clients of the published ports).
+		oifname "hr-ingress" ct state new jump edge_admission
+	}
+
+	# The backend's outbound webhooks (172.28.0.20) and nothing else.
+	chain from_egress {
+		meta nfproto ipv6 counter name "egress_denied_ipv6" drop
+		ip saddr != 172.28.0.0/24 counter name "egress_denied_special" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @bogons_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-egress-deny special: " level warn
+		ip daddr @bogons_v4 counter name "egress_denied_special" drop
+		ip daddr @platform_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-egress-deny special: " level warn
+		ip daddr @platform_v4 counter name "egress_denied_special" drop
+		tcp dport 443 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-egress-deny port: " level warn
+		counter name "egress_denied_port" drop
+	}
+
+	# PostgreSQL and RabbitMQ are reachable from the backend only, and open nothing themselves on data.
+	chain from_data {
+		meta nfproto ipv6 counter name "data_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip saddr 172.29.0.20 ip daddr 172.29.0.10 tcp dport 5432 accept
+		ip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-data-deny: " level warn
+		counter name "data_denied" drop
+	}
+
+	# Optional destination-IP restriction for PostgreSQL backup uploads (when HOOKRELAY_BACKUP_EGRESS_V4
+	# is populated, the loader adds "jump backup_targets_only" here in the same transaction).
+	chain backup_targets {
+	}
+
+	chain backup_targets_only {
+		ip daddr @backup_endpoints_v4 tcp dport 443 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny target: " level warn
+		counter name "backup_denied" drop
+	}
+
+	# PostgreSQL's backup uploads (172.31.0.10 -> Azure Blob Storage over TCP 443) and nothing else.
+	# No bogons/metadata, no Azure platform endpoint, no IPv6, and inbound new connections to hr-backup
+	# are dropped in forward so port 5432 stays reachable from backend on hr-data only.
+	chain from_backup {
+		meta nfproto ipv6 counter name "backup_denied" drop
+		ip saddr != 172.31.0.10 counter name "backup_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @bogons_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny special: " level warn
+		ip daddr @bogons_v4 counter name "backup_denied" drop
+		ip daddr @platform_v4 limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny special: " level warn
+		ip daddr @platform_v4 counter name "backup_denied" drop
+		jump backup_targets
+		tcp dport 443 accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-backup-deny port: " level warn
+		counter name "backup_denied" drop
+	}
+
+	# Caddy reaches the backend's API listener and its readiness probe on the management port.
+	chain from_edge {
+		meta nfproto ipv6 counter name "edge_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport { 8080, 9090 } accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-edge-deny: " level warn
+		counter name "edge_denied" drop
+	}
+
+	# Caddy's own outbound traffic: ACME and certificate status over HTTP(S), and DNS.
+	chain from_ingress {
+		meta nfproto ipv6 counter name "ingress_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip saddr != 172.27.0.0/24 counter name "ingress_denied" drop
+		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @bogons_v4 counter name "ingress_denied" drop
+		ip daddr @platform_v4 counter name "ingress_denied" drop
+		tcp dport { 80, 443 } accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-ingress-deny: " level warn
+		counter name "ingress_denied" drop
+	}
+
+	# Admission of new connections to Caddy (decision D-07), jumped to from both paths into Caddy:
+	# the forward chain and the input chain. Empty, so every client is admitted, unless
+	# HOOKRELAY_EDGE_SOURCES_V4 is set: the loader then adds "jump edge_sources_only" here, in the
+	# same transaction. An empty source set is never jumped to, because it would refuse every client.
+	chain edge_admission {
+	}
+
+	# Only the edge provider's IPv4 ranges pass. Every other client is dropped, and so is every IPv6
+	# client, because "ip saddr" matches IPv4 packets only.
+	chain edge_sources_only {
+		ip saddr @edge_sources_v4 return
+		limit rate 10/second burst 20 packets log prefix "hookrelay-edge-admission-deny: " level info
+		counter name "edge_admission_denied" drop
+	}
+
+	chain input {
+		type filter hook input priority 0; policy drop;
+		iif "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+		icmp type echo-request limit rate 10/second accept
+		icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		icmpv6 type echo-request limit rate 10/second accept
+		# DHCP replies to the host's own lease (IPv4 and IPv6).
+		udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+		tcp dport 22 ip saddr @ssh_allowed_v4 accept
+		tcp dport 22 ip6 saddr @ssh_allowed_v6 accept
+		# Caddy's published ports. A client that a Docker host listener (docker-proxy) relays to Caddy
+		# instead of Docker's DNAT arrives here, and passes the same admission as the forward path.
+		tcp dport { 80, 443 } jump edge_admission
+		udp dport 443 jump edge_admission
+		tcp dport { 80, 443 } accept
+		udp dport 443 accept
+		# A resolver that is a non-loopback address of this host itself.
+		iifname "hr-*" ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		limit rate 5/second burst 10 packets log prefix "hookrelay-input-deny: " level info
+		counter name "input_denied" drop
+	}
+}

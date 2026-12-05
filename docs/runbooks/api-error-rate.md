@@ -1,7 +1,6 @@
 # API error rate
 
-First-response runbook for server errors on the public API and a high error-log rate (remediation
-step R6.3 stub; R8.6 completes the procedure).
+First-response runbook for server errors on the public API and a high error-log rate (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -51,17 +50,14 @@ SELECT count(*) FROM events WHERE created_at > now() - interval '15 minutes';
    follow its runbook (outbox: [outbox-backlog.md](outbox-backlog.md), fan-out:
    [fanout-paused.md](fanout-paused.md)).
 
-Procedure completed by R8.6.
-
 ## Verification
 
 - The 5xx ratio is under 5 % and the ERROR rate under 0.5 per second; the alerts resolve.
 
 ## Rollback
 
-See [deploy-rollback-rollforward.md](deploy-rollback-rollforward.md). Procedure completed by R8.6.
+See [deploy-rollback-rollforward.md](deploy-rollback-rollforward.md).
 
 ## Escalation
 
-Escalate to the HookRelay maintainer when 500s persist for 15 minutes or follow a deployment. The
-paging route is defined by R8.6.
+Escalate to the HookRelay maintainer when 500s persist for 15 minutes or follow a deployment. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

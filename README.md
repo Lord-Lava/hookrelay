@@ -67,11 +67,11 @@ its own run.
 | Structured ECS logs with correlation identifiers | Implemented, verified in CI | `StructuredLoggingIntegrationTest`, `RequestIdFilterIntegrationTest` |
 | Retention job | Implemented, **disabled by default** (`RETENTION_ENABLED`) | `RetentionStoreIntegrationTest`, `RetentionPlanIntegrationTest`; ADR-021 addendum |
 | Capacity targets (outbox drain, dispatch throughput and isolation) | Measured on the reference runner, approved targets met | nightly run 46956926980; [`docs/capacity/README.md`](docs/capacity/README.md) |
-| Configuration reference, fail-closed `prod` profile | Not implemented | pending step R8.1 |
-| Release pipeline with digest-pinned images and attached SBOM | Partly: CI builds the image and scans it with Trivy | pending step R8.2 |
-| Beta deployment (hardened Compose, Caddy TLS, egress policy) | Not implemented | pending step R8.3; ADR-024 |
-| Secret injection and rotation runbooks; KMS | Not implemented; KMS deferred | pending step R8.4; ADR-025 |
-| Backups and restore drill | Not implemented | pending step R8.5 |
+| Configuration reference, fail-closed `prod` profile | Implemented on `remediation/phase8` (R8.1); local `check` only | `ProductionConfigurationGuardTest`, `ProdProfileStartupIntegrationTest`, `TomcatHardeningIntegrationTest`, `scripts/check-config-hygiene.py`; [`docs/configuration.md`](docs/configuration.md) |
+| Release pipeline with digest-pinned images, HEALTHCHECK, Trivy gate, signed image and attached SBOM | Implemented on `remediation/phase8` (R8.2); the release workflow has not run on GitHub yet | `.github/workflows/release.yml`, `scripts/check-image-pins.py`, the compose smoke's `image-contract` and `container-healthy` assertions; [`docs/release-process.md`](docs/release-process.md) |
+| Beta deployment (hardened Compose, Caddy TLS, egress policy) | Implemented on `remediation/phase8` (R8.3); verified locally, not yet on a beta host | `scripts/verify-compose-prod.py` (static and `--live`), `deploy/egress/verify-egress.sh`; [`deploy/README.md`](deploy/README.md), ADR-024 |
+| Secret store, file injection and rotation runbooks; KMS | Implemented on `remediation/phase8` (R8.4); rotation drilled locally, not yet on a beta host; KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
+| Backups and restore drill | pgBackRest + nightly encrypted dump + drill scripts and CI drill implemented (step R8.5); host drill and first nightly run pending | [docs/operations/backup-restore.md](docs/operations/backup-restore.md) |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
 | Batch replay, API-key management API, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
@@ -159,6 +159,14 @@ Services of the local stack:
 
 The `local` Spring profile, which Compose uses, seeds a development organization and project and
 registers the API key from `HOOKRELAY_DEV_API_KEY`; the key is never logged.
+
+**Profiles.** `local` is for laptops and the disposable Compose smoke stacks only; the Gradle
+tests use `test`; the private beta and every later environment run `prod`
+(`SPRING_PROFILES_ACTIVE=prod`, never together with `local`). Before any bean is created, `prod`
+refuses unsafe or incomplete configuration, such as a missing `SIGNING_ENCRYPTION_KEY`, a local or
+default password, the development API key, plain-text logs or test-only flags, and names every
+offending property without its value (rules CFG-01 to CFG-13). Every key, its default and its
+value per environment are in [`docs/configuration.md`](docs/configuration.md).
 
 ## API overview
 
@@ -331,12 +339,12 @@ Operator documentation:
 
 | Topic | Where | State |
 |---|---|---|
-| Configuration reference and environment matrix | `docs/configuration.md` | pending step R8.1; until then this README, [`.env.example`](.env.example) and [`docs/PHASE_3_DELIVERY_ENGINE.md`](docs/PHASE_3_DELIVERY_ENGINE.md) section 8 |
+| Configuration reference and environment matrix | [`docs/configuration.md`](docs/configuration.md) | available; local variables in [`.env.example`](.env.example) |
 | Metrics catalogue, health probes, logs, dashboards, alerts | [`docs/observability.md`](docs/observability.md) | available |
 | Runbooks | [`docs/runbooks/README.md`](docs/runbooks/README.md) | index and stubs; completed by step R8.6 |
 | Deployment and rollback of migrations | [`docs/runbooks/deploy-rollback-rollforward.md`](docs/runbooks/deploy-rollback-rollforward.md), migration headers, ADR-027 | V13 to V16 rules; the rest pending step R8.6 |
-| Beta host deployment | `deploy/` (R8.3) | pending step R8.3; planned: one Ubuntu VM on Azure with Docker Compose, PostgreSQL and RabbitMQ as containers (maintainer decision 2026-12-03) |
-| Backups and restore | R8.5 | pending step R8.5; planned: backups to Azure Blob storage |
+| Beta host deployment | [`deploy/README.md`](deploy/README.md) (R8.3); the Azure host: [`deploy/azure/README.md`](deploy/azure/README.md) (R8.3a) | available; the Azure setup (one Ubuntu 24.04 VM per environment, manual `az` steps and one cloud-init file, no infrastructure-as-code tool) is checked statically, no VM created yet |
+| Backups and restore | R8.5 | implemented on a branch (pgBackRest to Azure Blob, encrypted dumps, drill); the host drill is step R9.2 |
 | Capacity | [`docs/capacity/README.md`](docs/capacity/README.md) | available |
 
 ### Operator switches
@@ -378,8 +386,8 @@ space with its free and total bytes, SSL), every metric of the instance (no tena
 payloads or secrets, by the tag policy of ADR-022) and the build version. Every container or host
 that can reach the port can read all of it, so it must stay on a private network: never publish
 it (`ports:`, a load-balancer listener, a port forward), and restrict it with a firewall or
-security group to the probe and scrape sources (step R8.3 adds the network policy of shared
-hosts). It serves no tenant API: every `/v1/...` path answers `404` there.
+security group to the probe and scrape sources. On the beta host only Caddy's readiness probe
+reaches it, over the internal edge network ([`deploy/README.md`](deploy/README.md)). It serves no tenant API: every `/v1/...` path answers `404` there.
 
 Upgrading to Phase 6 (remediation step R6.1) or later moves the probes off the API port: 8080
 answers `401` for every `/actuator/...` path, so a probe left on 8080 fails once the instance runs
@@ -432,12 +440,18 @@ endpoint as additional authenticated data (format 2, ADR-010). There is no defau
 | `SIGNING_REENCRYPT_ON_STARTUP` | `false` | Run the one-shot re-encryption job after startup (format-1 rows and rows under a retired key version, batches of 100). Enable on one instance after a key rotation, read the logged report, set back to `false`. |
 | `SIGNING_VERIFY_ON_STARTUP` | `false` | Run the read-only decryption check of every signed endpoint after startup and log the failures. |
 
-Keep retired keys under `hookrelay.signing.decryption-keys.<version>` (YAML or
-`SPRING_APPLICATION_JSON`, for example `{"hookrelay":{"signing":{"decryption-keys":{"v1":"<base64 key>"}}}}`)
-until no row uses them:
+Keep retired keys under `hookrelay.signing.decryption-keys.<version>` until no row uses them:
 `SELECT count(*) FROM endpoints WHERE deleted_at IS NULL AND signing_secret_nonce IS NOT NULL AND (signing_secret_format <> 2 OR signing_secret_key_version IS DISTINCT FROM '<current version>')`
-must return 0. Once format-2 rows exist, roll forward rather than back to a build older than
-remediation step R2.3. ADR-010 has the procedure; the rotation runbook is pending step R8.4.
+must return 0. On the beta host a retired key is a file of the mounted directory
+`/run/secrets/hookrelay.signing.decryption-keys/` (rendered by `deploy/bin/render-secrets.sh`);
+locally it can be YAML, `SPRING_APPLICATION_JSON` (for example
+`{"hookrelay":{"signing":{"decryption-keys":{"v1":"<base64 key>"}}}}`) or the variable
+`HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1` (variables carry only versions of lower-case letters and
+digits; [`docs/secrets.md`](docs/secrets.md#what-the-binding-tests-prove) has the binding and
+precedence rules). Once format-2 rows exist, roll forward rather than back to a build older than
+remediation step R2.3. The procedure is
+[`docs/runbooks/signing-master-key-rotation.md`](docs/runbooks/signing-master-key-rotation.md)
+(mechanism: ADR-010).
 
 ### Outbox and broker
 
@@ -545,27 +559,38 @@ Repository checks, from the repository root (CI runs them before Gradle):
 ```bash
 python3 scripts/check-docs-placeholders.py
 python3 scripts/check-stack-versions.py
+python3 scripts/check-config-hygiene.py
+python3 scripts/check-image-pins.py
 python3 -m unittest discover -s scripts -p 'test_*.py'
 node postman/check-collections.mjs
 ```
 
 The docs lint rejects template tokens, to-do markers, workstation paths and broken relative links
 ([`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md)); the stack check compares
-[`docs/stack-versions.md`](docs/stack-versions.md) and `AGENTS.md` with the build's pins.
+[`docs/stack-versions.md`](docs/stack-versions.md) and `AGENTS.md` with the build's pins; the
+configuration check refuses test-only flags, the `local` profile and unsafe Actuator, error and
+Tomcat values in the packaged and deployment configuration
+([`docs/configuration.md`](docs/configuration.md#configuration-hygiene-check)); the image-pin check
+(`python3 scripts/check-image-pins.py`) requires a tag and digest on every Dockerfile `FROM`,
+every `image:` under `deploy/` and the Trivy image.
 
 Compose verification of the packaged image, as in CI (from the repository root; the backend image
 builds the application from source inside Docker):
 
 ```bash
-docker build -t hookrelay-review:local backend
+docker build --build-arg VCS_REF="$(git rev-parse HEAD)" -t hookrelay-review:local backend
 docker build -t hookrelay-newman:ci postman/newman
-python3 scripts/verify-compose.py --image hookrelay-review:local
+python3 scripts/verify-compose.py --image hookrelay-review:local --expect-revision "$(git rev-parse HEAD)"
 python3 scripts/verify-compose.py --image hookrelay-review:local --fanout
 python3 scripts/verify-compose.py --image hookrelay-review:local --e2e --newman-image hookrelay-newman:ci
 ```
 
-Each run starts a uniquely named disposable Compose project and removes it afterwards. Without
-flags it checks readiness, authentication, signing-secret creation, tenant isolation, ingestion,
+Each run starts a uniquely named disposable Compose project and removes it afterwards. Every run
+first checks the image contract (user `10001:app`, the `org.opencontainers.image.revision` label,
+equal to `--expect-revision` when given, and a `HEALTHCHECK` that probes liveness on the private
+port 9090 only) and that the backend container reports `healthy` while it runs with a read-only
+root filesystem and no capabilities ([`docs/release-process.md`](docs/release-process.md#image-contract)).
+Without flags it then checks readiness, authentication, signing-secret creation, tenant isolation, ingestion,
 the private management port and its Prometheus scrape, the broker queue policies and the local log
 format; `--fanout` adds reviewed fan-out and stops at a committed `PENDING` delivery; `--e2e` also enables the dispatcher and adds an HTTPS receiver container
 (`scripts/smoke-receiver.py`), checks `200` delivered, `410` dead-lettered and replayed, `503`
@@ -612,13 +637,17 @@ Risks accepted for the beta, with the decision that accepts them:
 
 - **Edge rate limiting.** The application limits authenticated requests per project; per-IP
   limiting of unauthenticated traffic is a deployment control (WAF or CDN in front of the host;
-  ADR-011, ADR-016, ruling X-19), pending step R8.3.
-- **KMS deferral.** The signing master key is injected, not held in a KMS (ADR-025, decision
-  D-13); secret injection and rotation runbooks are pending step R8.4. After a master-key
-  compromise, rotating the master key does not end the exposure: every endpoint signing secret
-  whose ciphertext was readable must be rotated too (ADR-025, Consequences).
-- **Management port without authentication.** Port 9090 relies on the network boundary (ADR-022);
-  the deployment's network policy is pending step R8.3.
+  ADR-011, ADR-016, ruling X-19). The deployment supports it (`deploy/README.md`, "Edge rate
+  limiting"); the provider is an open maintainer decision, and the beta takes no customer traffic
+  before it is made.
+- **KMS deferral.** The signing master key is a file rendered from the SOPS store, not held in a
+  KMS (ADR-025, decision D-13): whoever controls the beta host can decrypt every endpoint secret.
+  After a master-key compromise, rotating the master key does not end the exposure: every endpoint
+  signing secret whose ciphertext was readable must be rotated too. The accepted risk, its
+  compensating controls and the revisit triggers are in ADR-025; the rotation and compromise
+  procedures in [`docs/runbooks/`](docs/runbooks/README.md).
+- **Management port without authentication.** Port 9090 relies on the network boundary (ADR-022):
+  in the beta topology it is never published and only Caddy's readiness probe reaches it (ADR-024).
 - **Per-instance project limits.** Per-project dispatch limits are approximate per instance (audit
   M-30, ADR-017); per-endpoint concurrency is exact fleet-wide.
 - **No Spring Security.** Admission is servlet filters until dashboard users exist (D-07, ADR-016).
@@ -632,7 +661,7 @@ ports to a public network. Report vulnerabilities as described in
 ```text
 hookrelay/
 ├── backend/
-│   ├── Dockerfile                    # runtime image (non-root)
+│   ├── Dockerfile                    # digest-pinned bases, non-root runtime, OCI labels, HEALTHCHECK on 9090
 │   ├── build.gradle.kts              # build, test tasks and gates, verifyImportHygiene
 │   ├── gradle/                       # Wrapper, libs.versions.toml, verification-metadata.xml
 │   ├── generate-wrapper.sh / .ps1
@@ -656,7 +685,7 @@ hookrelay/
 │       │   ├── security/             # signing-secret encryption
 │       │   │   └── ssrf/             # URL and address policy, DNS resolution
 │       │   └── billing/, dlq/, organization/, project/   # placeholders (package-info only)
-│       ├── main/resources/           # application.yml, application-local.yml, db/migration (V1 to V25)
+│       ├── main/resources/           # application.yml, application-local.yml, application-prod.yml, db/migration (V1 to V25)
 │       └── test/                     # unit, store, Spring, HTTP, e2e and bench tests; testsupport harness
 ├── config/rabbitmq/                  # broker definitions (queue policies) and management config
 ├── deploy/
@@ -664,10 +693,10 @@ hookrelay/
 │   └── observability/                # Prometheus, Alertmanager and Grafana provisioning
 ├── docs/                             # architecture.md (ADRs), openapi.yaml, receiver contract, runbooks, audit, plan
 ├── postman/                          # API and smoke collections, environments, Newman image
-├── scripts/                          # docs and stack checks, Compose smoke, smoke receiver, scans, benchmarks
+├── scripts/                          # docs, stack and image-pin checks, Compose smoke, smoke receiver, scans, benchmarks
 ├── frontend/README.md                # Next.js app planned, not scaffolded
 ├── infrastructure/README.md
-├── .github/workflows/                # verify.yml (build, dependencies, static analysis), nightly.yml (bench)
+├── .github/workflows/                # verify.yml (build, dependencies, static analysis), release.yml (tagged releases), nightly.yml (bench)
 ├── docker-compose.yml                # local stack; observability profile
 └── .env.example                      # local-only placeholders
 ```

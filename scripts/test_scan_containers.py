@@ -1,4 +1,4 @@
-"""Tests for scripts/scan-containers.sh (CodeRabbit PR #35 X1).
+"""Tests for scripts/scan-containers.sh (CodeRabbit PR #35 X1; remediation step R8.3 ignore-file rules).
 
 The script runs in a throwaway Git repository with a fake `docker` first on PATH, which records
 every call and answers `image save` and `run` without Docker or Trivy. The tests prove which images
@@ -26,6 +26,16 @@ if [ "$1 $2" = "image save" ]; then
   exit 0
 fi
 case "$*" in *"${FAKE_DOCKER_FINDING:-no-finding}"*) exit 1 ;; esac
+case "$*" in *"--format cyclonedx"*)
+  reports='' output=''
+  previous=''
+  for argument in "$@"; do
+    case "$argument" in *:/reports) reports=${argument%:/reports} ;; esac
+    [ "$previous" = --output ] && output=${argument#/reports/}
+    previous=$argument
+  done
+  printf '{}' > "$reports/$output" ;;
+esac
 exit 0
 '''
 
@@ -62,7 +72,11 @@ class ScanContainersTest(unittest.TestCase):
 
     @staticmethod
     def image_scans(calls):
-        return [call for call in calls if ' image --input ' in call]
+        return [call for call in calls if ' image --input ' in call and ' --scanners vuln ' in call]
+
+    @staticmethod
+    def sbom_runs(calls):
+        return [call for call in calls if ' image --input ' in call and '--format cyclonedx' in call]
 
     # ==================== IMAGE SELECTION TESTS ====================
 
@@ -77,6 +91,18 @@ class ScanContainersTest(unittest.TestCase):
         self.assertEqual(1, len(self.image_scans(calls)))
         self.assertIn('--output /reports/trivy-image.json', self.image_scans(calls)[0])
         self.assertEqual(1, sum(' fs --scanners secret ' in call for call in calls))
+        self.assertEqual(1, len(self.sbom_runs(calls)))
+        self.assertIn('--output /reports/trivy-image-sbom.cdx.json', self.sbom_runs(calls)[0])
+
+    def test_given_release_image_when_scanning_then_that_image_is_scanned_and_inventoried(self):
+        # When
+        status, calls, _ = self.scan(HOOKRELAY_IMAGE='ghcr.io/example/hookrelay:1.2.3')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual(['ghcr.io/example/hookrelay:1.2.3'],
+                         [call.split()[2] for call in calls if call.startswith('image save')])
+        self.assertEqual(1, len(self.sbom_runs(calls)))
 
     def test_given_newman_image_when_scanning_then_scanned_with_the_same_gate_into_its_own_report(self):
         # When
@@ -86,6 +112,7 @@ class ScanContainersTest(unittest.TestCase):
         self.assertEqual(0, status)
         saved = [call.split()[2] for call in calls if call.startswith('image save')]
         self.assertEqual(['hookrelay-review:local', 'hookrelay-newman:ci'], saved)
+        self.assertEqual(1, len(self.sbom_runs(calls)), 'only the application image gets an SBOM')
         application, newman = self.image_scans(calls)
         self.assertIn('--output /reports/trivy-image-hookrelay-newman-ci.json', newman)
         for scan in (application, newman):
@@ -110,6 +137,30 @@ class ScanContainersTest(unittest.TestCase):
         self.assertIn(IGNORE_DISABLED, application)
         self.assertIn(f'--ignorefile /input/source/{NEWMAN_IGNORE_FILE} --show-suppressed ', newman)
         self.assertIn('--output /reports/trivy-image-hookrelay-newman-ci.json', newman)
+
+    def test_given_report_name_when_scanning_then_reports_are_named_and_other_reports_kept(self):
+        # Given: a report of an earlier scan in the same job
+        reports = self.repo / 'backend' / 'build' / 'reports'
+        reports.mkdir(parents=True)
+        (reports / 'trivy-image.json').write_text('{}')
+
+        # When
+        status, calls, _ = self.scan(HOOKRELAY_IMAGE='caddy:2.11.9-alpine', HOOKRELAY_SCAN_REPORT_NAME='deploy-caddy')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertIn('--output /reports/trivy-deploy-caddy.json', self.image_scans(calls)[0])
+        self.assertIn('--output /reports/trivy-deploy-caddy-sbom.cdx.json', self.sbom_runs(calls)[0])
+        self.assertTrue((reports / 'trivy-image.json').exists())
+
+    def test_given_invalid_report_name_when_scanning_then_refused_before_any_scan(self):
+        # When
+        status, calls, stderr = self.scan(HOOKRELAY_SCAN_REPORT_NAME='../x')
+
+        # Then
+        self.assertEqual(2, status)
+        self.assertEqual([], calls)
+        self.assertIn('HOOKRELAY_SCAN_REPORT_NAME must match', stderr)
 
     # ==================== FAILURE TESTS ====================
 
@@ -174,6 +225,98 @@ class NewmanIgnoreFileTest(unittest.TestCase):
                 expiry = re.search(r'\n    expired_at: (\d{4}-\d{2}-\d{2})', entry)
                 self.assertIsNotNone(expiry)
                 self.assertLessEqual(expiry.group(1), '2027-03-03')
+
+
+
+SCAN_SCRIPT = REPOSITORY / 'scripts' / 'scan-containers.sh'
+DEPLOY_IGNORE_FILE = REPOSITORY / 'deploy' / 'trivyignore.yaml'
+POSTGRES_IGNORE_FILE = REPOSITORY / 'deploy' / 'postgres' / 'trivyignore.yaml'
+DOCKER_STUB_EXIT = 97
+
+
+def run_scan(image, ignore_file):
+    with tempfile.TemporaryDirectory() as stub_directory:
+        docker = Path(stub_directory) / 'docker'
+        docker.write_text(f'#!/bin/sh\nexit {DOCKER_STUB_EXIT}\n')
+        docker.chmod(0o755)
+        environment = {
+            'PATH': f'{stub_directory}{os.pathsep}{os.environ["PATH"]}',
+            'HOME': stub_directory,
+            'HOOKRELAY_IMAGE': image,
+            'HOOKRELAY_TRIVY_IGNORE_FILE': ignore_file,
+        }
+        return subprocess.run(['bash', str(SCAN_SCRIPT)], env=environment, capture_output=True,
+                              text=True, timeout=60, check=False)
+
+
+class ScanIgnoreFileTest(unittest.TestCase):
+
+    # ==================== APPLICATION IMAGE ====================
+
+    def test_givenHookRelayImage_whenScannedWithAnIgnoreFile_thenRefusedBeforeScanning(self):
+        for image in ('hookrelay-review:local', 'ghcr.io/lord-lava/hookrelay:v0.1.0',
+                      'ghcr.io/lord-lava/hookrelay@sha256:' + 'a' * 64):
+            with self.subTest(image=image):
+                # Given an application image and the reviewed deploy ignore file
+                # When the scan starts
+                result = run_scan(image, 'deploy/trivyignore.yaml')
+
+                # Then it stops before Docker with the refusal
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertIn('never scanned with an ignore file', result.stderr)
+
+    def test_givenPostgresImage_whenScannedWithItsIgnoreFile_thenNotRefused(self):
+        for image in ('hookrelay-postgres:local', 'ghcr.io/lord-lava/hookrelay-postgres:v0.1.0',
+                      'ghcr.io/lord-lava/hookrelay-postgres@sha256:' + 'a' * 64):
+            with self.subTest(image=image):
+                # Given the database image and its tracked, reviewed ignore file
+                # When the scan starts
+                result = run_scan(image, 'deploy/postgres/trivyignore.yaml')
+
+                # Then it is not refused (the stub docker then fails the scan itself)
+                self.assertNotIn('never scanned with an ignore file', result.stderr)
+                self.assertNotEqual(2, result.returncode, result.stderr)
+
+    # ==================== IGNORE FILE PROVENANCE ====================
+
+    def test_givenUntrackedIgnoreFile_whenScanned_thenRefusedBeforeScanning(self):
+        # Given a third-party image and an ignore file that is not tracked by Git
+        # When the scan starts
+        result = run_scan('caddy:2.11.9-alpine', 'deploy/not-a-reviewed-file.yaml')
+
+        # Then it stops before Docker with the refusal
+        self.assertEqual(2, result.returncode, result.stderr)
+        self.assertIn('is not a tracked file', result.stderr)
+
+    # ==================== DEPLOY IGNORE FILE SHAPE ====================
+
+    def test_givenDeployIgnoreFile_whenRead_thenEveryEntryIsVersionScopedAndExpires(self):
+        for ignore_file in (DEPLOY_IGNORE_FILE, POSTGRES_IGNORE_FILE):
+            with self.subTest(ignore_file=ignore_file.name, directory=ignore_file.parent.name):
+                self.assertVersionScopedAndExpiring(ignore_file)
+
+    def assertVersionScopedAndExpiring(self, ignore_file):
+        # Given the reviewed exceptions of a deployed image
+        text = ignore_file.read_text(encoding='utf-8')
+        body = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
+
+        # When its entries, package URLs and expiry dates are read
+        identifiers = re.findall(r'(?m)^\s*-\s*\{?id:\s*([^\s,}]+)', body)
+        expiries = re.findall(r'expired_at:\s*(\d{4}-\d{2}-\d{2})\b', body)
+        package_urls = re.findall(r'pkg:[^\s,\]]+', body)
+        path_lists = re.findall(r'paths:\s*(?:&\S+\s*)?\[([^\]]*)\]', body)
+
+        # Then every entry names one advisory and expires, every package URL names a version, and
+        # no path is a glob
+        self.assertTrue(identifiers)
+        self.assertEqual(len(identifiers), len(expiries))
+        for identifier in identifiers:
+            self.assertRegex(identifier, r'^(CVE-\d{4}-\d{4,}|GHSA(-[0-9a-z]{4}){3})$')
+        self.assertTrue(package_urls)
+        for package_url in package_urls:
+            self.assertRegex(package_url, r'^pkg:[a-z]+/[^@*?]+@[0-9A-Za-z][^*?]*$')
+        for paths in path_lists:
+            self.assertNotRegex(paths, r'[*?]')
 
 
 if __name__ == '__main__':

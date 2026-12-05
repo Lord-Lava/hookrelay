@@ -1,0 +1,97 @@
+# Staging webhook receiver: a publicly trusted HTTPS destination for the staging application and the
+# R9.2 game day (remediation step R8.3, ruling X-20; deploy/staging-receiver/README.md). A separate
+# Compose project on its own host: it never joins compose.prod.yml's networks, and it needs ports 80
+# and 443, which the application host's Caddy already holds.
+#
+#   docker compose --env-file deploy/staging-receiver/.env -f deploy/staging-receiver/compose.yml up -d --wait
+#
+# scripts/smoke-receiver.py (remediation step R7.3) runs unchanged in plain-HTTP mode behind Caddy,
+# which obtains a Let's Encrypt certificate for RECEIVER_PUBLIC_HOST. The application validates it with
+# the JDK's default trust store: nothing in HookRelay is relaxed and no private CA is injected.
+name: hookrelay-staging-receiver
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: "3"
+
+services:
+  receiver:
+    # The standard-library receiver runs in the digest-pinned image of scripts/verify-compose.py.
+    image: python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    restart: unless-stopped
+    # Owner of RECEIVER_LOG_DIR on the host (README.md, "Host preparation").
+    user: "10003:10003"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - python3
+      - /opt/receiver/smoke-receiver.py
+      - --plain-http
+      - "8080"
+      - --log-dir
+      - /var/log/receiver
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ../../scripts/smoke-receiver.py:/opt/receiver/smoke-receiver.py:ro
+      # requests.jsonl: one JSON line per received request (path, headers, base64 body, time).
+      - ${RECEIVER_LOG_DIR:?set the host directory for the request log, owned by 10003}:/var/log/receiver
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+          pids: 128
+    logging: *logging
+    networks: [receiver]
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    user: "10002:10002"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "80"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+      - /config:rw,nosuid,nodev,noexec,size=1m
+    environment:
+      RECEIVER_PUBLIC_HOST: ${RECEIVER_PUBLIC_HOST:?set the receiver's public DNS name, receiver.staging.<domain>}
+      ACME_EMAIL: ${ACME_EMAIL:?set the ACME account contact address}
+    # IPv4 only, like compose.prod.yml: the receiver's name has an A record only, and the staging
+    # application's egress has no IPv6.
+    ports:
+      - {target: 80, host_ip: 0.0.0.0, published: "80", protocol: tcp}
+      - {target: 443, host_ip: 0.0.0.0, published: "443", protocol: tcp}
+      - {target: 443, host_ip: 0.0.0.0, published: "443", protocol: udp}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+          pids: 128
+    logging: *logging
+    depends_on:
+      receiver:
+        condition: service_healthy
+    networks: [receiver]
+
+networks:
+  receiver:
+    driver: bridge
+    enable_ipv6: false
+
+volumes:
+  caddy_data:

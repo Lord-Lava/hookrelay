@@ -136,7 +136,9 @@ authenticated its row. Pairing the migration with a master-key rotation closes t
 has moved every row to the new key and the old key leaves the keyring (operator procedure below),
 a planted format-1 ciphertext names a retired key version and no longer decrypts. Without a key
 change, the gap stays open until a later forward migration restricts the CHECK to format 2 and
-removes the legacy decryption path (follow-up with the rotation runbook, remediation step R8.4).
+removes the legacy decryption path. The rotation runbook
+([runbooks/signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md), remediation
+step R8.4) lists retiring format-1 ciphertexts as a trigger and removes the old key in its step 6.
 
 **HMAC key cache removed.** `HmacSha256WebhookSigner` derives the HMAC key from the secret on every
 call and keeps no map keyed by plaintext secrets. The cost is one base64 decode per attempt.
@@ -159,9 +161,24 @@ call and keeps no map keyed by plaintext secrets. The cost is one base64 decode 
 
 Entries whose value is blank are dropped, so an unset placeholder such as the one above does not
 fail startup. A retired version equal to `key-version` or outside `[A-Za-z0-9_-]{1,32}` still fails
-startup, and every key must decode to exactly 32 bytes. Relaxed environment-variable names for
-map entries (`HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`) are not a supported form: no test proves
-them, and the map key is derived from the variable name.
+startup, and every key must decode to exactly 32 bytes.
+
+Updated by remediation step R8.4 (ADR-025, [secrets.md](secrets.md#what-the-binding-tests-prove)):
+the same test class now also proves the deployment form and the variable form.
+
+3. Configuration-tree files, the beta deployment's form: `/run/secrets/hookrelay.signing.decryption-keys/<version>`
+   (one file per retired version in one mounted directory) or a flat file
+   `hookrelay.signing.decryption-keys.<version>`; the version is the file name as written, except
+   that a leading dash is dropped (`-v1` binds as `v1`), so the deployment scripts require a letter
+   or digit first.
+4. Relaxed environment variables, `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`, for local use only:
+   the map key is derived from the variable name, lower-cased, with every underscore read as a
+   level separator, so only versions of lower-case letters and digits can be injected this way
+   (`..._V0_LEGACY` binds `v0.legacy`, which the service refuses). A relaxed variable outranks a
+   configuration-tree file for the same property, and a file outranks `application.yml` and its
+   placeholder variables (`SIGNING_ENCRYPTION_KEY`, `SIGNING_KEY_VERSION`). Rule
+   `secret-in-environment` of `scripts/verify-compose-prod.py` therefore refuses every
+   `HOOKRELAY_SIGNING_*` variable in `deploy/compose.prod.yml` and in the running backend.
 
 **Re-encryption job.** `SigningSecretReencryptionService.reencryptPending(batchSize)` (1 to 500,
 default 100) migrates every nondeleted row that has a nonce and is not in the current format under
@@ -230,7 +247,9 @@ ordered after `SigningSecretReencryptionRunner` when both flags are set—when
 never fails startup, and logs INFO on zero failures, WARN with ids plus a rotation hint otherwise,
 or ERROR with the exception class only on failure.
 
-**Operator procedure** (mechanism only; remediation step R8.4 writes the rotation runbook):
+**Operator procedure** (mechanism only; the full procedure, with the beta host's commands, escrow
+and rollback, is [runbooks/signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md),
+remediation step R8.4):
 
 1. Deploy this build on every instance and verify it. Endpoints created or rotated from now on are
    format 2. Cut over with a stop-start, never a rolling overlap: stop every pre-V13 instance (API
@@ -2906,7 +2925,8 @@ R8.6); dashboards without a query check (a panel whose PromQL fails silently is 
 must update `deploy/alerts/`, the dashboards and the runbooks in the same change, and the smoke
 fails when a rule reads a metric that is not emitted. Thresholds are beta defaults
 (`docs/observability.md`, "Alerts and thresholds"). The three images are operator tooling, not
-shipped artefacts, and are not scanned by `scripts/scan-containers.sh` (R8.2 decides).
+shipped artefacts, and are not scanned by `scripts/scan-containers.sh`; R8.2 decided that R8.3
+scans them once they are deployed on a host ([release-process.md](release-process.md#scan-scope)).
 
 **Rollback.** Leave out `--profile observability`; the application is unaffected and the three
 volumes hold no product data.
@@ -3163,70 +3183,379 @@ Postman collections read deliveries, attempts, cycles and events through this AP
 
 ## ADR-024: Beta deployment topology — hardened single-host Compose, Kubernetes deferred
 
-**Status.** Decided (plan D-13); implementation pending step R8.3. Number pre-assigned by ruling
-X-15. Remediation step R7.4 recorded this entry because the number was still absent; R8.3 writes
-the full record under this number and replaces this status.
+**Status.** Accepted (plan decision D-13, rulings X-07, X-19 and X-20). Implemented by remediation
+step R8.3 (2026-12-04) in `deploy/`; recorded first by R7.4 as pending, completed here in place.
+Number pre-assigned by ruling X-15.
 
 **Context.** The private beta needs a deployment unit. `docker-compose.yml` is local only: it
-publishes every port on loopback, uses development credentials and the `local` profile. The
-audit (sections F and H) lists the missing deployment controls: TLS termination, private
-networks, an egress policy that blocks private and metadata destinations from the application,
-edge rate limiting and a private management listener. Port 9090 has no authentication of its own,
-so its network boundary is a hard prerequisite of any shared deployment (ruling X-07, ADR-022).
+publishes every port on loopback, uses development credentials and the `local` profile. The audit
+(sections F and H) lists the missing deployment controls: TLS termination, private networks, an
+egress policy that blocks private and metadata destinations from the application, edge rate
+limiting and a private management listener. Port 9090 has no authentication of its own, so its
+network boundary is a hard prerequisite of any shared deployment (ruling X-07, ADR-022).
 
-**Decision.** Per plan decision D-13 and ruling X-19: the beta runs on one hardened host with
-Docker Compose, Caddy terminating TLS, the application, PostgreSQL and RabbitMQ on internal
-networks, an nftables egress policy for the application network, no published management or
-broker ports, read-only least-capability containers, and edge per-IP rate limiting by a WAF or CDN
-in front of the host. Kubernetes is deferred until paid production scale.
+**Decision.**
 
-**Alternatives rejected.** Kubernetes now (operational cost for one operator, D-13).
+1. *One hardened host with Docker Compose* (`deploy/compose.prod.yml`, procedure in
+   `deploy/README.md`): Caddy, the backend, PostgreSQL and RabbitMQ. The beta host is one Ubuntu
+   24.04 VM (Azure, maintainer decision 2026-12-03; the provider-specific setup is step R8.3a, the
+   deployment unit stays provider-neutral). No Kubernetes, Helm or infrastructure-as-code tool.
+2. *Networks with fixed addressing.* `ingress` (bridge, Caddy only, the only published ports
+   80/tcp, 443/tcp, 443/udp, on IPv4 only), `edge` (internal: Caddy to the API on 8080 and the
+   readiness probe on 9090, see Deviations), `data` (internal: PostgreSQL, RabbitMQ, backend),
+   `egress` (bridge, IPv6 off, backend only: outbound webhooks) and `backup` (bridge, IPv6 off,
+   PostgreSQL only: outbound Azure Blob Storage backups over TCP 443). Fixed subnets, addresses and bridge
+   names let the host policy key on them. The management port, the database and the broker are
+   never published.
+3. *Host nftables policy* (`deploy/egress/hookrelay-egress.nft`, loaded by a systemd unit before the
+   network and before Docker; a Docker drop-in refuses to start Docker without it). From the egress
+   bridge only TCP 443 to public addresses leaves; from the backup bridge only PostgreSQL may open
+   TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned), with new inbound
+   connections to `hr-backup` dropped; special-purpose IPv4 ranges (including
+   169.254.169.254), the Azure platform address and all IPv6 are dropped and counted. On `data` the
+   backend may open PostgreSQL and AMQP only; on `edge` Caddy may open 8080 and 9090 only; Caddy's
+   own egress is TCP 80/443 to public addresses; host input admits SSH from an operator allowlist
+   and 80/443 after the edge admission (item 8). SSRF is thereby enforced at two independent
+   layers (ADR-026's connection-time checks and the host), guarantee G13. Docker's embedded
+   resolver queries the host's resolvers from the host's namespace, so no DNS is forwarded from the
+   containers (verified with Docker Engine 29.10.1); a Docker `dns` override must be named in the
+   loader configuration.
+4. *Least-privilege containers.* Every service: read-only root filesystem, no Linux capability,
+   `no-new-privileges`, memory and process limits, bounded `json-file` logs, a non-root user (Caddy
+   binds 80/443 through `net.ipv4.ip_unprivileged_port_start`; PostgreSQL and RabbitMQ start as their
+   images' users, so their entrypoints need no capability). Backend `stop_grace_period` 30 s.
+5. *Least-privilege credentials* (AGENTS.md section 13). The application connects to PostgreSQL as
+   a non-superuser that owns its database and runs the migrations
+   (`deploy/postgres/initdb/10-application-role.sh`); the superuser is for operators. RabbitMQ seeds
+   only the application user, without a management tag and with permissions on `^hookrelay\.`;
+   operators use `rabbitmqctl` in the container. A separate migration role is deferred (it needs
+   Flyway credentials and grants, a later step).
+6. *Secrets as files* (ruling X-19): Compose file secrets bound by the `prod` profile's configuration
+   tree (`/run/secrets/<property name>`), from a root-owned 0700 directory with 0444 files (Compose
+   ignores `uid`, `gid` and `mode` of file secrets, and the readers are different non-root users).
+   Sourcing and rotation are ADR-025 (step R8.4: `deploy/bin/render-secrets.sh`, the key-ring
+   directory `hookrelay.signing.decryption-keys/`, and the rotation and compromise runbooks).
+7. *Caddy at the edge* (2.11.9, digest-pinned): ACME certificate, HSTS, `nosniff`, `no-referrer`,
+   no `Server`/`Via`, 1 MB body cap (above the application's 270,336-byte cap, so its 413 stays
+   authoritative), slow-client timeouts and a 16 KB header cap (ADR-011), 404 for `/actuator/*`,
+   `X-Forwarded-For/-Proto/-Host` replaced and every other forwarded header removed (the `prod`
+   profile trusts them), routing only to a ready instance, an access log without credentials, and no
+   admin API. The CI smoke uses the same site snippet with Caddy's internal CA.
+8. *Edge per-IP rate limiting* (decision D-07): a WAF/CDN in front of the host is the default
+   (ruling X-19), the Caddy rate-limit module with an admission record the alternative. The
+   provider is an open maintainer decision; the beta takes no customer traffic before it is made.
+   With the default, `HOOKRELAY_EDGE_SOURCES_V4` names the provider's IPv4 ranges and only they may
+   open a connection to Caddy, on every path into it: the chain `edge_admission` is jumped to from
+   the forward chain (IPv4 clients that Docker's DNAT sends to Caddy) and from the input chain
+   (clients that Docker's host listener `docker-proxy` relays), and admits no IPv6 client. Caddy's
+   ports are also published on IPv4 only (`host_ip: 0.0.0.0`), so Docker opens no `[::]` listener.
+   `deploy/egress/verify-egress.sh` proves the admission with a client outside the ranges.
+9. *Staging receiver* (ruling X-20): `deploy/staging-receiver/`, a separate Compose project on its
+   own host running `scripts/smoke-receiver.py` behind Caddy with a Let's Encrypt certificate for
+   `receiver.staging.<domain>`. It is the standing public-DNS destination of the game day; the
+   application reaches it through its unchanged SSRF and TLS rules and the JDK default trust store.
+10. *Verification.* `scripts/verify-compose-prod.py` checks the policy statically (14 rules) and
+    runs the topology live in CI (12 assertions); CI parses the host policy with `nft -c`;
+    `deploy/egress/verify-egress.sh` proves the host policy on the host at provisioning and in R9.2;
+    `scripts/scan-deploy-images.sh` scans every deployed third-party image with the backend's Trivy
+    threshold, with the reviewed exceptions of `deploy/trivyignore.yaml` only (below). `deploy.sh`
+    deploys only what it checked: a strict environment-file format, a scrubbed environment for
+    Compose and a comparison of Compose's interpolation environment with the checked values.
 
-**Consequences.** One host is a single point of failure; backups and restore (pending step R8.5)
-and the runbooks (pending step R8.6) carry the recovery. SSRF is enforced at two layers once the
-egress policy exists: the socket-level checks of ADR-026 and the host firewall.
+**Deviations from the plan (for maintainer sign-off).**
 
-**Evidence.** None yet: no deployment manifest exists in the repository (pending step R8.3).
+- *Caddy's readiness probe reaches the management port over `edge`.* The plan has `edge` carry
+  Caddy to `backend:8080` only, and its criterion 6 reads "liveness 200 only inside the
+  container". Caddy routes only to a ready instance and stops routing when a graceful shutdown
+  turns readiness to 503 (D-11), and the health endpoints exist only on port 9090 (ADR-022), so
+  Caddy (172.30.0.10) may also open 172.30.0.20:9090. What holds: 9090 has no host binding (live
+  smoke `live-liveness-unpublished`), the public listener answers 404 for `/actuator` and
+  `/actuator/*`, Caddy proxies requests to 8080 only, and on `edge` the host policy drops every
+  other source to 9090 and 8080 (`verify-egress.sh` probes from 172.30.0.99). Accepted risk: a
+  compromised Caddy could read health, Prometheus metrics and info, which hold no secret and only
+  bounded labels; it can already call the API. If this is not approved, Caddy drops `health_uri`
+  and `health_port` for passive health checks on 8080, and loses draining on readiness.
+- *Edge admission on both paths into Caddy, not on host input only.* The plan says the host input
+  chain accepts 443 only from the edge provider's ranges. IPv4 clients of a published port reach
+  Caddy through Docker's DNAT and the forward chain, never the input chain, while `docker-proxy`
+  relays others through the input chain. The first R8.3 version filtered the forward path only, and
+  the review reproduced an IPv6 client reaching the API through Docker's `[::]` listener; the
+  admission chain now guards both paths and Caddy publishes on IPv4 only (item 8).
+
+**Open maintainer decision: image scan exceptions (proposed 2026-12-04).** The latest digests of
+Caddy, PostgreSQL and the receiver's Python carry HIGH and CRITICAL findings that no upstream image
+fixes yet: Alpine 3.24.4's BusyBox and OpenSSL, Caddy's go-jose v3 and golang.org/x/net, PostgreSQL's
+libxml2 and the Go 1.24.6 runtime of its entrypoint helper gosu, and pip's vendored packages
+(RabbitMQ has none). `deploy/trivyignore.yaml` proposes one exception per advisory, scoped to the
+exact package version (and binary) of the pinned digests, with the reason it is not reachable here
+and an expiry; `docs/dependency-review.md` holds the record. Only the deploy-image scans load it;
+the application image is never scanned with exceptions. If an exception is rejected, the fallback
+is derivative images with the Alpine fixes applied and gosu removed, built, scanned and pinned by
+the release workflow (they would not fix Caddy's Go dependencies).
+
+**Alternatives rejected.**
+
+- *Kubernetes now*: operational cost and attack surface far above a one-host beta for one operator
+  (D-13); nothing in the application model blocks a later move.
+- *nginx or Traefik instead of Caddy*: D-13 fixes Caddy (automatic ACME, small configuration); its
+  only gap, built-in rate limiting, is closed at the edge provider or by the module.
+- *Egress control in the application only*: one validator bug would expose the metadata service;
+  the host policy does not depend on the JVM.
+- *Secrets in environment variables*: visible in `docker inspect` and process listings; files plus
+  the configuration tree need no code.
+- *The iptables `DOCKER-USER` chain*: equivalent; nftables matches Ubuntu 24.04's backend and keeps
+  the whole policy in one atomic file.
+- *Running the official entrypoints as root with capabilities added back* (the original R8.3 draft
+  for PostgreSQL and Caddy): starting as the images' own users needs no capability at all.
+
+**Consequences.**
+
+- One host is a single point of failure; backups and restore (step R8.5) and the runbooks (step
+  R8.6) carry the recovery.
+- IPv6-only webhook destinations are unreachable in the beta and fail as connection errors; the
+  policy must be extended before IPv6 is enabled on the egress network.
+- The API is reachable over IPv4 only in the beta: Caddy publishes on `0.0.0.0` and the public name
+  has no AAAA record. Serving IPv6 later needs an IPv6 publish address and edge-admission ranges
+  for IPv6 together.
+- PostgreSQL and RabbitMQ traffic is plaintext on the internal network (accepted risk,
+  `docs/configuration.md`); paid production uses managed services with `verify-full` and AMQPS.
+- A new service on `data` or `edge` (observability, the R8.5 backup sidecar) needs its own rule in
+  the host policy; the default is deny.
+- Fixed subnets and bridge names mean the smoke and the real stack cannot run on the same host.
+- Until upstream rebuilds them, the deployed third-party images run with known, excepted findings;
+  every digest update must prune the exceptions it makes obsolete, and an expired exception fails
+  the scan again.
+
+**Revisit triggers and migration path.** Move to managed Kubernetes when a second application
+instance is needed for capacity (a second engine adds dispatch capacity: 327.6 deliveries/s for two
+against 195.9/s for one on the nightly reference runner, with fair claiming from R3.2 and R5.4b),
+when an availability or SLA commitment needs more than one host, or when a managed cluster
+with network policies is available at acceptable cost. The path: the digest-pinned OCI image and its
+probes on 9090 carry over unchanged; configuration-tree secrets become Kubernetes Secrets (or a CSI
+secret store) mounted at `/run/secrets`; the nftables rules become NetworkPolicies plus an egress
+gateway or firewall for the metadata and private ranges; Caddy becomes an ingress controller with
+cert-manager; PostgreSQL and RabbitMQ move to managed services. KMS envelope encryption of the
+signing master key is deferred with ADR-025.
+
+**Evidence.** `scripts/verify-compose-prod.py` (static and `--live`) with
+`scripts/test_verify_compose_prod.py`; the CI steps "Check the beta deployment topology statically",
+"Parse the host egress policy with nftables", "Verify the beta deployment topology live" and "Scan the
+third-party images of the beta deployment". Locally on 2026-12-04: the static and live checks passed,
+`nft -c` parsed the policy with Ubuntu 24.04's nftables 1.0.9, and `verify-egress.sh` met every
+expectation with the policy loaded in Docker Engine 29.10.1 running in Docker (the full topology
+running, edge admission on and off). On the same host, attached to a dual-stack network with the
+production port publishing, a client outside `HOOKRELAY_EDGE_SOURCES_V4` got no answer on 80 or 443
+over IPv4 or IPv6, an admitted IPv4 client got the API's 401, and without admission an IPv6 client
+was refused (no listener). Before the fix the same IPv6 client got the API's 401. In the same
+host, `deploy.sh --check` refused every environment file that Compose reads differently from the
+checked values (and, with the format check disabled, the comparison with Compose's interpolation
+environment refused each of them on its own). The deploy-image scans (Trivy 0.76.2, database of
+2026-12-03, fetched on the host and checked against its OCI digest) reported the findings above and
+pass with the proposed exceptions. Not yet run: `verify-egress.sh` on the beta host and the staging
+receiver with public DNS (both mandatory before the first beta deployment and in R9.2).
+
+**Amendment (remediation step R8.3a, 2026-12-04): the host on Azure, set up without an
+infrastructure-as-code tool.** Maintainer decisions of 2026-12-03; procedure in
+[`deploy/azure/README.md`](../deploy/azure/README.md).
+
+- *Provider and shape.* Microsoft Azure, an Azure for Students subscription. One Ubuntu 24.04 LTS VM
+  per environment, each in its own resource group: `staging` for the R9.2 game day (ruling X-20: a
+  separate staging VM) and `beta`, plus a small VM for the staging webhook receiver. Decision D-13 is
+  unchanged: the hardened Compose unit of `deploy/` with Caddy TLS and the host nftables policy;
+  PostgreSQL and RabbitMQ run as its containers, with their volumes on a managed data disk.
+  Kubernetes, Helm, managed databases and brokers, and KMS stay deferred (ADR-025).
+- *No infrastructure-as-code tool.* No Terraform, OpenTofu, Bicep or ARM template: an ordered
+  checklist whose every portal step has the equivalent Azure CLI command and a check, and one
+  cloud-init file (`deploy/azure/cloud-init.yaml`). For about a dozen resources per environment,
+  created rarely by one operator, a reviewed checklist is shorter than a tool with state and provider
+  versions, and admits no new dependency. Accepted cost: environments are only as alike as the steps
+  were followed. Revisit when a second operator or more than two environments must stay identical,
+  when hosts are recreated often, or at paid production; choose the tool then after a licence
+  review (OpenTofu MPL-2.0, Terraform BSL 1.1, Bicep Azure-only).
+- *Network boundary.* The network security group allows inbound exactly 22/tcp from the
+  operator's `/32`, 80/tcp (ACME HTTP-01, redirect), 443/tcp and 443/udp (HTTP/3, which Caddy
+  publishes) from the Internet, and ends with an explicit deny-all that also overrides Azure's
+  `AllowVnetInBound`. 8080, 9090, 5432, 5672 and 15672 are never opened (ADR-022). Outbound stays at
+  Azure's defaults: egress is enforced per container network by the host policy, which an NSG
+  cannot do (it sees only the VM's address), and Azure does not apply NSG rules to the platform
+  addresses 168.63.129.16 and 169.254.169.254, which the host policy denies to containers.
+  `scripts/check-azure-host.py` proves the rule set and the absence of private ports in CI.
+- *Address and name.* A static Standard public IPv4 address with an Azure DNS label,
+  `<label>.<region>.cloudapp.azure.com`, is Caddy's site address, with a Let's Encrypt certificate
+  and no purchased domain. `cloudapp.azure.com` is not on the Public Suffix List, so a first
+  certificate shares Let's Encrypt's per-domain limit with every Azure customer (renewals are
+  exempt; Caddy falls back to ZeroSSL).
+- *Host.* Trusted Launch, SSH keys only (`ssh_pwauth: false`, an sshd drop-in with password,
+  keyboard-interactive and root login off), one operator user `deploy` in the `docker` group (root
+  equivalent, documented), package upgrade at first boot and unattended security upgrades
+  afterwards. The data disk at LUN 0 is formatted only when it carries no signature at all, mounted
+  by UUID with `nofail`, and holds Docker's data root, so `deploy/compose.prod.yml` is unchanged;
+  a systemd drop-in makes Docker refuse to start without it. Docker Engine, CLI, containerd and the
+  Compose plugin come from Docker's apt repository at exact versions (`docs/stack-versions.md`),
+  after a check of the signing key's fingerprint, and are held. Ubuntu's `nftables.service` is
+  masked (its `flush ruleset` would remove the HookRelay table). The host firewall itself is
+  installed from the release checkout by `deploy/README.md`'s provisioning order, never copied into
+  cloud-init.
+- *Costs.* A daily auto-shutdown per VM, one monthly budget with mail alerts at 20, 50 and 100
+  percent; deallocate between uses. Quotas, regions and credit are read from the subscription,
+  never assumed.
+- *Off-host backups (for R8.5).* A StorageV2 account (HTTPS only, TLS 1.2, no anonymous access,
+  firewall: the VM's subnet through a service endpoint and the operator's address, soft delete 7
+  days) with one private container. The credential R8.4 renders is a container SAS bound to a
+  stored access policy: read, write, delete and list, at most 90 days, revocable by deleting the
+  policy, rotated before expiry. Account keys stay enabled because they sign that SAS; a managed
+  identity (`repo1-azure-key-type=auto`) would need the metadata service, which the host policy
+  denies to containers, and is left to R8.5.
+
+Deviations from the step specification, for sign-off: (1) the default size is `Standard_B2s_v2`
+(and `Standard_B4s_v2` for measurement windows), because Microsoft lists the specified
+`Standard_B2ms`/`Standard_B4ms` family as End of Life with an announced retirement; the v1 sizes
+remain the documented fallback. (2) 443/udp is open besides 443/tcp, as `deploy/compose.prod.yml`
+publishes it. (3) cloud-init installs nftables but does not enable the HookRelay unit, which needs the
+release checkout and the operator's addresses; the hand-off step enables it from the checkout.
+
+Evidence (2026-12-04, local; no Azure resource was created): `scripts/check-azure-host.py` and its
+unit tests; `cloud-init schema` (cloud-init 26.2 of noble-updates) valid, PyYAML's parse equal to
+the checker's, `bash -n` and ShellCheck clean; the host script's sshd check run against the real
+OpenSSH of Ubuntu 24.04 (`scripts/check-azure-host-access.sh`, also in CI) and the whole script run
+twice in a container with apt's locks held at the start; the data-disk logic against loop devices
+(an empty disk formatted, an ext4 disk kept byte for byte, partition tables and other signatures
+refused);
+the pinned packages installed for linux/amd64 from a hash-checked copy of Docker's signed
+repository, held, a tampered `InRelease` rejected; named volumes under the moved data root with
+Docker Engine 29.10.1. The live checks of `deploy/azure/README.md` need the maintainer's
+subscription.
 
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
-**Status.** Decided (plan D-13); implementation pending step R8.4. Number pre-assigned by ruling
-X-15. Remediation step R7.4 recorded this entry because the number was still absent; R8.4 writes
-the full record under this number and replaces this status.
+**Status.** Accepted (plan decision D-13, rulings X-10 and X-19). Written by remediation step R8.4
+(2026-12-04) under the number ruling X-15 pre-assigned; remediation step R7.4 had recorded the
+decision with its implementation pending. Audit findings M-21 and L-19. Inventory, store and
+binding facts: [secrets.md](secrets.md); procedures:
+[runbooks/signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md) and
+[runbooks/secret-compromise.md](runbooks/secret-compromise.md).
 
-**Context.** The signing master key, the database and broker credentials and the API key material
-are supplied through environment variables today. ADR-010 defines the key ring, the AAD-bound
-ciphertext format and the re-encryption job (R2.3, R2.3b), but no secret store, injection contract
-or rotation runbook exists, and envelope encryption with a KMS is not implemented (audit M-21).
+**Context.** ADR-010 encrypts every endpoint signing secret with AES-256-GCM under a master key
+that the application reads from configuration, keeps retired keys in a key ring, binds each
+ciphertext to its row (R2.3) and provides the re-encryption and verification jobs (R2.3, R2.3b).
+It left open where the master key and the other credentials come from in a deployment, how they
+reach the containers, how the key ring is injected (audit M-21: undocumented and untested through
+Spring binding), and whether a KMS holds the key. The beta runs on one host with Docker Compose
+(ADR-024) and one operator.
 
-**Decision.** Per plan decision D-13 and ruling X-19: secrets are file-based Compose secrets bound
-through Spring Boot's `configtree` import; the default secret store is SOPS with age; the
-master-key rotation and compromise procedures become runbooks; KMS envelope encryption is
-deferred to paid production as an accepted beta risk, mitigated by the injected master key, the
-AAD binding and rotation.
+**Decision.**
 
-**Alternatives rejected.** KMS envelope encryption for the beta (cost and operational surface for
-one operator, D-13).
+1. *Files, not environment variables.* Every production secret reaches a container as a Compose
+   file secret, bind-mounted read-only at `/run/secrets/<name>`; the backend binds them through the
+   `prod` profile's `optional:configtree:/run/secrets/` import (R8.1). The retired keys are one
+   directory, `hookrelay.signing.decryption-keys/<version>`, mounted as a single secret, so a new
+   version needs no change to `deploy/compose.prod.yml`. `SIGNING_KEY_VERSION` stays a variable: it
+   is not secret, and a configuration-tree file would override it. This refines D-13's
+   "env-injected": variables are visible in `docker inspect`, `/proc/<pid>/environ` and crash dumps.
+2. *Store.* SOPS with age (ruling X-19): the encrypted store lives in a private operations
+   repository, encrypted to the beta host's age identity and to the maintainer's; an escrow store,
+   encrypted to the maintainer only, holds retired master keys until the backups that need them
+   have expired. `deploy/bin/render-secrets.sh` is the only path from a store to the files; its
+   `file` provider is the hand-off point for a vendor secret manager.
+3. *Binding contract.* `SigningPropertiesBindingTest` proves the configuration-tree names, the key
+   ring directory, the environment-variable spelling `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>`
+   with its limit (lower-case letters and digits only), the one change a file name undergoes (a
+   leading dash is dropped) and the precedence (relaxed environment variable, then
+   configuration-tree file, then `application.yml` with its placeholder variables). Because a
+   relaxed variable outranks the rendered file, rule `secret-in-environment` of
+   `scripts/verify-compose-prod.py` refuses every `HOOKRELAY_SIGNING_*` variable (and every
+   secret-like name) in `deploy/compose.prod.yml` and, in the `--live` smoke, in the running
+   backend; the signing group is set by the files and the `SIGNING_*` placeholder variables only.
+4. *Rotation and compromise* are runbooks, drilled once in this step (local Compose stack and beta
+   topology) and again in R9.2.
+5. *KMS deferred.* Envelope encryption with a KMS is deferred to paid production. The beta accepts
+   the risk below.
 
-**Consequences.** A host compromise that reads the master key can decrypt every endpoint signing
-secret whose ciphertext the attacker can read. Rotating the master key and re-encrypting the
-secrets (ADR-010) replaces only the stored ciphertext: a ciphertext copied before the rotation
-stays decryptable with the old key, and a plaintext signing secret already read stays valid for
-signing webhooks until that endpoint's secret is rotated. Master-key rotation alone therefore
-protects only ciphertexts the attacker has not copied. The compromise procedure must also rotate
-the signing secret of every endpoint whose ciphertext was readable during the compromise (on the
-beta's single host, which also holds the database, every endpoint), and each receiver must switch
-to its new secret. Today the only rotation path is
-`POST /v1/endpoints/{endpointId}/rotate-secret`, called by the owning project for one endpoint at
-a time; there is no operator rotation API. The existing
-[`docs/runbooks/signing-secret-rotation.md`](runbooks/signing-secret-rotation.md) (an R6.3 stub
-that R8.6 completes) covers that single-endpoint case, not a master-key compromise. The
-master-key rotation and compromise runbooks (`signing-master-key-rotation.md`,
-`secret-compromise.md`) do not exist yet: step R8.4 adds them (ruling X-17), and its compromise
-runbook must include this rotation of every affected endpoint secret.
+**Consequences.** Rotating the master key and re-encrypting the secrets (ADR-010) replaces only
+the stored ciphertext: a ciphertext copied before the rotation stays decryptable with the old key,
+and a plaintext signing secret already read stays valid until that endpoint's secret is rotated.
+After a master-key compromise, every endpoint signing secret whose ciphertext was readable (on the
+beta's single host, every endpoint) must therefore be rotated as well
+([runbooks/secret-compromise.md](runbooks/secret-compromise.md)).
 
-**Evidence.** None yet beyond ADR-010's re-encryption tests: the injection contract and the
-runbooks are pending step R8.4.
+**ACCEPT RISK (private beta).** The master key is a plaintext file on the beta host. This is
+accepted because:
+
+- the host is single-tenant and runs nothing but HookRelay; the key file is readable only by root
+  on the host (0444 inside a root-owned 0700 directory) and mounted only into the backend
+  container, where only the application user runs, with a read-only root filesystem, no
+  capabilities and no privilege escalation (ADR-024);
+- row binding (R2.3, audit M-20) stops a database writer from transplanting a ciphertext to
+  another endpoint, and a rotation that removes the old key from the key ring stops planted old
+  ciphertexts (ADR-010);
+- backups are encrypted and stored off the host, away from the key (R8.5); the key is not in the
+  database, so a stolen backup alone reveals no endpoint secret;
+- a rotation procedure exists, needs no downtime beyond a few seconds per backend restart, and was
+  drilled (R8.4; again in R9.2);
+- the beta carries invited customers only, no payment data, and no contractual availability.
+
+**Also accepted, pending maintainer acknowledgement: the plaintext master key persists on the OS
+disk.** The rendered files, the master key among them, live in `/etc/hookrelay/secrets` on the OS
+disk (R8.3, R8.3a), so they persist in every snapshot or image of that disk. This deviates from
+step R8.4 D.2, which recommends a tmpfs-backed target. The disk keeps the unattended restart after
+a reboot or VM start that R8.3 and R8.3a rely on. The tmpfs alternative needs no code change:
+render into a tmpfs (`--target /run/hookrelay/secrets`, with the same `HOOKRELAY_SECRETS_DIR`)
+before every start, and keep the encrypted store off the disk that holds the host identity
+([secrets.md](secrets.md#the-secret-store-sops-with-age-private-beta), "Where the files live").
+Until the maintainer chooses, OS-disk snapshots and images of the beta VM are secret material. The
+file modes (0444 files in a root-owned 0700 directory, instead of D.2's `chown 10001` and 0400)
+follow from how Compose mounts file secrets; [secrets.md](secrets.md#injection-contract-private-beta)
+explains them.
+
+**Residual risk.** Whoever controls the host (root, the `docker` group, a container escape)
+obtains the master key and the database together, can decrypt every endpoint signing secret and
+can forge webhooks to every customer. Recovery then requires every customer to rotate every
+endpoint secret ([runbooks/secret-compromise.md](runbooks/secret-compromise.md), case 2), with
+customer impact; a master-key rotation alone does not help. A KMS would not prevent use of the key
+while the attacker controls the host, but it would end that use at revocation, make bulk
+decryption visible in the KMS audit log, and keep the key out of backups and disk snapshots.
+
+**Revisit triggers.** The first paying customer; a customer or compliance requirement for KMS or
+HSM key custody; more than one host or backend instance (secrets would then need distribution);
+a host compromise or a suspected one.
+
+**Target design (paid production).**
+
+- Envelope encryption: each endpoint secret is encrypted with its own data key, and the data key is
+  stored wrapped by a KMS key (on Azure: Key Vault, or Managed HSM for business-critical). The
+  wrapping key never leaves the KMS.
+- KMS calls (unwrap on delivery, wrap on creation and rotation) happen outside database
+  transactions, as `docs/PHASE_3_WEBHOOK_DELIVERY_ENGINE.md` already requires for network I/O:
+  read the row, commit, then unwrap.
+- `signing_secret_key_version` becomes the identifier of the wrapping key version; the
+  re-encryption job re-wraps data keys instead of re-encrypting secrets, so a rotation of the
+  wrapping key does not touch the secrets.
+- Unwrapped data keys are cached in memory only, bounded in size and lifetime and never keyed by
+  plaintext (R2.3 removed the plaintext-keyed HMAC key cache, audit L-02); a KMS outage then
+  degrades to `SIGNING_UNAVAILABLE` preflight failures, which consume no attempt.
+- `render-secrets.sh` gains a provider for the vendor's secret manager for the remaining
+  credentials, and the database and broker become managed services with their own credential
+  rotation.
+
+**Alternatives rejected.** Environment-variable injection (exposure through `docker inspect` and
+process listings; rule `secret-in-environment` of `scripts/verify-compose-prod.py` now refuses
+secret-like names and every relaxed `HOOKRELAY_SIGNING_*` binding in `deploy/compose.prod.yml`,
+and its `--live` smoke refuses them in the running backend). HashiCorp Vault or a cloud secret manager for the beta (new infrastructure to run and secure
+for one host; the render script keeps the path open). KMS envelope encryption now (a vendor SDK
+dependency, a network dependency in the signing path, and operating cost for one operator,
+D-13). Storing the age identity in CI so that CI could deploy (production decryption in a shared
+system; deployments stay operator-initiated in the beta).
+
+**Consequences.** Rendering and rotation are operator procedures with checks at both ends
+(`render-secrets.sh` before writing, `deploy.sh` before any container changes). After a store
+change the backend must be recreated (`deploy.sh --recreate-backend`), because a container reads
+its secret files when it starts. Retired keys must be escrowed outside the host for the backup
+retention, and destroyed only afterwards.
+
+**Evidence.** `SigningPropertiesBindingTest` (24 invocations), `scripts/test_render_secrets.py`, the
+real SOPS 3.13.3 and age 1.1.1 render as root in `ubuntu:24.04`, `scripts/verify-compose-prod.py
+--live` with files rendered by the script and one retired key, and the rotation drill recorded in
+the rotation runbook's Verification section.
 
 ## ADR-026: Outbound webhook transport — connection-time SSRF checks, pinned connections, original-hostname TLS
 

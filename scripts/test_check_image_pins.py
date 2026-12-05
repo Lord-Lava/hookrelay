@@ -1,0 +1,206 @@
+"""Unit tests for scripts/check-image-pins.py (remediation step R8.2). Fixture trees only; no Docker."""
+import contextlib
+import importlib.util
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location('image_pins', Path(__file__).with_name('check-image-pins.py'))
+image_pins = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(image_pins)
+
+DIGEST = 'sha256:' + '0123456789abcdef' * 4
+JRE = 'eclipse-temurin:25.0.5_8-jre-noble'
+JDK = 'eclipse-temurin:25.0.5_8-jdk-noble'
+TRIVY = 'aquasec/trivy:0.76.2'
+PINNED_SCAN_SCRIPT = f"#!/usr/bin/env bash\nscanner='{TRIVY}@{DIGEST}'\n"
+PINNED_DOCKERFILE = f'FROM {JDK}@{DIGEST} AS build\nRUN true\nFROM {JRE}@{DIGEST}\nCOPY --from=build /a /b\n'
+
+
+class CheckImagePinsTest(unittest.TestCase):
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.write('scripts/scan-containers.sh', PINNED_SCAN_SCRIPT)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def write(self, relative, text):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+
+    def violations(self):
+        violations, _ = image_pins.scan(self.root)
+        return [(file, line, rule) for file, line, rule, _ in violations]
+
+    # ==================== DOCKERFILE TESTS ====================
+
+    def test_givenFromLineWithoutDigest_whenChecked_thenViolationReported(self):
+        # Given
+        self.write('backend/Dockerfile', f'FROM {JDK}@{DIGEST} AS build\nFROM {JRE}\n')
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([('backend/Dockerfile', 2, 'dockerfile-from')], violations)
+
+    def test_givenFromLineWithTagAndDigest_whenChecked_thenAccepted(self):
+        # Given
+        self.write('backend/Dockerfile', PINNED_DOCKERFILE)
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenUnpinnedFromVariations_whenChecked_thenEachReported(self):
+        cases = (
+            ('digest without tag', f'FROM eclipse-temurin@{DIGEST}\n'),
+            ('latest tag', 'FROM eclipse-temurin:latest\n'),
+            ('no tag', 'FROM eclipse-temurin\n'),
+            ('short digest', f'FROM {JRE}@sha256:0123abcd\n'),
+            ('uppercase digest', f'FROM {JRE}@{DIGEST.upper()}\n'),
+            ('build argument', 'ARG BASE\nFROM ${BASE}\n'),
+            ('platform flag', f'FROM --platform=linux/amd64 {JRE}\n'),
+            ('continued line', f'FROM \\\n  {JRE} \\\n  AS runtime\n'),
+            ('lowercase keyword', f'from {JRE}\n'),
+        )
+        for label, dockerfile in cases:
+            with self.subTest(label):
+                # Given
+                self.write('Dockerfile', dockerfile)
+
+                # When
+                violations = self.violations()
+
+                # Then
+                self.assertEqual(1, len(violations), violations)
+                self.assertEqual(('Dockerfile', 'dockerfile-from'), (violations[0][0], violations[0][2]))
+
+    def test_givenStageScratchAndPlatformPinnedFrom_whenChecked_thenAccepted(self):
+        # Given: an earlier stage name and scratch are not registry images
+        self.write('postman/newman/Dockerfile',
+                   f'# syntax comment\nFROM --platform=$BUILDPLATFORM {JDK}@{DIGEST} AS Builder\n'
+                   'FROM builder AS test\nFROM scratch\n')
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenDockerfileUnderSkippedDirectory_whenChecked_thenNotScanned(self):
+        # Given
+        self.write('backend/build/tmp/Dockerfile', f'FROM {JRE}\n')
+        self.write('postman/newman/node_modules/x/Dockerfile', f'FROM {JRE}\n')
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([], violations)
+
+    # ==================== DEPLOY TESTS ====================
+
+    def test_givenDeployComposeImageWithoutDigest_whenChecked_thenViolationReported(self):
+        # Given
+        self.write('deploy/compose.prod.yml',
+                   f'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
+                   f'  caddy:\n    image: "caddy:2.10.2@{DIGEST}"  # pinned\n')
+
+        # When
+        violations = self.violations()
+
+        # Then
+        self.assertEqual([('deploy/compose.prod.yml', 3, 'deploy-image')], violations)
+
+    def test_givenDeployImageVariable_whenChecked_thenRequiredVariableAcceptedAndDefaultRejected(self):
+        cases = (
+            ('required variable', '${HOOKRELAY_IMAGE:?set the release digest}', []),
+            ('default value', '${HOOKRELAY_IMAGE:-hookrelay-review:local}', [('deploy/a/compose.yaml', 2, 'deploy-image')]),
+            ('optional variable', '${HOOKRELAY_IMAGE}', [('deploy/a/compose.yaml', 2, 'deploy-image')]),
+            ('required, not an image variable', '${TAG:?x}', [('deploy/a/compose.yaml', 2, 'deploy-image')]),
+        )
+        for label, value, expected in cases:
+            with self.subTest(label):
+                # Given
+                self.write('deploy/a/compose.yaml', f'services:\n    image: {value}\n')
+
+                # When
+                violations = self.violations()
+
+                # Then
+                self.assertEqual(expected, violations)
+
+    def test_givenLocalComposeWithTagOnlyImages_whenChecked_thenExemptButReported(self):
+        # Given
+        self.write('docker-compose.yml', f'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
+                                         f'  prometheus:\n    image: prom/prometheus:v3.16.0@{DIGEST}\n')
+
+        # When
+        violations, notes = image_pins.scan(self.root)
+
+        # Then
+        self.assertEqual([], violations)
+        self.assertEqual([('docker-compose.yml', 3, 'exempt-local', 'postgres:18.7-alpine')], notes)
+
+    # ==================== SCANNER TESTS ====================
+
+    def test_givenScanScriptTrivyReference_whenChecked_thenDigestPinned(self):
+        # Given: the repository's own scan script
+        repository_script = (image_pins.DEFAULT_ROOT / image_pins.SCAN_SCRIPT).read_text(encoding='utf-8')
+
+        # When
+        repository_findings = image_pins.check_scan_script(image_pins.SCAN_SCRIPT, repository_script)
+        unpinned_findings = image_pins.check_scan_script(image_pins.SCAN_SCRIPT, f"scanner='{TRIVY}'\n")
+        missing_findings = image_pins.check_scan_script(image_pins.SCAN_SCRIPT, 'echo no scanner\n')
+
+        # Then
+        self.assertEqual([], repository_findings)
+        self.assertEqual([(image_pins.SCAN_SCRIPT, 1, 'scanner-image')], [f[:3] for f in unpinned_findings])
+        self.assertEqual([(image_pins.SCAN_SCRIPT, 0, 'scanner-image')], [f[:3] for f in missing_findings])
+
+    # ==================== COMMAND-LINE TESTS ====================
+
+    def test_givenRepositoryAndUnpinnedFixture_whenMainRuns_thenExitStatusReflectsViolations(self):
+        # Given
+        self.write('backend/Dockerfile', f'FROM {JRE}\n')
+
+        # When
+        with contextlib.redirect_stdout(io.StringIO()) as repository_out:
+            repository_status = image_pins.main([])
+        with contextlib.redirect_stdout(io.StringIO()) as fixture_out:
+            fixture_status = image_pins.main(['--root', str(self.root)])
+
+        # Then
+        self.assertEqual(0, repository_status, repository_out.getvalue())
+        self.assertEqual(1, fixture_status)
+        self.assertIn('backend/Dockerfile:1: dockerfile-from: ' + JRE, fixture_out.getvalue())
+
+    def test_givenSingleReference_whenChecked_thenDigestRequired(self):
+        cases = (
+            (f'ghcr.io/lord-lava/hookrelay@{DIGEST}', 0),
+            (f'ghcr.io/lord-lava/hookrelay:v1.2.3@{DIGEST}', 0),
+            (f'localhost:5000/hookrelay:1.2.3@{DIGEST}', 0),
+            ('ghcr.io/lord-lava/hookrelay:v1.2.3', 1),
+            ('ghcr.io/Lord-Lava/hookrelay@' + DIGEST, 1),
+            ('', 1),
+        )
+        for reference, expected in cases:
+            with self.subTest(reference):
+                # When
+                with contextlib.redirect_stdout(io.StringIO()):
+                    status = image_pins.main(['--reference', reference])
+
+                # Then
+                self.assertEqual(expected, status)
+
+
+if __name__ == '__main__':
+    unittest.main()

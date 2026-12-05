@@ -1,0 +1,23 @@
+# /etc/hookrelay/egress.conf: host-specific inputs of the HookRelay firewall, read (not sourced) by
+# deploy/egress/load-egress-policy.sh (remediation step R8.3; deploy/README.md). Root-owned, 0644.
+# PLACEHOLDERS ONLY: the documentation addresses below must be replaced; lists use commas or spaces.
+
+# Operator addresses that may open SSH (the input chain drops SSH from everyone else). Keep the
+# cloud firewall rule for port 22 in step with this list.
+HOOKRELAY_SSH_ALLOW_V4=203.0.113.10/32
+HOOKRELAY_SSH_ALLOW_V6=
+
+# DNS servers of a Docker "dns" override (/etc/docker/daemon.json or a service's dns:), which
+# Docker queries from the container's network namespace. Leave empty without an override: Docker's
+# embedded resolver then queries the host's own resolvers from the host's namespace.
+HOOKRELAY_DNS_RESOLVERS_V4=
+
+# Published IPv4 ranges of the WAF/CDN in front of the host (edge rate limiting, D-07). When set,
+# only these ranges may open connections to Caddy (every path into it; no IPv6 client at all);
+# leave empty without an edge provider.
+HOOKRELAY_EDGE_SOURCES_V4=
+
+# Optional IPv4 CIDRs of Azure Blob Storage for pgBackRest inside postgres (e.g. Storage.<region>
+# ServiceTag prefixes). When set, hr-backup permits TCP 443 only to these ranges; when empty,
+# hr-backup permits TCP 443 to public non-bogon, non-platform IPv4 addresses only.
+HOOKRELAY_BACKUP_EGRESS_V4=

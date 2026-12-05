@@ -4,6 +4,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The release workflow runs every gate of this file on the tagged commit before it builds the
+  # release image (remediation step R8.2, docs/release-process.md). Called from Release,
+  # github.workflow is the caller's name, so the concurrency group below never equals the caller's.
+  workflow_call:
   schedule:
     - cron: '17 4 * * 1'
 permissions:
@@ -21,8 +25,19 @@ jobs:
           persist-credentials: false
       - name: Reject unfilled placeholders and workstation paths in documentation
         run: python3 scripts/check-docs-placeholders.py
+      - name: Lint runbooks, alert runbook links and the Alertmanager inhibition names
+        run: python3 scripts/check-runbooks.py
       - name: Check documented stack versions against the build's pins
         run: python3 scripts/check-stack-versions.py
+      - name: Check that every pinned library has a dependency-review record and a stack-versions row
+        run: python3 scripts/check-dependency-records.py
+      - name: Check configuration files for test-only flags and unsafe values
+        run: python3 scripts/check-config-hygiene.py
+      - name: Check that Dockerfile base images, deploy images and the scanner are pinned by digest
+        run: python3 scripts/check-image-pins.py
+      - name: Check the Azure host setup statically (NSG ports, cloud-init, Docker pins, no secrets)
+        # Remediation step R8.3a: deploy/azure/README.md and deploy/azure/cloud-init.yaml.
+        run: python3 scripts/check-azure-host.py
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -65,10 +80,57 @@ jobs:
           retention-days: 14
       - name: Validate collection JSON and scripts
         run: node postman/check-collections.mjs
-      - name: Test repository scripts (provenance, docs placeholders, stack versions)
+      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Validate the Azure host cloud-init with cloud-init's schema, lint its host script and run its sshd check
+        # Remediation step R8.3a: cloud-init, ShellCheck and OpenSSH of Ubuntu 24.04 (noble-updates,
+        # the versions the VM runs) in the digest-pinned ubuntu:24.04 image. PyYAML's parse of the
+        # file must equal the strict parse that scripts/check-azure-host.py checks; the host script's
+        # configure_access runs against the real sshd (scripts/check-azure-host-access.sh).
+        shell: bash
+        run: |
+          python3 scripts/check-azure-host.py --print-json > "$RUNNER_TEMP/cloud-init.checker.json"
+          python3 scripts/check-azure-host.py --print-script > "$RUNNER_TEMP/hookrelay-prepare-host"
+          docker run --rm -v "$PWD/deploy/azure:/azure:ro" -v "$PWD/scripts:/scripts:ro" -v "$RUNNER_TEMP:/work" \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends cloud-init shellcheck openssh-server > /dev/null
+              cloud-init --version
+              shellcheck --version | head -n 2
+              cloud-init schema --config-file /azure/cloud-init.yaml
+              python3 -c "import json, sys, yaml; json.dump(yaml.safe_load(open(sys.argv[1])), open(sys.argv[2], \"w\"), indent=2, sort_keys=True)" \
+                /azure/cloud-init.yaml /work/cloud-init.pyyaml.json
+              bash -n /work/hookrelay-prepare-host
+              shellcheck --shell=bash /work/hookrelay-prepare-host /scripts/check-azure-host-access.sh
+              /scripts/check-azure-host-access.sh /azure/cloud-init.yaml /work/hookrelay-prepare-host'
+          diff <(python3 -m json.tool --sort-keys "$RUNNER_TEMP/cloud-init.pyyaml.json") \
+            <(python3 -m json.tool --sort-keys "$RUNNER_TEMP/cloud-init.checker.json")
       - name: Build image from source with strict dependency verification
-        run: docker build --progress=plain -t hookrelay-review:local backend
+        run: docker build --progress=plain --build-arg VCS_REF=${{ github.sha }} -t hookrelay-review:local backend
+      - name: Check the beta deployment topology statically (ports, networks, secrets, hardening, edge, egress policy)
+        # Remediation step R8.3 (ADR-024): docker compose config of deploy/compose.prod.yml with the
+        # placeholder environment, the Caddyfiles, the nftables policy, the staging receiver, scripts.
+        run: python3 scripts/verify-compose-prod.py
+      - name: Parse the host egress policy with nftables
+        # nft -c checks the policy against the runner's kernel without loading it; the loader's --check
+        # builds the host batch from the placeholder configuration and checks it the same way, once
+        # without and once with edge admission (documentation ranges as the edge provider's).
+        shell: bash
+        run: |
+          if ! command -v nft >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends nftables
+          fi
+          nft --version
+          sudo nft -c -f deploy/egress/hookrelay-egress.nft
+          sudo deploy/egress/load-egress-policy.sh --check --config deploy/egress/egress.conf.example
+          edge_config=$(mktemp)
+          sed 's#^HOOKRELAY_EDGE_SOURCES_V4=.*#HOOKRELAY_EDGE_SOURCES_V4=192.0.2.0/24, 198.51.100.0/24#' \
+            deploy/egress/egress.conf.example > "$edge_config"
+          sudo deploy/egress/load-egress-policy.sh --print --config "$edge_config" | grep -F 'edge_admission jump edge_sources_only'
+          sudo deploy/egress/load-egress-policy.sh --check --config "$edge_config"
       - name: Build the Newman test-tool image (digest-pinned Node.js base, locked dependency tree)
         # CI-only tool (remediation step R7.3; admission in docs/dependency-review.md): npm ci installs
         # exactly postman/newman/package-lock.json with lifecycle scripts disabled.
@@ -76,8 +138,18 @@ jobs:
       - name: Verify packaged application end to end in isolated Compose services and run the Postman collections
         # Fan-out and dispatcher on, HTTPS receiver container, independent signature checks, dead
         # letter, replay, retry and TLS-mismatch assertions; Newman JUnit XML goes to
-        # backend/build/reports/newman/ (uploaded with build-and-image-reports).
-        run: python3 scripts/verify-compose.py --image hookrelay-review:local --fanout --e2e --newman-image hookrelay-newman:ci
+        # backend/build/reports/newman/ (uploaded with build-and-image-reports). The image contract
+        # (non-root, revision label of this commit, HEALTHCHECK on 9090 only) and a healthy container
+        # under a read-only root filesystem are asserted first.
+        run: python3 scripts/verify-compose.py --image hookrelay-review:local --expect-revision ${{ github.sha }} --fanout --e2e --newman-image hookrelay-newman:ci
+      - name: Build the PostgreSQL image of the beta deployment (pgBackRest, step R8.5)
+        run: docker build --progress=plain -t hookrelay-postgres:local deploy/postgres
+      - name: Verify the beta deployment topology live (Caddy TLS, private networks, file secrets, read-only containers)
+        # deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
+        # internal CA, generated secrets, the prod profile; asserts 401 with HSTS over verified TLS, 404
+        # for Actuator at the edge, no published backend, database or broker port, liveness only inside
+        # the container, read-only root filesystems, least-privilege roles and ingestion through the edge.
+        run: python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local --postgres-image hookrelay-postgres:local
       - name: Validate alert rules, Prometheus and Alertmanager configuration
         # The images are the digest-pinned references of docker-compose.yml's observability profile.
         shell: bash
@@ -88,6 +160,10 @@ jobs:
           docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" "$prometheus" test rules /alerts/tests/hookrelay.rules.test.yml
           docker run --rm --entrypoint promtool -v "$PWD/deploy/observability/prometheus:/cfg:ro" -v "$PWD/deploy/alerts:/etc/prometheus/alerts:ro" "$prometheus" check config /cfg/prometheus.yml
           docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/cfg:ro" "$alertmanager" check-config /cfg/alertmanager.yml
+          route() { docker run --rm --entrypoint amtool -v "$PWD/deploy/observability:/cfg:ro" "$alertmanager" config routes test --config.file=/cfg/alertmanager.yml "$@"; }
+          [ "$(route severity=critical alertname=HookRelayTargetDown)" = page ]
+          [ "$(route severity=warning alertname=HookRelayFanoutPaused)" = ticket ]
+          [ "$(route severity=info alertname=HookRelayDeadLetterAge)" = ticket ]
       - name: Verify the observability profile against the packaged application
         run: python3 scripts/verify-observability.py --image hookrelay-review:local
       - name: Restore Trivy databases
@@ -97,12 +173,37 @@ jobs:
           path: ~/.cache/hookrelay/trivy
           key: trivy-${{ runner.os }}-0.76.2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: trivy-${{ runner.os }}-0.76.2-
-      - name: Scan the application image, the Newman test-tool image and repository secrets
-        # Same Trivy HIGH/CRITICAL gate for both images; reports trivy-image.json and
-        # trivy-image-hookrelay-newman-ci.json. Only the Newman scan loads the reviewed ignore file
-        # of approved, expiring exceptions (docs/dependency-review.md); the application image
-        # never ignores a finding.
+      - name: Scan the application image, the Newman test-tool image and repository secrets, and write the image SBOM
+        # Same Trivy HIGH/CRITICAL gate for both images; reports trivy-image.json,
+        # trivy-image-sbom.cdx.json and trivy-image-hookrelay-newman-ci.json. Only the Newman scan
+        # loads the reviewed ignore file of approved, expiring exceptions
+        # (docs/dependency-review.md); the application image never ignores a finding.
+        env:
+          HOOKRELAY_IMAGE: hookrelay-review:local
         run: scripts/scan-containers.sh hookrelay-newman:ci=postman/newman/trivyignore.yaml
+      - name: Scan the PostgreSQL image of the beta deployment (hookrelay-postgres)
+        # Same HIGH/CRITICAL gate with the reviewed, expiring exceptions for Debian base packages that
+        # have no fix yet (deploy/postgres/trivyignore.yaml); reports trivy-postgres.json and
+        # trivy-postgres-sbom.cdx.json.
+        env:
+          HOOKRELAY_IMAGE: hookrelay-postgres:local
+          HOOKRELAY_SCAN_REPORT_NAME: postgres
+          HOOKRELAY_TRIVY_IGNORE_FILE: deploy/postgres/trivyignore.yaml
+        shell: bash
+        run: |
+          set -euo pipefail
+          postgres_id=$(docker image inspect --format '{{.Id}}' "$HOOKRELAY_IMAGE")
+          [[ "$postgres_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p backend/build/reports
+          printf '%s\n' "$postgres_id" > backend/build/reports/postgres-scan-image-id.txt
+          scripts/scan-containers.sh
+          test "$(docker image inspect --format '{{.Id}}' "$HOOKRELAY_IMAGE")" = "$postgres_id"
+      - name: Scan the third-party images of the beta deployment
+        # Caddy, PostgreSQL, RabbitMQ and the staging receiver's Python image, pinned by digest under
+        # deploy/ (remediation step R8.3; docs/release-process.md, "Scan scope"); same threshold, with
+        # only the reviewed, version-scoped and expiring exceptions of deploy/trivyignore.yaml.
+        if: always() && steps.trivy-cache.outcome == 'success'
+        run: scripts/scan-deploy-images.sh
       - name: Preserve downloaded databases even when a scan fails
         if: always() && steps.trivy-cache.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -153,6 +254,23 @@ jobs:
           name: dependency-reports
           path: backend/build/reports/dependency-check/
           retention-days: 14
+  osv-lockfile:
+    # Key-less SCA gate (remediation step R8.7, audit finding L-12): OSV-Scanner reads the
+    # production and test lockfile and fails on known vulnerabilities without an NVD key, so pull
+    # requests from forks are scanned too. dependencyCheckAnalyze above stays the authoritative
+    # gate (CVSS >= 7). Reviewed exceptions live in backend/osv-scanner.toml, each with an expiry.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan backend/gradle.lockfile for known vulnerabilities
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --config=backend/osv-scanner.toml
+            --lockfile=backend/gradle.lockfile
   static-analysis:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

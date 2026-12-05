@@ -7,6 +7,7 @@
 **/.next/
 coverage/
 *.log
+*.sas
 **/.gradle/
 **/build/
 *:Zone.Identifier
@@ -15,3 +16,13 @@ coverage/
 __pycache__/
 *.pyc
 .python-version
+
+# Beta deployment host state (remediation step R8.3, deploy/README.md): never committed
+deploy/.env.prod
+deploy/postgres-image-digest.txt
+deploy/.last-good
+deploy/.last-good.previous
+deploy/staging-receiver/.env
+
+# Restore-drill reports written by scripts/backup/drill-ci.sh (uploaded as CI artifacts)
+drill-reports/

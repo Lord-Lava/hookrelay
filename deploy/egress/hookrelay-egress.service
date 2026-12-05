@@ -1,0 +1,27 @@
+# HookRelay host firewall (remediation step R8.3, ADR-024). Install as
+# /etc/systemd/system/hookrelay-egress.service, together with docker-requires-egress.conf as
+# /etc/systemd/system/docker.service.d/hookrelay-egress.conf, then:
+#   systemctl daemon-reload && systemctl enable --now hookrelay-egress.service
+# The release checkout lives in /opt/hookrelay (deploy/README.md); the host inputs in
+# /etc/hookrelay/egress.conf (egress.conf.example).
+[Unit]
+Description=HookRelay host firewall: container egress and host input policy (nftables)
+Documentation=https://github.com/Lord-Lava/hookrelay/blob/main/deploy/README.md
+# Everything the loader reads is local, so the policy is in place before any interface comes up
+# (no unfiltered window at boot) and before Docker starts a container.
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target docker.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/hookrelay/deploy/egress/load-egress-policy.sh --config /etc/hookrelay/egress.conf
+ExecReload=/opt/hookrelay/deploy/egress/load-egress-policy.sh --config /etc/hookrelay/egress.conf
+# Removing the policy restores Docker's default egress: a security incident in production.
+ExecStop=/usr/sbin/nft delete table inet hookrelay_egress
+
+[Install]
+WantedBy=multi-user.target

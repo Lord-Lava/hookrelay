@@ -1,7 +1,6 @@
 # Authentication failure spike
 
-First-response runbook for many requests answered 401 (remediation step R6.3 stub; R8.6 completes
-the procedure).
+First-response runbook for many requests answered 401 (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -42,8 +41,6 @@ docker compose logs --since 15m backend | grep -c "401"
    X-19). Do not weaken admission or add exemptions.
 3. A key that leaked: follow [api-key-compromise.md](api-key-compromise.md).
 
-Procedure completed by R8.6.
-
 ## Verification
 
 - `sum(rate(hookrelay_auth_requests_total{outcome="unauthenticated"}[5m]))` falls under 5 and the
@@ -51,10 +48,10 @@ Procedure completed by R8.6.
 
 ## Rollback
 
-Remove an edge block once the source has stopped. Procedure completed by R8.6.
+Remove an edge block once the source has stopped.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer and treat it as a security incident
 ([incident-response.md](incident-response.md)) when the failures come from many sources or are
-followed by successful authentications from unknown clients. The paging route is defined by R8.6.
+followed by successful authentications from unknown clients. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

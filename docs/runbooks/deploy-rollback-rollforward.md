@@ -2,8 +2,8 @@
 
 This is the canonical `deploy-rollback-rollforward` runbook of the remediation plan (rulings X-13
 and X-17). It uses the shared seven-section schema. Remediation step R6.3 adds the runbook index
-(`docs/runbooks/README.md`) and step R8.6 completes the general deployment, image-rollback and
-escalation procedure. This version already holds three binding rules that schema changes in this
+(`docs/runbooks/README.md`) and step R8.6 added the general
+[deployment, rollback and roll-forward procedure](#rollback-and-roll-forward-procedure) to Actions. It also holds three binding rules that schema changes in this
 release introduced:
 
 - **Signing-secret format 2 (V13, ADR-010):** no build older than V13 may run alongside this build
@@ -209,7 +209,7 @@ If an overlap has already happened:
      FROM endpoint_audit_events a
      JOIN endpoints e ON e.project_id = a.project_id AND e.id = a.endpoint_id
      WHERE a.action = 'SECRET_ROTATED'
-       AND a.created_at >= '<overlap_start_utc>'
+       AND a.created_at >= '2026-12-04T00:00:00Z'
        AND e.deleted_at IS NULL
      ORDER BY a.created_at;
 
@@ -235,7 +235,7 @@ If an overlap has already happened:
 V14 replaces V9's project-wide `uq_delivery_cycle_replay` with the per-delivery
 `uq_delivery_cycle_replay_key`. The migration runs, in one transaction:
 
-```sql
+```sql-ddl
 DROP INDEX IF EXISTS uq_delivery_cycle_replay;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_delivery_cycle_replay_key
     ON delivery_cycles (project_id, delivery_id, replay_key)
@@ -262,7 +262,7 @@ With the application running (the build before V14 neither writes `replay_key` n
 
 1. Build the new index without blocking writes:
 
-   ```sql
+   ```sql-ddl
    CREATE UNIQUE INDEX CONCURRENTLY uq_delivery_cycle_replay_key
        ON delivery_cycles (project_id, delivery_id, replay_key)
        WHERE replay_key IS NOT NULL;
@@ -272,14 +272,14 @@ With the application running (the build before V14 neither writes `replay_key` n
    match the columns and predicate above exactly. If the build failed or was cancelled, the index
    stays `INVALID` and V14's `IF NOT EXISTS` would keep it silently. Drop it and build it again:
 
-   ```sql
+   ```sql-ddl
    DROP INDEX CONCURRENTLY IF EXISTS uq_delivery_cycle_replay_key;
    ```
 
 2. Drop the old index without `ACCESS EXCLUSIVE`. This step is mandatory: skipping it leaves the
    in-migration `DROP INDEX` taking `ACCESS EXCLUSIVE` on `delivery_cycles`.
 
-   ```sql
+   ```sql-ddl
    DROP INDEX CONCURRENTLY IF EXISTS uq_delivery_cycle_replay;
    ```
 
@@ -380,7 +380,7 @@ the next one starts.
    `ACCESS EXCLUSIVE` lock on `deliveries` (4 ms measured). The lock timeout makes it give up
    instead of queueing delivery traffic behind a long transaction; run it again if it times out.
 
-   ```sql
+   ```sql-ddl
    SET lock_timeout = '2s';
    BEGIN;
    ALTER TABLE deliveries
@@ -395,7 +395,7 @@ the next one starts.
    old 2,000-byte bound. `RESET` ends step 1's session lock timeout, so a long-running
    transaction makes the validation wait instead of failing.
 
-   ```sql
+   ```sql-ddl
    RESET lock_timeout;
    ALTER TABLE deliveries VALIDATE CONSTRAINT ck_delivery_destination;
    ```
@@ -404,7 +404,7 @@ the next one starts.
    (1.6 ms measured). It still needs a brief `ACCESS EXCLUSIVE` lock on `endpoints`, so it runs
    under the same lock timeout as step 1; run it again if it times out.
 
-   ```sql
+   ```sql-ddl
    SET lock_timeout = '2s';
    BEGIN;
    ALTER TABLE endpoints ADD COLUMN url_changed_at TIMESTAMPTZ NOT NULL DEFAULT now();
@@ -417,7 +417,7 @@ the next one starts.
    `SET lock_timeout` in step 3 applies to the whole session, and a lock timeout inside
    `CREATE INDEX CONCURRENTLY` leaves an `INVALID` index behind.
 
-   ```sql
+   ```sql-ddl
    RESET lock_timeout;
    CREATE INDEX CONCURRENTLY idx_endpoints_url_changed_at
        ON endpoints (url_changed_at)
@@ -428,7 +428,7 @@ the next one starts.
    definition must match the column and predicate above. If the build failed or was cancelled, the
    index is `INVALID` and V16 stops with an error. Drop it and build it again:
 
-   ```sql
+   ```sql-ddl
    DROP INDEX CONCURRENTLY IF EXISTS idx_endpoints_url_changed_at;
    ```
 
@@ -453,13 +453,45 @@ forward. In that case, once the last old instance has stopped, mark the endpoint
 changed. The statement touches only rows written in the last 24 hours, and its only effect is one
 more reconciliation check of those endpoints:
 
-```sql
+```sql-ddl
 UPDATE endpoints
 SET url_changed_at = updated_at
 WHERE deleted_at IS NULL
   AND updated_at > url_changed_at
   AND updated_at >= now() - interval '24 hours';
 ```
+
+### Rollback and roll-forward procedure
+
+Remediation step R8.6. A release is an image digest. `deploy/bin/deploy.sh` records each successful
+deployment in `deploy/.last-good` and the release before it in `deploy/.last-good.previous`; a
+failed deployment records nothing.
+
+1. **Decide: roll forward or roll back.** Prefer **roll forward** (fix, release, deploy) for an
+   application bug that does not hurt customers right now. **Roll back** when a release is
+   hurting customers now and the previous release can run against the current schema.
+2. **The schema rule (expand and contract, D-14).** Flyway migrations are forward-only. Every
+   migration must stay compatible with the previous release's code (add nullable columns and new
+   structures first, deploy, backfill, and enforce or remove old structures only in a later
+   release). That is what makes a rollback of one release (N to N-1) always possible. A release
+   whose migration contracts the schema (drops or narrows a column, constraint or index that the
+   previous release uses) is labelled **`no-rollback`** in its release notes; its only recovery
+   is roll-forward or the restore path of [restore-from-backup.md](restore-from-backup.md).
+   Check the release notes and the migration list (`git diff <previous tag>..<tag> --
+   backend/src/main/resources/db/migration`) before rolling back. V13 (once a format-2 row exists)
+   is such a point of no return (the Rollback section).
+3. **Deploy** a release: `sudo HOOKRELAY_IMAGE=<registry>/hookrelay@sha256:<digest> deploy/bin/deploy.sh`
+   (or set the digest in `deploy/.env.prod`). The script checks everything before the first
+   container changes, deploys, runs the smoke (edge answers 401 with HSTS, `/actuator/health`
+   404) and records the release.
+4. **Roll back**: `sudo deploy/bin/deploy.sh --rollback` redeploys `deploy/.last-good.previous`,
+   with the same checks and smoke, and then records it as the current release (the release rolled
+   back from becomes the previous one, so a second `--rollback` rolls forward to it again). It
+   refuses to run when no previous release is recorded. A rollback never touches the database.
+5. **Verify** after either direction (use the Verification section): readiness 200, a smoke event
+   answers 202, attempts are flowing, no new burst of dead letters.
+6. A failed deployment: the script prints the redeploy command for the release that was running
+   before it; `.last-good` still names that release.
 
 ## Verification
 
@@ -483,7 +515,15 @@ WHERE deleted_at IS NULL
   `Signing secret verification finished: scanned=<N>, undecryptable=0`, then reset both flags to
   `false`.
 - No instance of a build older than V13 is running. How to list running instances depends on the
-  host; procedure completed by R8.6.
+  host; on the beta host (one backend instance) `docker compose -f deploy/compose.prod.yml ps backend`
+  shows the single container and `docker compose -f deploy/compose.prod.yml images backend` its image.
+- After a deployment or a rollback: the edge smoke of `deploy.sh` passed, readiness answers 200,
+  attempts are flowing and dead letters are not bursting:
+
+  ```sql
+  SELECT count(*) FROM delivery_attempts WHERE started_at > now() - interval '5 minutes';
+  SELECT last_error_code, count(*) FROM deliveries WHERE status = 'DEAD_LETTERED' AND terminal_at > now() - interval '15 minutes' GROUP BY last_error_code ORDER BY 2 DESC;
+  ```
 
 ## Rollback
 

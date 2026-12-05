@@ -1,0 +1,277 @@
+#cloud-config
+# HookRelay staging/beta host on Azure: custom data for `az vm create --custom-data` (remediation
+# step R8.3a, ADR-024; procedure and verification in deploy/azure/README.md).
+#
+# It prepares one Ubuntu 24.04 LTS VM for the provider-neutral deployment unit of deploy/:
+#   - package updates now, then unattended security upgrades;
+#   - SSH with keys only and no root login (the key comes from `az vm create --ssh-key-values`);
+#   - the managed data disk at LUN 0, formatted only when it carries no signature at all, mounted
+#     by UUID at /srv/hookrelay-data, and Docker's data root on it (named volumes: PostgreSQL,
+#     RabbitMQ, Caddy); Docker refuses to start while the disk is not mounted;
+#   - Docker Engine and the Compose plugin from Docker's apt repository, signing key checked against
+#     the pinned fingerprint, exact versions (docs/stack-versions.md), held against unreviewed
+#     upgrades;
+#   - the operator user `deploy` (created by Azure from --admin-username) in the docker group, which
+#     is equivalent to root.
+#
+# The HookRelay host firewall (deploy/egress/) is NOT copied here: it is installed and enabled from
+# the checked-out release by deploy/README.md "Provisioning order" step 2, so it has one source.
+# This file installs nftables and masks Ubuntu's nftables.service, whose /etc/nftables.conf starts
+# with "flush ruleset" and would remove the HookRelay table and Docker's rules if it ever ran.
+#
+# No secret, key, address or account identifier belongs here: custom data is stored with the VM
+# and copied onto its disk. scripts/check-azure-host.py enforces this file's rules in CI.
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - nftables
+  - python3
+  - unattended-upgrades
+
+ssh_pwauth: false
+disable_root: true
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-hookrelay.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      # HookRelay host (deploy/azure/cloud-init.yaml): SSH keys only, no root login. sshd keeps the
+      # first value it reads, and this file sorts before cloud-init's 50-cloud-init.conf.
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root:root
+    permissions: '0644'
+    content: |
+      // HookRelay host (deploy/azure/cloud-init.yaml): refresh the package lists and install
+      // security updates daily (origins of /etc/apt/apt.conf.d/50unattended-upgrades). Docker's
+      // packages are held at their pinned versions and never upgraded here.
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+  - path: /etc/docker/daemon.json
+    owner: root:root
+    permissions: '0644'
+    content: |
+      {
+        "data-root": "/srv/hookrelay-data/docker"
+      }
+  - path: /etc/systemd/system/docker.service.d/hookrelay-data-disk.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      # HookRelay host (deploy/azure/cloud-init.yaml): Docker's data root, and with it every named
+      # volume, is on the data disk. Without the disk Docker must not start on an empty directory
+      # of the OS disk (a fresh, empty database), so it refuses to.
+      [Unit]
+      RequiresMountsFor=/srv/hookrelay-data
+
+      [Service]
+      ExecStartPre=/usr/bin/mountpoint --quiet /srv/hookrelay-data
+  - path: /usr/local/sbin/hookrelay-prepare-host
+    owner: root:root
+    permissions: '0700'
+    content: |
+      #!/usr/bin/env bash
+      # Prepares a HookRelay staging/beta host on Azure (remediation step R8.3a,
+      # deploy/azure/README.md). cloud-init runs it once at first boot, as root, after the package
+      # upgrade; it is safe to run again by hand, because every step checks the current state first.
+      # Output: /var/log/cloud-init-output.log. Any failure stops it with a message and exit status 1.
+      set -euo pipefail
+
+      DATA_LUN=0
+      DATA_MOUNT=/srv/hookrelay-data
+      DATA_LABEL=hookrelay-data
+      DEPLOY_USER=deploy
+      DOCKER_APT_URI=https://download.docker.com/linux/ubuntu
+      DOCKER_KEY_URL=https://download.docker.com/linux/ubuntu/gpg
+      DOCKER_KEYRING=/etc/apt/keyrings/docker.asc
+      # "Docker Release (CE deb) <docker@docker.com>": the key served at DOCKER_KEY_URL and by
+      # keyserver.ubuntu.com, which signs the noble InRelease (checked 2026-12-04).
+      DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+      # Exact versions, recorded in docs/stack-versions.md; change them only in a reviewed change.
+      DOCKER_PACKAGES=(
+          docker-ce=5:29.10.1-1~ubuntu.24.04~noble
+          docker-ce-cli=5:29.10.1-1~ubuntu.24.04~noble
+          containerd.io=2.4.2-4~ubuntu.24.04~noble
+          docker-compose-plugin=5.8.1-1~ubuntu.24.04~noble
+      )
+      # apt lock waits (apt_retry): up to about ten minutes for each apt command.
+      APT_ATTEMPTS=60
+      APT_RETRY_SECONDS=10
+      export DEBIAN_FRONTEND=noninteractive
+
+      log() { printf 'hookrelay-prepare-host: %s\n' "$*"; }
+      fail() {
+          printf 'hookrelay-prepare-host: %s\n' "$*" >&2
+          exit 1
+      }
+
+      require_noble() {
+          local codename
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
+          [ "$codename" = noble ] || fail "Ubuntu 24.04 (noble) expected, found '$codename'"
+      }
+
+      # The data disk's device. azure-vm-utils names data disks by LUN for SCSI and NVMe controllers;
+      # the older walinuxagent rule names SCSI LUNs only.
+      data_disk_device() {
+          local link
+          udevadm settle --timeout=60 || true
+          for link in "/dev/disk/azure/data/by-lun/$DATA_LUN" "/dev/disk/azure/scsi1/lun$DATA_LUN"; do
+              if [ -e "$link" ]; then
+                  readlink --canonicalize "$link"
+                  return 0
+              fi
+          done
+          fail "no data disk at LUN $DATA_LUN; attach it when the VM is created (deploy/azure/README.md)"
+      }
+
+      # Formats the disk only when it carries no signature at all (no filesystem, partition table,
+      # RAID or LVM label: wipefs lists every signature libblkid knows, without changing anything);
+      # keeps an existing ext4 filesystem; refuses everything else.
+      prepare_filesystem() {
+          local device=$1 fstype signatures
+          fstype=$(blkid --probe --match-tag TYPE --output value "$device" || true)
+          if [ -z "$fstype" ]; then
+              signatures=$(wipefs --noheadings --output TYPE "$device")
+              [ -z "$signatures" ] ||
+                  fail "$device carries '${signatures//$'\n'/ }' but no filesystem; refusing to format it (inspect it by hand)"
+              log "formatting the empty data disk $device as ext4 (label $DATA_LABEL)"
+              mkfs.ext4 -q -L "$DATA_LABEL" "$device"
+          elif [ "$fstype" = ext4 ]; then
+              log "$device already holds an ext4 filesystem; keeping its data"
+          else
+              fail "$device holds a $fstype filesystem, not ext4; refusing to use or format it"
+          fi
+      }
+
+      # Mounts the filesystem by UUID with nofail: the host still boots without the disk, and
+      # Docker's drop-in then refuses to start.
+      mount_data_disk() {
+          local device=$1 uuid entry
+          uuid=$(blkid --match-tag UUID --output value "$device")
+          [ -n "$uuid" ] || fail "no filesystem UUID on $device"
+          entry="UUID=$uuid $DATA_MOUNT ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2"
+          if grep -Eq "^[^#]*[[:space:]]${DATA_MOUNT}[[:space:]]" /etc/fstab; then
+              grep -Fqx "$entry" /etc/fstab ||
+                  fail "/etc/fstab already mounts $DATA_MOUNT from another filesystem; fix it by hand"
+          else
+              printf '%s\n' "$entry" >>/etc/fstab
+          fi
+          install -d -m 0755 "$DATA_MOUNT"
+          systemctl daemon-reload
+          mountpoint --quiet "$DATA_MOUNT" || mount "$DATA_MOUNT"
+          [ "$(findmnt --noheadings --output UUID --mountpoint "$DATA_MOUNT")" = "$uuid" ] ||
+              fail "$DATA_MOUNT is not the data disk's filesystem $uuid"
+          install -d -m 0710 "$DATA_MOUNT/docker"
+      }
+
+      # Fails unless the key file holds exactly one primary key, with the pinned fingerprint.
+      verify_docker_key() {
+          local key=$1 home fingerprints
+          home=$(mktemp -d)
+          fingerprints=$(GNUPGHOME="$home" gpg --batch --quiet --show-keys --with-colons "$key" |
+              awk -F: '$1 == "pub" { primary = 1; next } $1 == "fpr" && primary { print $10; primary = 0 }')
+          rm -rf "$home"
+          [ "$fingerprints" = "$DOCKER_KEY_FINGERPRINT" ] ||
+              fail "Docker's signing key has fingerprint '${fingerprints//$'\n'/ }', expected $DOCKER_KEY_FINGERPRINT; not installing"
+      }
+
+      configure_docker_repository() {
+          local key
+          key=$(mktemp)
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+              --output "$key" "$DOCKER_KEY_URL"
+          verify_docker_key "$key"
+          install -d -m 0755 /etc/apt/keyrings
+          install -m 0644 "$key" "$DOCKER_KEYRING"
+          rm -f "$key"
+          printf '%s\n' 'Types: deb' "URIs: $DOCKER_APT_URI" 'Suites: noble' 'Components: stable' \
+              "Architectures: $(dpkg --print-architecture)" "Signed-By: $DOCKER_KEYRING" \
+              >/etc/apt/sources.list.d/docker.sources
+      }
+
+      # apt-daily or unattended-upgrades may hold apt's locks at first boot, and apt fails at once
+      # on a held lock. Every apt command is therefore retried, a bounded number of times.
+      # DPkg::Lock::Timeout is not enough: with noble's apt 2.8 only apt-get install waits for the
+      # dpkg frontend lock with it; apt-get update (lists lock), the download of apt-get install
+      # (archives lock) and apt-mark still fail at once.
+      apt_retry() {
+          local attempt
+          for ((attempt = 1; ; attempt++)); do
+              "$@" && return 0
+              [ "$attempt" -lt "$APT_ATTEMPTS" ] || fail "'$*' failed $attempt times"
+              log "'$*' failed (attempt $attempt of $APT_ATTEMPTS); retrying in ${APT_RETRY_SECONDS}s"
+              sleep "$APT_RETRY_SECONDS"
+          done
+      }
+
+      # Installs the pinned versions without recommended extras and holds them: apt upgrades and
+      # unattended-upgrades never move them, and a different installed version fails the install.
+      install_docker_packages() {
+          local package
+          apt_retry apt-get update
+          apt_retry apt-get install --yes --no-install-recommends "${DOCKER_PACKAGES[@]}"
+          apt_retry apt-mark hold "${DOCKER_PACKAGES[@]%%=*}"
+          for package in "${DOCKER_PACKAGES[@]}"; do
+              [ "$(dpkg-query --show --showformat '${Version}' "${package%%=*}")" = "${package#*=}" ] ||
+                  fail "${package%%=*} is not at the pinned version ${package#*=}"
+          done
+      }
+
+      verify_docker_data_root() {
+          systemctl enable --now docker.service
+          [ "$(docker info --format '{{.DockerRootDir}}')" = "$DATA_MOUNT/docker" ] ||
+              fail "Docker's data root is not $DATA_MOUNT/docker (see /etc/docker/daemon.json)"
+      }
+
+      configure_access() {
+          local sshd_settings setting
+          id "$DEPLOY_USER" >/dev/null 2>&1 ||
+              fail "user $DEPLOY_USER does not exist; create the VM with --admin-username $DEPLOY_USER"
+          usermod --append --groups docker "$DEPLOY_USER"
+          # sshd -t needs the privilege separation directory, which ssh.service creates only when
+          # it first starts (Ubuntu 24.04 starts it on the first connection).
+          install -d -m 0755 /run/sshd
+          sshd -t
+          # Captured once, never piped into grep -q: grep would exit at its match, sshd -T (more
+          # than one pipe buffer of output) would die of SIGPIPE, and pipefail would fail the check.
+          sshd_settings=$(sshd -T)
+          for setting in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin no'; do
+              grep -qx "$setting" <<<"$sshd_settings" ||
+                  fail "sshd does not apply '$setting' (see /etc/ssh/sshd_config.d)"
+          done
+          systemctl try-reload-or-restart ssh.service
+          systemctl mask nftables.service
+          systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+          [ "$(apt-config dump --format '%v' APT::Periodic::Unattended-Upgrade)" = 1 ] ||
+              fail 'unattended upgrades are not enabled'
+      }
+
+      main() {
+          local device
+          [ "$(id -u)" -eq 0 ] || fail 'run as root'
+          require_noble
+          device=$(data_disk_device)
+          prepare_filesystem "$device"
+          mount_data_disk "$device"
+          configure_docker_repository
+          install_docker_packages
+          verify_docker_data_root
+          configure_access
+          log "host prepared; continue with deploy/azure/README.md, step 9 (hand-off)"
+      }
+
+      if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+          main "$@"
+      fi
+
+runcmd:
+  - [/usr/local/sbin/hookrelay-prepare-host]

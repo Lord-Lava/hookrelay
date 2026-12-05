@@ -149,14 +149,15 @@ services:
     image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
     profiles: ["observability"]
     restart: unless-stopped
-    # A single instance: an empty cluster listen address disables gossip. The configuration has
-    # only the placeholder receiver; R8.6 adds receivers, routes and inhibition.
+    # A single instance: an empty cluster listen address disables gossip. The receivers read their
+    # webhook URLs from the git-ignored alert-secrets directory (remediation step R8.6).
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
       - --cluster.listen-address=
     volumes:
       - ./deploy/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./deploy/observability/alert-secrets:/etc/alertmanager/secrets:ro
       - alertmanager_data:/alertmanager
     ports:
       - "127.0.0.1:9093:9093"

@@ -85,6 +85,10 @@ server:
     mbeanregistry:
       # Tomcat's MBeans feed the tomcat.* meters (threads, sessions, connections; ADR-022).
       enabled: true
+    # Ruling X-08 (remediation step R8.1): at least hookrelay.http.max-request-bytes (270,336), so
+    # a body rejected at the cap is drained and the connection reused; equals the edge body cap of
+    # step R8.3. Boot's default is 2MB; production rule CFG-12 requires a value >= the request cap.
+    max-swallow-size: 1MB
   max-http-request-header-size: 8KB
   shutdown: graceful
   compression:
@@ -371,6 +375,18 @@ hookrelay:
     max-payload-bytes: 262144
   http:
     max-request-bytes: 270336
+    tomcat:
+      # Tomcat connector hardening (ruling X-08, remediation step R8.1; TomcatHardeningProperties).
+      # Spring Boot 4.1.2 has no server.tomcat.* property for these connector attributes, so
+      # TomcatHardeningConfiguration applies them to every connector. They equal Tomcat 11's
+      # defaults and are pinned so that a changed default cannot loosen them; all three are
+      # required, and production rule CFG-12 refuses any other value.
+      # %2F in a path is answered with 400 and never decoded into a path separator.
+      encoded-solidus-handling: reject
+      # A backslash in a path is never treated as '/'.
+      allow-backslash: false
+      # TRACE is answered with 405 before any application filter runs.
+      allow-trace: false
   rabbitmq:
     exchange: hookrelay.events
     routing-key: events.ingested

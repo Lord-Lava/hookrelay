@@ -1,7 +1,6 @@
 # Certificate and ACME failure
 
-Procedure runbook for TLS certificate problems (remediation step R6.3 stub; R8.6 completes the
-procedure once R8.3 adds the Caddy edge with automatic ACME certificates).
+Procedure runbook for TLS certificate problems (remediation steps R6.3 and R8.6).
 
 ## Trigger
 
@@ -44,8 +43,6 @@ SELECT project_id, endpoint_id, count(*) FROM deliveries WHERE last_error_code =
 3. Outbound failures for every receiver: inspect the egress path for TLS interception or a broken
    trust store in the image.
 
-Procedure completed by R8.6.
-
 ## Verification
 
 - `openssl` shows a new `notAfter` date; clients connect again.
@@ -53,9 +50,9 @@ Procedure completed by R8.6.
 
 ## Rollback
 
-Nothing to roll back for a renewal. Procedure completed by R8.6.
+Nothing to roll back for a renewal.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when the public certificate expires within 3 days without a
-successful renewal. The paging route is defined by R8.6.
+successful renewal. Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

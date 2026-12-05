@@ -37,6 +37,21 @@ def headers(signature, webhook_id=WEBHOOK_ID, timestamp=TIMESTAMP):
     return {'webhook-id': webhook_id, 'webhook-timestamp': timestamp, 'webhook-signature': signature}
 
 
+# The image configuration backend/Dockerfile produces (docker image inspect --format '{{json .Config}}').
+PROBE = ("exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\n"
+         "Host: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3 | tr -d '\\r' | grep -Eq '^HTTP/1\\.[01] 200( |$)'")
+REVISION = '0123456789abcdef0123456789abcdef01234567'
+
+
+def image_config(**overrides):
+    config = {'User': '10001:app',
+              'Healthcheck': {'Test': ['CMD', 'bash', '-c', PROBE], 'Interval': 15000000000},
+              'Labels': {'org.opencontainers.image.revision': REVISION,
+                         'org.opencontainers.image.source': 'https://github.com/Lord-Lava/hookrelay'}}
+    config.update(overrides)
+    return config
+
+
 def e2e_settings():
     return {'subnet': '11.111.0.0/24', 'receiver_address': '11.111.0.10', 'ip_range': '11.111.0.128/25',
             'user': '1001:118', 'receiver_script': Path('/repo/scripts/smoke-receiver.py'),
@@ -201,6 +216,18 @@ class ComposeModelTest(unittest.TestCase):
         self.assertNotIn('networks', model)
         self.assertNotIn('JAVA_TOOL_OPTIONS', model['services']['backend']['environment'])
         self.assertEqual(['127.0.0.1::8080', '127.0.0.1::9090'], model['services']['backend']['ports'])
+
+    def test_given_any_mode_when_built_then_backend_runs_read_only_without_capabilities(self):
+        for label, e2e in (('plain', None), ('e2e', e2e_settings())):
+            with self.subTest(label):
+                # When
+                backend = verify_compose.build_compose('img', 'pw', {}, e2e)['services']['backend']
+
+                # Then: the deployment runtime shape, under which the image HEALTHCHECK must pass
+                self.assertTrue(backend['read_only'])
+                self.assertEqual(['/tmp:rw,nosuid,nodev,noexec,size=64m'], backend['tmpfs'])
+                self.assertEqual(['ALL'], backend['cap_drop'])
+                self.assertEqual(['no-new-privileges:true'], backend['security_opt'])
 
     # ==================== NETWORK TESTS ====================
 
@@ -419,6 +446,40 @@ class RuntimeHelpersTest(unittest.TestCase):
                 # Then
                 self.assertEqual((fanout, e2e), (args.fanout, args.e2e))
                 self.assertIsNone(args.smoke_subnet)
+
+    # ==================== IMAGE CONTRACT TESTS ====================
+
+    def test_given_released_image_configuration_when_checked_then_no_problems(self):
+        for label, expected in (('any revision', None), ('pinned revision', REVISION)):
+            with self.subTest(label):
+                # When
+                problems = verify_compose.image_contract_problems(image_config(), expected)
+
+                # Then
+                self.assertEqual([], problems)
+
+    def test_given_image_configuration_defect_when_checked_then_problem_reported(self):
+        cases = (
+            ('no healthcheck', image_config(Healthcheck=None), None, 'no HEALTHCHECK command'),
+            ('healthcheck disabled', image_config(Healthcheck={'Test': ['NONE']}), None, 'no HEALTHCHECK command'),
+            ('public port probed', image_config(Healthcheck={'Test': ['CMD', 'bash', '-c', PROBE.replace(
+                '127.0.0.1/9090', '127.0.0.1/8080')]}), None, 'does not probe liveness on the management port'),
+            ('public port also probed', image_config(Healthcheck={'Test': ['CMD-SHELL', PROBE + ' || curl -f localhost:8080']}),
+             None, 'references the public listener port 8080'),
+            ('readiness instead of liveness', image_config(Healthcheck={'Test': ['CMD', 'bash', '-c', PROBE.replace(
+                'liveness', 'readiness')]}), None, 'does not probe liveness'),
+            ('root user', image_config(User=''), None, "user is '', expected '10001:app'"),
+            ('no labels', image_config(Labels=None), None, 'org.opencontainers.image.revision is missing or empty'),
+            ('empty revision', image_config(Labels={'org.opencontainers.image.revision': ''}), None, 'missing or empty'),
+            ('other revision', image_config(), 'f' * 40, f"is '{REVISION}', expected '{'f' * 40}'"),
+        )
+        for label, config, expected, problem in cases:
+            with self.subTest(label):
+                # When
+                problems = verify_compose.image_contract_problems(config, expected)
+
+                # Then
+                self.assertTrue(any(problem in item for item in problems), problems)
 
     # ==================== REPORT TESTS ====================
 

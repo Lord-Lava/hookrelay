@@ -1,5 +1,11 @@
 # Build with the repository-pinned Gradle Wrapper and Java 25 LTS.
-FROM eclipse-temurin:25.0.5_8-jdk-noble AS build
+# Base images are pinned by tag (readability, Dependabot) and by multi-platform index digest
+# (immutability); scripts/check-image-pins.py rejects a FROM line without the digest. Refresh both
+# together (docs/stack-versions.md, note 4; docs/release-process.md).
+FROM eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e AS build
+# Release version: the release workflow passes the tag without its leading v; every other build
+# keeps the development version (build.gradle.kts validates the value).
+ARG APP_VERSION=0.1.0-SNAPSHOT
 RUN groupadd --system gradle && useradd --system --create-home --gid gradle gradle && mkdir /workspace && chown gradle:gradle /workspace
 WORKDIR /workspace
 USER gradle:gradle
@@ -13,17 +19,39 @@ RUN ./gradlew --no-daemon dependencies
 COPY --chown=gradle:gradle src ./src
 # CI runs clean check with access to Docker before building this image.
 # Packaging does not require a privileged Docker socket inside the builder.
-RUN ./gradlew --no-daemon bootJar
+RUN ./gradlew --no-daemon bootJar -PappVersion="${APP_VERSION}"
 
 # Minimal pinned Temurin JRE runtime; no compiler or Gradle in the final image.
-FROM eclipse-temurin:25.0.5_8-jre-noble
+FROM eclipse-temurin:25.0.5_8-jre-noble@sha256:23481dc33a759b79d62814ceb1ec27a0d1a84da9d7aab0609577427176fbb1b7
+ARG APP_VERSION=0.1.0-SNAPSHOT
+# The commit the image is built from; the release workflow and CI pass it. Left empty otherwise,
+# so an unlabelled image is visible instead of carrying a guessed revision.
+ARG VCS_REF=
+LABEL org.opencontainers.image.title="hookrelay-api" \
+      org.opencontainers.image.description="HookRelay multi-tenant webhook delivery API" \
+      org.opencontainers.image.source="https://github.com/Lord-Lava/hookrelay" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.version="${APP_VERSION}"
 RUN groupadd --system app && useradd --system --uid 10001 --create-home --gid app appuser
 WORKDIR /app
-COPY --from=build /workspace/build/libs/hookrelay-api-0.1.0-SNAPSHOT.jar app.jar
+COPY --from=build /workspace/build/libs/hookrelay-api-${APP_VERSION}.jar app.jar
 USER 10001:app
 # The private management listener (health, Prometheus, info; ADR-022) binds to loopback by default.
 # Inside a container it must listen on the container's network so that the platform's probes and a
 # scraper on the private network can reach it. Never publish 9090 beyond that network.
 ENV MANAGEMENT_SERVER_ADDRESS=0.0.0.0
+# 8080 is the public API listener. 9090 is the private management listener: it is reachable only on
+# the private container network and must never be published to a public interface
+# (remediation step R8.3 enforces that in deploy/).
 EXPOSE 8080 9090
+# Liveness of the private management listener (livenessState and ping; no dependency, so a database
+# or broker outage never marks the container unhealthy). It never probes the public listener
+# (guarantee G15). bash's /dev/tcp needs no extra package and writes nothing, so it works as the
+# non-root user on a read-only root filesystem. An HTTP/1.0 request makes the server close the
+# connection after the status line and body; Docker kills a probe that exceeds --timeout. During
+# the start period it probes every 2 s (--start-interval, Docker Engine 25 or later), so Compose's
+# depends_on: service_healthy and up --wait see a healthy backend soon after start-up.
+# A deployment that moves management.server.port must override this healthcheck.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=90s --start-interval=2s --retries=3 \
+  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3 | tr -d '\\r' | grep -Eq '^HTTP/1\\.[01] 200( |$)'"]
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]

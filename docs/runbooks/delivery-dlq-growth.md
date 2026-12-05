@@ -1,7 +1,6 @@
 # Delivery dead-letter growth
 
-First-response runbook for deliveries that end as `DEAD_LETTERED` (remediation step R6.3 stub;
-R8.6 completes the procedure). These are the customer-visible delivery dead letters in PostgreSQL;
+First-response runbook for deliveries that end as `DEAD_LETTERED` (remediation steps R6.3 and R8.6). These are the customer-visible delivery dead letters in PostgreSQL;
 the broker's notification DLQ is [broker-dlq-growth.md](broker-dlq-growth.md).
 
 ## Trigger
@@ -43,10 +42,14 @@ SELECT project_id, endpoint_id, last_error_code, count(*) FROM deliveries WHERE 
    [stuck-leases.md](stuck-leases.md) and [dispatcher-stalled.md](dispatcher-stalled.md).
 3. `SSRF_REJECTED`: the destination resolves to a forbidden address class; this is the policy
    working and is not replayed until the endpoint URL changes.
-4. Never reset dead letters with `UPDATE deliveries`; replay creates a new cycle and keeps the
+4. Never reset dead letters with a manual update of `deliveries`; replay creates a new cycle and keeps the
    history.
 
-Procedure completed by R8.6 (bulk replay limits and the weekly review).
+5. Bulk replay: customers replay their own dead letters through the public replay API (quota 10
+   replays per 60 seconds per project, [openapi.yaml](../openapi.yaml)). **There is no operator bulk
+   replay tool**; after an incident on our side that dead-lettered many deliveries, replay is the
+   customers' action or a code change. This is recorded as a gap in the roadmap. Review the
+   dead-letter queries weekly (`HookRelayDeadLetterAge`).
 
 ## Verification
 
@@ -57,10 +60,9 @@ Procedure completed by R8.6 (bulk replay limits and the weekly review).
 ## Rollback
 
 A replay cannot be undone, but it only sends the original payload again; receivers deduplicate.
-Procedure completed by R8.6.
 
 ## Escalation
 
 Escalate to the HookRelay maintainer when dead letters with HookRelay-side codes (`LEASE_EXPIRED`,
 `LEASE_BUDGET_EXHAUSTED`, `SIGNING_UNAVAILABLE`, `PREFLIGHT_FAILED`) appear across many projects.
-The paging route is defined by R8.6.
+Paging and contacts: [incident-response.md](incident-response.md#alert-routing-and-paging).

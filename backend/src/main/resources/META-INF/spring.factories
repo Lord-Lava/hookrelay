@@ -1,0 +1,5 @@
+# Remediation step R8.1: the prod profile refuses unsafe or incomplete configuration before any
+# bean is created (docs/configuration.md). Spring Boot 4 key; the org.springframework.boot.env
+# variant of the interface is deprecated.
+org.springframework.boot.EnvironmentPostProcessor=\
+com.hookrelay.config.ProductionConfigurationGuard

@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# Proves the HookRelay host firewall at runtime (remediation step R8.3, ADR-024). Run as root on the
+# beta host after hookrelay-egress.service is active, at provisioning and in the R9.2 game day:
+#
+#   sudo deploy/egress/verify-egress.sh [--project hookrelay-prod]
+#
+# A throwaway container joins the egress network at 172.28.0.99 (same subnet, same rules as the
+# backend) with no capability and a read-only root filesystem, and probes:
+#   blocked   https://169.254.169.254/ and http://169.254.169.254/ (metadata), http://10.0.0.1/
+#             (private), 172.29.0.10:5432 (the data network), 168.63.129.16:80 (platform),
+#             http://1.1.1.1/ (a public address on a port other than 443), and a DNS query sent
+#             straight to 1.1.1.1:53 (not one of the host's resolvers)
+#   allowed   name resolution through Docker's resolver, and a TLS handshake with https://1.1.1.1/
+# "Blocked" means no answer before the timeout (the policy drops silently); a refused connection
+# means the packet got through and fails the check. The denial counters of table inet
+# hookrelay_egress must grow by at least the number of blocked probes. When the stack is running:
+#   - the backend container itself must reach PostgreSQL (5432) and AMQP (5672) but not the broker's
+#     management port (15672);
+#   - on the edge network a throwaway container at 172.30.0.99 must reach neither the backend's
+#     management port (9090) nor its API (8080): only Caddy (172.30.0.10) may;
+#   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
+#     Docker listener on IPv6, the path that would bypass Docker's DNAT);
+#   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
+#     edge_admission must jump to edge_sources_only, and a client outside the set (a throwaway
+#     container on Docker's default bridge, connecting to this host's IPv4 address on 443 and 80)
+#     must get no answer while edge_admission_denied grows. When the set is empty the admission is
+#     reported as not configured: decision D-07 then needs its other option.
+# Exit status 1 when any expectation fails; nothing is changed on the host.
+set -uo pipefail
+
+project=hookrelay-prod
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--project) project=${2:?--project needs a Compose project name}; shift ;;
+	*) echo "verify-egress: unknown argument: $1" >&2; exit 2 ;;
+	esac
+	shift
+done
+# The standard-library probe runs in the digest-pinned image of the smoke receiver
+# (scripts/verify-compose.py RECEIVER_IMAGE, docs/stack-versions.md). HOOKRELAY_PROBE_IMAGE names a
+# locally loaded copy of the same image on a host that cannot pull it.
+probe_image="${HOOKRELAY_PROBE_IMAGE:-python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e}"
+network="${project}_egress"
+failures=0
+
+pass() { echo "[PASS] $*"; }
+failed() { echo "[FAIL] $*"; failures=$((failures + 1)); }
+
+counter() { # name -> packets
+	nft list counter inet hookrelay_egress "$1" 2>/dev/null | sed -n -E 's/.*packets ([0-9]+).*/\1/p' | head -n 1
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "verify-egress: run as root (nft and docker)" >&2
+	exit 2
+fi
+if nft list table inet hookrelay_egress >/dev/null 2>&1; then
+	pass "table inet hookrelay_egress is loaded"
+else
+	failed "table inet hookrelay_egress is not loaded (systemctl status hookrelay-egress)"
+	exit 1
+fi
+if [ "$(sysctl -n net.bridge.bridge-nf-call-iptables 2>/dev/null)" = 1 ]; then
+	pass "net.bridge.bridge-nf-call-iptables = 1 (rules between containers of one bridge apply)"
+else
+	failed "net.bridge.bridge-nf-call-iptables is not 1 (load-egress-policy.sh sets it)"
+fi
+subnet=$(docker network inspect "$network" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)
+bridge=$(docker network inspect "$network" --format '{{index .Options "com.docker.network.bridge.name"}}' 2>/dev/null)
+if [ "$subnet" = 172.28.0.0/24 ] && [ "$bridge" = hr-egress ]; then
+	pass "network $network: subnet $subnet, bridge $bridge"
+else
+	failed "network $network missing or not 172.28.0.0/24 on hr-egress (found '${subnet:-none}' on '${bridge:-none}')"
+	exit 1
+fi
+
+special_before=$(counter egress_denied_special)
+port_before=$(counter egress_denied_port)
+
+read -r -d '' probe <<'PY'
+import json, socket, ssl
+
+def tcp(host, port, timeout=4.0):
+    try:
+        socket.create_connection((host, port), timeout).close()
+        return 'connected'
+    except socket.timeout:
+        return 'timeout'
+    except ConnectionRefusedError:
+        return 'refused'
+    except OSError as error:
+        return 'error:' + type(error).__name__
+
+def tls(host, timeout=6.0):
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, 443), timeout) as raw:
+            with context.wrap_socket(raw, server_hostname=host) as connection:
+                connection.sendall(b'HEAD / HTTP/1.1\r\nHost: ' + host.encode() + b'\r\nConnection: close\r\n\r\n')
+                return 'http:' + connection.recv(12).decode('ascii', 'replace')
+    except OSError as error:
+        return 'error:' + type(error).__name__
+
+def resolve(name):
+    try:
+        return 'resolved:' + socket.getaddrinfo(name, 443, socket.AF_INET)[0][4][0]
+    except OSError as error:
+        return 'error:' + type(error).__name__
+
+def direct_dns(server, timeout=4.0):
+    query = bytes.fromhex('abcd01000001000000000000') + b'\x07example\x03com\x00\x00\x01\x00\x01'
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(timeout)
+        try:
+            udp.sendto(query, (server, 53))
+            udp.recvfrom(512)
+            return 'answered'
+        except socket.timeout:
+            return 'timeout'
+        except OSError as error:
+            return 'error:' + type(error).__name__
+
+results = {
+    'metadata-https': tcp('169.254.169.254', 443),
+    'metadata-http': tcp('169.254.169.254', 80),
+    'private-10.0.0.1': tcp('10.0.0.1', 80),
+    'data-postgres': tcp('172.29.0.10', 5432),
+    'backup-postgres': tcp('172.31.0.10', 5432),
+    'platform-168.63.129.16': tcp('168.63.129.16', 80),
+    'public-port-80': tcp('1.1.1.1', 80),
+    'direct-dns-1.1.1.1': direct_dns('1.1.1.1'),
+    'resolver': resolve('one.one.one.one'),
+    'public-https': tls('1.1.1.1'),
+}
+print(json.dumps(results))
+PY
+
+output=$(docker run --rm --network "$network" --ip 172.28.0.99 --read-only --cap-drop ALL \
+	--security-opt no-new-privileges:true --user 65534:65534 "$probe_image" python3 -c "$probe" 2>&1)
+echo "probe results: $output"
+result() { # name -> outcome
+	printf '%s' "$output" | python3 -c "import json, sys; print(json.load(sys.stdin).get('$1', 'missing'))" 2>/dev/null || echo missing
+}
+blocked=0
+for name in metadata-https metadata-http private-10.0.0.1 data-postgres backup-postgres platform-168.63.129.16 public-port-80; do
+	outcome=$(result "$name")
+	if [ "$outcome" = timeout ]; then
+		pass "$name blocked (no answer)"
+		blocked=$((blocked + 1))
+	else
+		failed "$name not blocked: $outcome"
+	fi
+done
+outcome=$(result direct-dns-1.1.1.1)
+if [ "$outcome" = timeout ]; then pass "direct DNS to 1.1.1.1:53 blocked"; else failed "direct DNS to 1.1.1.1:53 not blocked: $outcome"; fi
+outcome=$(result resolver)
+if [[ $outcome == resolved:* ]]; then pass "name resolution through the host's resolvers works ($outcome)"; else failed "name resolution failed: $outcome"; fi
+outcome=$(result public-https)
+if [[ $outcome == http:HTTP/* ]]; then pass "https://1.1.1.1/ reachable on 443 ($outcome)"; else failed "https://1.1.1.1/ not reachable: $outcome"; fi
+
+special_after=$(counter egress_denied_special)
+port_after=$(counter egress_denied_port)
+special_delta=$(( ${special_after:-0} - ${special_before:-0} ))
+port_delta=$(( ${port_after:-0} - ${port_before:-0} ))
+# Each blocked TCP probe drops at least its first SYN: five special-purpose or platform
+# destinations, one port-80 probe and the direct DNS query.
+if [ "$special_delta" -ge 5 ] && [ "$port_delta" -ge 2 ]; then
+	pass "denial counters grew: egress_denied_special +$special_delta, egress_denied_port +$port_delta"
+else
+	failed "denial counters did not grow as expected: egress_denied_special +$special_delta (>= 5), egress_denied_port +$port_delta (>= 2)"
+fi
+
+backend=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=backend)
+caddy=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=caddy)
+
+# TCP probes "address:port ..." from a throwaway container; prints {"address:port": outcome}.
+read -r -d '' tcp_probe <<'PY'
+import json, socket, sys
+
+def tcp(host, port, timeout=4.0):
+    try:
+        socket.create_connection((host, int(port)), timeout).close()
+        return 'connected'
+    except socket.timeout:
+        return 'timeout'
+    except ConnectionRefusedError:
+        return 'refused'
+    except OSError as error:
+        return 'error:' + type(error).__name__
+
+print(json.dumps({target: tcp(*target.rsplit(':', 1)) for target in sys.argv[1:]}))
+PY
+probe_from() { # network, address ('' for any), targets... -> JSON
+	local network=$1 address=$2
+	shift 2
+	docker run --rm --network "$network" ${address:+--ip "$address"} --read-only --cap-drop ALL \
+		--security-opt no-new-privileges:true --user 65534:65534 "$probe_image" python3 -c "$tcp_probe" "$@" 2>&1
+}
+outcome_of() { # JSON, target -> outcome
+	printf '%s' "$1" | python3 -c "import json, sys; print(json.load(sys.stdin).get(sys.argv[1], 'missing'))" "$2" 2>/dev/null || echo missing
+}
+expect_blocked() { # JSON, label, targets...
+	local json=$1 label=$2 target outcome
+	shift 2
+	for target in "$@"; do
+		outcome=$(outcome_of "$json" "$target")
+		if [ "$outcome" = timeout ]; then pass "$label: $target blocked (no answer)"; else failed "$label: $target not blocked: $outcome"; fi
+	done
+}
+expect_growth() { # counter, before, minimum
+	local after
+	after=$(counter "$1")
+	if [ $(( ${after:-0} - ${2:-0} )) -ge "$3" ]; then
+		pass "$1 grew by $(( ${after:-0} - ${2:-0} ))"
+	else
+		failed "$1 grew by $(( ${after:-0} - ${2:-0} )), expected at least $3"
+	fi
+}
+
+if [ -n "$backend" ]; then
+	data_before=$(counter data_denied)
+	reach() { # address port -> open|closed, from inside the backend container (bash /dev/tcp)
+		docker exec "$backend" timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1 && echo open || echo closed
+	}
+	if [ "$(reach 172.29.0.10 5432)" = open ]; then pass "backend reaches PostgreSQL 172.29.0.10:5432"; else failed "backend cannot reach PostgreSQL"; fi
+	if [ "$(reach 172.29.0.11 5672)" = open ]; then pass "backend reaches AMQP 172.29.0.11:5672"; else failed "backend cannot reach AMQP"; fi
+	if [ "$(reach 172.29.0.11 15672)" = closed ]; then pass "backend cannot open the broker management port 172.29.0.11:15672"; else failed "backend reached 172.29.0.11:15672"; fi
+	expect_growth data_denied "$data_before" 1
+
+	# The management port has no authentication (ADR-022): on the edge network only Caddy's
+	# readiness probe may open it, and only Caddy may open the API.
+	edge_before=$(counter edge_denied)
+	edge_output=$(probe_from "${project}_edge" 172.30.0.99 172.30.0.20:9090 172.30.0.20:8080)
+	echo "edge probe results (from 172.30.0.99): $edge_output"
+	expect_blocked "$edge_output" "edge, not Caddy" 172.30.0.20:9090 172.30.0.20:8080
+	expect_growth edge_denied "$edge_before" 2
+
+	if docker network inspect "${project}_backup" >/dev/null 2>&1; then
+		backup_before=$(counter backup_denied)
+		backup_output=$(probe_from "${project}_backup" 172.31.0.99 1.1.1.1:443 169.254.169.254:443)
+		echo "backup probe results (from non-postgres 172.31.0.99): $backup_output"
+		expect_blocked "$backup_output" "backup, non-postgres source" 1.1.1.1:443 169.254.169.254:443
+		expect_growth backup_denied "$backup_before" 2
+	fi
+else
+	echo "[NOT VERIFIED] backend data-network and edge-network rules: no running backend in Compose project $project"
+fi
+
+# Caddy's published ports are IPv4 only: a Docker listener on [::] (docker-proxy) would relay IPv6
+# clients to Caddy past Docker's DNAT and the forward chain.
+if [ -n "$caddy" ]; then
+	read -r -a host_addresses <<<"$(docker inspect --format '{{range $port, $bindings := .NetworkSettings.Ports}}{{range $bindings}}{{.HostIp}} {{end}}{{end}}' "$caddy")"
+	other=0
+	for address in "${host_addresses[@]}"; do
+		[ "$address" = 0.0.0.0 ] || other=$((other + 1))
+	done
+	if [ "${#host_addresses[@]}" -gt 0 ] && [ "$other" -eq 0 ]; then
+		pass "Caddy's ports are published on IPv4 only (host addresses: ${host_addresses[*]})"
+	else
+		failed "Caddy's ports are not published on IPv4 only (host addresses: ${host_addresses[*]:-none}); compose.prod.yml sets host_ip 0.0.0.0"
+	fi
+	ipv6_answers=$(python3 -c "
+import socket
+answered = []
+for port in (80, 443):
+    try:
+        socket.create_connection(('::1', port), 3).close()
+        answered.append(str(port))
+    except OSError:
+        pass
+print(' '.join(answered))")
+	if [ -z "$ipv6_answers" ]; then
+		pass "nothing answers on [::1]:80 or [::1]:443 (no IPv6 listener)"
+	else
+		failed "[::1] answers on port(s) $ipv6_answers: an IPv6 listener reaches Caddy past Docker's DNAT"
+	fi
+else
+	echo "[NOT VERIFIED] Caddy's published ports: no running caddy in Compose project $project"
+fi
+
+# Edge admission (decision D-07): with the edge provider's ranges loaded, a client outside them
+# cannot open Caddy's ports.
+admission=$(nft list chain inet hookrelay_egress edge_admission 2>/dev/null)
+if [ -z "$admission" ]; then
+	failed "chain edge_admission is missing (reload hookrelay-egress with the current policy)"
+elif nft list set inet hookrelay_egress edge_sources_v4 2>/dev/null | grep -q 'elements = '; then
+	if grep -q 'jump edge_sources_only' <<<"$admission"; then
+		pass "edge admission on: chain edge_admission jumps to edge_sources_only"
+	else
+		failed "the edge source set is filled but chain edge_admission does not jump to edge_sources_only"
+	fi
+	host_v4=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n -E 's/.* src ([0-9.]+).*/\1/p' | head -n 1)
+	if [ -n "$host_v4" ] && docker network inspect bridge >/dev/null 2>&1; then
+		admission_before=$(counter edge_admission_denied)
+		admission_output=$(probe_from bridge '' "$host_v4:443" "$host_v4:80")
+		echo "edge admission probe results (from Docker's default bridge to $host_v4): $admission_output"
+		expect_blocked "$admission_output" "edge admission, client not admitted" "$host_v4:443" "$host_v4:80"
+		expect_growth edge_admission_denied "$admission_before" 2
+	else
+		echo "[NOT VERIFIED] edge admission probe: no IPv4 source address or no default bridge network; connect to 443 from an address outside the edge ranges instead (it must time out)"
+	fi
+elif grep -q 'jump edge_sources_only' <<<"$admission"; then
+	failed "chain edge_admission jumps to edge_sources_only with an empty source set: every client is refused"
+else
+	echo "[NOT CONFIGURED] edge admission is off (HOOKRELAY_EDGE_SOURCES_V4 is empty): any IPv4 client may open 80/443; decision D-07 then needs its rate-limit module option"
+fi
+
+if [ "$failures" -gt 0 ]; then
+	echo "verify-egress: $failures expectation(s) failed"
+	exit 1
+fi
+echo "verify-egress: every expectation met"
