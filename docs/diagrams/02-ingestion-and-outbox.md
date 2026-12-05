@@ -110,6 +110,10 @@ sequenceDiagram
         IS->>IS: canonicalize data, refuse NUL bytes and numbers above 1000 plain digits (400)
         IS->>IS: serialized data above 262144 bytes: 413
         IS->>IS: fingerprint = SHA-256 of eventType, newline, canonical JSON
+        opt numbers would render above 1 MiB in jsonb, or the frozen body would exceed 270336 bytes
+            IS->>PG: SELECT the stored event of this Idempotency-Key, if any
+            Note over IS,PG: a stored event answers as a repeat (202 replayed) or 409, as below,<br/>otherwise 413 before any INSERT
+        end
         IS->>PG: INSERT INTO events ... ON CONFLICT (project_id, idempotency_key) DO NOTHING RETURNING
         alt a row was inserted
             IS->>IS: FanoutBodyCodec.encode of the stored rendering, above 270336 bytes: 413 and rollback
@@ -135,8 +139,9 @@ Sources: [`EventController`](../../backend/src/main/java/com/hookrelay/event/api
 [`EventIngestionService`](../../backend/src/main/java/com/hookrelay/event/application/EventIngestionService.java),
 [`FanoutBodyCodec`](../../backend/src/main/java/com/hookrelay/common/FanoutBodyCodec.java),
 migration [`V1`](../../backend/src/main/resources/db/migration/V1__initial_schema.sql) (unique index
-`uq_events_project_idempotency`). The idempotency window ends when retention deletes the event
-(`hookrelay.retention.event-retention`, 30 days). Decision:
+`uq_events_project_idempotency`). The idempotency window ends only when retention deletes the
+event, so a key is honoured for at least `hookrelay.retention.event-retention` (30 days), longer
+while retention is disabled or keeps the event. Decision:
 [ADR-021](../architecture.md#adr-021-outbox-batching-and-envelope-versioning) (envelope version 2).
 
 ## 2.3 Two concurrent requests with the same Idempotency-Key
@@ -178,10 +183,11 @@ sequenceDiagram
 ## 2.4 Outbox publisher
 
 `OutboxPublisher.scheduledPublish` runs on its own scheduler thread (loop `outbox`) on every
-instance. A round is one poll, followed by up to `max-immediate-polls` (4) further polls while
-every batch came back full. Each claim commits in its own transaction (`REQUIRES_NEW`); sending,
-waiting for confirms and the fenced mark happen with no transaction open, and the mark and the
-release are single statements fenced on `locked_by`. Defaults come from `hookrelay.outbox.*`:
+instance. A round is one poll, followed by up to `max-immediate-polls` (4) further polls, each
+only while the previous poll was saturated (all `max-batches-per-poll` batches full and every row
+confirmed and marked) and took less than `poll-interval`; a slower poll ends the round, as does an
+interrupt. Each claim commits in its own transaction (`REQUIRES_NEW`); sending, waiting for
+confirms and the fenced mark happen with no transaction open, and the mark and the release are single statements fenced on `locked_by`. Defaults come from `hookrelay.outbox.*`:
 batch 25, at most 20 batches per poll, lease 30 s, one confirm deadline of 5 s per batch, backoff
 capped at 60 s.
 
@@ -195,7 +201,7 @@ sequenceDiagram
     participant MQ as RabbitMQ
 
     S->>P: scheduledPublish, fixed delay poll-interval 1000 ms
-    loop publishRound: a poll, plus up to 4 immediate polls while the previous one was saturated
+    loop publishRound: a poll, plus up to 4 immediate polls while the previous one was saturated and faster than poll-interval
         P->>OS: recoverExpiredLeases(25)
         OS->>PG: UPDATE IN_FLIGHT rows whose locked_until passed to PENDING, last_error lease_expired, SKIP LOCKED
         loop up to 20 batches while a batch is full and published at least one row
@@ -224,11 +230,11 @@ What happens when something fails (the row states are in
 
 | Situation | What the code does | Visible as |
 |---|---|---|
-| Broker unreachable or channel lost | the first failed send stops the batch; every row of it is released with backoff and reason `send_failed`; the poll ends after that batch. Ingestion keeps answering `202`, because it never touches the broker, and readiness ignores RabbitMQ | `hookrelay.broker.connected` 0, `hookrelay.outbox.publish_failures{reason=send_failed}`, growing `hookrelay.outbox.oldest_unpublished_age_seconds`; alerts `HookRelayBrokerDisconnected`, `HookRelayOutboxBacklogAge*` |
+| Broker unreachable or channel lost | no channel at all: every row of the batch is released with backoff and reason `send_failed`. A send that fails mid-batch: the rows sent before it still wait for their confirms and are marked if the broker confirms them, the failed row and the rows not yet attempted are released with `send_failed`. Either way the poll ends after that batch. Ingestion keeps answering `202`, because it never touches the broker, and readiness ignores RabbitMQ | `hookrelay.broker.connected` 0, `hookrelay.outbox.publish_failures{reason=send_failed}`, growing `hookrelay.outbox.oldest_unpublished_age_seconds`; alerts `HookRelayBrokerDisconnected`, `HookRelayOutboxBacklogAge*` |
 | Queue full | policy `hookrelay-events` (`max-length` 100,000, `overflow reject-publish`) makes the broker nack; the row waits in PostgreSQL with backoff | `reason=negative_confirm` |
 | No queue bound to the routing key | the mandatory flag returns the message; a return wins over an ack | `reason=unroutable_return` |
 | No confirm within 5 s | released for a retry; if the broker had accepted it, the retry publishes a duplicate | `reason=confirm_timeout` |
-| Publisher crashes after the claim, or the mark fails | the rows stay `IN_FLIGHT` until `locked_until`; the next poll of any instance returns them to `PENDING` with `last_error = 'lease_expired'` and publishes them again, possibly as duplicates | WARN `Outbox lease recovery returned ... rows` |
+| Publisher crashes after the claim, or the mark fails | after a crash every claimed row stays `IN_FLIGHT`; when only the mark fails, the publisher still releases the rows the broker failed, and only the confirmed rows stay `IN_FLIGHT`. Once `locked_until` passes, each poll of any instance returns at most `batch-size` (25) expired rows to `PENDING` with `last_error = 'lease_expired'`, later polls the rest, and they are published again, possibly as duplicates | WARN `Outbox lease recovery returned ... rows` |
 | Another owner took the row since the claim | the fenced mark or release updates nothing; the row is published by its new owner | `reason=lease_lost` |
 
 Sources: [`OutboxPublisher`](../../backend/src/main/java/com/hookrelay/outbox/OutboxPublisher.java),

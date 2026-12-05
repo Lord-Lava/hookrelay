@@ -172,7 +172,8 @@ erDiagram
 
 A delivery is one event for one endpoint (unique `(event_id, endpoint_id)`). Its current cycle is
 duplicated on the row (`cycle_number`, `cycle_attempt_count`, `cycle_started_at`, `cycle_deadline`,
-`policy_version`, `max_attempts`) for the claim; `fk_delivery_current_cycle` to `delivery_cycles`
+`policy_version`, `max_attempts`) for the claim. Cycle 0 has no actor; a replay cycle must name
+the API key that requested it (V9 CHECK). `fk_delivery_current_cycle` to `delivery_cycles`
 is `DEFERRABLE INITIALLY DEFERRED`, so a delivery and its cycle 0 are inserted in one transaction.
 `destination_url` is the URL the current cycle sends to, kept in step with the endpoint by
 retargeting. `delivery_attempts.error_category` (V8) is not written by the code.
@@ -187,7 +188,7 @@ erDiagram
     delivery_cycles ||--o{ delivery_attempts : "attempts of the cycle"
     deliveries ||--o{ delivery_replay_audit_events : "replays"
     delivery_cycles ||--o| delivery_replay_audit_events : "opened by"
-    api_keys ||--o{ delivery_cycles : "actor of a replay"
+    api_keys |o--o{ delivery_cycles : "actor, replay cycles only"
     api_keys ||--o{ delivery_replay_audit_events : actor
 
     projects {

@@ -62,7 +62,9 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
    [3.3](03-delivery.md#33-claiming-due-deliveries), [3.4](03-delivery.md#34-one-attempt).
 3. Read the state machines ([3.8](03-delivery.md#38-delivery-state-machine),
    [3.9](03-delivery.md#39-other-state-machines)) next to the data model
-   ([5](05-data-model.md)): the CHECK constraints enforce them.
+   ([5](05-data-model.md)): the CHECK constraints keep each state's columns consistent, and the
+   application allows only the drawn transitions (`DeliveryStatus.requireTransitionTo` and the
+   status predicates of each `UPDATE`); no constraint forbids a transition by itself.
 4. Each diagram names its source files and ADRs below it; open them for the details the
    diagrams aggregate.
 

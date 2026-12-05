@@ -151,7 +151,7 @@ sequenceDiagram
 |---|---|---|
 | one attempt in flight per endpoint | fleet-wide, in PostgreSQL: the claim's `NOT EXISTS ... IN_PROGRESS` and the control-row lock | fixed |
 | attempts in flight per project | this instance, in memory, approximate: at most `2 x 4 - 1` per instance, more across instances | `max-concurrent-per-project` 4 |
-| attempt starts per project | this instance, sliding one-second window | `rate-per-project-per-second` 20 |
+| attempt starts per project | this instance, sliding one-second window, approximate: the limit is checked before the claim and each claimed start is then recorded without a re-check, so up to `rate - 1 + max-concurrent-per-project` (23) starts can fall in one second | `rate-per-project-per-second` 20 |
 | attempts in flight per instance | worker pool size, the claim never exceeds the free workers | `max-concurrent-claims` 16 |
 | fairness between endpoints | oldest head per endpoint first, candidates over-selected 4 times so racing instances still fill their workers | `CANDIDATE_OVERSELECTION` 4 |
 
@@ -168,8 +168,11 @@ Runbooks: [dispatcher stalled](../runbooks/dispatcher-stalled.md),
 The worker prepares everything before it consumes an attempt: the frozen body, the decrypted
 signing secret and the signature. A preparation failure hands the claim back without an attempt.
 `startAttempt` refuses to start when less than the attempt budget (connect 3 s + handshake 3 s +
-total 10 s + 5 s = 21 s) of the lease is left by the database clock, so an attempt can never
-outlive its lease and be sent twice by lease recovery. The HTTP request runs with no transaction
+total 10 s + 5 s = 21 s) of the lease is left by the database clock. That budget covers the
+transport's own timeouts; nothing re-checks the lease between the `startAttempt` commit and the
+send, so a worker that stalls past its remaining lease (a long pause of the JVM, for example) can
+have the delivery recovered and sent again by another worker, at least once as always. The HTTP
+request runs with no transaction
 open; `finishAttempt` then records the result and the transition in one transaction, fenced on the
 lease token. A fenced result is discarded and counted; the receiver may still have processed it.
 
@@ -202,7 +205,7 @@ sequenceDiagram
     end
     Note over W,R: no database transaction is open during the request
     W->>TR: send(destination_url, frozen body, webhook-id, webhook-timestamp, webhook-signature)
-    TR->>TR: validate the URL again, resolve DNS, every address public, pin the first IPv4 address
+    TR->>TR: validate the URL again, resolve DNS, every address public,<br/>pin the first IPv4 address, else the first address
     TR->>R: HTTPS POST to the pinned IP, SNI and certificate check for the original host,<br/>no redirects, no cookies, no connection reuse, total deadline 10 s
     R-->>TR: status line and headers, Retry-After, at most 8192 body bytes read
     TR-->>W: TransportResult outcome, status, errorCode, retryAt, or a classified TransportException
@@ -265,9 +268,11 @@ policy to `max-retry-after`. Sources:
 ## 3.6 Housekeeping: lease recovery, endpoint reconciliation and horizon expiry
 
 Two more scheduler loops keep the state consistent without admission and without network calls.
-Each job runs set-based batches of `housekeeping-batch-size` (500) rows, at most
-`max-batches-per-tick` (20) per tick, selects with `FOR UPDATE SKIP LOCKED` so it never waits for a
-worker, and compares times on the database clock only. Lease recovery is the at-least-once safety
+Lease recovery, reconciliation, the deleted-endpoint sweep and horizon expiry run set-based
+batches of `housekeeping-batch-size` (500) rows, at most `max-batches-per-tick` (20) per tick;
+`ensureControlRows` is one `INSERT ... ON CONFLICT DO NOTHING` per tick of at most 1,000 rows.
+The batched jobs select with `FOR UPDATE SKIP LOCKED`, so they never wait for a worker, and every
+job compares times on the database clock only. Lease recovery is the at-least-once safety
 net: an attempt whose worker died is recorded `UNKNOWN` and retried.
 
 ```mermaid
@@ -299,7 +304,10 @@ dead-lettered delivery with the current retry policy and the endpoint's current 
 and attempts are never rewritten, and exactly one audit row is written
 ([ADR-020](../architecture.md#adr-020-replay-semantics--per-delivery-idempotency-keys-reason-fingerprint-quota-audit)).
 The fingerprint is `SHA-256("replay\n" + projectId + "\n" + deliveryId + "\n" + reason)`, so the
-same key with the same reason repeats and with another reason conflicts. The dispatcher then claims
+same key with the same reason repeats and with another reason conflicts. The preflight and the
+quota run before the key is looked up, so a repeat returns the earlier cycle only when both pass:
+with the quota used it is `429`, with the endpoint since disabled `409`, and repeats count
+against the quota. The dispatcher then claims
 the delivery like any other due work.
 
 ```mermaid

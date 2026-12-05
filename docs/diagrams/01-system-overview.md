@@ -65,8 +65,9 @@ Sources: [`deploy/compose.prod.yml`](../../deploy/compose.prod.yml),
 The backend is one image. Every instance serves the API and runs the outbox publisher
 (`hookrelay.outbox.enabled` is `true` in `application.yml`); the fan-out consumer, the delivery
 dispatcher and the retention job are switched on per instance with `FANOUT_ENABLED`,
-`DELIVERY_DISPATCHER_ENABLED` and `RETENTION_ENABLED`, which have no default under the `prod`
-profile. PostgreSQL is the source of truth
+`DELIVERY_DISPATCHER_ENABLED` and `RETENTION_ENABLED`. The `prod` profile gives the first two no
+default, so an instance without them does not start; `RETENTION_ENABLED` keeps its `false` default
+from `application.yml`. `deploy/compose.prod.yml` requires all three variables to be set. PostgreSQL is the source of truth
 ([ADR-002](../architecture.md#adr-002-postgresql-is-the-source-of-truth)); RabbitMQ only carries
 "event ingested" notifications from the outbox to the fan-out consumer. Actuator is served only
 on the private management port 9090, never through Caddy. The observability stack exists only as

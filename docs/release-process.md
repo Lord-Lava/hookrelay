@@ -57,6 +57,12 @@ The workflow also uploads the assets and `backend/build/reports/` as the run art
 registry digest resolves to the scanned image ID before making `postgres-image-digest.txt`
 available for deployment.
 
+No artefact carries a source offer, licence notices for the images' operating-system packages or
+their sources. Whether a GHCR package is made public is the maintainer's decision; the
+source-availability review of
+[dependency-review.md](dependency-review.md#hookrelays-own-licence--2026-12-05) must be complete,
+with any materials it requires, before a package is made public or shared outside the project.
+
 ## Cutting a release (operator)
 
 1. Confirm that `Verify` is green on the `main` commit to release.
@@ -167,8 +173,8 @@ cosign verify-attestation --type cyclonedx \
   reviewed, expiring `deploy/postgres/trivyignore.yaml`, which lists only base-package advisories
   that Debian has not fixed; packages with a fix are upgraded in its Dockerfile.
 - **Images HookRelay deploys but does not build**: every digest-pinned image of
-  `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` (Caddy, PostgreSQL, RabbitMQ,
-  and the staging receiver's `python:3.13.18-alpine`), scanned on every `Verify` run by
+  `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` (Caddy, RabbitMQ and the
+  staging receiver's `python:3.13.18-alpine`), scanned on every `Verify` run by
   `scripts/scan-deploy-images.sh` (remediation step R8.3), which runs this script with the same
   threshold for each (`HOOKRELAY_IMAGE=<reference> HOOKRELAY_SCAN_REPORT_NAME=deploy-<image>
   HOOKRELAY_TRIVY_IGNORE_FILE=deploy/trivyignore.yaml`; reports `trivy-deploy-<image>.json`, with
@@ -176,7 +182,7 @@ cosign verify-attestation --type cyclonedx \
   yet needs a time-boxed exception in `deploy/trivyignore.yaml` that names the advisory, the exact
   component version (and the binary for language packages), the reason it is not exploitable, the
   owner and the expiry date (AGENTS.md section 4.5), recorded in `dependency-review.md`.
-  **Current state (2026-12-05):** Caddy and Python carry HIGH and CRITICAL findings (Alpine 3.24.4
+  **Current state (2026-12-05):** Caddy and Python carry HIGH findings (Alpine 3.24.4
   base packages, Caddy's go-jose and x/net, pip's vendored packages) that their latest digests do
   not fix; `deploy/trivyignore.yaml` holds the exceptions the maintainer approved on 2026-12-05
   ([dependency-review.md](dependency-review.md#scan-results-and-exceptions-2026-12-04)). The

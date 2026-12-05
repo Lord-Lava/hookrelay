@@ -175,6 +175,8 @@ remain proven by the same class.
     --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
   # After changing backend secrets (signing key, spring.datasource.password, spring.rabbitmq.password):
   /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend
+  # A new spring.rabbitmq.password also needs rabbitmqctl change_password in the broker first
+  # (runbooks/secret-compromise.md): RabbitMQ reads default_pass only for a new volume.
   # After changing PostgreSQL or backup secrets (pgbackrest-repo1-azure-key, pgbackrest-repo1-cipher-pass):
   /opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres
   # Or run deploy.sh without flags first when deploy/.env.prod changed too, then recreate any service whose secret file changed.

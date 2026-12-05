@@ -82,11 +82,11 @@ flowchart LR
 
 | Request | Answer | Effect |
 |---|---|---|
-| `PATCH /v1/endpoints/{endpointId}` | `200` | new URL validated before the transaction; the URL change retargets the endpoint's `PENDING`, `RETRY_SCHEDULED` and `IN_PROGRESS` deliveries in the same transaction; enabling requires a signing secret |
+| `PATCH /v1/endpoints/{endpointId}` | `200` | new URL validated before the transaction; the URL change retargets up to 10,000 of the endpoint's `PENDING`, `RETRY_SCHEDULED` and `IN_PROGRESS` deliveries in the same transaction (20 statements of 500), skipping rows another transaction holds; endpoint reconciliation ([3.6](03-delivery.md#36-housekeeping-lease-recovery-endpoint-reconciliation-and-horizon-expiry)) retargets the rest. Until then, a row not yet retargeted, and an attempt whose worker read its row before the change committed, still send to the old URL; enabling requires a signing secret |
 | `POST /v1/endpoints/{endpointId}/disable` | `200` | no new fan-out and no claims; the cycle deadline keeps running, so queued work can end `ENDPOINT_DISABLED_HORIZON_EXPIRED` |
 | `POST /v1/endpoints/{endpointId}/enable` | `200` | claims resume; budgets, deadlines and due times are unchanged |
 | `DELETE /v1/endpoints/{endpointId}` | `204` | soft delete (`deleted_at`) and up to 10,000 queued deliveries `CANCELLED` with `ENDPOINT_DELETED`; an in-flight attempt records its real result; the sweep of [3.6](03-delivery.md#36-housekeeping-lease-recovery-endpoint-reconciliation-and-horizon-expiry) cancels the rest |
-| `POST /v1/endpoints/{endpointId}/rotate-secret` | `200` | new secret encrypted in format 2 and an `endpoint_audit_events` row `SECRET_ROTATED` in one transaction; the new secret is returned once and the old one stops signing at once |
+| `POST /v1/endpoints/{endpointId}/rotate-secret` | `200` | new secret encrypted in format 2 and an `endpoint_audit_events` row `SECRET_ROTATED` in one transaction; the new secret is returned once; every preparation after the commit signs with the new secret, but an attempt that was signed with the old secret before the commit can still be sent after it |
 | `PUT /v1/endpoints/{endpointId}/subscriptions/{eventType}` | `201` new, `200` existing | endpoint row locked first; at most `hookrelay.endpoints.max-subscriptions-per-endpoint` (100) active subscriptions, one more is `409` |
 | `DELETE /v1/endpoints/{endpointId}/subscriptions/{eventType}` | `204`, `404` when none | soft delete; future fan-outs skip the endpoint for that type |
 | `GET /v1/endpoints`, `/{endpointId}`, `/{endpointId}/subscriptions` | `200` | page-based lists, at most 100 per page; `Cache-Control: no-store` |
@@ -124,8 +124,10 @@ flowchart TB
     class columns store
 ```
 
-V6 disabled every endpoint without a usable secret, and the CHECK `enabled_endpoint_has_secret`
-keeps it so. Sources:
+V6 disabled every endpoint without a stored secret, and the CHECK `enabled_endpoint_has_secret`
+keeps it so. The CHECK tests presence and shape only (a non-empty ciphertext, a 12-byte nonce, a
+key version); it cannot tell whether the secret decrypts, which the verification job and every
+preflight find out. Sources:
 [`AesGcmSigningSecretService`](../../backend/src/main/java/com/hookrelay/security/AesGcmSigningSecretService.java),
 [`SigningProperties`](../../backend/src/main/java/com/hookrelay/security/SigningProperties.java),
 [`SigningSecretReencryptionService`](../../backend/src/main/java/com/hookrelay/endpoint/application/SigningSecretReencryptionService.java),
@@ -243,7 +245,7 @@ never sent.
 | 404 | `EndpointNotFoundException`, `SubscriptionNotFoundException`, `DeliveryNotFoundException`, `EventNotFoundException`, unknown path | |
 | 405, 415 | unsupported method or content type | `Allow` or `Accept` kept |
 | 409 | `IdempotencyConflictException`; `EndpointAlreadyExistsException`, `EndpointCapacityException`, `SubscriptionCapacityException`; `InvalidDeliveryStateException`, `EndpointDisabledException`, `ReplayKeyConflictException` | |
-| 413 | body above 270,336 bytes (filter), `PayloadTooLargeException` (event data limits) | |
+| 413 | body above `hookrelay.http.max-request-bytes` (default 270,336 bytes; filter), `PayloadTooLargeException` (event data limits) | |
 | 429 | project request window (filter), `ReplayRateLimitedException` | `Retry-After`, `Cache-Control: no-store` |
 | 503 | database unavailable: pool timeout, unreachable, transient failure, lock timeout (`Retry-After: 2`); signing key not configured (`Retry-After: 5`) | `Retry-After`, `Cache-Control: no-store` |
 | 500 | anything else, detail `An unexpected error occurred` | |

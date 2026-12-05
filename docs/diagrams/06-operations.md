@@ -130,6 +130,11 @@ encrypted for the host's age identity, is rendered by `render-secrets.sh` into
 `HOOKRELAY_SECRETS_DIR`; Compose bind-mounts each file read-only, and the backend reads them as
 Spring properties through the `prod` profile's `configtree` import. A running container keeps the
 values it read at start; a change needs `deploy.sh --recreate-backend` or `--recreate-postgres`.
+RabbitMQ reads `rabbitmq-application-password.conf` only when it initialises a new volume, so a new
+`spring.rabbitmq.password` also needs `rabbitmqctl change_password hookrelay` (password on standard
+input) with the backend recreation, as in
+[secret-compromise.md](../runbooks/secret-compromise.md); keep the derived file equal to
+`default_pass = <spring.rabbitmq.password>`, which `deploy.sh` checks.
 The dashed part is decided but not built: ADR-025's decision of 2026-12-05 moves the rendered files
 to tmpfs (`/run/hookrelay/secrets`) with the age identity supplied over SSH at an unlock after every
 boot; its implementation is pending remediation step R8.4b
@@ -231,16 +236,21 @@ sampler alerts. Sources: [`application.yml`](../../backend/src/main/resources/ap
 `RetentionJob` is a bean only when `RETENTION_ENABLED=true` (default `false`; keep it off until the
 first backup and restore drill have succeeded, because deletion is irreversible). Every `interval`
 (10 min, first run after 2 min) it applies seven rules in order. Each rule deletes in batches of
-`batch-size` (500) rows, each batch its own transaction with `lock_timeout` 2 s and
-`statement_timeout` 10 s and `FOR UPDATE SKIP LOCKED`, so several instances may run it at once. A
-row past its age that is still needed is kept and counted by reason.
+`batch-size` (500) rows, at most `max-batches-per-run` (100) batches per rule and run; R2 takes at
+most 50 events per batch (`RetentionStore.MAX_EVENTS_PER_BATCH`), with `batch-size` bounding their
+deliveries. Each batch is its own transaction with `lock_timeout` 2 s and `statement_timeout` 10 s
+and `FOR UPDATE SKIP LOCKED`, so several instances may run it at once. A row past its age that is
+still needed is kept. After the rules, a bounded sample (the oldest `batch-size` events past their
+age, and as many published outbox rows without a fan-out) is classified by reason and added to
+`hookrelay.retention.blocked`, so that counter grows by the sample of every run: it is not a count
+of distinct blocked rows.
 
 ```mermaid
 flowchart TD
     run["RetentionJob.scheduledRun, loop retention"] --> r1["R1 published_outbox: PUBLISHED outbox rows<br/>older than 24 h whose event has a fan-out"]
     r1 --> r2["R2 events: events older than 30 d with their deliveries,<br/>cycles, attempts, fan-out body, outbox row and replay audit"]
     r2 --> blocked{"kept when blocked"}
-    blocked -->|"active_deliveries, unpublished_outbox,<br/>missing_fanout, young_replay_audit"| counted["hookrelay.retention.blocked{reason}"]
+    blocked -->|"active_deliveries, unpublished_outbox,<br/>missing_fanout, young_replay_audit"| counted["sampled after the rules into<br/>hookrelay.retention.blocked{reason}"]
     r2 --> r3["R3 deleted_subscriptions: soft-deleted over 30 d"]
     r3 --> r4["R4 deleted_endpoints: soft-deleted over 30 d,<br/>referenced by no delivery or audit row"]
     r4 --> r5["R5 endpoint_audit: older than 90 d"]
@@ -249,8 +259,8 @@ flowchart TD
     r7 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
 ```
 
-Deleting an event frees its `Idempotency-Key`, so the key is honoured for 30 days after first
-acceptance. Sources: [`RetentionJob`](../../backend/src/main/java/com/hookrelay/retention/RetentionJob.java),
+Deleting an event frees its `Idempotency-Key`, so the key is honoured for at least 30 days after
+first acceptance, and longer while retention is disabled or keeps the event. Sources: [`RetentionJob`](../../backend/src/main/java/com/hookrelay/retention/RetentionJob.java),
 [`RetentionStore`](../../backend/src/main/java/com/hookrelay/retention/RetentionStore.java),
 [`RetentionProperties`](../../backend/src/main/java/com/hookrelay/retention/RetentionProperties.java),
 [`BlockedReason`](../../backend/src/main/java/com/hookrelay/retention/BlockedReason.java),
