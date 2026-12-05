@@ -531,7 +531,83 @@ class RuntimeHelpersTest(unittest.TestCase):
         values = {entry['key']: entry['value'] for entry in environment['values']}
         self.assertEqual({'base_url': 'http://backend:8080', 'management_url': 'http://backend:9090',
                           'destination_base_url': 'https://receiver.smoke.test', 'api_key': 'a',
-                          'other_api_key': 'b', 'project_id': 'p', 'delivery_receiver': 'true'}, values)
+                          'other_api_key': 'b', 'project_id': 'p', 'delivery_receiver': 'true',
+                          'environment_kind': 'local'}, values)
+
+    def test_given_environment_kind_when_building_newman_environment_then_kind_set(self):
+        # When
+        environment = verify_compose.newman_environment('http://backend:8080', 'http://backend:9090',
+                                                        'https://8.8.8.8', 'a', 'b', 'p', False, 'beta')
+
+        # Then
+        values = {entry['key']: entry['value'] for entry in environment['values']}
+        self.assertEqual(('beta', 'false'), (values['environment_kind'], values['delivery_receiver']))
+
+    # ==================== NEWMAN RUN GUARD TESTS ====================
+
+    def test_given_collection_table_when_checked_then_every_collection_exists_and_guard_run_mutates(self):
+        # When
+        files = {collection: verify_compose.ROOT / 'postman' / f'{collection}.postman_collection.json'
+                 for _, collection in verify_compose.NEWMAN_COLLECTIONS}
+
+        # Then
+        self.assertIn('HookRelay%20Read-only%20Smoke', files)
+        self.assertTrue(all(path.is_file() for path in files.values()), files)
+        self.assertIn(verify_compose.GUARD_COLLECTION, files)
+        self.assertNotEqual('HookRelay%20Read-only%20Smoke', verify_compose.GUARD_COLLECTION)
+        self.assertEqual('beta', verify_compose.GUARD_ENVIRONMENT_KIND)
+
+    def test_given_guard_stopped_the_run_when_checked_then_no_problems(self):
+        # Given: Newman's JSON export of a run the guard stopped before its first request
+        summary = guard_summary()
+
+        # When
+        problems = verify_compose.guard_run_problems(1, summary, '0|0|3', '0|0|3')
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_given_guard_run_defect_when_checked_then_problem_reported(self):
+        cases = (
+            ('Newman passed', 0, guard_summary(), '1|0|3', 'Newman exited 0'),
+            ('request sent', 1, guard_summary(requests=1), '1|0|3', '1 requests sent'),
+            ('no export', 1, {}, '1|0|3', 'no request count in the Newman JSON export'),
+            ('other failure', 1, guard_summary(message='connect ECONNREFUSED'), '1|0|3', 'no run-guard failure reported'),
+            ('row created', 1, guard_summary(), '2|0|3', 'rows changed from 1|0|3 to 2|0|3'),
+        )
+        for label, returncode, summary, rows_after, problem in cases:
+            with self.subTest(label):
+                # When
+                problems = verify_compose.guard_run_problems(returncode, summary, '1|0|3', rows_after)
+
+                # Then
+                self.assertIn(problem, problems)
+
+    def test_given_newman_image_when_building_commands_then_report_directory_mounted_for_its_reporter(self):
+        # Given
+        args = verify_compose.parse_args(['--e2e', '--newman-image', 'hookrelay-newman:ci'])
+        cases = (('json', Path('/tmp/x/newman-guard/newman-guard.json'), '/tmp/x/newman-guard:/reports',
+                  '--reporter-json-export'),
+                 ('junit', verify_compose.NEWMAN_REPORTS / 'newman-readonly.xml',
+                  f'{verify_compose.NEWMAN_REPORTS}:/reports', '--reporter-junit-export'))
+        for reporter, report_file, mount, export in cases:
+            with self.subTest(reporter):
+                # When
+                command = verify_compose.newman_command(args, 'hookrelay-verify-1', 'HookRelay%20Read-only%20Smoke',
+                                                        Path('/tmp/x/env.json'), ['--reporters', f'cli,{reporter}'],
+                                                        report_file)
+
+                # Then
+                self.assertIn(mount, command)
+                self.assertIn('hookrelay-verify-1_smoke', command)
+                self.assertEqual([export, f'/reports/{report_file.name}'], command[-2:])
+                self.assertIn('/tmp/x/env.json:/etc/newman/environment.json:ro', command)
+
+
+def guard_summary(requests=0, message='Refusing to run a mutating collection with environment_kind "beta"'):
+    """The parts of Newman's JSON export (run.stats, run.failures) that guard_run_problems reads."""
+    return {'run': {'stats': {'requests': {'total': requests, 'failed': 0}},
+                    'failures': [{'error': {'message': message}}]}}
 
 
 class ScriptedSmoke:

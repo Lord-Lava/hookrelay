@@ -597,7 +597,7 @@ the private management port and its Prometheus scrape, the broker queue policies
 format; `--fanout` adds reviewed fan-out and stops at a committed `PENDING` delivery; `--e2e` also enables the dispatcher and adds an HTTPS receiver container
 (`scripts/smoke-receiver.py`), checks `200` delivered, `410` dead-lettered and replayed, `503`
 then `200` delivered on attempt 2 and a certificate-name mismatch dead-lettered with `TLS_FAILURE`,
-verifies every signature, and with `--newman-image` runs both Postman collections in Newman
+verifies every signature, and with `--newman-image` proves the Postman run guard and runs all three Postman collections in Newman
 ([`postman/README.md`](postman/README.md)).
 
 Supply-chain checks (from `backend/`; `./gradlew securityAudit` runs both):

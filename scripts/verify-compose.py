@@ -32,11 +32,13 @@ Modes:
               deliveries, /v1/deliveries/{id}, /attempts, /cycles) and replay. Signatures are
               verified here, independently of the receiver and of the backend's signer.
   --newman-image REF / --newman BIN
-              run the smoke and the comprehensive Postman collection with Newman: REF is a
-              container image attached to the Compose network (CI builds postman/newman/Dockerfile);
-              BIN is a locally installed Newman executable. JUnit XML goes to
-              backend/build/reports/newman/. Both collections read delivery rows, so either
-              option implies --fanout; the dispatcher stays off unless --e2e is given.
+              run the smoke, the comprehensive and the read-only Postman collection with Newman:
+              REF is a container image attached to the Compose network (CI builds
+              postman/newman/Dockerfile); BIN is a locally installed Newman executable. JUnit XML
+              goes to backend/build/reports/newman/. First the run guard is proven: the smoke
+              collection with environment_kind=beta must fail without sending a request or changing
+              a row. The mutating collections read delivery rows, so either option implies
+              --fanout; the dispatcher stays off unless --e2e is given.
 
 Each runtime assertion prints one [PASS] or [FAIL] line; the first failure stops the run and the
 remaining assertions are reported as NOT VERIFIED. Polling is bounded by monotonic deadlines with a
@@ -90,7 +92,14 @@ DELIVERY_DEADLINE_SECONDS = 60
 RETRY_DEADLINE_SECONDS = 45
 E2E_EVENT_TYPE = 'smoke.e2e'
 TERMINAL = ('DELIVERED', 'DEAD_LETTERED', 'CANCELLED')
-NEWMAN_COLLECTIONS = (('newman-smoke', 'HookRelay%20Smoke%20Tests'), ('newman-api', 'HookRelay%20API'))
+NEWMAN_COLLECTIONS = (('newman-smoke', 'HookRelay%20Smoke%20Tests'), ('newman-api', 'HookRelay%20API'),
+                      ('newman-readonly', 'HookRelay%20Read-only%20Smoke'))
+# The run guard of the mutating collections (postman/README.md): with a beta environment the smoke
+# collection must stop before its first request. Rows that only API calls create show any leak.
+GUARD_COLLECTION = 'HookRelay%20Smoke%20Tests'
+GUARD_ENVIRONMENT_KIND = 'beta'
+GUARD_STATE_QUERY = ('SELECT (SELECT count(*) FROM endpoints), (SELECT count(*) FROM endpoint_subscriptions),'
+                     ' (SELECT count(*) FROM events);')
 # The comprehensive collection's capacity test creates and deletes 1,000 endpoints in a few
 # seconds (about 2,000 requests). The disposable stack raises the project request quota through
 # its documented deployment variable so that test does not meet the 1,000-per-60-s default;
@@ -107,8 +116,8 @@ PUBLIC_PORT = '8080'
 ASSERTIONS = ('image-contract', 'container-healthy',
               'e2e-delivered', 'e2e-signature', 'e2e-attempt', 'e2e-dead-letter', 'e2e-replay',
               'e2e-replay-idempotent', 'e2e-retry', 'e2e-tls-mismatch',
-              'ssrf-private-registration-400', 'management-not-exposed', 'newman-smoke',
-              'newman-api')
+              'ssrf-private-registration-400', 'management-not-exposed', 'newman-guard',
+              'newman-smoke', 'newman-api', 'newman-readonly')
 
 
 class SmokeFailure(Exception):
@@ -225,7 +234,7 @@ def parse_instant(text):
 
 def parse_args(argv=None):
     """Command-line options with their implications: --e2e and either Newman option imply
-    --fanout (both collections wait for delivery rows); only --e2e enables the dispatcher."""
+    --fanout (the mutating collections wait for delivery rows); only --e2e enables the dispatcher."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--image', default='hookrelay-review:local')
     parser.add_argument('--expect-revision',
@@ -383,13 +392,15 @@ def image_contract_problems(config, expected_revision=None):
 
 
 def newman_environment(base_url, management_url, destination_base_url, api_key, other_api_key,
-                       project_id, delivery_receiver):
+                       project_id, delivery_receiver, environment_kind='local'):
     """A Postman environment file. delivery_receiver 'true' tells the collections that the
-    dispatcher runs and destination_base_url is the smoke receiver (scripts/smoke-receiver.py)."""
+    dispatcher runs and destination_base_url is the smoke receiver (scripts/smoke-receiver.py).
+    The disposable stack is a local environment; the mutating collections refuse beta and production."""
     values = {'base_url': base_url, 'management_url': management_url,
               'destination_base_url': destination_base_url, 'api_key': api_key,
               'other_api_key': other_api_key, 'project_id': project_id,
-              'delivery_receiver': 'true' if delivery_receiver else 'false'}
+              'delivery_receiver': 'true' if delivery_receiver else 'false',
+              'environment_kind': environment_kind}
     return {'name': 'HookRelay disposable smoke',
             'values': [{'key': key, 'value': value, 'enabled': True} for key, value in values.items()]}
 
@@ -760,34 +771,81 @@ def assert_management_not_exposed(smoke, report, key_a, compose_ports):
                  f'this verifier reaches 9090 only on {compose_ports}')
 
 
-def run_newman(report, compose_name, args, environment, temp):
+def newman_command(args, compose_name, collection, env_file, options, report_file):
+    """Newman run of one collection: in the image on the Compose network, or the local binary.
+    report_file is the export of the last reporter in options (junit or json); the image writes it
+    through a mount of its directory."""
+    reporter = options[options.index('--reporters') + 1].split(',')[-1]
+    if args.newman_image:
+        network = f'{compose_name}_{"smoke" if args.e2e else "default"}'
+        return ['docker', 'run', '--rm', '--network', network,
+                '--user', f'{os.getuid()}:{os.getgid()}', '--read-only', '--tmpfs', '/tmp',
+                '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                '-e', 'HOME=/tmp',
+                '-v', f'{ROOT / "postman"}:/etc/newman/collections:ro',
+                '-v', f'{env_file}:/etc/newman/environment.json:ro',
+                '-v', f'{report_file.parent}:/reports',
+                args.newman_image, 'run', f'/etc/newman/collections/{collection}.postman_collection.json',
+                '-e', '/etc/newman/environment.json'] + options + [
+                f'--reporter-{reporter}-export', f'/reports/{report_file.name}']
+    newman = shutil.which(args.newman)
+    if not newman:
+        raise RuntimeError('NOT VERIFIED: requested Newman executable not found')
+    return [newman, 'run', str(ROOT / 'postman' / f'{collection}.postman_collection.json'),
+            '-e', str(env_file)] + options + [f'--reporter-{reporter}-export', str(report_file)]
+
+
+def guard_run_problems(returncode, summary, rows_before, rows_after):
+    """Why a mutating collection's run with a beta environment did not prove the run guard: it
+    must fail, send no request, report the guard's refusal and leave the rows unchanged."""
+    run = summary.get('run', {})
+    sent = run.get('stats', {}).get('requests', {}).get('total')
+    messages = [failure.get('error', {}).get('message', '') for failure in run.get('failures', [])]
+    problems = []
+    if returncode == 0:
+        problems.append('Newman exited 0')
+    if sent is None:
+        problems.append('no request count in the Newman JSON export')
+    elif sent != 0:
+        problems.append(f'{sent} requests sent')
+    if not any('environment_kind' in message for message in messages):
+        problems.append('no run-guard failure reported')
+    if rows_before != rows_after:
+        problems.append(f'rows changed from {rows_before} to {rows_after}')
+    return problems
+
+
+def write_environment(path, environment):
+    path.write_text(json.dumps(environment))
+    path.chmod(0o600)
+    return path
+
+
+def run_newman(report, compose_name, args, environment, temp, state_rows):
     NEWMAN_REPORTS.mkdir(parents=True, exist_ok=True)
-    env_file = temp / 'postman-environment.json'
-    env_file.write_text(json.dumps(environment))
-    env_file.chmod(0o600)
+    guard_environment = dict(environment, values=[
+        dict(entry, value=GUARD_ENVIRONMENT_KIND) if entry['key'] == 'environment_kind' else entry
+        for entry in environment['values']])
+    guard_file = write_environment(temp / 'postman-guard-environment.json', guard_environment)
+    # The JSON export contains the environment, so it stays in the private temporary directory.
+    guard_directory = temp / 'newman-guard'
+    guard_directory.mkdir(mode=0o700)
+    guard_report = guard_directory / 'newman-guard.json'
+    rows_before = state_rows()
+    # Without --bail, as a manual Postman run would be: the guard alone must stop the run.
+    result = subprocess.run(newman_command(args, compose_name, GUARD_COLLECTION, guard_file,
+                                           ['--timeout-request', '15000', '--reporters', 'cli,json'], guard_report))
+    summary = json.loads(guard_report.read_text()) if guard_report.exists() else {}
+    problems = guard_run_problems(result.returncode, summary, rows_before, state_rows())
+    report.check('newman-guard', not problems,
+                 f'{GUARD_COLLECTION} with environment_kind={GUARD_ENVIRONMENT_KIND} exited {result.returncode}, '
+                 'sent no request and changed no row (endpoints, subscriptions, events)'
+                 if not problems else '; '.join(problems))
+    env_file = write_environment(temp / 'postman-environment.json', environment)
     for name, collection in NEWMAN_COLLECTIONS:
         report_file = NEWMAN_REPORTS / f'{name}.xml'
-        options = [str(env_file), '--bail', '--timeout-request', '15000', '--delay-request', '250',
-                   '--reporters', 'cli,junit']
-        if args.newman_image:
-            network = f'{compose_name}_{"smoke" if args.e2e else "default"}'
-            command = ['docker', 'run', '--rm', '--network', network,
-                       '--user', f'{os.getuid()}:{os.getgid()}', '--read-only', '--tmpfs', '/tmp',
-                       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-                       '-e', 'HOME=/tmp',
-                       '-v', f'{ROOT / "postman"}:/etc/newman/collections:ro',
-                       '-v', f'{env_file}:/etc/newman/environment.json:ro',
-                       '-v', f'{NEWMAN_REPORTS}:/reports',
-                       args.newman_image, 'run', f'/etc/newman/collections/{collection}.postman_collection.json',
-                       '-e', '/etc/newman/environment.json'] + options[1:] + [
-                       '--reporter-junit-export', f'/reports/{name}.xml']
-        else:
-            newman = shutil.which(args.newman)
-            if not newman:
-                raise RuntimeError('NOT VERIFIED: requested Newman executable not found')
-            command = [newman, 'run', str(ROOT / 'postman' / f'{collection}.postman_collection.json'),
-                       '-e'] + options + ['--reporter-junit-export', str(report_file)]
-        result = subprocess.run(command)
+        options = ['--bail', '--timeout-request', '15000', '--delay-request', '250', '--reporters', 'cli,junit']
+        result = subprocess.run(newman_command(args, compose_name, collection, env_file, options, report_file))
         report.check(name, result.returncode == 0,
                      f'{collection} exited {result.returncode}; JUnit XML {report_file.relative_to(ROOT)}')
 
@@ -965,9 +1023,13 @@ AND d.endpoint_id='{endpoint_id}' AND f.recipient_count=1 AND d.status='PENDING'
                 else:
                     urls = (smoke.base, smoke.management)
                 destination = f'https://{RECEIVER_HOST}' if args.e2e else 'https://8.8.8.8'
+                def state_rows():
+                    return smoke.run('exec', '-T', 'postgres', 'psql', '-U', 'hookrelay', '-d', 'hookrelay',
+                                     '-At', '-v', 'ON_ERROR_STOP=1', input=GUARD_STATE_QUERY,
+                                     capture_output=True).stdout.strip()
                 run_newman(report, compose_name, args,
                            newman_environment(urls[0], urls[1], destination, key_a, key_b, project_a, args.e2e),
-                           temp)
+                           temp, state_rows)
         except SmokeFailure:
             failed = True
         except (AssertionError, RuntimeError, subprocess.CalledProcessError, urllib.error.URLError,
