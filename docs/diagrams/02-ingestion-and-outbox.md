@@ -110,13 +110,27 @@ sequenceDiagram
         IS->>IS: canonicalize data, refuse NUL bytes and numbers above 1000 plain digits (400)
         IS->>IS: serialized data above 262144 bytes: 413
         IS->>IS: fingerprint = SHA-256 of eventType, newline, canonical JSON
-        opt numbers would render above 1 MiB in jsonb, or the frozen body would exceed 270336 bytes
-            IS->>PG: SELECT the stored event of this Idempotency-Key, if any
-            Note over IS,PG: a stored event answers as a repeat (202 replayed) or 409, as below,<br/>otherwise 413 before any INSERT
+        break numbers would render above 1 MiB in jsonb, or the number-derived lower bound for the frozen body exceeds 270336 bytes
+            IS->>PG: SELECT the stored event of this Idempotency-Key in this project, if any
+            alt no stored event
+                IS-->>EC: PayloadTooLargeException
+                EC-->>C: 413 problem before any INSERT
+            else same fingerprint, constant-time compare
+                IS-->>EC: AcceptedEvent from the stored event
+                EC-->>C: 202 Accepted, Idempotent-Replayed true
+            else different fingerprint
+                IS-->>EC: IdempotencyConflictException
+                EC-->>C: 409 problem
+            end
         end
         IS->>PG: INSERT INTO events ... ON CONFLICT (project_id, idempotency_key) DO NOTHING RETURNING
         alt a row was inserted
-            IS->>IS: FanoutBodyCodec.encode of the stored rendering, above 270336 bytes: 413 and rollback
+            IS->>IS: FanoutBodyCodec.encode of the stored rendering and measure exact bytes
+            break exact body exceeds 270336 bytes
+                Note over IS,PG: ROLLBACK: no event or outbox row is committed
+                IS-->>EC: PayloadTooLargeException
+                EC-->>C: 413 problem
+            end
             IS->>PG: INSERT INTO outbox_messages, message_type EVENT_INGESTED, status PENDING
             Note over IS,PG: COMMIT: the event and its publish intent are durable together
         else the key is already used in this project
@@ -234,7 +248,7 @@ What happens when something fails (the row states are in
 | Queue full | policy `hookrelay-events` (`max-length` 100,000, `overflow reject-publish`) makes the broker nack; the row waits in PostgreSQL with backoff | `reason=negative_confirm` |
 | No queue bound to the routing key | the mandatory flag returns the message; a return wins over an ack | `reason=unroutable_return` |
 | No confirm within 5 s | released for a retry; if the broker had accepted it, the retry publishes a duplicate | `reason=confirm_timeout` |
-| Publisher crashes after the claim, or the mark fails | after a crash every claimed row stays `IN_FLIGHT`; when only the mark fails, the publisher still releases the rows the broker failed, and only the confirmed rows stay `IN_FLIGHT`. Once `locked_until` passes, each poll of any instance returns at most `batch-size` (25) expired rows to `PENDING` with `last_error = 'lease_expired'`, later polls the rest, and they are published again, possibly as duplicates | WARN `Outbox lease recovery returned ... rows` |
+| Publisher crashes after the claim, or the mark fails | lease recovery applies to rows still `IN_FLIGHT` at the crash; rows successfully marked by `markPublished` stay `PUBLISHED`. If the mark fails without a crash, the publisher still tries to release the rows the broker failed, leaving the confirmed rows it still owns to lease recovery. Once `locked_until` passes, each poll of any instance returns at most `batch-size` (25) expired rows to `PENDING` with `last_error = 'lease_expired'`, later polls the rest, and they are published again, possibly as duplicates | WARN `Outbox lease recovery returned ... rows` |
 | Another owner took the row since the claim | the fenced mark or release updates nothing; the row is published by its new owner | `reason=lease_lost` |
 
 Sources: [`OutboxPublisher`](../../backend/src/main/java/com/hookrelay/outbox/OutboxPublisher.java),

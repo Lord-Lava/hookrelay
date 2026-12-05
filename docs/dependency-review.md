@@ -623,22 +623,23 @@ remediation step R8.7 and open questions Q-A04 and Q-B14 of the product plans. I
 legal compatibility (AGENTS.md section 4.1 item 5); these points are flagged for the maintainer's
 legal review before any sale, customer contract or public image publication:
 
-- Runtime classpath (`productionRuntimeClasspath` of `backend/gradle.lockfile`, 98 artifacts, the
-  jars the backend image ships), licences as declared in each artifact's POM or its parent POM in
-  the Gradle cache (checked 2026-12-05):
-  - permissive only: 89 artifacts under Apache-2.0, 3 under MIT (`slf4j-api`, `jul-to-slf4j`,
+- The backend image ships 96 dependency jars. The 98 entries for `productionRuntimeClasspath` in
+  `backend/gradle.lockfile` include two POM-only platforms, `spring-boot-dependencies` and
+  `jackson-bom`, which are excluded from the jar counts below. Licences are as declared in each
+  jar's POM or its parent POM in the Gradle cache (checked 2026-12-05):
+  - permissive only: 87 jars under Apache-2.0, 3 under MIT (`slf4j-api`, `jul-to-slf4j`,
     `checker-qual`), 1 under BSD-2-Clause (`postgresql` 42.7.14) and `HdrHistogram` 2.2.2 (CC0
     public domain or BSD-2-Clause). Apache-2.0 requires its licence and NOTICE texts to travel with
     a distributed artifact; the backend jar keeps each library's `META-INF` files, and each
     release's CycloneDX SBOM lists every component and its licence.
-  - multi-licensed with copyleft options: `logback-classic` and `logback-core` 1.5.38 (EPL-2.0 or
-    LGPL-2.1-only, from `logback-parent`), `jakarta.annotation-api` 3.0.0 (EPL-2.0 or GPL-2.0 with
-    the Classpath Exception) and `amqp-client` 5.34.0 (its POM lists Apache-2.0, GPL-2.0 and
-    MPL-2.0). EPL-2.0, MPL-2.0 and LGPL-2.1 are copyleft licences that attach notice and source
-    conditions to distributing the covered code. Which option HookRelay relies on for each of these
-    artifacts, and what that requires when the jar or the image is distributed, is not decided
-    here: it is part of the legal review.
-  - no artifact on the runtime classpath is under a copyleft licence only.
+  - copyleft options only: `logback-classic` and `logback-core` 1.5.38 (EPL-2.0 or LGPL-2.1-only,
+    from `logback-parent`) and `jakarta.annotation-api` 3.0.0 (EPL-2.0 or GPL-2.0 with the Classpath
+    Exception).
+  - permissive and copyleft options: `amqp-client` 5.34.0 (its POM lists Apache-2.0, GPL-2.0 and
+    MPL-2.0).
+
+  Which option HookRelay relies on for each jar with copyleft choices, and what notice and
+  source conditions apply when distributing the jar or image, is part of the legal review.
 - The published container images aggregate operating-system packages under their own licences
   (for example GPL tools in the Debian and Ubuntu bases, and the PostgreSQL and pgBackRest licences
   in `hookrelay-postgres`). Publishing an image distributes those packages, with their

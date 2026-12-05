@@ -235,15 +235,18 @@ sampler alerts. Sources: [`application.yml`](../../backend/src/main/resources/ap
 
 `RetentionJob` is a bean only when `RETENTION_ENABLED=true` (default `false`; keep it off until the
 first backup and restore drill have succeeded, because deletion is irreversible). Every `interval`
-(10 min, first run after 2 min) it applies seven rules in order. Each rule deletes in batches of
-`batch-size` (500) rows, at most `max-batches-per-run` (100) batches per rule and run; R2 takes at
-most 50 events per batch (`RetentionStore.MAX_EVENTS_PER_BATCH`), with `batch-size` bounding their
-deliveries. Each batch is its own transaction with `lock_timeout` 2 s and `statement_timeout` 10 s
-and `FOR UPDATE SKIP LOCKED`, so several instances may run it at once. A row past its age that is
-still needed is kept. After the rules, a bounded sample (the oldest `batch-size` events past their
-age, and as many published outbox rows without a fan-out) is classified by reason and added to
-`hookrelay.retention.blocked`, so that counter grows by the sample of every run: it is not a count
-of distinct blocked rows.
+(10 min, first run after 2 min) it applies seven rules in order. The row batch size is
+`batch-size` (500), with at most `max-batches-per-run` (100) batches per rule and run. R2 takes at
+most 50 events per batch (`RetentionStore.MAX_EVENTS_PER_BATCH`) and uses `batch-size` as an
+approximate delivery budget. If any events are eligible, R2 selects at least one, so one
+transaction can handle more deliveries than the budget when the first event alone exceeds it.
+Each batch is its own transaction with `lock_timeout` 2 s and `statement_timeout` 10 s and
+`FOR UPDATE SKIP LOCKED`, so several instances may run it at once. A row past its age that is
+still needed is kept. After the rules, the job classifies the oldest `batch-size` events past
+their age by blocking reason. For the outbox sample, it first selects the oldest `batch-size`
+published rows past the outbox age threshold, then counts those without a fan-out. A zero count
+only describes that window; newer rows outside it may still lack a fan-out. The samples are
+added to `hookrelay.retention.blocked` each run, so the counter can count the same row more than once.
 
 ```mermaid
 flowchart TD
