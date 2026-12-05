@@ -64,8 +64,14 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
    Wait until more than 60 seconds have elapsed since the last known broker data loss. If the
    loss time is uncertain, wait more than 60 seconds from when you confirmed the loss. The
    queries exclude publications from the last 60 seconds, so running them sooner can miss
-   notifications published just before the loss. Then inspect counts per project and the oldest
-   candidate timestamp before re-queuing them:
+   notifications published just before the loss. Then count every candidate the update will touch,
+   and inspect the projects with the most candidates and the oldest publish timestamps before
+   re-queuing them. The per-project preview shows at most 100 projects; the total covers all of
+   them, so compare it with the row count the update reports:
+
+   ```sql
+   SELECT count(*) AS candidates, count(DISTINCT o.project_id) AS projects, min(o.published_at) AS oldest_published_at FROM outbox_messages o WHERE o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED' AND o.created_at >= '2026-12-01T00:00:00Z' AND o.published_at < clock_timestamp() - interval '60 seconds' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id) AND NOT EXISTS (SELECT 1 FROM fanout_rejections r WHERE r.project_id = o.project_id AND r.event_id = o.aggregate_id);
+   ```
 
    ```sql
    SELECT o.project_id, count(*) AS candidates, min(o.published_at) AS oldest_published_at FROM outbox_messages o WHERE o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED' AND o.created_at >= '2026-12-01T00:00:00Z' AND o.published_at < clock_timestamp() - interval '60 seconds' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id) AND NOT EXISTS (SELECT 1 FROM fanout_rejections r WHERE r.project_id = o.project_id AND r.event_id = o.aggregate_id) GROUP BY o.project_id ORDER BY candidates DESC LIMIT 100;
@@ -97,16 +103,20 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
   eligible rows, and check again. Recovery is complete when the candidate query returns no rows.
 - `hookrelay_broker_connected` is 1 and `HookRelayBrokerDisconnected` resolves.
 - `max(hookrelay_outbox_oldest_unpublished_age_seconds)` falls back under 120 s.
-- The queue policies are still effective: `docker compose exec -T rabbitmq rabbitmqctl list_queues name policy`
-  lists `hookrelay-events` and `hookrelay-dlq`; otherwise re-run the `rabbitmq-definitions` service
-  (`docker compose up rabbitmq-definitions`).
+- The queue policies are still effective: `rabbitmqctl list_queues name policy` in the `rabbitmq`
+  container lists `hookrelay-events` and `hookrelay-dlq`. If not, re-import them. On the beta host:
+  `docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T rabbitmq rabbitmqctl -q import_definitions /etc/rabbitmq/definitions.json`
+  (the beta Compose project has no `rabbitmq-definitions` service). In the local development stack:
+  `docker compose up rabbitmq-definitions`.
 
 ## Rollback
 
 Nothing to roll back for a restart. A broker configuration change is reverted by restoring the
 previous `config/rabbitmq/` files, then restarting `rabbitmq` for `rabbitmq-management.conf` and
-re-running `docker compose up rabbitmq-definitions` for the policies of `definitions.json` (a
-broker restart does not re-import them).
+re-importing the policies of `definitions.json`, because a broker restart does not re-import them.
+On the beta host: `docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T rabbitmq rabbitmqctl -q import_definitions /etc/rabbitmq/definitions.json`
+(as `deploy/bin/deploy.sh` does). In the local development stack:
+`docker compose up rabbitmq-definitions`.
 
 ## Escalation
 
