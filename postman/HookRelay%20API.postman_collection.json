@@ -2,7 +2,7 @@
   "info": {
     "name": "HookRelay API",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Mutating tests for an isolated development environment; requires API keys for two different projects. Creates unique endpoints and deletes them on success. Events and audit history remain."
+    "description": "Mutating tests; requires API keys for two different projects. Runs only with an environment whose environment_kind is local or staging (collection-level run guard). Creates unique endpoints and deletes them on success. Events and audit history remain."
   },
   "variable": [
     {
@@ -24,7 +24,16 @@
       "script": {
         "type": "text/javascript",
         "exec": [
-          "if (!pm.variables.get('runId')) {",
+          "// Run guard: this collection creates, changes and deletes data. It runs only with an environment",
+          "// whose environment_kind is local or staging; beta, production, a missing or an unknown kind stop",
+          "// the run before any request is sent (postman/README.md, Run guard).",
+          "const environmentKind = pm.environment.get('environment_kind');",
+          "if (!['local', 'staging'].includes(environmentKind)) {",
+          "    const refusal = 'Refusing to run a mutating collection with environment_kind ' + (environmentKind ? JSON.stringify(environmentKind) : '(not set)') + ': it runs only with local or staging. Use the HookRelay Read-only Smoke collection elsewhere.';",
+          "    pm.test('Run guard: environment_kind is local or staging', function () { throw new Error(refusal); });",
+          "    pm.execution.setNextRequest(null);",
+          "    pm.execution.skipRequest();",
+          "} else if (!pm.variables.get('runId')) {",
           "    ['api_key', 'other_api_key', 'project_id', 'destination_base_url'].forEach(function (name) {",
           "        const value = pm.environment.get(name);",
           "        if (!value || value.includes('PLACEHOLDER')) throw new Error('Configure ' + name + ' for an isolated test environment');",
@@ -45,6 +54,21 @@
         "url": "{{management_url}}/actuator/health/readiness"
       },
       "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// The management port is private (ADR-022). Without a reachable address (postman/README.md,",
+              "// management_url) the readiness check is skipped instead of failing the run.",
+              "const managementUrl = pm.variables.get('management_url') || '';",
+              "if (!managementUrl || managementUrl.includes('PLACEHOLDER')) {",
+              "    console.log('management_url is empty or a placeholder: Health request skipped');",
+              "    pm.execution.skipRequest();",
+              "}"
+            ]
+          }
+        },
         {
           "listen": "test",
           "script": {

@@ -1206,6 +1206,8 @@ class OpenApiContractTest {
   private static final String API_COLLECTION = "HookRelay%20API.postman_collection.json";
   private static final String SMOKE_COLLECTION =
       "HookRelay%20Smoke%20Tests.postman_collection.json";
+  private static final String READ_ONLY_COLLECTION =
+      "HookRelay%20Read-only%20Smoke.postman_collection.json";
   private static final Pattern ASSERTED_STATUS =
       Pattern.compile("pm\\.response\\.to\\.have\\.status\\((\\d{3})\\)");
 
@@ -1231,7 +1233,7 @@ class OpenApiContractTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {API_COLLECTION, SMOKE_COLLECTION})
+  @ValueSource(strings = {API_COLLECTION, SMOKE_COLLECTION, READ_ONLY_COLLECTION})
   void givenCollection_whenReadingAssertedStatuses_thenEachIsDocumentedForItsOperation(
       String collection) throws Exception {
     // Given
