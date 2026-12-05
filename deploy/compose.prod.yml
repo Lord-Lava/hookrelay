@@ -132,6 +132,9 @@ services:
       HOOKRELAY_CONSOLE_ENABLED: ${HOOKRELAY_CONSOLE_ENABLED:?set true or false}
       HOOKRELAY_OIDC_ISSUER: https://${HOOKRELAY_AUTH_HOST:?set the public DNS name of the sign-in host}/realms/hookrelay
       HOOKRELAY_OIDC_JWKS_URI: http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs
+      # The dashboard origin that invitation accept links point to (step A.4 of docs/AUTH_PLAN.md);
+      # rule CFG-15 requires https:// when the console is enabled.
+      HOOKRELAY_DASHBOARD_BASE_URL: https://${HOOKRELAY_DASHBOARD_HOST:?set the public DNS name of the dashboard host}
       HOOKRELAY_ENVIRONMENT: ${HOOKRELAY_ENVIRONMENT:?set the deployment name, for example beta}
       HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID: ${HOOKRELAY_INSTANCE_ID:-beta-1}
       DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-24}

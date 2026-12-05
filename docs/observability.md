@@ -194,7 +194,7 @@ in `queued` but not in `due` or its age.
 | Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
 |---|---|---|---|---|---|
 | `hookrelay.broker.connected` | `hookrelay_broker_connected` | gauge 0/1 | none | `BrokerConnectionMetrics`, a `ConnectionListener` on the `CachingConnectionFactory`: 1 while the shared RabbitMQ connection is open | broker outage alert (with `rabbitmq_connections` and the outbox gauges; audit M-02) |
-| `hookrelay.retention.deleted` | `hookrelay_retention_deleted_total` | counter | `table` = one of the 13 retention tables (`organization_audit_events` from step A.3, rule R8) | `RetentionJob` (remediation step R5.2) | retention throughput |
+| `hookrelay.retention.deleted` | `hookrelay_retention_deleted_total` | counter | `table` = one of the 14 retention tables (`organization_audit_events` from step A.3, rule R8; `organization_invitations` from step A.4, rule R9) | `RetentionJob` (remediation step R5.2) | retention throughput |
 | `hookrelay.retention.blocked` | `hookrelay_retention_blocked_total` | counter | `reason` = `active_deliveries`, `unpublished_outbox`, `missing_fanout`, `young_replay_audit` | `RetentionJob`, rows past their age that were kept, counted once per run | purge blocked alert |
 | `hookrelay.retention.run` | `hookrelay_retention_run_seconds` | timer | none | `RetentionJob`, one run | retention health |
 

@@ -3992,6 +3992,96 @@ failure), the HTTP tests `OrganizationConsoleHttpIntegrationTest`,
 answering 404 with unchanged row counts), and the deactivation race through a spy on
 `ConsoleAccessService`.
 
+**Amendment (step A.4, 2026-12-06).** Invitations (step A.4): single-use, 256-bit tokens stored as
+SHA-256, valid for 7 days (APPROVED 2026-12-05), bound to the invited email and accepted only by a
+user whose Keycloak-verified email is equal; delivered as a URL fragment shown once to the inviter
+(no email in Phase A); every invalid state answers the same 404; creation serializes on a SHA-256
+normalized-address advisory lock and rejects addresses with a verified `DELETION_PENDING` account
+(cleared again once deletion is finalized). Replacing an open invitation of the same address and
+revoking one apply the same rank rule to the existing invitation's current role (an admin may
+neither replace nor revoke an owner or admin invitation, and the old invitation stays unchanged),
+and acceptance re-checks the user's `ACTIVE` status under the user row lock, also for a repeat by
+the user who accepted. The invitation flows are drawn in
+[diagrams 7.7 to 7.10](diagrams/07-identity-and-console.md#77-inviting-a-person).
+
+**Implementation notes (step A.4, PostgreSQL 18.7).**
+
+1. **Schema.** `V29__organization_invitations.sql` creates `organization_invitations` exactly as
+   the plan's E: the token's lower-case hex SHA-256 (`uq_invitation_token`), at most one open
+   (neither accepted nor revoked) invitation per organization and normalized address
+   (`uq_invitation_open_email`), expiry after creation, at most one outcome, and each outcome with
+   its user; `idx_invitations_org_created` serves the list, `idx_invitations_closed` (on
+   `coalesce(accepted_at, revoked_at, expires_at)`) retention rule R9, `idx_invitations_open_address`
+   the address lookup of step A.7. Nothing references its rows, so they are locked `FOR UPDATE`.
+2. **Tokens.** `InvitationTokens.generate` draws 32 bytes from `SecureRandom` and returns `hri_`
+   and their unpadded base64url form (47 characters); only `hash` (hex SHA-256 of the whole token)
+   is stored. The token travels only in the 201 response's `acceptUrl`,
+   `<hookrelay.console.dashboard-base-url>/invitations/accept#token=…`, with `Cache-Control:
+   no-store`; the request, response and service records redact it from `toString()`, and the
+   acceptance looks it up by an equality on the unique hash.
+3. **Creation** (one transaction): `pg_advisory_xact_lock` on the address key
+   (`InvitationAddressLock`: the first eight bytes, big-endian, of SHA-256 over the normalized
+   address's UTF-8 bytes, as a signed 64-bit value), then `OrganizationMutationGuard.lockForCaller`
+   (organization row `FOR NO KEY UPDATE`, role re-read), `RoleChangePolicy.mayChange(actor,
+   VIEWER, role, false)`, a fresh statement for a verified, deletion-confirmed `DELETION_PENDING`
+   user with the address (409 `invitation-address-unavailable`), an `ACTIVE` member with the address
+   (409 `already-member`), the open invitation of the address `FOR UPDATE`
+   (`RoleChangePolicy.mayRemove(actor, its role, false)`, else 403 with it unchanged; otherwise
+   revoked with an `INVITATION_REVOKED` row whose details are its role and the reason `replaced`),
+   the count of open invitations with `expires_at > now()` (409 `about:blank` "Too many pending
+   invitations" at `max-pending-per-organization`, which rolls the revocation back), the insert with
+   `expires_at = now() + ttl` and `INVITATION_CREATED` with the role only. Creation never locks a
+   user row, so it cannot deadlock with step A.7's deletion, which locks the user row before the
+   address.
+4. **Acceptance** (one transaction): the user row `FOR NO KEY UPDATE` (not `ACTIVE`: 401
+   `console-authentication-required` through `ConsoleUserInactiveException`; address not verified
+   under the lock: 403 `email-not-verified`), the token's organization without a lock, the active
+   organization row `FOR NO KEY UPDATE`, the invitation `FOR UPDATE`; the same 200 for the user who
+   accepted it; one `InvitationInvalidException` (404 `invitation-invalid`, fixed detail) for an
+   unknown token, a deactivated organization, someone else's acceptance, a revocation and
+   `expires_at <= now()`; then the address comparison with the locked row (403
+   `invitation-email-mismatch`, the invitation stays open), an existing membership (409
+   `already-member`) and `memberships.max-per-user` (409 `organization-limit-reached`, "Membership
+   limit reached"). The membership's `created_by_user_id` is the inviter;
+   `INVITATION_ACCEPTED` and `MEMBERSHIP_ADDED` name the accepting user and the role.
+5. **Revocation and list.** `DELETE` locks the organization, then the open invitation of the
+   organization `FOR UPDATE` (absent: 404 "Invitation not found"), applies `mayRemove` to its role
+   and updates it with the open-row predicate. `GET` pages the open invitations newest first by
+   `(created_at, id)` with a `KeysetCursor` bound to `("invitations", organizationId)`; the status
+   is `PENDING` or `EXPIRED` by the database clock at the read and is never stored.
+6. **Address syntax.** The address is trimmed, 3 to 320 characters of printable ASCII without
+   white space, with exactly one `@` that is neither first nor last, and lower-cased with
+   `Locale.ROOT` (the plan's subset of an RFC 5322 addr-spec). Non-ASCII addresses are refused:
+   Java's and PostgreSQL's lower-casing agree on ASCII only, and the column's CHECK compares with
+   `lower()`.
+7. **Configuration.** `hookrelay.console.invitations.ttl` (7 days, 1 h to 30 d),
+   `.max-pending-per-organization` (50, 1 to 1,000) and `hookrelay.console.dashboard-base-url`
+   (`HOOKRELAY_DASHBOARD_BASE_URL`, local default `http://localhost:3001`; an absolute `http` or
+   `https` URI without user information, query or fragment, stored without a trailing slash).
+   Under `prod`, rule CFG-15 (the plan's CFG-AUTH-DASHBOARD-URL) requires `https://` with a host
+   when the console is enabled; `deploy/compose.prod.yml` sets
+   `https://${HOOKRELAY_DASHBOARD_HOST}`, which `scripts/verify-compose-prod.py` checks.
+8. **Retention.** Rule R9 (`RetentionRule.CLOSED_INVITATIONS`, after R8) deletes, in batches
+   through `idx_invitations_closed`, invitations accepted, revoked or expired more than 30 days ago
+   (`RetentionStore.CLOSED_INVITATION_AGE`, fixed by the plan, not a setting); a pending
+   invitation's expiry lies ahead, so it is never selected.
+9. **Contract.** One status of an operation can carry more than one problem type (for example 409
+   `already-member`, `invitation-address-unavailable` and "Too many pending invitations"): the
+   response references the first component and the operation's `x-problem-alternatives`
+   extension lists the others; `OpenApiContract` checks a body of another type against the listed
+   component with that example's type, and `OpenApiContractTest` requires a proving test per
+   alternative.
+
+**Evidence (step A.4).** `InvitationTokensTest`, `InvitationAddressLockTest`,
+`InvitationServiceTest` (lock order, rank rule on the new and the replaced role, every refusal
+without a write), `InvitationConsoleHttpIntegrationTest` (the plan's J list, including the
+address-lock wait observed in `pg_stat_activity`, the acceptance waiting on the user row while a
+deletion commits, six concurrent acceptances, the identical 404 bodies and the token absent from
+every other response and from the captured log), `ConsolePermissionMatrixHttpIntegrationTest` (the
+four invitation routes as 24 route-and-role cases; cross-tenant 404 with the foreign invitation
+unchanged), `RetentionStoreIntegrationTest` and `RetentionPlanIntegrationTest` (R9),
+`ProductionConfigurationGuardTest` (CFG-15) and the OpenAPI proofs.
+
 ## ADR-031: Human actors and the organization audit log
 
 **Status.** Accepted. Written by step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the

@@ -6,8 +6,8 @@ Keycloak access tokens, never with API keys ([AUTH_PLAN.md](../AUTH_PLAN.md) Sec
 This file shows the authorization model of step A.3: organizations, memberships with one of four
 roles, the permission check on every console request, the last-owner invariant and the
 organization audit log ([ADR-030](../architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model),
-[ADR-031](../architecture.md#adr-031-human-actors-and-the-organization-audit-log)). Steps A.4 to
-A.8 add their flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+[ADR-031](../architecture.md#adr-031-human-actors-and-the-organization-audit-log)), and the
+invitations of step A.4 (7.7 to 7.10). Steps A.5 to A.8 add their flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
 
 ## 7.1 One console request: authentication, then authorization
 
@@ -253,13 +253,17 @@ in either order inside one transaction, because the check runs at commit. Source
 
 ## 7.5 Membership lifecycle
 
-A membership is the only source of a user's authority in an organization. Step A.3 creates one
-only with a new organization (the creator becomes owner) or through the operator procedure of
-[identity-operations.md](../identity-operations.md); step A.4 adds accepted invitations.
+A membership is the only source of a user's authority in an organization. It is created with a
+new organization (the creator becomes owner), through the operator procedure of
+[identity-operations.md](../identity-operations.md), or by accepting an invitation (step A.4, 7.8)
+with the invited role; only an owner invites to owner or admin.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Owner: organization created (creator),<br/>or operator assignment to an organization without an owner
+    [*] --> Owner: organization created (creator),<br/>operator assignment to an organization without an owner,<br/>or an owner's invitation accepted
+    [*] --> Admin: an owner's invitation accepted
+    [*] --> Developer: an owner's or admin's invitation accepted
+    [*] --> Viewer: an owner's or admin's invitation accepted
     Owner --> Admin: lowered by self or another owner
     Owner --> Developer: lowered by self or another owner
     Owner --> Viewer: lowered by self or another owner
@@ -284,8 +288,9 @@ stateDiagram-v2
 ```
 
 Every arrow writes one `organization_audit_events` row: `MEMBERSHIP_ROLE_CHANGED`,
-`MEMBERSHIP_LEFT`, `MEMBERSHIP_REMOVED`, or for creation `ORGANIZATION_CREATED` (console) and
-`MEMBERSHIP_ADDED` (operator, actor `OPERATOR`).
+`MEMBERSHIP_LEFT`, `MEMBERSHIP_REMOVED`, or for creation `ORGANIZATION_CREATED` (console),
+`MEMBERSHIP_ADDED` (operator, actor `OPERATOR`) and, for an accepted invitation,
+`INVITATION_ACCEPTED` and `MEMBERSHIP_ADDED` (actor the accepting user).
 
 ## 7.6 The organization audit log
 
@@ -314,3 +319,196 @@ bugs, not against a database superuser. Sources:
 [`AuditAction`](../../backend/src/main/java/com/hookrelay/organization/domain/AuditAction.java),
 [`RetentionStore`](../../backend/src/main/java/com/hookrelay/retention/RetentionStore.java),
 [identity-operations.md](../identity-operations.md#reading-the-organization-audit-log).
+
+## 7.7 Inviting a person
+
+An owner or admin invites an email address to a role (step A.4 H.1). The creating response is the
+only one that ever carries the token: `hri_` and 43 base64url characters of 32 random bytes, inside
+the accept link's URL fragment, so browsers send it to no server and it appears in no access log
+or `Referer`. HookRelay stores only its SHA-256 and sends no email (decision D-A11). The
+transaction first takes the address's advisory lock (7.9), then the organization lock with the
+caller's role read again; an open invitation of the same address is replaced only when the caller
+may revoke its role, and the pending limit is counted after that revocation.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant C as InvitationConsoleController
+    participant S as InvitationService
+    participant G as OrganizationMutationGuard
+    participant PG as PostgreSQL
+
+    B->>C: POST .../organizations/{organizationId}/invitations, email and role (INVITATION_MANAGE passed in 7.1)
+    C->>C: email trimmed, 3 to 320 printable ASCII, one @ inside (else 400), lower-cased
+    C->>S: create(organizationId from ConsoleContext, email, role)
+    rect rgb(225, 238, 255)
+        Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>PG: SELECT pg_advisory_xact_lock(first 8 bytes of SHA-256(email)), held to the end
+        S->>G: lockForCaller(organizationId)
+        G->>PG: lock the active organization row FOR NO KEY UPDATE, re-read the caller's role
+        break organization deactivated, caller removed, or INVITATION_MANAGE lost
+            G-->>B: 404 or 403 insufficient-role, nothing changed
+        end
+        break mayChange(actor, viewer, role): an admin invites to owner or admin
+            S-->>B: 403 insufficient-role
+        end
+        S->>PG: a user with this address, email_verified, deletion_email_confirmed, DELETION_PENDING?
+        break yes (step A.7's deletion in progress)
+            S-->>B: 409 invitation-address-unavailable, generic detail
+        end
+        S->>PG: an ACTIVE user with this address a member of the organization?
+        break yes
+            S-->>B: 409 already-member
+        end
+        S->>PG: SELECT id, role FROM organization_invitations WHERE organization_id = ? AND email_normalized = ?<br/>AND accepted_at IS NULL AND revoked_at IS NULL FOR UPDATE
+        opt an open invitation of the address, pending or expired
+            break mayRemove(actor, its role): an admin and an owner or admin invitation
+                S-->>B: 403 insufficient-role, the old invitation unchanged
+            end
+            S->>PG: UPDATE ... SET revoked_at = now(), revoked_by_user_id = caller
+            S->>PG: INSERT audit INVITATION_REVOKED, details role and reason replaced
+        end
+        S->>PG: count open invitations with expires_at > now()
+        break at max-pending-per-organization (50), an expired row never counted
+            S-->>B: 409 Too many pending invitations, the revocation rolled back
+        end
+        S->>S: token = hri_ + base64url(32 SecureRandom bytes)
+        S->>PG: INSERT organization_invitations (token_hash = hex SHA-256(token), expires_at = now() + ttl)
+        S->>PG: INSERT audit INVITATION_CREATED, details role (never the address)
+        Note over S,PG: COMMIT releases the address lock
+    end
+    C-->>B: 201 invitation and acceptUrl (dashboard-base-url/invitations/accept, token in the fragment), no-store
+```
+
+Listing (`GET`, `INVITATION_MANAGE`) returns the open invitations, pending and expired, newest
+first, never a token; revocation (`DELETE`) locks the organization, then the open invitation's row,
+applies the same rank rule to its role (403 with nothing changed) and records
+`INVITATION_REVOKED`. Sources:
+[`InvitationService`](../../backend/src/main/java/com/hookrelay/organization/application/InvitationService.java),
+[`InvitationRepository`](../../backend/src/main/java/com/hookrelay/organization/repository/InvitationRepository.java),
+[`InvitationTokens`](../../backend/src/main/java/com/hookrelay/organization/application/InvitationTokens.java),
+[`InvitationConsoleController`](../../backend/src/main/java/com/hookrelay/organization/api/InvitationConsoleController.java).
+
+## 7.8 Accepting an invitation
+
+The dashboard's accept page reads the token from the fragment and posts it to the BFF, which calls
+`POST /v1/console/invitations/accept` with the signed-in user's token (scope `AUTHENTICATED`; the
+user interceptor already requires a verified email). Acceptance is a per-user operation: the user
+row is locked first and its status decides, also for a repeat. Every invalid state of the token
+answers the same 404 body (apart from `timestamp`), so a token discloses nothing about why it
+fails.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant C as InvitationAcceptConsoleController
+    participant S as InvitationService
+    participant PG as PostgreSQL
+
+    B->>C: POST /v1/console/invitations/accept, token
+    C->>C: token matches ^hri_[A-Za-z0-9_-]{43}$ (else 400, never echoed)
+    C->>S: accept(userId from ConsoleContext, token)
+    rect rgb(225, 238, 255)
+        Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>PG: SELECT status, email_normalized, email_verified FROM users WHERE id = ? FOR NO KEY UPDATE
+        break not ACTIVE (DELETION_PENDING or DELETED, also on a repeat)
+            S-->>B: 401 console-authentication-required, nothing changed
+        end
+        break the locked row's address not verified
+            S-->>B: 403 email-not-verified
+        end
+        S->>PG: SELECT organization_id FROM organization_invitations WHERE token_hash = ? (no lock)
+        S->>PG: SELECT 1 FROM organizations WHERE id = ? AND deactivated_at IS NULL FOR NO KEY UPDATE
+        S->>PG: SELECT ... FROM organization_invitations WHERE organization_id = ? AND token_hash = ? FOR UPDATE
+        break unknown token or organization deactivated
+            S-->>B: 404 invitation-invalid
+        end
+        alt accepted_by_user_id is this user
+            S-->>B: 200 the same answer again, nothing changed
+        else accepted by another user, revoked, or expires_at <= now()
+            S-->>B: 404 invitation-invalid (the same body)
+        else open and pending
+            break the locked user's verified address is not the invited one
+                S-->>B: 403 invitation-email-mismatch, the invitation stays open
+            end
+            break already a member
+                S-->>B: 409 already-member
+            end
+            break memberships.max-per-user reached
+                S-->>B: 409 organization-limit-reached, Membership limit reached
+            end
+            S->>PG: INSERT organization_memberships (invited role, created_by_user_id = inviter)
+            S->>PG: UPDATE organization_invitations SET accepted_at = now(), accepted_by_user_id
+            S->>PG: INSERT audit INVITATION_ACCEPTED and MEMBERSHIP_ADDED, actor the user
+            Note over S,PG: COMMIT
+        end
+    end
+    C-->>B: 200 organizationId, organizationName, role, no-store
+```
+
+Sources: [`InvitationService`](../../backend/src/main/java/com/hookrelay/organization/application/InvitationService.java),
+[`InvitationAcceptConsoleController`](../../backend/src/main/java/com/hookrelay/organization/api/InvitationAcceptConsoleController.java).
+
+## 7.9 Address serialization with an account deletion
+
+Invitation creation and step A.7's deletion of an account whose verified address is confirmed take
+the same transaction-scoped advisory lock: the first eight bytes, big-endian, of the SHA-256 of the
+normalized address as a signed 64-bit key (`InvitationAddressLock`). The deletion locks the user
+row first and the address second, then the organizations; creation never locks a user row, so the
+two cannot deadlock. A collision of two addresses' keys only serializes them. While the verified
+account is `DELETION_PENDING`, creation answers 409; once the deletion is finalized (`DELETED`,
+address cleared), the address can be invited again.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant D as Account deletion (A.7)
+    participant I as Invitation creation
+    participant PG as PostgreSQL
+
+    Note over D,PG: tx D begins
+    D->>PG: lock the user row FOR NO KEY UPDATE
+    D->>PG: SELECT pg_advisory_xact_lock(key of the verified address)
+    D->>PG: UPDATE users SET status = 'DELETION_PENDING', deletion_email_confirmed = true
+    Note over I,PG: tx I begins
+    I->>PG: SELECT pg_advisory_xact_lock(key of the invited address)
+    Note over I,PG: waits for tx D
+    D->>PG: COMMIT releases the lock
+    PG-->>I: lock granted
+    I->>PG: lock the organization, re-check the caller's role
+    I->>PG: a fresh statement sees the committed DELETION_PENDING row
+    PG-->>I: 409 invitation-address-unavailable, no invitation written
+```
+
+`InvitationConsoleHttpIntegrationTest` holds the lock and the uncommitted state change on its own
+connection and observes the creation waiting on the advisory lock in `pg_stat_activity` before it
+commits.
+
+## 7.10 Invitation lifecycle
+
+`PENDING` and `EXPIRED` are derived from `expires_at` and the database clock when a row is read;
+neither is stored. Accepted and revoked invitations are never returned by an invitation route.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: created (owner any role, admin developer or viewer)
+    Pending --> Expired: expires_at passes (ttl, 7 d)
+    Pending --> Accepted: accepted by the user whose verified email is the invited one
+    Pending --> Revoked: revoked, or replaced by a new invitation to the address
+    Expired --> Revoked: revoked, or replaced by a new invitation to the address
+    Accepted --> [*]: deleted by retention rule R9, 30 d after acceptance
+    Revoked --> [*]: deleted by retention rule R9, 30 d after revocation
+    Expired --> [*]: deleted by retention rule R9, 30 d after expiry
+    note right of Pending
+        At most one open (pending or expired) invitation per organization
+        and address (uq_invitation_open_email). Revoking or replacing an
+        owner or admin invitation needs an owner (rank rule).
+    end note
+```
+
+Every transition except expiry writes one audit row (`INVITATION_CREATED`, `INVITATION_ACCEPTED`
+with `MEMBERSHIP_ADDED`, `INVITATION_REVOKED`). Accepting an expired, revoked or accepted
+invitation answers the single 404 of 7.8. The table is drawn in
+[5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).

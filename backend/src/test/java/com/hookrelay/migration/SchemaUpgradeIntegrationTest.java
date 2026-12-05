@@ -52,7 +52,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 28;
+  private static final int LATEST_VERSION = 29;
 
   private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 

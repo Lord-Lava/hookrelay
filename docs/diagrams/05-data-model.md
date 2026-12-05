@@ -298,6 +298,7 @@ erDiagram
 | `organization_memberships` | primary key `(organization_id, user_id)`, role CHECK; `idx_memberships_user` `(user_id, organization_id)`, `idx_memberships_org_created` (V28) | one membership per user and organization; the access lookup of every console request; member pages |
 | `organization_memberships` | deferred constraint trigger `trg_organization_has_owner`, error `ck_organization_has_owner` (V28) | an active organization keeps at least one owner, checked at commit under the organization row lock ([7.4](07-identity-and-console.md#74-the-last-owner-invariant-at-commit)) |
 | `organization_audit_events` | `ck_audit_actor`; `fk_org_audit_project` `(organization_id, project_id)` to `projects`; details object of at most 2,048 bytes; `idx_org_audit_org_created`, `idx_org_audit_created`; trigger `trg_org_audit_append_only` (V28) | a user actor names its user; a project only of the row's own organization; append-only except the retention purge |
+| `organization_invitations` | `uq_invitation_token` unique `token_hash` (64 lower-case hex characters by CHECK); `uq_invitation_open_email` unique `(organization_id, email_normalized)` where neither accepted nor revoked; CHECKs `ck_invitation_expiry`, `ck_invitation_single_outcome`, `ck_invitation_accepted_pair`, `ck_invitation_revoked_pair`, lower-case address with an `@`, role; `idx_invitations_org_created`, `idx_invitations_closed`, `idx_invitations_open_address` (V29) | only the token's SHA-256 is stored and found by equality; one open invitation per organization and address; accepted or revoked, never both, each with its user; list pages; retention rule R9 |
 
 Removed by later migrations: table `project_dispatch_controls` (V9, dropped by V20), index
 `idx_outbox_claimable` (V18), `idx_deliveries_due_global` (V21) and the project-wide
@@ -312,7 +313,11 @@ one row per user and organization with one of four lower-case roles. `organizati
 records every console mutation in the mutation's transaction; a USER row names its user, an
 OPERATOR or SYSTEM row names none. Users are never deleted while rows reference them (step A.7
 anonymises them). Legacy organizations created before V28 have no memberships until an operator
-assigns an owner ([identity-operations.md](../identity-operations.md)).
+assigns an owner ([identity-operations.md](../identity-operations.md)). `organization_invitations`
+(V29, step A.4) holds email-bound, single-use invitations: the SHA-256 of the token, never the
+token, the invited role, the expiry by the database clock and at most one outcome (accepted or
+revoked, with the user); nothing references its rows, which retention rule R9 deletes 30 days after
+they closed.
 
 ```mermaid
 erDiagram
@@ -323,6 +328,8 @@ erDiagram
     projects |o--o{ organization_audit_events : "optional project of the same organization"
     users |o--o{ organization_audit_events : "actor of USER rows"
     users |o--o{ organizations : "created by, deactivated by"
+    organizations ||--o{ organization_invitations : "invites"
+    users ||--o{ organization_invitations : "created by, accepted by, revoked by"
 
     users {
         uuid id PK
@@ -370,12 +377,27 @@ erDiagram
         varchar request_id "nullable, at most 64"
         timestamptz created_at
     }
+    organization_invitations {
+        uuid id PK
+        uuid organization_id FK
+        varchar email_normalized "lower case, 3 to 320, one open row per organization"
+        varchar role "owner, admin, developer or viewer"
+        char token_hash UK "hex SHA-256 of the token"
+        uuid created_by_user_id FK
+        timestamptz created_at
+        timestamptz expires_at "created_at plus ttl, database clock"
+        timestamptz accepted_at "nullable"
+        uuid accepted_by_user_id FK "set exactly with accepted_at"
+        timestamptz revoked_at "nullable, never with accepted_at"
+        uuid revoked_by_user_id FK "set exactly with revoked_at"
+    }
 ```
 
 Sources: migrations
 [`V26`](../../backend/src/main/resources/db/migration/V26__console_users.sql),
 [`V27`](../../backend/src/main/resources/db/migration/V27__projects_organization_unique.sql),
-[`V28`](../../backend/src/main/resources/db/migration/V28__organizations_memberships_audit.sql).
+[`V28`](../../backend/src/main/resources/db/migration/V28__organizations_memberships_audit.sql),
+[`V29`](../../backend/src/main/resources/db/migration/V29__organization_invitations.sql).
 Decisions: [ADR-030](../architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model),
 [ADR-031](../architecture.md#adr-031-human-actors-and-the-organization-audit-log). The flows over
 these tables are in [7](07-identity-and-console.md).

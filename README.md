@@ -75,7 +75,8 @@ its own run.
 | Secret store, file injection and rotation runbooks; KMS | Implemented on `remediation/phase8` (R8.4); rotation drilled locally, not yet on a beta host; KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
 | Backups and restore drill | pgBackRest + nightly encrypted dump + drill scripts and CI drill implemented (step R8.5); host drill and first nightly run pending | [docs/operations/backup-restore.md](docs/operations/backup-restore.md) |
 | Dashboard identity provider (Keycloak 26.8.2: sign-in host, realm as code, own database, admin console by SSH tunnel only) | Implemented on `remediation/phaseA` (step A.1 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally, not yet on a beta host; no backend or dashboard code uses it yet (steps A.2 and F.2); SMTP deferred | `KeycloakRealmImportE2ETest` (`e2eTest`), `scripts/check-keycloak-realm.py`, `scripts/verify-compose-prod.py` (static and `--live`); [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), ADR-028 |
-| Console organizations, memberships, roles and organization audit log | Implemented on `remediation/phaseA` (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet ([`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); invitations, projects and keys follow in A.4 and A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
+| Console organizations, memberships, roles and organization audit log | Implemented on `remediation/phaseA` (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet ([`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); projects and keys follow in A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
+| Console invitations (email-bound, single-use, expiring links; no email is sent) | Implemented on `remediation/phaseA` (step A.4 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; rate limits follow in A.8 | `InvitationConsoleHttpIntegrationTest`, `InvitationServiceTest`, `InvitationTokensTest`; [`docs/identity-operations.md`](docs/identity-operations.md#revoking-every-open-invitation-of-an-organization-incident), ADR-030 amendment |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
 | Batch replay, API-key management API, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
@@ -222,6 +223,15 @@ stops start-up, and another organization's ID always answers 404. An organizatio
 one owner, enforced in the service and by a deferred database trigger. Organizations created
 before A.3 have no members; [`docs/identity-operations.md`](docs/identity-operations.md) assigns an
 owner.
+
+Since step A.4 (ADR-030 amendment) owners and admins invite people:
+`.../{organizationId}/invitations` creates, lists and revokes invitations (an admin invites, replaces
+and revokes developer and viewer invitations only), and `POST /v1/console/invitations/accept` lets
+the signed-in user whose verified email is the invited address accept once within 7 days. The
+creating response alone carries the single-use link
+(`<HOOKRELAY_DASHBOARD_BASE_URL>/invitations/accept#token=hri_...`, the token in the URL fragment);
+HookRelay stores only its SHA-256 and sends no email. Every invalid token (unknown, expired,
+revoked, used, or of a deactivated organization) answers the same 404.
 
 | Route | Purpose |
 |---|---|

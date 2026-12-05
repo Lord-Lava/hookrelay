@@ -20,7 +20,12 @@ public enum RetentionRule {
    * R8: {@code organization_audit_events} older than {@code organization-audit-age} (step A.3 of
    * {@code docs/AUTH_PLAN.md}, ADR-031).
    */
-  ORGANIZATION_AUDIT("organization_audit");
+  ORGANIZATION_AUDIT("organization_audit"),
+  /**
+   * R9: {@code organization_invitations} accepted, revoked or expired more than {@link
+   * RetentionStore#CLOSED_INVITATION_AGE} ago (step A.4 of {@code docs/AUTH_PLAN.md}).
+   */
+  CLOSED_INVITATIONS("closed_invitations");
 
   private final String code;
 

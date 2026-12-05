@@ -23,7 +23,13 @@ import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.endpoint.application.SubscriptionNotFoundException;
 import com.hookrelay.event.application.EventNotFoundException;
 import com.hookrelay.event.application.IdempotencyConflictException;
+import com.hookrelay.organization.application.AlreadyMemberException;
 import com.hookrelay.organization.application.InsufficientRoleException;
+import com.hookrelay.organization.application.InvitationAddressUnavailableException;
+import com.hookrelay.organization.application.InvitationEmailMismatchException;
+import com.hookrelay.organization.application.InvitationInvalidException;
+import com.hookrelay.organization.application.InvitationLimitReachedException;
+import com.hookrelay.organization.application.InvitationNotFoundException;
 import com.hookrelay.organization.application.LastOwnerException;
 import com.hookrelay.organization.application.MemberNotFoundException;
 import com.hookrelay.organization.application.MembershipLimitReachedException;
@@ -346,7 +352,8 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   @ExceptionHandler({
     OrganizationNotFoundException.class,
     MemberNotFoundException.class,
-    ProjectNotFoundException.class
+    ProjectNotFoundException.class,
+    InvitationNotFoundException.class
   })
   public ResponseEntity<ProblemDetail> handleConsoleNotFound(RuntimeException exception) {
     return consoleProblem(HttpStatus.NOT_FOUND, null, exception.getMessage());
@@ -373,6 +380,49 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   public ResponseEntity<ProblemDetail> handleOrganizationLimitReached(RuntimeException exception) {
     return consoleProblem(
         HttpStatus.CONFLICT, ProblemTypes.ORGANIZATION_LIMIT_REACHED, exception.getMessage());
+  }
+
+  // ==================== CONSOLE (docs/AUTH_PLAN.md step A.4) ====================
+
+  /**
+   * An invitation token that cannot be accepted, whatever the reason (unknown, expired, revoked,
+   * someone else's, a deactivated organization): one body for all, so it is no oracle.
+   */
+  @ExceptionHandler(InvitationInvalidException.class)
+  public ResponseEntity<ProblemDetail> handleInvitationInvalid() {
+    return consoleProblem(
+        HttpStatus.NOT_FOUND, ProblemTypes.INVITATION_INVALID, InvitationInvalidException.DETAIL);
+  }
+
+  /** The accepting user's verified email is not the invited address. */
+  @ExceptionHandler(InvitationEmailMismatchException.class)
+  public ResponseEntity<ProblemDetail> handleInvitationEmailMismatch() {
+    return consoleProblem(
+        HttpStatus.FORBIDDEN,
+        ProblemTypes.INVITATION_EMAIL_MISMATCH,
+        InvitationEmailMismatchException.DETAIL);
+  }
+
+  /** The invitee is a member of the organization already. */
+  @ExceptionHandler(AlreadyMemberException.class)
+  public ResponseEntity<ProblemDetail> handleAlreadyMember() {
+    return consoleProblem(
+        HttpStatus.CONFLICT, ProblemTypes.ALREADY_MEMBER, AlreadyMemberException.DETAIL);
+  }
+
+  /** The invited address belongs to a verified account that is being deleted. */
+  @ExceptionHandler(InvitationAddressUnavailableException.class)
+  public ResponseEntity<ProblemDetail> handleInvitationAddressUnavailable() {
+    return consoleProblem(
+        HttpStatus.CONFLICT,
+        ProblemTypes.INVITATION_ADDRESS_UNAVAILABLE,
+        InvitationAddressUnavailableException.DETAIL);
+  }
+
+  /** The organization holds the most pending invitations allowed. */
+  @ExceptionHandler(InvitationLimitReachedException.class)
+  public ResponseEntity<ProblemDetail> handleInvitationLimitReached() {
+    return consoleProblem(HttpStatus.CONFLICT, null, InvitationLimitReachedException.DETAIL);
   }
 
   /**

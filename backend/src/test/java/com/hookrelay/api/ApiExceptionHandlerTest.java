@@ -14,7 +14,13 @@ import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.common.pagination.InvalidCursorException;
 import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.event.application.EventNotFoundException;
+import com.hookrelay.organization.application.AlreadyMemberException;
 import com.hookrelay.organization.application.InsufficientRoleException;
+import com.hookrelay.organization.application.InvitationAddressUnavailableException;
+import com.hookrelay.organization.application.InvitationEmailMismatchException;
+import com.hookrelay.organization.application.InvitationInvalidException;
+import com.hookrelay.organization.application.InvitationLimitReachedException;
+import com.hookrelay.organization.application.InvitationNotFoundException;
 import com.hookrelay.organization.application.LastOwnerException;
 import com.hookrelay.organization.application.MemberNotFoundException;
 import com.hookrelay.organization.application.MembershipLimitReachedException;
@@ -325,7 +331,7 @@ class ApiExceptionHandlerTest {
     assertGeneric500WithoutRetryAfter(result);
   }
 
-  // ==================== CONSOLE TESTS (docs/AUTH_PLAN.md step A.3) ====================
+  // ==================== CONSOLE TESTS (docs/AUTH_PLAN.md steps A.3 and A.4) ====================
 
   @ParameterizedTest(name = "{0} -> {1} {2}")
   @CsvSource({
@@ -335,7 +341,13 @@ class ApiExceptionHandlerTest {
     "insufficient-role,      403, urn:hookrelay:problem:insufficient-role,         Your role does not allow this action.",
     "last-owner,             409, urn:hookrelay:problem:last-owner,                An organization must keep at least one owner.",
     "organization-limit,     409, urn:hookrelay:problem:organization-limit-reached, Organization limit reached",
-    "membership-limit,       409, urn:hookrelay:problem:organization-limit-reached, Membership limit reached"
+    "membership-limit,       409, urn:hookrelay:problem:organization-limit-reached, Membership limit reached",
+    "invitation-not-found,   404, about:blank,                                     Invitation not found",
+    "invitation-invalid,     404, urn:hookrelay:problem:invitation-invalid,        This invitation is not valid.",
+    "email-mismatch,         403, urn:hookrelay:problem:invitation-email-mismatch, This invitation is for a different email address.",
+    "already-member,         409, urn:hookrelay:problem:already-member,            The invitee is already a member of this organization.",
+    "address-unavailable,    409, urn:hookrelay:problem:invitation-address-unavailable, Invitation cannot be created for this address.",
+    "invitation-limit,       409, about:blank,                                     Too many pending invitations"
   })
   void givenConsoleException_whenHandled_thenTypedProblemWithFixedDetailAndNoStore(
       String kind, int status, String type, String detail) throws Exception {
@@ -570,6 +582,12 @@ class ApiExceptionHandlerTest {
         case "last-owner" -> new LastOwnerException();
         case "organization-limit" -> new OrganizationLimitReachedException();
         case "membership-limit" -> new MembershipLimitReachedException();
+        case "invitation-not-found" -> new InvitationNotFoundException();
+        case "invitation-invalid" -> new InvitationInvalidException();
+        case "email-mismatch" -> new InvitationEmailMismatchException();
+        case "already-member" -> new AlreadyMemberException();
+        case "address-unavailable" -> new InvitationAddressUnavailableException();
+        case "invitation-limit" -> new InvitationLimitReachedException();
         default -> new IllegalArgumentException(kind);
       };
     }

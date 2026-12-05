@@ -262,6 +262,105 @@ class ConsolePropertiesTest {
         });
   }
 
+  // ==================== INVITATIONS AND DASHBOARD URL (STEP A.4) ====================
+
+  @Test
+  void givenNoInvitationSettings_whenBound_thenApprovedDefaultsAndLocalDashboard() {
+    // When
+    consoleContext.run(context -> {
+      // Then: 7 days, 50 pending invitations (approved 2026-12-05), the local dashboard port
+      assertThat(context).hasNotFailed();
+      ConsoleProperties properties = context.getBean(ConsoleProperties.class);
+      assertThat(properties.invitations().ttl()).isEqualTo(Duration.ofDays(7));
+      assertThat(properties.invitations().maxPendingPerOrganization()).isEqualTo(50);
+      assertThat(properties.dashboardBaseUrl()).isEqualTo("http://localhost:3001");
+    });
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "invitations.ttl=59m, hookrelay.console.invitations.ttl must be between 1h and 30d",
+    "invitations.ttl=31d, hookrelay.console.invitations.ttl must be between 1h and 30d",
+    "invitations.max-pending-per-organization=0, hookrelay.console.invitations"
+        + ".max-pending-per-organization must be from 1 to 1000",
+    "invitations.max-pending-per-organization=1001, hookrelay.console.invitations"
+        + ".max-pending-per-organization must be from 1 to 1000"
+  })
+  void givenInvitationSettingOutOfRange_whenBound_thenStartupFailsNamingTheProperty(
+      String property, String message) {
+    // When
+    consoleContext
+        .withPropertyValues(PREFIX + property)
+        .run(context -> {
+          // Then
+          assertThat(context).hasFailed();
+          assertThat(messageChain(context.getStartupFailure())).contains(message);
+        });
+  }
+
+  @ParameterizedTest
+  @CsvSource({"1h, PT1H, 1", "30d, P30D, 1000"})
+  void givenInvitationSettingsAtTheirBounds_whenBound_thenAccepted(
+      String ttl, Duration expected, int pending) {
+    // When
+    consoleContext
+        .withPropertyValues(
+            PREFIX + "invitations.ttl=" + ttl,
+            PREFIX + "invitations.max-pending-per-organization=" + pending)
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+          ConsoleProperties properties = context.getBean(ConsoleProperties.class);
+          assertThat(properties.invitations().ttl()).isEqualTo(expected);
+          assertThat(properties.invitations().maxPendingPerOrganization()).isEqualTo(pending);
+        });
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "ftp://app.example.com",
+        "app.example.com",
+        "https://",
+        "https://user:secret-value@app.example.com",
+        "https://app.example.com/?secret-value",
+        "https://app.example.com/#secret-value",
+        "https://app example.com"
+      })
+  void givenInvalidDashboardBaseUrl_whenBound_thenStartupFailsWithoutEchoingTheValue(String value) {
+    // When
+    consoleContext
+        .withPropertyValues(PREFIX + "dashboard-base-url=" + value)
+        .run(context -> {
+          // Then: the rule names the property, never the value
+          assertThat(context).hasFailed();
+          assertThat(messageChain(context.getStartupFailure()))
+              .contains(
+                  "hookrelay.console.dashboard-base-url must be an absolute http:// or https:// URI"
+                      + " without user information, query or fragment");
+          assertThat(ruleMessage(context.getStartupFailure())).doesNotContain("secret-value");
+        });
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "https://app.example.com/, https://app.example.com",
+    "https://app.example.com/dashboard//, https://app.example.com/dashboard",
+    "http://localhost:3001, http://localhost:3001"
+  })
+  void givenDashboardBaseUrl_whenBound_thenStoredWithoutTrailingSlash(
+      String value, String expected) {
+    // When
+    consoleContext
+        .withPropertyValues(PREFIX + "dashboard-base-url=" + value)
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+          assertThat(context.getBean(ConsoleProperties.class).dashboardBaseUrl())
+              .isEqualTo(expected);
+        });
+  }
+
   // ==================== PACKAGED CONFIGURATION TESTS ====================
 
   @Test
@@ -282,7 +381,10 @@ class ConsolePropertiesTest {
             "oidc.jwks-min-refetch-interval",
             "oidc.jwks-outage-tolerance",
             "organizations.max-owned-per-user",
-            "memberships.max-per-user")) {
+            "memberships.max-per-user",
+            "invitations.ttl",
+            "invitations.max-pending-per-organization",
+            "dashboard-base-url")) {
       assertThat(packaged)
           .as("application.yml declares %s%s", PREFIX, key)
           .anySatisfy(source -> assertThat(source.containsProperty(PREFIX + key)).isTrue());
@@ -301,7 +403,9 @@ class ConsolePropertiesTest {
                       false,
                       ConsoleProperties.Oidc.defaults(),
                       ConsoleProperties.Organizations.defaults(),
-                      ConsoleProperties.Memberships.defaults()));
+                      ConsoleProperties.Memberships.defaults(),
+                      ConsoleProperties.Invitations.defaults(),
+                      ConsoleProperties.DEFAULT_DASHBOARD_BASE_URL));
         });
   }
 
@@ -324,6 +428,16 @@ class ConsolePropertiesTest {
     } catch (IOException exception) {
       throw new UncheckedIOException(exception);
     }
+  }
+
+  /** The message of the binding rule's own {@link IllegalArgumentException} in the chain. */
+  private static String ruleMessage(Throwable failure) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof IllegalArgumentException) {
+        return cause.getMessage();
+      }
+    }
+    throw new AssertionError("No IllegalArgumentException in " + messageChain(failure));
   }
 
   private static String messageChain(Throwable failure) {

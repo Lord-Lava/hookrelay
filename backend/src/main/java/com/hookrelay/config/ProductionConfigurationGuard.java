@@ -61,6 +61,7 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
 
   private static final String CONSOLE_ENABLED = "hookrelay.console.enabled";
   private static final String OIDC = "hookrelay.console.oidc.";
+  private static final String DASHBOARD_BASE_URL = "hookrelay.console.dashboard-base-url";
 
   private final Log log;
 
@@ -102,6 +103,7 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     checkTomcatHardening(settings, violations);
     checkStructuredLogs(settings, violations);
     checkConsoleOidc(settings, violations);
+    checkDashboardBaseUrl(settings, violations);
     if (!violations.isEmpty()) {
       throw new IllegalStateException(FAILURE_PREFIX + String.join("; ", violations));
     }
@@ -301,6 +303,26 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     requireAtLeast(settings, violations, OIDC + "jwks-cache-ttl", Duration.ofMinutes(1), "1m");
     requireAtLeast(
         settings, violations, OIDC + "jwks-min-refetch-interval", Duration.ofSeconds(5), "5s");
+  }
+
+  /**
+   * Rule CFG-AUTH-DASHBOARD-URL (step A.4 of {@code docs/AUTH_PLAN.md}, Section 8), assigned
+   * CFG-15: with the console enabled, the dashboard base URL that invitation links point to is an
+   * {@code https://} URI with a host. The base default ({@code http://localhost:3001}) is the local
+   * dashboard, so production must set it ({@code HOOKRELAY_DASHBOARD_BASE_URL}).
+   */
+  private static void checkDashboardBaseUrl(Settings settings, List<String> violations) {
+    if (!settings.isTrue(CONSOLE_ENABLED)) {
+      return;
+    }
+    if (!settings
+        .text(DASHBOARD_BASE_URL)
+        .flatMap(ProductionConfigurationGuard::uri)
+        .map(uri -> "https".equals(scheme(uri)) && uri.getHost() != null)
+        .orElse(false)) {
+      violations.add(
+          "CFG-15 " + DASHBOARD_BASE_URL + " must be an https:// URI when the console is enabled");
+    }
   }
 
   private static void requireAtLeast(

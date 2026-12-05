@@ -616,6 +616,63 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(fixtures.exists("organization_audit_events", "id", kept)).isTrue();
   }
 
+  // ==================== CLOSED INVITATION RULE TESTS (R9, STEP A.4) ====================
+
+  @Test
+  void givenClosedInvitationOlderThan30Days_whenRetentionRuns_thenDeleted() {
+    // Given: invitations accepted, revoked and expired 31 days ago, the same 29 days ago, one
+    // accepted 10 days ago although it expired 5 days ago, and a pending one
+    UUID user = consoleUser();
+    UUID acceptedOld = invitation(days(40), days(33), Closed.ACCEPTED, days(31), user);
+    UUID revokedOld = invitation(days(40), days(33), Closed.REVOKED, days(31), user);
+    UUID expiredOld = invitation(days(38), days(31), Closed.OPEN, null, user);
+    UUID acceptedYoung = invitation(days(35), days(28), Closed.ACCEPTED, days(29), user);
+    UUID revokedYoung = invitation(days(35), days(28), Closed.REVOKED, days(29), user);
+    UUID expiredYoung = invitation(days(36), days(29), Closed.OPEN, null, user);
+    UUID acceptedLately = invitation(days(12), days(5), Closed.ACCEPTED, days(10), user);
+    UUID pending = invitation(days(1), days(-6), Closed.OPEN, null, user);
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then: rule R9 deletes what closed more than 30 days ago, by acceptance, revocation or
+    // expiry in that order, and keeps the rest
+    assertThat(run.failedRules()).isEmpty();
+    assertThat(run.deletedFrom(RetentionTable.ORGANIZATION_INVITATIONS)).isEqualTo(3);
+    assertThat(run.batches()).containsEntry(RetentionRule.CLOSED_INVITATIONS, 1);
+    for (UUID gone : List.of(acceptedOld, revokedOld, expiredOld)) {
+      assertThat(fixtures.exists("organization_invitations", "id", gone)).isFalse();
+    }
+    for (UUID kept : List.of(acceptedYoung, revokedYoung, expiredYoung, acceptedLately, pending)) {
+      assertThat(fixtures.exists("organization_invitations", "id", kept)).isTrue();
+    }
+    assertThat(
+            registry
+                .get(RetentionJob.DELETED_METRIC)
+                .tag("table", "organization_invitations")
+                .counter()
+                .count())
+        .isEqualTo(3.0);
+  }
+
+  @Test
+  void givenClosedInvitationsPastAge_whenPurgeInBatches_thenAtMostBatchRowsPerStatement() {
+    // Given: five invitations revoked 40 days ago
+    UUID user = consoleUser();
+    for (int index = 0; index < 5; index++) {
+      invitation(days(45), days(38), Closed.REVOKED, days(40), user);
+    }
+
+    // When
+    BatchResult first = store.purgeClosedInvitations(RetentionStore.CLOSED_INVITATION_AGE, 2);
+    BatchResult rest = store.purgeClosedInvitations(RetentionStore.CLOSED_INVITATION_AGE, 10);
+
+    // Then
+    assertThat(first.selected()).isEqualTo(2);
+    assertThat(rest.selected()).isEqualTo(3);
+    assertThat(fixtures.count("organization_invitations")).isZero();
+  }
+
   // ==================== BOUNDED WORK TESTS ====================
 
   @Test
@@ -751,6 +808,63 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         id,
         organizationId,
         age.toSeconds());
+    return id;
+  }
+
+  /** How an invitation fixture ended. */
+  private enum Closed {
+    OPEN,
+    ACCEPTED,
+    REVOKED
+  }
+
+  /** A console user for the invitations' user references. */
+  private UUID consoleUser() {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO users(id,subject,email,email_normalized,email_verified) VALUES (?,?,?,?,true)",
+        id,
+        id.toString(),
+        "inviter-" + id + "@example.com",
+        "inviter-" + id + "@example.com");
+    return id;
+  }
+
+  /**
+   * An invitation of the base organization created {@code createdAgo} ago that expires {@code
+   * expiresAgo} ago (negative: in the future), accepted or revoked {@code closedAgo} ago.
+   */
+  private UUID invitation(
+      Duration createdAgo, Duration expiresAgo, Closed closed, Duration closedAgo, UUID user) {
+    UUID id = UUID.randomUUID();
+    Long closedSeconds = closedAgo == null ? null : closedAgo.toSeconds();
+    jdbc.update(
+        """
+        INSERT INTO organization_invitations(id,organization_id,email_normalized,role,token_hash,
+          created_by_user_id,created_at,expires_at,accepted_at,accepted_by_user_id,revoked_at,
+          revoked_by_user_id)
+        VALUES (?,?,?,'viewer',encode(sha256(convert_to(?::text,'UTF8')),'hex'),?,
+          now() - (? * interval '1 second'),now() - (? * interval '1 second'),
+          CASE WHEN ? THEN now() - (?::bigint * interval '1 second') END,
+          CASE WHEN ? THEN ?::uuid END,
+          CASE WHEN ? THEN now() - (?::bigint * interval '1 second') END,
+          CASE WHEN ? THEN ?::uuid END)
+        """,
+        id,
+        organizationId,
+        "invitee-" + id + "@example.com",
+        id,
+        user,
+        createdAgo.toSeconds(),
+        expiresAgo.toSeconds(),
+        closed == Closed.ACCEPTED,
+        closedSeconds,
+        closed == Closed.ACCEPTED,
+        user,
+        closed == Closed.REVOKED,
+        closedSeconds,
+        closed == Closed.REVOKED,
+        user);
     return id;
   }
 

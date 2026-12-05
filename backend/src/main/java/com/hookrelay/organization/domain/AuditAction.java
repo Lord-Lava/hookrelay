@@ -23,9 +23,15 @@ public enum AuditAction {
   MEMBERSHIP_REMOVED("role"),
   /** Details: the leaving member's {@code role}. */
   MEMBERSHIP_LEFT("role"),
-  INVITATION_CREATED,
-  INVITATION_REVOKED,
-  INVITATION_ACCEPTED,
+  /** Details: the invited {@code role} (step A.4; the address is never copied into the log). */
+  INVITATION_CREATED("role"),
+  /**
+   * Details: the revoked invitation's {@code role}, and the fixed {@code reason} {@code replaced}
+   * when a new invitation to the same address replaced it (step A.4).
+   */
+  INVITATION_REVOKED("role", "reason"),
+  /** Details: the accepted invitation's {@code role} (step A.4). */
+  INVITATION_ACCEPTED("role"),
   PROJECT_CREATED,
   PROJECT_RENAMED,
   API_KEY_CREATED,

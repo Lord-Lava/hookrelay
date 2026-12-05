@@ -63,7 +63,9 @@ class OrganizationServiceTest {
                 false,
                 null,
                 new ConsoleProperties.Organizations(5),
-                new ConsoleProperties.Memberships(100)));
+                new ConsoleProperties.Memberships(100),
+                null,
+                null));
   }
 
   // ==================== CREATE ====================

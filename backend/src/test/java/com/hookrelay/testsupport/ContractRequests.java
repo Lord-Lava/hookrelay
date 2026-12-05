@@ -33,7 +33,11 @@ public final class ContractRequests {
           "patch /v1/console/organizations/{organizationId}",
               "{\"name\":\"Contract organization\"}",
           "patch /v1/console/organizations/{organizationId}/members/{userId}",
-              "{\"role\":\"viewer\"}");
+              "{\"role\":\"viewer\"}",
+          "post /v1/console/organizations/{organizationId}/invitations",
+              "{\"email\":\"contract@example.com\",\"role\":\"viewer\"}",
+          "post /v1/console/invitations/accept",
+              "{\"token\":\"hri_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}");
 
   private ContractRequests() {}
 

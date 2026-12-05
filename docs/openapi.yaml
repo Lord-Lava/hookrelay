@@ -104,6 +104,13 @@ info:
     project ID from a request body. Every console change is checked again inside its transaction
     and writes one row of the organization's audit log
     (GET /v1/console/organizations/{organizationId}/audit-events).
+    Invitations (step A.4): an owner or admin invites an email address to a role it may grant;
+    the creating response alone carries the accept link, whose URL fragment holds the
+    single-use token (stored only as its SHA-256; no email is sent), and the invited person,
+    signed in with that verified address, accepts it once before it expires. Where one status
+    of a console operation can carry more than one problem type, the response references the
+    first and the operation's x-problem-alternatives extension lists the response components
+    of the others for that status, for example '409': [InvitationLimitReached].
 
     Webhook requests HookRelay sends to registered endpoints are described by
     webhooks.eventDelivered; docs/receiving-webhooks.md is the receiver guide (signature
@@ -1530,6 +1537,249 @@ paths:
         '500':
           $ref: '#/components/responses/ConsoleInternalError'
 
+  /v1/console/organizations/{organizationId}/invitations:
+    post:
+      summary: Invite a person to the organization (console)
+      description: >-
+        Invites an email address to a role and returns the invitation with its accept link, the
+        dashboard's /invitations/accept page with the token in the URL fragment
+        (#token=hri_...): this response is the only one that ever contains the token, which
+        HookRelay stores only as its SHA-256 and never sends by email (step A.4). Requires
+        INVITATION_MANAGE (owner, admin) and the rank rule on the new role: an owner may invite to
+        any role, an admin to developer or viewer. An open invitation of the same address (pending
+        or expired) is replaced: it is revoked (audit INVITATION_REVOKED with reason replaced) when
+        the caller may revoke its role, otherwise the call is refused with 403 and it stays as it
+        is. An organization holds at most hookrelay.console.invitations.max-pending-per-organization
+        pending invitations (50 by default), counted after a replacement; an expired one does not
+        count. The address is trimmed and stored in lower case; an active member's address is
+        refused, and so is an address whose verified account is being deleted, until that deletion
+        is finalized. The invitation expires hookrelay.console.invitations.ttl (7 days by default)
+        after its creation, by the database clock. Creations of one address are serialized with
+        that address's deletion. Records INVITATION_CREATED with the role only. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+        '409': [InvitationAddressUnavailable, InvitationLimitReached]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationRequest'
+      responses:
+        '201':
+          description: The invitation and its accept link; shown once.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored; this one holds the token.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedInvitation'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, the body is not JSON, email is not 3 to 320 printable ASCII characters with exactly one @ between other characters, or role is not one of owner, admin, developer, viewer'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer, an admin invites to owner or admin, or an admin would replace an open owner or admin invitation (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
+        '409':
+          $ref: '#/components/responses/AlreadyMember'
+          description: 'An active member has this address (already-member); a verified account with this address is being deleted (InvitationAddressUnavailable); or the organization holds the most pending invitations allowed (InvitationLimitReached); the alternatives are in x-problem-alternatives'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    get:
+      summary: The organization's open invitations (console)
+      description: >-
+        A keyset page of the open invitations, pending and expired (accepted and revoked ones are
+        never listed), newest first (createdAt, then id, both descending), each with its status by
+        the database clock. Never contains a token. Requires INVITATION_MANAGE (owner, admin). Read
+        the next page by sending nextCursor as cursor; a cursor is bound to the organization and the
+        list. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/consoleLimit'
+        - $ref: '#/components/parameters/consoleCursor'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '200':
+          description: A page of open invitations; nextCursor is null on the last page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, limit is not an integer from 1 to 100, or cursor is malformed or bound to another organization or list (detail Invalid cursor)'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/invitations/{invitationId}:
+    delete:
+      summary: Revoke an open invitation (console)
+      description: >-
+        Revokes an open invitation (pending or expired) and records INVITATION_REVOKED with its
+        role. Requires INVITATION_MANAGE and the rank rule on the invitation's role: an owner may
+        revoke any invitation, an admin only developer and viewer invitations. An invitation that is
+        unknown, another organization's, accepted or revoked already answers 404. A revoked
+        invitation can no longer be accepted. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/invitationId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '204':
+          description: The invitation is revoked.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId or invitationId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer, or an admin revokes an owner or admin invitation (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization or the caller is not a member (Organization not found), or invitationId is not an open invitation of the organization (Invitation not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/invitations/accept:
+    post:
+      summary: Accept an invitation (console)
+      description: >-
+        Accepts the invitation of the token the dashboard read from the accept link's fragment and
+        makes the caller a member with the invited role; the membership's creator is the inviter.
+        The caller's stored email must be verified and equal to the invited address. Checked under
+        the caller's user row lock (an account that is being deleted answers 401, also on a repeat)
+        and the organization's row lock. An unknown, expired, revoked or someone else's invitation,
+        and one of a deactivated organization, all answer the same 404. A repeat by the user who
+        accepted it answers the same 200 again without a change. A different verified address
+        answers 403 and leaves the invitation open. Records INVITATION_ACCEPTED and
+        MEMBERSHIP_ADDED. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+        '409': [OrganizationLimitReached]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationAcceptRequest'
+      responses:
+        '200':
+          description: The organization joined and the role granted, or the same for a repeat.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationAccepted'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'The body is not JSON, or token is missing or not hri_ followed by 43 base64url characters'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+          description: 'As every console route; also when the caller''s account is no longer active under its row lock'
+        '403':
+          $ref: '#/components/responses/InvitationEmailMismatch'
+          description: 'The caller''s verified email is not the invited address (invitation-email-mismatch); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/InvitationInvalid'
+          description: 'The token is unknown, expired, revoked, accepted by another user, or its organization is deactivated: one answer for all'
+        '409':
+          $ref: '#/components/responses/AlreadyMember'
+          description: 'The caller is a member already (already-member), or holds the most memberships allowed (OrganizationLimitReached, detail Membership limit reached, x-problem-alternatives)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
 webhooks:
   eventDelivered:
     post:
@@ -1680,6 +1930,12 @@ components:
       name: userId
       required: true
       description: The member's user ID (the id of GET /v1/console/me and of the member list).
+      schema: { type: string, format: uuid }
+    invitationId:
+      in: path
+      name: invitationId
+      required: true
+      description: The invitation's ID (the id of the invitation list and of the creating response).
       schema: { type: string, format: uuid }
     consoleLimit:
       in: query
@@ -1996,10 +2252,10 @@ components:
             timestamp: '2026-12-05T10:15:30.123456Z'
     ConsoleNotFound:
       description: >-
-        Console routes only: the organization (or member) does not exist, is deactivated, belongs
-        to an organization the caller is not a member of, or the caller is not a member; all answer
-        alike (detail Organization not found or Member not found), so a guessed ID discloses
-        nothing.
+        Console routes only: the organization (or member, or invitation) does not exist, is
+        deactivated, belongs to an organization the caller is not a member of, or the caller is not
+        a member; all answer alike (detail Organization not found, Member not found or Invitation
+        not found), so a guessed ID discloses nothing.
       headers:
         Cache-Control:
           required: true
@@ -2023,9 +2279,9 @@ components:
     ConsoleForbidden:
       description: >-
         Console routes only: the caller is a member, but its role does not allow the action (the
-        route's permission, the rank rule or the self rule of membership changes). A user whose
-        email is not verified gets the EmailNotVerified problem (also 403) on every route that
-        requires one.
+        route's permission, the rank rule of membership changes and invitations, or the self rule
+        of membership changes). A user whose email is not verified gets the EmailNotVerified
+        problem (also 403) on every route that requires one.
       headers:
         Cache-Control:
           required: true
@@ -2119,6 +2375,129 @@ components:
             status: 409
             detail: Organization limit reached
             timestamp: '2026-12-05T10:15:30.123456Z'
+    AlreadyMember:
+      description: >-
+        Console routes only: the invitee is already a member of the organization, either the
+        address invited is an active member's or the accepting user is a member.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:already-member
+            title: Conflict
+            status: 409
+            detail: The invitee is already a member of this organization.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    InvitationAddressUnavailable:
+      description: >-
+        Console routes only: a verified account with the invited address is being deleted; the
+        address can be invited again once the deletion is finalized. The detail says nothing about
+        the account.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:invitation-address-unavailable
+            title: Conflict
+            status: 409
+            detail: Invitation cannot be created for this address.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    InvitationLimitReached:
+      description: >-
+        Console routes only: the organization holds the most pending invitations allowed
+        (hookrelay.console.invitations.max-pending-per-organization, 50 by default); revoke one or
+        wait for one to be accepted or to expire.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: Too many pending invitations
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    InvitationInvalid:
+      description: >-
+        Console routes only: the invitation token is unknown, expired, revoked, accepted by another
+        user, or its organization is deactivated. Every case answers this same body (apart from the
+        timestamp), so a token discloses nothing about why it fails.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:invitation-invalid
+            title: Not Found
+            status: 404
+            detail: This invitation is not valid.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    InvitationEmailMismatch:
+      description: >-
+        Console routes only: the accepting user's verified email is not the invited address; the
+        invitation stays open for the invited person. Neither address is named.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:invitation-email-mismatch
+            title: Forbidden
+            status: 403
+            detail: This invitation is for a different email address.
+            timestamp: '2026-12-06T10:15:30.123456Z'
   schemas:
     ConsoleMe:
       type: object
@@ -2214,14 +2593,14 @@ components:
       required: [id, action, targetType, targetId, projectId, actor, details, requestId, createdAt]
       properties:
         id: { type: string, format: uuid }
-        action: { type: string, maxLength: 48, example: MEMBERSHIP_ROLE_CHANGED, description: 'ORGANIZATION_CREATED, ORGANIZATION_RENAMED, MEMBERSHIP_ROLE_CHANGED, MEMBERSHIP_REMOVED, MEMBERSHIP_LEFT and, from later steps, more.' }
-        targetType: { type: string, maxLength: 24, example: MEMBERSHIP, description: 'ORGANIZATION, MEMBERSHIP (targetId is the member''s user ID) and, from later steps, more.' }
+        action: { type: string, maxLength: 48, example: MEMBERSHIP_ROLE_CHANGED, description: 'ORGANIZATION_CREATED, ORGANIZATION_RENAMED, MEMBERSHIP_ADDED, MEMBERSHIP_ROLE_CHANGED, MEMBERSHIP_REMOVED, MEMBERSHIP_LEFT, INVITATION_CREATED, INVITATION_REVOKED, INVITATION_ACCEPTED and, from later steps, more.' }
+        targetType: { type: string, maxLength: 24, example: MEMBERSHIP, description: 'ORGANIZATION, MEMBERSHIP (targetId is the member''s user ID), INVITATION (targetId is the invitation ID) and, from later steps, more.' }
         targetId: { type: [string, 'null'], format: uuid }
         projectId: { type: [string, 'null'], format: uuid }
         actor: { $ref: '#/components/schemas/AuditActor' }
         details:
           type: object
-          description: 'A small allowlisted object per action, for example {"from": "admin", "to": "developer"}; never secrets, tokens, keys, payloads, names or other free text. At most 2,048 bytes.'
+          description: 'A small allowlisted object per action, for example {"from": "admin", "to": "developer"}, or {"role": "viewer", "reason": "replaced"} for an invitation a new one replaced; never secrets, tokens, keys, payloads, names, email addresses or other free text. At most 2,048 bytes.'
           additionalProperties: { type: string }
         requestId: { type: [string, 'null'], maxLength: 64, description: 'The X-Request-Id of the request that made the change.' }
         createdAt: { type: string, format: date-time }
@@ -2235,6 +2614,74 @@ components:
           items:
             $ref: '#/components/schemas/AuditEvent'
         nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
+    InvitationRequest:
+      type: object
+      description: >-
+        The address to invite and the role. The address is trimmed and stored in lower case. Other
+        properties are ignored: the organization is always the path's.
+      required: [email, role]
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 320
+          description: '3 to 320 printable ASCII characters after trimming (a subset of the RFC 5322 addr-spec): no white space or control characters, exactly one @ with characters before and after it.'
+        role: { $ref: '#/components/schemas/MemberRole' }
+    Invitation:
+      type: object
+      description: An open invitation. It never carries the token.
+      required: [id, email, role, status, createdAt, expiresAt, createdBy]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, minLength: 3, maxLength: 320, description: 'The invited address, in lower case.' }
+        role: { $ref: '#/components/schemas/MemberRole' }
+        status: { type: string, enum: [PENDING, EXPIRED], description: 'PENDING until expiresAt, EXPIRED afterwards (database clock); an expired invitation can be revoked or replaced, not accepted.' }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        createdBy: { $ref: '#/components/schemas/InvitationCreator' }
+    InvitationCreator:
+      type: object
+      required: [userId, email]
+      properties:
+        userId: { type: [string, 'null'], format: uuid, description: 'The inviting user.' }
+        email: { type: [string, 'null'], maxLength: 320, description: "The inviting user's stored email; null for a deleted user." }
+    CreatedInvitation:
+      type: object
+      required: [invitation, acceptUrl]
+      properties:
+        invitation: { $ref: '#/components/schemas/Invitation' }
+        acceptUrl:
+          type: string
+          format: uri
+          pattern: '^https?://[^#?]+/invitations/accept#token=hri_[A-Za-z0-9_-]{43}$'
+          example: 'https://app.example.com/invitations/accept#token=hri_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA'
+          description: >-
+            The dashboard's accept page (hookrelay.console.dashboard-base-url) with the token in
+            the fragment, which browsers send to no server. Shown to the inviter once; HookRelay
+            does not send it by email.
+    InvitationList:
+      type: object
+      required: [invitations, nextCursor]
+      properties:
+        invitations:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Invitation'
+        nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
+    InvitationAcceptRequest:
+      type: object
+      description: The token from the accept link's fragment. Other properties are ignored.
+      required: [token]
+      properties:
+        token: { type: string, pattern: '^hri_[A-Za-z0-9_-]{43}$', minLength: 47, maxLength: 47 }
+    InvitationAccepted:
+      type: object
+      required: [organizationId, organizationName, role]
+      properties:
+        organizationId: { type: string, format: uuid }
+        organizationName: { type: string, maxLength: 120 }
+        role: { $ref: '#/components/schemas/MemberRole' }
     Problem:
       type: object
       required: [type, title, status, detail]

@@ -1,10 +1,10 @@
 # Identity operations: organizations, owners and the organization audit log
 
-Operator procedures for the console's authorization data (step A.3 of
+Operator procedures for the console's authorization data (steps A.3 and A.4 of
 [AUTH_PLAN.md](AUTH_PLAN.md), [ADR-030](architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model)
 and [ADR-031](architecture.md#adr-031-human-actors-and-the-organization-audit-log)): assigning an
-owner to an organization that has none, reactivating a deactivated organization, and reading the
-organization audit log. Keycloak procedures (users, email verification, client secrets) are in
+owner to an organization that has none, reactivating a deactivated organization, reading the
+organization audit log, and revoking every open invitation of an organization in an incident. Keycloak procedures (users, email verification, client secrets) are in
 [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md).
 
 Customers manage members themselves through the console API; these procedures are for the cases
@@ -28,12 +28,13 @@ transaction rolls back; in an interactive session `psql` prints the error, leave
 uses it fails instead of using an old value), and you type `ROLLBACK`. Run a procedure's statements
 one at a time and read each result before the next one; end with `COMMIT` only when every result is
 the one described, otherwise `ROLLBACK`. These procedures were run against a PostgreSQL 18.7
-database migrated to V28 when step A.3 wrote them.
+database migrated to V28 when step A.3 wrote them; the invitation procedure against one migrated
+to V29 (step A.4).
 
 Rules that hold for every procedure:
 
 - Lock in the order of ADR-030: the user row first, then the organization row, then membership
-  rows. Never hold the transaction open while waiting for a person; prepare the values first.
+  and invitation rows. Never hold the transaction open while waiting for a person; prepare the values first.
 - Never update or delete `organization_audit_events` rows. The table's trigger refuses it; the
   only exception is the retention job, which sets `hookrelay.audit_purge` for its own transaction.
   Never set that setting by hand.
@@ -179,3 +180,87 @@ backend generated), which every backend log line of that request carries as `req
 addresses, secrets or payloads. Rows older than `hookrelay.retention.organization-audit-age` (400
 days) are deleted by the retention job (rule R8), so older history is only in backups within their
 own retention.
+
+## Revoking every open invitation of an organization (incident)
+
+Use this when invitation links of one organization must stop working at once, for example after an
+owner's or admin's account was taken over and may have invited strangers, or a link was posted
+where others can read it. Owners and admins revoke single invitations themselves through `DELETE
+/v1/console/organizations/{organizationId}/invitations/{invitationId}`. HookRelay stores only the
+SHA-256 of each token, so nobody can recover a link from the database; revoking the rows is what
+makes the links invalid. Accepted invitations are not touched: a membership that was already
+created is removed by an owner through the console (or with the owner procedures above).
+
+1. Confirm the requester's identity and their ownership of the organization out of band (the
+   support ticket). The revocation is recorded as done by that owner (`revoked_by_user_id`) and by
+   the operator (the audit rows' actor `OPERATOR`).
+2. Set the values and clear the user ID that step 3 looks up:
+
+   ```text
+   \set email 'owner@example.com'
+   \set organization_id '0e2b7f3a-81c4-4d5e-a6f7-1b2c3d4e5f60'
+   \unset user_id
+   ```
+
+3. In one transaction, lock the requesting owner's user row, then the organization, then revoke
+   every open invitation (pending or expired) and write one audit row for each:
+
+   ```sql
+   BEGIN;
+   -- (a) The requesting owner: ACTIVE, verified, an owner of this organization, locked first.
+   --     No row (or more than one): \gset fails and leaves user_id unset, so (c) fails: ROLLBACK.
+   SELECT u.id AS user_id
+   FROM users u
+   JOIN organization_memberships m
+     ON m.user_id = u.id AND m.organization_id = CAST(:'organization_id' AS uuid) AND m.role = 'owner'
+   WHERE u.email_normalized = lower(:'email') AND u.status = 'ACTIVE' AND u.email_verified
+   FOR NO KEY UPDATE OF u \gset
+   -- (b) The organization, locked second. Expect one row; deactivated_at may be set.
+   SELECT id, name, deactivated_at
+   FROM organizations
+   WHERE id = CAST(:'organization_id' AS uuid)
+   FOR NO KEY UPDATE;
+   -- (c) Revoke the open invitations and record each. Expect INSERT 0 n, n the number of open
+   --     invitations (INSERT 0 0: there were none).
+   WITH revoked AS (
+       UPDATE organization_invitations i
+       SET revoked_at = now(), revoked_by_user_id = CAST(:'user_id' AS uuid)
+       WHERE i.organization_id = CAST(:'organization_id' AS uuid)
+         AND i.accepted_at IS NULL AND i.revoked_at IS NULL
+       RETURNING i.id, i.organization_id, i.role
+   )
+   INSERT INTO organization_audit_events
+       (id, organization_id, actor_type, action, target_type, target_id, details)
+   SELECT gen_random_uuid(), organization_id, 'OPERATOR', 'INVITATION_REVOKED', 'INVITATION', id,
+          jsonb_build_object('role', role, 'reason', 'operator-revocation')
+   FROM revoked;
+   COMMIT;
+   ```
+
+4. Verify: the owner's `GET /v1/console/organizations/{organizationId}/invitations` lists none, an
+   old link answers 404 `invitation-invalid` (the same answer as an unknown token), and the audit
+   log (above) shows one `INVITATION_REVOKED` row per invitation with actor `OPERATOR`. Then
+   review the organization's members and recent `MEMBERSHIP_ADDED` rows with the owner.
+
+When HookRelay itself has to stop the links and no owner can be reached (for example the only
+owner's account is the compromised one), end their validity instead; this needs no user, writes no
+audit row (`AuditAction` has no such action; the change record is the record) and leaves the rows
+for the investigation and for retention rule R9. Set `organization_id` as in step 2, then:
+
+```sql
+BEGIN;
+SELECT id, name, deactivated_at
+FROM organizations
+WHERE id = CAST(:'organization_id' AS uuid)
+FOR NO KEY UPDATE;
+-- Expect UPDATE n, n the number of pending invitations.
+UPDATE organization_invitations
+SET expires_at = now()
+WHERE organization_id = CAST(:'organization_id' AS uuid)
+  AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now();
+COMMIT;
+```
+
+The invitations are then listed as `EXPIRED`; owners revoke them or invite again through the
+console. Rollback: none for either form. Revoked or expired invitations cannot be reopened; the
+owners invite the people again, which issues new links.

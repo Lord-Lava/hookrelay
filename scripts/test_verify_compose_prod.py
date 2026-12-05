@@ -68,6 +68,7 @@ COMPLIANT_CONFIG = {
                 'HOOKRELAY_CONSOLE_ENABLED': 'false',
                 'HOOKRELAY_OIDC_ISSUER': 'https://auth.example.com/realms/hookrelay',
                 'HOOKRELAY_OIDC_JWKS_URI': 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs',
+                'HOOKRELAY_DASHBOARD_BASE_URL': 'https://app.example.com',
                 'DB_POOL_MAX_SIZE': '24',
             },
             'secrets': [{'source': name, 'target': f'/run/secrets/{name}'}
@@ -916,6 +917,9 @@ class ComposePolicyTest(unittest.TestCase):
             'public jwks': ('HOOKRELAY_OIDC_JWKS_URI',
                             'https://auth.example.com/realms/hookrelay/protocol/openid-connect/certs'),
             'jwks missing': ('HOOKRELAY_OIDC_JWKS_URI', None),
+            'http dashboard': ('HOOKRELAY_DASHBOARD_BASE_URL', 'http://app.example.com'),
+            'dashboard with path': ('HOOKRELAY_DASHBOARD_BASE_URL', 'https://app.example.com/x'),
+            'dashboard missing': ('HOOKRELAY_DASHBOARD_BASE_URL', None),
         }
         for label, (name, value) in mutations.items():
             with self.subTest(mutation=label):

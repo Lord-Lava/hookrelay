@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.console.Permission;
 import com.hookrelay.organization.application.ConsoleAccessService;
+import com.hookrelay.testsupport.ContractRequests;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
 import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
@@ -370,7 +371,11 @@ class OrganizationConsoleHttpIntegrationTest extends AbstractHookRelayIntegratio
 
       // When
       HttpResponse<String> response =
-          http.send(operation.httpMethod(), path, fixtures.token(owner), sampleBody(operation));
+          http.send(
+              operation.httpMethod(),
+              path,
+              fixtures.token(owner),
+              ContractRequests.body(operation));
 
       // Then: the documented 400 naming the parameter, nothing changed
       OpenApiContract.expect(response, 400);
@@ -615,14 +620,5 @@ class OrganizationConsoleHttpIntegrationTest extends AbstractHookRelayIntegratio
 
   private double outcome(String outcome) {
     return meters.get("hookrelay.console.requests").tag("outcome", outcome).counter().count();
-  }
-
-  private static String sampleBody(Operation operation) {
-    if (!operation.hasRequestBody()) {
-      return null;
-    }
-    return operation.pathTemplate().endsWith("{userId}")
-        ? "{\"role\": \"viewer\"}"
-        : "{\"name\": \"Renamed\"}";
   }
 }

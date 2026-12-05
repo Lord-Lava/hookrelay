@@ -272,6 +272,18 @@ hookrelay:
       # Memberships of active organizations one user may hold (1 to 1000; step A.3, approved
       # 2026-12-05). One more is a 409 organization-limit-reached ("Membership limit reached").
       max-per-user: 100
+    invitations:
+      # How long an invitation link can be accepted, by the database clock (1h to 30d; step A.4,
+      # approved 2026-12-05).
+      ttl: 7d
+      # Pending (open, unexpired) invitations one organization may hold (1 to 1000; step A.4,
+      # approved 2026-12-05). One more is a 409 "Too many pending invitations".
+      max-pending-per-organization: 50
+    # The dashboard origin that invitation links point to: <base>/invitations/accept#token=...
+    # (step A.4). The default is the local dashboard port (Grafana holds 127.0.0.1:3000). Production
+    # requires https:// when the console is enabled (CFG-15); deploy/compose.prod.yml sets
+    # https://<HOOKRELAY_DASHBOARD_HOST>.
+    dashboard-base-url: ${HOOKRELAY_DASHBOARD_BASE_URL:http://localhost:3001}
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}

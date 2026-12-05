@@ -39,6 +39,15 @@ import com.hookrelay.event.api.EventResponse;
 import com.hookrelay.organization.api.AuditActorResponse;
 import com.hookrelay.organization.api.AuditEventListResponse;
 import com.hookrelay.organization.api.AuditEventResponse;
+import com.hookrelay.organization.api.CreatedInvitationResponse;
+import com.hookrelay.organization.api.InvitationAcceptConsoleController;
+import com.hookrelay.organization.api.InvitationAcceptRequest;
+import com.hookrelay.organization.api.InvitationAcceptResponse;
+import com.hookrelay.organization.api.InvitationConsoleController;
+import com.hookrelay.organization.api.InvitationCreatorResponse;
+import com.hookrelay.organization.api.InvitationListResponse;
+import com.hookrelay.organization.api.InvitationRequest;
+import com.hookrelay.organization.api.InvitationResponse;
 import com.hookrelay.organization.api.MemberConsoleController;
 import com.hookrelay.organization.api.MemberListResponse;
 import com.hookrelay.organization.api.MemberResponse;
@@ -48,8 +57,11 @@ import com.hookrelay.organization.api.OrganizationConsoleController;
 import com.hookrelay.organization.api.OrganizationListResponse;
 import com.hookrelay.organization.api.OrganizationNameRequest;
 import com.hookrelay.organization.api.OrganizationResponse;
+import com.hookrelay.organization.application.InvitationTokens;
 import com.hookrelay.organization.application.PageLimits;
 import com.hookrelay.organization.domain.AuditActor;
+import com.hookrelay.organization.domain.Invitation;
+import com.hookrelay.organization.domain.InvitationStatus;
 import com.hookrelay.organization.domain.Organization;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
@@ -152,7 +164,9 @@ class OpenApiContractTest {
             ConsoleMeController.class,
             OrganizationConsoleController.class,
             MemberConsoleController.class,
-            OrganizationAuditConsoleController.class)) {
+            OrganizationAuditConsoleController.class,
+            InvitationConsoleController.class,
+            InvitationAcceptConsoleController.class)) {
       var root = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
       assertThat(root).isNotNull();
       for (var method : controller.getDeclaredMethods()) {
@@ -214,7 +228,14 @@ class OpenApiContractTest {
             Map.entry("MemberRoleRequest", MemberRoleRequest.class),
             Map.entry("AuditActor", AuditActorResponse.class),
             Map.entry("AuditEvent", AuditEventResponse.class),
-            Map.entry("AuditEventList", AuditEventListResponse.class))
+            Map.entry("AuditEventList", AuditEventListResponse.class),
+            Map.entry("InvitationRequest", InvitationRequest.class),
+            Map.entry("Invitation", InvitationResponse.class),
+            Map.entry("InvitationCreator", InvitationCreatorResponse.class),
+            Map.entry("CreatedInvitation", CreatedInvitationResponse.class),
+            Map.entry("InvitationList", InvitationListResponse.class),
+            Map.entry("InvitationAcceptRequest", InvitationAcceptRequest.class),
+            Map.entry("InvitationAccepted", InvitationAcceptResponse.class))
         .forEach((name, dto) -> propertiesMatch(object(schemas.get(name)), dto));
     propertiesMatch(
         at(
@@ -293,11 +314,11 @@ class OpenApiContractTest {
     var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
     var signingHeaders = at(spec, "components", "responses", "SigningUnavailable", "headers");
 
-    // Then: 19 machine operations and the console's 9 (step A.2 of docs/AUTH_PLAN.md adds one, A.3
-    // eight)
+    // Then: 19 machine operations and the console's 13 (step A.2 of docs/AUTH_PLAN.md adds one,
+    // A.3 eight, A.4 four)
     assertThat(operations).hasSize(OpenApiContract.operations().size());
     assertThat(OpenApiContract.operations(SecurityScheme.API_KEY)).hasSize(19);
-    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(9);
+    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(13);
     assertThat(missing).isEmpty();
     for (var declared : List.of(headers, signingHeaders)) {
       assertThat(at(declared, "Retry-After").get("required")).isEqualTo(true);
@@ -520,6 +541,12 @@ class OpenApiContractTest {
           + "givenMalformedUuidPathVariable_whenCallingEveryOrganizationRoute_then400Documented";
   private static final String UNVERIFIED_EMAIL =
       ORGANIZATIONS + "givenUnverifiedEmail_whenCallingOrganizationRoutes_then403EmailNotVerified";
+  private static final String INVITATIONS =
+      "com.hookrelay.organization.api.InvitationConsoleHttpIntegrationTest#";
+  private static final String INVITATION_MATRIX =
+      MATRIX + "givenInvitationRoutes_whenCalledByEveryRole_thenMatrixHolds";
+  private static final String INVITATIONS_UNVERIFIED_EMAIL =
+      INVITATIONS + "givenUnverifiedEmail_whenCallingInvitationRoutes_then403EmailNotVerified";
 
   /**
    * Statuses that apply to every API-key operation, each proven by one HTTP test that calls every
@@ -910,6 +937,91 @@ class OpenApiContractTest {
               "get /v1/console/organizations/{organizationId}/audit-events 404",
               List.of(CROSS_TENANT)),
           Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 400",
+              List.of(
+                  INVITATIONS + "givenInvalidEmailOrRole_whenInvited_then400AndNothingWritten",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 403",
+              List.of(
+                  INVITATIONS + "givenAdmin_whenInviteOwner_then403InsufficientRole",
+                  INVITATIONS
+                      + "givenAdminAndOpenOwnerOrAdminInvitation_whenReinvitedAsViewer_then403AndOldInvitationUnchanged",
+                  INVITATIONS
+                      + "givenFiftyPendingAndPrivilegedInvitation_whenAdminReplaces_then403AndUnchanged",
+                  INVITATIONS_UNVERIFIED_EMAIL,
+                  INVITATION_MATRIX)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 404",
+              List.of(CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 409",
+              List.of(
+                  INVITATIONS + "givenExistingMember_whenInvited_then409AlreadyMember",
+                  INVITATIONS + "givenFiftyOpenInvitations_whenAnotherCreated_then409",
+                  INVITATIONS
+                      + "givenFiftyPendingAndExpiredInvitation_whenReplaced_then409AndOldRowUnchanged",
+                  INVITATIONS
+                      + "givenVerifiedDeletionPendingUser_whenInvited_then409InvitationAddressUnavailableAndNoInvitation",
+                  INVITATIONS
+                      + "givenConcurrentInviteCreationDuringDeletionPending_whenSerializedOnAddressLock_thenWaitsAndRejects409")),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/invitations 400",
+              List.of(
+                  INVITATIONS + "givenCursorOfOtherOrganization_whenListed_then400InvalidCursor",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/invitations 403",
+              List.of(INVITATIONS_UNVERIFIED_EMAIL, INVITATION_MATRIX)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/invitations 404",
+              List.of(CROSS_TENANT)),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/invitations/{invitationId} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/invitations/{invitationId} 403",
+              List.of(
+                  INVITATIONS + "givenAdminAndOwnerInvitation_whenRevoked_then403AndUnchanged",
+                  INVITATIONS_UNVERIFIED_EMAIL,
+                  INVITATION_MATRIX)),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/invitations/{invitationId} 404",
+              List.of(
+                  INVITATIONS + "givenInvitationOfOtherOrganization_whenRevoked_then404",
+                  INVITATIONS + "givenOwner_whenRevokeInvitation_then204AndAuditRow",
+                  CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/invitations/accept 400",
+              List.of(INVITATIONS + "givenMalformedToken_whenAccepted_then400AndNothingChanged")),
+          Map.entry(
+              "post /v1/console/invitations/accept 401",
+              List.of(
+                  INVITATIONS
+                      + "givenInactiveUserAlreadyAuthenticated_whenAcceptInvited_then401AndNoMembership")),
+          Map.entry(
+              "post /v1/console/invitations/accept 403",
+              List.of(
+                  INVITATIONS
+                      + "givenDifferentVerifiedEmail_whenAccepted_then403EmailMismatchAndInvitationStaysOpen",
+                  INVITATIONS + "givenUnverifiedEmail_whenAccepted_then403EmailNotVerified")),
+          Map.entry(
+              "post /v1/console/invitations/accept 404",
+              List.of(
+                  INVITATIONS + "givenExpiredInvitation_whenAccepted_then404InvitationInvalid",
+                  INVITATIONS + "givenRevokedInvitation_whenAccepted_then404InvitationInvalid",
+                  INVITATIONS
+                      + "givenAcceptedInvitation_whenAcceptedByOtherUser_then404InvitationInvalid",
+                  INVITATIONS + "givenDeactivatedOrganization_whenAccepted_then404",
+                  INVITATIONS
+                      + "givenEveryInvalidState_whenAccepted_thenIdentical404ApartFromTimestamp")),
+          Map.entry(
+              "post /v1/console/invitations/accept 409",
+              List.of(
+                  INVITATIONS + "givenMemberWithInvitation_whenAccepted_then409AlreadyMember",
+                  INVITATIONS
+                      + "givenMembershipLimitReached_whenAccepted_then409MembershipLimitReached")),
+          Map.entry(
               OpenApiContract.UNMATCHED + " 400",
               List.of(
                   CONSOLE
@@ -1023,7 +1135,20 @@ class OpenApiContractTest {
               MEMBERS + "givenDeveloper_whenLeave_then204AndMembershipLeftAudit"),
           Map.entry(
               "get /v1/console/organizations/{organizationId}/audit-events 200",
-              AUDIT_LOG + "givenAuditEvents_whenReadByAdmin_thenNewestFirstAndNoSecrets"));
+              AUDIT_LOG + "givenAuditEvents_whenReadByAdmin_thenNewestFirstAndNoSecrets"),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 201",
+              INVITATIONS + "givenOwner_whenInviteAndInviteeAccepts_thenMembershipWithInvitedRole"),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/invitations 200",
+              INVITATIONS + "givenCreatedInvitation_whenListed_thenNoTokenInResponse"),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/invitations/{invitationId} 204",
+              INVITATIONS + "givenOwner_whenRevokeInvitation_then204AndAuditRow"),
+          Map.entry(
+              "post /v1/console/invitations/accept 200",
+              INVITATIONS
+                  + "givenOwner_whenInviteAndInviteeAccepts_thenMembershipWithInvitedRole"));
 
   /**
    * 2xx responses with a body that are not {@code no-store}, each with the reason. A POST response
@@ -1117,7 +1242,93 @@ class OpenApiContractTest {
           Map.entry(
               "OrganizationLimitReached",
               ORGANIZATIONS
-                  + "givenOwnerAtLimit_whenCreateOrganization_then409OrganizationLimitReached"));
+                  + "givenOwnerAtLimit_whenCreateOrganization_then409OrganizationLimitReached"),
+          Map.entry(
+              "AlreadyMember",
+              INVITATIONS + "givenExistingMember_whenInvited_then409AlreadyMember"),
+          Map.entry(
+              "InvitationAddressUnavailable",
+              INVITATIONS
+                  + "givenVerifiedDeletionPendingUser_whenInvited_then409InvitationAddressUnavailableAndNoInvitation"),
+          Map.entry(
+              "InvitationLimitReached",
+              INVITATIONS + "givenFiftyOpenInvitations_whenAnotherCreated_then409"),
+          Map.entry(
+              "InvitationInvalid",
+              INVITATIONS + "givenExpiredInvitation_whenAccepted_then404InvitationInvalid"),
+          Map.entry(
+              "InvitationEmailMismatch",
+              INVITATIONS
+                  + "givenDifferentVerifiedEmail_whenAccepted_then403EmailMismatchAndInvitationStaysOpen"));
+
+  /**
+   * Every {@code x-problem-alternatives} entry ({@code "<method> <path> <status> <component>"}) to
+   * the HTTP tests whose responses were checked against that alternative component (step A.4 of
+   * {@code docs/AUTH_PLAN.md}): one status that answers with more than one problem type.
+   */
+  private static final Map<String, List<String>> ALTERNATIVE_PROOFS =
+      Map.ofEntries(
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 403 EmailNotVerified",
+              List.of(INVITATIONS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 409"
+                  + " InvitationAddressUnavailable",
+              List.of(
+                  INVITATIONS
+                      + "givenVerifiedDeletionPendingUser_whenInvited_then409InvitationAddressUnavailableAndNoInvitation",
+                  INVITATIONS
+                      + "givenConcurrentInviteCreationDuringDeletionPending_whenSerializedOnAddressLock_thenWaitsAndRejects409")),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 409"
+                  + " InvitationLimitReached",
+              List.of(
+                  INVITATIONS + "givenFiftyOpenInvitations_whenAnotherCreated_then409",
+                  INVITATIONS
+                      + "givenFiftyPendingAndExpiredInvitation_whenReplaced_then409AndOldRowUnchanged")),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/invitations 403 EmailNotVerified",
+              List.of(INVITATIONS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/invitations/{invitationId} 403"
+                  + " EmailNotVerified",
+              List.of(INVITATIONS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/invitations/accept 403 EmailNotVerified",
+              List.of(INVITATIONS + "givenUnverifiedEmail_whenAccepted_then403EmailNotVerified")),
+          Map.entry(
+              "post /v1/console/invitations/accept 409 OrganizationLimitReached",
+              List.of(
+                  INVITATIONS
+                      + "givenMembershipLimitReached_whenAccepted_then409MembershipLimitReached")));
+
+  @Test
+  void
+      givenProblemAlternatives_whenComparedWithComponentsAndProofs_thenEachIsADistinctComponentOfItsStatusAndProven() {
+    // Given: every x-problem-alternatives entry of the document
+    Map<String, String> declared = new TreeMap<>();
+    for (Operation operation : OpenApiContract.operations()) {
+      for (String status : operation.statuses()) {
+        Map<?, ?> response = object(at(operation.definition(), "responses").get(status));
+        for (String name : OpenApiContract.problemAlternatives(operation, status)) {
+          declared.put(operation.key(status) + " " + name, status);
+          // Then: a component other than the referenced one, whose example has this status
+          assertThat(response.get("$ref")).as(name).isNotEqualTo(RESPONSES + name);
+          assertThat(OpenApiContract.problemExample(name).get("status").toString())
+              .as("%s of %s", name, operation.key(status))
+              .isEqualTo(status);
+        }
+      }
+      if (operation.definition().get(OpenApiContract.PROBLEM_ALTERNATIVES) instanceof Map<?, ?> m) {
+        assertThat(operation.statuses()).as("%s", operation).containsAll(names(m));
+      }
+    }
+
+    // Then: every declared alternative is proven, and no proof names an undeclared one
+    assertThat(ALTERNATIVE_PROOFS.keySet()).containsExactlyInAnyOrderElementsOf(declared.keySet());
+    ALTERNATIVE_PROOFS.values().forEach(tests -> assertThat(tests).isNotEmpty());
+    assertThat(declared).hasSize(7);
+  }
 
   /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
   private static final Map<String, List<String>> WEBHOOK_PROOFS =
@@ -1179,6 +1390,7 @@ class OpenApiContractTest {
     references.addAll(EVERY_CONSOLE_OPERATION_PROOFS.values());
     references.add(UUID_ROUTE_PROOF);
     PROOFS.values().forEach(references::addAll);
+    ALTERNATIVE_PROOFS.values().forEach(references::addAll);
     references.addAll(EXAMPLE_PROOFS.values());
     references.addAll(NO_STORE_PROOFS.values());
     Set<String> webhookReferences = new TreeSet<>();
@@ -1267,7 +1479,7 @@ class OpenApiContractTest {
           .isEqualTo(List.of("console"));
       assertThat(operation.pathTemplate()).startsWith("/v1/console/");
     }
-    assertThat(operations).hasSize(9);
+    assertThat(operations).hasSize(13);
     assertThat(at(spec, "components", "securitySchemes", "consoleBearer").get("scheme"))
         .isEqualTo("bearer");
     assertThat(at(spec, "info").get("description").toString())
@@ -1309,7 +1521,7 @@ class OpenApiContractTest {
             .contains("not a UUID");
       }
     }
-    assertThat(consoleIdRoutes).hasSize(6);
+    assertThat(consoleIdRoutes).hasSize(9);
   }
 
   @Test
@@ -1336,6 +1548,34 @@ class OpenApiContractTest {
         .isEqualTo(Organization.MAX_NAME_LENGTH);
     assertThat(at(schemas, "ConsoleMe", "properties", "memberships").get("maxItems"))
         .isEqualTo(100);
+  }
+
+  @Test
+  void givenInvitationSchemas_whenComparedWithCode_thenAddressTokenAndStatusMatch() {
+    // Given (step A.4 of docs/AUTH_PLAN.md)
+    var schemas = at(spec, "components", "schemas");
+
+    // When
+    var email = at(schemas, "InvitationRequest", "properties", "email");
+    var token = at(schemas, "InvitationAcceptRequest", "properties", "token");
+    var acceptUrl = at(schemas, "CreatedInvitation", "properties", "acceptUrl");
+    String example = acceptUrl.get("example").toString();
+
+    // Then: the address limits, the token shape and the derived statuses are the code's, and the
+    // example link carries the base64url form of 32 bytes in its fragment
+    assertThat(email.get("minLength")).isEqualTo(Invitation.MIN_EMAIL_LENGTH);
+    assertThat(email.get("maxLength")).isEqualTo(Invitation.MAX_EMAIL_LENGTH);
+    assertThat(at(schemas, "Invitation", "properties", "email").get("maxLength"))
+        .isEqualTo(Invitation.MAX_EMAIL_LENGTH);
+    assertThat(token.get("pattern")).isEqualTo("^" + InvitationTokens.FORMAT.pattern() + "$");
+    assertThat(token.get("minLength"))
+        .isEqualTo(InvitationTokens.PREFIX.length() + InvitationTokens.SECRET_LENGTH);
+    assertThat(token.get("maxLength")).isEqualTo(token.get("minLength"));
+    assertThat(at(schemas, "Invitation", "properties", "status").get("enum"))
+        .isEqualTo(Arrays.stream(InvitationStatus.values()).map(Enum::name).toList());
+    assertThat(example).matches(acceptUrl.get("pattern").toString());
+    String secret = example.substring(example.indexOf("#token=hri_") + "#token=hri_".length());
+    assertThat(Base64.getUrlDecoder().decode(secret)).hasSize(InvitationTokens.SECRET_BYTES);
   }
 
   @Test
@@ -1732,6 +1972,8 @@ class OpenApiContractTest {
         (key, test) -> required.computeIfAbsent(test, ignored -> new TreeSet<>()).add(key));
     EXAMPLE_PROOFS.forEach((component, test) ->
         required.computeIfAbsent(test, ignored -> new TreeSet<>()).add("example " + component));
+    ALTERNATIVE_PROOFS.forEach((key, tests) ->
+        tests.forEach(test -> required.computeIfAbsent(test, ignored -> new TreeSet<>()).add(key)));
     return required;
   }
 
@@ -1810,8 +2052,13 @@ class OpenApiContractTest {
   private List<Map.Entry<String, String>> responseReferences() {
     List<Map.Entry<String, String>> references = new ArrayList<>();
     List<Map<?, ?>> responseMaps = new ArrayList<>();
-    OpenApiContract.operations()
-        .forEach(operation -> responseMaps.add(at(operation.definition(), "responses")));
+    for (Operation operation : OpenApiContract.operations()) {
+      responseMaps.add(at(operation.definition(), "responses"));
+      for (String status : operation.statuses()) {
+        OpenApiContract.problemAlternatives(operation, status)
+            .forEach(name -> references.add(Map.entry(status, name)));
+      }
+    }
     responseMaps.add(at(spec, OpenApiContract.UNMATCHED, "responses"));
     for (Map<?, ?> responses : responseMaps) {
       responses.forEach((code, value) -> {

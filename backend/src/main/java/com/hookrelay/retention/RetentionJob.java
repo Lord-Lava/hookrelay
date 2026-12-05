@@ -141,6 +141,11 @@ public class RetentionJob {
         RetentionRule.ORGANIZATION_AUDIT,
         batch,
         size -> store.purgeOrganizationAuditEvents(properties.organizationAuditAge(), size));
+    rule(
+        tally,
+        RetentionRule.CLOSED_INVITATIONS,
+        batch,
+        size -> store.purgeClosedInvitations(RetentionStore.CLOSED_INVITATION_AGE, size));
     sampleBlocked(tally, eventRetention, auditAge, batch);
 
     Duration duration = Duration.ofNanos(System.nanoTime() - started);

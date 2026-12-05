@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -418,6 +419,55 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(nodes)
         .filteredOn(n -> n.path("Node Type").asString().equals("Seq Scan"))
         .noneMatch(n -> n.path("Relation Name").asString().equals("organization_audit_events"));
+    assertNoWholeTableWork(nodes);
+  }
+
+  @ParameterizedTest(name = "plan_cache_mode={0}")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void givenOrganizationInvitations_whenExplainClosedInvitationPurge_thenClosedIndexInOrder(
+      String planCacheMode) throws SQLException, IOException {
+    // Given: 20,000 invitations (rule R9, step A.4): half created 60 days ago (accepted, revoked or
+    // expired long since), half created 3 days ago (accepted, revoked or pending)
+    UUID user = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO users(id,subject,email,email_normalized,email_verified)"
+            + " VALUES (?,?,'plan@example.com','plan@example.com',true)",
+        user,
+        user.toString());
+    jdbc.update(
+        """
+        INSERT INTO organization_invitations(id,organization_id,email_normalized,role,token_hash,
+          created_by_user_id,created_at,expires_at,accepted_at,accepted_by_user_id,revoked_at,
+          revoked_by_user_id)
+        SELECT gen_random_uuid(), ?, 'p' || g || '@example.com', 'viewer',
+          md5(g::text) || md5((-g)::text), ?, t.created, t.created + interval '7 days',
+          CASE WHEN g % 4 = 0 THEN t.created + interval '1 day' END,
+          CASE WHEN g % 4 = 0 THEN ?::uuid END,
+          CASE WHEN g % 4 = 1 THEN t.created + interval '1 day' END,
+          CASE WHEN g % 4 = 1 THEN ?::uuid END
+        FROM generate_series(1, 20000) g
+        CROSS JOIN LATERAL (
+          SELECT clock_timestamp() - CASE WHEN g % 8 < 4 THEN interval '60 days'
+            ELSE interval '3 days' END + g * interval '10 milliseconds' AS created) t
+        """,
+        organizationId, user, user, user);
+    jdbc.execute("ANALYZE organization_invitations");
+
+    // When: rule R9 with its 30-day age and a batch of 500
+    JsonNode explain =
+        explain(
+            "closed-invitations-" + planCacheMode,
+            planCacheMode,
+            RetentionStore.closedInvitationPurgeStatement(),
+            "bigint, integer",
+            "2592000, 500");
+
+    // Then: the selection walks idx_invitations_closed and stops at its limit
+    List<JsonNode> nodes = nodes(explain);
+    assertThat(nodes).anyMatch(n -> isIndexScan(n, "idx_invitations_closed"));
+    assertThat(nodes)
+        .filteredOn(n -> n.path("Node Type").asString().equals("Seq Scan"))
+        .noneMatch(n -> n.path("Relation Name").asString().equals("organization_invitations"));
     assertNoWholeTableWork(nodes);
   }
 

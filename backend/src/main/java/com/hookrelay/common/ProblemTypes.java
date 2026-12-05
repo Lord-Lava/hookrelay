@@ -32,5 +32,26 @@ public final class ProblemTypes {
   public static final URI ORGANIZATION_LIMIT_REACHED =
       URI.create("urn:hookrelay:problem:organization-limit-reached");
 
+  /**
+   * 404 for an invitation token that is unknown, expired, revoked, used by someone else or of a
+   * deactivated organization: one answer for every invalid state (step A.4).
+   */
+  public static final URI INVITATION_INVALID =
+      URI.create("urn:hookrelay:problem:invitation-invalid");
+
+  /** 403 when the accepting user's verified email differs from the invited one (step A.4). */
+  public static final URI INVITATION_EMAIL_MISMATCH =
+      URI.create("urn:hookrelay:problem:invitation-email-mismatch");
+
+  /** 409 when the invitee is already a member of the organization (step A.4). */
+  public static final URI ALREADY_MEMBER = URI.create("urn:hookrelay:problem:already-member");
+
+  /**
+   * 409 when a user whose verified address is the invited one is being deleted (step A.4; the
+   * account's deletion is step A.7).
+   */
+  public static final URI INVITATION_ADDRESS_UNAVAILABLE =
+      URI.create("urn:hookrelay:problem:invitation-address-unavailable");
+
   private ProblemTypes() {}
 }

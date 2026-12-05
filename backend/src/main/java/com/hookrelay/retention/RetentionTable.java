@@ -17,7 +17,8 @@ public enum RetentionTable {
   ENDPOINTS("endpoints"),
   ENDPOINT_AUDIT_EVENTS("endpoint_audit_events"),
   FANOUT_REJECTIONS("fanout_rejections"),
-  ORGANIZATION_AUDIT_EVENTS("organization_audit_events");
+  ORGANIZATION_AUDIT_EVENTS("organization_audit_events"),
+  ORGANIZATION_INVITATIONS("organization_invitations");
 
   private final String tableName;
 

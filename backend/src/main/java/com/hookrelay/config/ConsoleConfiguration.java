@@ -13,10 +13,13 @@ import com.hookrelay.organization.api.ConsolePermissionCoverageValidator;
 import com.hookrelay.organization.api.ConsolePermissionInterceptor;
 import com.hookrelay.organization.application.ConsoleAccessService;
 import com.hookrelay.organization.application.ConsoleMembershipQueryAdapter;
+import com.hookrelay.organization.application.InvitationService;
+import com.hookrelay.organization.application.InvitationTokens;
 import com.hookrelay.organization.application.MembershipService;
 import com.hookrelay.organization.application.OrganizationAuditService;
 import com.hookrelay.organization.application.OrganizationMutationGuard;
 import com.hookrelay.organization.application.OrganizationService;
+import com.hookrelay.organization.repository.InvitationRepository;
 import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationAuditRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
@@ -43,7 +46,8 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
  * Console controllers are found by component scanning and carry the same condition; steps A.3 to
  * A.8 add their beans to the import list. Step A.3 adds the organization, membership and audit
  * beans, the permission interceptor and {@link ConsolePermissionCoverageValidator}, which fails
- * start-up for a console handler without {@code @ConsolePermission} (default deny).
+ * start-up for a console handler without {@code @ConsolePermission} (default deny). Step A.4 adds
+ * the invitation beans.
  *
  * <p>{@code consoleSecurityFilterChain} (order 1) takes {@code /v1/console} and everything under it
  * (Spring Security's path-pattern matcher on the path within the application):
@@ -86,6 +90,9 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
   OrganizationMutationGuard.class,
   OrganizationService.class,
   MembershipService.class,
+  InvitationRepository.class,
+  InvitationTokens.class,
+  InvitationService.class,
   ConsoleMembershipQueryAdapter.class,
   ConsolePermissionInterceptor.class,
   ConsolePermissionCoverageValidator.class

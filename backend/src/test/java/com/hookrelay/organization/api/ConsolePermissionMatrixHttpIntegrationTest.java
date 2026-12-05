@@ -3,11 +3,13 @@ package com.hookrelay.organization.api;
 import static com.hookrelay.testsupport.console.ConsoleFixtures.members;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.testsupport.ContractRequests;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
 import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
 import com.hookrelay.testsupport.console.ConsoleFixtures;
 import com.hookrelay.testsupport.console.ConsoleFixtures.ConsoleUser;
+import com.hookrelay.testsupport.console.ConsoleFixtures.StoredInvitation;
 import com.hookrelay.testsupport.console.ConsoleHttp;
 import com.hookrelay.testsupport.oidc.TestOidcProvider;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -40,14 +42,15 @@ import tools.jackson.databind.ObjectMapper;
  * by role, and calls each with a real token of a member of that role: the status must match, and a
  * successful mutation must have written exactly one audit row (none for a no-op). Member routes
  * appear twice, with another member and with the caller as the target, so "developer removes self
- * is 204" and "developer removes another is 403" are both rows. Steps A.4 to A.7 extend {@link
- * #matrix()} with their routes; {@link
+ * is 204" and "developer removes another is 403" are both rows. Step A.4 adds {@link
+ * #invitationMatrix()}: the invitation routes, with the rank rule on the invited role and on the
+ * role of the invitation revoked. Steps A.5 to A.7 extend the matrix with their routes; {@link
  * #givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow} fails when a
  * documented console operation has no row.
  *
  * <p>The cross-tenant test calls every organization route with another organization's ID (and its
- * member's ID) and requires 404 with no row changed anywhere: a guessed ID is never authorization,
- * and never an existence oracle.
+ * member's or invitation's ID) and requires 404 with no row changed anywhere: a guessed ID is never
+ * authorization, and never an existence oracle.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
@@ -178,6 +181,106 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     return cases.stream();
   }
 
+  /**
+   * One row of Section 6.3 for an invitation route (step A.4).
+   *
+   * @param label what the row exercises
+   * @param method the HTTP method
+   * @param template the documented path template
+   * @param invitationRole the role of the open invitation a revocation acts on; null otherwise
+   * @param body the JSON body, or null; an acceptance sends the token of an invitation of another
+   *     organization to the caller's address
+   * @param statuses the expected status for owner, admin, developer and viewer
+   * @param audited the audit rows a successful call writes, per role
+   */
+  record InvitationRoute(
+      String label,
+      String method,
+      String template,
+      String invitationRole,
+      String body,
+      List<Integer> statuses,
+      List<Integer> audited) {
+
+    String name() {
+      return method + " " + template + " (" + label + ")";
+    }
+  }
+
+  /**
+   * Section 6.3 restated for the invitation routes of step A.4: {@code INVITATION_MANAGE} (owner,
+   * admin) with the rank rule on the invited role and on the revoked invitation's role (an admin
+   * grants and revokes developer and viewer only), and acceptance for every signed-in user.
+   */
+  static List<InvitationRoute> invitationMatrix() {
+    String invitations = "/v1/console/organizations/{organizationId}/invitations";
+    return List.of(
+        new InvitationRoute(
+            "invite a viewer",
+            "POST",
+            invitations,
+            null,
+            "{\"email\": \"new@example.com\", \"role\": \"viewer\"}",
+            List.of(201, 201, 403, 403),
+            List.of(1, 1, 0, 0)),
+        new InvitationRoute(
+            "invite an admin",
+            "POST",
+            invitations,
+            null,
+            "{\"email\": \"new@example.com\", \"role\": \"admin\"}",
+            List.of(201, 403, 403, 403),
+            List.of(1, 0, 0, 0)),
+        new InvitationRoute(
+            "list",
+            "GET",
+            invitations,
+            null,
+            null,
+            List.of(200, 200, 403, 403),
+            List.of(0, 0, 0, 0)),
+        new InvitationRoute(
+            "revoke a developer invitation",
+            "DELETE",
+            invitations + "/{invitationId}",
+            "developer",
+            null,
+            List.of(204, 204, 403, 403),
+            List.of(1, 1, 0, 0)),
+        new InvitationRoute(
+            "revoke an owner invitation",
+            "DELETE",
+            invitations + "/{invitationId}",
+            "owner",
+            null,
+            List.of(204, 403, 403, 403),
+            List.of(1, 0, 0, 0)),
+        new InvitationRoute(
+            "accept",
+            "POST",
+            "/v1/console/invitations/accept",
+            null,
+            null,
+            all(200),
+            List.of(2, 2, 2, 2)));
+  }
+
+  static Stream<Arguments> invitationRoutesByRole() {
+    List<Arguments> cases = new ArrayList<>();
+    for (InvitationRoute route : invitationMatrix()) {
+      for (int index = 0; index < ROLES.size(); index++) {
+        cases.add(
+            Arguments.of(
+                route.name(),
+                ROLES.get(index),
+                route,
+                route.statuses().get(index),
+                route.audited().get(index)));
+      }
+    }
+    return cases.stream();
+  }
+
   // ==================== ROLE MATRIX ====================
 
   @ParameterizedTest(name = "{0} as {1} -> {3}")
@@ -217,6 +320,55 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
         .isEqualTo(audited);
   }
 
+  @ParameterizedTest(name = "{0} as {1} -> {3}")
+  @MethodSource("invitationRoutesByRole")
+  void givenInvitationRoutes_whenCalledByEveryRole_thenMatrixHolds(
+      String name, String role, InvitationRoute route, int expected, int audited) throws Exception {
+    // Given: the caller with the role under test in an organization with another owner, an open
+    // invitation of the route's role there, and an invitation of another organization to the
+    // caller's address
+    ConsoleUser caller = fixtures.user("caller");
+    ConsoleUser secondOwner = fixtures.user("owner");
+    UUID organization =
+        fixtures.organization("Matrix", members(secondOwner, "owner", caller, role));
+    StoredInvitation open =
+        fixtures.invitation(
+            organization,
+            "invited@example.com",
+            route.invitationRole() == null ? "viewer" : route.invitationRole(),
+            secondOwner.id());
+    ConsoleUser inviter = fixtures.user("inviter");
+    UUID inviting = fixtures.organization("Inviting", members(inviter, "owner"));
+    StoredInvitation forCaller =
+        fixtures.invitation(inviting, caller.email(), "developer", inviter.id());
+    String path =
+        route
+            .template()
+            .replace("{organizationId}", organization.toString())
+            .replace("{invitationId}", open.id().toString());
+    String body =
+        route.template().endsWith("/accept")
+            ? "{\"token\": \"" + forCaller.token() + "\"}"
+            : route.body();
+    int auditBefore = auditCount();
+
+    // When
+    HttpResponse<String> response = http.send(route.method(), path, fixtures.token(caller), body);
+
+    // Then: the documented status, and the audit rows of a successful change
+    assertThat(response.statusCode())
+        .as("%s as %s: %s", name, role, response.body())
+        .isEqualTo(expected);
+    OpenApiContract.expect(response, expected);
+    if (expected == 403) {
+      assertThat(mapper.readTree(response.body()).path("type").asString())
+          .isEqualTo("urn:hookrelay:problem:insufficient-role");
+    }
+    assertThat(auditCount() - auditBefore)
+        .as("audit rows of %s as %s", name, role)
+        .isEqualTo(audited);
+  }
+
   @Test
   void givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow() {
     // Given
@@ -228,10 +380,14 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     // When
     Set<String> covered = new TreeSet<>();
     matrix().forEach(route -> covered.add(route.method() + " " + route.template()));
+    invitationMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
 
-    // Then: 11 rows x 4 roles = 44 cases cover the 9 documented console operations
+    // Then: 11 rows x 4 roles = 44 cases and 6 invitation rows x 4 roles = 24 cases cover the 13
+    // documented console operations
     assertThat(covered).isEqualTo(documented);
+    assertThat(documented).hasSize(13);
     assertThat(routesByRole().count()).isEqualTo(44);
+    assertThat(invitationRoutesByRole().count()).isEqualTo(24);
   }
 
   // ==================== CROSS-TENANT ====================
@@ -253,31 +409,45 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     UUID foreign =
         fixtures.organization("Foreign", members(foreignOwner, "owner", foreignViewer, "viewer"));
     fixtures.project(foreign, "foreign project");
+    StoredInvitation foreignInvitation =
+        fixtures.invitation(foreign, "invited@example.com", "viewer", foreignOwner.id());
+    Map<String, Object> foreignInvitationBefore = fixtures.invitationRow(foreignInvitation.id());
     String token = fixtures.token(caller);
     assertThat(http.get("/v1/console/me", token).statusCode()).isEqualTo(200);
     Map<String, Integer> before = fixtures.rowCounts();
-    String body = sampleBody(operation);
+    String body = ContractRequests.body(operation);
 
-    // When: the other organization's ID with its member, and, for member routes, the caller's own
-    // organization with the other organization's member
+    // When: the other organization's ID with its member or invitation, and, for member and
+    // invitation routes, the caller's own organization with the other organization's member or
+    // invitation
     List<HttpResponse<String>> responses = new ArrayList<>();
     responses.add(
         http.send(
-            operation.httpMethod(), path(operation, foreign, foreignViewer.id()), token, body));
-    if (operation.pathParameters().contains("userId")) {
+            operation.httpMethod(),
+            path(operation, foreign, foreignViewer.id(), foreignInvitation.id()),
+            token,
+            body));
+    if (operation.pathParameters().contains("userId")
+        || operation.pathParameters().contains("invitationId")) {
       responses.add(
-          http.send(operation.httpMethod(), path(operation, own, foreignViewer.id()), token, body));
+          http.send(
+              operation.httpMethod(),
+              path(operation, own, foreignViewer.id(), foreignInvitation.id()),
+              token,
+              body));
     }
 
     // Then: 404 with a fixed detail, never 403, never data; not a row changed anywhere
     for (HttpResponse<String> response : responses) {
       OpenApiContract.expect(response, 404);
       assertThat(mapper.readTree(response.body()).path("detail").asString())
-          .isIn("Organization not found", "Member not found");
-      assertThat(response.body()).doesNotContain("Foreign", foreignViewer.email());
+          .isIn("Organization not found", "Member not found", "Invitation not found");
+      assertThat(response.body())
+          .doesNotContain("Foreign", foreignViewer.email(), "invited@example.com");
     }
     assertThat(fixtures.rowCounts()).isEqualTo(before);
     assertThat(fixtures.role(foreign, foreignViewer.id())).isEqualTo("viewer");
+    assertThat(fixtures.invitationRow(foreignInvitation.id())).isEqualTo(foreignInvitationBefore);
   }
 
   // ==================== HELPERS ====================
@@ -290,17 +460,13 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     return jdbc.queryForObject("SELECT count(*) FROM organization_audit_events", Integer.class);
   }
 
-  private static String path(Operation operation, UUID organization, UUID user) {
-    return operation.path(
-        name -> name.equals("organizationId") ? organization.toString() : user.toString());
-  }
-
-  private static String sampleBody(Operation operation) {
-    if (!operation.hasRequestBody()) {
-      return null;
-    }
-    return operation.pathTemplate().endsWith("{userId}")
-        ? "{\"role\": \"viewer\"}"
-        : "{\"name\": \"Renamed\"}";
+  private static String path(Operation operation, UUID organization, UUID user, UUID invitation) {
+    return operation.path(name ->
+        switch (name) {
+          case "organizationId" -> organization.toString();
+          case "userId" -> user.toString();
+          case "invitationId" -> invitation.toString();
+          default -> throw new IllegalArgumentException("Unexpected path variable " + name);
+        });
   }
 }

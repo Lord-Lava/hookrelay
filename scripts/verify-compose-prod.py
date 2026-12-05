@@ -204,6 +204,9 @@ OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY
 CONSOLE_PATH_REGEXP = '^/v1(;[^/]*)?/console(;[^/]*)?(/|$)'
 CONSOLE_ISSUER = re.compile(r'^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?/realms/hookrelay$')
 CONSOLE_JWKS_URI = 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs'
+# The dashboard origin of the invitation accept links (step A.4 of docs/AUTH_PLAN.md, rule CFG-15):
+# https:// and a host name only. docs/FRONTEND_PLAN.md F.3 adds the comparison with the frontend.
+CONSOLE_DASHBOARD_BASE_URL = re.compile(r'^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$')
 CONSOLE_EDGE_PATHS = ('/v1/console/me', '/v1;x/console/me', '/v1/console;x/me', '/v1/%63onsole/me')
 CONSOLE_CHALLENGE = 'Bearer realm="hookrelay-console"'
 # One-shot jobs of a master-key rotation (remediation step R8.4); false unless the runbook says so.
@@ -409,6 +412,9 @@ def check_backend(config):
     if environment.get('HOOKRELAY_OIDC_JWKS_URI') != CONSOLE_JWKS_URI:
         problem(f'backend HOOKRELAY_OIDC_JWKS_URI is {environment.get("HOOKRELAY_OIDC_JWKS_URI")!r}, '
                 f'expected {CONSOLE_JWKS_URI}')
+    if not CONSOLE_DASHBOARD_BASE_URL.match(environment.get('HOOKRELAY_DASHBOARD_BASE_URL') or ''):
+        problem(f'backend HOOKRELAY_DASHBOARD_BASE_URL is {environment.get("HOOKRELAY_DASHBOARD_BASE_URL")!r}, '
+                'expected https://<dashboard host>')
     for variable in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', 'JAVA_OPTS'):
         if 'trustStore' in (environment.get(variable) or ''):
             problem(f'backend {variable} overrides the JDK trust store')

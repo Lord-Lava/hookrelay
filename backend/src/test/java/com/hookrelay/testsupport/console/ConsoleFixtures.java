@@ -1,6 +1,13 @@
 package com.hookrelay.testsupport.console;
 
 import com.hookrelay.testsupport.oidc.TestOidcProvider;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,14 +17,33 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * Synthetic console data for the organization tests (step A.3 of {@code docs/AUTH_PLAN.md}): users
- * as provisioning would store them, organizations with members, and tokens of those users from
- * {@link TestOidcProvider}. Rows are written with plain SQL, so the fixture depends on no
- * production class; roles are the lower-case database values.
+ * as provisioning would store them, organizations with members, invitations (step A.4), and tokens
+ * of those users from {@link TestOidcProvider}. Rows are written with plain SQL, so the fixture
+ * depends on no production class; roles are the lower-case database values. Invitation tokens and
+ * their hashes are made here independently of the production code: {@code hri_} and the unpadded
+ * base64url of 32 random bytes, stored as the lowercase hex SHA-256 of the whole token.
  */
 public final class ConsoleFixtures {
 
   /** Every fixture user's display name, in the row and in its tokens. */
   public static final String DISPLAY_NAME = "Dev Example";
+
+  /**
+   * Step A.7's move to {@code DELETION_PENDING}; parameters: {@code deletion_email_confirmed}, the
+   * user ID. Public for a test's own transaction.
+   */
+  public static final String DELETION_PENDING_UPDATE =
+      "UPDATE users SET status = 'DELETION_PENDING', deletion_requested_at = now(),"
+          + " deletion_email_confirmed = ? WHERE id = ?";
+
+  /** Step A.7's finalization: {@code DELETED}, address and claims cleared; parameter: user ID. */
+  public static final String DELETED_UPDATE =
+      "UPDATE users SET status = 'DELETED', deletion_requested_at = coalesce(deletion_requested_at,"
+          + " now()), deleted_at = now(), email = NULL, email_normalized = NULL, email_verified ="
+          + " FALSE, email_claims_iat = NULL, email_claims_conflicted = FALSE,"
+          + " deletion_email_confirmed = FALSE, display_name = NULL WHERE id = ?";
+
+  private static final SecureRandom RANDOM = new SecureRandom();
 
   private final JdbcTemplate jdbc;
   private final TestOidcProvider oidc;
@@ -159,6 +185,114 @@ public final class ConsoleFixtures {
           table, jdbc.queryForObject("SELECT count(*) FROM \"" + table + "\"", Integer.class));
     }
     return counts;
+  }
+
+  // ==================== INVITATIONS (STEP A.4) ====================
+
+  /**
+   * An invitation stored with plain SQL, and the token whose hash it holds.
+   *
+   * @param id the invitation ID
+   * @param token the token, {@code hri_} and 43 base64url characters
+   */
+  public record StoredInvitation(UUID id, String token) {}
+
+  /** An open invitation created {@code createdAgo} ago that expires {@code expiresIn} from now. */
+  public StoredInvitation invitation(
+      UUID organization,
+      String email,
+      String role,
+      UUID createdBy,
+      Duration createdAgo,
+      Duration expiresIn) {
+    UUID id = UUID.randomUUID();
+    String token = newToken();
+    jdbc.update(
+        "INSERT INTO organization_invitations (id, organization_id, email_normalized, role,"
+            + " token_hash, created_by_user_id, created_at, expires_at) VALUES (?, ?, lower(?), ?,"
+            + " ?, ?, now() - ? * interval '1 microsecond', now() + ? * interval '1 microsecond')",
+        id,
+        organization,
+        email,
+        role,
+        tokenHash(token),
+        createdBy,
+        createdAgo.toNanos() / 1000,
+        expiresIn.toNanos() / 1000);
+    return new StoredInvitation(id, token);
+  }
+
+  /** A pending invitation created now that expires in seven days. */
+  public StoredInvitation invitation(UUID organization, String email, String role, UUID createdBy) {
+    return invitation(organization, email, role, createdBy, Duration.ZERO, Duration.ofDays(7));
+  }
+
+  /** An invitation created eight days ago that expired yesterday (open: not revoked). */
+  public StoredInvitation expiredInvitation(
+      UUID organization, String email, String role, UUID createdBy) {
+    return invitation(
+        organization, email, role, createdBy, Duration.ofDays(8), Duration.ofDays(-1));
+  }
+
+  /** Revokes an invitation in its own, committed statement. */
+  public void revokeInvitation(UUID invitation, UUID revokedBy) {
+    jdbc.update(
+        "UPDATE organization_invitations SET revoked_at = now(), revoked_by_user_id = ?"
+            + " WHERE id = ?",
+        revokedBy,
+        invitation);
+  }
+
+  /** The invitation row: role, outcome columns and the stored hash. */
+  public Map<String, Object> invitationRow(UUID invitation) {
+    return jdbc.queryForMap(
+        "SELECT id, organization_id, email_normalized, role, token_hash, created_by_user_id,"
+            + " created_at, expires_at, accepted_at, accepted_by_user_id, revoked_at,"
+            + " revoked_by_user_id FROM organization_invitations WHERE id = ?",
+        invitation);
+  }
+
+  /** The organization's open (not accepted, not revoked) invitations, pending or expired. */
+  public int openInvitations(UUID organization) {
+    return jdbc.queryForObject(
+        "SELECT count(*) FROM organization_invitations WHERE organization_id = ?"
+            + " AND accepted_at IS NULL AND revoked_at IS NULL",
+        Integer.class,
+        organization);
+  }
+
+  /** A new token of the documented shape. */
+  public static String newToken() {
+    byte[] secret = new byte[32];
+    RANDOM.nextBytes(secret);
+    return "hri_" + Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+  }
+
+  /** The lowercase hex SHA-256 of a token's UTF-8 bytes, as the table stores it. */
+  public static String tokenHash(String token) {
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException missing) {
+      throw new IllegalStateException(missing);
+    }
+  }
+
+  // ==================== ACCOUNT DELETION STATES (STEP A.7'S, BY SQL) ====================
+
+  /**
+   * Moves {@code user} to {@code DELETION_PENDING} in its own statement, as step A.7's first
+   * transaction leaves it: {@code deletion_email_confirmed} when the address was confirmed live (a
+   * verified address), otherwise not.
+   */
+  public void markDeletionPending(ConsoleUser user, boolean emailConfirmed) {
+    jdbc.update(DELETION_PENDING_UPDATE, emailConfirmed, user.id());
+  }
+
+  /** Finalizes {@code user}'s deletion in its own statement. */
+  public void markDeleted(ConsoleUser user) {
+    jdbc.update(DELETED_UPDATE, user.id());
   }
 
   /** Removes every console row and every tenant row (organizations cascade to projects). */

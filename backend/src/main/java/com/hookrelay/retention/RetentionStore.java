@@ -41,6 +41,12 @@ public class RetentionStore {
   /** Most events one event batch deletes (one transaction), whatever {@code batch-size} is. */
   public static final int MAX_EVENTS_PER_BATCH = 50;
 
+  /**
+   * How long an invitation is kept after it was accepted, revoked or expired (rule R9, step A.4 of
+   * {@code docs/AUTH_PLAN.md}): fixed by the plan, not a setting.
+   */
+  public static final Duration CLOSED_INVITATION_AGE = Duration.ofDays(30);
+
   static final String LOCK_TIMEOUT = "2s";
   static final String STATEMENT_TIMEOUT = "10s";
 
@@ -424,6 +430,28 @@ public class RetentionStore {
       WHERE a.id = ANY (ARRAY(SELECT d.id FROM doomed d))
       """;
 
+  /**
+   * Rule R9 (step A.4 of {@code docs/AUTH_PLAN.md}). An invitation is closed at {@code
+   * coalesce(accepted_at, revoked_at, expires_at)}: when it was accepted or revoked, otherwise when
+   * it expired; a pending invitation's expiry lies ahead, so it is never selected. The expression
+   * is exactly {@code idx_invitations_closed}'s, so the selection walks that index. Nothing
+   * references invitation rows. Placeholders: age in seconds, batch size.
+   */
+  private static final String PURGE_CLOSED_INVITATIONS =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT i.id
+          FROM organization_invitations i
+          WHERE coalesce(i.accepted_at, i.revoked_at, i.expires_at)
+                < statement_timestamp() - (? * interval '1 second')
+          ORDER BY coalesce(i.accepted_at, i.revoked_at, i.expires_at)
+          LIMIT ?
+          FOR UPDATE OF i SKIP LOCKED
+      )
+      DELETE FROM organization_invitations i
+      WHERE i.id = ANY (ARRAY(SELECT d.id FROM doomed d))
+      """;
+
   private final JdbcTemplate jdbc;
   private final TransactionTemplate batchTransaction;
 
@@ -646,6 +674,23 @@ public class RetentionStore {
           RetentionTable.ORGANIZATION_AUDIT_EVENTS,
           jdbc.update(PURGE_ORGANIZATION_AUDITS, seconds(age), batch));
     });
+  }
+
+  /**
+   * Rule R9: deletes at most {@code batch} invitations accepted, revoked or expired more than
+   * {@code age} ago (the job passes {@link #CLOSED_INVITATION_AGE}).
+   */
+  public BatchResult purgeClosedInvitations(Duration age, int batch) {
+    checkBatch(batch);
+    return inBatch(() ->
+        BatchResult.single(
+            RetentionTable.ORGANIZATION_INVITATIONS,
+            jdbc.update(PURGE_CLOSED_INVITATIONS, seconds(age), batch)));
+  }
+
+  /** Rule R9's statement exactly as it is issued (for the plan test). */
+  static String closedInvitationPurgeStatement() {
+    return PURGE_CLOSED_INVITATIONS;
   }
 
   /** Rule R8's statement exactly as it is issued (for the plan test). */

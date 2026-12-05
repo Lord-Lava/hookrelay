@@ -27,6 +27,7 @@ import org.springframework.http.MediaType;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,6 +57,14 @@ import tools.jackson.databind.json.JsonMapper;
  *       is checked: a {@link HttpResponse} must be read as {@code String} or {@code byte[]}.
  * </ul>
  *
+ * <p>One status of an operation may answer with more than one problem type (step A.4 of {@code
+ * docs/AUTH_PLAN.md}): the response references the first component, and the operation's {@value
+ * #PROBLEM_ALTERNATIVES} extension lists the other components for that status. A problem body whose
+ * {@code type} is not the referenced component's is checked, headers and content alike, against the
+ * listed component whose example has its {@code type}; with none, the referenced component's check
+ * fails as before. Such an assertion also records {@code "<method> <pathTemplate> <status>
+ * <component>"}.
+ *
  * <p>A request-target that is not canonical as admission defines it ({@code AdmissionPath}: an
  * empty, {@code .} or {@code ..} segment, also percent-encoded, a malformed escape, or an encoded
  * separator or control character) matches no operation, whatever the templates would accept; a
@@ -75,6 +84,12 @@ public final class OpenApiContract {
 
   /** Root extension holding the responses to requests that match no operation. */
   public static final String UNMATCHED = "x-unmatched-requests";
+
+  /**
+   * Operation extension: status to the names of the other response components (problem types) the
+   * status may answer with, besides the one the response references.
+   */
+  public static final String PROBLEM_ALTERNATIVES = "x-problem-alternatives";
 
   /**
    * Response headers whose presence is part of the contract: when the application sends one, the
@@ -433,8 +448,74 @@ public final class OpenApiContract {
           "%s answered %s, which docs/openapi.yaml does not document for %s (documented: %s)",
           observed.request(), status, operation, responses.keySet());
     }
-    checkResponse(observed, resolve(map(responses.get(key))), operation.toString());
+    Map<?, ?> documented = resolve(map(responses.get(key)));
+    Optional<String> alternative = alternative(observed, operation, key, documented);
+    if (alternative.isPresent()) {
+      checkResponse(
+          observed,
+          responseComponent(alternative.get()),
+          operation + " (" + PROBLEM_ALTERNATIVES + " " + alternative.get() + ")");
+      ContractEvidence.record(operation.key(key) + " " + alternative.get());
+    } else {
+      checkResponse(observed, documented, operation.toString());
+    }
     ContractEvidence.record(operation.key(key));
+  }
+
+  /**
+   * The component names an operation's {@value #PROBLEM_ALTERNATIVES} lists for {@code status}, or
+   * an empty list.
+   */
+  public static List<String> problemAlternatives(Operation operation, String status) {
+    if (!(operation.definition().get(PROBLEM_ALTERNATIVES) instanceof Map<?, ?> alternatives)) {
+      return List.of();
+    }
+    if (!(alternatives.get(status) instanceof List<?> names)) {
+      return List.of();
+    }
+    return names.stream().map(Object::toString).toList();
+  }
+
+  /**
+   * The listed alternative whose example has the problem body's {@code type}, when that is not the
+   * referenced response's own example type.
+   */
+  private static Optional<String> alternative(
+      Observed observed, Operation operation, String status, Map<?, ?> documented) {
+    List<String> names = problemAlternatives(operation, status);
+    if (names.isEmpty() || observed.body() == null || observed.body().isBlank()) {
+      return Optional.empty();
+    }
+    JsonNode body;
+    try {
+      body = MAPPER.readTree(observed.body());
+    } catch (JacksonException notJson) {
+      return Optional.empty();
+    }
+    String type = body.path("type").asString();
+    if (type.equals(exampleType(documented))) {
+      return Optional.empty();
+    }
+    return names.stream()
+        .filter(name -> type.equals(exampleType(responseComponent(name))))
+        .findFirst();
+  }
+
+  /** The {@code type} of a response's problem example, or null when it has none. */
+  private static Object exampleType(Map<?, ?> response) {
+    if (response.get("content") instanceof Map<?, ?> content
+        && content.get(PROBLEM_JSON) instanceof Map<?, ?> media
+        && media.get("example") instanceof Map<?, ?> example) {
+      return example.get("type");
+    }
+    return null;
+  }
+
+  /** The response component {@code components.responses.<name>}. */
+  private static Map<?, ?> responseComponent(String name) {
+    Object component = map(map(document().get("components")).get("responses")).get(name);
+    assertThat(component).as("components.responses.%s", name).isInstanceOf(Map.class);
+    return map(component);
   }
 
   private static void checkUnmatched(Observed observed, int status) {

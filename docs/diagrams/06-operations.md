@@ -260,7 +260,8 @@ flowchart TD
     r5 --> r6["R6 replay_audit: older than 90 d"]
     r6 --> r7["R7 fanout_rejections: older than 30 d"]
     r7 --> r8["R8 organization_audit: older than 400 d, each batch<br/>with SET LOCAL hookrelay.audit_purge = 'on' (step A.3)"]
-    r8 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
+    r8 --> r9["R9 closed_invitations: invitations accepted, revoked or expired<br/>more than 30 d ago, through idx_invitations_closed (step A.4)"]
+    r9 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
 ```
 
 Deleting an event frees its `Idempotency-Key`, so the key is honoured for at least 30 days after

@@ -299,6 +299,65 @@ class ProductionConfigurationGuardTest {
     verify(log, never()).warn(any());
   }
 
+  // ==================== DASHBOARD URL TESTS (CFG-AUTH-DASHBOARD-URL, step A.4)
+  // ====================
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://app.example.com",
+        "http://localhost:3001",
+        "<removed>",
+        "",
+        "${HOOKRELAY_DASHBOARD_BASE_URL}",
+        "ftp://app.example.com",
+        "https:///invitations",
+        "app.example.com"
+      })
+  void
+      givenConsoleEnabledWithHttpDashboardBaseUrl_whenPostProcessEnvironment_thenFailsWithCfgAuthDashboardUrl(
+          String dashboardBaseUrl) {
+    // Given: the invitation links' base is missing, plain http, not https or without a host
+    consoleEnabled(properties);
+    if ("<removed>".equals(dashboardBaseUrl)) {
+      properties.remove("hookrelay.console.dashboard-base-url");
+    } else {
+      properties.put("hookrelay.console.dashboard-base-url", dashboardBaseUrl);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-15 hookrelay.console.dashboard-base-url must be an https:// URI when the"
+                + " console is enabled")
+        .message()
+        .doesNotContain("app.example.com");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"https://app.example.com", "https://app.example.com/dashboard/"})
+  void givenConsoleEnabledWithHttpsDashboardBaseUrl_whenPostProcessEnvironment_thenPasses(
+      String dashboardBaseUrl) {
+    // Given
+    consoleEnabled(properties);
+    properties.put("hookrelay.console.dashboard-base-url", dashboardBaseUrl);
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
+  @Test
+  void givenConsoleDisabledWithLocalDashboardBaseUrl_whenPostProcessEnvironment_thenPasses() {
+    // Given: no invitation link is made while the console is off
+    properties.put("hookrelay.console.enabled", "false");
+    properties.put("hookrelay.console.dashboard-base-url", "http://localhost:3001");
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
   // ==================== MESSAGE CONTENT TESTS ====================
 
   @Test
@@ -319,13 +378,14 @@ class ProductionConfigurationGuardTest {
     properties.put("logging.structured.format.console", "");
     properties.put("hookrelay.console.enabled", "true");
     properties.put("hookrelay.console.oidc.issuer", "http://" + FAKE_PASSWORD + ".example");
+    properties.put("hookrelay.console.dashboard-base-url", "http://" + FAKE_PASSWORD + ".example");
 
     // When / Then
     assertThatThrownBy(() -> run("prod", "local"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContainingAll(
             "CFG-01", "CFG-02", "CFG-03", "CFG-04", "CFG-05", "CFG-06", "CFG-07", "CFG-08",
-            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14")
+            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14", "CFG-15")
         .message()
         .doesNotContain(FAKE_PASSWORD)
         .doesNotContain("guest")
@@ -445,9 +505,13 @@ class ProductionConfigurationGuardTest {
     return map;
   }
 
-  /** The complete configuration with the console enabled and a valid OIDC configuration. */
+  /**
+   * The complete configuration with the console enabled, a valid OIDC configuration and an https
+   * dashboard base URL.
+   */
   private static Map<String, Object> consoleEnabled(Map<String, Object> map) {
     map.put("hookrelay.console.enabled", "true");
+    map.put("hookrelay.console.dashboard-base-url", "https://app.example.com");
     map.put("hookrelay.console.oidc.issuer", "https://auth.example.com/realms/hookrelay");
     map.put(
         "hookrelay.console.oidc.jwks-uri",

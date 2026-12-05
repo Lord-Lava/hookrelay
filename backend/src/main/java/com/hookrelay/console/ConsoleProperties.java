@@ -19,20 +19,113 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param oidc how bearer tokens of the identity provider are validated; never null (defaults)
  * @param organizations organization limits (step A.3); never null (defaults)
  * @param memberships membership limits (step A.3); never null (defaults)
+ * @param invitations invitation lifetime and limit (step A.4); never null (defaults)
+ * @param dashboardBaseUrl the dashboard's origin, optionally with a path, that invitation links
+ *     point to (step A.4; default {@value #DEFAULT_DASHBOARD_BASE_URL}, the local dashboard port);
+ *     an absolute {@code http} or {@code https} URI without user information, query or fragment,
+ *     stored without a trailing slash. Production requires {@code https} when the console is
+ *     enabled (CFG-15)
  */
 @ConfigurationProperties(prefix = "hookrelay.console", ignoreUnknownFields = false)
 public record ConsoleProperties(
-    boolean enabled, Oidc oidc, Organizations organizations, Memberships memberships) {
+    boolean enabled,
+    Oidc oidc,
+    Organizations organizations,
+    Memberships memberships,
+    Invitations invitations,
+    String dashboardBaseUrl) {
+
+  /** The local dashboard's origin (Grafana holds 127.0.0.1:3000 locally). */
+  public static final String DEFAULT_DASHBOARD_BASE_URL = "http://localhost:3001";
 
   private static final String PREFIX = "hookrelay.console.oidc.";
+
+  private static final String DASHBOARD_BASE_URL_RULE =
+      "hookrelay.console.dashboard-base-url must be an absolute http:// or https:// URI without"
+          + " user information, query or fragment";
 
   public ConsoleProperties {
     oidc = oidc == null ? Oidc.defaults() : oidc;
     organizations = organizations == null ? Organizations.defaults() : organizations;
     memberships = memberships == null ? Memberships.defaults() : memberships;
+    invitations = invitations == null ? Invitations.defaults() : invitations;
+    dashboardBaseUrl =
+        dashboardBaseUrl == null || dashboardBaseUrl.isBlank()
+            ? DEFAULT_DASHBOARD_BASE_URL
+            : dashboardBaseUrl(dashboardBaseUrl.trim());
     if (enabled && (oidc.issuer() == null || oidc.jwksUri() == null)) {
       throw new IllegalArgumentException(
           PREFIX + "issuer and " + PREFIX + "jwks-uri must be set when hookrelay.console.enabled");
+    }
+  }
+
+  /**
+   * The validated base URL without trailing slashes.
+   *
+   * @throws IllegalArgumentException naming the property, never the value
+   */
+  private static String dashboardBaseUrl(String value) {
+    URI uri;
+    try {
+      uri = new URI(value);
+    } catch (URISyntaxException invalid) {
+      throw new IllegalArgumentException(DASHBOARD_BASE_URL_RULE, invalid);
+    }
+    String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+    if (!(scheme.equals("https") || scheme.equals("http"))
+        || uri.getHost() == null
+        || uri.getRawUserInfo() != null
+        || uri.getRawQuery() != null
+        || uri.getRawFragment() != null) {
+      throw new IllegalArgumentException(DASHBOARD_BASE_URL_RULE);
+    }
+    String trimmed = value;
+    while (trimmed.endsWith("/")) {
+      trimmed = trimmed.substring(0, trimmed.length() - 1);
+    }
+    return trimmed;
+  }
+
+  /**
+   * Invitation settings ({@code hookrelay.console.invitations.*}, step A.4 of {@code
+   * docs/AUTH_PLAN.md}, Section 8; values approved 2026-12-05).
+   *
+   * @param ttl how long an invitation can be accepted after its creation (default 7 days), 1 h to
+   *     30 days; measured by the database clock
+   * @param maxPendingPerOrganization how many pending (open and unexpired) invitations one
+   *     organization may hold (default 50), 1 to 1,000; one more is a 409 "Too many pending
+   *     invitations"
+   */
+  public record Invitations(Duration ttl, Integer maxPendingPerOrganization) {
+
+    /** Shortest {@code ttl}. */
+    public static final Duration MIN_TTL = Duration.ofHours(1);
+
+    /** Longest {@code ttl}. */
+    public static final Duration MAX_TTL = Duration.ofDays(30);
+
+    /** Largest {@code max-pending-per-organization}. */
+    public static final int MAX_PENDING_PER_ORGANIZATION = 1000;
+
+    public Invitations {
+      ttl = ttl == null ? Duration.ofDays(7) : ttl;
+      maxPendingPerOrganization =
+          maxPendingPerOrganization == null ? 50 : maxPendingPerOrganization;
+      if (ttl.compareTo(MIN_TTL) < 0 || ttl.compareTo(MAX_TTL) > 0) {
+        throw new IllegalArgumentException(
+            "hookrelay.console.invitations.ttl must be between 1h and 30d");
+      }
+      if (maxPendingPerOrganization < 1
+          || maxPendingPerOrganization > MAX_PENDING_PER_ORGANIZATION) {
+        throw new IllegalArgumentException(
+            "hookrelay.console.invitations.max-pending-per-organization must be from 1 to "
+                + MAX_PENDING_PER_ORGANIZATION);
+      }
+    }
+
+    /** The default lifetime and limit. */
+    public static Invitations defaults() {
+      return new Invitations(null, null);
     }
   }
 

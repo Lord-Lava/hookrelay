@@ -446,8 +446,8 @@ Rule labels in the `prod` column are symbolic (Section 0, "Configuration-guard r
 | `hookrelay.console.oidc.jwks-min-refetch-interval` | duration | `30s` (PROPOSED) | seconds | — | no | binding: 500 ms to 5 min and strictly less than `jwks-cache-ttl`; `prod` (CFG-AUTH-OIDC): at least 5 s. Nimbus semantics: at most **two** JWKS fetches per interval (one spare for key rotation) | A.2 |
 | `hookrelay.console.oidc.jwks-outage-tolerance` | duration | `1h` (PROPOSED) | minutes | — | no | 1 min to 6 h (always on; Nimbus `outageTolerant(long)` with 0 would enable the wrapper with a zero time-to-live rather than disable it, so 0 is not accepted) | A.2 |
 | `hookrelay.console.organizations.max-owned-per-user` | int | `5` (**APPROVED 2026-12-05**) | count | — | no | 1 to 100 | A.3 |
-| `hookrelay.console.invitations.ttl` | duration | `7d` (PROPOSED) | days | — | no | 1 h to 30 d | A.4 |
-| `hookrelay.console.invitations.max-pending-per-organization` | int | `50` (PROPOSED) | count | — | no | 1 to 1,000 | A.4 |
+| `hookrelay.console.invitations.ttl` | duration | `7d` (**APPROVED 2026-12-05**) | days | — | no | 1 h to 30 d | A.4 |
+| `hookrelay.console.invitations.max-pending-per-organization` | int | `50` (**APPROVED 2026-12-05**) | count | — | no | 1 to 1,000 | A.4 |
 | `hookrelay.console.dashboard-base-url` | URI | `http://localhost:3001` (the local dashboard port; Grafana holds 127.0.0.1:3000 locally) | — | `HOOKRELAY_DASHBOARD_BASE_URL` | no | rule *CFG-AUTH-DASHBOARD-URL*: `https://` when console enabled | A.4 |
 | `hookrelay.console.api-keys.max-active-per-project` | int | `20` (PROPOSED) | count | — | no | 1 to 1,000 | A.5 |
 | `hookrelay.console.projects.max-per-organization` | int | `20` (PROPOSED; replaced by plan limits in B.1) | count | — | no | 1 to 1,000 | A.5 |
@@ -1586,7 +1586,7 @@ Unit: `InvitationTokensTest` — `givenGeneratedToken_whenInspected_thenMatchesF
 
 #### K. Documentation, runbooks and ADR
 The amendment also records rank checking of the existing invitation before replacement/revocation and the locked ACTIVE status check before acceptance.
-ADR-030 amendment paragraph (dated): "Invitations (step A.4): single-use, 256-bit tokens stored as SHA-256, valid for 7 days (PROPOSED), bound to the invited email and accepted only by a user whose Keycloak-verified email is equal; delivered as a URL fragment shown once to the inviter (no email in Phase A); every invalid state answers the same 404; creation serializes on a SHA-256 normalized-address advisory lock and rejects addresses with a verified `DELETION_PENDING` account (cleared again once deletion is finalized)." `docs/identity-operations.md`: revoking all open invitations of an organization by SQL in an incident.
+ADR-030 amendment paragraph (dated): "Invitations (step A.4): single-use, 256-bit tokens stored as SHA-256, valid for 7 days (**APPROVED 2026-12-05**), bound to the invited email and accepted only by a user whose Keycloak-verified email is equal; delivered as a URL fragment shown once to the inviter (no email in Phase A); every invalid state answers the same 404; creation serializes on a SHA-256 normalized-address advisory lock and rejects addresses with a verified `DELETION_PENDING` account (cleared again once deletion is finalized)." `docs/identity-operations.md`: revoking all open invitations of an organization by SQL in an incident.
 
 #### L. Verification commands and PR evidence
 `./gradlew --no-daemon test --tests 'com.hookrelay.organization.*'`, `./gradlew --no-daemon clean check bootJar`, docs lint. Evidence: red run, concurrency test output.
@@ -1603,6 +1603,61 @@ ADR-030 amendment paragraph (dated): "Invitations (step A.4): single-use, 256-bi
 #### N. Risk, rollback and scope
 Risk MEDIUM. Rollback: revert; table stays. Not here: sending email (Q-A03), resending, invitation to the dashboard sign-up page with prefilled email (F.4 may add `login_hint` to the authorization request; no backend change).
 Completion gate: **PASS** when criteria 1 to 5 hold; **FAIL** if any existing test was weakened or removed.
+
+#### O. Implementation record (2026-12-06)
+Facts verified while implementing A.4 against PostgreSQL 18.7 and the resolved Spring Boot 4.1.2
+classes, and where the implementation differs from D to K above. The code and the amendment of
+ADR-030 (with its implementation notes) are authoritative for the details.
+- Approved values: `invitations.ttl` 7 days and `invitations.max-pending-per-organization` 50,
+  **APPROVED 2026-12-05** (maintainer decision, all PROPOSED Phase A defaults); Section 8 and the
+  ADR-030 amendment are updated.
+- Migration: `V29__organization_invitations.sql` (V28 was the newest), E's text with the header
+  sections of ADR-027. Rule number: *CFG-AUTH-DASHBOARD-URL* is **CFG-15** (so step A.7's
+  *CFG-AUTH-KEYCLOAK-ADMIN* takes CFG-16). `deploy/compose.prod.yml` passes
+  `HOOKRELAY_DASHBOARD_BASE_URL=https://${HOOKRELAY_DASHBOARD_HOST}` to the backend (without it a
+  console-enabled backend would stop at CFG-15) and `scripts/verify-compose-prod.py` checks its
+  form statically; F.3 adds the comparison with the frontend's origin.
+- `hookrelay.console.dashboard-base-url` binds as an absolute `http` or `https` URI without user
+  information, query or fragment, stored without trailing slashes, in every profile; CFG-15 adds
+  `https://` with a host when the console is enabled.
+- Address syntax: the plan's RFC 5322 subset is enforced as printable ASCII (3 to 320 characters
+  after trimming, no white space or control characters, exactly one `@` with characters on both
+  sides), lower-cased with `Locale.ROOT`. Non-ASCII addresses are refused (400), because Java's
+  and PostgreSQL's lower-casing are only known to agree on ASCII and the column's CHECK compares
+  with `lower()`.
+- H.3 step 1 also re-reads `email_verified` under the user row lock: an address that is no longer
+  verified answers 403 `email-not-verified` (the interceptor's check, repeated under the lock).
+- H.2: an invitation that is unknown, another organization's or no longer open answers 404
+  `about:blank` "Invitation not found" (`InvitationNotFoundException`), the console's not-found
+  shape; acceptance keeps the typed `invitation-invalid`.
+- Audit details: `INVITATION_CREATED` and `INVITATION_ACCEPTED` carry the role, `INVITATION_REVOKED`
+  the role and, when a new invitation to the address replaced it, the fixed reason `replaced`;
+  `MEMBERSHIP_ADDED` of an acceptance carries the role. The address is never copied.
+- Retention: rule **R9** (`RetentionRule.CLOSED_INVITATIONS`, after R8), with the plan's fixed 30
+  days as a constant rather than a setting; `RetentionPlanIntegrationTest` shows it walks
+  `idx_invitations_closed`.
+- Contract: one status carrying several problem types is documented with the operation extension
+  `x-problem-alternatives` (status to response components), checked by `OpenApiContract` and proven
+  per alternative in `OpenApiContractTest` (`docs/testing.md`).
+- Matrix: the invitation routes are a second table of the matrix test,
+  `givenInvitationRoutes_whenCalledByEveryRole_thenMatrixHolds` (6 rows, 24 cases: invite a
+  viewer, invite an admin, list, revoke a developer and an owner invitation, accept); the cross-tenant
+  test also sends a foreign invitation's ID and checks that it stays unchanged.
+- Beyond J: `InvitationServiceTest` (lock order and every refusal without a write),
+  `InvitationAddressLockTest` (the advisory key against digests computed outside Java, which A.7
+  must reproduce), request validation, paging and cursor binding, the membership limit and an
+  existing member on acceptance, the unverified email on every invitation route, re-invitation after
+  a finalized deletion, the R9 batch and plan tests, CFG-15 tests and `ApiExceptionHandlerTest`
+  rows.
+- `docs/identity-operations.md`: revoking every open invitation of an organization on an owner's
+  request (attributed to that owner, audit rows with actor `OPERATOR` and reason
+  `operator-revocation`), and ending their validity when no owner can be reached
+  (`expires_at = now()`, no user and no audit row). Both were run against a PostgreSQL 18.7
+  database migrated to V29.
+- Diagrams: `docs/diagrams/07-identity-and-console.md` 7.7 to 7.10 (creation, acceptance, the
+  address serialization with a deletion, the invitation lifecycle) and 7.5's new entry arrows;
+  `05-data-model.md` (5.4 row, 5.5 text and entity); the retention flow of `06-operations.md`
+  (R9); `01-system-overview.md`. Rendered with `minlag/mermaid-cli` 12.0.1 (pinned digest).
 
 ---
 
