@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import com.hookrelay.auth.ApiKeyActor;
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.delivery.application.DeliveryNotFoundException;
 import com.hookrelay.delivery.application.DeliveryPolicyProvider;
@@ -351,7 +352,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
                       deliveryStore.replay(
                           tenant.project(),
                           dead,
-                          tenant.apiKey(),
+                          new ApiKeyActor(tenant.apiKey()),
                           "replay-then-delete",
                           "b".repeat(64),
                           "manual-replay",
@@ -422,7 +423,7 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
                 replayService.replay(
                     tenant.project(),
                     dead,
-                    tenant.apiKey(),
+                    new ApiKeyActor(tenant.apiKey()),
                     "delete-then-replay",
                     "manual-replay"));
         Poll.until(
@@ -533,7 +534,11 @@ class EndpointDeletionLockOrderIntegrationTest extends AbstractHookRelayIntegrat
                 if (roles.getAndIncrement() == 0) {
                   ReplayResult result =
                       replayService.replay(
-                          tenant.project(), dead, tenant.apiKey(), key, "manual-replay");
+                          tenant.project(),
+                          dead,
+                          new ApiKeyActor(tenant.apiKey()),
+                          key,
+                          "manual-replay");
                   return result.replayed();
                 }
                 endpointService.deleteEndpoint(endpoint, tenant.project());

@@ -19,9 +19,10 @@ import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Manual replay of a dead-lettered delivery (ADR-020). The project and the acting API key come from
- * the authenticated request, never from the request itself. The {@code Idempotency-Key} header and
- * the optional {@link ReplayRequest} body are validated here, before any database access.
+ * Manual replay of a dead-lettered delivery (ADR-020). The project and the actor (the request's API
+ * key; a console user from step A.6) come from the authenticated tenant context, never from the
+ * request itself. The {@code Idempotency-Key} header and the optional {@link ReplayRequest} body
+ * are validated here, before any database access.
  */
 @RestController
 @RequestMapping("/v1/deliveries")
@@ -54,7 +55,7 @@ public class DeliveryReplayController {
     ProjectIdentity identity = TenantContext.require();
     ReplayResult result =
         replayService.replay(
-            identity.projectId(), deliveryId, identity.apiKeyId(), idempotencyKey, reason);
+            identity.projectId(), deliveryId, identity.actor(), idempotencyKey, reason);
     return ResponseEntity.status(result.replayed() ? HttpStatus.ACCEPTED : HttpStatus.OK)
         .body(ReplayResponse.from(result));
   }

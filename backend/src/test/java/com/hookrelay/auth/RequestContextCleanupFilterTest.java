@@ -120,7 +120,9 @@ class RequestContextCleanupFilterTest {
 
   private static void setEveryContext() {
     ConsoleContext.set(new ConsoleCaller(USER_ID, "subject", true));
-    TenantContext.set(new ProjectIdentity(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()));
+    TenantContext.set(
+        new ProjectIdentity(
+            UUID.randomUUID(), UUID.randomUUID(), new ApiKeyActor(UUID.randomUUID())));
     MDC.put(LogContext.USER_ID, USER_ID.toString());
   }
 

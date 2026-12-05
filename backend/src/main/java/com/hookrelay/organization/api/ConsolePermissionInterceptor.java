@@ -2,6 +2,7 @@ package com.hookrelay.organization.api;
 
 import com.hookrelay.auth.ProjectIdentity;
 import com.hookrelay.auth.TenantContext;
+import com.hookrelay.auth.UserActor;
 import com.hookrelay.auth.console.ConsoleRequestMetrics;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.console.ConsoleCaller;
@@ -35,7 +36,8 @@ import org.springframework.web.servlet.HandlerMapping;
  *       counted as {@code not_found} and {@code forbidden}.
  *   <li>Only after both checks pass is the result stored: {@link ConsoleContext} gets the
  *       organization, project, role and permission the lookup returned, and a project route's
- *       {@link TenantContext} becomes that project, so the existing services run unchanged.
+ *       {@link TenantContext} becomes that project with the caller as its {@link UserActor} (step
+ *       A.5), so the existing services run unchanged and record the user as the actor.
  *   <li>{@code AUTHENTICATED} scope: nothing to check here.
  * </ol>
  *
@@ -114,7 +116,9 @@ public class ConsolePermissionInterceptor implements HandlerInterceptor {
     ConsoleContext.set(
         caller.withAccess(
             granted.organizationId(), granted.projectId(), granted.role(), required.value()));
-    TenantContext.set(new ProjectIdentity(granted.organizationId(), granted.projectId(), null));
+    TenantContext.set(
+        new ProjectIdentity(
+            granted.organizationId(), granted.projectId(), new UserActor(caller.userId())));
   }
 
   /**

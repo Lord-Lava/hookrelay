@@ -511,6 +511,38 @@ class DeliveryReplayHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     assertThat(cycleCount(tenant, dead)).isEqualTo(2);
   }
 
+  // ==================== ACTOR TESTS (STEP A.5 OF docs/AUTH_PLAN.md) ====================
+
+  @Test
+  void givenApiKeyReplay_whenAudited_thenActorApiKeySet() throws Exception {
+    // Given: a machine client's dead-lettered delivery
+    Tenant tenant = seedTenant();
+    UUID dead = deadLettered(tenant);
+
+    // When: the client replays it with its API key
+    HttpResponse<String> response = post(tenant, dead, KEY, null, null);
+
+    // Then: the cycle and the audit row name the key as the actor, and no user (unchanged by the
+    // explicit actor of step A.5)
+    OpenApiContract.expect(response, 202);
+    assertThat(
+            jdbc.queryForMap(
+                "SELECT actor_api_key_id, actor_user_id FROM delivery_cycles"
+                    + " WHERE project_id=? AND delivery_id=? AND cycle_number=1",
+                tenant.project(),
+                dead))
+        .containsEntry("actor_api_key_id", tenant.apiKeyId())
+        .containsEntry("actor_user_id", null);
+    assertThat(
+            jdbc.queryForMap(
+                "SELECT actor_api_key_id, actor_user_id FROM delivery_replay_audit_events"
+                    + " WHERE project_id=? AND delivery_id=?",
+                tenant.project(),
+                dead))
+        .containsEntry("actor_api_key_id", tenant.apiKeyId())
+        .containsEntry("actor_user_id", null);
+  }
+
   // ==================== HELPERS ====================
 
   /** A project with one API key: its id (the actor) and its raw value (the request header). */

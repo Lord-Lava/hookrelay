@@ -340,7 +340,7 @@ class ApiKeyAuthServiceIntegrationTest extends AbstractDeliveryIntegrationTest {
   }
 
   private ProjectIdentity identity(UUID projectId, SeededKey key) {
-    return new ProjectIdentity(organizationId, projectId, key.id());
+    return new ProjectIdentity(organizationId, projectId, new ApiKeyActor(key.id()));
   }
 
   private void setLastUsedSecondsAgo(UUID keyId, int seconds) {

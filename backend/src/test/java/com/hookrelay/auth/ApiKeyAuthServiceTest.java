@@ -74,7 +74,8 @@ class ApiKeyAuthServiceTest {
     Optional<ProjectIdentity> identity = authService.authenticate(RAW_KEY);
 
     // Then: the key's own id travels with the tenant, as the actor of audited operations
-    assertThat(identity).contains(new ProjectIdentity(organizationId, projectId, keyId));
+    assertThat(identity)
+        .contains(new ProjectIdentity(organizationId, projectId, new ApiKeyActor(keyId)));
     verify(jdbcTemplate).update(anyString(), eq(keyId), eq(projectId), eq(SAMPLING_SECONDS));
   }
 
@@ -110,7 +111,8 @@ class ApiKeyAuthServiceTest {
     Optional<ProjectIdentity> identity = authService.authenticate(RAW_KEY);
 
     // Then: zero rows is the normal sampled outcome, not an authentication failure
-    assertThat(identity).contains(new ProjectIdentity(organizationId, projectId, keyId));
+    assertThat(identity)
+        .contains(new ProjectIdentity(organizationId, projectId, new ApiKeyActor(keyId)));
     assertThat(failureCount()).isZero();
   }
 
@@ -126,7 +128,8 @@ class ApiKeyAuthServiceTest {
     Optional<ProjectIdentity> identity = authService.authenticate(RAW_KEY);
 
     // Then
-    assertThat(identity).contains(new ProjectIdentity(organizationId, projectId, keyId));
+    assertThat(identity)
+        .contains(new ProjectIdentity(organizationId, projectId, new ApiKeyActor(keyId)));
     assertThat(failureCount()).isEqualTo(1.0);
   }
 

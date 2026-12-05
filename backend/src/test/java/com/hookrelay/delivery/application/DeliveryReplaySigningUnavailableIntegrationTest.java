@@ -3,6 +3,7 @@ package com.hookrelay.delivery.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.auth.ApiKeyActor;
 import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.delivery.api.ReplayRequest;
 import com.hookrelay.delivery.domain.AttemptOutcome;
@@ -106,7 +107,8 @@ class DeliveryReplaySigningUnavailableIntegrationTest extends AbstractHookRelayI
 
     // When / Then
     assertThatThrownBy(() ->
-            replayService.replay(project, dead, apiKey, "nokey-1", ReplayRequest.DEFAULT_REASON))
+            replayService.replay(
+                project, dead, new ApiKeyActor(apiKey), "nokey-1", ReplayRequest.DEFAULT_REASON))
         .isInstanceOf(SigningUnavailableException.class);
     assertThat(deliveryStore.find(project, dead).orElseThrow().status())
         .isEqualTo(DeliveryStatus.DEAD_LETTERED);

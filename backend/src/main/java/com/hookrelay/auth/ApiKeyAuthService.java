@@ -9,7 +9,6 @@ import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
@@ -17,7 +16,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * Authenticates {@code X-Api-Key} values against {@code api_keys} (ADR-011, ADR-016).
+ * Authenticates {@code X-Api-Key} values against {@code api_keys} (ADR-011, ADR-016). A key has the
+ * form of {@link ApiKeyFormat}; the identity it yields names the key as its {@link ApiKeyActor}.
  *
  * <p>Every request runs the indexed key lookup, which excludes revoked keys, and a constant-time
  * hash comparison. {@code last_used_at} is sampled (remediation step R5.3, audit M-13): it is
@@ -38,9 +38,6 @@ public class ApiKeyAuthService {
 
   /** Counts {@code last_used_at} writes that failed while authentication still succeeded. */
   public static final String LAST_USED_WRITE_FAILURES = "hookrelay.auth.last_used_write_failures";
-
-  private static final Pattern KEY_PATTERN =
-      Pattern.compile("^hr_live_([A-Za-z0-9]{4,16})_([A-Za-z0-9_-]{16,200})$");
 
   /**
    * Rewrites {@code last_used_at} only when the stored value is unset or older than the sampling
@@ -82,12 +79,12 @@ public class ApiKeyAuthService {
   }
 
   public Optional<ProjectIdentity> authenticate(String rawKey) {
-    if (rawKey == null || rawKey.length() > 256) {
+    if (rawKey == null || rawKey.length() > ApiKeyFormat.MAX_LENGTH) {
       log.debug("Auth failed: null or too long key");
       return Optional.empty();
     }
 
-    Matcher matcher = KEY_PATTERN.matcher(rawKey);
+    Matcher matcher = ApiKeyFormat.KEY_PATTERN.matcher(rawKey);
     if (!matcher.matches()) {
       log.debug("Auth failed: key pattern mismatch");
       return Optional.empty();
@@ -113,7 +110,7 @@ public class ApiKeyAuthService {
                       new ProjectIdentity(
                           rs.getObject("organization_id", UUID.class),
                           rs.getObject("project_id", UUID.class),
-                          rs.getObject("id", UUID.class))));
+                          new ApiKeyActor(rs.getObject("id", UUID.class)))));
             },
             prefix);
 

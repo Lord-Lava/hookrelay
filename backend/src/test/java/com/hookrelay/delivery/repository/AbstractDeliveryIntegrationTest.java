@@ -88,7 +88,7 @@ public abstract class AbstractDeliveryIntegrationTest {
     connect(postgres.getJdbcUrl());
     // Schema is generated locally, never derived from external input.
     jdbc.execute("CREATE SCHEMA " + schema);
-    migrate("29");
+    migrate("34");
     tx = new TransactionTemplate(new DataSourceTransactionManager(source));
     deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
     seedIdentity();

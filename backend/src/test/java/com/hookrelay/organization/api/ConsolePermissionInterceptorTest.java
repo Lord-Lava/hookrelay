@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.hookrelay.auth.ProjectIdentity;
 import com.hookrelay.auth.TenantContext;
+import com.hookrelay.auth.UserActor;
 import com.hookrelay.auth.console.ConsoleRequestMetrics;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.console.ConsoleCaller;
@@ -190,9 +191,11 @@ class ConsolePermissionInterceptorTest {
         interceptor.preHandle(
             request(Map.of("projectId", PROJECT.toString())), response, handler("project"));
 
-    // Then: the existing services read the project through TenantContext, without an API key
+    // Then: the existing services read the project through TenantContext, with the caller as
+    // the actor instead of an API key (step A.5)
     assertThat(proceed).isTrue();
-    assertThat(TenantContext.require()).isEqualTo(new ProjectIdentity(ORGANIZATION, PROJECT, null));
+    assertThat(TenantContext.require())
+        .isEqualTo(new ProjectIdentity(ORGANIZATION, PROJECT, new UserActor(USER)));
     assertThat(ConsoleContext.require().projectId()).isEqualTo(PROJECT);
     assertThat(ConsoleContext.require().role()).isEqualTo(Role.DEVELOPER);
   }

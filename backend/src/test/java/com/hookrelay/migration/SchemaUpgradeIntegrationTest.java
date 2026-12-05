@@ -23,6 +23,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,7 +54,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 29;
+  private static final int LATEST_VERSION = 34;
 
   private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
@@ -1905,6 +1907,729 @@ class SchemaUpgradeIntegrationTest {
         .isEqualTo(
             "1 = AES-256-GCM, no AAD (legacy); 2 = AES-256-GCM with AAD bound to (project_id,"
                 + " endpoint_id)");
+  }
+
+  // ==================== CONSOLE ACTOR MIGRATIONS (STEP A.5, V30 TO V34) ====================
+
+  /** The version before step A.5: the previous build's schema. */
+  private static final int BEFORE_ACTOR_MIGRATIONS = 29;
+
+  /** The {@code lock_timeout} every step A.5 migration sets. */
+  private static final Duration MIGRATION_LOCK_TIMEOUT = Duration.ofSeconds(5);
+
+  /** The NOT VALID constraints V30 to V33 add, which V34 validates, by table. */
+  private static final Map<String, String> ACTOR_CONSTRAINTS =
+      Map.of(
+          "fk_projects_created_by", "projects",
+          "fk_api_keys_created_by", "api_keys",
+          "fk_api_keys_revoked_by", "api_keys",
+          "ck_api_keys_revoker", "api_keys",
+          "fk_cycle_actor_user", "delivery_cycles",
+          "ck_cycle_replay_fields", "delivery_cycles",
+          "fk_replay_audit_actor_user", "delivery_replay_audit_events",
+          "ck_replay_audit_one_actor", "delivery_replay_audit_events");
+
+  /** The fingerprint the seeded replays carry (64 lowercase hex characters). */
+  private static final String SEEDED_FINGERPRINT = "c".repeat(64);
+
+  @Test
+  void givenExistingReplayCycles_whenMigrated_thenConstraintsValidAndOldRowsAccepted() {
+    // Given: the previous build's schema with a delivery an API key replayed (cycle 1 and its audit
+    // row) and a key revoked by the operator's SQL procedure
+    JdbcTemplate jdbc = databaseAt("actorupgrade", BEFORE_ACTOR_MIGRATIONS);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/actor-upgrade");
+    UUID apiKey = seedApiKey(jdbc, queued.project(), "upgrade1");
+    UUID revokedKey = seedApiKey(jdbc, queued.project(), "upgrade2");
+    jdbc.update("UPDATE api_keys SET revoked_at = now() WHERE id = ?", revokedKey);
+    seedApiKeyReplay(jdbc, queued, apiKey);
+    Map<String, Object> cycleBefore = replayCycle(jdbc, queued);
+    Map<String, Object> auditBefore = replayAudit(jdbc, queued);
+
+    // When
+    MigrateResult result = migrateToLatest(jdbc);
+
+    // Then: the five migrations ran and V34 validated every constraint V30 to V33 added, against
+    // the existing rows
+    assertThat(result.migrationsExecuted).isEqualTo(5);
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(actorConstraints(jdbc)).isEqualTo(expectedValidatedConstraints());
+    // Then: V9's unnamed CHECK, the one that required an API-key actor, was the one replaced; no
+    // CHECK of delivery_cycles names an API-key-only actor any more
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM pg_constraint
+                WHERE conrelid = 'delivery_cycles'::regclass AND contype = 'c'
+                  AND pg_get_constraintdef(oid) LIKE '%actor_api_key_id IS NOT NULL%'
+                """,
+                Integer.class))
+        .isZero();
+    // Then: the old rows are unchanged and name no user
+    Map<String, Object> cycleAfter = replayCycle(jdbc, queued);
+    assertThat(cycleAfter).containsAllEntriesOf(cycleBefore).containsEntry("actor_user_id", null);
+    assertThat(cycleAfter.get("actor_api_key_id")).isEqualTo(apiKey);
+    Map<String, Object> auditAfter = replayAudit(jdbc, queued);
+    assertThat(auditAfter).containsAllEntriesOf(auditBefore).containsEntry("actor_user_id", null);
+    assertThat(
+            jdbc.queryForMap(
+                "SELECT revoked_at IS NOT NULL AS revoked, revoked_by_user_id, created_by_user_id"
+                    + " FROM api_keys WHERE id = ?",
+                revokedKey))
+        .containsEntry("revoked", true)
+        .containsEntry("revoked_by_user_id", null)
+        .containsEntry("created_by_user_id", null);
+    // Then: the partial index of the console's active-key list exists and is valid
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                WHERE c.relname = 'idx_api_keys_project_active'
+                """,
+                Boolean.class))
+        .isTrue();
+  }
+
+  @Test
+  void givenCycleWithBothActors_whenInserted_thenCheckViolation() {
+    // Given: the latest schema, a dead-lettered delivery, an API key and a user
+    JdbcTemplate jdbc = databaseAt("bothactors", LATEST_VERSION);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/both-actors");
+    UUID apiKey = seedApiKey(jdbc, queued.project(), "bothkey1");
+    UUID user = seedUser(jdbc);
+
+    // When / Then: a replay cycle naming both actors is refused by ck_cycle_replay_fields
+    assertThatThrownBy(() -> insertReplayCycle(jdbc, queued, apiKey, user))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_cycle_replay_fields")
+        .satisfies(failure -> assertThat(sqlStates(failure)).contains("23514"));
+  }
+
+  @Test
+  void givenReplayCycleWithoutActor_whenInserted_thenCheckViolation() {
+    // Given
+    JdbcTemplate jdbc = databaseAt("noactor", LATEST_VERSION);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/no-actor");
+
+    // When / Then: a replay cycle without an actor is refused by ck_cycle_replay_fields
+    assertThatThrownBy(() -> insertReplayCycle(jdbc, queued, null, null))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ck_cycle_replay_fields")
+        .satisfies(failure -> assertThat(sqlStates(failure)).contains("23514"));
+  }
+
+  /** The actor columns of a replay audit row, and whether the latest schema accepts them. */
+  enum AuditActorColumns {
+    API_KEY(true, false, true),
+    USER(false, true, true),
+    BOTH(true, true, false),
+    NONE(false, false, false);
+
+    private final boolean apiKey;
+    private final boolean user;
+    private final boolean accepted;
+
+    AuditActorColumns(boolean apiKey, boolean user, boolean accepted) {
+      this.apiKey = apiKey;
+      this.user = user;
+      this.accepted = accepted;
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(AuditActorColumns.class)
+  void givenReplayCycleAndAuditRow_whenInsertedWithActorColumns_thenExactlyOneActorAccepted(
+      AuditActorColumns columns) {
+    // Given: the latest schema, a dead-lettered delivery, an API key and a user
+    JdbcTemplate jdbc = databaseAt("auditactor" + columns.ordinal(), LATEST_VERSION);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/audit-actor");
+    UUID apiKey = columns.apiKey ? seedApiKey(jdbc, queued.project(), "auditkey") : null;
+    UUID user = columns.user ? seedUser(jdbc) : null;
+
+    // When: one transaction with the replay cycle and its audit row, both naming these actors
+    ThrowingWork replay =
+        () ->
+            new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+                .executeWithoutResult(status -> {
+                  insertReplayCycle(jdbc, queued, apiKey, user);
+                  insertReplayAudit(jdbc, queued, apiKey, user);
+                });
+
+    // Then: exactly one actor is accepted; none or both is a CHECK violation on the cycle (which
+    // the transaction meets first) and nothing is written
+    if (columns.accepted) {
+      assertThatCode(replay::run).doesNotThrowAnyException();
+      assertThat(replayAudit(jdbc, queued))
+          .containsEntry("actor_api_key_id", apiKey)
+          .containsEntry("actor_user_id", user);
+      assertThat(replayCycle(jdbc, queued))
+          .containsEntry("actor_api_key_id", apiKey)
+          .containsEntry("actor_user_id", user);
+    } else {
+      Throwable failure = catchFailure(replay);
+      assertThat(failure).isInstanceOf(DataIntegrityViolationException.class);
+      assertThat(sqlStates(failure)).contains("23514");
+      assertThat(
+              jdbc.queryForObject(
+                  "SELECT count(*) FROM delivery_cycles WHERE project_id = ? AND cycle_number = 1",
+                  Integer.class,
+                  queued.project()))
+          .isZero();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(AuditActorColumns.class)
+  void givenReplayAuditRowOfExistingCycle_whenInsertedWithActorColumns_thenAuditCheckDecides(
+      AuditActorColumns columns) {
+    // Given: the latest schema with a replay cycle an API key opened
+    JdbcTemplate jdbc = databaseAt("auditcheck" + columns.ordinal(), LATEST_VERSION);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/audit-check");
+    UUID cycleKey = seedApiKey(jdbc, queued.project(), "cyclekey");
+    insertReplayCycle(jdbc, queued, cycleKey, null);
+    UUID apiKey = columns.apiKey ? cycleKey : null;
+    UUID user = columns.user ? seedUser(jdbc) : null;
+
+    // When
+    Throwable failure = catchFailure(() -> insertReplayAudit(jdbc, queued, apiKey, user));
+
+    // Then: ck_replay_audit_one_actor admits exactly one actor
+    if (columns.accepted) {
+      assertThat(failure).isNull();
+    } else {
+      assertThat(failure)
+          .isInstanceOf(DataIntegrityViolationException.class)
+          .hasMessageContaining("ck_replay_audit_one_actor");
+      assertThat(sqlStates(failure)).contains("23514");
+    }
+  }
+
+  /** How the V9 replay-fields CHECK is changed before V32 looks it up. */
+  enum ReplayCheckBeforeV32 {
+    /** Dropped: the lookup finds no CHECK (NO_DATA_FOUND). */
+    MISSING("P0002") {
+      @Override
+      void apply(JdbcTemplate jdbc, String v9Check) {
+        // The name comes from the catalog, never from input.
+        jdbc.execute("ALTER TABLE delivery_cycles DROP CONSTRAINT \"" + v9Check + "\"");
+      }
+    },
+    /** A second CHECK that also requires an API-key actor: the lookup finds two (TOO_MANY_ROWS). */
+    DUPLICATED("P0003") {
+      @Override
+      void apply(JdbcTemplate jdbc, String v9Check) {
+        jdbc.execute(
+            "ALTER TABLE delivery_cycles ADD CONSTRAINT ck_operator_copy"
+                + " CHECK (cycle_number = 0 OR actor_api_key_id IS NOT NULL)");
+      }
+    };
+
+    private final String sqlState;
+
+    ReplayCheckBeforeV32(String sqlState) {
+      this.sqlState = sqlState;
+    }
+
+    abstract void apply(JdbcTemplate jdbc, String v9Check);
+  }
+
+  @ParameterizedTest
+  @EnumSource(ReplayCheckBeforeV32.class)
+  void givenNotExactlyOneReplayFieldsCheck_whenMigrating_thenV32FailsAndChangesNothing(
+      ReplayCheckBeforeV32 change) {
+    // Given: a database at V31 whose delivery_cycles has no, or two, CHECKs that require an API-key
+    // actor
+    JdbcTemplate jdbc = databaseAt("v32lookup" + change.ordinal(), 31);
+    String v9Check =
+        jdbc.queryForObject(
+            """
+            SELECT conname FROM pg_constraint
+            WHERE conrelid = 'delivery_cycles'::regclass AND contype = 'c'
+              AND pg_get_constraintdef(oid) LIKE '%actor_api_key_id IS NOT NULL%'
+            """,
+            String.class);
+    change.apply(jdbc, v9Check);
+
+    // When
+    Throwable failure = catchFailure(() -> migrateToLatest(jdbc));
+
+    // Then: V32's lookup refuses to guess which CHECK to replace; its transaction rolled back
+    // completely (no column, no named CHECK) and V31 stays the latest version
+    assertThat(failure).isNotNull();
+    assertThat(sqlStates(failure)).contains(change.sqlState);
+    assertThat(latestVersion(jdbc)).isEqualTo(31);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM pg_attribute
+                WHERE attrelid = 'delivery_cycles'::regclass AND attname = 'actor_user_id'
+                  AND NOT attisdropped
+                """,
+                Integer.class))
+        .isZero();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM pg_constraint WHERE conname = 'ck_cycle_replay_fields'",
+                Integer.class))
+        .isZero();
+  }
+
+  /**
+   * Where a deployment of step A.5 meets an open replay transaction of the previous build: the
+   * schema the deployment starts from, and the first table of the replay that one of the remaining
+   * migrations needs.
+   */
+  enum ReplayOpenDuring {
+    /**
+     * All five migrations: V30 (projects) is not blocked, V31 waits for {@code api_keys}, on which
+     * the cycle insert's {@code fk_cycle_actor} check took ROW SHARE.
+     */
+    ALL_MIGRATIONS(BEFORE_ACTOR_MIGRATIONS, "api_keys", 5),
+    /**
+     * V30 and V31 already applied: V32 waits for {@code delivery_cycles}, which the replay's cycle
+     * insert holds ROW EXCLUSIVE.
+     */
+    CYCLE_MIGRATIONS(31, "delivery_cycles", 3);
+
+    private final int baseVersion;
+    private final String waitedTable;
+    private final int migrations;
+
+    ReplayOpenDuring(int baseVersion, String waitedTable, int migrations) {
+      this.baseVersion = baseVersion;
+      this.waitedTable = waitedTable;
+      this.migrations = migrations;
+    }
+  }
+
+  /**
+   * ADR-027 rule 6 evidence for step A.5, in the style of the V15/V16 test above: a replay
+   * transaction of the previous build ({@code DeliveryStore.replay} at V29: endpoint {@code FOR
+   * SHARE}, delivery {@code FOR UPDATE}, the cycle insert, whose {@code fk_cycle_actor} check takes
+   * a key-share row lock and ROW SHARE on {@code api_keys}, the transition) stops before its audit
+   * insert while the migrations run on a second connection. The first migration that needs a table
+   * the replay holds asks for ACCESS EXCLUSIVE on it while holding no other application table; the
+   * replay is released at once, writes its audit row and commits, and the migrations then take the
+   * lock and go on, within their lock timeout. Measured on PostgreSQL 18.7: a deployment from V29
+   * waits in V31 for {@code api_keys} (not, as the plan expected, in V32 for {@code
+   * delivery_cycles}); one from V31 waits in V32 for {@code delivery_cycles}.
+   */
+  @ParameterizedTest
+  @EnumSource(ReplayOpenDuring.class)
+  void
+      givenOpenReplayTransactionOfPreviousBuild_whenActorMigrationsRun_thenBothCommitWithoutDeadlock(
+          ReplayOpenDuring during) throws Exception {
+    // Given: the deployment's starting schema with a dead-lettered delivery and an API key
+    JdbcTemplate jdbc = databaseAt("actorrolling" + during.ordinal(), during.baseVersion);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/actor-rolling");
+    UUID apiKey = seedApiKey(jdbc, queued.project(), "rolling1");
+    deadLetter(jdbc, queued);
+    DataSource source = jdbc.getDataSource();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> migration = null;
+    LockWait wait;
+    Duration waitedBeforeRelease;
+    MigrateResult result;
+    try (Connection replay = source.getConnection()) {
+      replay.setAutoCommit(false);
+      int replayPid = backendPid(replay);
+      // Given: the previous build's replay up to its audit insert
+      assertThat(previousBuildReplayUpToAudit(replay, queued, apiKey)).isOne();
+
+      // When: the migrations start and wait for the open replay
+      migration = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      wait =
+          Poll.untilPresent(
+              Duration.ofSeconds(30),
+              Duration.ofMillis(10),
+              "a step A.5 migration waiting for the previous build's replay",
+              () -> lockWaitBehind(jdbc, replayPid));
+      long observed = System.nanoTime();
+
+      // When: the replay, released at once, writes its audit row and commits
+      assertThatCode(
+              () -> {
+                assertThat(previousBuildReplayAudit(replay, queued, apiKey)).isOne();
+                replay.commit();
+              })
+          .as("the previous build's replay commits")
+          .doesNotThrowAnyException();
+      waitedBeforeRelease = Duration.ofNanos(System.nanoTime() - observed);
+
+      // Then: the migrations take their locks and finish within their lock timeout
+      result = migration.get(MIGRATION_LOCK_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), migration);
+    }
+
+    // Then: the waiting migration asked for ACCESS EXCLUSIVE on one table the replay held and held
+    // no other application table (one that did would have deadlocked with the replay: 40P01)
+    assertThat(wait.relation()).isEqualTo(during.waitedTable);
+    assertThat(wait.mode()).isEqualTo("AccessExclusiveLock");
+    assertThat(wait.otherTablesHeld()).as("tables the waiting migration held").isEmpty();
+    assertThat(waitedBeforeRelease).isLessThan(MIGRATION_LOCK_TIMEOUT);
+    assertThat(result.migrationsExecuted).isEqualTo(during.migrations);
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(actorConstraints(jdbc)).isEqualTo(expectedValidatedConstraints());
+    // Then: the replay's cycle and audit row are there, attributed to the API key
+    assertThat(replayCycle(jdbc, queued))
+        .containsEntry("actor_api_key_id", apiKey)
+        .containsEntry("actor_user_id", null);
+    assertThat(replayAudit(jdbc, queued))
+        .containsEntry("actor_api_key_id", apiKey)
+        .containsEntry("actor_user_id", null);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM deliveries WHERE project_id = ? AND id = ?",
+                String.class,
+                queued.project(),
+                queued.delivery()))
+        .isEqualTo("PENDING");
+  }
+
+  @Test
+  void
+      givenOpenApiKeyAuthenticationRead_whenApiKeyMigrationRuns_thenMigrationWaitsAtMostLockTimeout()
+          throws Exception {
+    // Given: a database at V30 and an open transaction that has run ApiKeyAuthService's key lookup
+    // (ACCESS SHARE on api_keys and projects), held beyond the migration's lock timeout
+    JdbcTemplate jdbc = databaseAt("actorlocktimeout", 30);
+    QueuedDelivery queued = seedQueuedDelivery(jdbc, "https://8.8.8.8/actor-lock-timeout");
+    seedApiKey(jdbc, queued.project(), "readkey1");
+    DataSource source = jdbc.getDataSource();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Future<MigrateResult> attempt = null;
+    Throwable failure;
+    LockWait wait;
+    Duration waited;
+    try (Connection reader = source.getConnection()) {
+      reader.setAutoCommit(false);
+      int readerPid = backendPid(reader);
+      try (PreparedStatement lookup =
+          reader.prepareStatement(
+              """
+              SELECT k.id, k.key_hash, p.id AS project_id, p.organization_id
+              FROM api_keys k
+              JOIN projects p ON p.id = k.project_id
+              WHERE k.key_prefix = ? AND k.revoked_at IS NULL
+              """)) {
+        lookup.setString(1, "readkey1");
+        try (ResultSet rows = lookup.executeQuery()) {
+          assertThat(rows.next()).isTrue();
+        }
+      }
+
+      // When: V31 runs while the read stays open
+      attempt = executor.submit(() -> Flyway.configure().dataSource(source).load().migrate());
+      wait =
+          Poll.untilPresent(
+              Duration.ofSeconds(30),
+              Duration.ofMillis(10),
+              "V31 waiting for the open key lookup",
+              () -> lockWaitBehind(jdbc, readerPid));
+      long observed = System.nanoTime();
+      Future<MigrateResult> running = attempt;
+      failure = catchFailure(() -> running.get(60, TimeUnit.SECONDS));
+      waited = Duration.ofNanos(System.nanoTime() - observed);
+
+      // Then: the read was never blocked by the migration and still commits
+      assertThatCode(reader::commit).doesNotThrowAnyException();
+    } finally {
+      BoundedShutdown.stopOrFail(executor, Duration.ofSeconds(10), attempt);
+    }
+
+    // Then: V31 asked for ACCESS EXCLUSIVE on api_keys only, gave up after its 5 s lock_timeout
+    // (55P03) instead of queueing every later authentication behind it, and rolled back completely
+    assertThat(wait.relation()).isEqualTo("api_keys");
+    assertThat(wait.mode()).isEqualTo("AccessExclusiveLock");
+    assertThat(wait.otherTablesHeld()).isEmpty();
+    assertThat(failure).as("V31 fails instead of waiting for the read").isNotNull();
+    assertThat(sqlStates(failure)).contains("55P03");
+    assertThat(waited)
+        .isLessThanOrEqualTo(MIGRATION_LOCK_TIMEOUT.plusSeconds(2))
+        .isGreaterThan(MIGRATION_LOCK_TIMEOUT.minusSeconds(2));
+    assertThat(latestVersion(jdbc)).isEqualTo(30);
+    assertThat(
+            jdbc.queryForObject(
+                """
+                SELECT count(*) FROM pg_attribute
+                WHERE attrelid = 'api_keys'::regclass AND attname = 'created_by_user_id'
+                  AND NOT attisdropped
+                """,
+                Integer.class))
+        .isZero();
+
+    // When: the deployment is retried after the read ended
+    MigrateResult retried = migrateToLatest(jdbc);
+
+    // Then
+    assertThat(retried.migrationsExecuted).isEqualTo(4);
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(actorConstraints(jdbc)).isEqualTo(expectedValidatedConstraints());
+  }
+
+  /**
+   * A lock a migration waits for: the relation and mode it asked for, and the other application
+   * tables it held a lock on while it waited.
+   */
+  private record LockWait(int pid, String relation, String mode, List<String> otherTablesHeld) {}
+
+  /**
+   * The relation lock that a backend waits for behind {@code blockerPid}, or empty while none does.
+   */
+  private static Optional<LockWait> lockWaitBehind(JdbcTemplate jdbc, int blockerPid) {
+    List<LockWait> waits =
+        jdbc.query(
+            """
+            SELECT l.pid, c.relname, l.mode
+            FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+            WHERE NOT l.granted AND l.locktype = 'relation' AND ? = ANY (pg_blocking_pids(l.pid))
+            """,
+            (rs, row) ->
+                new LockWait(rs.getInt("pid"), rs.getString("relname"), rs.getString("mode"), null),
+            blockerPid);
+    if (waits.isEmpty()) {
+      return Optional.empty();
+    }
+    LockWait wait = waits.getFirst();
+    List<String> held =
+        jdbc.queryForList(
+            """
+            SELECT DISTINCT c.relname FROM pg_locks l
+            JOIN pg_class c ON c.oid = l.relation
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE l.pid = ? AND l.granted AND l.locktype = 'relation' AND c.relkind = 'r'
+              AND n.nspname = current_schema() AND c.relname <> 'flyway_schema_history'
+              AND c.relname <> ?
+            ORDER BY c.relname
+            """,
+            String.class,
+            wait.pid(),
+            wait.relation());
+    return Optional.of(new LockWait(wait.pid(), wait.relation(), wait.mode(), held));
+  }
+
+  /**
+   * The previous build's replay statements up to its audit insert, on {@code replay}'s open
+   * transaction; returns the rows the transition moved.
+   */
+  private static int previousBuildReplayUpToAudit(
+      Connection replay, QueuedDelivery queued, UUID apiKey) throws SQLException {
+    try (PreparedStatement endpoint =
+        replay.prepareStatement(
+            """
+            SELECT e.url FROM endpoints e
+            WHERE e.project_id = ?
+              AND e.id = (SELECT d.endpoint_id FROM deliveries d WHERE d.project_id = ? AND d.id = ?)
+            FOR SHARE OF e
+            """)) {
+      endpoint.setObject(1, queued.project());
+      endpoint.setObject(2, queued.project());
+      endpoint.setObject(3, queued.delivery());
+      try (ResultSet rows = endpoint.executeQuery()) {
+        assertThat(rows.next()).isTrue();
+      }
+    }
+    try (PreparedStatement delivery =
+        replay.prepareStatement(
+            "SELECT cycle_number FROM deliveries WHERE project_id = ? AND id = ? FOR UPDATE")) {
+      delivery.setObject(1, queued.project());
+      delivery.setObject(2, queued.delivery());
+      try (ResultSet rows = delivery.executeQuery()) {
+        assertThat(rows.next()).isTrue();
+      }
+    }
+    try (PreparedStatement cycle =
+        replay.prepareStatement(
+            """
+            INSERT INTO delivery_cycles(project_id, delivery_id, cycle_number, started_at, deadline,
+                policy_version, max_attempts, replay_key, replay_fingerprint, actor_api_key_id,
+                reason)
+            VALUES (?, ?, 1, now(), now() + interval '1 hour', 'v2', 8, 'rolling-replay', ?, ?,
+                'manual-replay')
+            """)) {
+      cycle.setObject(1, queued.project());
+      cycle.setObject(2, queued.delivery());
+      cycle.setString(3, SEEDED_FINGERPRINT);
+      cycle.setObject(4, apiKey);
+      assertThat(cycle.executeUpdate()).isOne();
+    }
+    try (PreparedStatement transition =
+        replay.prepareStatement(
+            """
+            UPDATE deliveries SET status = 'PENDING', cycle_number = 1, cycle_attempt_count = 0,
+              next_attempt_at = now(), cycle_started_at = now(),
+              cycle_deadline = now() + interval '1 hour', terminal_at = NULL,
+              updated_at = clock_timestamp()
+            WHERE project_id = ? AND id = ? AND status = 'DEAD_LETTERED' AND cycle_number = 0
+            """)) {
+      transition.setObject(1, queued.project());
+      transition.setObject(2, queued.delivery());
+      return transition.executeUpdate();
+    }
+  }
+
+  /** The previous build's replay audit insert, on {@code replay}'s open transaction. */
+  private static int previousBuildReplayAudit(Connection replay, QueuedDelivery queued, UUID apiKey)
+      throws SQLException {
+    try (PreparedStatement audit =
+        replay.prepareStatement(
+            """
+            INSERT INTO delivery_replay_audit_events(id, project_id, delivery_id,
+                previous_cycle_number, new_cycle_number, actor_api_key_id, replay_fingerprint,
+                action, created_at)
+            VALUES (gen_random_uuid(), ?, ?, 0, 1, ?, ?, 'REPLAYED', now())
+            """)) {
+      audit.setObject(1, queued.project());
+      audit.setObject(2, queued.delivery());
+      audit.setObject(3, apiKey);
+      audit.setString(4, SEEDED_FINGERPRINT);
+      return audit.executeUpdate();
+    }
+  }
+
+  /** A fresh database migrated to {@code version}. */
+  private static JdbcTemplate databaseAt(String name, int version) {
+    IsolatedDatabase database = SharedContainers.newDatabase(name);
+    var source =
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+    Flyway.configure().dataSource(source).target(String.valueOf(version)).load().migrate();
+    return new JdbcTemplate(source);
+  }
+
+  private static MigrateResult migrateToLatest(JdbcTemplate jdbc) {
+    return Flyway.configure().dataSource(jdbc.getDataSource()).load().migrate();
+  }
+
+  /** An active API key of {@code project} with {@code prefix} and a synthetic hash. */
+  private static UUID seedApiKey(JdbcTemplate jdbc, UUID project, String prefix) {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO api_keys (id, project_id, name, key_prefix, key_hash) VALUES (?, ?, ?, ?, ?)",
+        id,
+        project,
+        "upgrade key " + prefix,
+        prefix,
+        "d".repeat(64));
+    return id;
+  }
+
+  /** An active console user. */
+  private static UUID seedUser(JdbcTemplate jdbc) {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO users (id, subject, email, email_normalized, email_verified)"
+            + " VALUES (?, ?, 'upgrade@example.com', 'upgrade@example.com', true)",
+        id,
+        id.toString());
+    return id;
+  }
+
+  /** Dead-letters the seeded delivery and closes its cycle 0. */
+  private static void deadLetter(JdbcTemplate jdbc, QueuedDelivery queued) {
+    new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()))
+        .executeWithoutResult(status -> {
+          jdbc.update(
+              """
+              UPDATE deliveries SET status = 'DEAD_LETTERED', next_attempt_at = NULL,
+                terminal_at = now()
+              WHERE project_id = ? AND id = ?
+              """,
+              queued.project(),
+              queued.delivery());
+          jdbc.update(
+              """
+              UPDATE delivery_cycles SET terminal_status = 'DEAD_LETTERED', terminal_at = now()
+              WHERE project_id = ? AND delivery_id = ? AND cycle_number = 0
+              """,
+              queued.project(),
+              queued.delivery());
+        });
+  }
+
+  /** The previous build's completed replay of the seeded delivery by {@code apiKey}. */
+  private static void seedApiKeyReplay(JdbcTemplate jdbc, QueuedDelivery queued, UUID apiKey) {
+    deadLetter(jdbc, queued);
+    try (Connection replay = jdbc.getDataSource().getConnection()) {
+      replay.setAutoCommit(false);
+      assertThat(previousBuildReplayUpToAudit(replay, queued, apiKey)).isOne();
+      assertThat(previousBuildReplayAudit(replay, queued, apiKey)).isOne();
+      replay.commit();
+    } catch (SQLException failure) {
+      throw new IllegalStateException("The seeded replay failed", failure);
+    }
+  }
+
+  /** Inserts cycle 1 of the seeded delivery with the given actor columns (each may be null). */
+  private static void insertReplayCycle(
+      JdbcTemplate jdbc, QueuedDelivery queued, UUID apiKey, UUID user) {
+    jdbc.update(
+        """
+        INSERT INTO delivery_cycles(project_id, delivery_id, cycle_number, started_at, deadline,
+            policy_version, max_attempts, replay_key, replay_fingerprint, actor_api_key_id,
+            actor_user_id, reason)
+        VALUES (?, ?, 1, now(), now() + interval '1 hour', 'v2', 8, 'actor-check', ?, ?, ?,
+            'manual-replay')
+        """,
+        queued.project(),
+        queued.delivery(),
+        SEEDED_FINGERPRINT,
+        apiKey,
+        user);
+  }
+
+  /** Inserts the audit row of cycle 1 with the given actor columns (each may be null). */
+  private static void insertReplayAudit(
+      JdbcTemplate jdbc, QueuedDelivery queued, UUID apiKey, UUID user) {
+    jdbc.update(
+        """
+        INSERT INTO delivery_replay_audit_events(id, project_id, delivery_id,
+            previous_cycle_number, new_cycle_number, actor_api_key_id, actor_user_id,
+            replay_fingerprint, action)
+        VALUES (gen_random_uuid(), ?, ?, 0, 1, ?, ?, ?, 'REPLAYED')
+        """,
+        queued.project(),
+        queued.delivery(),
+        apiKey,
+        user,
+        SEEDED_FINGERPRINT);
+  }
+
+  private static Map<String, Object> replayCycle(JdbcTemplate jdbc, QueuedDelivery queued) {
+    return jdbc.queryForMap(
+        "SELECT * FROM delivery_cycles WHERE project_id = ? AND delivery_id = ? AND cycle_number = 1",
+        queued.project(),
+        queued.delivery());
+  }
+
+  private static Map<String, Object> replayAudit(JdbcTemplate jdbc, QueuedDelivery queued) {
+    return jdbc.queryForMap(
+        "SELECT * FROM delivery_replay_audit_events WHERE project_id = ? AND delivery_id = ?",
+        queued.project(),
+        queued.delivery());
+  }
+
+  /** Each step A.5 constraint as {@code "<table>.<name>"} with whether it is validated. */
+  private static Map<String, Boolean> actorConstraints(JdbcTemplate jdbc) {
+    Map<String, Boolean> constraints = new TreeMap<>();
+    jdbc.query(
+        """
+        SELECT c.conrelid::regclass::text AS table_name, c.conname, c.convalidated
+        FROM pg_constraint c
+        WHERE c.conname::text = ANY (?)
+        """,
+        rs -> {
+          constraints.put(
+              rs.getString("table_name") + "." + rs.getString("conname"),
+              rs.getBoolean("convalidated"));
+        },
+        (Object) ACTOR_CONSTRAINTS.keySet().toArray(String[]::new));
+    return constraints;
+  }
+
+  private static Map<String, Boolean> expectedValidatedConstraints() {
+    Map<String, Boolean> expected = new TreeMap<>();
+    ACTOR_CONSTRAINTS.forEach((name, table) -> expected.put(table + "." + name, true));
+    return expected;
   }
 
   private static Map<String, String> outboxIndexes(JdbcTemplate jdbc) {
