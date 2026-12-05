@@ -61,7 +61,11 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
    events published **before** the broker loss whose notifications were still waiting in RabbitMQ
    when data was lost. Re-queue them. This is safe because fan-out is idempotent on the
    `event_fanouts` primary key (a duplicate notification is dropped) and delivery is at-least-once.
-   First inspect counts per project and the oldest candidate timestamp, then re-queue them:
+   Wait until more than 60 seconds have elapsed since the last known broker data loss. If the
+   loss time is uncertain, wait more than 60 seconds from when you confirmed the loss. The
+   queries exclude publications from the last 60 seconds, so running them sooner can miss
+   notifications published just before the loss. Then inspect counts per project and the oldest
+   candidate timestamp before re-queuing them:
 
    ```sql
    SELECT o.project_id, count(*) AS candidates, min(o.published_at) AS oldest_published_at FROM outbox_messages o WHERE o.message_type = 'EVENT_INGESTED' AND o.status = 'PUBLISHED' AND o.created_at >= '2026-12-01T00:00:00Z' AND o.published_at < clock_timestamp() - interval '60 seconds' AND NOT EXISTS (SELECT 1 FROM event_fanouts f WHERE f.project_id = o.project_id AND f.event_id = o.aggregate_id) AND NOT EXISTS (SELECT 1 FROM fanout_rejections r WHERE r.project_id = o.project_id AND r.event_id = o.aggregate_id) GROUP BY o.project_id ORDER BY candidates DESC LIMIT 100;
@@ -88,7 +92,9 @@ SELECT status, count(*), min(created_at) AS oldest_created_at FROM outbox_messag
 
 ## Verification
 
-- After step 5, the first query above returns 0 once the outbox has drained (re-run it).
+- After step 5, wait for the outbox to drain and rerun the candidate query. If it still returns
+  candidates, review the oldest publish timestamp as in step 5, rerun the re-queue update for
+  eligible rows, and check again. Recovery is complete when the candidate query returns no rows.
 - `hookrelay_broker_connected` is 1 and `HookRelayBrokerDisconnected` resolves.
 - `max(hookrelay_outbox_oldest_unpublished_age_seconds)` falls back under 120 s.
 - The queue policies are still effective: `docker compose exec -T rabbitmq rabbitmqctl list_queues name policy`
