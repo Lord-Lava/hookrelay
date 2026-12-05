@@ -849,10 +849,20 @@ def verify(rules, dashboards, api_key, grafana_auth, backend, prometheus, grafan
     print(f'Prometheus rules: {len(loaded)} alerting rules loaded and evaluated (health ok), each '
           'with a severity and an existing runbook.', flush=True)
 
-    names = set(json.loads(http('GET', prometheus + '/api/v1/label/__name__/values')[1])['data'])
     read = set().union(*(promql_metric_names(rule['expr']) for rule in rules))
-    absent = sorted(read - LAZY_METRICS - names)
-    assert not absent, 'metrics read by alert rules but not emitted: ' + ', '.join(absent)
+    absent = []
+
+    def alert_inputs_emitted():
+        # A series exists only after a scrape that follows its first emission: RabbitMQ's
+        # per-queue series appear once the backend has declared the queues and Prometheus has
+        # scraped the broker again, so poll instead of reading the name list once.
+        names = set(json.loads(http('GET', prometheus + '/api/v1/label/__name__/values')[1])['data'])
+        absent[:] = sorted(read - LAZY_METRICS - names)
+        return not absent
+    try:
+        wait_for('every metric the alert rules read emitted', alert_inputs_emitted, 60)
+    except RuntimeError:
+        raise AssertionError('metrics read by alert rules but not emitted: ' + ', '.join(absent)) from None
     print(f'Alert inputs: {len(read - LAZY_METRICS)} of the {len(read)} metric names the rules read '
           'are emitted; registered on first use and not checked here: '
           + ', '.join(sorted(read & LAZY_METRICS)) + '.', flush=True)
