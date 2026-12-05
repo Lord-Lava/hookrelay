@@ -1,0 +1,260 @@
+# 1. System overview
+
+These diagrams follow the C4 levels: context, containers, components, then the package
+dependency rule. They are drawn as `flowchart` diagrams, not with Mermaid's experimental `C4Context`
+syntax (see the [legend](README.md#legend)). Start with the [index](README.md) if this is your first
+visit.
+
+## 1.1 System context
+
+HookRelay takes events from a customer's application over HTTPS and sends each one to every
+webhook receiver of that customer subscribed to its event type, as a signed HTTPS `POST`. Delivery
+is at least once, never exactly once ([ADR-004](../architecture.md#adr-004-at-least-once-not-exactly-once)):
+a receiver deduplicates by `webhook-id`. The operator runs the single beta host: deploys releases,
+renders secrets and creates projects and API keys with SQL, because there is no management API or
+dashboard yet. Every external system below is used by code or scripts in this repository. The
+dashed box is planned work with no code on this branch.
+
+```mermaid
+flowchart TB
+    customerApp["Customer application<br/>sends events with X-Api-Key"]:::person
+    receiver["Customer webhook receiver<br/>HTTPS on port 443"]:::person
+    operator["Operator<br/>SSH to the beta host, deploy.sh, psql"]:::person
+
+    hookrelay["HookRelay<br/>multi-tenant webhook delivery<br/>Spring Boot backend, PostgreSQL and RabbitMQ behind Caddy"]:::system
+
+    ghcr["GitHub Container Registry<br/>signed release images by digest"]:::external
+    actions["GitHub Actions<br/>Verify, Release and Nightly workflows"]:::external
+    blob["Azure Blob Storage<br/>container hookrelay-backups"]:::external
+    acme["Let's Encrypt<br/>ACME certificates"]:::external
+    dns["DNS resolvers<br/>receiver host names"]:::external
+    alerting["Alerting webhooks<br/>page and ticket receivers"]:::external
+
+    planned["Planned, not built on this branch:<br/>dashboard console, user identity with Keycloak,<br/>billing, Next.js frontend"]:::planned
+
+    customerApp -->|"POST /v1/events, endpoint, subscription,<br/>delivery and replay APIs over HTTPS"| hookrelay
+    hookrelay -->|"signed HTTPS POST: webhook-id,<br/>webhook-timestamp, webhook-signature"| receiver
+    operator -->|"deploys, renders secrets,<br/>provisions API keys with SQL"| hookrelay
+    actions -->|"builds, scans, signs and pushes images"| ghcr
+    hookrelay -->|"deploy.sh pulls images by digest"| ghcr
+    hookrelay -->|"pgBackRest WAL and base backups,<br/>age-encrypted logical dumps"| blob
+    hookrelay -->|"Caddy obtains and renews certificates"| acme
+    hookrelay -->|"resolves receiver host names"| dns
+    hookrelay -.->|"alerts: observability profile only,<br/>not on the beta host yet"| alerting
+    planned -.- hookrelay
+
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+    classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
+    classDef external fill:#8a8a8a,stroke:#5f5f5f,color:#ffffff
+    classDef planned fill:#ffffff,stroke:#999999,color:#666666,stroke-dasharray:5 5
+```
+
+Sources: [`deploy/compose.prod.yml`](../../deploy/compose.prod.yml),
+[`deploy/caddy/Caddyfile`](../../deploy/caddy/Caddyfile),
+[`.github/workflows/release.yml`](../../.github/workflows/release.yml),
+[`docs/operations/backup-restore.md`](../operations/backup-restore.md),
+[`deploy/observability/alertmanager.yml`](../../deploy/observability/alertmanager.yml),
+[`docs/AUTH_PLAN.md`](../AUTH_PLAN.md), [`docs/BILLING_PLAN.md`](../BILLING_PLAN.md),
+[`docs/FRONTEND_PLAN.md`](../FRONTEND_PLAN.md). Decisions:
+[ADR-001](../architecture.md#adr-001-start-as-a-modular-monolith),
+[ADR-005](../architecture.md#adr-005-tenant-identity-comes-from-credentials),
+[ADR-024](../architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred).
+
+## 1.2 Containers
+
+The backend is one image. Every instance serves the API and runs the outbox publisher
+(`hookrelay.outbox.enabled` is `true` in `application.yml`); the fan-out consumer, the delivery
+dispatcher and the retention job are switched on per instance with `FANOUT_ENABLED`,
+`DELIVERY_DISPATCHER_ENABLED` and `RETENTION_ENABLED`, which have no default under the `prod`
+profile. PostgreSQL is the source of truth
+([ADR-002](../architecture.md#adr-002-postgresql-is-the-source-of-truth)); RabbitMQ only carries
+"event ingested" notifications from the outbox to the fan-out consumer. Actuator is served only
+on the private management port 9090, never through Caddy. The observability stack exists only as
+the opt-in `observability` profile of the root `docker-compose.yml`; `deploy/README.md` states it
+is not part of the beta topology yet.
+
+```mermaid
+flowchart LR
+    client["Customer application"]:::person
+    receivers["Webhook receivers"]:::person
+
+    subgraph host["Beta host: deploy/compose.prod.yml"]
+        caddy["caddy<br/>TLS, HSTS, 1 MB body cap,<br/>/actuator answered 404"]:::container
+        subgraph backend["backend container: one image, roles by switches"]
+            api["API, always on<br/>public listener :8080"]:::component
+            publisher["Outbox publisher<br/>hookrelay.outbox.enabled"]:::component
+            fanout["Fan-out consumer<br/>FANOUT_ENABLED"]:::component
+            dispatcher["Delivery dispatcher and workers<br/>DELIVERY_DISPATCHER_ENABLED"]:::component
+            retention["Retention job<br/>RETENTION_ENABLED"]:::component
+            mgmt["Management listener :9090<br/>health, prometheus, info"]:::component
+        end
+        pg[("postgres<br/>hookrelay-postgres image<br/>PostgreSQL with pgBackRest")]:::store
+        mq[("rabbitmq<br/>exchange hookrelay.events<br/>queue hookrelay.events.ingested.v1<br/>DLX hookrelay.events.dlx<br/>DLQ hookrelay.events.ingested.dlq")]:::store
+    end
+
+    subgraph obs["Observability profile of docker-compose.yml, not on the beta host yet"]
+        prometheus["Prometheus"]:::planned
+        alertmanager["Alertmanager"]:::planned
+        grafana["Grafana"]:::planned
+    end
+
+    blob["Azure Blob Storage"]:::external
+
+    client -->|"HTTPS 443"| caddy
+    caddy -->|"HTTP :8080"| api
+    caddy -.->|"health_uri /actuator/health/readiness :9090"| mgmt
+    api -->|"admission, event and outbox insert,<br/>endpoint and delivery reads and writes"| pg
+    publisher -->|"claim and mark outbox rows"| pg
+    publisher -->|"publish with confirms"| mq
+    mq -->|"deliver, manual ack"| fanout
+    fanout -->|"create deliveries"| pg
+    dispatcher -->|"claim, start and finish attempts"| pg
+    dispatcher -->|"HTTPS POST, port 443"| receivers
+    retention -->|"batched deletes"| pg
+    pg -->|"WAL archive and backups"| blob
+    prometheus -.->|"scrape /actuator/prometheus"| mgmt
+    prometheus -.-> alertmanager
+    grafana -.-> prometheus
+
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000000
+    classDef store fill:#f5d76e,stroke:#b8a046,color:#000000
+    classDef external fill:#8a8a8a,stroke:#5f5f5f,color:#ffffff
+    classDef planned fill:#ffffff,stroke:#999999,color:#666666,stroke-dasharray:5 5
+```
+
+Sources: [`application.yml`](../../backend/src/main/resources/application.yml),
+[`application-prod.yml`](../../backend/src/main/resources/application-prod.yml),
+[`RabbitMqConfiguration`](../../backend/src/main/java/com/hookrelay/config/RabbitMqConfiguration.java),
+[`config/rabbitmq/definitions.json`](../../config/rabbitmq/definitions.json),
+[`docker-compose.yml`](../../docker-compose.yml), [`deploy/README.md`](../../deploy/README.md).
+Decisions: [ADR-003](../architecture.md#adr-003-transactional-outbox),
+[ADR-011](../architecture.md#adr-011-http-limits-and-management-exposure),
+[ADR-022](../architecture.md#adr-022-observability-stack--metrics-catalogue-bounded-tags-and-a-private-management-port).
+
+## 1.3 Backend components
+
+The base package is `com.hookrelay`; each box is a package with its main classes. Arrows are
+runtime calls. A request passes three servlet filters before a controller; controllers are thin
+and call application services, which own every SQL statement through `JdbcTemplate` (no JPA). The
+`endpoint` package needs the delivery engine when an endpoint changes URL or is deleted, so it
+declares the interface `EndpointDeliveryHooks` and `delivery` implements it
+(`DeliveryStoreEndpointDeliveryHooks`). `organization`, `project`, `billing` and `dlq` hold only
+a `package-info.java`; the customer-visible dead-letter list and replay live in `delivery`.
+
+```mermaid
+flowchart TB
+    filters["common + auth: filters<br/>RequestIdFilter, ApiKeyAuthenticationFilter,<br/>RequestBodySizeLimitFilter"]:::component
+    authsvc["auth<br/>AdmissionPath, ApiKeyAuthService, ProjectRateLimiter,<br/>ApiKeyAuthenticationEntryPoint, TenantContext"]:::component
+    errors["common<br/>ApiExceptionHandler, ProblemResponseWriter,<br/>FanoutBodyCodec, LogContext, HookRelayMeters"]:::component
+    eventpkg["event<br/>EventController, EventIngestionService,<br/>EventQueryService"]:::component
+    endpointpkg["endpoint<br/>EndpointController, EndpointSubscriptionController,<br/>EndpointService, EndpointSubscriptionService,<br/>SigningSecretReencryptionService and runners"]:::component
+    deliveryapi["delivery.api + delivery.application<br/>DeliveryController, DeliveryReplayController,<br/>DeliveryQueryService, DeliveryReplayService,<br/>ReplayAdmissionLimiter"]:::component
+    outboxpkg["outbox<br/>OutboxPublisher, OutboxStore,<br/>BrokerConnectionMetrics"]:::component
+    fanoutpkg["delivery.messaging + delivery.application<br/>FanoutConsumer, EventNotificationParser,<br/>EventFanoutService"]:::component
+    engine["delivery.application<br/>DeliveryDispatcher, DeliveryWorker,<br/>DispatchControlService, RetryScheduler"]:::component
+    stores["delivery.repository<br/>DeliveryStore, FanoutStore,<br/>DeliveryQueryRepository"]:::component
+    wire["delivery.signing + delivery.transport<br/>HmacSha256WebhookSigner,<br/>SsrfSafeWebhookTransport"]:::component
+    security["security<br/>AesGcmSigningSecretService,<br/>DefaultSsrfUrlValidator, PublicInternetAddressPolicy,<br/>SystemDnsResolver"]:::component
+    retentionpkg["retention<br/>RetentionJob, RetentionStore"]:::component
+    config["config<br/>FilterConfiguration, RabbitMqConfiguration,<br/>ProductionConfigurationGuard, ConnectionBudgetValidator,<br/>TomcatHardeningConfiguration, RetentionConfiguration"]:::component
+    placeholders["organization, project, billing, dlq<br/>package-info.java only"]:::planned
+
+    pg[("PostgreSQL")]:::store
+    mq[("RabbitMQ")]:::store
+
+    filters --> authsvc
+    filters --> eventpkg
+    filters --> endpointpkg
+    filters --> deliveryapi
+    eventpkg -->|"tx: events + outbox_messages"| pg
+    endpointpkg --> security
+    endpointpkg -->|"EndpointDeliveryHooks"| stores
+    deliveryapi --> stores
+    deliveryapi -->|"secret preflight"| endpointpkg
+    outboxpkg --> pg
+    outboxpkg --> mq
+    mq --> fanoutpkg
+    fanoutpkg --> stores
+    engine --> stores
+    engine -->|"getSigningSecret"| endpointpkg
+    engine --> wire
+    wire --> security
+    stores --> pg
+    retentionpkg --> pg
+    authsvc --> pg
+    config -.->|"wires and validates"| filters
+
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000000
+    classDef store fill:#f5d76e,stroke:#b8a046,color:#000000
+    classDef planned fill:#ffffff,stroke:#999999,color:#666666,stroke-dasharray:5 5
+```
+
+| Package | Owns |
+|---|---|
+| [`auth`](../../backend/src/main/java/com/hookrelay/auth) | default-deny admission: canonical path check, `X-Api-Key` authentication, per-project request window, tenant context, 401 entry point |
+| [`common`](../../backend/src/main/java/com/hookrelay/common) | request ID, streaming body cap, RFC 9457 problem responses and the exception mapping, frozen-body codec, MDC keys, meter names |
+| [`config`](../../backend/src/main/java/com/hookrelay/config) | filter order, broker topology, Tomcat hardening, production configuration guard (rules CFG-01 to CFG-13), connection budget, retention wiring |
+| [`event`](../../backend/src/main/java/com/hookrelay/event) | `POST /v1/events` and `GET /v1/events/{eventId}`: validation, canonical data, idempotency, the event plus outbox transaction |
+| [`outbox`](../../backend/src/main/java/com/hookrelay/outbox) | batch claim, publish with confirms outside a transaction, fenced mark, retry backoff, lease recovery, backlog gauges |
+| [`delivery`](../../backend/src/main/java/com/hookrelay/delivery) | fan-out consumer, delivery state machine, claim and attempt execution, retry policy, signing, SSRF-safe transport, read API, dead letters and replay |
+| [`endpoint`](../../backend/src/main/java/com/hookrelay/endpoint) | endpoints and subscriptions, URL identity, signing-secret creation, rotation, re-encryption and verification jobs |
+| [`security`](../../backend/src/main/java/com/hookrelay/security) | AES-256-GCM secret encryption with a key ring, the SSRF URL validator, address policy and bounded DNS resolver |
+| [`retention`](../../backend/src/main/java/com/hookrelay/retention) | the batched retention rules R1 to R7 (disabled by default) |
+
+Decisions: [ADR-001](../architecture.md#adr-001-start-as-a-modular-monolith),
+[ADR-016](../architecture.md#adr-016-default-deny-admission-without-spring-security),
+[ADR-019](../architecture.md#adr-019-endpoint-lifecycle-semantics).
+
+## 1.4 Package dependency direction
+
+Each arrow is a compile-time `import` between top-level packages, read from the source on this
+branch (`grep '^import com.hookrelay'`). `security` imports no other HookRelay package, and the
+feature packages depend on `common`, not on each other, except where shown. The red dashed arrow is
+a known deviation: `common.ApiExceptionHandler` imports exceptions of `auth`, `delivery`,
+`endpoint`, `event` and `security`, which AGENTS.md section 6 forbids (`common` must not depend on
+feature packages) and which makes `auth` and `common` depend on each other. No other class of
+`common` imports a feature package; moving the handler out of `common` removes the deviation.
+Ruling X-09 records it: step X-09 of the identity phase moves the handler to the feature-neutral
+package `com.hookrelay.api` and adds a build rule that rejects feature-package imports in `common`.
+
+```mermaid
+flowchart TB
+    config["config"]
+    retention["retention"]
+    delivery["delivery"]
+    endpoint["endpoint"]
+    event["event"]
+    outbox["outbox"]
+    auth["auth"]
+    security["security"]
+    common["common"]
+
+    config --> retention
+    config --> delivery
+    config --> endpoint
+    config --> outbox
+    config --> auth
+    config --> common
+    retention --> delivery
+    retention --> common
+    delivery --> endpoint
+    delivery --> event
+    delivery --> auth
+    delivery --> security
+    delivery --> common
+    endpoint --> auth
+    endpoint --> security
+    endpoint --> common
+    event --> auth
+    event --> common
+    outbox --> common
+    auth --> common
+    common -.->|"ApiExceptionHandler only"| auth
+
+    linkStyle 20 stroke:#c0392b,stroke-width:2px
+```
+
+`common` also reaches `delivery`, `endpoint`, `event` and `security` through the same class; only
+the edge that closes the cycle is drawn to keep the picture readable.

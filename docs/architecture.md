@@ -1,5 +1,8 @@
 # Architecture decisions
 
+Mermaid diagrams of the architecture and of every implemented flow, drawn from the code these
+decisions govern, are in [diagrams/](diagrams/README.md).
+
 ## ADR-001: Start as a modular monolith
 
 The first backend is one Spring Boot deployable with domain packages. Separate deployment units are deferred until independent scaling or operational isolation is justified.
