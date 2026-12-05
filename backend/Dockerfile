@@ -30,6 +30,7 @@ ARG VCS_REF=
 LABEL org.opencontainers.image.title="hookrelay-api" \
       org.opencontainers.image.description="HookRelay multi-tenant webhook delivery API" \
       org.opencontainers.image.source="https://github.com/Lord-Lava/hookrelay" \
+      org.opencontainers.image.licenses="LicenseRef-HookRelay-Proprietary" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.version="${APP_VERSION}"
 RUN groupadd --system app && useradd --system --uid 10001 --create-home --gid app appuser

@@ -613,3 +613,27 @@ that first takes paying customers (the maintainer to assign a date).
   maintainer decision outside this step (AGENTS.md 2.2); it should also re-run the Netty experiment.
 - `scripts/check-suppression-expiry.py` (nightly) fails when a dependency-check suppression
   (`until="2027-02-20"`) or an OSV exception is within 30 days of expiry.
+
+## HookRelay's own licence — 2026-12-05
+
+The maintainer decided on 2026-12-05 that HookRelay is proprietary: [LICENSE](../LICENSE), all
+rights reserved, SPDX identifier `LicenseRef-HookRelay-Proprietary` (also the
+`org.opencontainers.image.licenses` label of the backend image). This answers the open item of
+remediation step R8.7 and open questions Q-A04 and Q-B14 of the product plans. It does not decide
+legal compatibility (AGENTS.md section 4.1 item 5); these points are flagged for the maintainer's
+legal review before any sale or customer contract:
+
+- Permissive dependencies (Apache-2.0, MIT, BSD, EPL-2.0 libraries in the backend) allow use in
+  proprietary software. Apache-2.0 requires their licence and NOTICE texts to travel with a
+  distributed artifact; the backend jar keeps each library's `META-INF` files, and each release's
+  CycloneDX SBOM lists every component and its licence.
+- Copyleft components: none is linked into the backend. The published container images aggregate
+  operating-system packages under their own licences (for example GPL tools in the Debian and
+  Ubuntu bases, and the PostgreSQL and pgBackRest licences in `hookrelay-postgres`). Publishing an
+  image distributes those packages, with their source-availability obligations; review this before
+  images are distributed to customers.
+- Tools that HookRelay runs but does not distribute (SOPS under MPL-2.0, `@axe-core/playwright`
+  under MPL-2.0 in tests) stay acceptable as recorded in their admission records.
+- Future admissions (AGENTS.md section 4.1 item 5) must check each licence against proprietary,
+  hosted commercial use; dual-licensed or copyleft libraries (for example the mail libraries of
+  BILLING_PLAN B.4) need the maintainer's review before they are added.

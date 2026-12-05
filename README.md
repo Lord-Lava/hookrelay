@@ -704,3 +704,10 @@ hookrelay/
 `docs/architecture.md` is the single ADR file (ADR-001 to ADR-027, ruling X-15). The engineering
 rules are in [`AGENTS.md`](AGENTS.md); contribution and remediation conventions in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Licence
+
+HookRelay is proprietary software: copyright (c) 2026 Snehil Sinha, all rights reserved. Being able
+to see this repository grants no right to use, run, copy, modify or redistribute it; commercial
+licences are available only by written agreement. See [LICENSE](LICENSE). Third-party components
+keep their own licences; each release's SBOM lists them.
