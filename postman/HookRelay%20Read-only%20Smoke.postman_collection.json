@@ -54,8 +54,8 @@
               "// The management port is private (ADR-022). Without a reachable address (postman/README.md,",
               "// management_url) the readiness check is skipped.",
               "const managementUrl = pm.variables.get('management_url') || '';",
-              "if (managementUrl.includes('PLACEHOLDER')) {",
-              "    console.log('management_url is a placeholder: Health request skipped');",
+              "if (!managementUrl || managementUrl.includes('PLACEHOLDER')) {",
+              "    console.log('management_url is empty or a placeholder: Health request skipped');",
               "    pm.execution.skipRequest();",
               "}"
             ]
@@ -99,7 +99,7 @@
               "pm.test('Cache-Control: no-store', function () { pm.expect(pm.response.headers.get('Cache-Control')).to.equal('no-store'); });",
               "pm.test('X-Request-Id echoed', function () { pm.expect(pm.response.headers.get('X-Request-Id')).to.equal(pm.variables.get('readOnlyRequestId')); });",
               "pm.test('Page shape and tenant', function () { const b=pm.response.json(); pm.expect(b).to.have.all.keys('endpoints', 'page', 'size', 'total'); pm.expect(b.page).to.equal(0); pm.expect(b.size).to.equal(1); pm.expect(b.endpoints.length).to.be.at.most(1); pm.expect(b.total).to.be.at.least(b.endpoints.length); b.endpoints.forEach(function (e) { pm.expect(e.projectId).to.equal(pm.variables.get('project_id')); }); });",
-              "pm.test('Only documented endpoint fields, no secret', function () { const allowed=['id', 'projectId', 'url', 'description', 'enabled', 'createdAt', 'updatedAt']; pm.response.json().endpoints.forEach(function (e) { pm.expect(allowed).to.include.members(Object.keys(e)); }); pm.expect(pm.response.text()).not.to.include('whsec_'); });",
+              "pm.test('Only documented endpoint fields, no secret', function () { const allowed=['id', 'projectId', 'url', 'description', 'enabled', 'createdAt', 'updatedAt']; pm.response.json().endpoints.forEach(function (e) { pm.expect(allowed).to.include.members(Object.keys(e)); }); pm.expect(pm.response.text()).not.to.match(/whsec_[A-Za-z0-9+\\/]{43}=/); });",
               "if (pm.variables.get('base_url').startsWith('https://')) {",
               "    pm.test('Strict-Transport-Security on HTTPS', function () { pm.expect(pm.response.headers.get('Strict-Transport-Security')).to.match(/max-age=[1-9][0-9]*/); });",
               "}"

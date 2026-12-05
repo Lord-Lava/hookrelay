@@ -34,10 +34,12 @@ test environment of CI has no file: the runner generates its own throwaway envir
 | `HookRelay%20Beta.postman_environment.json` | `beta` | read-only smoke only | the private beta host (`deploy/compose.prod.yml`, API host `api.<domain>`); one project's `api_key` and `project_id`; the default quota suffices | the SSH tunnel below |
 | `HookRelay%20Production.postman_environment.json` | `production` | read-only smoke only | paid production (future); a template, not permission to run anything else there | a placeholder until its topology exists; the Health request is skipped |
 
-**Current values, never committed.** Import a template, then enter the real `base_url`, API keys,
-project ID and, if needed, `management_url` only in Postman's *Current value* column (local to your
-Postman installation, not synced). Leave the *Initial value* column at the placeholder, and never
-export a filled environment into this repository. For Newman, copy the template to a private file
+**Local values, never committed.** Import a template, then enter the real `base_url`, API keys,
+project ID and, if needed, `management_url` as local values only. In the Postman app (v12) a
+variable has one value, local to your installation by default: type it in the *Value* column and do
+not click *Share* for these values, which would sync them to your teammates' workspace. In the
+Postman VS Code extension, which still has two columns, enter them in *Current value* and leave
+*Initial value* at the placeholder. Never export a filled environment into this repository. For Newman, copy the template to a private file
 outside the repository (mode 0600), fill it there and delete it after the run; do not pass keys as
 command-line arguments, which shells and CI logs may record.
 

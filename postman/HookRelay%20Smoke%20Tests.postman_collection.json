@@ -62,8 +62,8 @@
               "// The management port is private (ADR-022). Without a reachable address (postman/README.md,",
               "// management_url) the readiness check is skipped instead of failing the run.",
               "const managementUrl = pm.variables.get('management_url') || '';",
-              "if (managementUrl.includes('PLACEHOLDER')) {",
-              "    console.log('management_url is a placeholder: Health request skipped');",
+              "if (!managementUrl || managementUrl.includes('PLACEHOLDER')) {",
+              "    console.log('management_url is empty or a placeholder: Health request skipped');",
               "    pm.execution.skipRequest();",
               "}"
             ]

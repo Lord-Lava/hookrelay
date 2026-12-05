@@ -106,6 +106,17 @@ function checkRunGuard(name, collection) {
   }
 }
 
+// A setNextRequest call whose argument is not null, whatever the spacing: a read-only run never
+// jumps to another request or repeats one.
+const LOOPING_NEXT_REQUEST = /setNextRequest\s*\((?!\s*null\s*\))/;
+
+// Folder scripts run for every request inside the folder, so they obey the same rules.
+function checkReadOnlyFolder(folder) {
+  const scripts = (folder.event ?? []).map(event => event.script.exec.join('\n')).join('\n');
+  assert(!/sendRequest/.test(scripts) && !LOOPING_NEXT_REQUEST.test(scripts),
+    `${folder.name}: read-only folder scripts must not send requests or loop`);
+}
+
 function checkReadOnlyRequest(item, request, scripts) {
   assert(READ_ONLY_METHODS.includes(request.method),
     `${item.name}: the read-only collection may send only ${READ_ONLY_METHODS.join(' or ')} requests (found ${request.method})`);
@@ -115,7 +126,7 @@ function checkReadOnlyRequest(item, request, scripts) {
   assert(!(request.header ?? []).some(header => header.key.toLowerCase() === 'idempotency-key'),
     `${item.name}: the read-only collection sends no Idempotency-Key`);
   assert(!/sendRequest/.test(scripts), `${item.name}: read-only scripts must not send requests (pm.sendRequest)`);
-  assert(!/setNextRequest\((?!null\))/.test(scripts), `${item.name}: read-only scripts must not loop (setNextRequest other than null)`);
+  assert(!LOOPING_NEXT_REQUEST.test(scripts), `${item.name}: read-only scripts must not loop (setNextRequest other than null)`);
 }
 
 let requests = 0;
@@ -126,7 +137,12 @@ for (const name of collections) {
   const readOnly = name === READ_ONLY_COLLECTION;
   const visit = items => {
     for (const item of items) {
-      if (item.item) { visit(item.item); continue; }
+      if (item.item) {
+        for (const event of item.event ?? []) new Script(event.script.exec.join('\n'), { filename: `${name}: ${item.name}` });
+        if (readOnly) checkReadOnlyFolder(item);
+        visit(item.item);
+        continue;
+      }
       requests++;
       const request = item.request;
       const url = typeof request.url === 'string' ? request.url : request.url.raw;
@@ -157,7 +173,7 @@ for (const name of collections) {
   for (const event of collection.event ?? []) new Script(event.script.exec.join('\n'));
   if (readOnly) {
     const scripts = (collection.event ?? []).map(event => event.script.exec.join('\n')).join('\n');
-    assert(!/sendRequest/.test(scripts) && !/setNextRequest\((?!null\))/.test(scripts),
+    assert(!/sendRequest/.test(scripts) && !LOOPING_NEXT_REQUEST.test(scripts),
       `${name}: read-only collection scripts must not send requests or loop`);
   } else {
     checkRunGuard(name, collection);
