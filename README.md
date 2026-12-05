@@ -6,6 +6,8 @@ its event type, and delivers it to each as a signed HTTPS `POST`, retrying failu
 schedule and keeping undeliverable deliveries as dead letters that the project can inspect and
 replay. It is one Spring Boot service on PostgreSQL and RabbitMQ (ADR-001 to ADR-003 in
 [`docs/architecture.md`](docs/architecture.md)).
+Diagrams of the architecture and of every implemented flow are in
+[`docs/diagrams/`](docs/diagrams/README.md).
 
 **The delivery promise is at least once, never exactly once (ADR-004).** A receiver can be sent
 the same delivery more than once; every copy carries the same `webhook-id`, and receivers must
@@ -704,3 +706,10 @@ hookrelay/
 `docs/architecture.md` is the single ADR file (ADR-001 to ADR-027, ruling X-15). The engineering
 rules are in [`AGENTS.md`](AGENTS.md); contribution and remediation conventions in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Licence
+
+HookRelay is proprietary software: copyright (c) 2026 Snehil Sinha, all rights reserved. Being able
+to see this repository grants no right to use, run, copy, modify or redistribute it; commercial
+licences are available only by written agreement. See [LICENSE](LICENSE). Third-party components
+keep their own licences; each release's SBOM lists them.

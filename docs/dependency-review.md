@@ -285,10 +285,10 @@ dependency, lockfile entry or verification-metadata entry changed. Every one is 
 them is "verified clean": the three Alpine-based images carry HIGH and CRITICAL findings (next
 section).
 
-### Scan results and proposed exceptions (2026-12-04)
+### Scan results and exceptions (2026-12-04)
 
-**Status: proposed, pending the maintainer's approval** in the review of the Phase 8 pull request
-(AGENTS.md section 4.5). The fixes are not available as images: on 2026-12-04 every tag still
+**Status: approved by the maintainer on 2026-12-05** (proposed on 2026-12-04; AGENTS.md section
+4.5). The fixes are not available as images: on 2026-12-04 every tag still
 resolves to the pinned digest (`docker buildx imagetools inspect`, including `caddy:2-alpine`,
 `postgres:18-alpine` and `python:3.13-alpine`), and some findings have no fixed release at all.
 
@@ -346,7 +346,7 @@ digest-pinned and match that release asset installed on the host; see
   sqlite pulled in by liblastlog2; libacl1 without untrusted ACL data; libxml2 only behind the xml type
   and XML functions, which HookRelay does not use (payloads are `jsonb`). Compensating controls: the
   container runs as uid 999 with no capabilities and a read-only root file system on an internal
-  network. **Status: proposed, pending the maintainer's approval** in the Phase 8 pull request.
+  network. **Status: approved by the maintainer on 2026-12-05** (proposed on 2026-12-04).
   Owner: the maintainer. Every entry expires on 2027-01-04: re-scan monthly, upgrade what Debian has
   fixed, and drop or re-review the rest.
 
@@ -613,3 +613,44 @@ that first takes paying customers (the maintainer to assign a date).
   maintainer decision outside this step (AGENTS.md 2.2); it should also re-run the Netty experiment.
 - `scripts/check-suppression-expiry.py` (nightly) fails when a dependency-check suppression
   (`until="2027-02-20"`) or an OSV exception is within 30 days of expiry.
+
+## HookRelay's own licence — 2026-12-05
+
+The maintainer decided on 2026-12-05 that HookRelay is proprietary: [LICENSE](../LICENSE), all
+rights reserved, SPDX identifier `LicenseRef-HookRelay-Proprietary` (also the
+`org.opencontainers.image.licenses` label of the backend image). This answers the open item of
+remediation step R8.7 and open questions Q-A04 and Q-B14 of the product plans. It does not decide
+legal compatibility (AGENTS.md section 4.1 item 5); these points are flagged for the maintainer's
+legal review before any sale, customer contract or public image publication:
+
+- The backend image ships 96 dependency jars. The 98 entries for `productionRuntimeClasspath` in
+  `backend/gradle.lockfile` include two POM-only platforms, `spring-boot-dependencies` and
+  `jackson-bom`, which are excluded from the jar counts below. Licences are as declared in each
+  jar's POM or its parent POM in the Gradle cache (checked 2026-12-05):
+  - permissive only: 87 jars under Apache-2.0, 3 under MIT (`slf4j-api`, `jul-to-slf4j`,
+    `checker-qual`), 1 under BSD-2-Clause (`postgresql` 42.7.14) and `HdrHistogram` 2.2.2 (CC0
+    public domain or BSD-2-Clause). Apache-2.0 requires its licence and NOTICE texts to travel with
+    a distributed artifact; the backend jar keeps each library's `META-INF` files, and each
+    release's CycloneDX SBOM lists every component and its licence.
+  - copyleft options only: `logback-classic` and `logback-core` 1.5.38 (EPL-2.0 or LGPL-2.1-only,
+    from `logback-parent`) and `jakarta.annotation-api` 3.0.0 (EPL-2.0 or GPL-2.0 with the Classpath
+    Exception).
+  - permissive and copyleft options: `amqp-client` 5.34.0 (its POM lists Apache-2.0, GPL-2.0 and
+    MPL-2.0).
+
+  Which option HookRelay relies on for each jar with copyleft choices, and what notice and
+  source conditions apply when distributing the jar or image, is part of the legal review.
+- The published container images aggregate operating-system packages under their own licences
+  (for example GPL tools in the Debian and Ubuntu bases, and the PostgreSQL and pgBackRest licences
+  in `hookrelay-postgres`). Publishing an image distributes those packages, with their
+  source-availability obligations. Making the GHCR packages public is such a publication, and so
+  is giving a customer access to them: the review, and any source materials or notices it
+  requires, must be complete before the maintainer makes a GHCR package public or grants anyone
+  outside the project access to an image. Today the release workflow pushes the images to GHCR
+  before it creates the GitHub Release, and neither attaches a source offer, licence notices or
+  package sources (`.github/workflows/release.yml`, [release-process.md](release-process.md)).
+- Tools that HookRelay runs but does not distribute (SOPS under MPL-2.0, `@axe-core/playwright`
+  under MPL-2.0 in tests) stay acceptable as recorded in their admission records.
+- Future admissions (AGENTS.md section 4.1 item 5) must check each licence against proprietary,
+  hosted commercial use; dual-licensed or copyleft libraries (for example the mail libraries of
+  BILLING_PLAN B.4) need the maintainer's review before they are added.

@@ -1,0 +1,298 @@
+# 5. Data model
+
+The schema after all Flyway migrations V1 to V25 in
+[`backend/src/main/resources/db/migration`](../../backend/src/main/resources/db/migration). Flyway
+also keeps its own `flyway_schema_history` table, not drawn. The model is split into three diagrams
+that share a few entities; a shared entity is drawn with its key columns only after its first
+appearance. `PK`, `FK` and `UK` mark primary-key, foreign-key and unique columns; a dotted
+relationship line is a logical reference without a foreign key. Almost every table carries
+`project_id`, and the delivery tables use composite foreign keys `(project_id, ...)` so that a row
+can only reference rows of its own project
+([ADR-005](../architecture.md#adr-005-tenant-identity-comes-from-credentials),
+[ADR-012](../architecture.md#adr-012-delivery-persistence-foundation-phase-3-step-1)).
+
+## 5.1 Tenancy, API keys and per-project limits
+
+`project_request_limits` and `project_replay_limits` hold one fixed-window row per project, shared
+by every instance (`ProjectRateLimiter`, `ReplayAdmissionLimiter`). Keys are never stored in
+plaintext: `key_hash` is the SHA-256 hex of the whole key, and `key_prefix` is the indexed lookup
+part.
+
+```mermaid
+erDiagram
+    organizations ||--o{ projects : owns
+    projects ||--o{ api_keys : "authenticated by"
+    projects ||--o| project_request_limits : "request window"
+    projects ||--o| project_replay_limits : "replay window"
+
+    organizations {
+        uuid id PK
+        varchar name
+        timestamptz created_at
+    }
+    projects {
+        uuid id PK
+        uuid organization_id FK
+        varchar name "unique with organization_id, environment"
+        varchar environment "development, staging or production"
+        timestamptz created_at
+    }
+    api_keys {
+        uuid id PK
+        uuid project_id FK
+        varchar name
+        varchar key_prefix UK
+        char key_hash "SHA-256 hex, 64 characters"
+        timestamptz created_at
+        timestamptz last_used_at "sampled, at most once per 60 s"
+        timestamptz revoked_at "set means refused"
+    }
+    project_request_limits {
+        uuid project_id PK, FK
+        timestamptz window_end
+        int requests
+    }
+    project_replay_limits {
+        uuid project_id PK, FK
+        timestamptz window_end
+        int requests
+    }
+```
+
+## 5.2 Endpoints, events, outbox and fan-out
+
+`endpoint_subscriptions` has no `project_id`: it is reached only through its endpoint, and every
+subscription query joins or locks the endpoint with the project predicate first. The outbox row
+names its event in `aggregate_id` without a foreign key. `event_fanouts` is the proof that an
+event was fanned out and holds the frozen body every attempt sends. `endpoint_dispatch_controls`
+is the per-endpoint lock row of the claim; its `window_started_at`, `starts` and `last_served_at`
+columns (V9) are not read or written by the code. `fanout_rejections` deliberately has no foreign
+key: it must record notifications whose identifiers are unknown or malformed.
+
+```mermaid
+erDiagram
+    projects ||--o{ endpoints : owns
+    projects ||--o{ events : owns
+    projects ||--o{ outbox_messages : owns
+    projects ||--o{ endpoint_audit_events : owns
+    endpoints ||--o{ endpoint_subscriptions : "receives event types"
+    endpoints ||--o{ endpoint_audit_events : "secret rotations"
+    endpoints ||--o| endpoint_dispatch_controls : "claim lock row"
+    events ||..o| outbox_messages : "aggregate_id, no FK"
+    events ||--o| event_fanouts : "frozen body, recipient count"
+    events |o..o{ fanout_rejections : "event_id, no FK"
+
+    projects {
+        uuid id PK
+    }
+    endpoints {
+        uuid id PK "unique with project_id"
+        uuid project_id FK
+        text url "canonical, unique per project while not deleted"
+        varchar description
+        text signing_secret_ciphertext "AES-256-GCM, base64"
+        bytea signing_secret_nonce "12 bytes"
+        varchar signing_secret_key_version
+        smallint signing_secret_format "1 legacy, 2 bound to the row"
+        boolean enabled "requires a secret"
+        timestamptz url_changed_at
+        timestamptz deleted_at "soft delete"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    endpoint_subscriptions {
+        uuid id PK
+        uuid endpoint_id FK
+        varchar event_type "unique per endpoint while not deleted"
+        timestamptz deleted_at "soft delete"
+        timestamptz created_at
+    }
+    endpoint_audit_events {
+        uuid id PK
+        uuid project_id FK
+        uuid endpoint_id FK
+        varchar action "SECRET_ROTATED"
+        timestamptz created_at
+    }
+    endpoint_dispatch_controls {
+        uuid project_id PK, FK
+        uuid endpoint_id PK, FK
+        timestamptz window_started_at "unused"
+        int starts "unused"
+        timestamptz last_served_at "unused"
+    }
+    events {
+        uuid id PK "unique with project_id"
+        uuid project_id FK
+        varchar event_type
+        jsonb payload "JSON object"
+        varchar idempotency_key "unique per project when set"
+        char request_fingerprint "SHA-256 hex"
+        timestamptz created_at
+    }
+    outbox_messages {
+        uuid id PK "also the AMQP messageId"
+        uuid project_id FK
+        uuid aggregate_id "the event id"
+        varchar message_type "EVENT_INGESTED only"
+        jsonb payload "version 2 envelope"
+        varchar status "PENDING, IN_FLIGHT, PUBLISHED"
+        int publish_attempts
+        timestamptz available_at "due time"
+        timestamptz locked_until "lease"
+        varchar locked_by "lease owner"
+        varchar last_error "reason code"
+        timestamptz created_at
+        timestamptz published_at
+    }
+    event_fanouts {
+        uuid project_id PK, FK
+        uuid event_id PK, FK
+        timestamptz snapshot_at
+        int recipient_count "0 to 1000"
+        varchar body_version "v1"
+        bytea body "2 to 270336 bytes"
+    }
+    fanout_rejections {
+        uuid id PK
+        uuid project_id "nullable"
+        uuid outbox_id "nullable"
+        uuid event_id "nullable"
+        varchar message_id
+        varchar reason "MALFORMED to CONTENTION_EXHAUSTED"
+        varchar detail "exception class only"
+        int body_bytes
+        boolean redelivered
+        varchar consumer_instance
+        timestamptz rejected_at
+    }
+```
+
+## 5.3 Deliveries, cycles, attempts and replay audit
+
+A delivery is one event for one endpoint (unique `(event_id, endpoint_id)`). Its current cycle is
+duplicated on the row (`cycle_number`, `cycle_attempt_count`, `cycle_started_at`, `cycle_deadline`,
+`policy_version`, `max_attempts`) for the claim. Cycle 0 has no actor; a replay cycle must name
+the API key that requested it (V9 CHECK). `fk_delivery_current_cycle` to `delivery_cycles`
+is `DEFERRABLE INITIALLY DEFERRED`, so a delivery and its cycle 0 are inserted in one transaction.
+`destination_url` is the URL the current cycle sends to, kept in step with the endpoint by
+retargeting. `delivery_attempts.error_category` (V8) is not written by the code.
+
+```mermaid
+erDiagram
+    projects ||--o{ deliveries : owns
+    events ||--o{ deliveries : "one per recipient"
+    endpoints ||--o{ deliveries : "sent to"
+    deliveries ||--|{ delivery_cycles : "cycle 0, then one per replay"
+    deliveries ||--o{ delivery_attempts : "attempt history"
+    delivery_cycles ||--o{ delivery_attempts : "attempts of the cycle"
+    deliveries ||--o{ delivery_replay_audit_events : "replays"
+    delivery_cycles ||--o| delivery_replay_audit_events : "opened by"
+    api_keys |o--o{ delivery_cycles : "actor, replay cycles only"
+    api_keys ||--o{ delivery_replay_audit_events : actor
+
+    projects {
+        uuid id PK
+    }
+    events {
+        uuid id PK
+        uuid project_id FK
+    }
+    endpoints {
+        uuid id PK
+        uuid project_id FK
+    }
+    api_keys {
+        uuid id PK
+        uuid project_id FK
+    }
+    deliveries {
+        uuid id PK "unique with project_id"
+        uuid project_id FK
+        uuid event_id FK "unique with endpoint_id"
+        uuid endpoint_id FK
+        text destination_url "https, 9 to 2048 bytes"
+        varchar status "six states, CHECK ck_delivery_status"
+        int attempt_count "lifetime"
+        int cycle_number FK "current cycle"
+        int cycle_attempt_count "at most max_attempts"
+        timestamptz cycle_started_at
+        timestamptz cycle_deadline
+        varchar policy_version
+        int max_attempts "1 to 100"
+        timestamptz next_attempt_at "only when PENDING or RETRY_SCHEDULED"
+        varchar lease_owner "only when IN_PROGRESS"
+        uuid lease_token "fences the attempt"
+        timestamptz lease_expires_at
+        timestamptz terminal_at "only when terminal"
+        varchar last_error_code
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    delivery_cycles {
+        uuid project_id PK, FK
+        uuid delivery_id PK, FK
+        int cycle_number PK
+        timestamptz started_at
+        timestamptz deadline
+        varchar policy_version
+        int max_attempts
+        varchar terminal_status "null while open"
+        timestamptz terminal_at
+        varchar replay_key "unique per delivery, cycles above 0"
+        char replay_fingerprint
+        uuid actor_api_key_id FK
+        varchar reason
+    }
+    delivery_attempts {
+        uuid id PK
+        uuid project_id FK
+        uuid delivery_id FK
+        int attempt_number "unique per delivery"
+        int cycle_number FK
+        uuid lease_token
+        varchar outcome "STARTED to ABORTED"
+        int http_status
+        text response_body "always NULL"
+        varchar error_code
+        varchar error_category "unused"
+        bigint duration_ms
+        timestamptz started_at
+        timestamptz completed_at
+        timestamptz attempted_at
+    }
+    delivery_replay_audit_events {
+        uuid id PK
+        uuid project_id FK
+        uuid delivery_id FK
+        int previous_cycle_number
+        int new_cycle_number FK "previous plus 1"
+        uuid actor_api_key_id FK
+        char replay_fingerprint
+        varchar action "REPLAYED"
+        timestamptz created_at
+    }
+```
+
+## 5.4 Important constraints and indexes
+
+| Table | Constraint or index (migration) | Why |
+|---|---|---|
+| `events` | `uq_events_project_idempotency` unique `(project_id, idempotency_key)` where the key is set (V1) | the idempotency decision of ingestion, also under concurrency |
+| `events`, `endpoints`, `api_keys`, `deliveries` | `UNIQUE (project_id, id)` (V10) | targets of the composite tenant foreign keys |
+| `events` | `idx_events_project_created`, `idx_events_project_type_created` (V1), `idx_events_created_at` (V19) | reads by project; retention |
+| `outbox_messages` | CHECK `outbox_ingestion_message_type` (V6); `idx_outbox_pending_due` and `idx_outbox_inflight_expiry` (V17); `idx_outbox_published_purge` (V19); `idx_outbox_unpublished_created` (V23); `idx_outbox_aggregate` (V1) | batch claim, lease recovery, retention, backlog age |
+| `endpoints` | `idx_endpoints_project_url_active` unique `(project_id, url)` where not deleted (V5); CHECK `enabled_endpoint_has_secret` (V6); CHECK `ck_endpoint_signing_secret_format` (V13); `idx_endpoints_url_changed_at` (V16); `idx_endpoints_deleted` (V19) | URL identity; no enabled endpoint without a secret; reconciliation; retention |
+| `endpoint_subscriptions` | `idx_active_endpoint_subscription` unique `(endpoint_id, event_type)` where not deleted (V2); `idx_subscriptions_type_active` (V11) | idempotent subscribe; fan-out recipient selection |
+| `deliveries` | CHECKs `ck_delivery_status`, `ck_delivery_counts`, `ck_delivery_policy`, `ck_delivery_lease`, `ck_delivery_due`, `ck_delivery_terminal` (V10), `ck_delivery_destination` 2,048 bytes (V15) | the state machine's column invariants |
+| `deliveries` | `idx_deliveries_endpoint_due`, `idx_deliveries_endpoint_inflight`, `idx_deliveries_lease_expiry`, `idx_deliveries_cycle_deadline` (V12); `idx_deliveries_due`, `idx_deliveries_expired_lease`, `idx_deliveries_history`, `idx_deliveries_endpoint_active` (V11) | claim head per endpoint, the in-flight check, housekeeping |
+| `deliveries` | `idx_deliveries_endpoint` (V19); `idx_deliveries_dead_lettered` (V24); `idx_deliveries_endpoint_history`, `idx_deliveries_event`, `idx_deliveries_project_created` (V25) | retention, dead-letter gauges, keyset read API |
+| `delivery_attempts` | `UNIQUE (delivery_id, attempt_number)` (V1); `uq_attempt_started` at most one `STARTED` per delivery (V11); CHECKs `ck_attempt_outcome`, `ck_attempt_completion`, `ck_attempt_success`, `ck_attempt_unknown`, `ck_attempt_response` (V10) | one attempt in flight; no stored response body |
+| `delivery_cycles` | primary key `(project_id, delivery_id, cycle_number)`; replay-column CHECK (V9); `uq_delivery_cycle_replay_key` `(project_id, delivery_id, replay_key)` (V14) | replay idempotency per delivery |
+| `delivery_replay_audit_events` | `uq_replay_audit_cycle`, CHECK `new_cycle_number = previous_cycle_number + 1` (V14) | exactly one audit row per replay |
+| `fanout_rejections` | CHECK `ck_fanout_rejection_reason` and bounded-text CHECKs; `idx_fanout_rejections_time`, `idx_fanout_rejections_event` (V22) | durable record of every broker-DLQ reject |
+
+Removed by later migrations: table `project_dispatch_controls` (V9, dropped by V20), index
+`idx_outbox_claimable` (V18), `idx_deliveries_due_global` (V21) and the project-wide
+`uq_delivery_cycle_replay` (replaced by V14). Migrations are forward-only and state their lock
+behaviour ([ADR-027](../architecture.md#adr-027-schema-migration-policy--forward-only-flyway-with-stated-lock-behaviour)).

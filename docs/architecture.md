@@ -1,5 +1,8 @@
 # Architecture decisions
 
+Mermaid diagrams of the architecture and of every implemented flow, drawn from the code these
+decisions govern, are in [diagrams/](diagrams/README.md).
+
 ## ADR-001: Start as a modular monolith
 
 The first backend is one Spring Boot deployable with domain packages. Separate deployment units are deferred until independent scaling or operational isolation is justified.
@@ -3494,15 +3497,40 @@ accepted because:
   drilled (R8.4; again in R9.2);
 - the beta carries invited customers only, no payment data, and no contractual availability.
 
-**Also accepted, pending maintainer acknowledgement: the plaintext master key persists on the OS
-disk.** The rendered files, the master key among them, live in `/etc/hookrelay/secrets` on the OS
-disk (R8.3, R8.3a), so they persist in every snapshot or image of that disk. This deviates from
-step R8.4 D.2, which recommends a tmpfs-backed target. The disk keeps the unattended restart after
-a reboot or VM start that R8.3 and R8.3a rely on. The tmpfs alternative needs no code change:
-render into a tmpfs (`--target /run/hookrelay/secrets`, with the same `HOOKRELAY_SECRETS_DIR`)
-before every start, and keep the encrypted store off the disk that holds the host identity
-([secrets.md](secrets.md#the-secret-store-sops-with-age-private-beta), "Where the files live").
-Until the maintainer chooses, OS-disk snapshots and images of the beta VM are secret material. The
+**Decided 2026-12-05 (maintainer): rendered secrets live in memory only (tmpfs), not on the OS
+disk.** The maintainer rejected the OS-disk variant that R8.4 had proposed (rendered files in
+`/etc/hookrelay/secrets`, persisting in every snapshot and image of the OS disk) and chose the
+tmpfs alternative of step R8.4 D.2. A tmpfs target alone would not keep the key out of the
+snapshots while the host's age identity sits on the same disk as the encrypted store, so the
+decision has two parts:
+
+1. *Rendered files in tmpfs.* `HOOKRELAY_SECRETS_DIR` is `/run/hookrelay/secrets`, on the
+   systemd-managed tmpfs `/run`; no rendered secret is written to the OS disk or the data disk.
+   The host must have no unencrypted swap, which could page tmpfs contents to disk (Azure's
+   Ubuntu images configure none; the deployment check must assert it).
+2. *No host identity at rest.* The host's age identity is not stored on any disk of the VM. The
+   operator keeps it (password manager or workstation) and supplies it over SSH at each unlock;
+   on the host it exists only in a private tmpfs file for the duration of the render and is then
+   deleted. The encrypted store stays on the disk: it is ciphertext, also encrypted to the
+   maintainer's own age key, so losing the host identity is recoverable (create a new identity and
+   run `sops updatekeys`).
+
+Consequences, accepted by the maintainer: the stack no longer restarts unattended. After every
+boot (a reboot, a VM start, Azure maintenance or a host failure) the API stays down until the
+operator unlocks the host (render, then `deploy.sh`), and scheduled backups and exports fail
+until then; an alert must page for that state. Containers must fail closed while the secrets are
+missing; they must not start with empty or default values. Auto-shutdown of the beta VM (R8.3a)
+turns every evening into an outage until the next unlock. Restore drills, rotations and the
+compromise runbooks use the same unlock path.
+
+**Implementation pending: remediation step R8.4b** (queued after Phase A of
+[AUTH_PLAN.md](AUTH_PLAN.md), whose step A.1 changes the same deployment files): an unlock script
+that reads the identity from standard input into tmpfs, renders, removes the identity and deploys;
+`deploy.sh` refusing a `HOOKRELAY_SECRETS_DIR` that is not on tmpfs, an age identity on disk and
+active unencrypted swap; a fail-closed start while locked; the locked-state alert; and updates to
+[secrets.md](secrets.md), deploy/README.md, deploy/azure/README.md and the runbooks, with tests.
+Until R8.4b is merged, the beta takes no customer data, and the snapshots and images of any VM
+deployed with the R8.4 procedure are secret material. The
 file modes (0444 files in a root-owned 0700 directory, instead of D.2's `chown 10001` and 0400)
 follow from how Compose mounts file secrets; [secrets.md](secrets.md#injection-contract-private-beta)
 explains them.

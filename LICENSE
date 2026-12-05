@@ -1,0 +1,40 @@
+HookRelay — Proprietary Software Licence
+
+Copyright (c) 2026 Snehil Sinha. All rights reserved.
+
+This repository, including its source code, documentation, build files, container images built from
+it and every other file it contains (together, the "Software"), is the proprietary property of the
+copyright holder. The Software is not open-source software.
+
+1. No licence is granted. Except as expressly permitted by a separate written agreement signed by
+   the copyright holder, you may not use, copy, modify, merge, publish, distribute, sublicense,
+   sell, host, operate as a service, or create derivative works of the Software, in whole or in
+   part.
+
+2. Viewing. The Software may be publicly visible. Visibility grants no right beyond viewing it and,
+   where the hosting platform's terms of service require it, forking it within that platform. Such
+   viewing or forking grants no right to use, run or redistribute the Software.
+
+3. Commercial licences. Licences to use the Software, including commercial and hosted use, are
+   available only by separate written agreement with the copyright holder. Contact the copyright
+   holder through https://github.com/Lord-Lava.
+
+4. Contributions. Unsolicited contributions are not accepted unless the contributor has signed an
+   agreement with the copyright holder that grants the rights the copyright holder requires.
+
+5. Third-party components. The Software uses third-party components that are licensed under their
+   own terms. Those terms govern those components and are not changed by this licence. The
+   software bill of materials published with each release lists them.
+
+6. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE
+   AND NON-INFRINGEMENT.
+
+7. Limitation of liability. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES
+   OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+   IN CONNECTION WITH THE SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.
+
+8. Termination. Any use of the Software in breach of this licence is unauthorised and automatically
+   terminates any permission that may have been granted.
+
+SPDX-License-Identifier: LicenseRef-HookRelay-Proprietary

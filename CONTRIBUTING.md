@@ -93,7 +93,10 @@ Do not commit directly to `main`, administrators included: every change flows th
 - Default branch: `main`
 - Merge methods enabled: squash, rebase, merge (`squashMergeAllowed`, `rebaseMergeAllowed`, `mergeCommitAllowed` are all `true`)
 - Auto-delete head branches after merge: enabled (`deleteBranchOnMerge: true`, verified 2026-11-23 with `gh repo view Lord-Lava/hookrelay --json deleteBranchOnMerge`)
-- Tag protection: none (`gh api repos/Lord-Lava/hookrelay/rulesets` returned `[]` on 2026-11-23)
+- Tag protection (verified 2026-12-05 with `gh api repos/Lord-Lava/hookrelay/rulesets`): ruleset
+  `release-tag-creation` (active) restricts creating `refs/tags/v*` to repository administrators,
+  and ruleset `release-tag-immutability` (active, no bypass) blocks updating, force-pushing and
+  deleting `refs/tags/v*`, so a published release tag can never be moved (docs/release-process.md).
 
 ## Operator settings (not enforceable from the repository contents)
 
@@ -104,8 +107,9 @@ state was not verified in remediation step R8.7:
   (uses `.github/CODEOWNERS`), keep the required status checks above, and add the new
   `osv-lockfile` job to them.
 - **Private vulnerability reporting** (Settings, Code security), which [SECURITY.md](SECURITY.md) relies on.
-- A licence has not been chosen (no `LICENSE` file); decide it, and a DCO or CLA for contributions,
-  before inviting external contributions.
+- Licence: proprietary, all rights reserved (decided by the maintainer on 2026-12-05; [LICENSE](LICENSE),
+  SPDX `LicenseRef-HookRelay-Proprietary`). External contributions are not accepted until a
+  contributor agreement exists; there is therefore no DCO.
 
 Dependency updates follow [docs/dependency-update-procedure.md](docs/dependency-update-procedure.md).
 

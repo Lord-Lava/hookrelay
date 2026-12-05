@@ -1,8 +1,8 @@
 # Trivy exceptions for the third-party images HookRelay deploys but does not build (remediation step
 # R8.3; record and rationale: docs/dependency-review.md, "Beta deployment images").
 #
-# STATUS: PROPOSED on 2026-12-04, pending the maintainer's approval in the review of the Phase 8 pull
-# request (AGENTS.md section 4.5). Owner: the maintainer.
+# STATUS: APPROVED by the maintainer on 2026-12-05 (proposed on 2026-12-04 in remediation step R8.3;
+# AGENTS.md section 4.5). Owner: the maintainer.
 #
 # Scope. Only scripts/scan-deploy-images.sh loads this file. scripts/scan-containers.sh refuses an
 # ignore file for a HookRelay image, so the application image is always gated without exceptions.

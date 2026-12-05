@@ -1,0 +1,272 @@
+# 6. Operations
+
+How the private beta runs: one hardened host with Docker Compose
+([ADR-024](../architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred)),
+releases built and signed by GitHub Actions, secrets rendered to files, PostgreSQL backed up to
+Azure Blob Storage, and an observability stack that is ready as a Compose profile but not yet part
+of the beta host. The procedures themselves are in [`deploy/README.md`](../../deploy/README.md),
+[`docs/release-process.md`](../release-process.md), [`docs/secrets.md`](../secrets.md),
+[`docs/operations/backup-restore.md`](../operations/backup-restore.md) and the
+[runbooks](../runbooks/README.md).
+
+## 6.1 Deployment of the beta host
+
+Only Caddy publishes ports, IPv4 only. Every Compose network has a fixed subnet, fixed addresses and
+a fixed bridge name, because the host's nftables policy (`table inet hookrelay_egress`, loaded by
+`hookrelay-egress.service` before Docker starts) keys on them. `edge`, `data` are internal networks;
+`egress` is the backend's only route out (TCP 443 and DNS), `backup` is PostgreSQL's only route out.
+The management port 9090 is never published: only Caddy's readiness probe reaches it, over `edge`.
+PostgreSQL 5432 and RabbitMQ 5672 accept only the backend's address on `data`. Every container runs
+read-only, as a non-root user, with all capabilities dropped and `no-new-privileges`.
+
+```mermaid
+flowchart LR
+    internet["Internet clients"]:::external
+    receivers["Webhook receivers, port 443"]:::external
+    blob["Azure Blob Storage<br/>hookrelay-backups"]:::external
+    acme["Let's Encrypt"]:::external
+    admin["Operator, SSH 22<br/>from ssh_allowed only"]:::person
+
+    subgraph host["Azure VM: nftables input policy drop, hookrelay_egress forward rules"]
+        caddy["caddy<br/>ingress 172.27.0.10, edge 172.30.0.10<br/>published 80/tcp, 443/tcp, 443/udp"]:::container
+        backend["backend<br/>edge 172.30.0.20 :8080 and :9090<br/>data 172.29.0.20, egress 172.28.0.20"]:::container
+        postgres[("postgres<br/>hookrelay-postgres with pgBackRest<br/>data 172.29.0.10 :5432, backup 172.31.0.10")]:::store
+        rabbitmq[("rabbitmq<br/>data 172.29.0.11 :5672<br/>management 15672 not published")]:::store
+        volumes[("volumes caddy_data,<br/>postgres_data, rabbitmq_data")]:::store
+    end
+
+    internet -->|"80, 443 to hr-ingress 172.27.0.0/24"| caddy
+    caddy -->|"edge 172.30.0.0/24, internal:<br/>:8080 API, :9090 readiness probe"| backend
+    backend -->|"data 172.29.0.0/24, internal: 5432"| postgres
+    backend -->|"data: 5672"| rabbitmq
+    backend -->|"egress 172.28.0.0/24: TCP 443 only,<br/>bogons, Azure platform IP and IPv6 dropped"| receivers
+    postgres -->|"backup 172.31.0.0/24: TCP 443 to the<br/>backup endpoints, inbound dropped"| blob
+    caddy -->|"ingress: ACME"| acme
+    admin --> host
+    caddy -.- volumes
+    postgres -.- volumes
+    rabbitmq -.- volumes
+
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
+    classDef store fill:#f5d76e,stroke:#b8a046,color:#000000
+    classDef external fill:#8a8a8a,stroke:#5f5f5f,color:#ffffff
+```
+
+Caddy deletes `X-Api-Key`, `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` from
+its logs, drops the client's `X-Forwarded-Prefix`, `X-Forwarded-Port`, `X-Forwarded-Ssl`,
+`X-Real-IP` and `Forwarded` headers before proxying, adds HSTS, and answers `/actuator` with `404`;
+it requests certificates from Let's Encrypt (falling back to ZeroSSL, Caddy's default). Sources:
+[`compose.prod.yml`](../../deploy/compose.prod.yml), [`Caddyfile`](../../deploy/caddy/Caddyfile),
+[`hookrelay-site.caddy`](../../deploy/caddy/hookrelay-site.caddy),
+[`hookrelay-egress.nft`](../../deploy/egress/hookrelay-egress.nft),
+[`hookrelay-egress.service`](../../deploy/egress/hookrelay-egress.service),
+[`deploy/azure/README.md`](../../deploy/azure/README.md).
+
+## 6.2 Release pipeline
+
+A SemVer tag `vX.Y.Z` on `main` runs [`release.yml`](../../.github/workflows/release.yml). Nothing
+is pushed until every gate has passed on the exact image; a manual run defaults to a dry run that
+stops before publication. The backend and the `hookrelay-postgres` image are both scanned, pushed,
+signed and recorded by digest ([`docs/release-process.md`](../release-process.md)).
+
+```mermaid
+flowchart TD
+    tag["git tag vX.Y.Z on main"] --> verify["job verify: every gate of verify.yml"]
+    verify --> wrapper["verify the Gradle Wrapper JAR checksum"]
+    wrapper --> build["build the release image from source,<br/>strict dependency verification"]
+    build --> trivy["Trivy gate on the backend image:<br/>HIGH or CRITICAL fails"]
+    trivy --> pgimage["build hookrelay-postgres with pgBackRest,<br/>same Trivy gate"]
+    pgimage --> smoke["smoke test of the exact image<br/>in isolated Compose services"]
+    smoke --> sbom["CycloneDX SBOM of the application,<br/>image SBOMs and scan reports"]
+    sbom --> dry{"dry run?"}
+    dry -->|"yes"| stop["stop: nothing pushed, signed or released"]
+    dry -->|"no"| push["push both images to GHCR,<br/>record image digests"]
+    push --> cosign["cosign keyless: sign both digests,<br/>attest the SBOM, verify signature and attestation"]
+    cosign --> release["gh release create with digests,<br/>SBOMs and scan reports"]
+```
+
+## 6.3 Deploying and rolling back with deploy.sh
+
+`deploy/bin/deploy.sh` runs as root on the host, under a lock, and checks everything before the
+first container changes. A successful deployment records its image in `deploy/.last-good` and moves
+the one before to `deploy/.last-good.previous`; `--rollback` redeploys that previous release with
+the same checks and never touches the database. Because migrations are forward-only, a rollback is
+only safe to a release that runs on the current schema; releases that contract the schema are
+labelled `no-rollback`
+([runbook](../runbooks/deploy-rollback-rollforward.md),
+[ADR-027](../architecture.md#adr-027-schema-migration-policy--forward-only-flyway-with-stated-lock-behaviour)).
+
+```mermaid
+flowchart TD
+    run["sudo deploy/bin/deploy.sh<br/>optionally --check, --rollback,<br/>--recreate-backend, --recreate-postgres"] --> guard["root, no DOCKER_HOST or DOCKER_CONTEXT,<br/>flock /run/lock/hookrelay-deploy.lock"]
+    guard --> rb{"--rollback?"}
+    rb -->|"yes"| prev["HOOKRELAY_IMAGE = deploy/.last-good.previous,<br/>refused when none is recorded"]
+    rb -->|"no"| envcheck
+    prev --> envcheck["check deploy/.env.prod: plain KEY=VALUE, known keys,<br/>images pinned by digest, postgres digest matches the release asset"]
+    envcheck --> secrets["check the secret files: root-owned 0444 in a 0700 directory,<br/>no default passwords, valid retired-key directory"]
+    secrets --> fw["host firewall loaded"]
+    fw --> cfg["docker compose config, Compose environment equals the checked values"]
+    cfg --> checkonly{"--check?"}
+    checkonly -->|"yes"| done0["exit 0"]
+    checkonly -->|"no"| sig["HOOKRELAY_REQUIRE_SIGNATURE=true: cosign verify signature and SBOM attestation"]
+    sig --> pull["docker compose pull"]
+    pull --> up["docker compose up --detach --wait<br/>or recreate only backend or postgres"]
+    up --> defs["rabbitmqctl import_definitions,<br/>policies hookrelay-events and hookrelay-dlq present"]
+    defs --> smoke["smoke: https://host/v1/endpoints answers 401 with HSTS,<br/>/actuator/health answers 404"]
+    smoke --> record["write deploy/.last-good, move the old value to .last-good.previous"]
+    up -->|"failure"| hint["print the command that redeploys the last good release"]
+    defs -->|"failure"| hint
+    smoke -->|"failure"| hint
+```
+
+Source: [`deploy/bin/deploy.sh`](../../deploy/bin/deploy.sh). `--recreate-postgres` records nothing,
+because the backend release does not change.
+
+## 6.4 Secrets flow
+
+Secrets never pass through environment variables or images. An operator-maintained SOPS file,
+encrypted for the host's age identity, is rendered by `render-secrets.sh` into
+`HOOKRELAY_SECRETS_DIR`; Compose bind-mounts each file read-only, and the backend reads them as
+Spring properties through the `prod` profile's `configtree` import. A running container keeps the
+values it read at start; a change needs `deploy.sh --recreate-backend` or `--recreate-postgres`.
+RabbitMQ reads `rabbitmq-application-password.conf` only when it initialises a new volume, so a new
+`spring.rabbitmq.password` also needs `rabbitmqctl change_password hookrelay` (password on standard
+input) with the backend recreation, as in
+[secret-compromise.md](../runbooks/secret-compromise.md); keep the derived file equal to
+`default_pass = <spring.rabbitmq.password>`, which `deploy.sh` checks.
+The dashed part is decided but not built: ADR-025's decision of 2026-12-05 moves the rendered files
+to tmpfs (`/run/hookrelay/secrets`) with the age identity supplied over SSH at an unlock after every
+boot; its implementation is pending remediation step R8.4b
+([ADR-025](../architecture.md#adr-025-secrets-handling--file-secrets-rotation-procedure-kms-deferred)).
+
+```mermaid
+flowchart LR
+    sops["SOPS file, age-encrypted<br/>/etc/hookrelay/hookrelay.prod.enc.yaml"] --> render
+    agekey["age identity<br/>/etc/hookrelay/age.key"] --> render
+    render["deploy/bin/render-secrets.sh --provider sops<br/>clean environment, decrypt and check in a private directory,<br/>then rename each file into place"] --> dir["HOOKRELAY_SECRETS_DIR, root 0700<br/>files 0444, retired-key directory 0555"]
+    dir -->|"Compose file secrets, read-only bind mounts"| runsecrets["/run/secrets in the containers"]
+    runsecrets --> backend["backend: spring.config.import<br/>optional:configtree:/run/secrets/<br/>hookrelay.signing.encryption-key,<br/>hookrelay.signing.decryption-keys.version,<br/>spring.datasource.password, spring.rabbitmq.password"]
+    runsecrets --> pg["postgres: superuser and application passwords,<br/>pgBackRest SAS and cipher pass rendered into tmpfs /run/pgbackrest"]
+    runsecrets --> mq["rabbitmq: conf.d default_pass"]
+    unlock["planned, R8.4b: unlock after every boot,<br/>identity over SSH into tmpfs, render to /run/hookrelay/secrets"]:::planned -.-> render
+
+    classDef planned fill:#ffffff,stroke:#999999,color:#666666,stroke-dasharray:5 5
+```
+
+Sources: [`render-secrets.sh`](../../deploy/bin/render-secrets.sh),
+[`application-prod.yml`](../../backend/src/main/resources/application-prod.yml),
+[`render-pgbackrest.sh`](../../deploy/postgres/render-pgbackrest.sh),
+[`docs/secrets.md`](../secrets.md). Runbooks: [secret compromise](../runbooks/secret-compromise.md),
+[signing master key rotation](../runbooks/signing-master-key-rotation.md).
+
+## 6.5 Backups and the restore drill
+
+PostgreSQL is the only state that must be restored; RabbitMQ holds only transient notifications and
+its definitions are exported for reference. pgBackRest runs inside the database container and writes
+an encrypted repository to Azure Blob Storage; a nightly `pg_dump` is an independent, age-encrypted
+second copy. The restore drill restores into a fresh container and proves the result with a
+manifest comparison, optionally by starting the backend against it. The signing master key is not
+in the database: a restore is useless without the keys of its era (escrow in
+[`docs/secrets.md`](../secrets.md)).
+
+```mermaid
+flowchart LR
+    pg[("postgres")] -->|"archive_command, continuous,<br/>archive_timeout 60s"| repo
+    full["pgbackrest.sh backup full, Sunday 01:30 UTC<br/>backup diff, other days 01:30<br/>verify, Sunday 03:30"] --> repo
+    repo[("pgBackRest repo1, Azure Blob<br/>hookrelay-backups, aes-256-cbc")]
+    dump["pg-dump.sh nightly 02:15: pg_dump -Fc,<br/>age-encrypted, upload under logical/"] --> blobdump[("hookrelay-backups/logical")]
+    mqdefs["rabbitmq-export-definitions.sh nightly 02:45"] --> localdir[("/var/backups/hookrelay")]
+    repo --> drill
+    blobdump --> drill
+    drill["restore-drill.sh --dump FILE or --pitr TIME:<br/>fresh container and volume, archiving off,<br/>manifest.sql and verify-restore.sql, compare-manifest.py,<br/>optional backend readiness 200, drill-report.json"]
+    ci["nightly.yml job restore-drill: drill-ci.sh<br/>with a posix repository"] --> drill
+```
+
+Sources: [`docs/operations/backup-restore.md`](../operations/backup-restore.md),
+[`scripts/backup`](../../scripts/backup), [`deploy/postgres/Dockerfile`](../../deploy/postgres/Dockerfile).
+The host timers are systemd units the operator installs. Runbook:
+[restore from backup](../runbooks/restore-from-backup.md).
+
+## 6.6 Health, metrics and alert routing
+
+Actuator runs only on the management listener (port 9090, bound to `0.0.0.0` inside the container,
+never published). Readiness depends on the readiness state and PostgreSQL, never on RabbitMQ, so a
+broker outage does not take the API out of rotation while the outbox keeps accepting events; broker
+health is the `hookrelay.broker.connected` gauge. Metric tags are bounded; logs are ECS JSON on
+stdout with `requestId`, `projectId` and the delivery identifiers in the MDC. Prometheus,
+Alertmanager and Grafana exist only in the `observability` profile of the root `docker-compose.yml`.
+
+```mermaid
+flowchart LR
+    subgraph backend["backend management port 9090"]
+        live["/actuator/health/liveness<br/>livenessState, ping"]
+        ready["/actuator/health/readiness<br/>readinessState, db"]
+        prom["/actuator/prometheus<br/>hookrelay.* meters, JVM, Tomcat, HTTP client pool"]
+        info["/actuator/info, build version"]
+    end
+    dockerhc["Docker HEALTHCHECK"] -->|"127.0.0.1:9090"| live
+    caddyhc["Caddy health_uri, every 5 s"] --> ready
+    subgraph obs["observability profile, not on the beta host yet"]
+        prometheus["Prometheus, scrape every 15 s<br/>rules deploy/alerts/hookrelay.rules.yml"]
+        alertmanager["Alertmanager"]
+        grafana["Grafana dashboards: pipeline,<br/>delivery engine, runtime"]
+    end
+    prometheus --> prom
+    grafana --> prometheus
+    prometheus --> alertmanager
+    alertmanager -->|"severity critical, repeat 4 h"| page["receiver page: webhook URL file"]
+    alertmanager -->|"severity warning or info, repeat 24 h"| ticket["receiver ticket: webhook URL file"]
+```
+
+Inhibition: `HookRelayTargetDown` silences every other HookRelay alert,
+`HookRelayBrokerDisconnected` silences the outbox backlog, publish-failure and fan-out-paused
+alerts, `HookRelayDbPoolTimeouts` silences the dispatch-lag, loop-stalled, lease-storm and
+sampler alerts. Sources: [`application.yml`](../../backend/src/main/resources/application.yml)
+(`management.*`, `logging.structured.*`),
+[`HookRelayMeters`](../../backend/src/main/java/com/hookrelay/common/metrics/HookRelayMeters.java),
+[`hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml),
+[`alertmanager.yml`](../../deploy/observability/alertmanager.yml),
+[`prometheus.yml`](../../deploy/observability/prometheus/prometheus.yml),
+[`docs/observability.md`](../observability.md). Decision:
+[ADR-022](../architecture.md#adr-022-observability-stack--metrics-catalogue-bounded-tags-and-a-private-management-port).
+
+## 6.7 Retention job
+
+`RetentionJob` is a bean only when `RETENTION_ENABLED=true` (default `false`; keep it off until the
+first backup and restore drill have succeeded, because deletion is irreversible). Every `interval`
+(10 min, first run after 2 min) it applies seven rules in order. The row batch size is
+`batch-size` (500), with at most `max-batches-per-run` (100) batches per rule and run. R2 takes at
+most 50 events per batch (`RetentionStore.MAX_EVENTS_PER_BATCH`) and uses `batch-size` as an
+approximate delivery budget. If any events are eligible, R2 selects at least one, so one
+transaction can handle more deliveries than the budget when the first event alone exceeds it.
+Each batch is its own transaction with `lock_timeout` 2 s and `statement_timeout` 10 s and
+`FOR UPDATE SKIP LOCKED`, so several instances may run it at once. A row past its age that is
+still needed is kept. After the rules, the job classifies the oldest `batch-size` events past
+their age by blocking reason. For the outbox sample, it first selects the oldest `batch-size`
+published rows past the outbox age threshold, then counts those without a fan-out. A zero count
+only describes that window; newer rows outside it may still lack a fan-out. The samples are
+added to `hookrelay.retention.blocked` each run, so the counter can count the same row more than once.
+
+```mermaid
+flowchart TD
+    run["RetentionJob.scheduledRun, loop retention"] --> r1["R1 published_outbox: PUBLISHED outbox rows<br/>older than 24 h whose event has a fan-out"]
+    r1 --> r2["R2 events: events older than 30 d with their deliveries,<br/>cycles, attempts, fan-out body, outbox row and replay audit"]
+    r2 --> blocked{"kept when blocked"}
+    blocked -->|"active_deliveries, unpublished_outbox,<br/>missing_fanout, young_replay_audit"| counted["sampled after the rules into<br/>hookrelay.retention.blocked{reason}"]
+    r2 --> r3["R3 deleted_subscriptions: soft-deleted over 30 d"]
+    r3 --> r4["R4 deleted_endpoints: soft-deleted over 30 d,<br/>referenced by no delivery or audit row"]
+    r4 --> r5["R5 endpoint_audit: older than 90 d"]
+    r5 --> r6["R6 replay_audit: older than 90 d"]
+    r6 --> r7["R7 fanout_rejections: older than 30 d"]
+    r7 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
+```
+
+Deleting an event frees its `Idempotency-Key`, so the key is honoured for at least 30 days after
+first acceptance, and longer while retention is disabled or keeps the event. Sources: [`RetentionJob`](../../backend/src/main/java/com/hookrelay/retention/RetentionJob.java),
+[`RetentionStore`](../../backend/src/main/java/com/hookrelay/retention/RetentionStore.java),
+[`RetentionProperties`](../../backend/src/main/java/com/hookrelay/retention/RetentionProperties.java),
+[`BlockedReason`](../../backend/src/main/java/com/hookrelay/retention/BlockedReason.java),
+migration [`V19`](../../backend/src/main/resources/db/migration/V19__retention_indexes.sql).
+Decision: [ADR-021](../architecture.md#adr-021-outbox-batching-and-envelope-versioning) (retention
+addendum).

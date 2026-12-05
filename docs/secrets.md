@@ -175,6 +175,8 @@ remain proven by the same class.
     --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
   # After changing backend secrets (signing key, spring.datasource.password, spring.rabbitmq.password):
   /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend
+  # A new spring.rabbitmq.password also needs rabbitmqctl change_password in the broker first
+  # (runbooks/secret-compromise.md): RabbitMQ reads default_pass only for a new volume.
   # After changing PostgreSQL or backup secrets (pgbackrest-repo1-azure-key, pgbackrest-repo1-cipher-pass):
   /opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres
   # Or run deploy.sh without flags first when deploy/.env.prod changed too, then recreate any service whose secret file changed.
@@ -190,15 +192,14 @@ remain proven by the same class.
   visible to it (advisory GHSA-jgf3-f6rg-8x3h). The target is then updated in place, each file
   replaced atomically, and the directories keep their identity, which Docker's bind mounts need.
   It prints names only. `deploy.sh` checks the rendered files again before any container changes.
-- **Where the files live.** `HOOKRELAY_SECRETS_DIR` is `/etc/hookrelay/secrets` on the OS disk
-  (R8.3, R8.3a), so Docker can restart the stack unattended after a reboot or a VM start. A tmpfs
-  target (`--target /run/hookrelay/secrets` with the same `HOOKRELAY_SECRETS_DIR`) keeps the
-  plaintext off the disk and its snapshots, at the price of rendering before the stack can start
-  after every boot; it protects only if the encrypted store is not kept on the same disk as the
-  host identity. Either way the files never go into a backup that outlives the retired-key escrow
-  (ADR-010). Keeping them on the OS disk deviates from step R8.4 D.2's tmpfs recommendation; ADR-025
-  records it as an accepted risk pending the maintainer's acknowledgement, and until then OS-disk
-  snapshots and images of the beta VM are secret material.
+- **Where the files live.** Decided by the maintainer on 2026-12-05 (ADR-025): in memory only.
+  `HOOKRELAY_SECRETS_DIR` is the tmpfs directory `/run/hookrelay/secrets`, and the host's age
+  identity is not stored on any disk of the VM: the operator supplies it at each unlock, after
+  every boot, and the stack stays down until then. The procedures below still describe the R8.4
+  variant (`/etc/hookrelay/secrets` and `/etc/hookrelay/age.key` on the OS disk); remediation
+  step R8.4b replaces them with the unlock procedure. Until R8.4b is merged, the beta takes no
+  customer data, and the snapshots and images of a VM set up with the R8.4 procedure are secret
+  material. The files never go into a backup that outlives the retired-key escrow (ADR-010).
 - **The `file` provider** reads a plain directory with one file per store name (owned by the caller,
   no group or other permission bits). It serves the tests (`scripts/test_render_secrets.py`, the
   `--live` smoke) and is the hand-off point for a vendor CLI that writes such a directory into a
