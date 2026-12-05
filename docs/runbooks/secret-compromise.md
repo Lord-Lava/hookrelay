@@ -197,16 +197,20 @@ every request. Preserve evidence before restarting anything
    first (keeping the container limit of five policies in mind), put the new token into the store,
    render (`render-secrets.sh`) and recreate `postgres` with `/opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres`
    so PostgreSQL regenerates `/run/pgbackrest/pgbackrest.conf` with the new credential. Run
-   `scripts/backup/pgbackrest.sh check` and confirm it succeeds before deleting the old policy. If
-   the check fails, correct the replacement credential or configuration and retry the check before
-   proceeding, unless the immediate-revocation exception below applies. Then delete
+   `/opt/hookrelay/scripts/backup/pgbackrest.sh check` and confirm it succeeds before deleting the old
+   policy. If the check fails, correct the replacement credential or configuration, rerun
+   `render-secrets.sh` as shown above, and recreate `postgres` with
+   `/opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres`. Retry the check before proceeding,
+   unless the immediate-revocation exception below applies. Then delete
    the compromised stored access policy, which revokes its token within 30 seconds
    ([deploy/azure/README.md](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta),
-   step 10, "Rotation"), wait 35 seconds for revocation propagation, run `scripts/backup/pgbackrest.sh check`
-   to verify PostgreSQL succeeds with the new credential, and undelete any blobs deleted meanwhile
+   step 10, "Rotation"), wait 35 seconds for revocation propagation, run
+   `/opt/hookrelay/scripts/backup/pgbackrest.sh check` to verify PostgreSQL succeeds with the new
+   credential, and undelete any blobs deleted meanwhile
    (soft delete keeps them 7 days). If active attacker abuse cannot wait seconds for rotation, delete
    the exposed policy immediately (WAL archiving fails and retries safely while PostgreSQL waits),
-   then create the replacement policy/token, render, recreate `postgres` and run `pgbackrest check`.
+   then create the replacement policy/token, render, recreate `postgres` and run
+   `/opt/hookrelay/scripts/backup/pgbackrest.sh check`.
    The cipher passphrase: follow step R8.5's procedure for a new repository with a new passphrase and
    take a new full backup; existing backups stay readable with the old one, so if the SAS leaked
    with it, this is case 2.
