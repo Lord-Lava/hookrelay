@@ -285,10 +285,10 @@ dependency, lockfile entry or verification-metadata entry changed. Every one is 
 them is "verified clean": the three Alpine-based images carry HIGH and CRITICAL findings (next
 section).
 
-### Scan results and proposed exceptions (2026-12-04)
+### Scan results and exceptions (2026-12-04)
 
-**Status: proposed, pending the maintainer's approval** in the review of the Phase 8 pull request
-(AGENTS.md section 4.5). The fixes are not available as images: on 2026-12-04 every tag still
+**Status: approved by the maintainer on 2026-12-05** (proposed on 2026-12-04; AGENTS.md section
+4.5). The fixes are not available as images: on 2026-12-04 every tag still
 resolves to the pinned digest (`docker buildx imagetools inspect`, including `caddy:2-alpine`,
 `postgres:18-alpine` and `python:3.13-alpine`), and some findings have no fixed release at all.
 
@@ -346,7 +346,7 @@ digest-pinned and match that release asset installed on the host; see
   sqlite pulled in by liblastlog2; libacl1 without untrusted ACL data; libxml2 only behind the xml type
   and XML functions, which HookRelay does not use (payloads are `jsonb`). Compensating controls: the
   container runs as uid 999 with no capabilities and a read-only root file system on an internal
-  network. **Status: proposed, pending the maintainer's approval** in the Phase 8 pull request.
+  network. **Status: approved by the maintainer on 2026-12-05** (proposed on 2026-12-04).
   Owner: the maintainer. Every entry expires on 2027-01-04: re-scan monthly, upgrade what Debian has
   fixed, and drop or re-review the rest.
 

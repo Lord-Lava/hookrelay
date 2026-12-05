@@ -10,9 +10,9 @@ provider-specific host setup (one Azure VM per environment, remediation step R8.
 [provisioning order](#provisioning-order) below.
 
 **Status (2026-12-04):** verified in CI-equivalent runs on a developer machine, not yet on a beta
-host. See [What is verified](#what-is-verified) and the two open maintainer decisions
-([edge rate limiting](#edge-rate-limiting-decision-d-07-ruling-x-19) and
-[image scan findings](#image-scan-findings-open-maintainer-decision)) before the first deployment.
+host. See [What is verified](#what-is-verified), the open maintainer decision on
+[edge rate limiting](#edge-rate-limiting-decision-d-07-ruling-x-19) and the approved
+[image scan exceptions](#image-scan-findings) before the first deployment.
 
 ## Contents
 
@@ -29,7 +29,7 @@ host. See [What is verified](#what-is-verified) and the two open maintainer deci
 | `egress/verify-egress.sh` | proves the firewall at runtime on the host |
 | `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release; `--recreate-backend` or `--recreate-postgres` after a secrets-only change |
 | `bin/render-secrets.sh` | renders `HOOKRELAY_SECRETS_DIR` from the SOPS store (or a plain directory) after checking every value and permission (remediation step R8.4, [docs/secrets.md](../docs/secrets.md)) |
-| `trivyignore.yaml` | the proposed, version-scoped and expiring Trivy exceptions for the deployed third-party images ([Image scan findings](#image-scan-findings-open-maintainer-decision)) |
+| `trivyignore.yaml` | the approved, version-scoped and expiring Trivy exceptions for the deployed third-party images ([Image scan findings](#image-scan-findings)) |
 | `compose.smoke.yml`, `caddy/Caddyfile.smoke` | CI only: loopback port and Caddy's internal CA instead of ACME |
 | `staging-receiver/` | the publicly trusted HTTPS webhook receiver for staging and the R9.2 game day ([README](staging-receiver/README.md)) |
 | `azure/` | the Azure host: manual setup with `az` commands and the VM's cloud-init file (remediation step R8.3a, [README](azure/README.md)) |
@@ -278,22 +278,22 @@ ADR-016). The beta must not take customer traffic without one of:
 **Status: open maintainer decision** (which provider for A, or B). Option A is the documented
 default; it is not configured, because the provider is not chosen.
 
-## Image scan findings (open maintainer decision)
+## Image scan findings
 
-`scripts/scan-deploy-images.sh` scans the four third-party images with the backend's HIGH/CRITICAL
-gate. On 2026-12-04 their latest digests carry findings that no upstream image fixes yet: Caddy 9,
-PostgreSQL 40 (one CRITICAL, in the entrypoint helper gosu), the staging receiver's Python 12,
-RabbitMQ none. The beta would run these images with these findings.
+`scripts/scan-deploy-images.sh` scans the pinned third-party images with the backend's
+HIGH/CRITICAL gate. On 2026-12-04 their latest digests carried findings that no upstream image fixes
+yet: Caddy 9 and the staging receiver's Python 12; RabbitMQ none. The database runs the
+`hookrelay-postgres` image (`deploy/postgres/`), which is gated with its own ignore file,
+`deploy/postgres/trivyignore.yaml` (18 advisories in Debian base packages without a Debian fix).
 
-`trivyignore.yaml` proposes one exception per advisory, each scoped to the exact package version
-(and binary) of the pinned digests, with the reason it is not reachable in this topology and an
-expiry (2027-01-04 for the Alpine packages and Caddy, 2027-03-04 for gosu and pip's vendored
-packages). The record and the evidence are in
-[dependency-review.md](../docs/dependency-review.md#scan-results-and-proposed-exceptions-2026-12-04).
+`trivyignore.yaml` holds one exception per advisory, each scoped to the exact package version (and
+binary) of the pinned digests, with the reason it is not reachable in this topology and an expiry
+(2027-01-04 for the Alpine packages and Caddy, 2027-03-04 for pip's vendored packages; every
+`hookrelay-postgres` entry expires on 2027-01-04). The records and the evidence are in
+[dependency-review.md](../docs/dependency-review.md#scan-results-and-exceptions-2026-12-04).
 
-**Status: open maintainer decision**: approve the exceptions, or reject some and take the fallback,
-derivative images with the Alpine fixes applied and gosu removed, built and pinned by the release
-workflow. Until the decision, the CI gate is green only because of the proposed file. When
+**Status: approved by the maintainer on 2026-12-05.** The fallback, if an exception is withdrawn,
+is a derivative image with the fixes applied, built and pinned by the release workflow. When
 Dependabot proposes a rebuilt digest, delete the entries it makes obsolete; Trivy reports every
 finding again after its expiry.
 
@@ -309,7 +309,7 @@ finding again after its expiry.
 | `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running, edge admission on and off | every expectation met; not yet on a beta host |
 | Edge admission against an outside client over IPv4 and IPv6 | locally, the same Docker-in-Docker host on a dual-stack network, production port publishing | a client outside `HOOKRELAY_EDGE_SOURCES_V4` gets no answer over IPv4 or IPv6; an admitted IPv4 client gets the API's 401 |
 | `bin/deploy.sh --check` positive and negative cases | locally in the same Docker-in-Docker host (Compose 5.8) | as expected, including environment files that Compose would read differently (`export`, indentation, `KEY: value`, quotes, `$`, inline comments, CRLF, duplicates, unknown and `COMPOSE_*` keys); a full `deploy.sh` run needs a published release and public DNS |
-| `scripts/scan-deploy-images.sh` (Trivy 0.76.2, database of 2026-12-03) | CI step; locally with a database fetched on the host and checked against its OCI digest | without exceptions: Caddy 9 HIGH, PostgreSQL 1 CRITICAL and 39 HIGH, Python 12 HIGH, RabbitMQ none; with the proposed `trivyignore.yaml` all four pass, the suppressed findings listed in the reports |
+| `scripts/scan-deploy-images.sh` (Trivy 0.76.2, database of 2026-12-03) | CI step; locally with a database fetched on the host and checked against its OCI digest | without exceptions: Caddy 9 HIGH, PostgreSQL 1 CRITICAL and 39 HIGH, Python 12 HIGH, RabbitMQ none; with `trivyignore.yaml` all four pass, the suppressed findings listed in the reports |
 | Staging receiver end to end with a publicly trusted certificate | staging host | not run (no staging host or DNS yet; mandatory in R9.2) |
 
 `verify-egress.sh` prints one line per expectation and ends with `verify-egress: every expectation

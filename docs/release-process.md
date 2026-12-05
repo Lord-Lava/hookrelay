@@ -176,12 +176,13 @@ cosign verify-attestation --type cyclonedx \
   yet needs a time-boxed exception in `deploy/trivyignore.yaml` that names the advisory, the exact
   component version (and the binary for language packages), the reason it is not exploitable, the
   owner and the expiry date (AGENTS.md section 4.5), recorded in `dependency-review.md`.
-  **Current state (2026-12-04):** Caddy, PostgreSQL and Python carry HIGH and CRITICAL findings
-  (Alpine 3.24.4 base packages, Caddy's go-jose and x/net, PostgreSQL's libxml2 and gosu, pip's
-  vendored packages) that their latest digests do not fix; `deploy/trivyignore.yaml` holds the
-  proposed exceptions, pending the maintainer's approval
-  ([dependency-review.md](dependency-review.md#scan-results-and-proposed-exceptions-2026-12-04)).
-  RabbitMQ has no finding. The observability images are not part of the beta topology yet and are
+  **Current state (2026-12-05):** Caddy and Python carry HIGH and CRITICAL findings (Alpine 3.24.4
+  base packages, Caddy's go-jose and x/net, pip's vendored packages) that their latest digests do
+  not fix; `deploy/trivyignore.yaml` holds the exceptions the maintainer approved on 2026-12-05
+  ([dependency-review.md](dependency-review.md#scan-results-and-exceptions-2026-12-04)). The
+  database image `hookrelay-postgres` is built by this repository and gated in `Verify` and
+  `Release` with its own approved ignore file, `deploy/postgres/trivyignore.yaml`. RabbitMQ has no
+  finding. The observability images are not part of the beta topology yet and are
   not scanned.
 - **CI test-tool image, gated in `Verify`**: the Newman image built from `postman/newman/Dockerfile`
   (CodeRabbit PR #35 X1), with the same HIGH/CRITICAL threshold and its own reviewed, expiring
