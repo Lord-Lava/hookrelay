@@ -388,7 +388,10 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
 3. **Secrets.** Step 3 unchanged: generate the host's age identity, install SOPS, and render the
    store with `deploy/bin/render-secrets.sh` into `HOOKRELAY_SECRETS_DIR` (`/etc/hookrelay/secrets`,
    on the OS disk, so the stack restarts unattended after a reboot or on VMs with auto-shutdown;
-   [docs/secrets.md](../../docs/secrets.md) explains the tmpfs alternative). It writes the files of
+   [docs/secrets.md](../../docs/secrets.md) explains the tmpfs alternative). **Superseded for the
+   beta (ADR-025, maintainer decision of 2026-12-05):** secrets and the age identity are held in
+   memory only and the host is unlocked after every boot; remediation step R8.4b replaces this
+   step. Until it is merged, put no customer data on the VM. It writes the files of
    `deploy/compose.prod.yml`: `hookrelay.signing.encryption-key`, the key-ring directory
    `hookrelay.signing.decryption-keys/`, `spring.datasource.password`, `spring.rabbitmq.password`,
    `postgres-superuser-password` and `rabbitmq-application-password.conf`, and the backup
