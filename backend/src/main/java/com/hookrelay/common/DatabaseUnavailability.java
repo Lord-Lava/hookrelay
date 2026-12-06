@@ -7,7 +7,7 @@ import org.springframework.transaction.CannotCreateTransactionException;
 
 /**
  * Decides which database failures a client should see as a temporary {@code 503} rather than a
- * {@code 500} (audit M-32), for the admission filter and {@link ApiExceptionHandler} alike.
+ * {@code 500} (audit M-32), for the admission filter and {@code ApiExceptionHandler} alike.
  *
  * <p>Temporary means the same request can succeed later without change:
  *

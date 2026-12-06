@@ -4,7 +4,7 @@ import java.io.Serial;
 
 /**
  * Request content that exceeds a configured size limit after it was read, for example serialized
- * event data. Mapped to {@code 413 Content Too Large} by {@link ApiExceptionHandler}. The request
+ * event data. Mapped to {@code 413 Content Too Large} by {@code ApiExceptionHandler}. The request
  * body cap itself is enforced earlier, while reading, by {@link RequestBodySizeLimitFilter}.
  *
  * <p>The detail is sent to the client verbatim. It must be a fixed sentence or contain only

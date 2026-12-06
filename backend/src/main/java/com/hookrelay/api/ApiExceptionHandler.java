@@ -1,7 +1,11 @@
-package com.hookrelay.common;
+package com.hookrelay.api;
 
 import com.hookrelay.auth.ApiKeyAuthenticationEntryPoint;
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.common.DatabaseUnavailability;
+import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.common.PayloadTooLargeException;
+import com.hookrelay.common.Problems;
 import com.hookrelay.delivery.application.DeliveryNotFoundException;
 import com.hookrelay.delivery.application.EndpointDisabledException;
 import com.hookrelay.delivery.application.InvalidDeliveryStateException;

@@ -3,8 +3,8 @@ package com.hookrelay.http;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.hookrelay.api.ApiExceptionHandler;
 import com.hookrelay.auth.ApiKeyAuthService;
-import com.hookrelay.common.ApiExceptionHandler;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.event.application.EventIngestionService;
 import com.hookrelay.testsupport.ContractRequests;

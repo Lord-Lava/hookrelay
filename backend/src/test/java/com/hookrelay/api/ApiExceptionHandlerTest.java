@@ -1,4 +1,4 @@
-package com.hookrelay.common;
+package com.hookrelay.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -9,6 +9,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.delivery.application.InvalidCursorException;
 import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.event.application.EventNotFoundException;
