@@ -241,7 +241,7 @@ code flow as in `ConsoleKeycloakE2ETest`).
 
 | # | Criterion | Status on `86b20fb` |
 |---|---|---|
-| M.1 | All ten E2E tests pass in CI's `e2eTest` task | **pending CI**: they pass in the local `e2eTest` (section 2); no CI run exists |
+| M.1 | All ten E2E tests pass in CI's `e2eTest` task | met: CI run [47678878411](https://github.com/Lord-Lava/hookrelay/actions/runs/47678878411) (pull request #48), `test-shard-3`'s `e2eTest` 43 tests, 0 failed, 0 skipped, `ConsoleKeycloakE2ETest` 13 of 13 |
 | M.2 | Every threat-checklist item maps to a passing test or an accepted risk with owner and date | met except T5's BFF half, which is criterion M.8's (section 5) |
 | M.3 | The role matrix covers every console route of Section 6.3, all four roles | met (section 4) |
 | M.4 | Cross-tenant tests cover every console route | met (section 4) |
@@ -252,12 +252,13 @@ code flow as in `ConsoleKeycloakE2ETest`).
 | M.9 | An independent reviewer records APPROVE on this document | met: APPROVE on `7914e28` (section 12) |
 
 Gate decision. By the plan's rule (PASS when M.1 to M.9 hold, CONDITIONAL PASS when only M.7 and M.8
-are pending, FAIL otherwise), the gate is **CONDITIONAL PASS** once M.1 holds: the review approved this document (section 12),
-and M.1 waits only for the Phase A pull request's CI run. M.7 and M.8 must pass before R9.2.
+are pending, FAIL otherwise), the gate is **CONDITIONAL PASS**: M.1 holds in CI run 47678878411 and the review approved this
+document (section 12). M.7 and M.8 must pass before R9.2.
 
 ## 10. NOT VERIFIED
 
-- A CI run of this commit (criterion M.1): the branch is not pushed.
+- A CI run of this commit (criterion M.1): the branch was not pushed when this document was
+  written; CI run 47678878411 has since passed it (section 9).
 - `./gradlew dependencyCheckAnalyze`: not verified locally (no `NVD_API_KEY`). A.9 adds no dependency
   and changes no lockfile, verification metadata, Dockerfile or plugin.
 - Trivy scans of the application, Keycloak and PostgreSQL images: not run locally (the vulnerability

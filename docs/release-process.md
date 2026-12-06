@@ -52,7 +52,7 @@ requests for CodeQL). Every action is pinned by commit SHA with a version commen
 | Image | `ghcr.io/lord-lava/hookrelay:vX.Y.Z` and `:sha-<12>` | the backend image; deploy it by digest, never by tag |
 | `image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay@sha256:<digest>`, the reference a deployment uses |
 | `postgres-image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay-postgres@sha256:<digest>` (PostgreSQL with pgBackRest, step R8.5; Trivy-gated and signed like the application image), the `HOOKRELAY_POSTGRES_IMAGE` of a deployment |
-| `keycloak-image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay-keycloak@sha256:<digest>` (the optimized build of the pinned Keycloak image from `deploy/keycloak/Dockerfile`, step A.1; Trivy-gated without exceptions and signed like the application image), the `KEYCLOAK_IMAGE` of a deployment |
+| `keycloak-image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay-keycloak@sha256:<digest>` (the optimized build of the pinned Keycloak image from `deploy/keycloak/Dockerfile`, step A.1; Trivy-gated with its reviewed, expiring exceptions (`deploy/keycloak/trivyignore.yaml`) and signed like the application image), the `KEYCLOAK_IMAGE` of a deployment |
 | `hookrelay-keycloak-image-X.Y.Z.cdx.json`, `trivy-keycloak-X.Y.Z.json` | GitHub Release assets | the Keycloak image's CycloneDX inventory and the HIGH/CRITICAL report its gate evaluated |
 | `hookrelay-api-X.Y.Z.cdx.json` | GitHub Release asset; cosign attestation on the image | CycloneDX 1.6 SBOM of the resolved Gradle dependencies (`backend/build/reports/cyclonedx/application.cdx.json`). It also lists build- and test-scope libraries; those carry the property `cdx:maven:package:test` = `true` and are not in the image |
 | `hookrelay-image-X.Y.Z.cdx.json` | GitHub Release asset | CycloneDX inventory of the image as built (Ubuntu packages, the JRE, the application's jars), produced by Trivy |
@@ -183,12 +183,13 @@ cosign verify-attestation --type cyclonedx \
   (the official Debian PostgreSQL base plus pgBackRest): `Verify` and `Release` scan it with the
   reviewed, expiring `deploy/postgres/trivyignore.yaml`, which lists only base-package advisories
   that Debian has not fixed; packages with a fix are upgraded in its Dockerfile. The Keycloak image
-  `hookrelay-keycloak` (step A.1) is gated like the backend image, without an ignore file, in
-  `Verify` (`hookrelay-keycloak:local`) and in `Release` before the push; a finding fails the
-  gate until a newer Keycloak digest fixes it or the maintainer approves a reviewed, version-scoped
-  exception, which needs a `hookrelay-keycloak` case in `scripts/scan-containers.sh` like the
-  PostgreSQL one. The Keycloak image has not been scanned locally (Trivy cannot download its
-  database behind the development proxy); its first result is the CI run.
+  `hookrelay-keycloak` (step A.1, the official Keycloak image after `kc.sh build`) is the second
+  exception: `Verify` (`hookrelay-keycloak:local`) and `Release` (before the push) scan it with the
+  reviewed, expiring `deploy/keycloak/trivyignore.yaml`, which lists only advisories that no
+  Keycloak digest fixes yet. The image has no package manager, so a fix arrives as a newer Keycloak
+  digest (Dependabot watches `/deploy/keycloak`); the pull request that takes it deletes the
+  entries it makes obsolete. The first scan was CI run 47678878411 (5 HIGH findings, approved
+  2026-12-06, [dependency-review.md](dependency-review.md#keycloak-2682-quayiokeycloakkeycloak-new)).
 - **Images HookRelay deploys but does not build**: every digest-pinned image of
   `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` (Caddy, RabbitMQ and the
   staging receiver's `python:3.13.18-alpine`), scanned on every `Verify` run by

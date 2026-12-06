@@ -464,13 +464,35 @@ Testcontainers `GenericContainer` and `ImageFromDockerfile`.
   OSV and NVD were not queried separately. Keycloak's own advisories are the primary source for a
   bump; Dependabot proposes new digests, and a Keycloak advisory is handled by
   [keycloak-operations.md](runbooks/keycloak-operations.md#upgrade).
-- Image scan: the image is Trivy-gated like the backend image, **without** an ignore file, in
-  `Verify` and in `Release` before the push ([release-process.md](release-process.md#scan-scope)).
-  **Not verified locally**: Trivy could not download its vulnerability database behind the
-  development proxy (x509: certificate signed by unknown authority), so no result exists yet; the
-  first result is the CI run. If the gate finds HIGH or CRITICAL findings that no newer Keycloak
-  digest fixes, the image cannot be released until the maintainer approves version-scoped,
-  expiring exceptions (and a `hookrelay-keycloak` case in `scripts/scan-containers.sh`).
+- Image scan: the image is Trivy-gated (HIGH/CRITICAL) in `Verify` and in `Release` before the
+  push ([release-process.md](release-process.md#scan-scope)). Trivy cannot download its
+  vulnerability database behind the development proxy, so the first result is CI run 47678878411
+  (Trivy 0.76.2, pull request #48, 2026-12-06): 5 HIGH findings, 0 CRITICAL, all in the official
+  image, none in HookRelay's build options. No newer image exists: 26.8.2 is the latest release, and
+  the pinned digest is its latest rebuild (`26.8.2-3`, 2026-11-19, read from the Quay tag API).
+  - `sqlite-libs` 3.34.1-11.el9_8 (UBI 9 base): CVE-2026-119373 (FTS5 heap overflow),
+    CVE-2026-119379 (crafted session changesets), CVE-2026-119586 (the `sqlite3` shell's `.recover`).
+    Red Hat ships 3.34.1-12.el9_9; Keycloak rebuilds its images when a base fix is available
+    (keycloak/keycloak#55644). Not reachable: Keycloak never loads libsqlite (PostgreSQL over JDBC;
+    no SQLite jar in `/opt/keycloak/lib/lib/main`), and the image has no `sqlite3` program (checked
+    on the locally built image).
+  - Guava 33.6.0-jre (`/opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar`):
+    CVE-2026-102554, memory exhaustion when Java deserialization reads crafted Guava collections;
+    fixed in 33.7.2. Upstream issue keycloak/keycloak#54855 is labelled `status/not-vulnerable` with
+    a 26.8 backport planned; HookRelay adds no Keycloak extension.
+  - `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9: CVE-2026-91403, the JDK still trusts eMudhra
+    intermediate CA certificates that should be distrusted; Red Hat: will_not_fix. It concerns only
+    TLS connections Keycloak opens: the beta deployment gives Keycloak no Internet egress while SMTP
+    is off (`KEYCLOAK_SMTP_ENABLED=false`), and the realm has no identity provider or remote JWKS
+    URL. Re-review this entry before SMTP is enabled.
+
+  `deploy/keycloak/trivyignore.yaml` lists each advisory with the exact package version (and the jar
+  path for Guava) and its reason. Compensating controls: read-only root file system, no capability,
+  no published port, a 1,024 MiB memory limit, Caddy forwarding only `/realms/hookrelay/*` and
+  `/resources/*`. **Status: approved by the maintainer on 2026-12-06.** Owner: the maintainer.
+  Every entry expires on 2027-01-04: re-scan monthly, take Keycloak's newer digest, and drop or
+  re-review the rest. `scripts/scan-containers.sh` accepts an ignore file for `hookrelay-keycloak`
+  and `hookrelay-postgres` only; the backend image is still always gated without one.
 - Licence: Apache-2.0 (the server and the image's Keycloak distribution). The image's base is Red
   Hat Universal Base Image 9 (RHEL 9.9 user space, Red Hat's UBI end-user licence agreement, which
   permits redistribution of UBI-based images) with Red Hat's OpenJDK 21.0.13.1 LTS. HookRelay

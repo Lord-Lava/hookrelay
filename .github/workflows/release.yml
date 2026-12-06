@@ -126,7 +126,7 @@ jobs:
             scripts/scan-containers.sh
           test "$(docker image inspect --format '{{.Id}}' "$IMAGE-postgres:$TAG")" = "$postgres_id"
           echo "image_id=$postgres_id" >> "$GITHUB_OUTPUT"
-      - name: Build the Keycloak image (step A.1) and run the same Trivy gate on it, without exceptions
+      - name: Build the Keycloak image (step A.1) and run the same Trivy gate on it, with its reviewed exceptions
         id: keycloak-scan
         shell: bash
         env:
@@ -138,7 +138,8 @@ jobs:
           docker build --progress=plain -t "$IMAGE-keycloak:$TAG" deploy/keycloak
           keycloak_id=$(docker image inspect --format '{{.Id}}' "$IMAGE-keycloak:$TAG")
           [[ "$keycloak_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-          HOOKRELAY_IMAGE="$IMAGE-keycloak:$TAG" scripts/scan-containers.sh
+          HOOKRELAY_IMAGE="$IMAGE-keycloak:$TAG" HOOKRELAY_TRIVY_IGNORE_FILE=deploy/keycloak/trivyignore.yaml \
+            scripts/scan-containers.sh
           test "$(docker image inspect --format '{{.Id}}' "$IMAGE-keycloak:$TAG")" = "$keycloak_id"
           echo "image_id=$keycloak_id" >> "$GITHUB_OUTPUT"
       - name: Preserve downloaded databases even when a scan fails
