@@ -36,6 +36,7 @@ Isolation replaces the old "one container per class" model:
 |---|---|---|
 | Spring context | its own database `hr_ctx_<8 hex>` and RabbitMQ virtual host `hr_ctx_<8 hex>` | `AbstractHookRelayIntegrationTest`, once per context build |
 | `AbstractDeliveryIntegrationTest` subclasses | one schema per test method on the shared server's default database | the base class `setUp` |
+| A test marked `@UsesSeededFixture` (EXPLAIN gates) | its own copy of a seeded template database, dropped after the test | `AbstractDeliveryIntegrationTest.useFixture` |
 | A test that migrates from empty | its own database (`SharedContainers.newDatabase("upgrade")`) | the test |
 
 `SharedContainers.newDatabase(prefix)` and `SharedContainers.newVhost(prefix)` accept a lowercase
@@ -46,6 +47,36 @@ RabbitMQ module has no vhost builder.
 A test that opens its own broker connection must join the context's virtual host, for example
 `client.setVirtualHost(connectionFactory.getVirtualHost())` with the context's Spring AMQP
 `ConnectionFactory`.
+
+### Seeded fixtures for EXPLAIN gates
+
+The plan tests (`DeliveryClaimPlanIntegrationTest`, `DeliveryHousekeepingPlanIntegrationTest`,
+`RetentionPlanIntegrationTest` and the index plan tests of `DeliveryQueryRepositoryIntegrationTest`)
+assert plans over tens of thousands of seeded rows. Seeding and `ANALYZE` are most of their cost,
+so each workload is seeded once per class and every test runs on its own copy of it:
+
+- Mark the test, or the whole class, `@UsesSeededFixture`. The base class then creates no schema
+  for it in `setUp`.
+- Call `useFixture(name, seeder)` (or `useFixture(name, type, seeder)` when the tests need a value
+  the seeder computes) before the test touches the database. The first call for a name in a class
+  creates a template database (`SharedContainers.newDatabase(name)`), migrates a schema in it like
+  `setUp` does, seeds the same identity rows, runs the seeder (its own `ANALYZE` included) and
+  records the identity and the seeder's value. Every call, the first included, then creates the
+  test's copy with `SharedContainers.copyDatabase` (`CREATE DATABASE ... TEMPLATE`, about 0.1 s)
+  and points `source`, `jdbc`, `tx`, `deliveries`, `schema` and the identity fields at it.
+- The copy holds the template's rows in the same pages with the same planner statistics
+  (`pg_statistic` and `pg_class` are per-database catalogs; `SharedContainersTest` compares them).
+  Autovacuum is disabled on the template's tables (and therefore on every copy), so no background
+  vacuum or analyze can change the statistics between two copies. A test may change its copy (for
+  example `RetentionPlanIntegrationTest` adds fan-out rejections and analyzes them); the change is
+  never seen by another test, so the method order does not matter.
+- The copy is dropped after the test (`SharedContainers.dropDatabase`, `WITH (FORCE)`), the
+  templates after the class.
+- One name always comes with one seeder, and the seeder must not depend on the test that happens
+  to run it first: parameters that change the data (for example the URL width of the reconcile
+  gate) are part of the name. Time-relative rows (`clock_timestamp() - interval '1 minute'`) keep
+  their meaning because every window the gates assert is hours or days wide, far beyond a class's
+  run time.
 
 ## Spring context flavours
 
@@ -270,6 +301,7 @@ Gradle task runs them:
 | `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 22 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 | `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 10 tests |
+| `./gradlew testShard1` to `testShard3` | one shard of what `test` runs (see [Test shards](#test-shards)); never part of `check` | per shard, from `backend/test-shards.txt` |
 
 `./gradlew test` alone does not run the end-to-end suite. Run `./gradlew check` before you report
 a change as verified.
@@ -281,6 +313,54 @@ suite's `EngineInstance`). Their timings depend on the machine, so `check` exclu
 to `backend/build/reports/bench/` and is never up to date. The procedure and the approved targets
 are in [`docs/capacity/README.md`](capacity/README.md). The harness's own unit tests
 (`BenchmarkSupportTest`, `BenchSqlTest`, `ExplainClaimScriptTest`) are untagged and run in `test`.
+
+## Test shards
+
+CI does not run `test` as one task. It runs the same tests in three shards on three runners at the
+same time (`test-shard-1` to `test-shard-3` in `.github/workflows/verify.yml`), and `e2eTest` after
+shard 3 on its runner. `backend/test-shards.txt` defines the shards:
+
+- `shards 3` comes first. Shards 1 and 2 run exactly the classes listed for them, one fully
+  qualified top-level class per line, no patterns. Shard 3 runs every other test class (Gradle
+  `excludeTestsMatching` of every listed class). Every class that `test` runs is therefore in
+  exactly one shard by construction, and a new class runs in shard 3 until it is assigned.
+- `floor K M` is shard K's `minimumTestCount` (the same result gate as every test task: skipped
+  tests, failed tests, too few tests and no discovered tests fail the shard) and `floor total M`
+  is the floor of the three shards' summed JUnit totals.
+- The listed classes are the heavy ones, balanced with the class times of the JUnit XML artifacts
+  (the seconds are noted next to each class). Rebalance by moving classes between shards 1 and 2 or
+  by listing a class of shard 3 when one job runs clearly longer than the others; adjust the
+  floors in the same change (lowering a floor needs a justification in the PR).
+
+`backend/build.gradle.kts` registers `testShard1` to `testShard3` from the file; each runs what
+`test` runs (e2e and bench tags excluded) narrowed to its shard. Run one shard locally exactly as
+CI does, from `backend/`:
+
+```bash
+./gradlew clean testShard2
+./gradlew clean testShard3 e2eTest
+```
+
+`./gradlew test` and `./gradlew check` still run every test in one task; the shards exist for CI.
+
+`python3 scripts/check-test-shards.py` (the `checks` job runs it on every change) is the
+completeness guard. It fails when the file is malformed, a floor is missing, a class is assigned
+twice, assigned to shard 3, not an existing non-abstract `*Test` class (for example after a
+rename), declares a `@Nested` class (Gradle's class filter must name exactly one class) or carries
+a class-level e2e or bench tag (no shard would run it). It also fails when a source file declares
+JUnit test methods without being named `*Test`, or `*Benchmark` with a class-level
+`@Tag(Tags.BENCH)`: Gradle hands every compiled test class to JUnit, which runs any class with
+tests whatever its name, so an untagged benchmark would run in shard 3, while the guard finds test
+classes by the `*Test` suffix. It then confirms that each test class without a class-level e2e or
+bench tag is in exactly one shard. A class-level tag is one on the class or on a superclass in the
+test sources (JUnit inherits `@Tag`); such e2e-tagged classes are e2e-only and run only in
+`e2eTest`. The `build` job checks the
+actual results afterwards (`check-test-shards.py verify-results` over the JUnit summaries each
+shard job passes on): no skipped or failed test, every shard at least at its floor, the shards
+together at least at the total floor, every listed class run in its own shard, every other class
+run in shard 3, every e2e-only class run in `e2eTest`, and no class run in two shards. A class
+with only some e2e-tagged methods, such as `TlsReceiverTest`, must run in its shard even though
+`e2eTest` also reports it.
 
 ## CI gates
 
@@ -339,10 +419,66 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   of `application.yml` that [`configuration.md`](configuration.md) does not name (remediation
   step R8.1).
 
-CI runs these scripts from the repository root before Gradle, and their unit tests with
-`python3 -m unittest discover -s scripts -p 'test_*.py'`. Every run uploads the JUnit XML of both
-test tasks as the `junit-xml` artifact (kept 14 days), so test totals in a verification record can
-be checked against the artifact.
+- **Test shard plan and results.** `python3 scripts/check-test-shards.py` and the `build` job's
+  results check (see [Test shards](#test-shards)).
+
+The `checks` job runs these scripts from the repository root, their unit tests with
+`python3 -m unittest discover -s scripts -p 'test_*.py'`, the Postman collection lint, the
+cloud-init schema check and the Gradle verification tasks of `check` that are not tests
+(`spotlessCheck`, `verifyImportHygiene`). Each shard job uploads its JUnit XML as
+`junit-xml-shard-1` to `junit-xml-shard-3` (shard 3's includes `e2eTest`) and its
+`backend/build/reports/` (test reports and the plan evidence of the EXPLAIN gates) as
+`test-reports-shard-1` to `test-reports-shard-3`, kept 14 days, so test totals in a verification
+record can be checked against the artifacts: the three shards' totals add up to what `test` runs.
+
+### Required checks and the build job
+
+Branch protection requires `build`, `dependencies` and `static-analysis`. `build` is an aggregator:
+it needs `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks`, the three shard jobs
+and `image` (jar, SBOM, the image built from
+source with strict dependency verification, the Compose smoke tests with Newman, the beta
+topology checks, the observability checks and every Trivy scan), runs even when one of them failed
+(`always()`), and fails unless each of them succeeded and the shards' results pass the check
+above. A cancelled or skipped part fails it too, except for a documentation-only pull request.
+
+### Documentation-only pull requests
+
+On `pull_request` only, the `changes` job diffs the test merge commit against its first parent
+(`git diff --name-only --no-renames HEAD^1 HEAD`) and `scripts/classify-changes.py` decides
+whether every changed path is a Markdown file that no build, test, image, smoke test or scanner
+reads: a Markdown file at the repository root, under `docs/`, or `frontend/README.md` or
+`infrastructure/README.md`, except the Gradle test inputs `docs/receiving-webhooks.md`,
+`docs/observability.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
+shard, image, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
+conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
+checks and the script tests (which read the real documents); `build` then requires exactly that.
+Every other path, an empty or failed classification, and every other event (`push` to `main`,
+`schedule`, `workflow_dispatch`, and `workflow_call` from Release) run every job.
+
+### Caches
+
+The `gradle-dependencies` job runs first (after `changes`, skipped for documentation-only pull
+requests): it restores `~/.gradle/caches/modules-2` (downloaded modules and their metadata only),
+keyed by the lockfiles, the version catalog and `gradle/verification-metadata.xml`, runs
+`./gradlew resolveDependencies`, and saves the cache when the key was not restored exactly. That
+task downloads every artifact of the project's resolvable configurations and the formatter that
+Spotless resolves only when it runs; any invocation resolves the buildscript and settings
+classpaths. Every other Gradle job needs this job and restores its entry, so a cold run sends one
+job's requests to Maven Central, not six jobs' at the same moment (run 47593101432 failed with
+HTTP 429 that way). With only that warm-up in an empty Gradle home, each CI job's Gradle
+invocation passes with `--offline`. A pull request's cache entry is scoped to its merge ref and
+cannot replace `main`'s; a pull request without an entry of its own starts from `main`'s.
+
+Gradle verifies cached artifacts against the verification metadata on every build. The local
+build cache that `backend/gradle.properties` enables (`~/.gradle/caches/build-cache-1`) is never
+cached, so no task output, test results included, comes from an earlier run; every job starts
+from a clean checkout. Docker layers are not cached: the BuildKit cache backend for GitHub Actions
+needs actions that the repository has not admitted, and every image is built from source on every
+run.
+
+`scripts/gradle-ci.sh` runs every CI Gradle invocation. It retries only a build that failed with
+HTTP 429 from a repository, at most five attempts, after 10, 20, 40 and 80 s, each with a random
+jitter of up to a quarter of the delay, so the waits add up to at most 187 s.
 
 ## Rules for new tests
 

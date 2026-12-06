@@ -45,6 +45,20 @@ anyone with access. When R0.1 read them on 2026-11-23 they were:
 - **Administrators included:** the rules apply to administrators (`enforce_admins: true`).
 - **No force pushes** or branch deletions on `main` (`allow_force_pushes: false`, `allow_deletions: false`).
 
+The `Verify` workflow keeps these three check names. Since the CI speed-up of 2026-12 `build` is an
+aggregator job: it passes only when the dependency warm-up (`gradle-dependencies`), the
+repository checks (`checks`), the three test shards
+(`test-shard-1` to `test-shard-3`, with `e2eTest` in the third) and the image build with its smoke
+tests and scans (`image`) all succeeded and the shards ran every test class exactly once
+([`docs/testing.md`](docs/testing.md), "Required checks and the build job"). The protection
+therefore needs no change. A pull request that changes only Markdown files which no build, test or
+scanner reads (for example `README.md` or `docs/testing.md`, but not `docs/runbooks/`,
+`docs/receiving-webhooks.md` or `docs/observability.md`) runs only the documentation checks and the
+script tests; the other jobs are skipped by their conditions and `build`, `dependencies` and
+`static-analysis` still report success ([`docs/testing.md`](docs/testing.md),
+"Documentation-only pull requests"). Pushes to `main`, scheduled runs and releases always run every
+job.
+
 On that date the protection had no `required_pull_request_reviews` block, so GitHub did not
 enforce approving reviews on `main`. Reviews are a process rule; the remediation programme below
 defines when an independent review is mandatory (ruling X-22). R8.7 added `.github/CODEOWNERS`; the
@@ -61,7 +75,7 @@ PRs should:
 
 - [ ] Tests for the new behaviour, named `givenX_whenY_thenZ` (AGENTS.md section 12), and red-to-green evidence for every fixed defect.
 - [ ] `./gradlew spotlessApply clean check bootJar` passed locally (from `backend/`), or the description says which part did not run and why.
-- [ ] The description is a verification record under [`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md): commit, date, environment, exact commands with exit status, `test` and `e2eTest` counts from the JUnit XML, the CI run URL, and an explicit NOT VERIFIED list. The reviewer compares the counts with the `junit-xml` artifact and every behaviour claim with the command that exercised it.
+- [ ] The description is a verification record under [`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md): commit, date, environment, exact commands with exit status, `test` and `e2eTest` counts from the JUnit XML, the CI run URL, and an explicit NOT VERIFIED list. Whenever the run has the `junit-xml-shard-1` to `junit-xml-shard-3` artifacts, the reviewer compares the counts with them (the shards together run what `test` runs; `e2eTest` is in shard 3's); the reviewer also compares every behaviour claim with the command that exercised it. A documentation-only pull request runs no shard and has no such artifacts ([`docs/testing.md`](docs/testing.md), "Documentation-only pull requests"): its record says that no test ran in CI, and the reviewer checks that the change really is documentation only. A reviewer who wants the full run anyway starts Verify on the branch by hand (Actions, Verify, "Run workflow", or `gh workflow run verify.yml --ref <branch>`): a `workflow_dispatch` run executes every job and uploads the artifacts.
 - [ ] README, `docs/architecture.md` (ADRs), `docs/openapi.yaml` and the runbooks describe the merged behaviour; anything not yet implemented is labelled with the step that will deliver it.
 - [ ] No secrets, workstation paths, template tokens, AI-generation markers or attribution footers.
 

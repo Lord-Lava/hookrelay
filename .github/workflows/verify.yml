@@ -1,4 +1,37 @@
 name: Verify
+# Jobs (docs/testing.md, "CI gates"; CONTRIBUTING.md): changes decides whether a pull request is
+# documentation-only; checks runs the repository checks and the Gradle verification tasks that are
+# not tests; test-shard-1 to test-shard-3 run the test task's tests in the shards of
+# backend/test-shards.txt (shard 3 also runs e2eTest); image builds the jar, the SBOM and the image
+# from source and runs every smoke test and scan on it; build is the required check that passes
+# only when every one of those parts succeeded and the shards together ran every test class once.
+# dependencies and static-analysis are the other required checks.
+#
+# Documentation-only pull requests: only on pull_request, when every changed path is a Markdown
+# file that no build, test, image, smoke test or scanner reads (scripts/classify-changes.py), the
+# Gradle, image and scan jobs are skipped by their conditions and checks runs the documentation
+# checks. GitHub reports a job skipped by a conditional as successful for a required check
+# (https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks,
+# "Handling skipped but required checks"). Every other event, workflow_call from Release included,
+# runs every job, and so does a pull request whose classification fails.
+#
+# Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
+# keyed by the lockfiles, the catalog and the verification metadata. The gradle-dependencies job
+# downloads every dependency of the build once per run (./gradlew resolveDependencies) and saves
+# the cache when its key was not restored exactly; every other Gradle job needs it and restores
+# that entry, so a cold run sends one job's requests to Maven Central instead of six jobs' at the
+# same moment (run 47593101432 failed with HTTP 429 that way). A pull request's entry is scoped to
+# its merge ref, restorable only by that pull request's runs, and an existing entry cannot be
+# changed, so a pull request never replaces main's entry; runs restore entries of their own ref and
+# of the default branch (https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching,
+# "Restrictions for accessing a cache"). Gradle verifies cached artifacts against gradle/verification-metadata.xml on every build ("Once this
+# file exists, Gradle automatically verifies all dependencies during every build"; a mismatch names
+# "Dependency tampered in local cache" as a cause:
+# https://docs.gradle.org/9.9.3/userguide/securing_dependencies.html). backend/gradle.properties
+# enables the local build cache (~/.gradle/caches/build-cache-1), so the rest of ~/.gradle/caches
+# (what setup-java's cache: gradle saves) is deliberately not cached: no task output, test results
+# included, is ever restored from an earlier run. The Gradle distribution is not cached either; the
+# Wrapper downloads and checks it against distributionSha256Sum. Docker layers are not cached.
 on:
   push:
     branches: [main]
@@ -16,9 +49,83 @@ concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build:
+  changes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request checks out its test merge commit; depth 2 brings both parents.
+          fetch-depth: 2
+      - name: Decide whether the pull request changes documentation only
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != pull_request ]; then
+            echo "Event $EVENT_NAME: every job runs."
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
+            echo "HEAD is not the pull request's test merge commit: every job runs."
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The first parent is the base branch, so this is exactly what the merge would change.
+          git diff --name-only --no-renames 'HEAD^1' HEAD > "$RUNNER_TEMP/changed-paths.txt"
+          python3 scripts/classify-changes.py --output "$GITHUB_OUTPUT" < "$RUNNER_TEMP/changed-paths.txt"
+  gradle-dependencies:
+    # The warm-up of the dependency cache (see the header comment); skipped for documentation-only
+    # pull requests like every Gradle job.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (this ref's entry, else main's)
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Download every dependency of the build (all configurations, plugins and the formatter)
+        shell: bash
+        run: |
+          (cd backend && ./gradlew --no-daemon --version)
+          scripts/gradle-ci.sh gradle-resolve resolveDependencies
+      - name: Save the Gradle dependency cache for the other jobs of this run
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+  checks:
+    needs: [changes, gradle-dependencies]
+    # Runs for documentation-only pull requests too (then gradle-dependencies is skipped): the
+    # documentation checks and the script tests read the changed files. The Gradle, Node and
+    # cloud-init steps read no documentation.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,51 +145,19 @@ jobs:
       - name: Check the Azure host setup statically (NSG ports, cloud-init, Docker pins, no secrets)
         # Remediation step R8.3a: deploy/azure/README.md and deploy/azure/cloud-init.yaml.
         run: python3 scripts/check-azure-host.py
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '25.0.5+8'
+      - name: Check the test shard plan against the test sources (every test class in exactly one shard)
+        run: python3 scripts/check-test-shards.py
+      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host, shards, path filter)
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           node-version: '26.13.0'
-      - name: Verify Wrapper JAR against Gradle's published checksum
-        shell: bash
-        run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
-          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
-      - name: Build, test and generate SBOM
-        working-directory: backend
-        # shell: bash adds -o pipefail, so the gradlew | tee pipeline reports Gradle's exit status instead of tee's exit status, which is always 0. This is important for the retry logic below.
-        shell: bash
-        run: |
-          ./gradlew --no-daemon --version
-          for attempt in 1 2 3; do
-            if ./gradlew --no-daemon clean check bootJar cyclonedxBom 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"; then
-              exit 0
-            fi
-            if ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/gradle-build.log"; then
-              exit 1
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "Gradle dependency resolution still received HTTP 429 after $attempt attempts."
-              exit 1
-            fi
-            delay=$((attempt * 10))
-            echo "Gradle dependency resolution received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/3)."
-            sleep "$delay"
-          done
-      - name: Upload JUnit XML results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: junit-xml
-          path: backend/build/test-results/**/*.xml
-          retention-days: 14
       - name: Validate collection JSON and scripts
+        if: needs.changes.outputs.docs_only != 'true'
         run: node postman/check-collections.mjs
-      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host)
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Validate the Azure host cloud-init with cloud-init's schema, lint its host script and run its sshd check
+        if: needs.changes.outputs.docs_only != 'true'
         # Remediation step R8.3a: cloud-init, ShellCheck and OpenSSH of Ubuntu 24.04 (noble-updates,
         # the versions the VM runs) in the digest-pinned ubuntu:24.04 image. PyYAML's parse of the
         # file must equal the strict parse that scripts/check-azure-host.py checks; the host script's
@@ -107,6 +182,218 @@ jobs:
               /scripts/check-azure-host-access.sh /azure/cloud-init.yaml /work/hookrelay-prepare-host'
           diff <(python3 -m json.tool --sort-keys "$RUNNER_TEMP/cloud-init.pyyaml.json") \
             <(python3 -m json.tool --sort-keys "$RUNNER_TEMP/cloud-init.checker.json")
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        if: needs.changes.outputs.docs_only != 'true'
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Run the Gradle verification tasks of check that are not tests (formatting, import hygiene)
+        if: needs.changes.outputs.docs_only != 'true'
+        shell: bash
+        run: |
+          (cd backend && ./gradlew --no-daemon --version)
+          scripts/gradle-ci.sh gradle-checks spotlessCheck verifyImportHygiene
+  test-shard-1:
+    needs: [changes, gradle-dependencies]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Run test shard 1 of backend/test-shards.txt
+        shell: bash
+        run: |
+          (cd backend && ./gradlew --no-daemon --version)
+          scripts/gradle-ci.sh gradle-test-shard-1 clean testShard1
+      - name: Summarize the JUnit results for the build job
+        id: summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary=$(python3 scripts/check-test-shards.py summarize --task testShard1 backend/build/test-results/testShard1)
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+      - name: Upload JUnit XML results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-xml-shard-1
+          path: backend/build/test-results/**/*.xml
+          retention-days: 14
+      - name: Upload test reports and plan evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-shard-1
+          path: backend/build/reports/
+          retention-days: 14
+  test-shard-2:
+    needs: [changes, gradle-dependencies]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Run test shard 2 of backend/test-shards.txt
+        shell: bash
+        run: |
+          (cd backend && ./gradlew --no-daemon --version)
+          scripts/gradle-ci.sh gradle-test-shard-2 clean testShard2
+      - name: Summarize the JUnit results for the build job
+        id: summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary=$(python3 scripts/check-test-shards.py summarize --task testShard2 backend/build/test-results/testShard2)
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+      - name: Upload JUnit XML results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-xml-shard-2
+          path: backend/build/test-results/**/*.xml
+          retention-days: 14
+      - name: Upload test reports and plan evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-shard-2
+          path: backend/build/reports/
+          retention-days: 14
+  test-shard-3:
+    needs: [changes, gradle-dependencies]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+      e2e_summary: ${{ steps.summary.outputs.e2e_summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Run test shard 3 of backend/test-shards.txt and the e2e-tagged tests
+        shell: bash
+        run: |
+          (cd backend && ./gradlew --no-daemon --version)
+          scripts/gradle-ci.sh gradle-test-shard-3 clean testShard3 e2eTest
+      - name: Summarize the JUnit results for the build job
+        id: summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary=$(python3 scripts/check-test-shards.py summarize --task testShard3 backend/build/test-results/testShard3)
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          e2e=$(python3 scripts/check-test-shards.py summarize --task e2eTest backend/build/test-results/e2eTest)
+          echo "e2e_summary=$e2e" >> "$GITHUB_OUTPUT"
+      - name: Upload JUnit XML results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-xml-shard-3
+          path: backend/build/test-results/**/*.xml
+          retention-days: 14
+      - name: Upload test reports and plan evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-shard-3
+          path: backend/build/reports/
+          retention-days: 14
+  image:
+    needs: [changes, gradle-dependencies]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Build the application jar and the CycloneDX SBOM (the test shards run the tests)
+        shell: bash
+        run: |
+          (cd backend && ./gradlew --no-daemon --version)
+          scripts/gradle-ci.sh gradle-package clean bootJar cyclonedxBom
       - name: Build image from source with strict dependency verification
         run: docker build --progress=plain --build-arg VCS_REF=${{ github.sha }} -t hookrelay-review:local backend
       - name: Check the beta deployment topology statically (ports, networks, secrets, hardening, edge, egress policy)
@@ -216,7 +503,69 @@ jobs:
           name: build-and-image-reports
           path: backend/build/reports/
           retention-days: 14
+  build:
+    # The required check: it passes only when changes, gradle-dependencies, checks, every test shard
+    # and image succeeded (for a documentation-only pull request: when changes and checks succeeded
+    # and the others were skipped by their conditions), and when the shards' results match the
+    # plan. always() lets it fail instead of being skipped when a part fails or is cancelled. A
+    # failed gradle-dependencies job does not skip the jobs after it (!cancelled()); they resolve on
+    # their own, and build still fails.
+    needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, image]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every part of the build
+        shell: bash
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES: ${{ needs.changes.result }}
+          GRADLE_DEPENDENCIES: ${{ needs.gradle-dependencies.result }}
+          CHECKS: ${{ needs.checks.result }}
+          TEST_SHARD_1: ${{ needs.test-shard-1.result }}
+          TEST_SHARD_2: ${{ needs.test-shard-2.result }}
+          TEST_SHARD_3: ${{ needs.test-shard-3.result }}
+          IMAGE: ${{ needs.image.result }}
+        run: |
+          set -uo pipefail
+          if [ "$DOCS_ONLY" = true ]; then expected=skipped; else expected=success; fi
+          status=0
+          for part in "changes $CHANGES success" "gradle-dependencies $GRADLE_DEPENDENCIES $expected" \
+            "checks $CHECKS success" \
+            "test-shard-1 $TEST_SHARD_1 $expected" "test-shard-2 $TEST_SHARD_2 $expected" \
+            "test-shard-3 $TEST_SHARD_3 $expected" "image $IMAGE $expected"; do
+            read -r name result wanted <<< "$part"
+            if [ "$result" = "$wanted" ]; then
+              echo "$name: $result"
+            else
+              echo "::error::$name: $result, expected $wanted"
+              status=1
+            fi
+          done
+          exit "$status"
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the shards ran every test class exactly once and the test totals reach their floors
+        if: needs.changes.outputs.docs_only != 'true'
+        shell: bash
+        env:
+          TEST_SHARD_1: ${{ needs.test-shard-1.outputs.summary }}
+          TEST_SHARD_2: ${{ needs.test-shard-2.outputs.summary }}
+          TEST_SHARD_3: ${{ needs.test-shard-3.outputs.summary }}
+          E2E_TEST: ${{ needs.test-shard-3.outputs.e2e_summary }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$TEST_SHARD_1" > "$RUNNER_TEMP/test-shard-1.json"
+          printf '%s\n' "$TEST_SHARD_2" > "$RUNNER_TEMP/test-shard-2.json"
+          printf '%s\n' "$TEST_SHARD_3" > "$RUNNER_TEMP/test-shard-3.json"
+          printf '%s\n' "$E2E_TEST" > "$RUNNER_TEMP/e2e-test.json"
+          python3 scripts/check-test-shards.py verify-results "$RUNNER_TEMP/test-shard-1.json" \
+            "$RUNNER_TEMP/test-shard-2.json" "$RUNNER_TEMP/test-shard-3.json" "$RUNNER_TEMP/e2e-test.json"
   dependencies:
+    needs: [changes, gradle-dependencies]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -227,27 +576,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '25.0.5+8'
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Scan application, test and build-plugin dependencies
-        working-directory: backend
         shell: bash
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: |
-          for attempt in 1 2 3; do
-            if ./gradlew --no-daemon dependencyCheckAnalyze --rerun-tasks 2>&1 | tee "$RUNNER_TEMP/gradle-dependencies.log"; then
-              exit 0
-            fi
-            if ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/gradle-dependencies.log"; then
-              exit 1
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "Gradle dependency resolution still received HTTP 429 after $attempt attempts."
-              exit 1
-            fi
-            delay=$((attempt * 10))
-            echo "Gradle dependency resolution received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/3)."
-            sleep "$delay"
-          done
+        run: scripts/gradle-ci.sh gradle-dependencies dependencyCheckAnalyze --rerun-tasks
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -259,6 +598,8 @@ jobs:
     # production and test lockfile and fails on known vulnerabilities without an NVD key, so pull
     # requests from forks are scanned too. dependencyCheckAnalyze above stays the authoritative
     # gate (CVSS >= 7). Reviewed exceptions live in backend/osv-scanner.toml, each with an expiry.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -272,6 +613,8 @@ jobs:
             --config=backend/osv-scanner.toml
             --lockfile=backend/gradle.lockfile
   static-analysis:
+    needs: [changes, gradle-dependencies]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -286,28 +629,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '25.0.5+8'
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: java-kotlin
           build-mode: manual
           queries: security-extended
       - name: Compile for CodeQL
-        working-directory: backend
         shell: bash
-        run: |
-          for attempt in 1 2 3; do
-            if ./gradlew --no-daemon clean classes 2>&1 | tee "$RUNNER_TEMP/gradle-codeql.log"; then
-              exit 0
-            fi
-            if ! grep -q 'Received status code 429 from server' "$RUNNER_TEMP/gradle-codeql.log"; then
-              exit 1
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "Gradle dependency resolution still received HTTP 429 after $attempt attempts."
-              exit 1
-            fi
-            delay=$((attempt * 10))
-            echo "Gradle dependency resolution received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/3)."
-            sleep "$delay"
-          done
+        run: scripts/gradle-ci.sh gradle-codeql clean classes
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4

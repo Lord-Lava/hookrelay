@@ -55,6 +55,10 @@ import tools.jackson.databind.json.JsonMapper;
  * cursor decoding, and EXPLAIN gates that prove the V25 indexes serve the page statements without a
  * sort (custom and generic plans; the plan JSON is written to {@code
  * build/reports/read-api-plan/}).
+ *
+ * <p>The EXPLAIN gates run on copies of two fixtures seeded once per class ({@link
+ * UsesSeededFixture}): the history and the history with attempts, each with the same rows and
+ * planner statistics in every copy. The other tests seed their own rows in a schema of their own.
  */
 class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegrationTest {
 
@@ -163,8 +167,11 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
   @Override
   protected void setUp() {
     super.setUp();
-    repository = new DeliveryQueryRepository(jdbc);
-    service = new DeliveryQueryService(repository);
+    if (onSeededFixture()) {
+      // The plan tests bind to their copy of a seeded fixture (useHistory, useAttemptHistory)
+      return;
+    }
+    bindQueries();
     otherProject = UUID.randomUUID();
     seedProject(otherProject, organizationId, otherProject.toString());
   }
@@ -409,6 +416,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
 
   // ==================== INDEX PLAN TESTS ====================
 
+  @UsesSeededFixture
   @ParameterizedTest(name = "plan_cache_mode={0}, cursor={1}")
   @CsvSource({
     "force_custom_plan, false",
@@ -420,8 +428,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
       givenFiveThousandDeliveriesOnOneEndpoint_whenExplainListByEndpointWithSeqScanDisabled_thenPlanUsesEndpointHistoryIndexAndHasNoSortNode(
           String planCacheMode, boolean withCursor) throws SQLException, IOException {
     // Given: 5,000 deliveries on one endpoint among 10,000 more of the project and another project
-    UUID endpointId = QueueFixture.endpoint(jdbc, project, true, false);
-    seedHistory(endpointId);
+    UUID endpointId = useHistory();
     DeliveryFilter filter = new DeliveryFilter(null, endpointId, null, null, null);
     Delivery middle = repository.page(project, filter, null, 101).get(99);
 
@@ -439,6 +446,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
     assertIndexServesPage(explain, "idx_deliveries_endpoint_history", withCursor);
   }
 
+  @UsesSeededFixture
   @ParameterizedTest(name = "plan_cache_mode={0}, cursor={1}")
   @CsvSource({
     "force_custom_plan, false",
@@ -450,8 +458,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
       givenUnfilteredFirstPage_whenExplainWithSeqScanDisabled_thenPlanUsesProjectCreatedIndexAndHasNoSortNode(
           String planCacheMode, boolean withCursor) throws SQLException, IOException {
     // Given
-    UUID endpointId = QueueFixture.endpoint(jdbc, project, true, false);
-    seedHistory(endpointId);
+    useHistory();
     Delivery middle = repository.page(project, NO_FILTER, null, 101).get(99);
 
     // When
@@ -468,13 +475,14 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
     assertIndexServesPage(explain, "idx_deliveries_project_created", withCursor);
   }
 
+  @UsesSeededFixture
   @ParameterizedTest(name = "plan_cache_mode={0}")
   @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
   void
       givenDeadLetterHistory_whenExplainStatusFilteredPage_thenPlanUsesHistoryIndexAndHasNoSortNode(
           String planCacheMode) throws SQLException, IOException {
     // Given: the dead-letter view (status=DEAD_LETTERED) over the same history
-    seedHistory(QueueFixture.endpoint(jdbc, project, true, false));
+    useHistory();
     DeliveryFilter filter =
         new DeliveryFilter(DeliveryStatus.DEAD_LETTERED, null, null, null, null);
 
@@ -500,6 +508,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
    * project (7,500 here; all 10,000 for an event older than all of them), and the generic plan
    * sorted the event's rows.
    */
+  @UsesSeededFixture
   @ParameterizedTest(name = "plan_cache_mode={0}, cursor={1}")
   @CsvSource({
     "force_custom_plan, false",
@@ -513,7 +522,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
     // Given: one event with 300 deliveries (the fan-out cap is 1,000) fanned out 2.5 s before
     // the newest of the project's 10,000 other deliveries, so about 7,500 of them are newer and a
     // scan in created_at order would pass them first
-    seedHistory(QueueFixture.endpoint(jdbc, project, true, false));
+    useHistory();
     UUID eventId = UUID.randomUUID();
     seedEvent(eventId, project);
     OffsetDateTime fannedOutAt = NEWEST.minusMillis(2_500).atOffset(ZoneOffset.UTC);
@@ -562,6 +571,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
     }
   }
 
+  @UsesSeededFixture
   @ParameterizedTest(name = "plan_cache_mode={0}, cursor={1}")
   @CsvSource({
     "force_custom_plan, false",
@@ -573,7 +583,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
       givenDeliveryWithManyAttemptsAmongHistory_whenExplainAttemptPage_thenPlanUsesAttemptIndexAndHasNoSortNode(
           String planCacheMode, boolean withCursor) throws SQLException, IOException {
     // Given: one delivery with 120 attempts in 40 cycles among 45,000 attempts of 15,000 others
-    UUID delivery = seedAttemptHistory();
+    UUID delivery = useAttemptHistory();
 
     // When: a default-size page (50 attempts and the look-ahead row), after attempt 50 or not
     JsonNode explain =
@@ -595,6 +605,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
         true);
   }
 
+  @UsesSeededFixture
   @ParameterizedTest(name = "plan_cache_mode={0}, cursor={1}")
   @CsvSource({
     "force_custom_plan, false",
@@ -606,7 +617,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
       givenDeliveryWithManyCyclesAmongHistory_whenExplainCyclePage_thenPlanUsesCyclePrimaryKeyAndHasNoSortNode(
           String planCacheMode, boolean withCursor) throws SQLException, IOException {
     // Given: one delivery with 40 cycles among 15,000 deliveries with one cycle each
-    UUID delivery = seedAttemptHistory();
+    UUID delivery = useAttemptHistory();
 
     // When: a page of 20 cycles and the look-ahead row, after cycle 10 or not
     JsonNode explain =
@@ -628,12 +639,13 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
         false);
   }
 
+  @UsesSeededFixture
   @ParameterizedTest(name = "plan_cache_mode={0}")
   @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
   void givenHistory_whenExplainLookupsByProjectAndId_thenEachIsOneUniqueIndexProbe(
       String planCacheMode) throws SQLException, IOException {
     // Given: 15,000 deliveries, each with its own event; sequential scans stay enabled
-    seedHistory(QueueFixture.endpoint(jdbc, project, true, false));
+    useHistory();
     Delivery delivery = repository.page(project, NO_FILTER, null, 101).get(50);
     String arguments = "'" + project + "', '" + delivery.id() + "'";
     String eventArguments = "'" + project + "', '" + delivery.eventId() + "'";
@@ -753,6 +765,63 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
   }
 
   // ==================== HELPERS ====================
+
+  private void bindQueries() {
+    repository = new DeliveryQueryRepository(jdbc);
+    service = new DeliveryQueryService(repository);
+  }
+
+  /**
+   * Runs the test on its copy of the history fixture ({@link #seedHistory} on a new endpoint of the
+   * project, seeded once per class) and returns that endpoint.
+   */
+  private UUID useHistory() {
+    History history =
+        useFixture(
+            "readhistory",
+            History.class,
+            () -> {
+              seedOtherProject();
+              UUID endpointId = QueueFixture.endpoint(jdbc, project, true, false);
+              seedHistory(endpointId);
+              return new History(otherProject, endpointId);
+            });
+    bindQueries();
+    otherProject = history.otherProject();
+    return history.endpoint();
+  }
+
+  /**
+   * Runs the test on its copy of the attempt-history fixture ({@link #seedAttemptHistory}, seeded
+   * once per class) and returns the delivery with 120 attempts.
+   */
+  private UUID useAttemptHistory() {
+    AttemptHistory history =
+        useFixture(
+            "readattempts",
+            AttemptHistory.class,
+            () -> {
+              seedOtherProject();
+              UUID delivery = seedAttemptHistory();
+              return new AttemptHistory(otherProject, delivery);
+            });
+    bindQueries();
+    otherProject = history.otherProject();
+    return history.delivery();
+  }
+
+  /** What {@link #setUp()} does for a test without a seeded fixture, in a fixture's seeder. */
+  private void seedOtherProject() {
+    bindQueries();
+    otherProject = UUID.randomUUID();
+    seedProject(otherProject, organizationId, otherProject.toString());
+  }
+
+  /** The history fixture: the other project and the endpoint with 5,000 deliveries. */
+  private record History(UUID otherProject, UUID endpoint) {}
+
+  /** The attempt-history fixture: the other project and the delivery with 120 attempts. */
+  private record AttemptHistory(UUID otherProject, UUID delivery) {}
 
   private void seedDeliveries(
       UUID projectId, UUID endpointId, int count, Instant newest, int rowsPerInstant) {
