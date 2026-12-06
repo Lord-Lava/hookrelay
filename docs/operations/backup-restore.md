@@ -265,8 +265,8 @@ new volume, restores, compares and tears everything down; the restored server ru
 so it can never write into the real repository. Contract (`drill-report.json`, counts only):
 `status` PASS only if `manifest.sql` counts equal the expected manifest (`compare-manifest.py`), the
 Flyway installed rank and version match, no migration failed, the server is out of recovery and (with
-`--app-check <backend image>`) the application, started with the `prod` profile with fan-out and the
-dispatcher off against the restored database, answers readiness 200 (this proves Flyway
+`--app-check <backend image>`) the application, started with the `prod` profile with fan-out, the
+dispatcher and the console off against the restored database, answers readiness 200 (this proves Flyway
 validate-on-migrate accepts the restored schema); `rto_seconds` is the time from the start of the
 drill to the end of those checks, and `--max-rto` makes a slower drill fail. With
 `--keycloak-dump keycloak-<UTC>.dump(.age)` (dump drills) the Keycloak dump is restored into the

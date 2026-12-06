@@ -15,7 +15,7 @@
 #           --secrets-dir with pgbackrest-repo1-cipher-pass and pgbackrest-repo1-azure-key),
 # (a <base>.sha256 written by pg-dump.sh next to the dump is verified first and a mismatch aborts),
 # runs manifest.sql and verify-restore.sql, compares the manifest (compare-manifest.py), optionally
-# starts the backend image (prod profile, dispatcher and fan-out off) against the restored database
+# starts the backend image (prod profile; fan-out, dispatcher and console off) against the restored database
 # with a throwaway RabbitMQ and requires readiness 200 (proves Flyway validate-on-migrate accepts
 # the restored schema), and writes drill-report.json: status, started_at, restored_at, rto_seconds,
 # flyway_version, counts (never row contents). The restored server runs with archiving OFF so it can
@@ -311,7 +311,7 @@ if [ -n "$app_image" ]; then
 		-e SPRING_PROFILES_ACTIVE=prod -e "SPRING_DATASOURCE_URL=jdbc:postgresql://$name-db:5432/hookrelay" \
 		-e SPRING_DATASOURCE_USERNAME=hookrelay -e "SPRING_RABBITMQ_HOST=$name-rabbit" -e SPRING_RABBITMQ_USERNAME=hookrelay \
 		-e SIGNING_KEY_VERSION=drill -e FANOUT_ENABLED=false -e DELIVERY_DISPATCHER_ENABLED=false -e RETENTION_ENABLED=false \
-		-e HOOKRELAY_ENVIRONMENT=drill "$app_image" >/dev/null
+		-e HOOKRELAY_CONSOLE_ENABLED=false -e HOOKRELAY_ENVIRONMENT=drill "$app_image" >/dev/null
 	for _ in $(seq 1 120); do
 		app_readiness=$(http_status "$name-app" 9090 /actuator/health/readiness)
 		[ "$app_readiness" != 200 ] || break
