@@ -384,45 +384,84 @@ def check_postgres(config):
             if setting not in command]
 
 
+# Shell syntax the readiness rule cannot reason about: lists and pipelines (; & && | ||), redirections,
+# subshells, command substitution and line breaks. A CMD-SHELL check that uses any of them is refused,
+# because "pg_isready -h 127.0.0.1 || true" would pass whatever the server does.
+SHELL_CONTROL = re.compile(r'[;&|<>()`\n]|\$\(')
+# libpq settings in the container environment that redirect a client command line which names
+# -h 127.0.0.1 (a numeric address for the host, a connection service file).
+LIBPQ_REDIRECTS = ('PGHOSTADDR', 'PGSERVICE', 'PGSERVICEFILE')
+POSTGRES_PORT = '5432'
+
+
 def healthcheck_command(test):
-    """The argument list of a Compose healthcheck test (CMD or CMD-SHELL form), or []."""
+    """The argument list of a Compose healthcheck test (CMD, or a CMD-SHELL string without shell
+    control syntax), or []."""
     test = list(test or [])
     if test[:1] == ['CMD']:
         return test[1:]
-    if test[:1] == ['CMD-SHELL'] and len(test) == 2:
+    if test[:1] == ['CMD-SHELL'] and len(test) == 2 and not SHELL_CONTROL.search(test[1]):
         return shlex.split(test[1])
     return []
 
 
-def tcp_host(arguments):
-    """The --host/-h value of a libpq client command line (pg_isready, psql), or None."""
+def option_value(arguments, short, long):
+    """The value of a libpq client option (-p 5432, -p5432, --port 5432, --port=5432), or None."""
     for index, argument in enumerate(arguments):
-        if argument in ('-h', '--host') and index + 1 < len(arguments):
+        if argument in (short, long) and index + 1 < len(arguments):
             return arguments[index + 1]
-        if argument.startswith('--host='):
+        if argument.startswith(long + '='):
             return argument.split('=', 1)[1]
-        if argument.startswith('-h') and len(argument) > 2:
-            return argument[2:]
+        if argument.startswith(short) and len(argument) > len(short) and not argument.startswith('--'):
+            return argument[len(short):]
     return None
 
 
+def tcp_host(arguments):
+    """The --host/-h value of a libpq client command line (pg_isready, psql), or None."""
+    return option_value(arguments, '-h', '--host')
+
+
 def check_readiness(config):
-    """PostgreSQL is ready only when its permanent server answers over TCP (v0.1.1). The official
-    entrypoint runs the initialisation scripts on a temporary server with listen_addresses='', which
-    answers on the Unix socket only: a socket check reports that server ready."""
+    """PostgreSQL is ready only when its permanent server answers over TCP on 127.0.0.1:5432
+    (v0.1.1). The official entrypoint runs the initialisation scripts on a temporary server with
+    listen_addresses='', which answers on the Unix socket only: a socket check reports that server
+    ready. The check must be one plain psql or pg_isready command whose host and port the rule can
+    read: no shell control syntax, no connection string, nothing in the environment that moves it."""
     services = config.get('services', {})
-    test = ((services.get('postgres') or {}).get('healthcheck') or {}).get('test')
+    postgres = services.get('postgres') or {}
+    healthcheck = postgres.get('healthcheck') or {}
+    test = healthcheck.get('test')
+    environment = environment_of(postgres)
     arguments = healthcheck_command(test)
     found = []
+
+    def problem(detail):
+        found.append(Violation('postgres-readiness', detail))
+
+    if healthcheck.get('disable'):
+        problem('postgres health check is disabled (disable: true runs no check, whatever test says)')
     if not arguments or os.path.basename(arguments[0]) not in ('psql', 'pg_isready'):
-        found.append(Violation('postgres-readiness', f'postgres health check {test!r} is not psql or pg_isready'))
-    elif tcp_host(arguments) != '127.0.0.1':
-        found.append(Violation('postgres-readiness',
-                               f'postgres health check uses host {tcp_host(arguments)!r}, expected TCP to '
-                               '127.0.0.1 (the Unix socket also answers for the temporary initialisation server)'))
+        problem(f'postgres health check {test!r} is not one psql or pg_isready command without shell control syntax')
+    else:
+        if tcp_host(arguments) != '127.0.0.1':
+            problem(f'postgres health check uses host {tcp_host(arguments)!r}, expected TCP to 127.0.0.1 '
+                    '(the Unix socket also answers for the temporary initialisation server)')
+        port = option_value(arguments, '-p', '--port')
+        if port is not None and port != POSTGRES_PORT:
+            problem(f'postgres health check uses port {port!r}, expected {POSTGRES_PORT}')
+        database = option_value(arguments, '-d', '--dbname') or ''
+        if '=' in database or '://' in database:
+            problem('postgres health check passes a connection string as the database, which can override host and port')
+    if str(environment.get('PGPORT', POSTGRES_PORT)) != POSTGRES_PORT:
+        problem(f'postgres sets PGPORT={environment.get("PGPORT")}: the server and the health check would leave '
+                f'{POSTGRES_PORT}, where the backend connects')
+    for variable in LIBPQ_REDIRECTS:
+        if variable in environment:
+            problem(f'postgres sets {variable}, which can send the health check somewhere other than 127.0.0.1')
     condition = (((services.get('backend') or {}).get('depends_on') or {}).get('postgres') or {}).get('condition')
     if condition != 'service_healthy':
-        found.append(Violation('postgres-readiness', f'backend depends on postgres with {condition!r}, expected service_healthy'))
+        problem(f'backend depends on postgres with {condition!r}, expected service_healthy')
     return found
 
 
@@ -976,7 +1015,8 @@ def probe_init_readiness(helpers, postgres_image, health_test, name, scratch):
     initdb.mkdir(mode=0o755)
     (initdb / '00-block.sh').write_text(BLOCKING_INIT_SCRIPT)
     (initdb / '00-block.sh').chmod(0o755)
-    health = healthcheck_command(health_test)
+    # As Docker runs it: the argument list of CMD, or the CMD-SHELL string through sh -c.
+    health = ['sh', '-c', health_test[1]] if list(health_test[:1]) == ['CMD-SHELL'] else list(health_test[1:])
     docker = ['docker', 'run', '--detach', '--name', name, '--user', '999:999', '--read-only', '--cap-drop', 'ALL',
               '--security-opt', 'no-new-privileges', '--network', 'none',
               '--tmpfs', '/run/postgresql:uid=999,gid=999', '--tmpfs', '/tmp',

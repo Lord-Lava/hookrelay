@@ -617,6 +617,92 @@ class ComposePolicyTest(unittest.TestCase):
                 # Then
                 self.assertEqual(rules(violations), {'postgres-readiness'})
 
+    def test_givenDisabledHealthCheckWithTcpTest_whenChecked_thenReadinessViolation(self):
+        # Given: Compose keeps the test, but Docker runs none (Healthcheck.Test becomes ["NONE"])
+        config = compliant()
+        config['services']['postgres']['healthcheck']['disable'] = True
+
+        # When
+        violations = verify.check_readiness(config)
+
+        # Then
+        self.assertEqual(len(violations), 1)
+        self.assertIn('disabled', violations[0].detail)
+
+    def test_givenShellControlSyntaxInCmdShell_whenChecked_thenReadinessViolation(self):
+        for command in ('pg_isready -h 127.0.0.1 || true', 'pg_isready -h 127.0.0.1; exit 0',
+                        'pg_isready -h 127.0.0.1 && true', 'pg_isready -h 127.0.0.1 | cat',
+                        'pg_isready -h 127.0.0.1 > /dev/null', 'pg_isready -h $(echo 127.0.0.1)',
+                        'pg_isready -h `echo 127.0.0.1`', '(pg_isready -h 127.0.0.1)',
+                        'pg_isready -h 127.0.0.1 &', 'pg_isready -h 127.0.0.1\ntrue'):
+            with self.subTest(command=command):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = ['CMD-SHELL', command]
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(rules(violations), {'postgres-readiness'})
+                self.assertIn('shell control syntax', violations[0].detail)
+
+    def test_givenOtherExplicitPort_whenChecked_thenReadinessViolation(self):
+        for port_arguments in (['-p', '5433'], ['-p5433'], ['--port', '6432'], ['--port=15432']):
+            with self.subTest(port=port_arguments):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = [
+                    'CMD', 'pg_isready', '-h', '127.0.0.1', *port_arguments, '-U', 'postgres']
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(len(violations), 1)
+                self.assertIn('expected 5432', violations[0].detail)
+
+    def test_givenOmittedOrDefaultPort_whenChecked_thenNoReadinessViolation(self):
+        for port_arguments in ([], ['-p', '5432'], ['-p5432'], ['--port=5432']):
+            with self.subTest(port=port_arguments):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = [
+                    'CMD', 'pg_isready', '-h', '127.0.0.1', *port_arguments]
+                config['services']['postgres']['environment']['PGPORT'] = '5432'
+
+                # When / Then
+                self.assertEqual(verify.check_readiness(config), [])
+
+    def test_givenEnvironmentThatMovesTheCheck_whenChecked_thenReadinessViolation(self):
+        for variable, value in (('PGPORT', '6543'), ('PGHOSTADDR', '10.0.0.5'), ('PGSERVICE', 'other')):
+            with self.subTest(variable=variable):
+                # Given
+                config = compliant()
+                config['services']['postgres']['environment'][variable] = value
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(len(violations), 1)
+                self.assertIn(variable, violations[0].detail)
+
+    def test_givenConnectionStringAsDatabase_whenChecked_thenReadinessViolation(self):
+        for database in (['--dbname=postgresql://db.example:5433/hookrelay'], ['-d', 'host=10.0.0.5 port=5433']):
+            with self.subTest(database=database):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = [
+                    'CMD', 'psql', '--host=127.0.0.1', *database, '--command=SELECT 1']
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(len(violations), 1)
+                self.assertIn('connection string', violations[0].detail)
+
     def test_givenBackendStartsWithoutPostgresHealth_whenChecked_thenReadinessViolation(self):
         # Given
         config = compliant()

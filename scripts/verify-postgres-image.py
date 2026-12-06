@@ -23,12 +23,14 @@ checks also run without a network:
                           repo1-storage-ca-file=/etc/ssl/certs/ca-certificates.crt for an Azure repository
   pgbackrest-rejects-untrusted
                           pgBackRest refuses a self-signed TLS server on loopback ([18]): verification is on
---live-tls HOST (optional; needs outbound HTTPS, never behind a TLS-inspecting proxy) adds:
+--live-tls HOST (optional; HOST is a primary Blob endpoint <account>.blob.core.windows.net; needs
+outbound HTTPS, never behind a TLS-inspecting proxy) adds:
   live-tls-openssl        openssl s_client -verify_return_error to HOST:443 with the bundle
   live-tls-pgbackrest     pgBackRest lists an Azure repository on HOST with a placeholder SAS: any HTTP
                           status from Azure (403 for the placeholder) proves the TLS handshake was
                           verified; a CryptoError fails
-A live check whose host cannot be resolved or reached is reported as [SKIP], never as passed.
+A live check whose host cannot be resolved or reached, or does not answer within its timeout, is
+reported as [SKIP] (not verified), never as passed.
 Exit status: 0 when every check passes (skips allowed), 1 on a failure, 2 on a usage problem.
 """
 import argparse
@@ -63,7 +65,11 @@ CHECKS = ('ca-package', 'ca-bundle-readable', 'ca-bundle-certificates', 'tls-cha
           'tls-chain-default-store', 'tls-hostname-mismatch', 'pgbackrest-ca-config',
           'pgbackrest-rejects-untrusted')
 LIVE_CHECKS = ('live-tls-openssl', 'live-tls-pgbackrest')
-HOST_NAME = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$')
+# The primary Blob endpoint of a storage account, the only form render-pgbackrest.sh can configure
+# (repo1-azure-account must match ^[a-z0-9]{3,24}$).
+BLOB_HOST = re.compile(r'^([a-z0-9]{3,24})\.blob\.core\.windows\.net$')
+# Exit status of coreutils timeout(1) when it killed the command.
+TIMED_OUT = 124
 # Hosts that are not reachable: DNS or TCP failures of openssl s_client and pgBackRest.
 UNREACHABLE = re.compile(r'(BIO_lookup|Name or service not known|Temporary failure in name resolution|'
                          r'No address associated|connect:errno|Connection refused|Network is unreachable|'
@@ -108,12 +114,19 @@ def world_readable(mode):
 
 
 def classify_s_client(returncode, output):
-    """PASS when s_client verified the server, SKIP when the host was unreachable, else FAIL."""
+    """PASS when s_client verified the server, SKIP when the host was unreachable or did not answer
+    before timeout(1) killed s_client (status 124, often without output), else FAIL."""
     if returncode == 0 and re.search(r'^Verification: OK$', output, re.MULTILINE):
         return PASS
     if re.search(r'verify error|Verification error|certificate verify failed', output, re.IGNORECASE):
         return FAIL
-    return SKIP if UNREACHABLE.search(output) else FAIL
+    return SKIP if returncode == TIMED_OUT or UNREACHABLE.search(output) else FAIL
+
+
+def blob_account(host):
+    """The storage account of a primary Blob endpoint <account>.blob.core.windows.net, or None."""
+    match = BLOB_HOST.match(host or '')
+    return match.group(1) if match else None
 
 
 def classify_pgbackrest(output):
@@ -229,7 +242,7 @@ def run_live(runner, secrets_dir, host):
                   f'{host}:443: ' + ('verified' if outcome == PASS else first_error(out) or out[-160:])
                   + (' (host unreachable: not verified)' if outcome == SKIP else ''))
 
-    account = host.split('.', 1)[0]
+    account = blob_account(host)
     environment = {'HOOKRELAY_SECRETS_PATH': '/secrets', 'HOOKRELAY_PGBACKREST_AZURE_ACCOUNT': account}
     code, out = runner.shell('render-pgbackrest.sh && timeout 60 pgbackrest --stanza=hookrelay repo-ls 2>&1 | head -n 1',
                              network='bridge', timeout=120, mounts=[(str(secrets_dir), '/secrets')],
@@ -264,10 +277,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--image', required=True, help='the hookrelay-postgres image to verify')
     parser.add_argument('--live-tls', metavar='HOST',
-                        help='also verify TLS to this Azure Blob Storage host (*.blob.core.windows.net)')
+                        help='also verify TLS to this primary Blob endpoint, <account>.blob.core.windows.net')
     args = parser.parse_args(argv)
-    if args.live_tls and not (HOST_NAME.match(args.live_tls) and args.live_tls.endswith('.blob.core.windows.net')):
-        print('--live-tls must be an Azure Blob Storage host name such as <account>.blob.core.windows.net', flush=True)
+    if args.live_tls is not None and blob_account(args.live_tls) is None:
+        print('--live-tls must be a primary Blob endpoint <account>.blob.core.windows.net whose account '
+              'name is 3 to 24 lower-case letters or digits (the form render-pgbackrest.sh accepts)', flush=True)
         return 2
     if shutil.which('docker') is None:
         print('NOT VERIFIED: docker is required', flush=True)

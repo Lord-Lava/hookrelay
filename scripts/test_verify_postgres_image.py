@@ -66,6 +66,14 @@ class ClassificationTest(unittest.TestCase):
         output = 'BIO_lookup_ex:system lib:Temporary failure in name resolution\nconnect:errno=0'
         self.assertEqual(verify.classify_s_client(1, output), verify.SKIP)
 
+    def test_givenSilentTimeoutKill_whenClassified_thenSkipNotFail(self):
+        # timeout(1) exits 124 when it kills an s_client that never got an answer, often silently
+        self.assertEqual(verify.classify_s_client(verify.TIMED_OUT, ''), verify.SKIP)
+
+    def test_givenVerifyErrorBeforeTimeoutKill_whenClassified_thenStillFail(self):
+        output = 'verify error:num=20:unable to get local issuer certificate'
+        self.assertEqual(verify.classify_s_client(verify.TIMED_OUT, output), verify.FAIL)
+
     def test_givenUnexplainedFailure_whenClassified_thenFail(self):
         self.assertEqual(verify.classify_s_client(1, 'something else'), verify.FAIL)
 
@@ -101,8 +109,18 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual(arguments[arguments.index('--security-opt') + 1], 'no-new-privileges')
         self.assertEqual(arguments[-4:], ['bash', 'hookrelay-postgres:test', '-c', 'true'])
 
-    def test_givenNonAzureLiveHost_whenMainRuns_thenUsageError(self):
-        self.assertEqual(verify.main(['--image', 'x', '--live-tls', 'example.com']), 2)
+    def test_givenLiveHostsOutsideTheRendererContract_whenMainRuns_thenUsageError(self):
+        for host in ('example.com', 'smokebackups-secondary.blob.core.windows.net',
+                     'ab.blob.core.windows.net', 'a' * 25 + '.blob.core.windows.net',
+                     'Smokebackups.blob.core.windows.net', 'smokebackups.blob.core.windows.net.evil.example',
+                     'x.smokebackups.blob.core.windows.net', ''):
+            with self.subTest(host=host):
+                self.assertEqual(verify.main(['--image', 'x', '--live-tls', host]), 2)
+
+    def test_givenPrimaryBlobEndpoint_whenAccountRead_thenRendererCompatibleName(self):
+        self.assertEqual(verify.blob_account('azureopendatastorage.blob.core.windows.net'), 'azureopendatastorage')
+        self.assertEqual(verify.blob_account('abc.blob.core.windows.net'), 'abc')
+        self.assertIsNone(verify.blob_account('smokebackups-secondary.blob.core.windows.net'))
 
 
 if __name__ == '__main__':
