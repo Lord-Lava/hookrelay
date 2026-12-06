@@ -237,6 +237,64 @@ val e2eTest = tasks.register<Test>("e2eTest") {
     shouldRunAfter(tasks.test)
 }
 
+// Test shards of the Verify workflow (docs/testing.md, "Test shards"). test-shards.txt assigns
+// classes to shards 1 to N-1; shard N runs every other class, so every class of the test task runs
+// in exactly one shard. Each testShardK task runs what the test task runs (e2e and bench tags
+// excluded) narrowed to its shard, with its own floor; scripts/check-test-shards.py checks the plan
+// against the test sources and the shards' JUnit totals against the floor of their sum. The Docker
+// image build does not copy test-shards.txt and registers no shard task.
+class TestShardPlan(val count: Int, val floors: Map<String, Int>, val classes: Map<Int, List<String>>)
+
+fun parseTestShardPlan(text: String): TestShardPlan {
+    var count = 0
+    val floors = mutableMapOf<String, Int>()
+    val classes = mutableMapOf<Int, MutableList<String>>()
+    text.lineSequence().map { it.substringBefore('#').trim() }.filter { it.isNotEmpty() }.forEach { line ->
+        val fields = line.split(Regex("""\s+"""))
+        val shard = fields[0].toIntOrNull()
+        when {
+            fields.size == 2 && fields[0] == "shards" -> count = fields[1].toInt()
+            fields.size == 3 && fields[0] == "floor" -> floors[fields[1]] = fields[2].toInt()
+            fields.size == 2 && shard != null -> classes.getOrPut(shard) { mutableListOf() } += fields[1]
+            else -> throw GradleException("test-shards.txt: unreadable line '$line'")
+        }
+    }
+    val assigned = classes.values.flatten()
+    if (count < 2 || classes.keys != (1 until count).toSet() || assigned.size != assigned.toSet().size ||
+        (1..count).any { floors["$it"] == null } || floors["total"] == null
+    ) {
+        throw GradleException(
+            "test-shards.txt is inconsistent; run python3 scripts/check-test-shards.py from the repository root."
+        )
+    }
+    return TestShardPlan(count, floors, classes)
+}
+
+providers.fileContents(layout.projectDirectory.file("test-shards.txt")).asText.orNull
+    ?.let(::parseTestShardPlan)
+    ?.let { plan ->
+        val assigned = plan.classes.values.flatten()
+        for (shard in 1..plan.count) {
+            tasks.register<Test>("testShard$shard") {
+                description = "Runs shard $shard of ${plan.count} of the test task's tests (backend/test-shards.txt)."
+                group = "verification"
+                extra["minimumTestCount"] = plan.floors.getValue("$shard")
+                testClassesDirs = sourceSets.test.get().output.classesDirs
+                classpath = sourceSets.test.get().runtimeClasspath
+                useJUnitPlatform {
+                    excludeTags("e2e", "bench")
+                }
+                filter {
+                    if (shard < plan.count) {
+                        plan.classes.getValue(shard).forEach { includeTestsMatching(it) }
+                    } else {
+                        assigned.forEach { excludeTestsMatching(it) }
+                    }
+                }
+            }
+        }
+    }
+
 // Capacity benchmarks (remediation step R5.4, docs/capacity/README.md). Never part of check: the
 // timings depend on the machine, so only the nightly workflow and manual runs execute them. Each
 // benchmark writes one JSON result into build/reports/bench; the floors they assert are lenient by

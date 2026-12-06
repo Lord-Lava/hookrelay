@@ -301,6 +301,7 @@ Gradle task runs them:
 | `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 22 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 | `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 10 tests |
+| `./gradlew testShard1` to `testShard3` | one shard of what `test` runs (see [Test shards](#test-shards)); never part of `check` | per shard, from `backend/test-shards.txt` |
 
 `./gradlew test` alone does not run the end-to-end suite. Run `./gradlew check` before you report
 a change as verified.
@@ -312,6 +313,48 @@ suite's `EngineInstance`). Their timings depend on the machine, so `check` exclu
 to `backend/build/reports/bench/` and is never up to date. The procedure and the approved targets
 are in [`docs/capacity/README.md`](capacity/README.md). The harness's own unit tests
 (`BenchmarkSupportTest`, `BenchSqlTest`, `ExplainClaimScriptTest`) are untagged and run in `test`.
+
+## Test shards
+
+CI does not run `test` as one task. It runs the same tests in three shards on three runners at the
+same time (`test-shard-1` to `test-shard-3` in `.github/workflows/verify.yml`), and `e2eTest` after
+shard 3 on its runner. `backend/test-shards.txt` defines the shards:
+
+- `shards 3` comes first. Shards 1 and 2 run exactly the classes listed for them, one fully
+  qualified top-level class per line, no patterns. Shard 3 runs every other test class (Gradle
+  `excludeTestsMatching` of every listed class). Every class that `test` runs is therefore in
+  exactly one shard by construction, and a new class runs in shard 3 until it is assigned.
+- `floor K M` is shard K's `minimumTestCount` (the same result gate as every test task: skipped
+  tests, failed tests, too few tests and no discovered tests fail the shard) and `floor total M`
+  is the floor of the three shards' summed JUnit totals.
+- The listed classes are the heavy ones, balanced with the class times of the JUnit XML artifacts
+  (the seconds are noted next to each class). Rebalance by moving classes between shards 1 and 2 or
+  by listing a class of shard 3 when one job runs clearly longer than the others; adjust the
+  floors in the same change (lowering a floor needs a justification in the PR).
+
+`backend/build.gradle.kts` registers `testShard1` to `testShard3` from the file; each runs what
+`test` runs (e2e and bench tags excluded) narrowed to its shard. Run one shard locally exactly as
+CI does, from `backend/`:
+
+```bash
+./gradlew clean testShard2
+./gradlew clean testShard3 e2eTest
+```
+
+`./gradlew test` and `./gradlew check` still run every test in one task; the shards exist for CI.
+
+`python3 scripts/check-test-shards.py` (the `checks` job runs it on every change) is the
+completeness guard. It fails when the file is malformed, a floor is missing, a class is assigned
+twice, assigned to shard 3, not an existing non-abstract `*Test` class (for example after a
+rename), or declares a `@Nested` class (Gradle's class filter must name exactly one class), and
+when a source file declares JUnit test methods without being named `*Test` or `*Benchmark` (the
+shards and the guard find test classes by that suffix, so such a class would be in no shard). It
+then confirms that each of the test classes is in exactly one shard. The `build` job checks the
+actual results afterwards (`check-test-shards.py verify-results` over the JUnit summaries each
+shard job passes on): no skipped or failed test, every shard at least at its floor, the shards
+together at least at the total floor, every listed class run in its own shard, every other class
+run in shard 3 (or, for a class whose tests are all e2e-tagged, in `e2eTest`), and no class run in
+two shards.
 
 ## CI gates
 
@@ -370,10 +413,26 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   of `application.yml` that [`configuration.md`](configuration.md) does not name (remediation
   step R8.1).
 
-CI runs these scripts from the repository root before Gradle, and their unit tests with
-`python3 -m unittest discover -s scripts -p 'test_*.py'`. Every run uploads the JUnit XML of both
-test tasks as the `junit-xml` artifact (kept 14 days), so test totals in a verification record can
-be checked against the artifact.
+- **Test shard plan and results.** `python3 scripts/check-test-shards.py` and the `build` job's
+  results check (see [Test shards](#test-shards)).
+
+The `checks` job runs these scripts from the repository root, their unit tests with
+`python3 -m unittest discover -s scripts -p 'test_*.py'`, the Postman collection lint, the
+cloud-init schema check and the Gradle verification tasks of `check` that are not tests
+(`spotlessCheck`, `verifyImportHygiene`). Each shard job uploads its JUnit XML as
+`junit-xml-shard-1` to `junit-xml-shard-3` (shard 3's includes `e2eTest`) and its
+`backend/build/reports/` (test reports and the plan evidence of the EXPLAIN gates) as
+`test-reports-shard-1` to `test-reports-shard-3`, kept 14 days, so test totals in a verification
+record can be checked against the artifacts: the three shards' totals add up to what `test` runs.
+
+### Required checks and the build job
+
+Branch protection requires `build`, `dependencies` and `static-analysis`. `build` is an aggregator:
+it needs `changes`, `checks`, the three shard jobs and `image` (jar, SBOM, the image built from
+source with strict dependency verification, the Compose smoke tests with Newman, the beta
+topology checks, the observability checks and every Trivy scan), runs even when one of them failed
+(`always()`), and fails unless each of them succeeded and the shards' results pass the check
+above. A cancelled or skipped part fails it too.
 
 ## Rules for new tests
 

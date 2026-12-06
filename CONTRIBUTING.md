@@ -45,6 +45,13 @@ anyone with access. When R0.1 read them on 2026-11-23 they were:
 - **Administrators included:** the rules apply to administrators (`enforce_admins: true`).
 - **No force pushes** or branch deletions on `main` (`allow_force_pushes: false`, `allow_deletions: false`).
 
+The `Verify` workflow keeps these three check names. Since the CI speed-up of 2026-12 `build` is an
+aggregator job: it passes only when the repository checks (`checks`), the three test shards
+(`test-shard-1` to `test-shard-3`, with `e2eTest` in the third) and the image build with its smoke
+tests and scans (`image`) all succeeded and the shards ran every test class exactly once
+([`docs/testing.md`](docs/testing.md), "Required checks and the build job"). The protection
+therefore needs no change.
+
 On that date the protection had no `required_pull_request_reviews` block, so GitHub did not
 enforce approving reviews on `main`. Reviews are a process rule; the remediation programme below
 defines when an independent review is mandatory (ruling X-22). R8.7 added `.github/CODEOWNERS`; the
@@ -61,7 +68,7 @@ PRs should:
 
 - [ ] Tests for the new behaviour, named `givenX_whenY_thenZ` (AGENTS.md section 12), and red-to-green evidence for every fixed defect.
 - [ ] `./gradlew spotlessApply clean check bootJar` passed locally (from `backend/`), or the description says which part did not run and why.
-- [ ] The description is a verification record under [`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md): commit, date, environment, exact commands with exit status, `test` and `e2eTest` counts from the JUnit XML, the CI run URL, and an explicit NOT VERIFIED list. The reviewer compares the counts with the `junit-xml` artifact and every behaviour claim with the command that exercised it.
+- [ ] The description is a verification record under [`docs/VERIFICATION_POLICY.md`](docs/VERIFICATION_POLICY.md): commit, date, environment, exact commands with exit status, `test` and `e2eTest` counts from the JUnit XML, the CI run URL, and an explicit NOT VERIFIED list. The reviewer compares the counts with the `junit-xml-shard-1` to `junit-xml-shard-3` artifacts (the shards together run what `test` runs; `e2eTest` is in shard 3's) and every behaviour claim with the command that exercised it.
 - [ ] README, `docs/architecture.md` (ADRs), `docs/openapi.yaml` and the runbooks describe the merged behaviour; anything not yet implemented is labelled with the step that will deliver it.
 - [ ] No secrets, workstation paths, template tokens, AI-generation markers or attribution footers.
 

@@ -17,7 +17,7 @@ documents of remediation Phase 9 under `docs/verification/`.
 | Environment | Operating system, JDK build (`java -version`), Gradle version, Docker Engine version, and for CI the runner image. |
 | Commands | Each command exactly as run, with its working directory. A local substitute for a CI command (for example a locally built image instead of `docker build backend`) is named as a substitute. |
 | Exit status | The exit status or outcome of each command. |
-| Test counts | `tests`, `failures`, `errors` and `skipped` per Gradle test task (`test`, `e2eTest`), summed from the JUnit XML in `backend/build/test-results/<task>/TEST-*.xml` (CI uploads them as the `junit-xml` artifact). Never copied from an earlier record or estimated. |
+| Test counts | `tests`, `failures`, `errors` and `skipped` per Gradle test task (`test`, `e2eTest`), summed from the JUnit XML in `backend/build/test-results/<task>/TEST-*.xml` (CI runs `test` as the shard tasks `testShard1` to `testShard3`, whose totals add up to `test`'s, and uploads their XML, with `e2eTest`'s, as the `junit-xml-shard-1` to `junit-xml-shard-3` artifacts). Never copied from an earlier record or estimated. |
 | CI run | The GitHub Actions run URL when the record relies on CI. |
 | NOT VERIFIED | An explicit list of checks that did not run or could not run, with the reason (for example "dependencyCheckAnalyze: not verified locally, no NVD_API_KEY"). A check that did not run is never reported as passed. |
 
