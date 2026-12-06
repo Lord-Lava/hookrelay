@@ -12,7 +12,7 @@ reads; it is never rewritten after merge (corrections are dated addenda).
 | Field | Value |
 |---|---|
 | Step | A.9 of [`AUTH_PLAN.md`](../AUTH_PLAN.md) (Phase A gate), branch `remediation/phaseA` |
-| Commit verified | `6a65298af47b1db0edb2129ab2744640a868e1a4` (`6a65298`): steps A.1 to A.9 on `main` `934fdf0` (the merge of PR #46). This record and the rest of A.9's documentation come in the next commit, which changes no file that a Gradle test task reads (`docs/verification/`, `docs/diagrams/`, `docs/architecture.md`, `docs/AUTH_PLAN.md`, `docs/testing.md`, `README.md`) |
+| Commit verified | `86b20fb4436b0c5cf29d33392b13a7921462493c` (`86b20fb`): steps A.1 to A.9 on `main` `934fdf0` (the merge of PR #46). This record's final form comes in the next commit, which changes only this file (no Gradle test task reads `docs/verification/`). The same commands had passed on `6a65298`, the last commit that changed code or tests; `06aa1da` added A.9's documentation and `86b20fb` corrected the alert-denominator wording in `docs/observability.md`, the auth-failure runbook and the plan, two of which Gradle tests read, so everything below was run again on `86b20fb` |
 | Date | 2026-12-06 (UTC) |
 | Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); OpenJDK 25.0.2 (Homebrew build 25.0.2; CI uses the baseline's Temurin 25.0.5+8); Gradle 9.9.3 (the committed Wrapper); Docker Engine 29.9.3 (linux/arm64, Docker Desktop); Python 3.14.7 |
 | Images | Keycloak `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3`, built by `deploy/keycloak/Dockerfile` into the test image `hookrelay-keycloak-test:d2aa1a98f8034160`; `postgres:18.7-alpine` and `rabbitmq:4.4.1-management` of `SharedContainers`; `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` for `promtool` |
@@ -26,13 +26,14 @@ repository root.
 
 | Command | Exit | Result |
 |---|---|---|
-| `./gradlew e2eTest --tests 'com.hookrelay.identity.*'` | 0 | 20 tests (`ConsoleKeycloakE2ETest` 13, `KeycloakRealmImportE2ETest` 7), 0 failures, 0 errors, 0 skipped; 48 s |
-| `./gradlew clean check bootJar` | 0 | `test`: 204 JUnit XML files, 3,960 tests, 0 failures, 0 errors, 0 skipped; `e2eTest`: 13 files, 43 tests, 0 failures, 0 errors, 0 skipped (the new floor is 43) (sums of `build/test-results/<task>/TEST-*.xml`); formatting and import hygiene passed; `BUILD SUCCESSFUL in 15m 3s` |
+| `./gradlew e2eTest --tests 'com.hookrelay.identity.*'` | 0 | 20 tests (`ConsoleKeycloakE2ETest` 13, `KeycloakRealmImportE2ETest` 7), 0 failures, 0 errors, 0 skipped; `BUILD SUCCESSFUL in 38s` |
+| `./gradlew clean check bootJar` | 0 | `test`: 204 JUnit XML files, 3,960 tests, 0 failures, 0 errors, 0 skipped; `e2eTest`: 13 files, 43 tests, 0 failures, 0 errors, 0 skipped (the new floor is 43) (sums of `build/test-results/<task>/TEST-*.xml`); formatting and import hygiene passed; `BUILD SUCCESSFUL in 12m 37s` |
 | `docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" <pinned Prometheus> check rules /alerts/hookrelay.rules.yml` | 0 | `SUCCESS: 31 rules found` |
 | `docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" <pinned Prometheus> test rules /alerts/tests/hookrelay.rules.test.yml` | 0 | `SUCCESS` (every scenario, the seven new ones included) |
 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | 454 tests, `OK` |
 | `python3 scripts/verify-observability.py --image hookrelay-review:local` | 0 | 31 alerting rules loaded and evaluated, each with a severity and an existing runbook (28 in step A.1's run); 30 of the 32 metric names the rules read are emitted, the three console meters included (the other two are registered on a delivery's first attempt); 96 runbook PromQL lines evaluated (89 in A.1's run); `Observability profile smoke passed.` |
 | `python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local` | 0 | 22 of 22 static rules and 22 of 22 live assertions passed, among them `live-auth-hides-admin`, `live-auth-log-redaction`, `live-edge-hides-console`, `live-api-without-keycloak` (with Keycloak stopped the machine API answered 401 and 202, the sign-in host 502) and `live-no-secrets-in-logs`; `hookrelay-keycloak:local` and `hookrelay-postgres:local` were built from `deploy/keycloak` and `deploy/postgres` for this run |
+| `minlag/mermaid-cli:12.0.1@sha256:18938e53497376d524e04b1fc0bf7b6d61a491ce9ff7032bb2855d57155acb10` (`mmdc`) on every Mermaid block of `docs/diagrams/*.md`, rendered to SVG outside the repository | 0 | 60 of 60 blocks rendered without an error |
 | `python3 scripts/check-docs-placeholders.py`, `check-runbooks.py`, `check-stack-versions.py`, `check-dependency-records.py`, `check-config-hygiene.py`, `check-image-pins.py`, `check-keycloak-realm.py`, `check-azure-host.py`, `check-test-shards.py`; `node postman/check-collections.mjs` | 0 | every check passed |
 
 `<pinned Prometheus>` is `python3 scripts/verify-observability.py --print-image prometheus`, the image
@@ -58,7 +59,7 @@ backend's issuer is `http://localhost:18180/realms/hookrelay`; its JWKS URI and 
 URL use the backchannel host; every other console setting is the `application.yml` default (JWKS
 cache 5 minutes, at most two fetches per 30 seconds, outage tolerance 1 hour).
 
-| Test | What it proves | Result on `6a65298` |
+| Test | What it proves | Result on `86b20fb` |
 |---|---|---|
 | `givenRealKeycloakLogin_whenGetMe_then200AndUserProvisioned` | a real access token is accepted: `GET /v1/console/me` 200 with `Cache-Control: no-store`, the `users` row keyed by `sub` with the token's verified email and name; the browser's Keycloak cookies alone get 401 (the console reads no cookie) | passed |
 | `givenCodeExchangedWithoutVerifier_whenExchanged_thenRejected` | PKCE is enforced: the BFF's authenticated exchange without `code_verifier` gets 400 `invalid_grant` "PKCE code verifier not specified", no token | passed |
@@ -86,7 +87,7 @@ the run; none is committed.
 
 | # | Mutation | Run | Outcome |
 |---|---|---|---|
-| M1 | backend issuer set to the backchannel URL `http://127.0.0.1:18180/realms/hookrelay` | `e2eTest --tests '...ConsoleKeycloakE2ETest'` | 7 of 11 tests failed: every request with a real token answered 401 |
+| M1 | backend issuer set to the backchannel URL `http://127.0.0.1:18180/realms/hookrelay` | `e2eTest --tests '...ConsoleKeycloakE2ETest'` | 7 of 11 tests failed (first run, before the brute-force and claim-lookup tests existed); repeated on `86b20fb` in a scratch worktree: 8 of 13 failed, each with `expected: 200 but was: 401` for a real token |
 | M2 | service account without `manage-users` and `view-users` | same | 2 failed: `KeycloakAdminUnavailableException: status 403`; the deletion answered 202 `DELETION_PENDING` instead of 204 |
 | M3 | the restart replaced by a container inspection | same | the restart test failed: the start time did not change |
 | M5 | realm `revokeRefreshToken` switched off before the refresh test | same | the refresh test failed: the second use answered 200 |
@@ -99,10 +100,13 @@ the run; none is committed.
 | P3 | rule `HookRelayConsoleJwksFetchFailing` without `for: 10m` | same | both JWKS scenarios failed (it fired on a single failure) |
 | P4 | `scripts/verify-observability.py` before A.9 (alert runbooks limited to R6.3's 21) | `python3 -m unittest ...test_given_rule_linking_a_keycloak_runbook_when_cross_checked_then_no_problem` | failed: "runbook keycloak-outage.md is not in the canonical stub set" |
 
+There is no M4: a planned mutation was dropped before it ran, and the numbers are kept because
+sections 4 and 5 cite M1, M6, M8 and M9.
+
 ### 3.2 Measured values
 
 - **Risk R-A5 (lock contention from audit and limit rows).** The contention test of the
-  `clean check` run above, on this workstation: reads p50 7 ms, p95 16 ms, maximum 25 ms; renames p50 12 ms, p95 24 ms, maximum 45 ms (160 of each from 16 racers), every request 200 and one audit row per rename. Every console request of the user charges
+  `clean check` run above, on this workstation: reads p50 7 ms, p95 15 ms, maximum 24 ms; renames p50 12 ms, p95 27 ms, maximum 44 ms (160 of each from 16 racers; the first run on `6a65298`: reads p95 16 ms, renames p95 24 ms), every request 200 and one audit row per rename. Every console request of the user charges
   the same `console_request_limits` row, and every rename takes the organization row lock and
   inserts an audit row, so these are the serialized paths. The measurement is local, single-user
   and short; the load profile of R9.2's G-A4 repeats it on the staging VM.
@@ -147,7 +151,7 @@ of `TestOidcProvider` for members of each role):
 
 ## 5. Threat checklist (criterion M.2)
 
-Each item of the step's section I maps to named tests that passed on `6a65298` (in `clean check`
+Each item of the step's section I maps to named tests that passed on `86b20fb` (in `clean check`
 unless stated), or is open with the reason.
 
 | # | Threat | Control | Tests | Status |
@@ -183,8 +187,9 @@ lines (section 2).
 
 ## 7. Existing tests during Phase A (section N)
 
-Phase A is `934fdf0..6a65298` (the step commits on top of `main`). Test methods named `given...`
-or `test...` under `backend/src/test/java`: 1,258 at `934fdf0`, 1,862 (16 added by A.9) at `6a65298`. Two
+Phase A is `934fdf0..86b20fb` (the step commits on top of `main`). Distinct `Class#method`
+declarations `void given...(` or `void test...(` under `backend/src/test/java`: 1,262 at `934fdf0`,
+1,850 at `f6a0ecb` (after A.8) and 1,866 at `86b20fb` (16 added by A.9, none removed by it). Two
 methods of `934fdf0` are no longer present under their names; step A.7 (`5d88140`) renamed them
 when the scheduler pool grew from five loops to six, with the asserted count raised accordingly:
 `DispatcherEnabledContextIntegrationTest#givenDispatcherEnabled_whenContextStarts_thenSchedulerHasFiveHookrelaySchedThreads`
@@ -234,7 +239,7 @@ code flow as in `ConsoleKeycloakE2ETest`).
 
 ## 9. Gate (criteria M.1 to M.9)
 
-| # | Criterion | Status on `6a65298` |
+| # | Criterion | Status on `86b20fb` |
 |---|---|---|
 | M.1 | All ten E2E tests pass in CI's `e2eTest` task | **pending CI**: they pass in the local `e2eTest` (section 2); no CI run exists |
 | M.2 | Every threat-checklist item maps to a passing test or an accepted risk with owner and date | met except T5's BFF half, which is criterion M.8's (section 5) |
