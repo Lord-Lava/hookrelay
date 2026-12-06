@@ -52,7 +52,12 @@ import tools.jackson.databind.json.JsonMapper;
  * drive one index probe each on {@code idx_deliveries_endpoint_active}, and no node may read the
  * deliveries table or its primary key in full. With that many recent deletions a plain join ordered
  * by {@code d.id} walked {@code deliveries_pkey} through every delivery.
+ *
+ * <p>Each of the four workloads is seeded once per class; every test runs on its own copy of its
+ * workload ({@link UsesSeededFixture}), with the same rows and planner statistics. The explained
+ * statements run in rolled-back transactions as before, so a copy is never changed either.
  */
+@UsesSeededFixture
 class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private static final int QUEUED_ROWS = 20_000;
@@ -84,7 +89,7 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
       givenTwentyThousandQueuedRowsNoneExpired_whenExplainExpireHorizons_thenDeadlineIsAnIndexBound(
           String planCacheMode) throws SQLException, IOException {
     // Given
-    seedQueuedInsideDeadline();
+    useFixture("expiryqueued", this::seedQueuedInsideDeadline);
 
     // When
     ExplainedExpiry explained = explainExpireHorizons(planCacheMode);
@@ -140,7 +145,11 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
       givenTenUrlChangesAfterFleetReencryption_whenExplainReconcile_thenOnlyThoseEndpointsReadThroughUrlChangeIndex(
           String planCacheMode, UrlWidth urlWidth) throws SQLException, IOException {
     // Given
-    int stale = seedReconcileWorkload(urlWidth, true);
+    int stale =
+        useFixture(
+            "reconcile" + urlWidth.name().toLowerCase(),
+            Integer.class,
+            () -> seedReconcileWorkload(urlWidth, true));
 
     // When
     String planJson =
@@ -211,7 +220,7 @@ class DeliveryHousekeepingPlanIntegrationTest extends AbstractDeliveryIntegratio
       givenThirtyPercentOfEndpointsDeletedRecently_whenExplainDeletedEndpointSweep_thenDeletedEndpointsDriveEndpointActiveIndexProbes(
           String planCacheMode) throws SQLException, IOException {
     // Given
-    int queuedLeft = seedDeletedEndpointWorkload();
+    int queuedLeft = useFixture("sweepdeleted", Integer.class, this::seedDeletedEndpointWorkload);
 
     // When
     String planJson =

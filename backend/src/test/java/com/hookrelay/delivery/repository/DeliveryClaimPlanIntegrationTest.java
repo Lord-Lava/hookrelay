@@ -38,7 +38,11 @@ import tools.jackson.databind.json.JsonMapper;
  * plan the statement gets without its indexes; a third explains statement 2 over those candidates.
  * The plan JSON is written to {@code build/reports/claim-plan/} as review evidence; execution time
  * is logged, never asserted.
+ *
+ * <p>The backlog is seeded once per class; every test runs on its own copy of it ({@link
+ * UsesSeededFixture}), with the same rows and planner statistics.
  */
+@UsesSeededFixture
 class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private static final Logger log = LoggerFactory.getLogger(DeliveryClaimPlanIntegrationTest.class);
@@ -69,7 +73,7 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
       givenFiftyThousandDueRowsAcrossThousandEndpoints_whenExplainCandidates_thenPlanUsesDueIndexAndNoSortOverDueSet(
           String planCacheMode) throws SQLException, IOException {
     // Given
-    seedDueBacklog();
+    useFixture("claimbacklog", this::seedDueBacklog);
     assertThat(
             jdbc.queryForObject(
                 "SELECT count(*) FROM deliveries WHERE status='PENDING' AND next_attempt_at <= now()",
@@ -111,7 +115,7 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
       givenOverSelectedCandidates_whenExplainLockStatement_thenLocksFreeRowsInCandidateOrderWithoutScanningDeliveries(
           String planCacheMode) throws SQLException, IOException {
     // Given: the backlog and the candidates statement 1 returns for sixteen free workers
-    seedDueBacklog();
+    useFixture("claimbacklog", this::seedDueBacklog);
     List<Map<String, Object>> candidates =
         jdbc.queryForList(
             DeliveryStore.CLAIM_CANDIDATES,
@@ -158,7 +162,7 @@ class DeliveryClaimPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
   void givenIndexScansDisabled_whenSortGateChecksTheClaimPlan_thenWholeDueSetSortRejected()
       throws SQLException {
     // Given: statement 1 planned without its due indexes
-    seedDueBacklog();
+    useFixture("claimbacklog", this::seedDueBacklog);
     JsonNode explain =
         JsonMapper.builder().build().readTree(explainCandidates("force_custom_plan", false)).get(0);
     List<JsonNode> nodes = new ArrayList<>();

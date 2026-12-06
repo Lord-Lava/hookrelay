@@ -34,6 +34,10 @@ public final class SharedContainers {
 
   private static final Pattern PREFIX = Pattern.compile("[a-z][a-z0-9]{0,15}");
 
+  /** A database name {@link #uniqueName(String)} generates. */
+  private static final Pattern DATABASE_NAME =
+      Pattern.compile("hr_[a-z][a-z0-9]{0,15}_[0-9a-f]{8}");
+
   private static PostgreSQLContainer postgres;
   private static RabbitMQContainer rabbitmq;
 
@@ -67,17 +71,67 @@ public final class SharedContainers {
    */
   public static IsolatedDatabase newDatabase(String prefix) {
     String name = uniqueName(prefix);
+    // The identifier is generated locally from a validated prefix and random hex digits; it is
+    // never derived from external input. CREATE DATABASE cannot take a bind parameter.
+    administer("CREATE DATABASE " + name, "Could not create test database " + name);
+    return database(name);
+  }
+
+  /**
+   * Creates database {@code hr_<prefix>_<8 hex>} as a copy of {@code template} ({@code CREATE
+   * DATABASE ... TEMPLATE}). PostgreSQL copies the template's files block by block, so the copy has
+   * the same rows in the same pages and the same planner statistics ({@code pg_statistic} and
+   * {@code pg_class} are per-database catalogs). No session may be connected to the template; a
+   * session that has just closed is waited for by the server (up to five seconds).
+   *
+   * @param prefix lowercase alphanumeric label (1-16 characters, starting with a letter)
+   * @param template a database of this server created by {@link #newDatabase(String)}
+   * @return connection details for the copy
+   */
+  public static IsolatedDatabase copyDatabase(String prefix, IsolatedDatabase template) {
+    String templateName = generatedName(template);
+    String name = uniqueName(prefix);
+    // Both identifiers are generated names checked against DATABASE_NAME, never external input.
+    administer(
+        "CREATE DATABASE " + name + " TEMPLATE " + templateName,
+        "Could not copy test database " + templateName + " to " + name);
+    return database(name);
+  }
+
+  /**
+   * Drops {@code database}, terminating any session still connected to it ({@code WITH (FORCE)}).
+   *
+   * @param database a database of this server created by {@link #newDatabase(String)} or {@link
+   *     #copyDatabase(String, IsolatedDatabase)}
+   */
+  public static void dropDatabase(IsolatedDatabase database) {
+    String name = generatedName(database);
+    administer(
+        "DROP DATABASE IF EXISTS " + name + " WITH (FORCE)",
+        "Could not drop test database " + name);
+  }
+
+  private static String generatedName(IsolatedDatabase database) {
+    if (!DATABASE_NAME.matcher(database.name()).matches()) {
+      throw new IllegalArgumentException("Not a generated test database name: " + database.name());
+    }
+    return database.name();
+  }
+
+  private static void administer(String sql, String failure) {
     PostgreSQLContainer server = postgres();
     try (Connection admin =
             DriverManager.getConnection(
                 server.getJdbcUrl(), server.getUsername(), server.getPassword());
         Statement statement = admin.createStatement()) {
-      // The identifier is generated locally from a validated prefix and random hex digits; it is
-      // never derived from external input. CREATE DATABASE cannot take a bind parameter.
-      statement.execute("CREATE DATABASE " + name);
+      statement.execute(sql);
     } catch (SQLException exception) {
-      throw new IllegalStateException("Could not create test database " + name, exception);
+      throw new IllegalStateException(failure, exception);
     }
+  }
+
+  private static IsolatedDatabase database(String name) {
+    PostgreSQLContainer server = postgres();
     String jdbcUrl =
         "jdbc:postgresql://"
             + server.getHost()

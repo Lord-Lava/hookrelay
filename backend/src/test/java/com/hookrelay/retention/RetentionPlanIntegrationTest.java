@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.hookrelay.delivery.repository.AbstractDeliveryIntegrationTest;
+import com.hookrelay.delivery.repository.UsesSeededFixture;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,7 +42,12 @@ import tools.jackson.databind.json.JsonMapper;
  * indexes, and never scan or hash a whole table, whether through a {@code Hash} node or a hashed
  * {@code SubPlan}. The plan JSON is written to {@code build/reports/retention-plan/} as review
  * evidence; execution time is logged, never asserted.
+ *
+ * <p>The seed is built once per class; every test runs on its own copy of it ({@link
+ * UsesSeededFixture}), with the same rows and planner statistics, so the rejection records one test
+ * adds are never seen by another.
  */
+@UsesSeededFixture
 class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private static final Logger log = LoggerFactory.getLogger(RetentionPlanIntegrationTest.class);
@@ -80,7 +86,12 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
       Set.of("idx_deliveries_endpoint", "idx_deliveries_endpoint_history");
 
   @BeforeEach
-  void seedVolume() {
+  void useSeededVolume() {
+    useFixture("retentionvolume", this::seedVolume);
+  }
+
+  /** The seed of the class comment, then {@code ANALYZE}. */
+  private void seedVolume() {
     tx.executeWithoutResult(status -> {
       jdbc.update(
           """

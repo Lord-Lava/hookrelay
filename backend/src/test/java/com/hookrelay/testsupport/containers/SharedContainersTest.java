@@ -3,6 +3,9 @@ package com.hookrelay.testsupport.containers;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -45,6 +48,44 @@ class SharedContainersTest {
         .isZero();
   }
 
+  @Test
+  void
+      givenAnalyzedTemplate_whenCopied_thenCopyHasItsRowsAndPlannerStatisticsAndChangesStayInCopy() {
+    // Given: a migrated database with 5,000 rows and their statistics
+    IsolatedDatabase template = SharedContainers.newDatabase("template");
+    JdbcTemplate templateJdbc = migrated(template);
+    // No background analyze may change the template's statistics while the test compares them
+    templateJdbc.execute("ALTER TABLE organizations SET (autovacuum_enabled = false)");
+    templateJdbc.update(
+        "INSERT INTO organizations(id,name) SELECT gen_random_uuid(), 'org-' || g"
+            + " FROM generate_series(1, 5000) g");
+    templateJdbc.execute("ANALYZE organizations");
+    List<Map<String, Object>> templateStatistics = plannerStatistics(templateJdbc);
+
+    // When
+    IsolatedDatabase copy = SharedContainers.copyDatabase("copy", template);
+    JdbcTemplate copyJdbc = jdbc(copy);
+    List<Map<String, Object>> copyStatistics = plannerStatistics(copyJdbc);
+    copyJdbc.update("DELETE FROM organizations WHERE name = 'org-1'");
+
+    // Then: the same rows and statistics; a change to the copy never reaches the template
+    assertThat(copy.name()).startsWith("hr_copy_").isNotEqualTo(template.name());
+    assertThat(templateStatistics).hasSizeGreaterThan(1);
+    assertThat(copyStatistics).isEqualTo(templateStatistics);
+    assertThat(copyJdbc.queryForObject("SELECT count(*) FROM organizations", Integer.class))
+        .isEqualTo(4_999);
+    assertThat(templateJdbc.queryForObject("SELECT count(*) FROM organizations", Integer.class))
+        .isEqualTo(5_000);
+
+    // Then: dropping removes the database
+    SharedContainers.dropDatabase(copy);
+    assertThat(
+            templateJdbc.queryForObject(
+                "SELECT count(*) FROM pg_database WHERE datname = ?", Integer.class, copy.name()))
+        .isZero();
+    SharedContainers.dropDatabase(template);
+  }
+
   // ==================== VIRTUAL HOST ISOLATION TESTS ====================
 
   @Test
@@ -83,6 +124,41 @@ class SharedContainersTest {
     assertThatThrownBy(() -> SharedContainers.newDatabase("x; DROP DATABASE test"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("Prefix must match");
+  }
+
+  @Test
+  void givenDatabaseNameNotGenerated_whenCopyOrDrop_thenRejectedBeforeAnyStatement() {
+    // Given
+    IsolatedDatabase foreign =
+        new IsolatedDatabase("test; DROP DATABASE test", "jdbc:postgresql://x/test", "u", "p");
+
+    // When / Then
+    assertThatThrownBy(() -> SharedContainers.copyDatabase("copy", foreign))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Not a generated test database name");
+    assertThatThrownBy(() -> SharedContainers.dropDatabase(foreign))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Not a generated test database name");
+  }
+
+  /** Row estimates and column statistics the planner reads for {@code organizations}. */
+  private static List<Map<String, Object>> plannerStatistics(JdbcTemplate jdbc) {
+    List<Map<String, Object>> rows = new ArrayList<>();
+    rows.addAll(
+        jdbc.queryForList(
+            "SELECT relpages, reltuples, relallvisible FROM pg_class"
+                + " WHERE relname = 'organizations' AND relkind = 'r'"));
+    rows.addAll(
+        jdbc.queryForList(
+            "SELECT attname, null_frac, avg_width, n_distinct, most_common_vals::text AS mcv,"
+                + " histogram_bounds::text AS histogram, correlation FROM pg_stats"
+                + " WHERE tablename = 'organizations' ORDER BY attname"));
+    return rows;
+  }
+
+  private static JdbcTemplate jdbc(IsolatedDatabase database) {
+    return new JdbcTemplate(
+        new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password()));
   }
 
   private static JdbcTemplate migrated(IsolatedDatabase database) {

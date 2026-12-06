@@ -36,6 +36,7 @@ Isolation replaces the old "one container per class" model:
 |---|---|---|
 | Spring context | its own database `hr_ctx_<8 hex>` and RabbitMQ virtual host `hr_ctx_<8 hex>` | `AbstractHookRelayIntegrationTest`, once per context build |
 | `AbstractDeliveryIntegrationTest` subclasses | one schema per test method on the shared server's default database | the base class `setUp` |
+| A test marked `@UsesSeededFixture` (EXPLAIN gates) | its own copy of a seeded template database, dropped after the test | `AbstractDeliveryIntegrationTest.useFixture` |
 | A test that migrates from empty | its own database (`SharedContainers.newDatabase("upgrade")`) | the test |
 
 `SharedContainers.newDatabase(prefix)` and `SharedContainers.newVhost(prefix)` accept a lowercase
@@ -46,6 +47,36 @@ RabbitMQ module has no vhost builder.
 A test that opens its own broker connection must join the context's virtual host, for example
 `client.setVirtualHost(connectionFactory.getVirtualHost())` with the context's Spring AMQP
 `ConnectionFactory`.
+
+### Seeded fixtures for EXPLAIN gates
+
+The plan tests (`DeliveryClaimPlanIntegrationTest`, `DeliveryHousekeepingPlanIntegrationTest`,
+`RetentionPlanIntegrationTest` and the index plan tests of `DeliveryQueryRepositoryIntegrationTest`)
+assert plans over tens of thousands of seeded rows. Seeding and `ANALYZE` are most of their cost,
+so each workload is seeded once per class and every test runs on its own copy of it:
+
+- Mark the test, or the whole class, `@UsesSeededFixture`. The base class then creates no schema
+  for it in `setUp`.
+- Call `useFixture(name, seeder)` (or `useFixture(name, type, seeder)` when the tests need a value
+  the seeder computes) before the test touches the database. The first call for a name in a class
+  creates a template database (`SharedContainers.newDatabase(name)`), migrates a schema in it like
+  `setUp` does, seeds the same identity rows, runs the seeder (its own `ANALYZE` included) and
+  records the identity and the seeder's value. Every call, the first included, then creates the
+  test's copy with `SharedContainers.copyDatabase` (`CREATE DATABASE ... TEMPLATE`, about 0.1 s)
+  and points `source`, `jdbc`, `tx`, `deliveries`, `schema` and the identity fields at it.
+- The copy holds the template's rows in the same pages with the same planner statistics
+  (`pg_statistic` and `pg_class` are per-database catalogs; `SharedContainersTest` compares them).
+  Autovacuum is disabled on the template's tables (and therefore on every copy), so no background
+  vacuum or analyze can change the statistics between two copies. A test may change its copy (for
+  example `RetentionPlanIntegrationTest` adds fan-out rejections and analyzes them); the change is
+  never seen by another test, so the method order does not matter.
+- The copy is dropped after the test (`SharedContainers.dropDatabase`, `WITH (FORCE)`), the
+  templates after the class.
+- One name always comes with one seeder, and the seeder must not depend on the test that happens
+  to run it first: parameters that change the data (for example the URL width of the reconcile
+  gate) are part of the name. Time-relative rows (`clock_timestamp() - interval '1 minute'`) keep
+  their meaning because every window the gates assert is hours or days wide, far beyond a class's
+  run time.
 
 ## Spring context flavours
 
