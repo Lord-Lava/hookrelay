@@ -106,6 +106,48 @@ public final class OpenApiContract {
     return Holder.DOCUMENT;
   }
 
+  /**
+   * The credential an operation accepts: its {@code security} requirement in {@code
+   * docs/openapi.yaml} (step A.2 of {@code docs/AUTH_PLAN.md}).
+   */
+  public enum SecurityScheme {
+    /** {@code ProjectApiKey}: the machine API's {@code X-Api-Key}. */
+    API_KEY("ProjectApiKey"),
+    /** {@code consoleBearer}: a Keycloak access token on a console route. */
+    CONSOLE_BEARER("consoleBearer"),
+    /** {@code security: []}: no credential (the Razorpay webhook of BILLING_PLAN step B.5). */
+    NONE(null);
+
+    private final String name;
+
+    SecurityScheme(String name) {
+      this.name = name;
+    }
+
+    /** The scheme of an operation object; an operation must declare exactly one. */
+    static SecurityScheme of(Map<?, ?> operation) {
+      Object declared = operation.get("security");
+      assertThat(declared).as("operation declares security").isInstanceOf(List.class);
+      List<?> requirements = (List<?>) declared;
+      if (requirements.isEmpty()) {
+        return NONE;
+      }
+      assertThat(requirements).as("one security requirement").hasSize(1);
+      Set<?> names = map(requirements.getFirst()).keySet();
+      for (SecurityScheme scheme : values()) {
+        if (scheme.name != null && names.equals(Set.of(scheme.name))) {
+          return scheme;
+        }
+      }
+      return fail("unknown security requirement %s", requirements);
+    }
+  }
+
+  /** The documented operations that accept {@code scheme}, in document order. */
+  public static List<Operation> operations(SecurityScheme scheme) {
+    return operations().stream().filter(operation -> operation.scheme() == scheme).toList();
+  }
+
   /** Every documented operation, in document order. */
   public static List<Operation> operations() {
     List<Operation> operations = new ArrayList<>();
@@ -153,6 +195,11 @@ public final class OpenApiContract {
     /** The operation object. */
     public Map<?, ?> definition() {
       return map(map(map(document().get("paths")).get(pathTemplate)).get(method));
+    }
+
+    /** The credential the operation accepts. */
+    public SecurityScheme scheme() {
+      return SecurityScheme.of(definition());
     }
 
     /** The documented response keys, for example {@code 200} and {@code 4XX}. */
@@ -583,6 +630,7 @@ public final class OpenApiContract {
    */
   static boolean canonical(String rawPath) {
     if (!rawPath.startsWith("/")) return false;
+    if (firewallRejects(rawPath)) return false;
     String[] segments = rawPath.substring(1).split("/", -1);
     for (int index = 0; index < segments.length; index++) {
       String segment = segments[index];
@@ -604,6 +652,28 @@ public final class OpenApiContract {
       }
     }
     return true;
+  }
+
+  /**
+   * Whether Spring Security's {@code StrictHttpFirewall} refuses the raw request-target although
+   * admission resolves it (decision D-A16, step A.2 of {@code docs/AUTH_PLAN.md}): a {@code ;}
+   * anywhere, an encoded {@code %}, {@code .} or {@code ;}, or a decoded line or paragraph
+   * separator. Such a target is answered 400 and matches no operation.
+   */
+  private static boolean firewallRejects(String rawPath) {
+    String lower = rawPath.toLowerCase(Locale.ROOT);
+    if (lower.contains(";")
+        || lower.contains("%25")
+        || lower.contains("%2e")
+        || lower.contains("%3b")) {
+      return true;
+    }
+    try {
+      String decoded = URLDecoder.decode(rawPath.replace("+", "%2B"), StandardCharsets.UTF_8);
+      return decoded.indexOf('\u2028') >= 0 || decoded.indexOf('\u2029') >= 0;
+    } catch (IllegalArgumentException malformed) {
+      return true;
+    }
   }
 
   /** The request path within the application served under {@code contextPath}. */

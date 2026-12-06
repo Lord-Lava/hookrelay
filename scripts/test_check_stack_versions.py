@@ -23,6 +23,7 @@ org.springframework.amqp:spring-rabbit:4.1.2=compileClasspath
 tools.jackson.core:jackson-databind:3.1.7=compileClasspath
 org.flywaydb:flyway-core:12.4.0=compileClasspath
 io.micrometer:micrometer-core:1.17.2=compileClasspath
+org.springframework.security:spring-security-core:7.1.2=compileClasspath
 org.postgresql:postgresql:42.7.14=runtimeClasspath
 org.testcontainers:testcontainers:2.0.5=testRuntimeClasspath
 com.rabbitmq:amqp-client:5.34.0=compileClasspath
@@ -66,6 +67,7 @@ STACK_ROWS = {
     'Flyway': '12.4.0 line',
     'Jackson': '3.1.7 line',
     'Micrometer': '1.17.2 line',
+    'Spring Security': '7.1.2',
     'Next.js (planned)': '16.4.6',
     'Node.js (planned)': '26.13.0 LTS',
     'Gradle DSL': 'Kotlin DSL',

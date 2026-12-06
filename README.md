@@ -190,7 +190,7 @@ tests use `test`; the private beta and every later environment run `prod`
 (`SPRING_PROFILES_ACTIVE=prod`, never together with `local`). Before any bean is created, `prod`
 refuses unsafe or incomplete configuration, such as a missing `SIGNING_ENCRYPTION_KEY`, a local or
 default password, the development API key, plain-text logs or test-only flags, and names every
-offending property without its value (rules CFG-01 to CFG-13). Every key, its default and its
+offending property without its value (rules CFG-01 to CFG-14). Every key, its default and its
 value per environment are in [`docs/configuration.md`](docs/configuration.md).
 
 ## API overview
@@ -198,8 +198,18 @@ value per environment are in [`docs/configuration.md`](docs/configuration.md).
 [`docs/openapi.yaml`](docs/openapi.yaml) (version 0.2.0) is the contract. Every documented
 status, header and problem example is proven by a named HTTP test (`OpenApiContractTest` maps
 each one; [`docs/testing.md`](docs/testing.md), "API contract"). Before general availability the
-version's minor number goes up with every path or schema change. Every route needs `X-Api-Key`;
-the project comes from the key, never from the request (ADR-005).
+version's minor number goes up with every path or schema change. Every route below needs
+`X-Api-Key`; the project comes from the key, never from the request (ADR-005).
+
+**Console API (internal).** `/v1/console/**` (step A.2 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md),
+ADR-029; tag `console` in the contract, today `GET /v1/console/me`) serves the dashboard's
+backend-for-frontend only. It accepts a Keycloak access token of the dashboard client
+(`Authorization: Bearer`, audience `hookrelay-api`) and never an API key, and an API key never
+opens it. It is off unless `HOOKRELAY_CONSOLE_ENABLED=true`, and Caddy answers 404 for
+`/v1/console/*` on the public API host, so it is not part of the public machine API. Request paths
+must be canonical on every route: a path parameter (`;`), an encoded `%`, `.` or `;`, an encoded
+slash or backslash and a dot segment are refused with `400 Request path is not acceptable`, as
+is a method other than `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST` and `PUT` (decision D-A16).
 
 | Route | Purpose |
 |---|---|

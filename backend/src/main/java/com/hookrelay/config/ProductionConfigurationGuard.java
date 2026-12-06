@@ -1,5 +1,8 @@
 package com.hookrelay.config;
 
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -56,6 +59,9 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
 
   private static final int DEFAULT_SERVER_PORT = 8080;
 
+  private static final String CONSOLE_ENABLED = "hookrelay.console.enabled";
+  private static final String OIDC = "hookrelay.console.oidc.";
+
   private final Log log;
 
   /**
@@ -95,6 +101,7 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     checkHealthDetails(settings, violations);
     checkTomcatHardening(settings, violations);
     checkStructuredLogs(settings, violations);
+    checkConsoleOidc(settings, violations);
     if (!violations.isEmpty()) {
       throw new IllegalStateException(FAILURE_PREFIX + String.join("; ", violations));
     }
@@ -201,6 +208,11 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
                 + " (an API-only node is a legitimate topology)");
       }
     }
+    // Step A.2 of docs/AUTH_PLAN.md: whether this instance serves the console API is an explicit
+    // decision as well; false is the normal state until the operator enables it, so no warning.
+    if (settings.bool(CONSOLE_ENABLED).isEmpty()) {
+      violations.add("CFG-10 " + CONSOLE_ENABLED + " must be set to true or false");
+    }
   }
 
   private static void checkHealthDetails(Settings settings, List<String> violations) {
@@ -250,6 +262,80 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     }
   }
 
+  /**
+   * Rule CFG-AUTH-OIDC (step A.2 of {@code docs/AUTH_PLAN.md}, Section 8), assigned CFG-14: with
+   * the console enabled, the token issuer is an {@code https://} URI, the JWKS URI is set and is
+   * {@code https://} or {@code http://} to a host name without a dot (the internal {@code keycloak}
+   * service), and the JWKS cache and refetch settings keep their production minimums. The record's
+   * own binding rules (ranges, refetch interval below the cache TTL) apply in every profile.
+   */
+  private static void checkConsoleOidc(Settings settings, List<String> violations) {
+    if (!settings.isTrue(CONSOLE_ENABLED)) {
+      return;
+    }
+    String issuer = OIDC + "issuer";
+    if (!settings
+        .text(issuer)
+        .flatMap(ProductionConfigurationGuard::uri)
+        .map(uri -> "https".equals(scheme(uri)))
+        .orElse(false)) {
+      violations.add("CFG-14 " + issuer + " must be an https:// URI when the console is enabled");
+    }
+    String jwksUri = OIDC + "jwks-uri";
+    if (!settings
+        .text(jwksUri)
+        .flatMap(ProductionConfigurationGuard::uri)
+        .map(ProductionConfigurationGuard::isAllowedJwksUri)
+        .orElse(false)) {
+      violations.add(
+          "CFG-14 "
+              + jwksUri
+              + " must be set, https:// or http:// to a host name without a dot, when the console"
+              + " is enabled");
+    }
+    for (String name : List.of(OIDC + "audience", OIDC + "authorized-party")) {
+      if (settings.present(name) && settings.text(name).isEmpty()) {
+        violations.add("CFG-14 " + name + " must not be blank when the console is enabled");
+      }
+    }
+    requireAtLeast(settings, violations, OIDC + "jwks-cache-ttl", Duration.ofMinutes(1), "1m");
+    requireAtLeast(
+        settings, violations, OIDC + "jwks-min-refetch-interval", Duration.ofSeconds(5), "5s");
+  }
+
+  private static void requireAtLeast(
+      Settings settings, List<String> violations, String name, Duration minimum, String text) {
+    if (settings.text(name).isEmpty()) {
+      return;
+    }
+    Optional<Duration> value = settings.duration(name);
+    if (value.isEmpty() || value.get().compareTo(minimum) < 0) {
+      violations.add(
+          "CFG-14 " + name + " must be at least " + text + " when the console is enabled");
+    }
+  }
+
+  private static boolean isAllowedJwksUri(URI uri) {
+    String scheme = scheme(uri);
+    String host = uri.getHost();
+    if (host == null) {
+      return false;
+    }
+    return "https".equals(scheme) || ("http".equals(scheme) && host.indexOf('.') < 0);
+  }
+
+  private static Optional<URI> uri(String value) {
+    try {
+      return Optional.of(new URI(value));
+    } catch (URISyntaxException invalid) {
+      return Optional.empty();
+    }
+  }
+
+  private static String scheme(URI uri) {
+    return uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+  }
+
   // ==================== HELPERS ====================
 
   private static boolean isSafeShowDetails(String value) {
@@ -289,6 +375,19 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
       try {
         return text(name).map(Integer::valueOf);
       } catch (NumberFormatException exception) {
+        return Optional.empty();
+      }
+    }
+
+    /** Whether the key is bound at all, blank or with an unresolved placeholder included. */
+    boolean present(String name) {
+      return binder.bind(name, Bindable.of(String.class)).isBound();
+    }
+
+    Optional<Duration> duration(String name) {
+      try {
+        return Optional.ofNullable(binder.bind(name, Bindable.of(Duration.class)).orElse(null));
+      } catch (RuntimeException invalid) {
         return Optional.empty();
       }
     }

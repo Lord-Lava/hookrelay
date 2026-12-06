@@ -2,6 +2,8 @@ package com.hookrelay.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.auth.console.api.ConsoleMeController;
+import com.hookrelay.auth.console.api.ConsoleMeResponse;
 import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.common.IdempotencyKeys;
 import com.hookrelay.delivery.api.DeliveryAttemptListResponse;
@@ -34,6 +36,7 @@ import com.hookrelay.event.api.EventController;
 import com.hookrelay.event.api.EventResponse;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
+import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
 import jakarta.validation.constraints.Size;
 import java.lang.reflect.RecordComponent;
 import java.nio.file.Files;
@@ -128,7 +131,8 @@ class OpenApiContractTest {
             DeliveryReplayController.class,
             EndpointController.class,
             EndpointSubscriptionController.class,
-            EventController.class)) {
+            EventController.class,
+            ConsoleMeController.class)) {
       var root = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
       assertThat(root).isNotNull();
       for (var method : controller.getDeclaredMethods()) {
@@ -179,7 +183,8 @@ class OpenApiContractTest {
             Map.entry("DeliveryAttemptListResponse", DeliveryAttemptListResponse.class),
             Map.entry("DeliveryCycle", DeliveryCycleResponse.class),
             Map.entry("DeliveryCycleListResponse", DeliveryCycleListResponse.class),
-            Map.entry("Event", EventResponse.class))
+            Map.entry("Event", EventResponse.class),
+            Map.entry("ConsoleMe", ConsoleMeResponse.class))
         .forEach((name, dto) -> propertiesMatch(object(schemas.get(name)), dto));
     propertiesMatch(
         at(
@@ -258,8 +263,10 @@ class OpenApiContractTest {
     var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
     var signingHeaders = at(spec, "components", "responses", "SigningUnavailable", "headers");
 
-    // Then
-    assertThat(operations).hasSize(19);
+    // Then: 19 machine operations and, from step A.2 of docs/AUTH_PLAN.md, the console's
+    assertThat(operations).hasSize(OpenApiContract.operations().size());
+    assertThat(OpenApiContract.operations(SecurityScheme.API_KEY)).hasSize(19);
+    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(1);
     assertThat(missing).isEmpty();
     for (var declared : List.of(headers, signingHeaders)) {
       assertThat(at(declared, "Retry-After").get("required")).isEqualTo(true);
@@ -460,12 +467,16 @@ class OpenApiContractTest {
       "com.hookrelay.delivery.transport.SsrfSafeWebhookTransportTlsIntegrationTest#";
   private static final String E2E = "com.hookrelay.delivery.EndToEndDeliveryIntegrationTest#";
   private static final String SCHEDULER = "com.hookrelay.delivery.application.RetrySchedulerTest#";
+  private static final String CONSOLE =
+      "com.hookrelay.auth.console.ConsoleAuthenticationHttpIntegrationTest#";
+  private static final String CONSOLE_FAILURE =
+      "com.hookrelay.auth.console.ConsoleFailureHttpIntegrationTest#";
 
   /**
-   * Statuses that apply to every operation, each proven by one HTTP test that calls every operation
-   * of the document ({@code OpenApiContract.operations()}).
+   * Statuses that apply to every API-key operation, each proven by one HTTP test that calls every
+   * such operation of the document ({@code OpenApiContract.operations(API_KEY)}).
    */
-  private static final Map<String, String> EVERY_OPERATION_PROOFS =
+  private static final Map<String, String> EVERY_API_KEY_OPERATION_PROOFS =
       Map.of(
           "401",
           STATUS
@@ -480,6 +491,34 @@ class OpenApiContractTest {
           "503",
           POOL
               + "givenPoolExhausted_whenCallingEveryOperation_then503ServiceUnavailableDocumented");
+
+  /**
+   * Statuses that apply to every console operation (security scheme {@code consoleBearer}, step A.2
+   * of {@code docs/AUTH_PLAN.md}), each proven by one HTTP test that calls every console operation
+   * with a valid token, or without one for the 401. Console operations are never charged by the
+   * project quota; their 429 joins with step A.8.
+   */
+  private static final Map<String, String> EVERY_CONSOLE_OPERATION_PROOFS =
+      Map.of(
+          "401",
+          CONSOLE
+              + "givenNoAuthorizationHeader_whenCallingEveryConsoleRoute_then401ConsoleProblemDocumented",
+          "413",
+          CONSOLE_FAILURE + "givenOversizedBody_whenCallingEveryConsoleRoute_then413Documented",
+          "500",
+          CONSOLE_FAILURE + "givenUnexpectedFailure_whenCallingEveryConsoleRoute_then500Documented",
+          "503",
+          CONSOLE_FAILURE
+              + "givenDatabaseUnavailable_whenCallingEveryConsoleRoute_then503Documented");
+
+  /** The every-operation proofs of an operation's security scheme. */
+  private static Map<String, String> everyOperationProofs(Operation operation) {
+    return switch (operation.scheme()) {
+      case API_KEY -> EVERY_API_KEY_OPERATION_PROOFS;
+      case CONSOLE_BEARER -> EVERY_CONSOLE_OPERATION_PROOFS;
+      case NONE -> Map.of();
+    };
+  }
 
   /** The 400 of every operation with a UUID path parameter, proven on each of them. */
   private static final String UUID_ROUTE_PROOF =
@@ -695,8 +734,42 @@ class OpenApiContractTest {
                       + "givenForeignApiKey_whenReadingEveryDeliveryAndEventRoute_then404ProblemDetail",
                   READ + "givenUnknownDelivery_whenGetAttempts_then404NotEmptyList")),
           Map.entry(
+              "get /v1/console/me 400",
+              List.of(
+                  CONSOLE
+                      + "givenHeaderValueWithControlCharacter_whenRequested_then400ProblemBody")),
+          Map.entry(
+              "get /v1/console/me 401",
+              List.of(
+                  CONSOLE + "givenExpiredToken_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenTokenNotYetValid_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenTokenFromOtherIssuer_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenTokenWithoutApiAudience_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenTokenOfOtherClient_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenIdToken_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenUnsignedToken_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenHs256TokenKeyedWithPublicKey_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenOtherRejectedToken_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenMalformedBearerHeader_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenWrongScheme_whenGetMe_then401ConsoleProblemWithoutError",
+                  CONSOLE + "givenApiKeyWithoutToken_whenGetMe_then401ConsoleProblem",
+                  CONSOLE + "givenDeletionPendingUser_whenGetMe_then401ConsoleProblem",
+                  CONSOLE
+                      + "givenUnknownKidFlood_whenRequested_thenAtMostTwoJwksFetchesPerRefetchInterval",
+                  CONSOLE + "givenJwksUnreachableAndUnknownKid_whenGetMe_then401NotServerError")),
+          Map.entry(
               OpenApiContract.UNMATCHED + " 400",
               List.of(
+                  CONSOLE
+                      + "givenRawConsolePathWithPathParameter_whenRequested_then400PathRejected",
+                  CONSOLE
+                      + "givenPathParameterInPrefix_whenValidRequestWithKey_then400PathRejectedProblem",
+                  SECURITY
+                      + "givenPathParameterInPrefix_whenValidRequestWithKey_then400PathRejectedProblem",
+                  SECURITY
+                      + "givenEncodedPercentInPath_whenValidRequestWithKey_then400PathRejectedProblem",
+                  SECURITY
+                      + "givenNonStandardMethod_whenValidRequestWithKey_then400PathRejectedProblem",
                   SECURITY + "givenDoubleSlashPath_whenRequestWithKey_thenRejected400",
                   SECURITY + "givenDotSegmentPath_whenRequestWithKey_thenRejected400",
                   SECURITY + "givenOtherNonCanonicalTarget_whenRequestWithKey_thenRejected400",
@@ -769,7 +842,10 @@ class OpenApiContractTest {
               "put /v1/endpoints/{endpointId}/subscriptions/{eventType} 200",
               STATUS + ENDPOINT_DATA_NO_STORE),
           Map.entry(
-              "get /v1/endpoints/{endpointId}/subscriptions 200", STATUS + ENDPOINT_DATA_NO_STORE));
+              "get /v1/endpoints/{endpointId}/subscriptions 200", STATUS + ENDPOINT_DATA_NO_STORE),
+          Map.entry(
+              "get /v1/console/me 200",
+              CONSOLE + "givenValidToken_whenGetMe_thenUserProvisionedAnd200NoStore"));
 
   /**
    * 2xx responses with a body that are not {@code no-store}, each with the reason. A POST response
@@ -837,7 +913,15 @@ class OpenApiContractTest {
           Map.entry(
               "SigningUnavailable",
               SIGNING
-                  + "givenNoSigningKey_whenCreatingEndpoint_then503SigningUnavailableAndNothingWritten"));
+                  + "givenNoSigningKey_whenCreatingEndpoint_then503SigningUnavailableAndNothingWritten"),
+          Map.entry(
+              "ConsoleUnauthorized",
+              CONSOLE
+                  + "givenNoAuthorizationHeader_whenCallingEveryConsoleRoute_then401ConsoleProblemDocumented"),
+          Map.entry(
+              "ConsoleInternalError",
+              CONSOLE_FAILURE
+                  + "givenUnexpectedFailure_whenCallingEveryConsoleRoute_then500Documented"));
 
   /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
   private static final Map<String, List<String>> WEBHOOK_PROOFS =
@@ -895,7 +979,8 @@ class OpenApiContractTest {
   void
       givenProofMapEntries_whenResolvingByReflection_thenEveryReferencedTestClassAndMethodExists() {
     // Given: every reference of every map
-    Set<String> references = new TreeSet<>(EVERY_OPERATION_PROOFS.values());
+    Set<String> references = new TreeSet<>(EVERY_API_KEY_OPERATION_PROOFS.values());
+    references.addAll(EVERY_CONSOLE_OPERATION_PROOFS.values());
     references.add(UUID_ROUTE_PROOF);
     PROOFS.values().forEach(references::addAll);
     references.addAll(EXAMPLE_PROOFS.values());
@@ -939,8 +1024,8 @@ class OpenApiContractTest {
 
   @Test
   void givenEveryOperation_whenInspectingResponses_then401And413And429AreDocumented() {
-    // Given
-    List<Operation> operations = OpenApiContract.operations();
+    // Given: the machine API's operations (the console's are checked below)
+    List<Operation> operations = OpenApiContract.operations(SecurityScheme.API_KEY);
 
     // When / Then: the statuses of admission, body cap, unexpected faults and the database
     for (Operation operation : operations) {
@@ -959,6 +1044,39 @@ class OpenApiContractTest {
     assertThat(OpenApiContract.problemExample("ServiceUnavailable").get("detail"))
         .isNotEqualTo(OpenApiContract.problemExample("SigningUnavailable").get("detail"));
     assertThat(operations).hasSize(19);
+  }
+
+  @Test
+  void givenEveryConsoleOperation_whenInspectingResponses_then401And413And500And503AreDocumented() {
+    // Given: the console's operations (step A.2 of docs/AUTH_PLAN.md)
+    List<Operation> operations = OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER);
+
+    // When / Then: the console's 401 and 500 components, the shared body cap and database 503,
+    // and no 429 before step A.8 adds the console quota
+    for (Operation operation : operations) {
+      Map<?, ?> responses = at(operation.definition(), "responses");
+      assertThat(ref(responses, "401"))
+          .as("%s", operation)
+          .isEqualTo(RESPONSES + "ConsoleUnauthorized");
+      assertThat(ref(responses, "413"))
+          .as("%s", operation)
+          .isEqualTo(RESPONSES + "PayloadTooLarge");
+      assertThat(ref(responses, "500"))
+          .as("%s", operation)
+          .isEqualTo(RESPONSES + "ConsoleInternalError");
+      assertThat(ref(responses, "503")).as("%s", operation).isEqualTo(SERVICE_UNAVAILABLE_REF);
+      assertThat(responses.containsKey("429")).as("%s", operation).isFalse();
+      assertThat(operation.definition().get("tags"))
+          .as("%s", operation)
+          .isEqualTo(List.of("console"));
+      assertThat(operation.pathTemplate()).startsWith("/v1/console/");
+    }
+    assertThat(operations).hasSize(1);
+    assertThat(at(spec, "components", "securitySchemes", "consoleBearer").get("scheme"))
+        .isEqualTo("bearer");
+    assertThat(at(spec, "info").get("description").toString())
+        .contains("Request paths must be canonical")
+        .contains("/v1;x/events");
   }
 
   @Test
@@ -990,14 +1108,24 @@ class OpenApiContractTest {
           .add(reference.getKey());
     }
 
-    // When / Then: each has a five-member example whose status every reference uses
+    Set<String> machineComponents = machineResponseComponents();
+
+    // When / Then: each has a five-member example whose status every reference uses; a component
+    // the machine API references keeps type about:blank, a console-only one may be a typed URN
+    // (decision D-A13)
     components.forEach((name, value) -> {
       Map<?, ?> problem = at(value, "content", "application/problem+json");
       Map<?, ?> example = at(problem, "example");
       assertThat(names(example))
           .as("%s example", name)
           .containsExactlyInAnyOrder("type", "title", "status", "detail", "timestamp");
-      assertThat(example.get("type")).as("%s", name).isEqualTo("about:blank");
+      if (machineComponents.contains(name.toString())) {
+        assertThat(example.get("type")).as("%s", name).isEqualTo("about:blank");
+      } else {
+        assertThat(example.get("type").toString())
+            .as("%s", name)
+            .matches("about:blank|urn:hookrelay:problem:[a-z][a-z0-9-]*");
+      }
       assertThat(Instant.parse(example.get("timestamp").toString())).as("%s", name).isNotNull();
       assertThat(referencedWith.get(name.toString())).as("references of %s", name).isNotEmpty();
       assertThat(referencedWith.get(name.toString()))
@@ -1217,16 +1345,17 @@ class OpenApiContractTest {
     // Given
     List<CollectionRequest> requests = collectionRequests(API_COLLECTION);
 
-    // When
+    // When: the machine API's operations; console routes are BFF only (step A.2 of
+    // docs/AUTH_PLAN.md) and not part of the API collection
     Set<String> uncovered = new TreeSet<>();
-    for (Operation operation : OpenApiContract.operations()) {
+    for (Operation operation : OpenApiContract.operations(SecurityScheme.API_KEY)) {
       if (requests.stream().noneMatch(request -> request.matches(operation))) {
         uncovered.add(operation.method() + " " + operation.pathTemplate());
       }
     }
 
     // Then
-    assertThat(OpenApiContract.operations()).hasSize(19);
+    assertThat(OpenApiContract.operations(SecurityScheme.API_KEY)).hasSize(19);
     assertThat(uncovered)
         .as("documented operations without a request in " + API_COLLECTION)
         .isEmpty();
@@ -1343,12 +1472,15 @@ class OpenApiContractTest {
     PROOFS.forEach((key, tests) ->
         tests.forEach(test -> required.computeIfAbsent(test, ignored -> new TreeSet<>()).add(key)));
     for (Operation operation : OpenApiContract.operations()) {
-      EVERY_OPERATION_PROOFS.forEach((status, test) -> {
-        if (operation.statuses().contains(status)) {
-          required.computeIfAbsent(test, ignored -> new TreeSet<>()).add(operation.key(status));
-        }
-      });
-      if (operation.hasUuidPathParameter() && operation.statuses().contains("400")) {
+      everyOperationProofs(operation)
+          .forEach((status, test) -> {
+            if (operation.statuses().contains(status)) {
+              required.computeIfAbsent(test, ignored -> new TreeSet<>()).add(operation.key(status));
+            }
+          });
+      if (operation.scheme() == SecurityScheme.API_KEY
+          && operation.hasUuidPathParameter()
+          && operation.statuses().contains("400")) {
         required
             .computeIfAbsent(UUID_ROUTE_PROOF, ignored -> new TreeSet<>())
             .add(operation.key("400"));
@@ -1382,9 +1514,11 @@ class OpenApiContractTest {
     String operationKey = key.substring(0, key.lastIndexOf(' '));
     for (Operation operation : OpenApiContract.operations()) {
       if (!(operation.method() + " " + operation.pathTemplate()).equals(operationKey)) continue;
-      if (EVERY_OPERATION_PROOFS.containsKey(status))
-        proofs.add(EVERY_OPERATION_PROOFS.get(status));
-      if ("400".equals(status) && operation.hasUuidPathParameter()) proofs.add(UUID_ROUTE_PROOF);
+      Map<String, String> everyOperation = everyOperationProofs(operation);
+      if (everyOperation.containsKey(status)) proofs.add(everyOperation.get(status));
+      if ("400".equals(status)
+          && operation.scheme() == SecurityScheme.API_KEY
+          && operation.hasUuidPathParameter()) proofs.add(UUID_ROUTE_PROOF);
     }
     return proofs;
   }
@@ -1408,6 +1542,26 @@ class OpenApiContractTest {
         .as("%s is a test method", reference)
         .isTrue();
     return type;
+  }
+
+  /** The response components the machine API (API-key operations and unmatched requests) uses. */
+  private Set<String> machineResponseComponents() {
+    Set<String> names = new TreeSet<>();
+    List<Map<?, ?>> responseMaps = new ArrayList<>();
+    OpenApiContract.operations(SecurityScheme.API_KEY)
+        .forEach(operation -> responseMaps.add(at(operation.definition(), "responses")));
+    responseMaps.add(at(spec, OpenApiContract.UNMATCHED, "responses"));
+    for (Map<?, ?> responses : responseMaps) {
+      responses
+          .values()
+          .forEach(value -> {
+            Object reference = object(value).get("$ref");
+            if (reference != null && reference.toString().startsWith(RESPONSES)) {
+              names.add(reference.toString().substring(RESPONSES.length()));
+            }
+          });
+    }
+    return names;
   }
 
   /** Every {@code (status, component)} of a response reference to {@code components.responses}. */

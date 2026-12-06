@@ -1,0 +1,55 @@
+package com.hookrelay.auth.console;
+
+import com.hookrelay.common.metrics.HookRelayMeters;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+
+/**
+ * The console's meters (step A.2 of {@code docs/AUTH_PLAN.md}, H.7; {@code docs/observability.md}):
+ * {@code hookrelay.console.requests{outcome}} and {@code hookrelay.console.jwks_fetch_failures}.
+ * Tags are bounded: no user, organization or path.
+ */
+public class ConsoleRequestMetrics {
+
+  private final Counter authenticated;
+  private final Counter unauthenticated;
+  private final Counter emailUnverified;
+  private final Counter jwksFetchFailures;
+
+  public ConsoleRequestMetrics(MeterRegistry registry) {
+    authenticated = outcome(registry, "authenticated");
+    unauthenticated = outcome(registry, "unauthenticated");
+    emailUnverified = outcome(registry, "email_unverified");
+    jwksFetchFailures =
+        Counter.builder(HookRelayMeters.CONSOLE_JWKS_FETCH_FAILURES)
+            .description("JWKS retrievals from the identity provider that failed")
+            .register(registry);
+  }
+
+  private static Counter outcome(MeterRegistry registry, String outcome) {
+    return Counter.builder(HookRelayMeters.CONSOLE_REQUESTS)
+        .description("Console request authentication decisions, by outcome")
+        .tag(HookRelayMeters.OUTCOME, outcome)
+        .register(registry);
+  }
+
+  /** Every console check passed. */
+  public void authenticated() {
+    authenticated.increment();
+  }
+
+  /** 401: no, a rejected or an unusable token, or an inactive user. */
+  public void unauthenticated() {
+    unauthenticated.increment();
+  }
+
+  /** 403: the route requires a verified email address. */
+  public void emailUnverified() {
+    emailUnverified.increment();
+  }
+
+  /** A JWKS request failed (connection, timeout, non-2xx status, oversized body). */
+  public void jwksFetchFailed() {
+    jwksFetchFailures.increment();
+  }
+}

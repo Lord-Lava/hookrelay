@@ -88,7 +88,7 @@ secret_files=(hookrelay.signing.encryption-key spring.datasource.password spring
 	keycloak.conf keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret)
 keyring_dir=hookrelay.signing.decryption-keys
 required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
-	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_ENVIRONMENT
+	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED HOOKRELAY_ENVIRONMENT
 	HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST HOOKRELAY_RUNTIME_DIR KEYCLOAK_IMAGE KEYCLOAK_SMTP_ENABLED)
 # Rule CFG-08 of the production configuration guard refuses these passwords as well.
 forbidden_passwords='^(local_only_change_me|guest|postgres|hookrelay)$'
@@ -145,7 +145,7 @@ check_environment_file() {
 		value=$(setting "$name")
 		[ -n "$value" ] || fail "$name is not set in $env_file"
 	done
-	for name in FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED; do
+	for name in FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED; do
 		[[ $(setting "$name") =~ ^(true|false)$ ]] || fail "$name must be true or false"
 	done
 	# Optional one-shot jobs of a master-key rotation (Compose defaults them to false).

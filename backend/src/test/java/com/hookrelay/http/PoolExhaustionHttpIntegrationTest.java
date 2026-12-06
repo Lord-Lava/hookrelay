@@ -10,6 +10,7 @@ import com.hookrelay.event.application.EventIngestionService;
 import com.hookrelay.testsupport.ContractRequests;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
+import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.URI;
@@ -171,7 +172,7 @@ class PoolExhaustionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     // Given
     holdEveryConnection();
     URI base = URI.create("http://localhost:" + port + "/");
-    List<Operation> operations = OpenApiContract.operations();
+    List<Operation> operations = OpenApiContract.operations(SecurityScheme.API_KEY);
 
     // When / Then
     for (Operation operation : operations) {

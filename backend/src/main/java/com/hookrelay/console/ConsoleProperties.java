@@ -1,0 +1,168 @@
+package com.hookrelay.console;
+
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.time.Duration;
+import java.util.Locale;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/**
+ * Console API settings ({@code hookrelay.console.*}, step A.2 of {@code docs/AUTH_PLAN.md}, Section
+ * 8; ADR-029). The binding exists whether or not the console is enabled, because the admission
+ * filter reads {@link #enabled()}; every other console bean exists only when it is {@code true}. An
+ * invalid value or an unknown key under the prefix fails start-up; the messages name properties,
+ * never values. Production adds the stricter rules of {@code ProductionConfigurationGuard}
+ * (CFG-14).
+ *
+ * @param enabled whether the console API, its Spring Security chain and every console bean exist
+ *     (default {@code false})
+ * @param oidc how bearer tokens of the identity provider are validated; never null (defaults)
+ */
+@ConfigurationProperties(prefix = "hookrelay.console", ignoreUnknownFields = false)
+public record ConsoleProperties(boolean enabled, Oidc oidc) {
+
+  private static final String PREFIX = "hookrelay.console.oidc.";
+
+  public ConsoleProperties {
+    oidc = oidc == null ? Oidc.defaults() : oidc;
+    if (enabled && (oidc.issuer() == null || oidc.jwksUri() == null)) {
+      throw new IllegalArgumentException(
+          PREFIX + "issuer and " + PREFIX + "jwks-uri must be set when hookrelay.console.enabled");
+    }
+  }
+
+  /**
+   * Token validation and JWKS retrieval ({@code hookrelay.console.oidc.*}). A null value takes the
+   * default shown. The issuer and the JWKS URI are bound as text and validated as URIs here: Boot
+   * leaves an empty {@code URI} value unbound, which {@code ignoreUnknownFields = false} would turn
+   * into a start-up failure for the documented empty defaults; a blank value is unset.
+   *
+   * @param issuer the exact {@code iss} of accepted tokens, for example {@code
+   *     https://auth.example.com/realms/hookrelay}; required when the console is enabled
+   * @param jwksUri where the realm's signing keys are fetched, an {@code http} or {@code https} URI
+   *     (internally {@code http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs});
+   *     required when the console is enabled. The OIDC {@code userinfo} endpoint used for the
+   *     equal-{@code iat} tie-break is its sibling {@code userinfo} ({@link #userinfoUri()},
+   *     Keycloak's endpoint layout)
+   * @param audience a value {@code aud} must contain (default {@code hookrelay-api})
+   * @param authorizedParty the exact {@code azp} (default {@code hookrelay-dashboard})
+   * @param clockSkew tolerance of the {@code exp} and {@code nbf} checks (default 30 s), 0 to 120 s
+   * @param jwksConnectTimeout connect timeout of a JWKS or userinfo request (default 2 s), 100 ms
+   *     to 10 s
+   * @param jwksReadTimeout read timeout of a JWKS or userinfo request (default 2 s), 100 ms to 10 s
+   * @param jwksCacheTtl how long fetched keys are used without a refetch (default 5 min), 1 s to 1
+   *     h and strictly greater than {@code jwksMinRefetchInterval}
+   * @param jwksMinRefetchInterval the rate-limit period of JWKS fetches (default 30 s), 500 ms to 5
+   *     min; Nimbus allows at most two fetches per period (one spare for a key rotation)
+   * @param jwksOutageTolerance how long the last good key set is served while the JWKS endpoint
+   *     fails (default 1 h), 1 min to 6 h; always on
+   */
+  public record Oidc(
+      String issuer,
+      String jwksUri,
+      String audience,
+      String authorizedParty,
+      Duration clockSkew,
+      Duration jwksConnectTimeout,
+      Duration jwksReadTimeout,
+      Duration jwksCacheTtl,
+      Duration jwksMinRefetchInterval,
+      Duration jwksOutageTolerance) {
+
+    public Oidc {
+      issuer = issuer == null || issuer.isBlank() ? null : issuer.trim();
+      jwksUri = jwksUri == null || jwksUri.isBlank() ? null : jwksUri.trim();
+      audience = audience == null ? "hookrelay-api" : audience;
+      authorizedParty = authorizedParty == null ? "hookrelay-dashboard" : authorizedParty;
+      clockSkew = clockSkew == null ? Duration.ofSeconds(30) : clockSkew;
+      jwksConnectTimeout = jwksConnectTimeout == null ? Duration.ofSeconds(2) : jwksConnectTimeout;
+      jwksReadTimeout = jwksReadTimeout == null ? Duration.ofSeconds(2) : jwksReadTimeout;
+      jwksCacheTtl = jwksCacheTtl == null ? Duration.ofMinutes(5) : jwksCacheTtl;
+      jwksMinRefetchInterval =
+          jwksMinRefetchInterval == null ? Duration.ofSeconds(30) : jwksMinRefetchInterval;
+      jwksOutageTolerance = jwksOutageTolerance == null ? Duration.ofHours(1) : jwksOutageTolerance;
+
+      if (audience.isBlank() || authorizedParty.isBlank()) {
+        throw new IllegalArgumentException(
+            PREFIX + "audience and " + PREFIX + "authorized-party must not be blank");
+      }
+      requireHttpScheme(issuer, "issuer");
+      requireHttpScheme(jwksUri, "jwks-uri");
+      requireRange(clockSkew, Duration.ZERO, Duration.ofSeconds(120), "clock-skew");
+      requireRange(
+          jwksConnectTimeout,
+          Duration.ofMillis(100),
+          Duration.ofSeconds(10),
+          "jwks-connect-timeout");
+      requireRange(
+          jwksReadTimeout, Duration.ofMillis(100), Duration.ofSeconds(10), "jwks-read-timeout");
+      requireRange(jwksCacheTtl, Duration.ofSeconds(1), Duration.ofHours(1), "jwks-cache-ttl");
+      requireRange(
+          jwksMinRefetchInterval,
+          Duration.ofMillis(500),
+          Duration.ofMinutes(5),
+          "jwks-min-refetch-interval");
+      requireRange(
+          jwksOutageTolerance, Duration.ofMinutes(1), Duration.ofHours(6), "jwks-outage-tolerance");
+      // Nimbus JWKSourceBuilder.build() refuses a refetch interval that is not below the cache TTL.
+      if (jwksMinRefetchInterval.compareTo(jwksCacheTtl) >= 0) {
+        throw new IllegalArgumentException(
+            PREFIX + "jwks-min-refetch-interval must be less than " + PREFIX + "jwks-cache-ttl");
+      }
+    }
+
+    /** Every default; issuer and JWKS URI unset. */
+    static Oidc defaults() {
+      return new Oidc(null, null, null, null, null, null, null, null, null, null);
+    }
+
+    /** {@link #jwksUri()} as a URI, or null when unset. */
+    public URI jwksLocation() {
+      return jwksUri == null ? null : URI.create(jwksUri);
+    }
+
+    /** The OIDC userinfo endpoint, the {@code userinfo} sibling of the JWKS URI, or null. */
+    public URI userinfoLocation() {
+      return jwksUri == null ? null : URI.create(jwksUri).resolve("userinfo");
+    }
+
+    private static void requireRange(Duration value, Duration min, Duration max, String name) {
+      if (value.compareTo(min) < 0 || value.compareTo(max) > 0) {
+        throw new IllegalArgumentException(
+            PREFIX + name + " must be between " + text(min) + " and " + text(max));
+      }
+    }
+
+    /** {@code 500ms}, {@code 30s}, {@code 5m} or {@code 1h}: the property syntax. */
+    private static String text(Duration duration) {
+      if (duration.toMillis() % 1000 != 0) {
+        return duration.toMillis() + "ms";
+      }
+      long seconds = duration.toSeconds();
+      if (seconds != 0 && seconds % 3600 == 0) {
+        return seconds / 3600 + "h";
+      }
+      if (seconds != 0 && seconds % 60 == 0) {
+        return seconds / 60 + "m";
+      }
+      return seconds + "s";
+    }
+
+    private static void requireHttpScheme(String value, String name) {
+      if (value == null) {
+        return;
+      }
+      String message = PREFIX + name + " must be an absolute http:// or https:// URI";
+      URI uri;
+      try {
+        uri = new URI(value);
+      } catch (URISyntaxException invalid) {
+        throw new IllegalArgumentException(message, invalid);
+      }
+      String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+      if (!(scheme.equals("https") || scheme.equals("http")) || uri.getHost() == null) {
+        throw new IllegalArgumentException(message);
+      }
+    }
+  }
+}

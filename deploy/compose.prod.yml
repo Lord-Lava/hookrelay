@@ -125,6 +125,13 @@ services:
       # Deletes data past its approved ages; keep false until the first backup and the first drill
       # (docs/operations/backup-restore.md) have succeeded.
       RETENTION_ENABLED: ${RETENTION_ENABLED:?set true or false}
+      # The console API for the dashboard's backend-for-frontend (step A.2 of docs/AUTH_PLAN.md,
+      # ADR-029); rule CFG-10 gives it no default. Caddy answers 404 for /v1/console/* on the API
+      # host either way. Tokens carry the public issuer; the signing keys are fetched from Keycloak
+      # on the internal edge network (plain HTTP, decision D-A18, beta only).
+      HOOKRELAY_CONSOLE_ENABLED: ${HOOKRELAY_CONSOLE_ENABLED:?set true or false}
+      HOOKRELAY_OIDC_ISSUER: https://${HOOKRELAY_AUTH_HOST:?set the public DNS name of the sign-in host}/realms/hookrelay
+      HOOKRELAY_OIDC_JWKS_URI: http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs
       HOOKRELAY_ENVIRONMENT: ${HOOKRELAY_ENVIRONMENT:?set the deployment name, for example beta}
       HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID: ${HOOKRELAY_INSTANCE_ID:-beta-1}
       DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-24}

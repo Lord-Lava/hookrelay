@@ -675,6 +675,12 @@ signatures of the packaged image in Python. All classes exist and run in `./grad
 **Status:** accepted (remediation step R2.1, 2026-11-25). Addresses audit finding H-02 and the
 first half of L-06 (decision D-07 of the remediation plan).
 
+**Amendment (step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md), 2026-12-05).** Amended by ADR-029:
+`/v1/console/**` is admitted by the Spring Security resource-server chain; every other path is
+unchanged. Spring Security's `StrictHttpFirewall` now also sees every request after these filters,
+so a non-canonical path they resolve and admit (`/v1;x/events` with a valid key) is answered with
+the same 400 problem instead of being served (decision D-A16).
+
 **Context.** `ApiKeyAuthenticationFilter` and `RequestBodySizeLimitFilter` decided whether they
 applied with `getRequestURI().startsWith("/v1/")` after removing the context path. The servlet
 request URI is the raw request-target, while Spring MVC routes on the percent-decoded segments
@@ -3813,3 +3819,68 @@ injection without effect, no credential in the access log, no password in a cont
 machine API with Keycloak stopped); `scripts/check-keycloak-realm.py` and its tests; the restore
 drill with `--keycloak-image`; 1,000 scripted logins (Authorization Code + PKCE + client secret)
 against the local stack under a 1,024 MiB limit: about 480 MiB before and 600 MiB after, no failure.
+
+## ADR-029: Console API authentication — Spring Security resource server beside default-deny API-key admission
+
+**Status.** Accepted. Written by step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with
+decision D-A16 (question Q-A14, approved 2026-12-05: `StrictHttpFirewall` stays at its defaults)
+and the beta-only transport decision D-A18. Configuration: [configuration.md](configuration.md#console-api);
+meters: [observability.md](observability.md#console-authentication).
+
+*Context.* ADR-016 chose servlet filters without Spring Security for the machine API and planned Spring Security for dashboard users (decision D-07). The dashboard's BFF calls the backend with Keycloak access tokens (ADR-028). Bearer-token validation (JWKS retrieval and caching, signature algorithms, issuer, audience, time checks) is security-critical code that the Spring Security project maintains and tests.
+
+*Decision.* Add `spring-boot-starter-security-oauth2-resource-server` (Spring Boot 4 name; Spring Security 7.1.2 managed by the Boot 4.1.2 BOM). Two filter chains: `/v1/console/**` requires a JWT that is RS256-signed by the realm's JWKS, has issuer `hookrelay.console.oidc.issuer`, audience `hookrelay-api`, `azp` `hookrelay-dashboard`, `typ` `Bearer`, a non-null `iat`, a valid lifetime within 30 s skew, and a subject; every other path is passed through with Spring Security's headers, sessions and CSRF disabled, and keeps the `X-Api-Key` admission filter of ADR-016, which no longer authenticates console paths and accepts a console path only in canonical form (no `;`, `%` or dot segment in the raw URI). Spring Security's `StrictHttpFirewall` stays at its defaults for every request; a deliberate machine-API contract change follows: a non-canonical path that the admission filters let through (for example `/v1;x/events` with a valid key) is now answered 400 "Request path is not acceptable" with the existing problem body (written by a `RequestRejectedHandler`), where it used to be resolved and served; the project request allowance has already been charged for such a request. CSRF protection is disabled on the console chain because it accepts no cookie. JWKS keys come from a Nimbus `JWKSourceBuilder` source with a 5-minute cache, rate limiting at most two fetches per 30-second interval (Nimbus semantics: one spare fetch for key rotation), refresh-ahead caching disabled (no background executor), and a 1-hour outage tolerance, fetched with the JDK HTTP client (no `RestTemplate`). Console thread-locals (`ConsoleContext`, `TenantContext`, MDC `userId`) are cleared by a servlet filter's `finally` block, because `HandlerInterceptor.afterCompletion` does not run for an interceptor whose `preHandle` threw. Every console bean is conditional on `hookrelay.console.enabled`. Console responses carry exactly `Cache-Control: no-store` (Spring Security's cache-control writer is disabled on the console chain). Users are provisioned monotonically by `iat` on first and subsequent use from the token (subject, email, verification flag, name, `email_claims_iat`) so newer matching tokens still advance `email_claims_iat`, older tokens cannot restore an earlier email or verified flag, and rare same-second `iat` claim conflicts break ties against live Keycloak (failing closed on `email_verified` if unreachable). New console errors use typed problem URIs `urn:hookrelay:problem:<slug>` (decision D-A13); existing responses keep `about:blank`. The console is off unless `hookrelay.console.enabled=true`, and Caddy answers 404 for `/v1/console/*` on the public API host, so only the BFF on the internal network reaches it. Internal console and Keycloak transport follows the beta-only risk decision D-A18.
+
+*Consequences.* Spring Security joins the runtime classpath (admission record in `docs/dependency-review.md`); its default headers apply to console responses only, and its firewall to every request (the `;`-path contract change above, documented in `docs/openapi.yaml`). Console request bodies are buffered up to the 264 KiB cap by `RequestBodySizeLimitFilter` before the token is checked, the reverse of D-07's order for machine routes; this is accepted because only the BFF on the internal network reaches the console. Two credentials coexist without exchange: an API key never opens a console route and a token never opens a machine route (tested). JWKS retrieval is a network call outside any database transaction; an unreachable Keycloak fails console requests closed (401) once a token's key is not cached. A future public user API (for a CLI) would need its own client and audience and a review of the Caddy block.
+
+**Implementation notes (step A.2, verified against the resolved Spring Security 7.1.2, nimbus-jose-jwt 10.9.1 and Caddy 2.11.9 sources or images).**
+
+1. **Chains.** `ConsoleConfiguration` (conditional on `hookrelay.console.enabled`) declares the
+   `@Order(1)` chain for `/v1/console` and `/v1/console/**`: OAuth 2.0 resource server with the
+   console `JwtDecoder` and `ConsolePrincipalConverter`, stateless, CSRF, request cache, anonymous,
+   form login, HTTP Basic and logout off; headers with Spring's cache-control writer and the
+   `X-XSS-Protection: 0` writer off and one `Cache-Control: no-store` static writer, so console
+   answers carry exactly `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
+   `X-Frame-Options: DENY`. The default chain (`SecurityConfiguration`, `@Order(2)`, every request)
+   is a `DefaultSecurityFilterChain` without filters: no header, session, CSRF or exception
+   handling, so machine answers are byte-for-byte as before apart from D-A16. Spring Boot registers
+   the same `springSecurityFilterChain` in the management child context; the management port's
+   readiness, liveness and Prometheus answers are unchanged (`ManagementPortSecurityIntegrationTest`).
+   `UserDetailsServiceAutoConfiguration` backs off (no generated password is logged).
+2. **Filter order.** `RequestIdFilter`, `RequestContextCleanupFilter` (`HIGHEST_PRECEDENCE + 6`),
+   `ApiKeyAuthenticationFilter` (`+ 10`), `RequestBodySizeLimitFilter` (`+ 20`), then
+   `springSecurityFilterChain` (−100, after every `HIGHEST_PRECEDENCE`-relative filter). With the
+   console enabled the admission filter passes a canonical console path on uncounted and rejects a
+   raw console URI containing `;` or `%` (or one that differs from the resolved path) with its 400.
+3. **Failures.** `BearerTokenAuthenticationFilter`'s default failure handler rethrows
+   `AuthenticationServiceException` (a JWKS outage would be a 500); an object post-processor sets
+   `AuthenticationEntryPointFailureHandler.setRethrowAuthenticationServiceException(false)`, so every
+   token failure reaches `ConsoleAuthenticationEntryPoint` (401, `Bearer realm="hookrelay-console"`,
+   with `error="invalid_token"` when a token was presented). The firewall's
+   `RequestRejectedException`, including the lazy header and parameter checks of
+   `StrictFirewalledRequest` inside the console chain, reaches `PathRejectedRequestHandler` (400,
+   problem body, `Cache-Control: no-store`); a lazy header rejection on a machine route surfaces in
+   Spring MVC and is mapped by `ApiExceptionHandler` to 400 "Request header or parameter is not
+   acceptable" without a cache header, as the machine 400 is documented.
+4. **Tokens.** `MappedJwtClaimSetConverter` fills a missing `iat` with `exp` minus one second, so a
+   Nimbus claims-set verifier refuses a token without a raw `iat` before conversion.
+   `JwtTimestampValidator` allows a missing `exp` by default; the console validator sets
+   `setAllowEmptyExpiryClaim(false)`. Claim predicates take raw values, so an unexpected JSON type is
+   a rejection, not a `ClassCastException`.
+5. **Keys.** `JWKSourceBuilder.create(url, retriever).cache(ttl, readTimeout).refreshAheadCache(false)
+   .rateLimited(interval).outageTolerant(tolerance).retrying(false)`; all values in milliseconds;
+   `build()` throws when the TTL is not greater than the interval, which the binding refuses first.
+   The retriever (`DefaultResourceRetriever`: connect and read timeouts, 64 KiB, no proxy, no
+   redirect) also accepts `file:` URLs, so the binding allows only `http` and `https`.
+6. **Caddy.** Caddy 2.11.9 matches `path_regexp` against the unescaped, cleaned path: with the
+   pinned image `/v1;x/console/me`, `/v1/console;x/me`, `/v1/%63onsole/me`, `/v1%3Bx/console/me`,
+   `/v1/./console/me` and doubled slashes all answered 404, so the expression needs no
+   percent-encoded variant.
+7. **Deviations from the plan's text.** The issuer and JWKS URI bind as text and are validated as
+   URIs (Boot leaves an empty `URI` unbound, which `ignoreUnknownFields = false` refuses);
+   `AuthoritativeUserClaimsLookup.lookup` also receives the access token (the userinfo request needs
+   it); the userinfo endpoint is the JWKS URI's `userinfo` sibling (Keycloak's layout); the problem
+   components `ConsoleForbidden` and `EmailNotVerified` enter `docs/openapi.yaml` with the first
+   operation that answers them (A.3), because the contract test requires every component to be
+   used and proven; the A.8 thread-local case is not added as a disabled test (the build fails on
+   skipped tests) and is listed for A.8 instead.

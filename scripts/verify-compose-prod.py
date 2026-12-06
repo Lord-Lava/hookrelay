@@ -28,8 +28,10 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         PostgreSQL reads its passwords from mounted secret files
   backend-hardening     read-only root filesystem, every capability dropped and none added,
                         no-new-privileges, a /tmp tmpfs, a memory limit, stop_grace_period >= 30 s,
-                        SPRING_PROFILES_ACTIVE=prod, both operator switches true or false, no trust
-                        store override, not privileged
+                        SPRING_PROFILES_ACTIVE=prod, the operator switches (fan-out, dispatcher,
+                        console) true or false, the console's issuer https://<auth host>/realms/hookrelay
+                        and its JWKS URI on the internal Keycloak listener, no trust store override,
+                        not privileged
   container-hardening   every service: read-only, no capability, no-new-privileges, a memory limit,
                         json-file logs with max-size and max-file, a restart policy, a non-root user
   image-digest          every image is <name>[:<tag>]@sha256:<digest>
@@ -38,7 +40,8 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         socket, on which the entrypoint's temporary initialisation server also
                         answers) and the backend starts only once that check passes (service_healthy)
   caddy-edge            the effective Caddyfile (imports resolved) answers 404 for /actuator and
-                        /actuator/*, sends HSTS (max-age >= 1 year), nosniff and no-referrer, removes
+                        /actuator/*, and for the console API with the path_regexp matcher of step A.2
+                        (a plain path matcher would let /v1;x/console/me through), sends HSTS (max-age >= 1 year), nosniff and no-referrer, removes
                         the Server banner, caps request bodies between the application's cap and
                         1 MiB, sets the slow-client timeouts and header cap, disables the admin API,
                         proxies only to backend:8080 and strips client forwarded headers; the smoke
@@ -71,6 +74,9 @@ with its volumes:
                               401 with HSTS, nosniff, no-referrer, no Server or Via header
   live-edge-hides-management  /actuator, /actuator/health[/liveness|/readiness], /prometheus, /info
                               answer 404 at the edge
+  live-edge-hides-console     with the console enabled, /v1/console/me, /v1;x/console/me,
+                              /v1/console;x/me and /v1/%63onsole/me answer 404 at the edge, while the
+                              backend's own listener answers the console's 401 Bearer challenge
   live-liveness-unpublished   the liveness probe answers 200 inside the backend container and 9090
                               has no host binding (that only Caddy may open it over edge is the
                               host policy's job, proved by deploy/egress/verify-egress.sh)
@@ -192,7 +198,14 @@ NOT_SECRET = frozenset({'SIGNING_KEY_VERSION'})
 # the rendered configuration-tree file (SigningPropertiesBindingTest), so it would put the master key
 # into docker inspect or silently replace a file or a placeholder. Matched after relaxed_name().
 RELAXED_SIGNING = re.compile(r'^HOOKRELAY_SIGNING($|_)')
-OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED')
+OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY_CONSOLE_ENABLED')
+# The console API (step A.2 of docs/AUTH_PLAN.md, D): Caddy's block of the API site, which must match
+# the unescaped, cleaned path (path_regexp), and the backend's token issuer and key source.
+CONSOLE_PATH_REGEXP = '^/v1(;[^/]*)?/console(;[^/]*)?(/|$)'
+CONSOLE_ISSUER = re.compile(r'^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?/realms/hookrelay$')
+CONSOLE_JWKS_URI = 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs'
+CONSOLE_EDGE_PATHS = ('/v1/console/me', '/v1;x/console/me', '/v1/console;x/me', '/v1/%63onsole/me')
+CONSOLE_CHALLENGE = 'Bearer realm="hookrelay-console"'
 # One-shot jobs of a master-key rotation (remediation step R8.4); false unless the runbook says so.
 ROTATION_SWITCHES = ('SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP')
 MIN_STOP_GRACE_SECONDS = 30
@@ -390,6 +403,12 @@ def check_backend(config):
             problem(f'backend {switch} is {environment.get(switch)!r}, expected true or false')
     if (environment.get('LOGGING_STRUCTURED_FORMAT_CONSOLE') or 'ecs') != 'ecs':
         problem('backend logs are not ECS JSON')
+    if not CONSOLE_ISSUER.match(environment.get('HOOKRELAY_OIDC_ISSUER') or ''):
+        problem(f'backend HOOKRELAY_OIDC_ISSUER is {environment.get("HOOKRELAY_OIDC_ISSUER")!r}, '
+                'expected https://<auth host>/realms/hookrelay')
+    if environment.get('HOOKRELAY_OIDC_JWKS_URI') != CONSOLE_JWKS_URI:
+        problem(f'backend HOOKRELAY_OIDC_JWKS_URI is {environment.get("HOOKRELAY_OIDC_JWKS_URI")!r}, '
+                f'expected {CONSOLE_JWKS_URI}')
     for variable in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', 'JAVA_OPTS'):
         if 'trustStore' in (environment.get(variable) or ''):
             problem(f'backend {variable} overrides the JDK trust store')
@@ -780,6 +799,17 @@ def check_api_site(body):
                if '/actuator/*' in paths and '/actuator' in paths
                and re.search(rf'^\s*respond\s+@{name}\s+404\s*$', body, re.MULTILINE)]
     require(blocked, 'no "respond @<matcher> 404" for a path matcher covering /actuator and /actuator/*')
+    plain_console = [name for name, paths in matchers.items()
+                     if any(path.startswith('/v1/console') for path in paths)]
+    require(not plain_console,
+            f'console matcher @{", @".join(plain_console)} uses path, which compares the path as sent '
+            f'and lets /v1;x/console/me through; use path_regexp {CONSOLE_PATH_REGEXP}')
+    console = [name for name, expression in
+               re.findall(r'@(\w+)\s+path_regexp\s+(?:\w+\s+)?(\S+)\s*$', body, re.MULTILINE)
+               if expression == CONSOLE_PATH_REGEXP
+               and re.search(rf'^\s*respond\s+@{name}\s+404\s*$', body, re.MULTILINE)]
+    require(console, f'no "respond @<matcher> 404" for a path_regexp matcher {CONSOLE_PATH_REGEXP} '
+                     '(the console API is for the BFF on the internal network only)')
     hsts = re.search(r'Strict-Transport-Security\s+"?max-age=(\d+)', body)
     require(hsts and int(hsts.group(1)) >= 31_536_000, 'no Strict-Transport-Security with max-age >= 31536000')
     require(re.search(r'X-Content-Type-Options\s+"?nosniff', body), 'no X-Content-Type-Options nosniff')
@@ -1429,7 +1459,8 @@ def load_compose_helpers():
 
 
 LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live-fresh-start', 'live-published-ports', 'live-tls-401-hsts',
-                   'live-edge-hides-management', 'live-liveness-unpublished', 'live-read-only',
+                   'live-edge-hides-management', 'live-edge-hides-console', 'live-liveness-unpublished',
+                   'live-read-only',
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
                    'live-ingest-through-edge', 'live-broker-policies', 'live-auth-discovery',
                    'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
@@ -1462,6 +1493,10 @@ while [ ! -e /tmp/release-init ]; do
 	sleep 0.2
 done
 """
+# GET /v1/console/me on the backend's own API listener (bash /dev/tcp, no token); the response is
+# small, the read is bounded.
+CONSOLE_PROBE = ("exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /v1/console/me HTTP/1.0\\r\\n"
+                 "Host: localhost\\r\\n\\r\\n' >&3 && head -c 8192 <&3")
 LIVENESS_PROBE = ("exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\n"
                   "Host: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3")
 
@@ -1512,7 +1547,7 @@ def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hoo
                  'FANOUT_ENABLED': 'true', 'FANOUT_ROLLOUT_REVIEWED': 'true',
                  'FANOUT_ACCEPT_EVENTS_FROM': '2000-01-01T00:00:00Z',
                  'DELIVERY_DISPATCHER_ENABLED': 'false', 'RETENTION_ENABLED': 'false',
-                 'HOOKRELAY_ENVIRONMENT': 'smoke'}
+                 'HOOKRELAY_CONSOLE_ENABLED': 'true', 'HOOKRELAY_ENVIRONMENT': 'smoke'}
     lines = []
     for line in ENV_EXAMPLE.read_text(encoding='utf-8').splitlines():
         key = line.split('=', 1)[0]
@@ -1903,6 +1938,23 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local'):
                      '/actuator/prometheus', '/actuator/info', '/actuator')}
             report.check('live-edge-hides-management', all(code == 404 for code in edge.values()),
                          'at the edge: ' + ', '.join(f'{path} {code}' for path, code in edge.items()))
+
+            console_edge = {path: live.https('GET', path, headers={'Authorization': f'Bearer {bearer}'})[0]
+                            for path in CONSOLE_EDGE_PATHS}
+            # The same route on the backend's own listener: the console is enabled, so the 404s above
+            # are Caddy's block and not an absent route.
+            direct = live.exec('backend', 'bash', '-c', CONSOLE_PROBE, timeout=30)
+            # Status line and headers: everything before the first empty line.
+            backend_lines = [line.strip() for line in re.split(r'\r?\n\r?\n', direct.stdout, maxsplit=1)[0].splitlines()]
+            backend_status = next((line for line in backend_lines if line.startswith('HTTP/')), 'no status line')
+            backend_challenge = any(line.lower() == f'www-authenticate: {CONSOLE_CHALLENGE}'.lower()
+                                    for line in backend_lines)
+            report.check('live-edge-hides-console',
+                         all(code == 404 for code in console_edge.values())
+                         and re.match(r'^HTTP/1\.[01] 401\b', backend_status) is not None and backend_challenge,
+                         'at the edge: ' + ', '.join(f'{path} {code}' for path, code in console_edge.items())
+                         + f'; 127.0.0.1:8080/v1/console/me inside the backend container: {backend_status}, '
+                         f'WWW-Authenticate {CONSOLE_CHALLENGE if backend_challenge else "absent"}')
 
             inside = live.exec('backend', 'bash', '-c', LIVENESS_PROBE)
             status_line = inside.stdout.strip()

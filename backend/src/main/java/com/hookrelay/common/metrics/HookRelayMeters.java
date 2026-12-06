@@ -34,6 +34,17 @@ public final class HookRelayMeters {
   public static final String AUTH_LAST_USED_WRITE_FAILURES =
       "hookrelay.auth.last_used_write_failures";
 
+  // ==================== CONSOLE (docs/AUTH_PLAN.md step A.2) ====================
+
+  /**
+   * Counter, {@code outcome} = authenticated, unauthenticated, email_unverified (A.3 adds forbidden
+   * and not_found, A.8 rate_limited).
+   */
+  public static final String CONSOLE_REQUESTS = "hookrelay.console.requests";
+
+  /** Counter, no tags: JWKS retrievals from the identity provider that failed. */
+  public static final String CONSOLE_JWKS_FETCH_FAILURES = "hookrelay.console.jwks_fetch_failures";
+
   // ==================== OUTBOX ====================
 
   /** Gauge, {@code status} = PENDING, IN_FLIGHT; saturating counts (R5.1a). */
@@ -162,6 +173,8 @@ public final class HookRelayMeters {
           EVENTS_INGESTED,
           AUTH_REQUESTS,
           AUTH_LAST_USED_WRITE_FAILURES,
+          CONSOLE_REQUESTS,
+          CONSOLE_JWKS_FETCH_FAILURES,
           OUTBOX_BACKLOG,
           OUTBOX_OLDEST_UNPUBLISHED_AGE,
           OUTBOX_PUBLISHED,

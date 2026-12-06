@@ -742,3 +742,26 @@ legal review before any sale, customer contract or public image publication:
 - Future admissions (AGENTS.md section 4.1 item 5) must check each licence against proprietary,
   hosted commercial use; dual-licensed or copyleft libraries (for example the mail libraries of
   BILLING_PLAN B.4) need the maintainer's review before they are added.
+
+## Console authentication - 2026-12-05 (step A.2 of AUTH_PLAN.md)
+
+Evidence of this review was produced on 2026-12-05 on branch `remediation/phaseA` (ADR-029; the plan's
+admission notes are [AUTH_PLAN.md](AUTH_PLAN.md) Section 12). Gradle commands ran through the Wrapper
+with `--no-daemon` (the local helper adds only a JDK path and a truststore).
+
+### Admission review - spring-boot-starter-security-oauth2-resource-server 4.1.2
+
+AGENTS.md 4.1 checklist for `org.springframework.boot:spring-boot-starter-security-oauth2-resource-server`
+(Spring Security 7.1.2) and its transitive `com.nimbusds:nimbus-jose-jwt:10.9.1`.
+
+| Item | Record |
+|---|---|
+| Identity | `org.springframework.boot:spring-boot-starter-security-oauth2-resource-server:4.1.2` (the Boot 4 name of the resource-server starter), Spring Boot and Spring Security (Broadcom), Maven Central, https://spring.io/projects/spring-security. `com.nimbusds:nimbus-jose-jwt:10.9.1`, Connect2id, Maven Central, https://connect2id.com/products/nimbus-jose-jwt (source https://bitbucket.org/connect2id/nimbus-jose-jwt). Used by `ConsoleConfiguration` and `ConsoleJwtDecoderFactory` only (the console chain), plus `StrictHttpFirewall` for every request. |
+| Maintainer health | Spring Security is an active Spring project with a published security policy (https://spring.io/security-policy) and regular advisories; 7.1.2 is the version the Boot 4.1.2 BOM manages. Nimbus JOSE+JWT is actively maintained (10.9.1 published 2026-05-31 per its jar entries) and is the JOSE library Spring Security builds on. |
+| Compatibility | Managed by the Boot 4.1.2 BOM (no explicit version in `build.gradle.kts`); compiled and tested on the Java 25 toolchain by this step's `clean check`. Every Spring Security and Nimbus API the step uses was read in the resolved 7.1.2 and 10.9.1 sources (ADR-029 implementation notes). |
+| Vulnerabilities | OSV `querybatch` of 2026-12-05 for all 12 new coordinates (below) and for the two libraries shaded into the Nimbus jar (`com.google.code.gson:gson:2.13.1`, `com.github.stephenc.jcip:jcip-annotations:1.0-1`): no vulnerabilities. `dependencyCheckAnalyze` was not run locally (no NVD API key): not verified; the CI `osv-lockfile` job scans the new lockfile. |
+| Licence | Apache-2.0 for every new artifact as declared in its POM (Spring Boot, Spring Security, Nimbus; Gson and jcip-annotations shaded into Nimbus are Apache-2.0 as published). Flagged for maintainer confirmation per AGENTS.md 4.1 item 5; this review does not decide licence compatibility. |
+| Transitive footprint | Twelve new locked coordinates, all on `compileClasspath`, `productionRuntimeClasspath`, `runtimeClasspath` and the test classpaths: `spring-boot-security`, `spring-boot-security-oauth2-resource-server`, `spring-boot-starter-security`, `spring-boot-starter-security-oauth2-resource-server` (4.1.2); `spring-security-config`, `-core`, `-crypto`, `-oauth2-core`, `-oauth2-jose`, `-oauth2-resource-server`, `-web` (7.1.2); `nimbus-jose-jwt` (10.9.1). No existing locked version changed and none was removed. Nimbus shades Gson 2.13.1 under `com.nimbusds.jose.shaded.gson` and the jcip annotations, so no second JSON library joins the classpath. |
+| BOM status | `nimbus-jose-jwt` is not managed by the Boot 4.1.2 BOM: `dependencyInsight --dependency com.nimbusds:nimbus-jose-jwt --configuration productionRuntimeClasspath` selects 10.9.1 "By ancestor" through `spring-security-oauth2-jose:7.1.2` (its Gradle module metadata requires 10.9.1) and "By constraint: Dependency version enforced by Dependency Locking". No override is added. |
+| Alternatives rejected | Hand-written JWT validation over Nimbus alone (security-critical code HookRelay would own); opaque-token introspection against Keycloak (a network call per request); `NimbusJwtDecoder.withJwkSetUri` with a Spring `Cache` (no refetch rate limit or outage tolerance). |
+| Provenance | `backend/gradle/verification-metadata.xml` gains 12 components with 35 sha256 entries (jar, POM and, for the Spring artifacts, Gradle module), generated with `--write-verification-metadata sha256` and reviewed as a diff: only these components were added, no existing entry changed. All 35 matched the published `.sha256` files of https://repo.maven.apache.org/maven2/ on 2026-12-05 (`scripts/verify-dependency-provenance.py`, whose `fetch` was routed through `curl` because Python's TLS store does not trust the local development proxy; 1,314 of 1,314 artifacts of the whole metadata verified). |

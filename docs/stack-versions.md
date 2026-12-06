@@ -23,6 +23,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Flyway | 12.4.0 line | Boot-managed; PostgreSQL support module is a runtime dependency. |
 | Jackson | 3.1.7 line | Boot-managed Jackson 3; core/databind imports use `tools.jackson.*`. Jackson annotations still use `com.fasterxml.jackson.annotation.*`. |
 | Micrometer | 1.17.2 line | Boot-managed; Prometheus registry is explicitly included. |
+| Spring Security | 7.1.2 | Boot-managed through `spring-boot-starter-security-oauth2-resource-server` (step A.2 of `docs/AUTH_PLAN.md`, ADR-029); `com.nimbusds:nimbus-jose-jwt` 10.9.1 comes from Spring Security's own module metadata (not the Boot BOM) and is locked; admission record in `docs/dependency-review.md`. |
 | Next.js (planned) | 16.4.6 | Current stable release at review date; no frontend runtime/package has been scaffolded yet. |
 | Node.js (planned) | 26.13.0 LTS | Current active LTS patch at review date; introduce `.nvmrc` and lockfile when frontend is scaffolded. |
 

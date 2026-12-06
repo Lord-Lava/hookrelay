@@ -65,6 +65,9 @@ COMPLIANT_CONFIG = {
                 'FANOUT_ENABLED': 'false',
                 'DELIVERY_DISPATCHER_ENABLED': 'false',
                 'RETENTION_ENABLED': 'false',
+                'HOOKRELAY_CONSOLE_ENABLED': 'false',
+                'HOOKRELAY_OIDC_ISSUER': 'https://auth.example.com/realms/hookrelay',
+                'HOOKRELAY_OIDC_JWKS_URI': 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs',
                 'DB_POOL_MAX_SIZE': '24',
             },
             'secrets': [{'source': name, 'target': f'/run/secrets/{name}'}
@@ -162,6 +165,9 @@ COMPLIANT_CONFIG = {
         'keycloak-dashboard-client-secret', 'hookrelay.console.keycloak-admin.client-secret')},
 }
 
+# The console block of the API site (step A.2 of docs/AUTH_PLAN.md, D).
+CONSOLE_BLOCK = '\t@console path_regexp console ^/v1(;[^/]*)?/console(;[^/]*)?(/|$)\n\trespond @console 404\n'
+
 COMPLIANT_CADDYFILE = '''{
 \temail {$ACME_EMAIL}
 \tadmin off
@@ -199,6 +205,8 @@ COMPLIANT_CADDYFILE = '''{
 \t# The public listener exposes no management surface.
 \t@actuator path /actuator /actuator/*
 \trespond @actuator 404
+\t@console path_regexp console ^/v1(;[^/]*)?/console(;[^/]*)?(/|$)
+\trespond @console 404
 \treverse_proxy backend:8080 {
 \t\theader_up -X-Forwarded-Prefix
 \t\theader_up -X-Forwarded-Port
@@ -619,8 +627,8 @@ class ComposePolicyTest(unittest.TestCase):
                 self.assertIn('backend-hardening', rules(violations))
 
     def test_givenOperatorSwitchMissing_whenChecked_thenViolation(self):
-        for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'SIGNING_REENCRYPT_ON_STARTUP',
-                     'SIGNING_VERIFY_ON_STARTUP'):
+        for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY_CONSOLE_ENABLED',
+                     'SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP'):
             with self.subTest(name=name):
                 # Given
                 config = compliant()
@@ -858,6 +866,72 @@ class ComposePolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertIn('caddy-edge', rules(violations))
+
+    def test_givenApiSiteWithoutConsoleBlock_whenChecked_thenViolation(self):
+        # Given: the console block of step A.2 removed
+        self.assertIn(CONSOLE_BLOCK, COMPLIANT_CADDYFILE)
+        caddyfile = COMPLIANT_CADDYFILE.replace(CONSOLE_BLOCK, '')
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertIn('caddy-edge', rules(violations))
+        self.assertTrue(any('path_regexp' in violation.detail for violation in violations))
+
+    def test_givenApiSiteConsoleBlockWithPlainPathMatcher_whenChecked_thenViolation(self):
+        variants = {
+            'plain path': '\t@console path /v1/console /v1/console/*\n\trespond @console 404\n',
+            'plain path beside the regexp': CONSOLE_BLOCK + '\t@legacy path /v1/console/*\n\trespond @legacy 404\n',
+            'other expression': '\t@console path_regexp console ^/v1/console(/|$)\n\trespond @console 404\n',
+            'not answered 404': CONSOLE_BLOCK.replace('respond @console 404', 'respond @console 403'),
+        }
+        for label, block in variants.items():
+            with self.subTest(variant=label):
+                # Given
+                caddyfile = COMPLIANT_CADDYFILE.replace(CONSOLE_BLOCK, block)
+
+                # When
+                violations = verify.check_caddyfile(caddyfile)
+
+                # Then
+                self.assertIn('caddy-edge', rules(violations))
+
+    def test_givenRepositoryApiSite_whenChecked_thenConsoleBlockAccepted(self):
+        # Given
+        site = (verify.DEPLOY / 'caddy' / 'hookrelay-site.caddy').read_text(encoding='utf-8')
+
+        # When
+        violations = [violation for violation in verify.check_api_site(verify.strip_comments(site))
+                      if 'console' in violation.detail]
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenConsoleIssuerOrJwksUriWrong_whenChecked_thenViolation(self):
+        mutations = {
+            'http issuer': ('HOOKRELAY_OIDC_ISSUER', 'http://auth.example.com/realms/hookrelay'),
+            'other realm': ('HOOKRELAY_OIDC_ISSUER', 'https://auth.example.com/realms/master'),
+            'issuer missing': ('HOOKRELAY_OIDC_ISSUER', None),
+            'public jwks': ('HOOKRELAY_OIDC_JWKS_URI',
+                            'https://auth.example.com/realms/hookrelay/protocol/openid-connect/certs'),
+            'jwks missing': ('HOOKRELAY_OIDC_JWKS_URI', None),
+        }
+        for label, (name, value) in mutations.items():
+            with self.subTest(mutation=label):
+                # Given
+                config = compliant()
+                environment = config['services']['backend']['environment']
+                if value is None:
+                    environment.pop(name)
+                else:
+                    environment[name] = value
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('backend-hardening', rules(violations))
 
     def test_givenActuatorMatcherWithoutWildcard_whenChecked_thenViolation(self):
         # Given

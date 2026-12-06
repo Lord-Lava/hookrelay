@@ -167,6 +167,138 @@ class ProductionConfigurationGuardTest {
                 + " must not be DEBUG or TRACE");
   }
 
+  // ==================== CONSOLE OIDC TESTS (CFG-AUTH-OIDC, step A.2) ====================
+
+  @Test
+  void givenConsoleEnabledWithHttpIssuer_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc() {
+    // Given
+    consoleEnabled(properties);
+    properties.put("hookrelay.console.oidc.issuer", "http://auth.example.com/realms/hookrelay");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-14 hookrelay.console.oidc.issuer must be an https:// URI when the console is"
+                + " enabled")
+        .message()
+        .doesNotContain("auth.example.com");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "<removed>",
+        "",
+        "${HOOKRELAY_OIDC_JWKS_URI}",
+        "http://keycloak.example.com/realms/hookrelay/protocol/openid-connect/certs",
+        "file:///etc/jwks.json"
+      })
+  void givenConsoleEnabledWithoutJwksUri_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc(
+      String jwksUri) {
+    // Given: no JWKS URI, or one that is neither https:// nor http:// to a dotless internal host
+    consoleEnabled(properties);
+    if ("<removed>".equals(jwksUri)) {
+      properties.remove("hookrelay.console.oidc.jwks-uri");
+    } else {
+      properties.put("hookrelay.console.oidc.jwks-uri", jwksUri);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-14 hookrelay.console.oidc.jwks-uri must be set, https:// or http:// to a"
+                + " host name without a dot, when the console is enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"<removed>", "${HOOKRELAY_CONSOLE_ENABLED}", "yes"})
+  void givenConsoleEnabledUnset_whenPostProcessEnvironment_thenFailsWithBooleanMustBeSetRule(
+      String value) {
+    // Given
+    if ("<removed>".equals(value)) {
+      properties.remove("hookrelay.console.enabled");
+    } else {
+      properties.put("hookrelay.console.enabled", value);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-10 hookrelay.console.enabled must be set to true or false");
+  }
+
+  @ParameterizedTest(name = "{0}={1}")
+  @CsvSource({
+    "hookrelay.console.oidc.jwks-cache-ttl, 59s, CFG-14 hookrelay.console.oidc.jwks-cache-ttl must be at least 1m when the console is enabled",
+    "hookrelay.console.oidc.jwks-cache-ttl, 2s, CFG-14 hookrelay.console.oidc.jwks-cache-ttl must be at least 1m when the console is enabled",
+    "hookrelay.console.oidc.jwks-min-refetch-interval, 4s, CFG-14 hookrelay.console.oidc.jwks-min-refetch-interval must be at least 5s when the console is enabled"
+  })
+  void givenJwksCacheTtlBelowOneMinute_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc(
+      String property, String value, String expectedViolation) {
+    // Given
+    consoleEnabled(properties);
+    properties.put(property, value);
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(ProductionConfigurationGuard.FAILURE_PREFIX + expectedViolation);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"hookrelay.console.oidc.audience", "hookrelay.console.oidc.authorized-party"})
+  void
+      givenConsoleEnabledWithBlankAudienceOrParty_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc(
+          String property) {
+    // Given
+    consoleEnabled(properties);
+    properties.put(property, " ");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-14 "
+                + property
+                + " must not be blank when the console is enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "https://auth.example.com/realms/hookrelay/protocol/openid-connect/certs"
+      })
+  void givenConsoleEnabledWithValidOidc_whenPostProcessEnvironment_thenPasses(String jwksUri) {
+    // Given
+    consoleEnabled(properties);
+    properties.put("hookrelay.console.oidc.jwks-uri", jwksUri);
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+    verify(log, never()).warn(any());
+  }
+
+  @Test
+  void givenConsoleDisabled_whenPostProcessEnvironment_thenOidcSettingsNotRequired() {
+    // Given: the console is off and no OIDC setting exists
+    properties.put("hookrelay.console.enabled", "false");
+    properties.remove("hookrelay.console.oidc.issuer");
+    properties.remove("hookrelay.console.oidc.jwks-uri");
+
+    // When / Then: false needs no warning either (unlike the operator switches)
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+    verify(log, never()).warn(any());
+  }
+
   // ==================== MESSAGE CONTENT TESTS ====================
 
   @Test
@@ -185,13 +317,15 @@ class ProductionConfigurationGuardTest {
     properties.put("management.endpoint.health.show-details", "always");
     properties.put("hookrelay.http.tomcat.encoded-solidus-handling", "decode");
     properties.put("logging.structured.format.console", "");
+    properties.put("hookrelay.console.enabled", "true");
+    properties.put("hookrelay.console.oidc.issuer", "http://" + FAKE_PASSWORD + ".example");
 
     // When / Then
     assertThatThrownBy(() -> run("prod", "local"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContainingAll(
             "CFG-01", "CFG-02", "CFG-03", "CFG-04", "CFG-05", "CFG-06", "CFG-07", "CFG-08",
-            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13")
+            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14")
         .message()
         .doesNotContain(FAKE_PASSWORD)
         .doesNotContain("guest")
@@ -307,6 +441,19 @@ class ProductionConfigurationGuardTest {
     map.put("hookrelay.http.tomcat.allow-trace", "false");
     map.put("server.tomcat.max-swallow-size", "1MB");
     map.put("logging.structured.format.console", "ecs");
+    map.put("hookrelay.console.enabled", "false");
+    return map;
+  }
+
+  /** The complete configuration with the console enabled and a valid OIDC configuration. */
+  private static Map<String, Object> consoleEnabled(Map<String, Object> map) {
+    map.put("hookrelay.console.enabled", "true");
+    map.put("hookrelay.console.oidc.issuer", "https://auth.example.com/realms/hookrelay");
+    map.put(
+        "hookrelay.console.oidc.jwks-uri",
+        "http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs");
+    map.put("hookrelay.console.oidc.jwks-cache-ttl", "5m");
+    map.put("hookrelay.console.oidc.jwks-min-refetch-interval", "30s");
     return map;
   }
 }

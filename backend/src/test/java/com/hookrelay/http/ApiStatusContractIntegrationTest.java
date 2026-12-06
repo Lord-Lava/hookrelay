@@ -6,6 +6,7 @@ import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.testsupport.ContractRequests;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
+import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
 import com.hookrelay.testsupport.http.RawHttpClient;
 import com.hookrelay.testsupport.http.RawHttpResponse;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
@@ -41,9 +42,11 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Status-code contract of {@code docs/openapi.yaml} over real HTTP (remediation step R7.2, audit
  * L-04): the statuses that apply to every operation (401, 413, 429) and to every operation with an
- * ID path parameter (400) are proven on every operation the document lists, the client errors the
- * audit found undocumented are asserted through {@link OpenApiContract}, and every problem example
- * of the document is reproduced by the running application.
+ * ID path parameter (400) are proven on every API-key operation the document lists, the client
+ * errors the audit found undocumented are asserted through {@link OpenApiContract}, and every
+ * problem example of the machine API is reproduced by the running application. The console
+ * operations (security scheme {@code consoleBearer}, step A.2 of {@code docs/AUTH_PLAN.md}) have
+ * their own every-operation proofs in {@code auth.console}.
  *
  * <p>The body cap is the default (270336 bytes), so the {@code PayloadTooLarge} example is the
  * production detail. The project quota is 40 requests per window and every test seeds its own
@@ -88,7 +91,7 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
   void givenMissingApiKey_whenCallingAnyRoute_then401WithWwwAuthenticateAndCacheControlNoStore()
       throws Exception {
     // Given: every documented operation, without a key
-    List<Operation> operations = OpenApiContract.operations();
+    List<Operation> operations = OpenApiContract.operations(SecurityScheme.API_KEY);
 
     // When / Then: the documented Unauthorized response, with both challenge headers
     for (Operation operation : operations) {
@@ -112,7 +115,7 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
     byte[] oversized = jsonOfLength(BODY_CAP + 1);
 
     // When / Then: the body cap applies to every request, whatever its operation
-    for (Operation operation : OpenApiContract.operations()) {
+    for (Operation operation : OpenApiContract.operations(SecurityScheme.API_KEY)) {
       HttpResponse<String> known =
           send(
               ContractRequests.request(
@@ -138,7 +141,7 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
     }
 
     // When / Then: every operation is refused with the documented RateLimited response
-    for (Operation operation : OpenApiContract.operations()) {
+    for (Operation operation : OpenApiContract.operations(SecurityScheme.API_KEY)) {
       HttpResponse<String> response =
           send(ContractRequests.request(base, operation, UUID.randomUUID(), tenant.rawKey()));
       OpenApiContract.expect(response, 429);
@@ -154,7 +157,9 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
     // Given: every operation with a UUID path parameter, called with a value that is no UUID
     Tenant tenant = seedTenant();
     List<Operation> idRoutes =
-        OpenApiContract.operations().stream().filter(Operation::hasUuidPathParameter).toList();
+        OpenApiContract.operations(SecurityScheme.API_KEY).stream()
+            .filter(Operation::hasUuidPathParameter)
+            .toList();
 
     // When / Then: a 400 problem that names the parameter, documented for each operation
     for (Operation operation : idRoutes) {
@@ -411,7 +416,7 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
     Tenant tenant = seedTenant();
     UUID endpoint = UUID.fromString(createEndpoint(tenant, "https://8.8.8.8/" + UUID.randomUUID()));
     List<Operation> getOperations =
-        OpenApiContract.operations().stream()
+        OpenApiContract.operations(SecurityScheme.API_KEY).stream()
             .filter(operation -> "get".equals(operation.method()))
             .toList();
 
@@ -466,7 +471,7 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
     // Given: every documented path and its documented methods
     Tenant tenant = seedTenant();
     Map<String, Set<String>> methodsByTemplate = new LinkedHashMap<>();
-    OpenApiContract.operations()
+    OpenApiContract.operations(SecurityScheme.API_KEY)
         .forEach(operation ->
             methodsByTemplate
                 .computeIfAbsent(operation.pathTemplate(), template -> new TreeSet<>())
@@ -604,7 +609,7 @@ class ApiStatusContractIntegrationTest extends AbstractHookRelayIntegrationTest 
   }
 
   private static Operation operation(String method, String template) {
-    return OpenApiContract.operations().stream()
+    return OpenApiContract.operations(SecurityScheme.API_KEY).stream()
         .filter(operation -> operation.method().equals(method))
         .filter(operation -> operation.pathTemplate().equals(template))
         .findFirst()

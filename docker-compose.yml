@@ -102,6 +102,13 @@ services:
       DELIVERY_DISPATCHER_ENABLED: ${DELIVERY_DISPATCHER_ENABLED:-false}
       # Local only: the retention job deletes data past its approved ages (application.yml).
       RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
+      # The console API for the dashboard (step A.2 of docs/AUTH_PLAN.md, ADR-029), on locally. It
+      # accepts access tokens of the local Keycloak below (issuer http://localhost:8180/realms/hookrelay)
+      # and fetches their signing keys from it on the compose network, on the first console request;
+      # the backend starts and serves the machine API without Keycloak. Set false to switch it off.
+      HOOKRELAY_CONSOLE_ENABLED: ${HOOKRELAY_CONSOLE_ENABLED:-true}
+      HOOKRELAY_OIDC_ISSUER: http://localhost:8180/realms/hookrelay
+      HOOKRELAY_OIDC_JWKS_URI: http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs
       # The private management listener (health, Prometheus, info) listens on the compose network,
       # where a scraper or probe container can reach backend:9090 (the image sets the same value).
       MANAGEMENT_SERVER_ADDRESS: 0.0.0.0

@@ -6,6 +6,8 @@ import com.hookrelay.common.DatabaseUnavailability;
 import com.hookrelay.common.ProblemResponseWriter;
 import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
+import com.hookrelay.console.ConsoleContext;
+import com.hookrelay.console.ConsoleProperties;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
@@ -42,6 +44,16 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * request ends, also for the 429 and 503 answers of the allowance check, and is removed together
  * with the tenant context.
  *
+ * <p>Console paths (step A.2 of {@code docs/AUTH_PLAN.md}, ADR-029). When {@code
+ * hookrelay.console.enabled} is true, a request whose resolved path is {@value #CONSOLE_ROOT} or
+ * lies under it is not authenticated here: it is passed on without an API-key lookup, rate limiting
+ * or tenant context, and Spring Security's console chain decides. It must first be in canonical
+ * form as sent: its raw request URI may hold no {@code ;} and no {@code %}, and after the context
+ * path it must equal the resolved path, so {@code /v1;x/console/me} or {@code /v1/%63onsole/me} is
+ * answered 400 here. With the console disabled a console path is an ordinary path and needs a key.
+ * Every machine request starts by clearing {@link ConsoleContext}, so a console caller that a
+ * failed cleanup left on the thread is never visible to a machine handler (decision D-A17).
+ *
  * <p>Error and async dispatches are not re-filtered ({@link OncePerRequestFilter} defaults): the
  * container's error dispatch must never be turned into a 401, and the tenant context has already
  * been cleared when it runs.
@@ -50,15 +62,18 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Component
 public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
 
+  /** The root of the console API, authenticated by Spring Security's console chain. */
+  static final String CONSOLE_ROOT = "/v1/console";
+
   private static final String API_KEY_HEADER = "X-Api-Key";
   private static final String NO_STORE = "no-store";
-  private static final String PATH_REJECTED_DETAIL = "Request path is not acceptable";
   private static final String RATE_LIMITED_DETAIL = "Project request limit exceeded";
 
   private final ApiKeyAuthService apiKeyAuthService;
   private final AuthenticationEntryPoint authenticationEntryPoint;
   private final ProjectRateLimiter rateLimiter;
   private final ProblemResponseWriter problemWriter;
+  private final boolean consoleEnabled;
   private final Counter authenticated;
   private final Counter unauthenticated;
   private final Counter rateLimited;
@@ -69,11 +84,13 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
       AuthenticationEntryPoint authenticationEntryPoint,
       ProjectRateLimiter rateLimiter,
       ProblemResponseWriter problemWriter,
+      ConsoleProperties consoleProperties,
       MeterRegistry meterRegistry) {
     this.apiKeyAuthService = apiKeyAuthService;
     this.authenticationEntryPoint = authenticationEntryPoint;
     this.rateLimiter = rateLimiter;
     this.problemWriter = problemWriter;
+    this.consoleEnabled = consoleProperties.enabled();
     authenticated = outcome(meterRegistry, "authenticated");
     unauthenticated = outcome(meterRegistry, "unauthenticated");
     rateLimited = outcome(meterRegistry, "rate_limited");
@@ -85,9 +102,41 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
     switch (AdmissionPath.resolve(request)) {
-      case Rejected rejected -> rejectPath(response, rejected);
+      case Rejected rejected -> rejectPath(response, rejected.reason().name());
+      case Resolved resolved when consoleEnabled && isConsolePath(resolved.path()) ->
+          passConsoleRequest(request, response, filterChain, resolved.path());
       case Resolved _ -> authenticate(request, response, filterChain);
     }
+  }
+
+  private static boolean isConsolePath(String path) {
+    return path.equals(CONSOLE_ROOT) || path.startsWith(CONSOLE_ROOT + "/");
+  }
+
+  /**
+   * Passes a console request on to Spring Security's console chain, without API-key admission, once
+   * its raw request-target is canonical: no {@code ;} or {@code %} anywhere, and the path after the
+   * context path byte-equal to the resolved one. {@code AdmissionPath} has already rejected empty
+   * and dot segments, also encoded ones.
+   */
+  private void passConsoleRequest(
+      HttpServletRequest request,
+      HttpServletResponse response,
+      FilterChain filterChain,
+      String resolvedPath)
+      throws ServletException, IOException {
+    String raw = request.getRequestURI();
+    String contextPath = request.getContextPath();
+    boolean canonical =
+        raw.indexOf(';') < 0
+            && raw.indexOf('%') < 0
+            && raw.startsWith(contextPath)
+            && raw.substring(contextPath.length()).equals(resolvedPath);
+    if (!canonical) {
+      rejectPath(response, "NON_CANONICAL_CONSOLE_PATH");
+      return;
+    }
+    filterChain.doFilter(request, response);
   }
 
   private static Counter outcome(MeterRegistry meterRegistry, String outcome) {
@@ -97,18 +146,17 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
         .register(meterRegistry);
   }
 
-  private void rejectPath(HttpServletResponse response, Rejected rejected) throws IOException {
-    log.debug("Request rejected before authentication: path {}", rejected.reason());
-    problemWriter.write(
-        response,
-        HttpStatus.BAD_REQUEST,
-        PATH_REJECTED_DETAIL,
-        Map.of(HttpHeaders.CACHE_CONTROL, NO_STORE));
+  /** The 400 of a non-canonical request-target; {@code reason} is a fixed code, safe to log. */
+  private void rejectPath(HttpServletResponse response, String reason) throws IOException {
+    log.debug("Request rejected before authentication: path {}", reason);
+    problemWriter.writePathRejected(response);
   }
 
   private void authenticate(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
       throws ServletException, IOException {
+    // A machine handler never sees a console caller, even if a cleanup ever failed (D-A17).
+    ConsoleContext.clear();
     Optional<ProjectIdentity> identity;
     try {
       identity = apiKeyAuthService.authenticate(request.getHeader(API_KEY_HEADER));

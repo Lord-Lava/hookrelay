@@ -2,9 +2,14 @@ package com.hookrelay.api;
 
 import com.hookrelay.auth.ApiKeyAuthenticationEntryPoint;
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.auth.console.ConsoleAuthenticationEntryPoint;
+import com.hookrelay.auth.console.ConsoleAuthenticationRequiredException;
+import com.hookrelay.auth.console.EmailNotVerifiedException;
+import com.hookrelay.auth.user.ConsoleUserInactiveException;
 import com.hookrelay.common.DatabaseUnavailability;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
+import com.hookrelay.common.ProblemTypes;
 import com.hookrelay.common.Problems;
 import com.hookrelay.delivery.application.DeliveryNotFoundException;
 import com.hookrelay.delivery.application.EndpointDisabledException;
@@ -36,6 +41,7 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -68,6 +74,9 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   static final String UNEXPECTED_ERROR_DETAIL = "An unexpected error occurred";
+
+  /** Detail of a header or parameter the HTTP firewall refused while a handler read it. */
+  static final String REQUEST_REJECTED_DETAIL = "Request header or parameter is not acceptable";
 
   /** {@code Retry-After} of the signing 503: the key is configuration, so retry less eagerly. */
   static final int SIGNING_RETRY_AFTER_SECONDS = 5;
@@ -256,6 +265,19 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         .body(Problems.of(status, exception.getMessage()));
   }
 
+  /**
+   * A firewall rejection raised while a handler runs (decision D-A16, ADR-029): {@code
+   * StrictHttpFirewall} checks header names, header values and parameter names lazily, when the
+   * request's handling reads them, so one with a control character fails inside Spring MVC rather
+   * than in Spring Security's filter chain (the URL checks always run there, {@code
+   * PathRejectedRequestHandler}). Answered with a 400 {@code BadRequest} problem, never a 500; the
+   * exception's message, which can echo the rejected value, is neither logged nor sent.
+   */
+  @ExceptionHandler(RequestRejectedException.class)
+  public ResponseEntity<ProblemDetail> handleRequestRejected() {
+    return problem(HttpStatus.BAD_REQUEST, REQUEST_REJECTED_DETAIL);
+  }
+
   /** Same challenge and cache headers as the admission filter's 401 (ADR-016). */
   @ExceptionHandler(AuthenticationRequiredException.class)
   public ResponseEntity<ProblemDetail> handleAuthenticationRequired(
@@ -265,6 +287,47 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         .cacheControl(CacheControl.noStore())
         .contentType(MediaType.APPLICATION_PROBLEM_JSON)
         .body(Problems.of(HttpStatus.UNAUTHORIZED, exception.getMessage()));
+  }
+
+  // ==================== CONSOLE (docs/AUTH_PLAN.md step A.2) ====================
+
+  /**
+   * A valid token whose user is not active (deletion pending or deleted): the console chain's 401,
+   * with {@code error="invalid_token"} because the token can no longer be used.
+   */
+  @ExceptionHandler(ConsoleUserInactiveException.class)
+  public ResponseEntity<ProblemDetail> handleConsoleUserInactive() {
+    return consoleUnauthorized(ConsoleAuthenticationEntryPoint.INVALID_TOKEN_CHALLENGE);
+  }
+
+  /** A console handler reached without the console authentication: fails closed with the 401. */
+  @ExceptionHandler(ConsoleAuthenticationRequiredException.class)
+  public ResponseEntity<ProblemDetail> handleConsoleAuthenticationRequired() {
+    return consoleUnauthorized(ConsoleAuthenticationEntryPoint.CHALLENGE);
+  }
+
+  /** A console route that requires a verified email, for a user whose email is not verified. */
+  @ExceptionHandler(EmailNotVerifiedException.class)
+  public ResponseEntity<ProblemDetail> handleEmailNotVerified() {
+    HttpStatus status = HttpStatus.FORBIDDEN;
+    return ResponseEntity.status(status)
+        .cacheControl(CacheControl.noStore())
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(
+            Problems.of(status, ProblemTypes.EMAIL_NOT_VERIFIED, EmailNotVerifiedException.DETAIL));
+  }
+
+  private static ResponseEntity<ProblemDetail> consoleUnauthorized(String challenge) {
+    HttpStatus status = HttpStatus.UNAUTHORIZED;
+    return ResponseEntity.status(status)
+        .header(HttpHeaders.WWW_AUTHENTICATE, challenge)
+        .cacheControl(CacheControl.noStore())
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(
+            Problems.of(
+                status,
+                ProblemTypes.CONSOLE_AUTHENTICATION_REQUIRED,
+                ConsoleAuthenticationEntryPoint.DETAIL));
   }
 
   // ==================== SERVER ERRORS ====================

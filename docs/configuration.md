@@ -77,10 +77,11 @@ rule rejects a legitimate production configuration, change the rule and its test
 | CFG-07 | `logging.level.root`, `logging.level.org.springframework.jdbc.core` and its child loggers | not `DEBUG` or `TRACE` (SQL parameter logging would print payloads and ciphertexts) |
 | CFG-08 | `spring.datasource.password`, `spring.rabbitmq.password` | set, and not `local_only_change_me`, `guest`, `postgres` or `hookrelay` (any case) |
 | CFG-09 | `hookrelay.local.dev-api-key` | unset or empty |
-| CFG-10 | `hookrelay.fanout.enabled`, `hookrelay.delivery.dispatcher.enabled` | `true` or `false`; `false` is legal (an API-only node) and logged as a warning |
+| CFG-10 | `hookrelay.fanout.enabled`, `hookrelay.delivery.dispatcher.enabled`, `hookrelay.console.enabled` | `true` or `false`; `false` is legal (for the first two: an API-only node, logged as a warning; for the console: no console API, not logged) |
 | CFG-11 | `management.endpoint.health.show-details`, `management.endpoint.health.group.<name>.show-details` | unset, `never` or `when_authorized` |
 | CFG-12 | `hookrelay.http.tomcat.*`, `server.tomcat.max-swallow-size` | `reject`, `false`, `false`; the swallow size set and at least `hookrelay.http.max-request-bytes` |
 | CFG-13 | `logging.structured.format.console` | set (structured ECS logs; an empty value prints plain text) |
+| CFG-14 | `hookrelay.console.oidc.*`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-OIDC, step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md)) | `issuer` an `https://` URI; `jwks-uri` set, `https://`, or `http://` only to a host name without a dot (the internal `keycloak`); `audience` and `authorized-party` not blank; `jwks-cache-ttl` at least `1m`; `jwks-min-refetch-interval` at least `5s` |
 
 A value that still contains an unresolved `${...}` placeholder counts as not set. The guard reads
 values through Spring Boot's relaxed binding, so a key set as a YAML key, an environment variable
@@ -238,6 +239,30 @@ v0.1.1 decision needs a new look.
 | `hookrelay.signing.reencrypt-on-startup` | `SIGNING_REENCRYPT_ON_STARTUP` | `false` | = | per test class | `true` in `deploy/.env.prod` for one deployment after a key rotation, then `false` (runbook step 3; ADR-010) | as beta, on one instance | as paid production | internal | R2.3, R8.4 (Compose pass-through) |
 | `hookrelay.signing.verify-on-startup` | `SIGNING_VERIFY_ON_STARTUP` | `false` | = | per test class | `true` in `deploy/.env.prod` for a one-shot verification after a rotation or restore | = (runbooks) | = (runbooks) | internal | PR #26, R8.4 (Compose pass-through) |
 
+### Console API
+
+The console API (`/v1/console/**`) is the dashboard backend-for-frontend's interface to HookRelay:
+Spring Security's OAuth 2.0 resource server validates Keycloak access tokens there (step A.2 of
+[AUTH_PLAN.md](AUTH_PLAN.md), ADR-029). It is internal: Caddy answers 404 for `/v1/console/*` on the
+public API host. With `hookrelay.console.enabled=false` no console bean exists and console paths
+behave like any unknown path. The binding refuses unknown keys under `hookrelay.console`, and an
+invalid value stops start-up with a message that names the property. Durations use Spring Boot's
+syntax (`500ms`, `30s`, `5m`, `1h`).
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `hookrelay.console.enabled` | `HOOKRELAY_CONSOLE_ENABLED` | `false`; no default under `prod` | `true` (Compose default) | per test class | required, `true` or `false` (CFG-10); `false` until the dashboard is deployed | required (CFG-10) | required (CFG-10) | internal | A.2 |
+| `hookrelay.console.oidc.issuer` | `HOOKRELAY_OIDC_ISSUER` | empty; required when the console is enabled | `http://localhost:8180/realms/hookrelay` (Compose) | the test provider's issuer | `https://<HOOKRELAY_AUTH_HOST>/realms/hookrelay`, set by `deploy/compose.prod.yml` (CFG-14) | = (CFG-14) | = (CFG-14) | internal | A.2 |
+| `hookrelay.console.oidc.jwks-uri` | `HOOKRELAY_OIDC_JWKS_URI` | empty; required when the console is enabled | `http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs` (Compose) | the test provider's `/jwks` | the same internal URI, set by `deploy/compose.prod.yml` (CFG-14; plain HTTP on the internal network, decision D-A18) | `https://` or a dotless internal host (CFG-14) | = | internal | A.2 |
+| `hookrelay.console.oidc.audience` | `HOOKRELAY_OIDC_AUDIENCE` | `hookrelay-api` | = | = | = (CFG-14: not blank) | = | = | internal | A.2 |
+| `hookrelay.console.oidc.authorized-party` | `HOOKRELAY_OIDC_AUTHORIZED_PARTY` | `hookrelay-dashboard` | = | = | = (CFG-14: not blank) | = | = | internal | A.2 |
+| `hookrelay.console.oidc.clock-skew` | `HOOKRELAY_CONSOLE_OIDC_CLOCKSKEW` (relaxed) | `30s`; `0s` to `2m` | = | = | = | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-connect-timeout` | `HOOKRELAY_CONSOLE_OIDC_JWKSCONNECTTIMEOUT` (relaxed) | `2s`; `100ms` to `10s`; also the userinfo tie-break request's | = | = | = | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-read-timeout` | `HOOKRELAY_CONSOLE_OIDC_JWKSREADTIMEOUT` (relaxed) | `2s`; `100ms` to `10s`; also the userinfo tie-break request's | = | = | = | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-cache-ttl` | `HOOKRELAY_CONSOLE_OIDC_JWKSCACHETTL` (relaxed) | `5m` (PROPOSED); `1s` to `1h`, greater than `jwks-min-refetch-interval` | = | `2s` in the outage test | at least `1m` (CFG-14) | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-min-refetch-interval` | `HOOKRELAY_CONSOLE_OIDC_JWKSMINREFETCHINTERVAL` (relaxed) | `30s` (PROPOSED); `500ms` to `5m`; at most two JWKS fetches per interval | = | `1s` in the outage test | at least `5s` (CFG-14) | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-outage-tolerance` | `HOOKRELAY_CONSOLE_OIDC_JWKSOUTAGETOLERANCE` (relaxed) | `1h` (PROPOSED); `1m` to `6h`; always on | = | `1m` in the outage test | = | = | = | internal | A.2 |
+
 ### Tuning: fan-out, outbox and broker
 
 | Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
@@ -331,6 +356,7 @@ placeholders and unpinned images. None is secret: passwords and keys are files.
 | `SIGNING_KEY_VERSION`, `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`, `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED`, `RETENTION_ENABLED`, `HOOKRELAY_ENVIRONMENT`, `DB_POOL_MAX_SIZE` | backend | as in the key tables above; the switches must be `true` or `false` | yes, except `FANOUT_ROLLOUT_REVIEWED` and `FANOUT_ACCEPT_EVENTS_FROM` (needed when fan-out is on) and `DB_POOL_MAX_SIZE` (default 24) |
 | `SIGNING_REENCRYPT_ON_STARTUP`, `SIGNING_VERIFY_ON_STARTUP` | backend | `true` or `false`, `false` outside a master-key rotation ([runbook](runbooks/signing-master-key-rotation.md)); `deploy.sh` refuses other values | no (default `false`) |
 | `HOOKRELAY_INSTANCE_ID` | backend `hookrelay.delivery.dispatcher.instance-id` | stable lease-owner name, default `beta-1` | no |
+| `HOOKRELAY_CONSOLE_ENABLED` | backend `hookrelay.console.enabled` (step A.2); `compose.prod.yml` also derives `HOOKRELAY_OIDC_ISSUER` from `HOOKRELAY_AUTH_HOST` and sets the internal `HOOKRELAY_OIDC_JWKS_URI` | `true` or `false`; `false` until the dashboard is deployed | yes |
 | `HOOKRELAY_AUTH_HOST` | Caddy's sign-in site and ACME certificate; Keycloak's `KC_HOSTNAME` (`https://<host>`, the issuer's origin); the realm's `@HOOKRELAY_AUTH_ORIGIN@` (step A.1) | the sign-in host's public DNS name, `auth.` of the API's domain; distinct from the other two hosts | yes |
 | `HOOKRELAY_DASHBOARD_HOST` | the realm's `@HOOKRELAY_DASHBOARD_ORIGIN@`: the dashboard client's only redirect URI `https://<host>/auth/callback` and post-logout URI `https://<host>/signed-out` | the dashboard's public DNS name, `app.` of the same domain (its Caddy site is step F.3) | yes |
 | `HOOKRELAY_RUNTIME_DIR` | `deploy/keycloak/bin/render-realm.py` writes `keycloak-import/hookrelay-realm.json` there; mounted read-only into Keycloak | absolute, root-owned directory, default `/etc/hookrelay/runtime`; holds no secret | yes |
@@ -353,7 +379,7 @@ store by `deploy/bin/render-secrets.sh`, [secrets.md](secrets.md)):
 | `keycloak-db-password` | PostgreSQL's init script and `deploy/postgres/bin/ensure-keycloak-database.sh` for role `keycloak` (step A.1) | at least 32 letters or digits, different from every other password |
 | `keycloak.conf` | Keycloak (`--config-file`) | the line `db-password=<keycloak-db-password>` (derived by the script; never in the store) |
 | `keycloak-dashboard-client-secret` | `configure-realm.sh` (client `hookrelay-dashboard`); the dashboard BFF from step F.3 | at least 43 base64url characters |
-| `hookrelay.console.keycloak-admin.client-secret` | `configure-realm.sh` (client `hookrelay-backend-admin`); the backend from step A.2 | at least 43 base64url characters |
+| `hookrelay.console.keycloak-admin.client-secret` | `configure-realm.sh` (client `hookrelay-backend-admin`); the backend from step A.7 (offboarding) | at least 43 base64url characters |
 | `keycloak-smtp-password` | `configure-realm.sh` when `KEYCLOAK_SMTP_ENABLED=true` | the SMTP provider's password; optional |
 
 ## Metric names in `application.yml`

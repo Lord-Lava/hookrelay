@@ -97,8 +97,18 @@ and a base unit is appended to gauges that declare one. Every series also carrie
 | Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
 |---|---|---|---|---|---|
 | `hookrelay.events.ingested` | `hookrelay_events_ingested_total` | counter | `outcome` = `created`, `duplicate`, `conflict` | `EventIngestionService.accept`, after the transaction completed (created and duplicate after the commit, conflict after the rollback); a repeat answered by a pre-insert size bound counts once as duplicate or conflict; 400 and 413 answers (the data limit, the pre-insert frozen-body bounds, the exact check after the INSERT) count no outcome and show in `http.server.requests` | ingest rate, idempotency conflicts |
-| `hookrelay.auth.requests` | `hookrelay_auth_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `rate_limited`, `unavailable` | `ApiKeyAuthenticationFilter` (401, 429 and 503 answers; 400 path rejections are not counted) | credential stuffing, quota pressure, database unavailability at admission |
+| `hookrelay.auth.requests` | `hookrelay_auth_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `rate_limited`, `unavailable` | `ApiKeyAuthenticationFilter` (401, 429 and 503 answers; 400 path rejections are not counted; with the console enabled, `/v1/console/**` requests are passed to the console chain uncounted, see `hookrelay.console.requests`) | credential stuffing, quota pressure, database unavailability at admission |
 | `hookrelay.auth.last_used_write_failures` | `hookrelay_auth_last_used_write_failures_total` | counter | none | `ApiKeyAuthService` (remediation step R5.3) | an unwritable `api_keys` table |
+
+### Console authentication
+
+Only with `hookrelay.console.enabled=true` (step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md), ADR-029); no
+tag carries a user, an organization, a subject or a path.
+
+| Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
+|---|---|---|---|---|---|
+| `hookrelay.console.requests` | `hookrelay_console_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `email_unverified` | `ConsoleAuthenticationEntryPoint` (401: missing, rejected or unusable bearer token), `ConsoleUserInterceptor` (401 for a deactivated or deleted user; 403 for an unverified email on a verified-only route; otherwise `authenticated`) | token forgery or replay attempts, a misconfigured BFF, sign-up without email verification |
+| `hookrelay.console.jwks_fetch_failures` | `hookrelay_console_jwks_fetch_failures_total` | counter | none | `ConsoleJwtDecoderFactory`'s JWKS retriever: a failed request for the realm's signing keys (connection, timeout, non-2xx status, more than 64 KiB) | Keycloak unreachable from the backend; the last good key set serves for at most `hookrelay.console.oidc.jwks-outage-tolerance` |
 
 ### Outbox
 

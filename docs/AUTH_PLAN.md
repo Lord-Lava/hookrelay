@@ -110,7 +110,7 @@ Decisions are binding for this plan. "Maintainer" decisions are the maintainer's
 | D-A13 | 2026-12-04 | plan | New error responses introduced by the product plans use typed problem `type` URIs of the form `urn:hookrelay:problem:<slug>` (RFC 9457 allows any URI; a URN needs no domain HookRelay does not yet own). Existing responses keep `type: about:blank` unchanged (no contract change). |
 | D-A14 | 2026-12-04 | plan | Separate public host names for the API, the dashboard and Keycloak (`api.`, `app.`, `auth.` of one domain) with Caddy routing per site. Fallback if the maintainer keeps only the Azure DNS label: Q-A02. |
 | D-A15 | 2026-12-04 | plan (**APPROVED 2026-12-05**, Q-A13) | The BFF's Keycloak client `hookrelay-dashboard` authenticates at the token endpoint with **`client_secret_basic`** (HTTP Basic with the client secret), together with PKCE S256, `state` and `nonce` on every authorization request. PKCE is enforced on the Keycloak side by the client attribute `pkce.code.challenge.method: S256` plus a custom client profile `hookrelay-dashboard-profile` containing only the `pkce-enforcer` executor (S256), `reject-implicit-grant` and `reject-ropc-grant`; Keycloak's built-in `oauth-2-1-for-confidential-client` profile is **not** applied, because its `secure-client-authenticator` executor allows only `client-jwt`/`client-x509` and its `holder-of-key-enforcer` requires mTLS-bound tokens, which would break the code exchange and every refresh. Why not `private_key_jwt` (the alternative; openid-client 6 supports it as `PrivateKeyJwt`): it needs a key pair, its rotation and registration (JWKS URL or certificate) in Keycloak, and Keycloak's audience check on the client assertion (issuer URL or token-endpoint URL) has not been verified for this deployment's split between the public issuer `https://<auth host>/realms/hookrelay` and the internal token endpoint `http://keycloak:8080/...` under `hostname-backchannel-dynamic`. The client secret is a Compose file secret, rotated with overlap (A.1 runbook). Applies identically in `docs/FRONTEND_PLAN.md` F.2. See D-A18 for the accepted internal-transport risk. |
-| D-A16 | 2026-12-04 | plan (**PROPOSED**, Q-A14) | Spring Security's default `StrictHttpFirewall` stays in force for every request (both chains). Consequence, a deliberate machine-API contract change recorded in ADR-029 and in `docs/openapi.yaml` `info.description`: a path that the admission filters let through but the firewall rejects — a `;` path parameter (for example `/v1;x/events`) or an encoded percent sign (`%25`) — is answered 400 with the existing "Request path is not acceptable" problem (a `RequestRejectedHandler` bean writes it), where it was resolved and accepted before; forms `AdmissionPath` already rejects (encoded slashes and backslashes, control characters, dot and empty segments) are unchanged. Console reachability from the public host is additionally closed by a raw-URI canonical check in the backend and a Caddy regular-expression matcher (A.2 D/H.1); a dedicated internal console connector is the recorded alternative (Q-A14). |
+| D-A16 | 2026-12-04 | plan (**APPROVED 2026-12-05**, Q-A14) | Spring Security's default `StrictHttpFirewall` stays in force for every request (both chains). Consequence, a deliberate machine-API contract change recorded in ADR-029 and in `docs/openapi.yaml` `info.description`: a path that the admission filters let through but the firewall rejects — a `;` path parameter (for example `/v1;x/events`) or an encoded percent sign (`%25`) — is answered 400 with the existing "Request path is not acceptable" problem (a `RequestRejectedHandler` bean writes it), where it was resolved and accepted before; forms `AdmissionPath` already rejects (encoded slashes and backslashes, control characters, dot and empty segments) are unchanged. Console reachability from the public host is additionally closed by a raw-URI canonical check in the backend and a Caddy regular-expression matcher (A.2 D/H.1); a dedicated internal console connector is the recorded alternative (Q-A14). |
 | D-A17 | 2026-12-04 | plan | Request-scoped thread-locals of the console (`ConsoleContext`, `TenantContext` on console paths, MDC `userId`) are cleared in a servlet filter's `finally` that wraps the whole request, never only in `HandlerInterceptor.afterCompletion` (which Spring MVC skips for an interceptor whose `preHandle` threw). Interceptors finish all their checks before they set any context. |
 | D-A18 | 2026-12-04 | maintainer, accepted 2026-12-04 | Public traffic is TLS-terminated at Caddy. For the single-host beta only, the BFF → Keycloak token endpoint, BFF → backend console API and backend → Keycloak admin/token endpoints use plain HTTP on internal Docker bridge networks. Root or `docker`-group users on the beta host, or a compromised container on the same bridge, can observe client secrets, authorization codes, access and refresh tokens, and Keycloak admin-client credentials. The compensating controls are a single-tenant host, internal networks with fixed subnets, nftables egress and host-input policy, no published internal ports and short token lifetimes; they do not provide transport confidentiality against these observers. Require TLS (or mTLS) on these hops before paid production, before adding a second host or backend instance, or after any host compromise. |
 
@@ -1117,6 +1117,52 @@ PR evidence: red run of the first test; the lockfile and verification-metadata d
 - Alternatives rejected: a relaxed firewall matching `AdmissionPath` (keeps today's `;` behaviour but leaves the console reachable through `;` forms if the other controls regress; Q-A14); a dedicated internal console connector on its own port (strongest reachability control, but changes the nft rules and the BFF's backend URL in all three plans; recorded as the alternative in Q-A14); `withJwkSetUri(...)` with a Spring `Cache` (no refetch rate limit or outage tolerance); clearing contexts in `afterCompletion` (skipped when `preHandle` throws).
 - Completion gate: **PASS** when criteria 1 to 14 hold and the independent review approved H.1, H.2 and the filter order; **FAIL** if any existing assertion about a machine operation was weakened or removed outside the D-A16 case, or if the independent review is missing (HIGH step).
 
+#### O. Implementation record (2026-12-05)
+Facts verified while implementing A.2 against the resolved Spring Security 7.1.2, nimbus-jose-jwt
+10.9.1 and Spring Boot 4.1.2 sources and the pinned Caddy 2.11.9 image, and where the implementation
+differs from D to J above. The code and ADR-029's implementation notes are authoritative for the
+details.
+- Rule numbers: *CFG-AUTH-OIDC* is **CFG-14**; `hookrelay.console.enabled` joins CFG-10. Q-A14 / D-A16
+  approved 2026-12-05.
+- D-A16 forms: besides `;` and `%25`, the 7.1.2 firewall also refuses an encoded period (`%2e`), an
+  encoded semicolon (`%3b`) and a decoded U+2028 or U+2029 that `AdmissionPath` admits, and a
+  method outside `DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT` (for example `PROPFIND`); each is a 400 with the existing problem body
+  (`HttpSecurityIntegrationTest`, `OpenApiContractHarnessTest`; documented in `docs/openapi.yaml`).
+  `givenPathParameterInPrefix_whenOversizedBodyWithKey_thenReturns413` was run and is unchanged.
+  The firewall's lazy header checks inside the console chain reach `PathRejectedRequestHandler`
+  (400 path problem with `no-store`); on a machine route the rejection surfaces in Spring MVC and is
+  mapped by `ApiExceptionHandler` to 400 "Request header or parameter is not acceptable" without a
+  cache header (the documented machine 400).
+- H.1: the default chain is a `DefaultSecurityFilterChain` with no filter at all rather than an
+  `HttpSecurity` chain with every feature disabled: the same behaviour with no header writer,
+  session, exception-translation or anonymous filter left on machine requests. Spring Security
+  7.1.2's default headers include `X-XSS-Protection: 0`; the console chain disables it so console
+  answers carry exactly the three headers of criterion 14. `BearerTokenAuthenticationFilter` rethrows
+  `AuthenticationServiceException` (a JWKS outage would be a 500) unless its failure handler is told
+  otherwise; an object post-processor does so. `UserDetailsServiceAutoConfiguration` backs off.
+- H.2: `MappedJwtClaimSetConverter` fills a missing `iat` with `exp` minus one second, so a Nimbus
+  claims-set verifier refuses a raw token without `iat`; `JwtTimestampValidator` needs
+  `setAllowEmptyExpiryClaim(false)`. `JWKSourceBuilder` takes milliseconds, `rateLimited` allows two
+  fetches per interval and `build()` refuses a TTL that is not above the interval.
+  `DefaultResourceRetriever` also reads `file:` URLs, so the binding accepts only `http(s)`.
+- H.3: `AuthoritativeUserClaimsLookup.lookup` takes the access token as a second argument (the OIDC
+  userinfo request needs it); the userinfo endpoint is the JWKS URI's `userinfo` sibling.
+- Configuration: issuer and JWKS URI bind as text, validated as URIs (Boot leaves an empty `URI`
+  value unbound, which `ignoreUnknownFields = false` turns into a start-up failure).
+- OpenAPI: `ConsoleForbidden` and `EmailNotVerified` are added by A.3 with the first operation that
+  answers them, because `OpenApiContractTest` requires every component to be referenced and proven.
+  The console 401 and 500 components carry the typed URN and `about:blank` respectively.
+- J: `givenRateLimitedConsoleRequest_whenNextRequestOnSameThread_thenConsoleContextEmpty` is not
+  added as `@Disabled` (the build fails on skipped tests); A.8 adds it. A fourth leak case
+  (inactive user) is enabled instead. The oversized `Authorization` header is answered by Tomcat
+  (400 or 431) before any token check.
+- G: the backend does not mount `hookrelay.console.keycloak-admin.client-secret` yet (A.7 reads it;
+  the binding would refuse the unknown key). `deploy.sh` requires `HOOKRELAY_CONSOLE_ENABLED`;
+  `docker-compose.yml` enables the console locally against the local Keycloak.
+- Caddy 2.11.9 matches `path_regexp` on the unescaped, cleaned path (checked with the pinned image:
+  `/v1;x/console/me`, `/v1/console;x/me`, `/v1/%63onsole/me`, `/v1%3Bx/console/me`,
+  `/v1/./console/me`, doubled slashes all 404), so the expression of D needs no encoded variant.
+
 ---
 
 ### Step A.3 — Organizations, memberships, roles and permissions; last-owner invariant; organization audit log; organization and member console API
@@ -2121,7 +2167,7 @@ Each question has a recommendation; the maintainer answers in the PR of the step
 | Q-A11 | Terms of service and privacy notice shown at Keycloak sign-up. | Required before public sign-up; legal text is the maintainer's; Keycloak supports a terms-and-conditions required action. | before beta |
 | Q-A12 | Who watches Keycloak security advisories and how fast patches ship. | Dependabot `docker` ecosystem on `/deploy/keycloak`, release-notes review on every bump, patch HIGH/CRITICAL advisories within 7 days. | A.1 |
 | Q-A13 | Approve the BFF client-authentication method (D-A15): `client_secret_basic` with PKCE S256, `state` and `nonce`, Keycloak's OAuth 2.1 confidential-client profile not applied. | **APPROVED 2026-12-05** for the beta: `client_secret_basic` + PKCE S256 under the custom profile `hookrelay-dashboard-profile`, no OAuth 2.1 profile (implemented in A.1). Alternative: `private_key_jwt` (openid-client 6 `PrivateKeyJwt`; removes the shared secret) once a key-rotation procedure exists and Keycloak's client-assertion audience check has been verified against the public-issuer / internal-token-endpoint split (A.9 can test it). Same answer applies to `docs/FRONTEND_PLAN.md` F.2. | A.1, F.2 |
-| Q-A14 | Approve D-A16 (PROPOSED): keep `StrictHttpFirewall`, so non-canonical machine paths such as `/v1;x/events` change from accepted to 400 (pre-release contract change), and close console reachability with the Caddy regular expression plus the backend's raw-URI canonical check. | Approve. Alternative: serve `/v1/console/**` only on a dedicated internal connector (for example port 8081) that Caddy never proxies to; strongest by construction, but it changes the nft rules, the BFF's backend URL and the compose checks of all three plans, so it is a follow-up decision rather than part of A.2. | A.2 |
+| Q-A14 | Approve D-A16 (PROPOSED): keep `StrictHttpFirewall`, so non-canonical machine paths such as `/v1;x/events` change from accepted to 400 (pre-release contract change), and close console reachability with the Caddy regular expression plus the backend's raw-URI canonical check. | Approve. Alternative: serve `/v1/console/**` only on a dedicated internal connector (for example port 8081) that Caddy never proxies to; strongest by construction, but it changes the nft rules, the BFF's backend URL and the compose checks of all three plans, so it is a follow-up decision rather than part of A.2. **APPROVED 2026-12-05**: `StrictHttpFirewall` kept at its defaults (implemented in A.2; ADR-029, `docs/openapi.yaml`). | A.2 |
 | Q-A15 | D-A18, beta-only cleartext credential-bearing internal hops. | DECIDED: maintainer accepted 2026-12-04 under the documented controls and mandatory TLS/mTLS revisit triggers. | A.1, A.2, A.7, F.2 |
 | Q-A16 | Approve ownerless deactivated-organization reactivation policy (A.7 H.3, PROPOSED). | Refuse reactivation until an ACTIVE owner exists; an alternative is assigning an owner in the reactivation transaction. | A.7 |
 

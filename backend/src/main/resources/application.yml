@@ -227,6 +227,38 @@ hookrelay:
     # row gets at most one new version per window. Revocation is still checked on every request.
     # 1 to 3600; another value fails startup. Set 1 to approximate the old per-request write.
     last-used-sampling-seconds: 60
+  console:
+    # Console API for the dashboard's backend-for-frontend (step A.2 of docs/AUTH_PLAN.md, ADR-029;
+    # ConsoleProperties, the values are its defaults). /v1/console/** accepts only Keycloak access
+    # tokens (RS256, issuer, audience, authorized party, typ Bearer, lifetime) and never X-Api-Key;
+    # every other path keeps API-key admission. When false (the default) no console bean exists and
+    # a console path is an ordinary path that needs an API key. Production must set it explicitly
+    # (CFG-10) and the issuer and JWKS rules of CFG-14 apply. An invalid value or an unknown key under
+    # hookrelay.console fails startup.
+    enabled: ${HOOKRELAY_CONSOLE_ENABLED:false}
+    oidc:
+      # The exact iss of accepted tokens, https://<auth host>/realms/hookrelay in production.
+      issuer: ${HOOKRELAY_OIDC_ISSUER:}
+      # Where the realm's keys are fetched, on the internal network:
+      # http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs. Its sibling .../userinfo
+      # is asked only to break a rare same-second (equal iat) email claim conflict.
+      jwks-uri: ${HOOKRELAY_OIDC_JWKS_URI:}
+      # aud must contain this value; azp must equal authorized-party.
+      audience: ${HOOKRELAY_OIDC_AUDIENCE:hookrelay-api}
+      authorized-party: ${HOOKRELAY_OIDC_AUTHORIZED_PARTY:hookrelay-dashboard}
+      # Tolerance of the exp and nbf checks, 0 to 120 s.
+      clock-skew: 30s
+      # Connect and read timeouts of a JWKS or userinfo request, 100 ms to 10 s each.
+      jwks-connect-timeout: 2s
+      jwks-read-timeout: 2s
+      # Fetched keys are reused for this long (1 s to 1 h; production at least 1 min) and must
+      # outlive the refetch interval below, which allows at most two JWKS fetches per interval
+      # (500 ms to 5 min; production at least 5 s): an unknown-kid flood costs two fetches per 30 s.
+      jwks-cache-ttl: 5m
+      jwks-min-refetch-interval: 30s
+      # The last good key set keeps validating tokens for this long while the JWKS endpoint fails
+      # (1 min to 6 h). Beyond it, and for a key it never held, a console request fails closed (401).
+      jwks-outage-tolerance: 1h
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}

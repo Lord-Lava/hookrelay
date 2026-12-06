@@ -45,6 +45,10 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-amqp")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
+    // Console API authentication (step A.2 of docs/AUTH_PLAN.md, ADR-029): Keycloak access tokens on
+    // /v1/console/** only. BOM-managed (Spring Security 7.1.2, nimbus-jose-jwt); admission record in
+    // docs/dependency-review.md. Every other path keeps the X-Api-Key admission filter of ADR-016.
+    implementation("org.springframework.boot:spring-boot-starter-security-oauth2-resource-server")
     implementation("io.micrometer:micrometer-registry-prometheus")
 
     runtimeOnly("org.flywaydb:flyway-database-postgresql")

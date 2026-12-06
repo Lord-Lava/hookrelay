@@ -248,7 +248,12 @@ encoded separators and control characters).
   refuses itself, and `expectExample` compares a problem body with a component's example.
   `ContractRequests` builds a valid request for any documented operation, so a status that applies
   to every operation is proven on every operation (`ApiStatusContractIntegrationTest`,
-  `PoolExhaustionHttpIntegrationTest`, `UnexpectedFaultHttpIntegrationTest`).
+  `PoolExhaustionHttpIntegrationTest`, `UnexpectedFaultHttpIntegrationTest`). These iterate the
+  operations of one security scheme (`OpenApiContract.operations(SecurityScheme.API_KEY)`); the
+  console operations (`consoleBearer`, step A.2 of `docs/AUTH_PLAN.md`) have their own
+  every-operation proofs with a valid token from `testsupport.oidc.TestOidcProvider`, a loopback
+  identity provider that serves a JWKS and userinfo and mints Keycloak-shaped and deliberately
+  broken tokens (`ConsoleAuthenticationHttpIntegrationTest`, `ConsoleFailureHttpIntegrationTest`).
   A `HEAD` request is checked against the GET operation of its path (same status and headers, no
   body). Under a servlet context path, pass the context path explicitly; it is stripped once and
   the remainder must match a template in full. A JSON body must have the documented top-level

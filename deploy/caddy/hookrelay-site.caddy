@@ -30,6 +30,16 @@ header {
 @actuator path /actuator /actuator/*
 respond @actuator 404
 
+# The console API (/v1/console/*, step A.2 of docs/AUTH_PLAN.md, ADR-029) is for the dashboard's
+# backend-for-frontend on the internal network only; the public API host never serves it. path_regexp,
+# not path: Caddy 2.11.9 matches path_regexp against the unescaped, cleaned request path, so the
+# expression also covers path parameters (/v1;x/console/me, /v1/console;x/me), percent-encoded
+# letters (/v1/%63onsole/me), dot segments and doubled slashes, which a plain path matcher compared
+# with the path as sent would let through (each form checked against the pinned image). The
+# backend answers 400 to the non-canonical forms as well, should this block ever be bypassed.
+@console path_regexp console ^/v1(;[^/]*)?/console(;[^/]*)?(/|$)
+respond @console 404
+
 reverse_proxy backend:8080 {
 	import edge-proxy-headers
 
