@@ -148,7 +148,7 @@ a `package-info.java`; the customer-visible dead-letter list and replay live in 
 flowchart TB
     filters["common + auth: filters<br/>RequestIdFilter, ApiKeyAuthenticationFilter,<br/>RequestBodySizeLimitFilter"]:::component
     authsvc["auth<br/>AdmissionPath, ApiKeyAuthService, ProjectRateLimiter,<br/>ApiKeyAuthenticationEntryPoint, TenantContext"]:::component
-    errors["common<br/>ApiExceptionHandler, ProblemResponseWriter,<br/>FanoutBodyCodec, LogContext, HookRelayMeters"]:::component
+    errors["api + common<br/>ApiExceptionHandler (api), ProblemResponseWriter,<br/>FanoutBodyCodec, LogContext, HookRelayMeters"]:::component
     eventpkg["event<br/>EventController, EventIngestionService,<br/>EventQueryService"]:::component
     endpointpkg["endpoint<br/>EndpointController, EndpointSubscriptionController,<br/>EndpointService, EndpointSubscriptionService,<br/>SigningSecretReencryptionService and runners"]:::component
     deliveryapi["delivery.api + delivery.application<br/>DeliveryController, DeliveryReplayController,<br/>DeliveryQueryService, DeliveryReplayService,<br/>ReplayAdmissionLimiter"]:::component
@@ -212,13 +212,13 @@ Decisions: [ADR-001](../architecture.md#adr-001-start-as-a-modular-monolith),
 
 Each arrow is a compile-time `import` between top-level packages, read from the source on this
 branch (`grep '^import com.hookrelay'`). `security` imports no other HookRelay package, and the
-feature packages depend on `common`, not on each other, except where shown. The red dashed arrow is
-a known deviation: `common.ApiExceptionHandler` imports exceptions of `auth`, `delivery`,
-`endpoint`, `event` and `security`, which AGENTS.md section 6 forbids (`common` must not depend on
-feature packages) and which makes `auth` and `common` depend on each other. No other class of
-`common` imports a feature package; moving the handler out of `common` removes the deviation.
-Ruling X-09 records it: step X-09 of the identity phase moves the handler to the feature-neutral
-package `com.hookrelay.api` and adds a build rule that rejects feature-package imports in `common`.
+feature packages depend on `common`, not on each other, except where shown. `common` imports no
+feature package: step X-09 (ruling X-09) moved `ApiExceptionHandler` from `common` to the
+feature-neutral package `com.hookrelay.api`, which maps the feature packages' exceptions to the
+HTTP error contract, and the build's import-hygiene check now rejects any feature-package import in
+`common`. Packages that the identity phase adds (`console`, the console part of `auth`,
+`organization`, `project`) are not drawn yet; step A.9 of [AUTH_PLAN.md](../AUTH_PLAN.md) updates
+this view.
 
 ```mermaid
 flowchart TB
@@ -252,10 +252,11 @@ flowchart TB
     event --> common
     outbox --> common
     auth --> common
-    common -.->|"ApiExceptionHandler only"| auth
-
-    linkStyle 20 stroke:#c0392b,stroke-width:2px
+    api["api"]
+    api --> auth
+    api --> delivery
+    api --> endpoint
+    api --> event
+    api --> security
+    api --> common
 ```
-
-`common` also reaches `delivery`, `endpoint`, `event` and `security` through the same class; only
-the edge that closes the cycle is drawn to keep the picture readable.

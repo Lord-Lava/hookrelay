@@ -250,7 +250,7 @@ never sent.
 | 503 | database unavailable: pool timeout, unreachable, transient failure, lock timeout (`Retry-After: 2`); signing key not configured (`Retry-After: 5`) | `Retry-After`, `Cache-Control: no-store` |
 | 500 | anything else, detail `An unexpected error occurred` | |
 
-Sources: [`ApiExceptionHandler`](../../backend/src/main/java/com/hookrelay/common/ApiExceptionHandler.java),
+Sources: [`ApiExceptionHandler`](../../backend/src/main/java/com/hookrelay/api/ApiExceptionHandler.java),
 [`Problems`](../../backend/src/main/java/com/hookrelay/common/Problems.java),
 [`ProblemResponseWriter`](../../backend/src/main/java/com/hookrelay/common/ProblemResponseWriter.java),
 [`DatabaseUnavailability`](../../backend/src/main/java/com/hookrelay/common/DatabaseUnavailability.java),
