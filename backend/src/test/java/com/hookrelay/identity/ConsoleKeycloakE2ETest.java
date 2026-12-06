@@ -11,9 +11,14 @@ import static com.hookrelay.testsupport.keycloak.KeycloakHttp.randomBytes;
 import static com.hookrelay.testsupport.keycloak.KeycloakHttp.strings;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.auth.console.ConsolePrincipal;
+import com.hookrelay.auth.console.OidcUserInfoClaimsLookup;
+import com.hookrelay.auth.keycloak.KeycloakAdminClaimsLookup;
 import com.hookrelay.auth.keycloak.KeycloakAdminClient;
 import com.hookrelay.auth.keycloak.KeycloakUser;
 import com.hookrelay.auth.user.AccountDeletionNotConfirmedException;
+import com.hookrelay.auth.user.AuthoritativeClaims;
+import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.testsupport.Tags;
 import com.hookrelay.testsupport.concurrency.Races;
 import com.hookrelay.testsupport.console.ConsoleHttp;
@@ -28,6 +33,7 @@ import com.hookrelay.testsupport.time.Poll;
 import java.io.IOException;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,6 +59,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.DockerClientFactory;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * The Phase A chain end to end with a real Keycloak ({@code docs/AUTH_PLAN.md} step A.9, H and J):
@@ -135,6 +142,8 @@ class ConsoleKeycloakE2ETest extends AbstractHookRelayIntegrationTest {
   @LocalServerPort private int port;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private KeycloakAdminClient keycloakAdminClient;
+  @Autowired private ConsoleProperties properties;
+  @Autowired private ObjectMapper mapper;
   private ConsoleHttp console;
 
   @BeforeEach
@@ -303,6 +312,43 @@ class ConsoleKeycloakE2ETest extends AbstractHookRelayIntegrationTest {
     assertThat(claims(session.refreshToken()).path("typ").asString()).isEqualTo("Refresh");
     assertThat(console.get(ME, session.idToken()).statusCode()).isEqualTo(401);
     assertThat(console.get(ME, session.refreshToken()).statusCode()).isEqualTo(401);
+  }
+
+  @Test
+  void givenEmailChangedAfterTokenIssued_whenLiveClaimsLookedUp_thenBothLookupsReturnNewAddress()
+      throws Exception {
+    // Given: a token issued for the old address, then the address changed in Keycloak
+    TestUser user = admin.createVerifiedUser();
+    Session session = signIn(user);
+    String changed = "changed-" + user.email();
+    HttpResponse<String> updated =
+        admin.send(
+            "PUT",
+            KeycloakAdmin.REALM + "/users/" + user.id(),
+            Map.of("email", changed, "emailVerified", true));
+    assertThat(updated.statusCode()).as(updated.body()).isEqualTo(204);
+    JsonNode access = claims(session.accessToken());
+    ConsolePrincipal principal =
+        new ConsolePrincipal(
+            user.id(),
+            Instant.ofEpochSecond(access.path("iat").asLong()),
+            access.path("email").asString(),
+            true,
+            access.path("name").asString());
+
+    // When: the two live lookups that settle a same-second claim conflict (A.2 H.3, A.7): the
+    // OIDC userinfo endpoint with the request's own token (the local stack, which has no admin
+    // client) and the Admin REST API (production, CFG-16)
+    Optional<AuthoritativeClaims> userinfo =
+        new OidcUserInfoClaimsLookup(properties, mapper).lookup(principal, session.accessToken());
+    Optional<AuthoritativeClaims> adminApi =
+        new KeycloakAdminClaimsLookup(keycloakAdminClient).lookup(principal, session.accessToken());
+
+    // Then: the token still carries the old address; both lookups answer from Keycloak's current
+    // state (the userinfo endpoint on the backchannel host accepts the public issuer's token)
+    assertThat(access.path("email").asString()).isEqualTo(user.email());
+    assertThat(userinfo).contains(new AuthoritativeClaims(changed, true, "End ToEnd"));
+    assertThat(adminApi).contains(new AuthoritativeClaims(changed, true, "End ToEnd"));
   }
 
   // ==================== LOGOUT ====================
