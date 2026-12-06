@@ -346,15 +346,21 @@ CI does, from `backend/`:
 `python3 scripts/check-test-shards.py` (the `checks` job runs it on every change) is the
 completeness guard. It fails when the file is malformed, a floor is missing, a class is assigned
 twice, assigned to shard 3, not an existing non-abstract `*Test` class (for example after a
-rename), or declares a `@Nested` class (Gradle's class filter must name exactly one class), and
-when a source file declares JUnit test methods without being named `*Test` or `*Benchmark` (the
-shards and the guard find test classes by that suffix, so such a class would be in no shard). It
-then confirms that each of the test classes is in exactly one shard. The `build` job checks the
+rename), declares a `@Nested` class (Gradle's class filter must name exactly one class) or carries
+a class-level e2e or bench tag (no shard would run it). It also fails when a source file declares
+JUnit test methods without being named `*Test`, or `*Benchmark` with a class-level
+`@Tag(Tags.BENCH)`: Gradle hands every compiled test class to JUnit, which runs any class with
+tests whatever its name, so an untagged benchmark would run in shard 3, while the guard finds test
+classes by the `*Test` suffix. It then confirms that each test class without a class-level e2e or
+bench tag is in exactly one shard. A class-level tag is one on the class or on a superclass in the
+test sources (JUnit inherits `@Tag`); such e2e-tagged classes are e2e-only and run only in
+`e2eTest`. The `build` job checks the
 actual results afterwards (`check-test-shards.py verify-results` over the JUnit summaries each
 shard job passes on): no skipped or failed test, every shard at least at its floor, the shards
 together at least at the total floor, every listed class run in its own shard, every other class
-run in shard 3 (or, for a class whose tests are all e2e-tagged, in `e2eTest`), and no class run in
-two shards.
+run in shard 3, every e2e-only class run in `e2eTest`, and no class run in two shards. A class
+with only some e2e-tagged methods, such as `TlsReceiverTest`, must run in its shard even though
+`e2eTest` also reports it.
 
 ## CI gates
 

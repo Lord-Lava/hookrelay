@@ -11,10 +11,16 @@ plan (the default): reads the file and the test sources and fails unless
   - every assigned class is a non-abstract top-level *Test class under backend/src/test/java,
     assigned once, without a @Nested class (Gradle's class filter must name exactly one class);
   - every source file that declares a JUnit test method (@Test, @ParameterizedTest, @RepeatedTest,
-    @TestFactory, @TestTemplate) is named *Test or *Benchmark, because the shards and this check
-    find the test classes by that suffix (abstract *Test classes are bases, not test classes);
-  - every test class lands in exactly one shard.
-  It prints the classes per shard.
+    @TestFactory, @TestTemplate) is named *Test, or *Benchmark with a class-level bench tag:
+    Gradle hands every test class file to JUnit, which runs any class with tests whatever its name
+    (an untagged *Benchmark would run in shard N), while this check finds the test classes by the
+    *Test suffix (abstract *Test classes are bases, not test classes);
+  - no assigned class carries a class-level e2e or bench tag (no shard would run it);
+  - every test class without a class-level e2e or bench tag lands in exactly one shard.
+  Class-level tags are @Tag(Tags.E2E), @Tag(Tags.BENCH), @Tag("e2e") or @Tag("bench") on the
+  class or on a superclass under backend/src/test/java (JUnit inherits @Tag). A class with only
+  some e2e-tagged methods, such as TlsReceiverTest, is not e2e-only: its other tests run in its
+  shard. It prints the classes per shard and the e2e-only classes.
 
 summarize --task TASK DIR: prints one line of JSON for the JUnit XML files of DIR (the task's
   test-results directory): the task, its test, skipped and failed totals and the top-level classes
@@ -23,8 +29,9 @@ summarize --task TASK DIR: prints one line of JSON for the JUnit XML files of DI
 verify-results SUMMARY...: reads the summaries of testShard1 to testShardN and of e2eTest (files
   with one JSON line each) and fails unless every shard ran without skipped or failed tests and at
   least its floor, the shards together ran at least the total floor, every class ran only in its
-  own shard, every assigned class ran in its shard, and every other test class ran in shard N or,
-  for a class with e2e-tagged tests only, in e2eTest.
+  own shard, every assigned class ran in its shard, every other test class ran in shard N, and
+  every e2e-only class (class-level e2e tag) ran in e2eTest. A class's presence in e2eTest never
+  excuses its absence from its shard.
 
 Exit status 1 on any problem, 2 on a usage error.
 """
@@ -44,6 +51,7 @@ CLASS_NAME = re.compile(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9
 TEST_ANNOTATION = re.compile(
     r'^\s*@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b', re.MULTILINE)
 NESTED_ANNOTATION = re.compile(r'^\s*@Nested\b', re.MULTILINE)
+TAG_ANNOTATION = re.compile(r'@Tag\(\s*(?:Tags\.(E2E|BENCH)|"(e2e|bench)")\s*\)')
 
 
 class PlanError(Exception):
@@ -101,14 +109,46 @@ def test_classes(sources):
                   if name.endswith('Test') and not is_abstract(name, text))
 
 
+def _declaration(name, text):
+    simple = name.rsplit('.', 1)[1]
+    return re.search(
+        rf'^[ \t]*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*'
+        rf'class\s+{simple}\b(?P<tail>[^{{]*)', text, re.MULTILINE)
+
+
+def class_tags(name, sources, seen=()):
+    """The class-level e2e/bench tags of a top-level class, its source superclasses' included.
+
+    The annotations are read between the class declaration and the end of the code before it (the
+    last ';' or '*/'). A superclass is followed when exactly one top-level class of the test
+    sources has its simple name. A tag this misses makes the class look untagged, so the results
+    check expects it in a shard and fails: the reading fails closed.
+    """
+    text = sources.get(name)
+    declaration = _declaration(name, text) if text else None
+    if declaration is None:
+        return set()
+    head = text[:declaration.start()]
+    head = head[max(head.rfind(';'), head.rfind('*/')) + 1:]
+    tags = {(constant or literal).lower() for constant, literal in TAG_ANNOTATION.findall(head)}
+    extends = re.search(r'\bextends\s+([A-Za-z_][\w.]*)', declaration.group('tail'))
+    if extends:
+        simple = extends.group(1).rsplit('.', 1)[-1]
+        parents = [other for other in sources if other.rsplit('.', 1)[1] == simple]
+        if len(parents) == 1 and parents[0] not in seen:
+            tags |= class_tags(parents[0], sources, (*seen, name))
+    return tags
+
+
 def check_plan(root):
-    """Returns (problems, shards), shards mapping each shard to its sorted classes."""
+    """Returns (problems, shards, e2e_only): shards maps each shard to its sorted classes, e2e_only
+    lists the classes with a class-level e2e tag, which only e2eTest runs."""
     try:
         count, floors, assignments = parse_plan((root / PLAN_FILE).read_text(encoding='utf-8'))
     except PlanError as error:
-        return str(error).splitlines(), {}
+        return str(error).splitlines(), {}, []
     except OSError as error:
-        return [f'{PLAN_FILE}: {error.strerror}'], {}
+        return [f'{PLAN_FILE}: {error.strerror}'], {}, []
     problems = []
     if count < 2:
         problems.append(f'{PLAN_FILE}: "shards {count}": at least 2 shards')
@@ -121,10 +161,17 @@ def check_plan(root):
     sources = test_sources(root)
     classes = test_classes(sources)
     known = set(classes)
+    tags = {name: class_tags(name, sources) for name in sources}
     for name, text in sorted(sources.items()):
-        if TEST_ANNOTATION.search(text) and not name.endswith(('Test', 'Benchmark')):
+        if not TEST_ANNOTATION.search(text) or name.endswith('Test'):
+            continue
+        if not name.endswith('Benchmark'):
             problems.append(f'{TEST_SOURCES}: {name} declares tests but is not named *Test or '
                             '*Benchmark; the shards find test classes by that suffix')
+        elif 'bench' not in tags[name] and not is_abstract(name, text):
+            problems.append(f'{TEST_SOURCES}: {name} declares tests without a class-level bench tag; '
+                            f'Gradle would run it in shard {count}, which this check cannot plan')
+    tagged = {name for name in classes if tags[name] & {'e2e', 'bench'}}
 
     planned = {shard: [] for shard in range(1, count + 1)}
     assigned_at = {}
@@ -137,6 +184,9 @@ def check_plan(root):
             problems.append(f'{where}: "{name}" is not a fully qualified class name (no patterns)')
         elif name not in known:
             problems.append(f'{where}: {name} is not a test class under {TEST_SOURCES}')
+        elif name in tagged:
+            problems.append(f'{where}: {name} has a class-level {"/".join(sorted(tags[name]))} tag; '
+                            'no shard runs it')
         elif NESTED_ANNOTATION.search(sources[name]):
             problems.append(f'{where}: {name} declares a @Nested class; leave it to shard {count}')
         elif name in assigned_at:
@@ -148,16 +198,17 @@ def check_plan(root):
         if not planned[shard]:
             problems.append(f'{PLAN_FILE}: shard {shard} has no class; an empty filter would run '
                             'every test')
-    planned[count] = [name for name in classes if name not in assigned_at]
+    planned[count] = [name for name in classes if name not in assigned_at and name not in tagged]
 
     owners = {}
     for shard, names in planned.items():
         for name in names:
             owners.setdefault(name, []).append(shard)
     for name in classes:
-        if len(owners.get(name, [])) != 1:
+        if name not in tagged and len(owners.get(name, [])) != 1:
             problems.append(f'{name}: in shards {owners.get(name, [])}, expected exactly one')
-    return problems, {shard: sorted(names) for shard, names in planned.items()}
+    e2e_only = sorted(name for name in classes if 'e2e' in tags[name])
+    return problems, {shard: sorted(names) for shard, names in planned.items()}, e2e_only
 
 
 def summarize(task, directory):
@@ -176,7 +227,7 @@ def summarize(task, directory):
 
 def verify_results(root, summaries):
     """Returns the problems of the shards' and e2eTest's summaries against the plan."""
-    problems, planned = check_plan(root)
+    problems, planned, e2e_only = check_plan(root)
     if problems:
         return ['the plan is invalid:'] + problems
     count, floors, _ = parse_plan((root / PLAN_FILE).read_text(encoding='utf-8'))
@@ -213,8 +264,12 @@ def verify_results(root, summaries):
         for name in sorted(set(planned[shard]) - ran):
             if shard < count:
                 problems.append(f'testShard{shard}: did not run its assigned class {name}')
-            elif name not in e2e_classes:
-                problems.append(f'{name}: ran in no shard and not in {E2E_TASK}')
+            else:
+                problems.append(f'{name}: ran in no shard (a class with untagged tests runs in '
+                                f'testShard{count}, even when {E2E_TASK} runs its e2e-tagged ones)')
+    for name in e2e_only:
+        if name not in e2e_classes:
+            problems.append(f'{name}: has a class-level e2e tag but did not run in {E2E_TASK}')
     for name, shards in sorted(ran_in.items()):
         if len(shards) > 1:
             problems.append(f'{name}: ran in shards {shards}')
@@ -259,7 +314,7 @@ def main(argv=None):
         print(f'Every test class ran in exactly one shard; tests per task: {totals}.')
         return 0
 
-    problems, planned = check_plan(args.root)
+    problems, planned, e2e_only = check_plan(args.root)
     for problem in problems:
         print(problem)
     if problems:
@@ -267,7 +322,8 @@ def main(argv=None):
         return 1
     for shard, names in planned.items():
         print(f'testShard{shard}: {len(names)} classes')
-    print(f'Every one of the {sum(len(n) for n in planned.values())} test classes is in exactly one shard.')
+    print(f'{E2E_TASK}: {len(e2e_only)} e2e-only classes (class-level e2e tag)')
+    print(f'Every one of the {sum(len(n) for n in planned.values())} other test classes is in exactly one shard.')
     return 0
 
 
