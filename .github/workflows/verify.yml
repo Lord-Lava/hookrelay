@@ -1,10 +1,19 @@
 name: Verify
-# Jobs (docs/testing.md, "CI gates"; CONTRIBUTING.md): checks runs the repository checks and the Gradle
-# verification tasks that are not tests; test-shard-1 to test-shard-3 run the test task's tests in the shards of
+# Jobs (docs/testing.md, "CI gates"; CONTRIBUTING.md): changes decides whether a pull request is
+# documentation-only; checks runs the repository checks and the Gradle verification tasks that are
+# not tests; test-shard-1 to test-shard-3 run the test task's tests in the shards of
 # backend/test-shards.txt (shard 3 also runs e2eTest); image builds the jar, the SBOM and the image
 # from source and runs every smoke test and scan on it; build is the required check that passes
 # only when every one of those parts succeeded and the shards together ran every test class once.
 # dependencies and static-analysis are the other required checks.
+#
+# Documentation-only pull requests: only on pull_request, when every changed path is a Markdown
+# file that no build, test, image, smoke test or scanner reads (scripts/classify-changes.py), the
+# Gradle, image and scan jobs are skipped by their conditions and checks runs the documentation
+# checks. GitHub reports a job skipped by a conditional as successful for a required check
+# (https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks,
+# "Handling skipped but required checks"). Every other event, workflow_call from Release included,
+# runs every job, and so does a pull request whose classification fails.
 #
 # Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
 # keyed by the lockfiles, the catalog and the verification metadata, restored by every Gradle job
@@ -34,7 +43,42 @@ concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request checks out its test merge commit; depth 2 brings both parents.
+          fetch-depth: 2
+      - name: Decide whether the pull request changes documentation only
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != pull_request ]; then
+            echo "Event $EVENT_NAME: every job runs."
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
+            echo "HEAD is not the pull request's test merge commit: every job runs."
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The first parent is the base branch, so this is exactly what the merge would change.
+          git diff --name-only --no-renames 'HEAD^1' HEAD > "$RUNNER_TEMP/changed-paths.txt"
+          python3 scripts/classify-changes.py --output "$GITHUB_OUTPUT" < "$RUNNER_TEMP/changed-paths.txt"
   checks:
+    needs: changes
+    # Runs for documentation-only pull requests too: the documentation checks and the script tests
+    # read the changed files. The Gradle, Node and cloud-init steps read no documentation.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -58,14 +102,17 @@ jobs:
         run: python3 scripts/check-azure-host.py
       - name: Check the test shard plan against the test sources (every test class in exactly one shard)
         run: python3 scripts/check-test-shards.py
-      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host, shards)
+      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host, shards, path filter)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           node-version: '26.13.0'
       - name: Validate collection JSON and scripts
+        if: needs.changes.outputs.docs_only != 'true'
         run: node postman/check-collections.mjs
       - name: Validate the Azure host cloud-init with cloud-init's schema, lint its host script and run its sshd check
+        if: needs.changes.outputs.docs_only != 'true'
         # Remediation step R8.3a: cloud-init, ShellCheck and OpenSSH of Ubuntu 24.04 (noble-updates,
         # the versions the VM runs) in the digest-pinned ubuntu:24.04 image. PyYAML's parse of the
         # file must equal the strict parse that scripts/check-azure-host.py checks; the host script's
@@ -91,26 +138,32 @@ jobs:
           diff <(python3 -m json.tool --sort-keys "$RUNNER_TEMP/cloud-init.pyyaml.json") \
             <(python3 -m json.tool --sort-keys "$RUNNER_TEMP/cloud-init.checker.json")
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: needs.changes.outputs.docs_only != 'true'
         with:
           distribution: temurin
           java-version: '25.0.5+8'
       - name: Verify Wrapper JAR against Gradle's published checksum
+        if: needs.changes.outputs.docs_only != 'true'
         shell: bash
         run: |
           expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        if: needs.changes.outputs.docs_only != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/modules-2
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Run the Gradle verification tasks of check that are not tests (formatting, import hygiene)
+        if: needs.changes.outputs.docs_only != 'true'
         shell: bash
         run: |
           (cd backend && ./gradlew --no-daemon --version)
           scripts/gradle-ci.sh gradle-checks spotlessCheck verifyImportHygiene
   test-shard-1:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -161,6 +214,8 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   test-shard-2:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -211,6 +266,8 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   test-shard-3:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -264,6 +321,8 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   image:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -400,10 +459,11 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   build:
-    # The required check: it passes only when checks, every test shard and image succeeded and the
-    # shards' results match the plan. always() lets it fail instead of being skipped when a part
-    # fails or is cancelled.
-    needs: [checks, test-shard-1, test-shard-2, test-shard-3, image]
+    # The required check: it passes only when changes, checks, every test shard and image succeeded
+    # (for a documentation-only pull request: when changes and checks succeeded and the others were
+    # skipped by their conditions), and when the shards' results match the plan. always() lets it
+    # fail instead of being skipped when a part fails or is cancelled.
+    needs: [changes, checks, test-shard-1, test-shard-2, test-shard-3, image]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -411,6 +471,8 @@ jobs:
       - name: Require every part of the build
         shell: bash
         env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES: ${{ needs.changes.result }}
           CHECKS: ${{ needs.checks.result }}
           TEST_SHARD_1: ${{ needs.test-shard-1.result }}
           TEST_SHARD_2: ${{ needs.test-shard-2.result }}
@@ -418,9 +480,9 @@ jobs:
           IMAGE: ${{ needs.image.result }}
         run: |
           set -uo pipefail
-          expected=success
+          if [ "$DOCS_ONLY" = true ]; then expected=skipped; else expected=success; fi
           status=0
-          for part in "checks $CHECKS success" \
+          for part in "changes $CHANGES success" "checks $CHECKS success" \
             "test-shard-1 $TEST_SHARD_1 $expected" "test-shard-2 $TEST_SHARD_2 $expected" \
             "test-shard-3 $TEST_SHARD_3 $expected" "image $IMAGE $expected"; do
             read -r name result wanted <<< "$part"
@@ -432,10 +494,12 @@ jobs:
             fi
           done
           exit "$status"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check that the shards ran every test class exactly once and the test totals reach their floors
+        if: needs.changes.outputs.docs_only != 'true'
         shell: bash
         env:
           TEST_SHARD_1: ${{ needs.test-shard-1.outputs.summary }}
@@ -451,6 +515,8 @@ jobs:
           python3 scripts/check-test-shards.py verify-results "$RUNNER_TEMP/test-shard-1.json" \
             "$RUNNER_TEMP/test-shard-2.json" "$RUNNER_TEMP/test-shard-3.json" "$RUNNER_TEMP/e2e-test.json"
   dependencies:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -490,6 +556,8 @@ jobs:
     # production and test lockfile and fails on known vulnerabilities without an NVD key, so pull
     # requests from forks are scanned too. dependencyCheckAnalyze above stays the authoritative
     # gate (CVSS >= 7). Reviewed exceptions live in backend/osv-scanner.toml, each with an expiry.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -503,6 +571,8 @@ jobs:
             --config=backend/osv-scanner.toml
             --lockfile=backend/gradle.lockfile
   static-analysis:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

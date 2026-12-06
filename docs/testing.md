@@ -432,7 +432,21 @@ it needs `changes`, `checks`, the three shard jobs and `image` (jar, SBOM, the i
 source with strict dependency verification, the Compose smoke tests with Newman, the beta
 topology checks, the observability checks and every Trivy scan), runs even when one of them failed
 (`always()`), and fails unless each of them succeeded and the shards' results pass the check
-above. A cancelled or skipped part fails it too.
+above. A cancelled or skipped part fails it too, except for a documentation-only pull request.
+
+### Documentation-only pull requests
+
+On `pull_request` only, the `changes` job diffs the test merge commit against its first parent
+(`git diff --name-only --no-renames HEAD^1 HEAD`) and `scripts/classify-changes.py` decides
+whether every changed path is a Markdown file that no build, test, image, smoke test or scanner
+reads: a Markdown file at the repository root, under `docs/`, or `frontend/README.md` or
+`infrastructure/README.md`, except the Gradle test inputs `docs/receiving-webhooks.md`,
+`docs/observability.md` and `docs/runbooks/`. For such a pull request the shard, image,
+`dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their conditions, which
+GitHub reports as successful for a required check, and `checks` runs only the documentation
+checks and the script tests (which read the real documents); `build` then requires exactly that.
+Every other path, an empty or failed classification, and every other event (`push` to `main`,
+`schedule`, `workflow_dispatch`, and `workflow_call` from Release) run every job.
 
 ### Caches
 

@@ -50,7 +50,13 @@ aggregator job: it passes only when the repository checks (`checks`), the three 
 (`test-shard-1` to `test-shard-3`, with `e2eTest` in the third) and the image build with its smoke
 tests and scans (`image`) all succeeded and the shards ran every test class exactly once
 ([`docs/testing.md`](docs/testing.md), "Required checks and the build job"). The protection
-therefore needs no change.
+therefore needs no change. A pull request that changes only Markdown files which no build, test or
+scanner reads (for example `README.md` or `docs/testing.md`, but not `docs/runbooks/`,
+`docs/receiving-webhooks.md` or `docs/observability.md`) runs only the documentation checks and the
+script tests; the other jobs are skipped by their conditions and `build`, `dependencies` and
+`static-analysis` still report success ([`docs/testing.md`](docs/testing.md),
+"Documentation-only pull requests"). Pushes to `main`, scheduled runs and releases always run every
+job.
 
 On that date the protection had no `required_pull_request_reviews` block, so GitHub did not
 enforce approving reviews on `main`. Reviews are a process rule; the remediation programme below
