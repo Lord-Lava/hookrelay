@@ -50,10 +50,15 @@ never add a private CA to make a failing connection work.
   unreadable for uid 999 or not parseable by OpenSSL (`check-ca-bundle.sh`, called by
   `render-pgbackrest.sh`): with archiving on, every `archive-push` would fail and unarchived WAL
   would fill the volume. The build runs the same check before and after the clean-up and as the
-  runtime user, and CI runs `scripts/verify-postgres-image.py` on the final image (offline: the
-  committed Azure Blob Storage chain verifies against the bundle at a fixed time and pgBackRest
-  refuses a self-signed server; live: pgBackRest reaches a public Azure Blob Storage account and gets
-  an HTTP answer, so the handshake was verified).
+  runtime user, and CI runs `scripts/verify-postgres-image.py` on the final image. Its offline checks
+  gate every run: the committed Azure Blob Storage chain verifies against the bundle at a fixed time,
+  and pgBackRest refuses a self-signed server. Its live checks (`--live-tls`, optional) contact a
+  public Azure Blob Storage account; pgBackRest getting an HTTP answer proves a verified handshake.
+  When Azure cannot be reached or does not answer in time they print `[SKIP]` and the run still
+  passes, so a green CI run alone does not prove a live handshake: look for `[PASS]
+  live-tls-openssl` and `[PASS] live-tls-pgbackrest` in the log of the step "Verify the PostgreSQL
+  image's CA bundle and pgBackRest TLS verification" (job `image` of `verify.yml`). On the host,
+  `pgbackrest.sh check` is the proof.
 - **The fixture** `scripts/fixtures/azure-blob-storage/` holds public certificates only, as presented
   by `azureopendatastorage.blob.core.windows.net` on 2026-12-06: the leaf `*.blob.core.windows.net`
   (SHA-256 `9DD8F9AF…C9F4AAF0`, valid to 2027-02-14), `Microsoft TLS G2 RSA CA OCSP 02`
@@ -64,15 +69,16 @@ never add a private CA to make a failing connection work.
   (2026-12-01), so it does not expire; the full fingerprints are pinned in the script. When Azure
   moves to another root, replace the fixture from a live handshake and re-pin it.
 
-Verify TLS from the running container on the host (`<account>` is `HOOKRELAY_BACKUP_AZURE_ACCOUNT`;
-`compose` stands for `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml`):
+Verify TLS from the running container on the host, as root (`<account>` is
+`HOOKRELAY_BACKUP_AZURE_ACCOUNT`):
 
 ```shell
+compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
 compose exec -T postgres check-ca-bundle.sh
 compose exec -T postgres openssl s_client -brief -connect <account>.blob.core.windows.net:443 \
   -servername <account>.blob.core.windows.net -verify_hostname <account>.blob.core.windows.net \
   -verify_return_error -CAfile /etc/ssl/certs/ca-certificates.crt </dev/null   # Verification: OK
-scripts/backup/pgbackrest.sh check
+/opt/hookrelay/scripts/backup/pgbackrest.sh check
 ```
 
 `[20] unable to get local issuer certificate` from pgBackRest means the image has no usable bundle
@@ -138,9 +144,11 @@ restores cannot be trusted.
 
 PostgreSQL keeps every WAL segment that `archive_command` has not archived in `pg_wal` (16 MiB each,
 never recycled), so the data volume grows and the RPO does not hold. With `archive_timeout=60s` a
-server that writes any WAL each minute switches segments every minute. Before and after the fix:
+server that writes any WAL each minute switches segments every minute. Before and after the fix,
+as root:
 
 ```shell
+compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
 df -h /srv/hookrelay-data /                 # data disk (Docker data root, volumes) and OS disk (containerd's image store); past 80 %: docs/runbooks/disk-full.md first
 compose exec -T postgres psql -U postgres -d hookrelay -c \
   "SELECT archived_count, last_archived_wal, last_archived_time, failed_count, last_failed_wal, last_failed_time FROM pg_stat_archiver"
@@ -150,10 +158,15 @@ compose exec -T postgres psql -U postgres -d hookrelay -At -c \
   "SELECT count(*), pg_size_pretty(sum(size)) FROM pg_ls_waldir()"           # pg_wal size
 ```
 
-Then `scripts/backup/pgbackrest.sh stanza-create` (it never succeeded while TLS failed; archiving
-cannot succeed without the stanza), wait until the `.ready` count falls to 0 and `last_archived_time`
-is later than `last_failed_time` (`failed_count` is cumulative and does not go back), then `check` and
-the first `backup full`. `check` waits up to 60 s for the segment it switches to, so it can time out
+Then `/opt/hookrelay/scripts/backup/pgbackrest.sh stanza-create` (it never succeeded while TLS
+failed; archiving cannot succeed without the stanza). The backlog is archived when the `.ready` count
+is 0 and `last_archived_time` is set, and either `last_failed_time` is NULL or `last_archived_time` is
+later than it. The `.ready` count is what counts. `pg_stat_archiver` is cumulative only until it is
+reset: PostgreSQL 18 discards all statistics when it starts after an unclean shutdown (an
+immediate shutdown, a crash, a stop that outlived `stop_grace_period`), and
+`pg_stat_reset_shared('archiver')` resets it on purpose; after a reset `failed_count` is 0 and
+`last_failed_time` NULL even though archiving failed before. Then run `check` and the first
+`backup full`. `check` waits up to 60 s for the segment it switches to, so it can time out
 while a long backlog is still being archived: run it again once the backlog is gone. Never delete
 files in `pg_wal` by hand.
 

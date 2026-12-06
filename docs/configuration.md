@@ -158,15 +158,25 @@ timeout of every new connection while it sets the connection up (`PoolBase.setup
 then `SHOW TRANSACTION ISOLATION LEVEL`), and while it checks a borrowed connection that has been idle.
 A server that answers the first connection of the pool more slowly than 3 s therefore fails startup:
 pgjdbc closes the timed-out connection (`08006`), HikariCP logs `Default transaction isolation level
-detection failed`, its next call meets `08003 This connection has been closed.`, and HikariCP does not
-retry a setup failure, whatever `initialization-fail-timeout` says. The first start of v0.1.0 on the
-Azure host failed this way and Docker restarted the backend (v0.1.1 release notes). Raising the value
-would hide a stalled database and lengthen every borrow-time check; investigate the stall instead.
-`ConnectionPoolFirstConnectionStallIntegrationTest` pins this behaviour with the packaged settings: a
-first `SHOW TRANSACTION ISOLATION LEVEL` held back for a third of the timeout starts the pool; held
-back for twice the timeout plus 200 ms (6.2 s today) it fails after the timeout with that signature
-and one connection attempt, also with a long `initialization-fail-timeout`. If this test starts
-failing after a HikariCP or pgjdbc upgrade, the v0.1.1 decision needs a new look.
+detection failed`, and its next call meets `08003 This connection has been closed.`. The first start of
+v0.1.0 on the Azure host failed this way and Docker restarted the backend (v0.1.1 release notes).
+
+- For any `initialization-fail-timeout` of 0 or more (the default is 1 ms), HikariCP's initial check
+  does not retry a setup failure; a timeout only repeats attempts whose connection could not be opened
+  at all.
+- A negative value skips the initial check and the pool starts at once, but it does not recover in
+  the process: HikariCP has marked the driver check done without learning the default isolation
+  level, so every later setup, on a healthy server too, fails with `Transaction isolation level -1
+  not supported.` and every `getConnection()` times out after `connection-timeout` (observed with
+  HikariCP 7.0.2 and pgjdbc 42.7.14). Only a new process recovers, which is what Docker's restart gives.
+
+Raising the value would hide a stalled database and lengthen every borrow-time check; investigate the
+stall instead. `ConnectionPoolFirstConnectionStallIntegrationTest` pins the startup behaviour with the
+packaged settings: a first `SHOW TRANSACTION ISOLATION LEVEL` held back for a third of the timeout
+starts the pool; held back for twice the timeout plus 200 ms (6.2 s today) it fails after the timeout
+with that signature and one connection attempt, also with `initialization-fail-timeout` at 30 s (the
+negative case is not tested). If this test starts failing after a HikariCP or pgjdbc upgrade, the
+v0.1.1 decision needs a new look.
 
 ### HTTP server and Tomcat
 

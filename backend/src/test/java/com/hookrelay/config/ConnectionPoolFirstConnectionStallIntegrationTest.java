@@ -42,8 +42,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * HikariCP uses the validation timeout as the socket timeout while it sets up a new connection, so
  * a {@code SHOW TRANSACTION ISOLATION LEVEL} answered later than that closes the connection ({@code
  * 08006}, logged as "Default transaction isolation level detection failed"), the next setup call
- * meets {@code 08003} "This connection has been closed.", and the pool never retries a setup
- * failure.
+ * meets {@code 08003} "This connection has been closed.", and the pool's initial check does not
+ * retry a setup failure for any {@code initialization-fail-timeout} of 0 or more (a negative value
+ * skips that check; it is not exercised here).
  *
  * <p>The pool is built as Spring Boot builds it: a {@link HikariDataSource} bound to {@code
  * spring.datasource.hikari} of the packaged {@code application.yml} (placeholders resolve to their
