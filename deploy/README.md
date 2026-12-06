@@ -60,6 +60,13 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 - The backend runs the `prod` profile (`docs/configuration.md`); its production configuration guard
   refuses unsafe settings before it touches the database. `stop_grace_period` is 30 s, above the
   20 s shutdown phase.
+- PostgreSQL is healthy only when its permanent server answers `SELECT 1` over TCP on
+  127.0.0.1:5432 (`psql` inside the container, initdb's trust rule for loopback), and the backend
+  starts only then (`depends_on: service_healthy`). On an empty volume the official entrypoint first
+  runs `postgres/initdb/` on a temporary server that listens only on the Unix socket; the socket
+  check of v0.1.0 (`pg_isready` without `-h`) reported that server ready. `scripts/verify-compose-prod.py`
+  enforces the TCP check (rule `postgres-readiness`) and proves it against a held initialisation
+  (`live-readiness-not-init-server`).
 - PostgreSQL logs slow statements (1 s) and lock waits without bound parameter values. The
   application connects as `hookrelay`, a non-superuser that owns the `hookrelay` database and runs
   the Flyway migrations; the superuser `postgres` is for operators only. RabbitMQ creates only the
@@ -207,6 +214,20 @@ verify the firewall, backups.
    (`rabbitmqctl import_definitions`), checks `https://<host>/v1/endpoints` for 401 with HSTS under
    the publicly trusted certificate and `/actuator/health` for 404, and records the release in
    `deploy/.last-good`. `deploy.sh --check` runs the checks only.
+
+   **First deployment (empty volumes).** PostgreSQL initialises the data directory (initdb, the
+   application role, then a restart into the permanent server) before its health check can pass,
+   so the backend starts once, against the permanent server, after RabbitMQ (started alongside
+   PostgreSQL) is healthy too; Caddy follows the backend. Check afterwards that nothing restarted (0 for every container) and that the backend's
+   pool and migrations started without a connection error:
+
+   ```bash
+   compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
+   docker inspect --format '{{.Name}} restarts={{.RestartCount}}' $(compose ps -q)
+   compose logs backend | grep -E 'HikariPool-1 - (Start completed|Default transaction isolation)|Flyway|Successfully applied'
+   ```
+
+   A restart there is a finding: keep the logs (v0.1.1 release notes, issue 2).
 6. **First API key.** There is no key-management API yet: insert the organization, project and the
    SHA-256 of a generated key `hr_live_<4-16 letters or digits>_<secret>` as the superuser
    (`docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml exec postgres psql -U postgres -d hookrelay`),
@@ -301,8 +322,9 @@ finding again after its expiry.
 
 | Check | Where | Result (2026-12-04) |
 |---|---|---|
-| `python3 scripts/verify-compose-prod.py` (14 static rules) | CI step and locally | passed |
-| `python3 scripts/verify-compose-prod.py --live --image <image>` (12 runtime assertions; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed |
+| `python3 scripts/verify-compose-prod.py` (15 static rules; `postgres-readiness` added in v0.1.1) | CI step and locally | passed (2026-12-06) |
+| `python3 scripts/verify-compose-prod.py --live --image <image>` (14 runtime assertions; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring; v0.1.1 adds the held-initialisation readiness probe and the fresh-start assertion: no restart, no connection failure in the backend log, backend started after the TCP listener) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed (2026-12-06) |
+| `python3 scripts/verify-postgres-image.py --image <hookrelay-postgres> --live-tls <account>.blob.core.windows.net` (CA bundle as uid 999, offline Azure Blob Storage chain, pgBackRest CA settings and refusal of an untrusted server, live TLS) | CI step and locally | passed on v0.1.1; 9 of 10 checks fail on the v0.1.0 image definition (2026-12-06) |
 | `bin/render-secrets.sh` (`scripts/test_render_secrets.py`; the SOPS provider with the real SOPS 3.13.3 and age 1.1.1 as root in `ubuntu:24.04`) | CI step (unit tests) and locally | passed |
 | Master-key rotation drill with the re-encryption job, a verified canary delivery and the rollback ([runbook](../docs/runbooks/signing-master-key-rotation.md#verification)) | locally, on this topology with the smoke override and on the local Compose stack | passed; not yet on a beta host (R9.2) |
 | `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed |

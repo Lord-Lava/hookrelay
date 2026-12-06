@@ -11,6 +11,10 @@
 #   HOOKRELAY_PGBACKREST_AZURE_ACCOUNT   storage account name (azure)
 #   HOOKRELAY_PGBACKREST_AZURE_CONTAINER container name (default hookrelay-backups)
 # The repository is always encrypted (repo1-cipher-type=aes-256-cbc); there is no unencrypted mode.
+# TLS to Azure is always verified (repo1-storage-verify-tls=y) against the image's Debian CA bundle,
+# named explicitly (repo1-storage-ca-file) so that neither OpenSSL's default paths nor SSL_CERT_FILE
+# decide the trust store; the container refuses to start when that bundle is unusable
+# (check-ca-bundle.sh), because every archive-push would fail and WAL would fill the disk.
 # Backups expire by time: pgBackRest keeps the newest full backup that is at least 21 days old, so
 # with weekly fulls the oldest full is under 28 days old; with Blob soft delete (7 days) no backup
 # outlives 35 days (the maximum backup lifetime of docs/operations/backup-restore.md). Differentials:
@@ -40,6 +44,7 @@ azure)
 	[[ $account =~ ^[a-z0-9]{3,24}$ ]] || fail "HOOKRELAY_PGBACKREST_AZURE_ACCOUNT is not a storage account name"
 	[[ $container =~ ^[a-z0-9][a-z0-9-]{2,62}$ ]] || fail "HOOKRELAY_PGBACKREST_AZURE_CONTAINER is not a container name"
 	[ -s "$secrets/pgbackrest-repo1-azure-key" ] || fail "missing secret file pgbackrest-repo1-azure-key"
+	check-ca-bundle.sh >/dev/null || fail "no usable CA bundle: TLS to Azure Blob Storage cannot be verified"
 	sas=$(cat "$secrets/pgbackrest-repo1-azure-key")
 	sas=${sas#\?}
 	repo_lines="repo1-type=azure
@@ -47,7 +52,9 @@ repo1-path=${HOOKRELAY_PGBACKREST_REPO_PATH:-/hookrelay}
 repo1-azure-account=$account
 repo1-azure-container=$container
 repo1-azure-key-type=sas
-repo1-azure-key=$sas"
+repo1-azure-key=$sas
+repo1-storage-verify-tls=y
+repo1-storage-ca-file=/etc/ssl/certs/ca-certificates.crt"
 	;;
 posix)
 	repo_lines="repo1-type=posix

@@ -67,6 +67,8 @@ COMPLIANT_CONFIG = {
                                      'spring.datasource.password', 'spring.rabbitmq.password')],
             'deploy': {'resources': {'limits': {'memory': '1610612736', 'pids': 512}}},
             'stop_grace_period': '30s',
+            'depends_on': {'postgres': {'condition': 'service_healthy', 'required': True, 'restart': False},
+                           'rabbitmq': {'condition': 'service_healthy', 'required': True, 'restart': False}},
             'networks': {'edge': {'ipv4_address': '172.30.0.20'},
                          'data': {'ipv4_address': '172.29.0.20'},
                          'egress': {'ipv4_address': '172.28.0.20', 'gw_priority': 1}},
@@ -85,6 +87,10 @@ COMPLIANT_CONFIG = {
                          'target': '/run/secrets/postgres-superuser-password'},
                         {'source': 'spring.datasource.password',
                          'target': '/run/secrets/spring.datasource.password'}],
+            'healthcheck': {'test': ['CMD', 'psql', '--no-psqlrc', '--no-password', '--quiet', '--host=127.0.0.1',
+                                     '--port=5432', '--username=postgres', '--dbname=hookrelay',
+                                     '--tuples-only', '--command=SELECT 1'],
+                            'interval': '5s', 'timeout': '3s', 'retries': 30},
             'deploy': {'resources': {'limits': {'memory': '1073741824'}}},
             'stop_grace_period': '1m0s',
             'networks': {'data': {'ipv4_address': '172.29.0.10'},
@@ -568,6 +574,147 @@ class ComposePolicyTest(unittest.TestCase):
         # Then
         self.assertIn('postgres-logging', rules(violations))
 
+    # ==================== POSTGRESQL READINESS (v0.1.1) ====================
+
+    def test_givenSocketHealthCheckOfV010_whenChecked_thenReadinessViolation(self):
+        # Given
+        config = compliant()
+        config['services']['postgres']['healthcheck']['test'] = ['CMD', 'pg_isready', '-U', 'postgres', '-d', 'hookrelay']
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertEqual([v.rule for v in violations], ['postgres-readiness'])
+        self.assertIn('expected TCP to 127.0.0.1', violations[0].detail)
+
+    def test_givenTcpHealthCheckForms_whenChecked_thenNoReadinessViolation(self):
+        for test in (['CMD', 'pg_isready', '-h', '127.0.0.1', '-p', '5432', '-U', 'postgres'],
+                     ['CMD', 'pg_isready', '-h127.0.0.1', '-U', 'postgres'],
+                     ['CMD-SHELL', "psql --host=127.0.0.1 --username=$${POSTGRES_USER} --command='SELECT 1'"]):
+            with self.subTest(test=test):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = test
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(violations, [])
+
+    def test_givenSocketDirectoryOrMissingHealthCheck_whenChecked_thenReadinessViolation(self):
+        for healthcheck in ({'test': ['CMD', 'pg_isready', '-h', '/var/run/postgresql']},
+                            {'test': ['CMD', 'true']}, {'test': ['NONE']}, None):
+            with self.subTest(healthcheck=healthcheck):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck'] = healthcheck
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(rules(violations), {'postgres-readiness'})
+
+    def test_givenDisabledHealthCheckWithTcpTest_whenChecked_thenReadinessViolation(self):
+        # Given: Compose keeps the test, but Docker runs none (Healthcheck.Test becomes ["NONE"])
+        config = compliant()
+        config['services']['postgres']['healthcheck']['disable'] = True
+
+        # When
+        violations = verify.check_readiness(config)
+
+        # Then
+        self.assertEqual(len(violations), 1)
+        self.assertIn('disabled', violations[0].detail)
+
+    def test_givenShellControlSyntaxInCmdShell_whenChecked_thenReadinessViolation(self):
+        for command in ('pg_isready -h 127.0.0.1 || true', 'pg_isready -h 127.0.0.1; exit 0',
+                        'pg_isready -h 127.0.0.1 && true', 'pg_isready -h 127.0.0.1 | cat',
+                        'pg_isready -h 127.0.0.1 > /dev/null', 'pg_isready -h $(echo 127.0.0.1)',
+                        'pg_isready -h `echo 127.0.0.1`', '(pg_isready -h 127.0.0.1)',
+                        'pg_isready -h 127.0.0.1 &', 'pg_isready -h 127.0.0.1\ntrue'):
+            with self.subTest(command=command):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = ['CMD-SHELL', command]
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(rules(violations), {'postgres-readiness'})
+                self.assertIn('shell control syntax', violations[0].detail)
+
+    def test_givenOtherExplicitPort_whenChecked_thenReadinessViolation(self):
+        for port_arguments in (['-p', '5433'], ['-p5433'], ['--port', '6432'], ['--port=15432']):
+            with self.subTest(port=port_arguments):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = [
+                    'CMD', 'pg_isready', '-h', '127.0.0.1', *port_arguments, '-U', 'postgres']
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(len(violations), 1)
+                self.assertIn('expected 5432', violations[0].detail)
+
+    def test_givenOmittedOrDefaultPort_whenChecked_thenNoReadinessViolation(self):
+        for port_arguments in ([], ['-p', '5432'], ['-p5432'], ['--port=5432']):
+            with self.subTest(port=port_arguments):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = [
+                    'CMD', 'pg_isready', '-h', '127.0.0.1', *port_arguments]
+                config['services']['postgres']['environment']['PGPORT'] = '5432'
+
+                # When / Then
+                self.assertEqual(verify.check_readiness(config), [])
+
+    def test_givenEnvironmentThatMovesTheCheck_whenChecked_thenReadinessViolation(self):
+        for variable, value in (('PGPORT', '6543'), ('PGHOSTADDR', '10.0.0.5'), ('PGSERVICE', 'other')):
+            with self.subTest(variable=variable):
+                # Given
+                config = compliant()
+                config['services']['postgres']['environment'][variable] = value
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(len(violations), 1)
+                self.assertIn(variable, violations[0].detail)
+
+    def test_givenConnectionStringAsDatabase_whenChecked_thenReadinessViolation(self):
+        for database in (['--dbname=postgresql://db.example:5433/hookrelay'], ['-d', 'host=10.0.0.5 port=5433']):
+            with self.subTest(database=database):
+                # Given
+                config = compliant()
+                config['services']['postgres']['healthcheck']['test'] = [
+                    'CMD', 'psql', '--host=127.0.0.1', *database, '--command=SELECT 1']
+
+                # When
+                violations = verify.check_readiness(config)
+
+                # Then
+                self.assertEqual(len(violations), 1)
+                self.assertIn('connection string', violations[0].detail)
+
+    def test_givenBackendStartsWithoutPostgresHealth_whenChecked_thenReadinessViolation(self):
+        # Given
+        config = compliant()
+        config['services']['backend']['depends_on']['postgres']['condition'] = 'service_started'
+
+        # When
+        violations = verify.check_readiness(config)
+
+        # Then
+        self.assertEqual(len(violations), 1)
+        self.assertIn('service_healthy', violations[0].detail)
+
     # ==================== IMAGES (criterion 5) ====================
 
     def test_givenImageWithoutDigest_whenChecked_thenViolation(self):
@@ -918,6 +1065,46 @@ class LiveHelpersTest(unittest.TestCase):
 
         # Then
         self.assertEqual(['HOOKRELAY_SIGNING_DECRYPTIONKEYS_V1', 'SPRING_DATASOURCE_PASSWORD'], refused)
+
+    def test_givenProductionFirstStartLog_whenScanned_thenEveryConnectionFailureLineFound(self):
+        # Given: the v0.1.0 first start on the Azure host, as reproduced locally (v0.1.1)
+        lines = ['HikariPool-1 - Starting...',
+                 'HikariPool-1 - Default transaction isolation level detection failed '
+                 '(An I/O error occurred while sending to the backend.).',
+                 'Message    : This connection has been closed.',
+                 'Unable to obtain connection from database: This connection has been closed.',
+                 'Connection to postgres:5432 refused. Check that the hostname and port are correct',
+                 'HikariPool-1 - Start completed.',
+                 'Successfully applied 25 migrations to schema "public", now at version v25']
+
+        # When
+        failures = verify.connection_failures(lines)
+
+        # Then
+        self.assertEqual(failures, lines[1:5])
+
+    def test_givenTimestampedPostgresLog_whenTcpListenerSearched_thenPermanentServerLineUsed(self):
+        # Given: the temporary server listens on the socket only, the permanent one on TCP
+        lines = ['2026-12-05T23:47:19.265123456Z LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"',
+                 '2026-12-05T23:47:19.270000000Z LOG:  database system is ready to accept connections',
+                 '2026-12-05T23:47:20.357812345Z LOG:  listening on IPv4 address "0.0.0.0", port 5432']
+
+        # When
+        listening = verify.tcp_listening_at(lines)
+
+        # Then
+        self.assertEqual(listening, verify.docker_time('2026-12-05T23:47:20.357812Z'))
+        self.assertIsNone(verify.tcp_listening_at(lines[:2]))
+        self.assertGreater(verify.docker_time('2026-12-05T23:47:21.000000001Z'), listening)
+
+    def test_givenHealthCheckForms_whenArgumentsRead_thenHostFound(self):
+        # When / Then
+        self.assertEqual(verify.healthcheck_command(['CMD', 'psql', '--host=127.0.0.1']), ['psql', '--host=127.0.0.1'])
+        self.assertEqual(verify.healthcheck_command(['CMD-SHELL', "pg_isready -h 127.0.0.1 -d 'a b'"]),
+                         ['pg_isready', '-h', '127.0.0.1', '-d', 'a b'])
+        self.assertEqual(verify.healthcheck_command(['NONE']), [])
+        self.assertIsNone(verify.tcp_host(['pg_isready', '-U', 'postgres']))
+        self.assertEqual(verify.tcp_host(['psql', '--host', '127.0.0.1']), '127.0.0.1')
 
     def test_givenSecretValues_whenSearchedInTexts_thenLeaksNamed(self):
         # Given

@@ -148,9 +148,35 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 | `spring.datasource.hikari.maximum-pool-size` | `DB_POOL_MAX_SIZE` | `24` | = | `19` (`application-test.yml`) | = (startup fails below the connection budget) | =, re-measured with the R5.4 bench | =, re-measured | internal | R3.4 |
 | `spring.datasource.hikari.minimum-idle` | `DB_POOL_MIN_IDLE` | `2` | = | `1` | = | = | = | internal | R3.4 |
 | `spring.datasource.hikari.connection-timeout` | `DB_CONNECTION_TIMEOUT_MS` | `2000` (ms) | = | = | = | = | = | internal | R3.4 |
+| `spring.datasource.hikari.validation-timeout` | none (`application.yml`) | `3000` (ms) | = | = | = | = | = | internal | pre-remediation; documented in v0.1.1 |
 | `spring.rabbitmq.host` | `SPRING_RABBITMQ_HOST` | `localhost` | Compose service `rabbitmq` | Testcontainers broker | container on the internal network, plaintext (accepted risk below) | managed broker over AMQPS (`spring.rabbitmq.ssl.enabled=true`) | as paid production | internal | pre-remediation; R8.3 |
 | `spring.rabbitmq.port` | `SPRING_RABBITMQ_PORT` | `5672` | = | Testcontainers port | = | `5671` (AMQPS) | `5671` (AMQPS) | internal | pre-remediation; R8.3 |
 | `spring.rabbitmq.username` | `SPRING_RABBITMQ_USERNAME` | `hookrelay` | = | Testcontainers admin, or a generated per-test user | `hookrelay`, the only broker user: no management tag, permissions on `^hookrelay\.` (`deploy/rabbitmq/20-hookrelay-application-user.conf`) | as beta | as beta | internal | pre-remediation; R8.3 |
+
+`validation-timeout` is more than the bound of `isValid()`: HikariCP 7.0.2 also sets it as the socket
+timeout of every new connection while it sets the connection up (`PoolBase.setupConnection`: `isValid`,
+then `SHOW TRANSACTION ISOLATION LEVEL`), and while it checks a borrowed connection that has been idle.
+A server that answers the first connection of the pool more slowly than 3 s therefore fails startup:
+pgjdbc closes the timed-out connection (`08006`), HikariCP logs `Default transaction isolation level
+detection failed`, and its next call meets `08003 This connection has been closed.`. The first start of
+v0.1.0 on the Azure host failed this way and Docker restarted the backend (v0.1.1 release notes).
+
+- For any `initialization-fail-timeout` of 0 or more (the default is 1 ms), HikariCP's initial check
+  does not retry a setup failure; a timeout only repeats attempts whose connection could not be opened
+  at all.
+- A negative value skips the initial check and the pool starts at once, but it does not recover in
+  the process: HikariCP has marked the driver check done without learning the default isolation
+  level, so every later setup, on a healthy server too, fails with `Transaction isolation level -1
+  not supported.` and every `getConnection()` times out after `connection-timeout` (observed with
+  HikariCP 7.0.2 and pgjdbc 42.7.14). Only a new process recovers, which is what Docker's restart gives.
+
+Raising the value would hide a stalled database and lengthen every borrow-time check; investigate the
+stall instead. `ConnectionPoolFirstConnectionStallIntegrationTest` pins the startup behaviour with the
+packaged settings: a first `SHOW TRANSACTION ISOLATION LEVEL` held back for a third of the timeout
+starts the pool; held back for twice the timeout plus 200 ms (6.2 s today) it fails after the timeout
+with that signature and one connection attempt, also with `initialization-fail-timeout` at 30 s (the
+negative case is not tested). If this test starts failing after a HikariCP or pgjdbc upgrade, the
+v0.1.1 decision needs a new look.
 
 ### HTTP server and Tomcat
 
