@@ -322,8 +322,9 @@ finding again after its expiry.
 
 | Check | Where | Result (2026-12-04) |
 |---|---|---|
-| `python3 scripts/verify-compose-prod.py` (14 static rules) | CI step and locally | passed |
-| `python3 scripts/verify-compose-prod.py --live --image <image>` (12 runtime assertions; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed |
+| `python3 scripts/verify-compose-prod.py` (15 static rules; `postgres-readiness` added in v0.1.1) | CI step and locally | passed (2026-12-06) |
+| `python3 scripts/verify-compose-prod.py --live --image <image>` (14 runtime assertions; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring; v0.1.1 adds the held-initialisation readiness probe and the fresh-start assertion: no restart, no connection failure in the backend log, backend started after the TCP listener) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed (2026-12-06) |
+| `python3 scripts/verify-postgres-image.py --image <hookrelay-postgres> --live-tls <account>.blob.core.windows.net` (CA bundle as uid 999, offline Azure Blob Storage chain, pgBackRest CA settings and refusal of an untrusted server, live TLS) | CI step and locally | passed on v0.1.1; 9 of 10 checks fail on the v0.1.0 image definition (2026-12-06) |
 | `bin/render-secrets.sh` (`scripts/test_render_secrets.py`; the SOPS provider with the real SOPS 3.13.3 and age 1.1.1 as root in `ubuntu:24.04`) | CI step (unit tests) and locally | passed |
 | Master-key rotation drill with the re-encryption job, a verified canary delivery and the rollback ([runbook](../docs/runbooks/signing-master-key-rotation.md#verification)) | locally, on this topology with the smoke override and on the local Compose stack | passed; not yet on a beta host (R9.2) |
 | `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed |
