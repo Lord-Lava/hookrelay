@@ -1,10 +1,11 @@
 # HookRelay architecture diagrams
 
 Mermaid diagrams of the whole application and of every flow implemented on this branch
-(remediation phases 0 to 8, and from Phase A the console's organizations, memberships and audit log
-of step A.3). GitHub renders them in place; any Mermaid 11 or later renderer works too. They
-complement, and never replace, the decisions in [`docs/architecture.md`](../architecture.md)
-(ADR-001 to ADR-031) and the receiver contract in [`docs/receiving-webhooks.md`](../receiving-webhooks.md).
+(remediation phases 0 to 8, and Phase A: dashboard identity with Keycloak and the console API,
+steps A.1 to A.9 of [`docs/AUTH_PLAN.md`](../AUTH_PLAN.md)). GitHub renders them in place; any
+Mermaid 11 or later renderer works too. They complement, and never replace, the decisions in
+[`docs/architecture.md`](../architecture.md) (ADR-001 to ADR-032) and the receiver contract in
+[`docs/receiving-webhooks.md`](../receiving-webhooks.md).
 
 **Source state.** The diagrams reflect the code, migrations V1 to V25, configuration, Compose files
 and scripts of commit `2bb58f0` (`main` after the merge of remediation phase 8), read on
@@ -12,18 +13,20 @@ and scripts of commit `2bb58f0` (`main` after the merge of remediation phase 8),
 change documentation, licence metadata and scan-exception records only. On the branch
 `remediation/phaseA`, step A.3 of [`docs/AUTH_PLAN.md`](../AUTH_PLAN.md) added
 [7](07-identity-and-console.md) and [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log)
-(migrations V26 to V28) and updated 1.3, 5.4 and 6.7; the Keycloak deployment of step A.1 is not
-drawn yet. Where code and older prose disagree, the diagrams follow the code. Update a diagram in
-the same change as the code it shows.
+(migrations V26 to V28) and updated 1.3, 5.4 and 6.7; steps A.4 to A.8 added 7.7 to 7.20 and
+extended 5.5. Step A.9 added 7.21 to 7.23 (sign-in, tokens and signing keys, as its end-to-end
+tests prove them against a real Keycloak), drew Keycloak and the console in 1.1, 1.2, 6.1 and 6.6,
+and redrew the package view 1.4 with the identity phase's packages. Where code and older prose
+disagree, the diagrams follow the code. Update a diagram in the same change as the code it shows.
 
 ## Files and diagrams
 
 | File | Diagram | Type |
 |---|---|---|
 | [01-system-overview.md](01-system-overview.md) | [1.1 System context](01-system-overview.md#11-system-context): actors, external systems, planned work | flowchart (C4 level 1) |
-| | [1.2 Containers](01-system-overview.md#12-containers): Caddy, backend roles, PostgreSQL, RabbitMQ, observability profile | flowchart (C4 level 2) |
+| | [1.2 Containers](01-system-overview.md#12-containers): Caddy, backend roles and the console, PostgreSQL, RabbitMQ, Keycloak, observability profile | flowchart (C4 level 2) |
 | | [1.3 Backend components](01-system-overview.md#13-backend-components): packages and their main classes | flowchart (C4 level 3) |
-| | [1.4 Package dependency direction](01-system-overview.md#14-package-dependency-direction): compile-time imports | flowchart |
+| | [1.4 Package dependency direction](01-system-overview.md#14-package-dependency-direction): compile-time imports, the console package map | flowchart |
 | [02-ingestion-and-outbox.md](02-ingestion-and-outbox.md) | [2.1 Edge and admission filters](02-ingestion-and-outbox.md#21-edge-and-admission-filters) | sequence |
 | | [2.2 Validation, idempotency and the event plus outbox transaction](02-ingestion-and-outbox.md#22-validation-idempotency-and-the-event-plus-outbox-transaction) | sequence |
 | | [2.3 Two concurrent requests with the same Idempotency-Key](02-ingestion-and-outbox.md#23-two-concurrent-requests-with-the-same-idempotency-key) | sequence |
@@ -49,7 +52,7 @@ the same change as the code it shows.
 | | [5.3 Deliveries, cycles, attempts and replay audit](05-data-model.md#53-deliveries-cycles-attempts-and-replay-audit) | entity relationship |
 | | [5.4 Important constraints and indexes](05-data-model.md#54-important-constraints-and-indexes) | table |
 | | [5.5 Users, organizations, memberships and the organization audit log](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log) | entity relationship |
-| [06-operations.md](06-operations.md) | [6.1 Deployment of the beta host](06-operations.md#61-deployment-of-the-beta-host): networks, subnets, ports, egress policy | flowchart |
+| [06-operations.md](06-operations.md) | [6.1 Deployment of the beta host](06-operations.md#61-deployment-of-the-beta-host): networks, subnets, ports, egress policy, Keycloak | flowchart |
 | | [6.2 Release pipeline](06-operations.md#62-release-pipeline) | flowchart |
 | | [6.3 Deploying and rolling back with deploy.sh](06-operations.md#63-deploying-and-rolling-back-with-deploysh) | flowchart |
 | | [6.4 Secrets flow](06-operations.md#64-secrets-flow), including the decided tmpfs unlock of ADR-025 | flowchart |
@@ -76,6 +79,9 @@ the same change as the code it shows.
 | | [7.18 User lifecycle](07-identity-and-console.md#718-user-lifecycle) | state |
 | | [7.19 Console rate limits: the request window and the action quotas](07-identity-and-console.md#719-console-rate-limits-the-request-window-and-the-action-quotas) (step A.8) | sequence |
 | | [7.20 A fixed window](07-identity-and-console.md#720-a-fixed-window) | state |
+| | [7.21 Signing in: Authorization Code with PKCE, then the first console request](07-identity-and-console.md#721-signing-in-authorization-code-with-pkce-then-the-first-console-request) (step A.9) | sequence |
+| | [7.22 Refreshing and signing out](07-identity-and-console.md#722-refreshing-and-signing-out) | sequence |
+| | [7.23 Which key validates a console token](07-identity-and-console.md#723-which-key-validates-a-console-token): cache, rotation, outage tolerance | flowchart |
 
 ## How to read them
 

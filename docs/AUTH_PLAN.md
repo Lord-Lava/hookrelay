@@ -2449,6 +2449,59 @@ Evidence: CI run URL with the e2e results; promtool output; the completed eviden
 Risk MEDIUM (test-only and alert changes). Rollback: revert. Not here: the failure-injection execution itself (R9.1), the game day (R9.2).
 The Phase A gate is criterion 9 of M (this step's completion gate); FAIL also if any existing test was weakened or removed during Phase A.
 
+#### O. Implementation record (2026-12-06)
+Facts verified while implementing A.9 against the pinned Keycloak 26.8.2 image (the optimized build
+of `deploy/keycloak/Dockerfile`), the Prometheus image of R6.3 and the branch's backend, and where
+the implementation differs from D to K above. `docs/verification/phase-a-identity.md` is the
+evidence and gate record.
+- `identity/ConsoleKeycloakE2ETest` has J's ten tests and three more: a 16-worker race of one
+  user's reads and audited renames that records latencies for risk R-A5 (it asserts outcomes only),
+  a brute-force lockout (after ten wrong passwords the right one is refused like a wrong one, and
+  the Admin REST API's attack detection reports the account disabled), and both live claim lookups
+  after an email change. The account-deletion test also captures the whole output and requires that
+  no token, client secret or password appears in it. The `e2eTest` floor is 43.
+- The test's `@BeforeAll` does what `configure-realm.sh` does on the host (the realm import cannot):
+  random per-run secrets for both clients and exactly `manage-users` and `view-users` for the
+  service account. Keycloak 26.8.2's built-in client scope `kc-admin-api` (the realm file's default
+  scope of `hookrelay-backend-admin`) supplies the `realm-management` audience the Admin REST API
+  requires. The restart test uses `docker restart` on the singleton (same container, database and
+  fixed host port) and asserts that the container's start time changed.
+- VERIFY AT IMPLEMENTATION items of Section 15 settled on real tokens: the access token's `typ` is
+  `Bearer` (ID token `ID`, refresh token `Refresh`, both refused by the console); `sub` is the user's
+  ID in the Admin REST API, and the backend's `KeycloakAdminClient` reads and deletes that user (A.7's
+  stub-only item); `KC_HOSTNAME_BACKCHANNEL_DYNAMIC` keeps `iss` at the public URL for a code
+  exchanged on the internal host; the userinfo endpoint, called on the internal host with the public
+  issuer's token, answers from the user's current state (an email changed after the token was
+  issued), as does the Admin REST API, so both tie-break lookups of A.2 H.3 work.
+- Further facts: a failed PKCE exchange spends the code (the right verifier cannot redeem it
+  afterwards); the end-session endpoint answers 400 without a redirect for a post-logout URI other
+  than the registered one, and the session's refresh token is refused after sign-out; a token of a
+  newly added, higher-priority RS256 key validates on its first console request (one JWKS fetch for
+  the unknown `kid`) while the old key's tokens stay valid; a Keycloak restart keeps the key set and
+  the user sessions (a refresh token issued before the restart is redeemed after it), because both
+  live in database `keycloak`.
+- Criteria 3 and 4: `ConsolePermissionMatrixHttpIntegrationTest` gains the cross-tenant cases of the
+  five routes without a selector (with the other organization's ID or invitation token in the body
+  where the route takes one), a test pinning the organization (12), project (23) and user (5)
+  groups to the 40 documented console operations, and a test that the running application's
+  `/v1/console` handler mappings equal the documented operations, so the matrix and the
+  cross-tenant tests cover the routes that exist, not only the documented ones.
+- Alerts (D): `HookRelayConsoleOffboardingStuck` cannot be `hookrelay_console_offboarding_stuck > 0`:
+  A.7's meter is the counter `hookrelay_console_offboarding_stuck_total`, incremented once a day per
+  deletion still stuck. The rule is `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0`
+  without a `for` clause, so it fires on the first report, stays active between daily reports and
+  across a restart, and resolves 25 hours after the last report. `HookRelayConsoleAuthFailureSpike`
+  uses 5-minute windows; its denominator counts each console request once (`authenticated`,
+  `unauthenticated`, `email_unverified`, `rate_limited`; `forbidden` and `not_found` are second
+  decisions on an `authenticated` request). The other two rules are as written in D. No rule was
+  added for `hookrelay_console_requests_total{outcome="rate_limited"}` or the admin API's `failure`
+  outcome (A.8's and A.7's notes): both are diagnosis queries of the runbooks.
+- `scripts/verify-observability.py` accepted only R6.3's 21 runbooks as an alert's target; it now
+  accepts every canonical runbook (the two Keycloak runbooks of A.1 included).
+- Not done in A.9: the CI run (criterion 1; the branch is not pushed), F.2 and F.3 (criteria 7 and
+  8: no dashboard exists), the independent review (criterion 9), and the scenarios handed to R9.1
+  and R9.2.
+
 ---
 
 ## 10. Implementation order and parallelism

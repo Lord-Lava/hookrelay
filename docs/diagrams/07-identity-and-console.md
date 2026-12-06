@@ -12,7 +12,9 @@ invitations of step A.4 (7.7 to 7.10), and the projects, API keys and explicit a
 the account deletion and organization deactivation of step A.7 (7.16 to 7.18,
 [ADR-032](../architecture.md#adr-032-account-deletion-and-organization-deactivation)), and the
 console rate limits of step A.8 (7.19 and 7.20; the charges also appear in 7.1, 7.2, 7.7, 7.8,
-7.12, 7.14, 7.16 and 7.17). The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+7.12, 7.14, 7.16 and 7.17), and the sign-in, token and signing-key flows that step A.9 proved
+against a real Keycloak (7.21 to 7.23, [`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java)).
+The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
 
 ## 7.1 One console request: authentication, then authorization
 
@@ -1066,3 +1068,145 @@ stateDiagram-v2
     Ended --> Open: next charge, count 1, a new window_end
     Ended --> [*]: retention R10, more than a day after window_end
 ```
+
+## 7.21 Signing in: Authorization Code with PKCE, then the first console request
+
+The dashboard's server-side BFF (`docs/FRONTEND_PLAN.md` F.2, not built yet; the E2E test plays its
+part) runs the code flow; the browser only ever talks to the sign-in host and the dashboard. The
+code is exchanged on Keycloak's internal address, yet every token carries the public issuer
+(`KC_HOSTNAME` fixed, `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`), which is the issuer the backend accepts.
+In the beta the sign-in host is `https://<auth host>` and the internal address
+`http://keycloak:8080`; in the test they are `http://localhost:18180` and `http://127.0.0.1:18180`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Browser
+    participant B as Dashboard BFF (planned F.2)
+    participant KF as Keycloak, sign-in host
+    participant KB as Keycloak, internal address
+    participant SC as Console security chain
+    participant UI as ConsoleUserInterceptor
+    participant PG as PostgreSQL
+
+    B->>B: state, nonce, PKCE verifier (32 random bytes) and its S256 challenge
+    B-->>U: 302 to the authorization endpoint: response_type=code, S256 challenge, state, nonce
+    U->>KF: GET /realms/hookrelay/protocol/openid-connect/auth
+    break redirect_uri is not the registered /auth/callback
+        KF-->>U: 400 error page, no redirect
+    end
+    KF-->>U: login form, Keycloak's cookies on the sign-in host only
+    U->>KF: POST the credentials to the form's action
+    break wrong password, or the account is locked after 10 failures (brute-force detection)
+        KF-->>U: login form again, no code (a locked account looks like a wrong password)
+    end
+    KF-->>U: 302 to /auth/callback?code&state
+    U->>B: GET /auth/callback?code&state
+    B->>B: state matches the single-use login transaction
+    B->>KB: POST .../token: code, redirect_uri and code_verifier, with client_secret_basic
+    break verifier missing or wrong
+        KB-->>B: 400 invalid_grant, and the code is spent
+    end
+    KB-->>B: access token (RS256, iss = sign-in host URL, aud hookrelay-api,<br/>azp hookrelay-dashboard, typ Bearer, 5 min), refresh and ID tokens
+    B->>SC: GET /v1/console/me with Authorization: Bearer (never a cookie)
+    SC->>KB: GET .../certs when the kid is not cached (7.23)
+    SC->>SC: signature, iss, aud, azp, typ, iat, exp
+    break token rejected, ID or refresh token, or only cookies
+        SC-->>B: 401 console-authentication-required
+    end
+    SC->>UI: authenticated
+    UI->>PG: resolve or provision the users row of sub (the Keycloak user ID)
+    UI-->>B: 200 the profile and memberships, Cache-Control no-store
+```
+
+`sub` is the user's ID in the Admin REST API, so account deletion (7.16) and the live claim lookups
+act on the same user. Sources:
+[`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java),
+[`config/keycloak/hookrelay-realm.local.json`](../../config/keycloak/hookrelay-realm.local.json),
+[`deploy/keycloak/realm/hookrelay-realm.json`](../../deploy/keycloak/realm/hookrelay-realm.json),
+[`ConsoleJwtDecoderFactory`](../../backend/src/main/java/com/hookrelay/auth/console/ConsoleJwtDecoderFactory.java).
+Decisions: [ADR-028](../architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes),
+[ADR-029](../architecture.md#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission),
+[AUTH_PLAN.md](../AUTH_PLAN.md) Section 5.4 and D-A15.
+
+## 7.22 Refreshing and signing out
+
+Refresh tokens rotate (`revokeRefreshToken`, `refreshTokenMaxReuse` 0): each use returns a new one
+and a second use of the old one is refused. Sign-out ends the Keycloak session; its refresh token
+is refused afterwards. Sessions and keys live in database `keycloak`, so a Keycloak restart signs
+nobody out.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Browser
+    participant B as Dashboard BFF (planned F.2)
+    participant KF as Keycloak, sign-in host
+    participant KB as Keycloak, internal address
+
+    B->>KB: POST .../token grant_type=refresh_token (refresh token R1), client_secret_basic
+    KB-->>B: 200 a new access token and refresh token R2
+    B->>KB: R1 again (a replayed or stolen copy)
+    KB-->>B: 400 invalid_grant
+    Note over KB: a restart on the same database keeps the session: R2 is still redeemed
+    U->>KF: GET .../logout with id_token_hint and post_logout_redirect_uri
+    break the post-logout URI is not exactly the registered /signed-out
+        KF-->>U: 400 error page, no redirect, the session stays
+    end
+    KF-->>U: 302 to /signed-out?state, no error
+    B->>KB: the session's refresh token
+    KB-->>B: 400 invalid_grant: the session has ended
+```
+
+Sources: [`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java)
+(refresh, sign-out and restart tests), the realm files above,
+[runbooks/keycloak-outage.md](../runbooks/keycloak-outage.md).
+
+## 7.23 Which key validates a console token
+
+The backend keeps the realm's key set in memory (one cache per instance, no background refresh) and
+fetches it from the JWKS URI on the request thread, before any controller and outside any
+transaction. A new realm key (a rotation: add an active RS256 key with a higher priority than the
+current one) gives new tokens an unknown `kid`, which triggers one fetch; the old key stays
+published, so tokens it signed stay valid until they expire. Keycloak keeps its keys in its
+database, so a restart publishes the same set.
+
+```mermaid
+flowchart TB
+    token["console request: Bearer token whose header names a kid"]
+    cached{"key set fetched less than<br/>5 minutes ago, and kid in it?"}
+    allowed{"fewer than two fetches<br/>in the last 30 seconds?"}
+    fetch["GET the JWKS URI: 2 s connect and read timeouts,<br/>at most 64 KiB, no proxy, no redirect"]
+    fresh{"kid in the fetched set?"}
+    failed["failure: hookrelay_console_jwks_fetch_failures_total + 1<br/>(alert HookRelayConsoleJwksFetchFailing)"]
+    tolerated{"last good set at most 1 hour old,<br/>and kid in it?"}
+    verify{"RS256 signature valid, then iss, aud,<br/>azp, typ, iat and exp?"}
+    accept["the user check of 7.1"]
+    reject["401 console-authentication-required"]
+
+    token --> cached
+    cached -->|"yes"| verify
+    cached -->|"no: an unknown kid, or the set is older"| allowed
+    allowed -->|"no"| reject
+    allowed -->|"yes"| fetch
+    fetch -->|"200"| fresh
+    fresh -->|"yes"| verify
+    fresh -->|"no"| reject
+    fetch -->|"connection failure, timeout,<br/>non-2xx, too large"| failed
+    failed --> tolerated
+    tolerated -->|"yes: Keycloak outage, outage tolerance"| verify
+    tolerated -->|"no"| reject
+    verify -->|"yes"| accept
+    verify -->|"no"| reject
+```
+
+The values are the defaults of `hookrelay.console.oidc.*` (`jwks-cache-ttl` 5m,
+`jwks-min-refetch-interval` 30s, `jwks-outage-tolerance` 1h, `jwks-connect-timeout` and
+`jwks-read-timeout` 2s). Sources:
+[`ConsoleJwtDecoderFactory`](../../backend/src/main/java/com/hookrelay/auth/console/ConsoleJwtDecoderFactory.java),
+[`ConsoleProperties`](../../backend/src/main/java/com/hookrelay/console/ConsoleProperties.java),
+[`ConsoleKeycloakE2ETest`](../../backend/src/test/java/com/hookrelay/identity/ConsoleKeycloakE2ETest.java)
+(rotation and restart), `ConsoleAuthenticationHttpIntegrationTest` (an unknown-kid flood costs at
+most two fetches per interval; an unreachable JWKS with a cached key answers 200, with an unknown
+kid 401). Decision:
+[ADR-029](../architecture.md#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission).

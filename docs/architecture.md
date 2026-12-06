@@ -3845,6 +3845,8 @@ machine API with Keycloak stopped); `scripts/check-keycloak-realm.py` and its te
 drill with `--keycloak-image`; 1,000 scripted logins (Authorization Code + PKCE + client secret)
 against the local stack under a 1,024 MiB limit: about 480 MiB before and 600 MiB after, no failure.
 
+**Cross-links (step A.9, 2026-12-06).** The tokens of this realm are validated by [ADR-029](#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission); its Admin REST API serves account deletion ([ADR-032](#adr-032-account-deletion-and-organization-deactivation)); authorization stays in HookRelay ([ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model)). Step A.9 proved the realm end to end against the pinned image (Authorization Code with PKCE, `iss` stays the public URL on the backchannel host, refresh-token rotation, RP-initiated logout, brute-force lockout, key rotation, a restart keeping keys and sessions): [verification/phase-a-identity.md](verification/phase-a-identity.md).
+
 ## ADR-029: Console API authentication — Spring Security resource server beside default-deny API-key admission
 
 **Status.** Accepted. Written by step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with
@@ -3920,6 +3922,8 @@ allowance. The proof is
 429 proof (`givenExhaustedProjectQuota_whenCallingEveryOperation_then429Documented`) calls only the
 machine operations. The console replay mirror answers the replay quota's 429 (`RateLimited`) as a
 problem alternative of the same status.
+
+**Cross-links (step A.9, 2026-12-06).** Authorization after this authentication: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the identity provider: [ADR-028](#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes). Step A.9 verified the decision's claim checks with real Keycloak tokens (`typ` `Bearer`, `aud` `hookrelay-api`, `azp`, `sub` equal to the Admin REST API user ID), the unknown-`kid` refresh after a realm key rotation, and both live claim lookups (userinfo and the Admin REST API) answering from Keycloak's current state: [verification/phase-a-identity.md](verification/phase-a-identity.md). Alert `HookRelayConsoleJwksFetchFailing` watches the JWKS source.
 
 ## ADR-030: Organizations, memberships, roles and the console permission model
 
@@ -4217,6 +4221,8 @@ an admission.
    last day gets 429 before the 409 `organization-limit-reached`; the 409 still answers once the
    window ended, or for organizations created over more than a day.
 
+**Cross-links (step A.9, 2026-12-06).** Authentication: [ADR-029](#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission); audit rows of every mutation: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log); offboarding and the last-owner rule at deletion: [ADR-032](#adr-032-account-deletion-and-organization-deactivation). Coverage evidence for the permission matrix (all 40 console operations for all four roles, the running application's console mappings equal to the documented operations) and the cross-tenant tests (every console route): [verification/phase-a-identity.md](verification/phase-a-identity.md).
+
 ## ADR-031: Human actors and the organization audit log
 
 **Status.** Accepted. Written by step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
@@ -4347,6 +4353,8 @@ with unchanged rows), `DeliveryReplayIntegrationTest` and `DeliveryReplayHttpInt
 columns), `SchemaUpgradeIntegrationTest` (upgrade with live replay rows, the CHECKs, V32's lookup,
 the rule-6 waits, V31's lock timeout) and `LocalDevDataInitializerIntegrationTest`.
 
+**Cross-links (step A.9, 2026-12-06).** The organizations and roles whose changes are audited: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the user actor comes from [ADR-029](#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission)'s token subject; deletion anonymises the user but keeps its audit rows ([ADR-032](#adr-032-account-deletion-and-organization-deactivation)). Evidence: [verification/phase-a-identity.md](verification/phase-a-identity.md).
+
 ## ADR-032: Account deletion and organization deactivation
 
 **Status.** Accepted. Written by step A.7 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-06). The refusal
@@ -4446,3 +4454,5 @@ delivered after the deactivation, every organization and project route 404, the 
 reactivation refused until an ACTIVE owner is assigned), `ConsolePermissionMatrixHttpIntegrationTest`
 (the two routes for every role), `ProductionConfigurationGuardTest` (CFG-16) and the ADR-017
 amendment's tests.
+
+**Cross-links (step A.9, 2026-12-06).** The Keycloak side: [ADR-028](#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes) (service account `hookrelay-backend-admin`); the last-owner invariant that refuses a sole owner's deletion: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the audit rows deletion and deactivation write: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log). Step A.9 ran the deletion against a real Keycloak (204, the old token 401, the next sign-in refused, no token or secret in the log) and added the alert `HookRelayConsoleOffboardingStuck`: [verification/phase-a-identity.md](verification/phase-a-identity.md).

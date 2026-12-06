@@ -6,6 +6,11 @@ engineering contract is [`AGENTS.md`](../AGENTS.md) section 12; workstation setu
 [`docs/development/local-environment.md`](development/local-environment.md). Design decisions are
 recorded as ADR-014 in [`docs/architecture.md`](architecture.md).
 
+**Phase 9 hand-off (2026-12-06, step A.9 of [`AUTH_PLAN.md`](AUTH_PLAN.md)).** Phase 9 must also run
+S-A1 to S-A5 and G-A1 to G-A4, see [`docs/verification/phase-a-identity.md`](verification/phase-a-identity.md):
+the identity failure-injection scenarios for R9.1 and the identity game-day scenarios for R9.2,
+which the frozen master plan does not list.
+
 Gradle commands (`./gradlew ...`) run from `backend/`, where the Wrapper lives. The repository
 checks under `scripts/` (`python3 scripts/...` and `python3 -m unittest discover -s scripts ...`)
 run from the repository root, as in CI. `./gradlew check` needs Docker (Testcontainers).
@@ -103,6 +108,24 @@ without a Testcontainers network. Memory is limited to 1 GiB.
 - `anotherContainer(database)` returns a second, unstarted Keycloak of the same image for tests
   that need their own database (the second-start import test; the Keycloak restore drill). Reuse
   the singleton for anything else (step A.9).
+- **Helpers (step A.9).** `KeycloakHttp` (one JDK `HttpClient` that never follows a redirect, form
+  and query helpers, JWT decoding for inspection), `KeycloakBrowser` (the cookie manager above and
+  the login form), `Pkce` (an S256 verifier and challenge) and `KeycloakAdmin` (the Admin REST API
+  as the bootstrap administrator: client secrets, the service account's roles, verified users with
+  a random password per run). `KeycloakRealmImportE2ETest` and `ConsoleKeycloakE2ETest` use them.
+- **The backend against the real Keycloak (`identity.ConsoleKeycloakE2ETest`, step A.9).** The
+  application on a random port with `hookrelay.console.enabled`, the issuer
+  `http://localhost:18180/realms/hookrelay` as the browser sees it, and the JWKS and Admin REST API
+  on the backchannel host `http://127.0.0.1:18180`. Its `@BeforeAll` does what
+  `configure-realm.sh` does on the host: random per-run secrets for `hookrelay-dashboard` and
+  `hookrelay-backend-admin`, and exactly `manage-users` and `view-users` for the service account.
+  The test plays the dashboard's BFF: it drives the code flow with PKCE in a `KeycloakBrowser`,
+  captures the callback redirect without following it and exchanges the code with
+  `client_secret_basic`.
+- **Shared state.** One test restarts the singleton container (`docker restart`: same container,
+  database and fixed host port 18180) and waits with `Poll` until the realm is served again. Other
+  host ports of the container (the management port 9000) may change on a restart, so a test never
+  reads them after its start; the key-rotation test deletes the realm key it adds.
 
 ## Spring context flavours
 
@@ -263,7 +286,12 @@ encoded separators and control characters).
   API-key routes of A.5, 72 for the 18 console mirrors of the machine project routes of A.6, 8
   for the account deletion and the organization deactivation of A.7) and proves that every
   organization-scoped route answers another organization's IDs, and every project route another
-  organization's project and API key, with 404 and changes no row. The mirror tests of step A.6
+  organization's project and API key, with 404 and changes no row. Step A.9 adds the five routes
+  without a selector (they disclose nothing of another organization and change none of its rows,
+  with its ID or invitation token in the body where the route takes one), a test pinning the
+  three cross-tenant groups to the 40 documented operations, and a test that the application's
+  `/v1/console` handler mappings equal the documented operations, so a console route added
+  without its OpenAPI entry, and therefore without a matrix row, fails the build. The mirror tests of step A.6
   (`ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`,
   `ConsoleEventHttpIntegrationTest`) make endpoints, events and dead letters through the real
   services with `testsupport.console.ProjectResourceFixtures` and compare each console body with
@@ -370,7 +398,7 @@ Gradle task runs them:
 | Task | Runs | Floor |
 |---|---|---|
 | `./gradlew test` | every test except `@Tag(Tags.E2E)` and `@Tag(Tags.BENCH)` (the fast loop) | at least 250 tests |
-| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 30 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 43 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 | `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 10 tests |
 | `./gradlew testShard1` to `testShard3` | one shard of what `test` runs (see [Test shards](#test-shards)); never part of `check` | per shard, from `backend/test-shards.txt` |
@@ -442,8 +470,8 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 30 since step A.1 added eight Keycloak tests,
-  `bench` 10). A task that ran fewer tests
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 43: 30 since step A.1 added eight Keycloak
+  tests, 43 since step A.9 added the thirteen of `ConsoleKeycloakE2ETest`; `bench` 10). A task that ran fewer tests
   fails with `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not
   exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
