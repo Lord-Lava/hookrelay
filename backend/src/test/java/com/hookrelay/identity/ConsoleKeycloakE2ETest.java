@@ -42,8 +42,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -83,6 +86,7 @@ import tools.jackson.databind.JsonNode;
  */
 @Tag(Tags.E2E)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ExtendWith(OutputCaptureExtension.class)
 class ConsoleKeycloakE2ETest extends AbstractHookRelayIntegrationTest {
 
   private static final String DASHBOARD = "hookrelay-dashboard";
@@ -333,7 +337,8 @@ class ConsoleKeycloakE2ETest extends AbstractHookRelayIntegrationTest {
   // ==================== OFFBOARDING ====================
 
   @Test
-  void givenUserDeletedThroughConsole_whenOldTokenUsed_then401() throws Exception {
+  void givenUserDeletedThroughConsole_whenOldTokenUsed_then401(CapturedOutput output)
+      throws Exception {
     // Given: a provisioned user with a valid access token
     TestUser user = admin.createVerifiedUser();
     Session session = signIn(user);
@@ -371,6 +376,45 @@ class ConsoleKeycloakE2ETest extends AbstractHookRelayIntegrationTest {
     assertThat(signInAgain.statusCode()).as(signInAgain.body()).isEqualTo(200);
     assertThat(signInAgain.headers().firstValue("Location")).isEmpty();
     assertThat(KeycloakBrowser.isLoginForm(signInAgain.body())).isTrue();
+    // and the backend logged none of the tokens, client secrets or the password on the way
+    assertThat(output.getAll())
+        .doesNotContain(
+            session.accessToken(),
+            session.refreshToken(),
+            session.idToken(),
+            BACKEND_ADMIN_SECRET,
+            DASHBOARD_SECRET,
+            user.password());
+  }
+
+  // ==================== BRUTE-FORCE PROTECTION ====================
+
+  @Test
+  void givenTenWrongPasswords_whenRightPasswordSubmitted_thenRefusedWhileLockedOut()
+      throws Exception {
+    // Given: ten wrong passwords for one account (the realm's failureFactor, temporary lockout)
+    TestUser user = admin.createVerifiedUser();
+    for (int attempt = 0; attempt < 10; attempt++) {
+      HttpResponse<String> refused =
+          new KeycloakBrowser()
+              .signIn(authorizationUrl(Pkce.create()), user.email(), "Wrong-password-" + attempt);
+      assertThat(refused.statusCode()).as("wrong password %d", attempt).isEqualTo(200);
+    }
+
+    // When: the right password from a fresh browser
+    HttpResponse<String> right =
+        new KeycloakBrowser()
+            .signIn(authorizationUrl(Pkce.create()), user.email(), user.password());
+
+    // Then: refused like a wrong password (no code; the page does not reveal the lockout), and
+    // Keycloak's brute-force detection holds the account temporarily disabled
+    assertThat(right.statusCode()).as(right.body()).isEqualTo(200);
+    assertThat(right.headers().firstValue("Location")).isEmpty();
+    assertThat(KeycloakBrowser.isLoginForm(right.body())).isTrue();
+    JsonNode detection =
+        admin.json("GET", KeycloakAdmin.REALM + "/attack-detection/brute-force/users/" + user.id());
+    assertThat(detection.path("disabled").asBoolean()).as(detection.toString()).isTrue();
+    assertThat(detection.path("numFailures").asInt()).as(detection.toString()).isPositive();
   }
 
   // ==================== SIGNING KEYS ====================
