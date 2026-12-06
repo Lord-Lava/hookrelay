@@ -5,6 +5,18 @@ name: Verify
 # from source and runs every smoke test and scan on it; build is the required check that passes
 # only when every one of those parts succeeded and the shards together ran every test class once.
 # dependencies and static-analysis are the other required checks.
+#
+# Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
+# keyed by the lockfiles, the catalog and the verification metadata, restored by every Gradle job
+# and saved only by the dependencies job on main, which resolves every configuration. Gradle
+# verifies cached artifacts against gradle/verification-metadata.xml on every build ("Once this
+# file exists, Gradle automatically verifies all dependencies during every build"; a mismatch names
+# "Dependency tampered in local cache" as a cause:
+# https://docs.gradle.org/9.9.3/userguide/securing_dependencies.html). backend/gradle.properties
+# enables the local build cache (~/.gradle/caches/build-cache-1), so the rest of ~/.gradle/caches
+# (what setup-java's cache: gradle saves) is deliberately not cached: no task output, test results
+# included, is ever restored from an earlier run. The Gradle distribution is not cached either; the
+# Wrapper downloads and checks it against distributionSha256Sum. Docker layers are not cached.
 on:
   push:
     branches: [main]
@@ -87,6 +99,12 @@ jobs:
         run: |
           expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Run the Gradle verification tasks of check that are not tests (formatting, import hygiene)
         shell: bash
         run: |
@@ -110,6 +128,12 @@ jobs:
         run: |
           expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Run test shard 1 of backend/test-shards.txt
         shell: bash
         run: |
@@ -154,6 +178,12 @@ jobs:
         run: |
           expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Run test shard 2 of backend/test-shards.txt
         shell: bash
         run: |
@@ -199,6 +229,12 @@ jobs:
         run: |
           expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Run test shard 3 of backend/test-shards.txt and the e2e-tagged tests
         shell: bash
         run: |
@@ -243,6 +279,12 @@ jobs:
         run: |
           expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Build the application jar and the CycloneDX SBOM (the test shards run the tests)
         shell: bash
         run: |
@@ -419,11 +461,24 @@ jobs:
         with:
           distribution: temurin
           java-version: '25.0.5+8'
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Scan application, test and build-plugin dependencies
         shell: bash
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: scripts/gradle-ci.sh gradle-dependencies dependencyCheckAnalyze --rerun-tasks
+      - name: Save the Gradle dependency cache (main only; this job resolves every configuration)
+        if: always() && github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -462,6 +517,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '25.0.5+8'
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: java-kotlin

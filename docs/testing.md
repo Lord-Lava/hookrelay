@@ -434,6 +434,17 @@ topology checks, the observability checks and every Trivy scan), runs even when 
 (`always()`), and fails unless each of them succeeded and the shards' results pass the check
 above. A cancelled or skipped part fails it too.
 
+### Caches
+
+The Gradle jobs restore `~/.gradle/caches/modules-2` (downloaded modules and their metadata only),
+keyed by the lockfiles, the version catalog and `gradle/verification-metadata.xml`; the
+`dependencies` job, which resolves every configuration, saves it on `main`. Gradle verifies cached
+artifacts against the verification metadata on every build. The local build cache that
+`backend/gradle.properties` enables (`~/.gradle/caches/build-cache-1`) is never cached, so no task
+output, test results included, comes from an earlier run; every job starts from a clean checkout.
+Docker layers are not cached: the BuildKit cache backend for GitHub Actions needs actions that the
+repository has not admitted, and every image is built from source on every run.
+
 ## Rules for new tests
 
 - Name every test method `givenX_whenY_thenZ` and structure its body with `// Given`, `// When`
