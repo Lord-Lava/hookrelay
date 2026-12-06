@@ -22,6 +22,11 @@ import org.springframework.web.servlet.HandlerInterceptor;
  * <ol>
  *   <li>The user of the validated token is resolved or provisioned ({@link
  *       UserProvisioningService}); a user who is not active is refused with the console's 401.
+ *   <li>The request is charged once to the user's request window ({@link ConsoleRateLimiter}, step
+ *       A.8); beyond it, 429 {@code console-rate-limited} with {@code Retry-After}. The check runs
+ *       before the verified-email rule and the permission interceptor, so every request of the user
+ *       counts, and before any context is set, so a 429 leaves nothing on the thread. A database
+ *       failure of the limiter is a 503, never an admission.
  *   <li>Unless the handler is annotated {@link AllowUnverifiedEmail}, the user's stored,
  *       authoritative verification flag must be true (a token's cached {@code email_verified} claim
  *       cannot pass on its own); otherwise 403 {@code email-not-verified}. This applies to any
@@ -35,10 +40,15 @@ import org.springframework.web.servlet.HandlerInterceptor;
 public class ConsoleUserInterceptor implements HandlerInterceptor {
 
   private final UserProvisioningService users;
+  private final ConsoleRateLimiter rateLimiter;
   private final ConsoleRequestMetrics metrics;
 
-  public ConsoleUserInterceptor(UserProvisioningService users, ConsoleRequestMetrics metrics) {
+  public ConsoleUserInterceptor(
+      UserProvisioningService users,
+      ConsoleRateLimiter rateLimiter,
+      ConsoleRequestMetrics metrics) {
     this.users = users;
+    this.rateLimiter = rateLimiter;
     this.metrics = metrics;
   }
 
@@ -56,6 +66,12 @@ public class ConsoleUserInterceptor implements HandlerInterceptor {
     } catch (ConsoleUserInactiveException inactive) {
       metrics.unauthenticated();
       throw inactive;
+    }
+    try {
+      rateLimiter.acquire(user.id());
+    } catch (ConsoleRateLimitedException limited) {
+      metrics.rateLimited();
+      throw limited;
     }
     if (!user.emailVerified() && !allowsUnverifiedEmail(handler)) {
       metrics.emailUnverified();

@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -54,7 +55,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class SchemaUpgradeIntegrationTest {
 
   /** The highest migration version in db/migration. */
-  private static final int LATEST_VERSION = 34;
+  private static final int LATEST_VERSION = 35;
 
   private static final Pattern MIGRATION_VERSION = Pattern.compile("V(\\d+)__.+\\.sql");
 
@@ -1948,9 +1949,9 @@ class SchemaUpgradeIntegrationTest {
     // When
     MigrateResult result = migrateToLatest(jdbc);
 
-    // Then: the five migrations ran and V34 validated every constraint V30 to V33 added, against
-    // the existing rows
-    assertThat(result.migrationsExecuted).isEqualTo(5);
+    // Then: the five migrations of step A.5 (and every later one) ran and V34 validated every
+    // constraint V30 to V33 added, against the existing rows
+    assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - BEFORE_ACTOR_MIGRATIONS);
     assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
     assertThat(actorConstraints(jdbc)).isEqualTo(expectedValidatedConstraints());
     // Then: V9's unnamed CHECK, the one that required an API-key actor, was the one replaced; no
@@ -2180,15 +2181,16 @@ class SchemaUpgradeIntegrationTest {
    */
   enum ReplayOpenDuring {
     /**
-     * All five migrations: V30 (projects) is not blocked, V31 waits for {@code api_keys}, on which
-     * the cycle insert's {@code fk_cycle_actor} check took ROW SHARE.
+     * All five migrations of step A.5 (and every later one): V30 (projects) is not blocked, V31
+     * waits for {@code api_keys}, on which the cycle insert's {@code fk_cycle_actor} check took ROW
+     * SHARE.
      */
-    ALL_MIGRATIONS(BEFORE_ACTOR_MIGRATIONS, "api_keys", 5),
+    ALL_MIGRATIONS(BEFORE_ACTOR_MIGRATIONS, "api_keys", LATEST_VERSION - BEFORE_ACTOR_MIGRATIONS),
     /**
      * V30 and V31 already applied: V32 waits for {@code delivery_cycles}, which the replay's cycle
-     * insert holds ROW EXCLUSIVE.
+     * insert holds ROW EXCLUSIVE; V32 to the latest run.
      */
-    CYCLE_MIGRATIONS(31, "delivery_cycles", 3);
+    CYCLE_MIGRATIONS(31, "delivery_cycles", LATEST_VERSION - 31);
 
     private final int baseVersion;
     private final String waitedTable;
@@ -2362,7 +2364,7 @@ class SchemaUpgradeIntegrationTest {
     MigrateResult retried = migrateToLatest(jdbc);
 
     // Then
-    assertThat(retried.migrationsExecuted).isEqualTo(4);
+    assertThat(retried.migrationsExecuted).isEqualTo(LATEST_VERSION - 30);
     assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
     assertThat(actorConstraints(jdbc)).isEqualTo(expectedValidatedConstraints());
   }
@@ -2466,6 +2468,81 @@ class SchemaUpgradeIntegrationTest {
       transition.setObject(2, queued.delivery());
       return transition.executeUpdate();
     }
+  }
+
+  // ==================== CONSOLE RATE LIMITS (STEP A.8, V35) ====================
+
+  /** The version before step A.8: the previous build's schema. */
+  private static final int BEFORE_RATE_LIMIT_MIGRATION = 34;
+
+  @Test
+  void givenV34SchemaWithUser_whenMigratedToLatest_thenEmptyLimitTablesAcceptOnlyKnownUsers() {
+    // Given: the previous build's schema with a console user
+    JdbcTemplate jdbc = databaseAt("ratelimitupgrade", BEFORE_RATE_LIMIT_MIGRATION);
+    UUID user = seedUser(jdbc);
+
+    // When
+    MigrateResult result = migrateToLatest(jdbc);
+
+    // Then: V35 ran and created both tables empty
+    assertThat(result.migrationsExecuted).isEqualTo(LATEST_VERSION - BEFORE_RATE_LIMIT_MIGRATION);
+    assertThat(latestVersion(jdbc)).isEqualTo(LATEST_VERSION);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM console_request_limits", Integer.class))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM console_action_limits", Integer.class))
+        .isZero();
+    // Then: a request window of an existing user is accepted, one of an unknown user refused
+    jdbc.update(
+        "INSERT INTO console_request_limits (user_id, window_end, requests)"
+            + " VALUES (?, now() + interval '1 minute', 1)",
+        user);
+    assertThatThrownBy(() ->
+            jdbc.update(
+                "INSERT INTO console_request_limits (user_id, window_end, requests)"
+                    + " VALUES (?, now(), 1)",
+                UUID.randomUUID()))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .satisfies(failure -> assertThat(sqlStates(failure)).contains("23503"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ab", "Organization-create", "organization_create", "1abc", "-abc"})
+  void givenActionNameOutsideThePattern_whenActionLimitInserted_thenCheckViolation(String action) {
+    // Given
+    JdbcTemplate jdbc = databaseAt("ratelimitaction", LATEST_VERSION);
+
+    // When / Then: only lower-case letters and dashes, 3 to 32 characters, a letter first
+    assertThatThrownBy(() ->
+            jdbc.update(
+                "INSERT INTO console_action_limits (action, subject_id, window_end, count)"
+                    + " VALUES (?, ?, now(), 1)",
+                action,
+                UUID.randomUUID()))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .satisfies(failure -> assertThat(sqlStates(failure)).contains("23514"));
+  }
+
+  @Test
+  void givenNonPositiveCounts_whenLimitRowsInserted_thenCheckViolations() {
+    // Given
+    JdbcTemplate jdbc = databaseAt("ratelimitcount", LATEST_VERSION);
+    UUID user = seedUser(jdbc);
+
+    // When / Then: a stored window has counted at least one request or action
+    assertThatThrownBy(() ->
+            jdbc.update(
+                "INSERT INTO console_request_limits (user_id, window_end, requests)"
+                    + " VALUES (?, now(), 0)",
+                user))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .satisfies(failure -> assertThat(sqlStates(failure)).contains("23514"));
+    assertThatThrownBy(() ->
+            jdbc.update(
+                "INSERT INTO console_action_limits (action, subject_id, window_end, count)"
+                    + " VALUES ('organization-create', ?, now(), 0)",
+                user))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .satisfies(failure -> assertThat(sqlStates(failure)).contains("23514"));
   }
 
   /** The previous build's replay audit insert, on {@code replay}'s open transaction. */

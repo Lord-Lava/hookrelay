@@ -43,9 +43,10 @@ import tools.jackson.databind.ObjectMapper;
  * the console caller, the tenant context and MDC {@code userId} in a {@code finally}: Spring MVC
  * skips {@code afterCompletion} of an interceptor whose {@code preHandle} threw.
  *
- * <p>The rate-limited case ({@code givenRateLimitedConsoleRequest_whenNextRequestOnSameThread_
- * thenConsoleContextEmpty}) joins with the console limiter of step A.8: the build refuses skipped
- * tests, so it is not added as a disabled test here.
+ * <p>The rate-limited case (step A.8): the request window is {@value #REQUEST_LIMIT} requests per
+ * user, so a user's third console request is refused with 429 after it was resolved and before any
+ * context is set. Each test starts with fresh users (the window rows go with them), and no other
+ * case makes more than two console requests of one user.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({
@@ -57,12 +58,14 @@ class ConsoleContextLeakHttpIntegrationTest extends AbstractHookRelayIntegration
   private static final TestOidcProvider OIDC = TestOidcProvider.start();
   private static final String THROWS_AFTER_USER = "/v1/console/test/throws-after-user";
   private static final String PROBE = "/v1/test/context-probe";
+  private static final int REQUEST_LIMIT = 2;
 
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry registry) {
     OIDC.register(registry);
     registry.add("server.tomcat.threads.max", () -> 1);
     registry.add("server.tomcat.threads.min-spare", () -> 1);
+    registry.add("hookrelay.console.rate-limit.requests", () -> REQUEST_LIMIT);
   }
 
   @AfterAll
@@ -219,6 +222,31 @@ class ConsoleContextLeakHttpIntegrationTest extends AbstractHookRelayIntegration
     // Then
     assertThat(threadAtRequestStart()).isEqualTo(consoleThread);
     assertEmptyAtRequestStart();
+  }
+
+  @Test
+  void givenRateLimitedConsoleRequest_whenNextRequestOnSameThread_thenConsoleContextEmpty()
+      throws Exception {
+    // Given: a user's request window used, then a request refused by the limiter after the user
+    // was resolved
+    String token = OIDC.token().sign();
+    for (int request = 0; request < REQUEST_LIMIT; request++) {
+      OpenApiContract.expect(console("/v1/console/me", token), 200);
+    }
+    HttpResponse<String> limited = console("/v1/console/me", token);
+    OpenApiContract.expect(limited, 429);
+    String consoleThread = threadAtRequestStart();
+
+    // When: the next request on the same worker thread is a machine request
+    JsonNode seen = probe();
+
+    // Then: nothing of the refused console request is left on the thread
+    assertThat(threadAtRequestStart()).isEqualTo(consoleThread);
+    assertEmptyAtRequestStart();
+    assertThat(seen.path("consoleUserId").isMissingNode() || seen.path("consoleUserId").isNull())
+        .isTrue();
+    assertThat(seen.path("mdcUserId").isMissingNode() || seen.path("mdcUserId").isNull()).isTrue();
+    assertThat(seen.path("tenantProjectId").asString()).isEqualTo(project.toString());
   }
 
   // ==================== HELPERS ====================

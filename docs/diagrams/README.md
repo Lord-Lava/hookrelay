@@ -69,6 +69,13 @@ the same change as the code it shows.
 | | [7.11 Creating and renaming a project](07-identity-and-console.md#711-creating-and-renaming-a-project), with the per-organization limit | sequence |
 | | [7.12 Creating and revoking an API key](07-identity-and-console.md#712-creating-and-revoking-an-api-key): the raw key is shown once | sequence |
 | | [7.13 API key lifecycle and the actor of a request](07-identity-and-console.md#713-api-key-lifecycle-and-the-actor-of-a-request) | state |
+| | [7.14 An endpoint change through a console mirror](07-identity-and-console.md#714-an-endpoint-change-through-a-console-mirror) | sequence |
+| | [7.15 A replay through the console](07-identity-and-console.md#715-a-replay-through-the-console) | sequence |
+| | [7.16 Deleting an account](07-identity-and-console.md#716-deleting-an-account) | sequence |
+| | [7.17 Deactivating an organization](07-identity-and-console.md#717-deactivating-an-organization) | sequence |
+| | [7.18 User lifecycle](07-identity-and-console.md#718-user-lifecycle) | state |
+| | [7.19 Console rate limits: the request window and the action quotas](07-identity-and-console.md#719-console-rate-limits-the-request-window-and-the-action-quotas) (step A.8) | sequence |
+| | [7.20 A fixed window](07-identity-and-console.md#720-a-fixed-window) | state |
 
 ## How to read them
 

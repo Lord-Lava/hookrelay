@@ -444,7 +444,18 @@ class ConsolePropertiesTest {
             "keycloak-admin.base-url",
             "keycloak-admin.realm",
             "keycloak-admin.client-id",
-            "offboarding.retry-interval")) {
+            "offboarding.retry-interval",
+            "rate-limit.requests",
+            "rate-limit.window-seconds",
+            "rate-limit.actions.organization-create.limit",
+            "rate-limit.actions.organization-create.window",
+            "rate-limit.actions.invitation-create.limit",
+            "rate-limit.actions.invitation-accept.limit",
+            "rate-limit.actions.api-key-create.limit",
+            "rate-limit.actions.endpoint-secret-rotate.limit",
+            "rate-limit.actions.account-delete.limit",
+            "rate-limit.actions.organization-deactivate.limit",
+            "rate-limit.actions.checkout-start.window")) {
       assertThat(packaged)
           .as("application.yml declares %s%s", PREFIX, key)
           .anySatisfy(source -> assertThat(source.containsProperty(PREFIX + key)).isTrue());
@@ -469,7 +480,8 @@ class ConsolePropertiesTest {
                       ConsoleProperties.Projects.defaults(),
                       ConsoleProperties.ApiKeys.defaults(),
                       ConsoleProperties.KeycloakAdmin.defaults(),
-                      ConsoleProperties.Offboarding.defaults()));
+                      ConsoleProperties.Offboarding.defaults(),
+                      ConsoleRateLimitProperties.defaults()));
         });
   }
 

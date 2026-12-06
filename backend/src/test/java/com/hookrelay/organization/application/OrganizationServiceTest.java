@@ -5,13 +5,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.auth.user.ConsoleUserInactiveException;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.console.Role;
 import com.hookrelay.organization.domain.AuditAction;
@@ -48,6 +52,7 @@ class OrganizationServiceTest {
   @Mock private MembershipRepository memberships;
   @Mock private OrganizationMutationGuard guard;
   @Mock private OrganizationAuditService audit;
+  @Mock private ConsoleActionLimiter actionLimiter;
 
   private OrganizationService service;
 
@@ -69,7 +74,40 @@ class OrganizationServiceTest {
                 null,
                 null,
                 null,
-                null));
+                null,
+                null),
+            actionLimiter);
+  }
+
+  // ==================== CREATE: QUOTA (STEP A.8) ====================
+
+  @Test
+  void givenUserBelowLimits_whenCreate_thenCreationQuotaChargedBeforeTheUserLock() {
+    // Given
+    when(organizations.lockActiveUser(USER)).thenReturn(true);
+    when(organizations.insert(any(UUID.class), eq("Acme"), eq(USER)))
+        .thenAnswer(invocation -> new Organization(invocation.getArgument(0), "Acme", CREATED));
+
+    // When
+    service.create(USER, "Acme");
+
+    // Then: the action-limit row first (Section 5.6, "Combined order"), then the user row
+    InOrder order = inOrder(actionLimiter, organizations);
+    order.verify(actionLimiter).acquire(ConsoleAction.ORGANIZATION_CREATE, USER);
+    order.verify(organizations).lockActiveUser(USER);
+  }
+
+  @Test
+  void givenCreationQuotaUsed_whenCreate_thenRateLimitedBeforeAnyLockOrWrite() {
+    // Given
+    doThrow(new ConsoleRateLimitedException(3600))
+        .when(actionLimiter)
+        .acquire(ConsoleAction.ORGANIZATION_CREATE, USER);
+
+    // When / Then
+    assertThatThrownBy(() -> service.create(USER, "Acme"))
+        .isInstanceOf(ConsoleRateLimitedException.class);
+    verifyNoInteractions(organizations, memberships, audit);
   }
 
   // ==================== CREATE ====================

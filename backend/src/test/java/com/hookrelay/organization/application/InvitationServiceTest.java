@@ -6,15 +6,19 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.auth.console.EmailNotVerifiedException;
 import com.hookrelay.auth.user.ConsoleUserInactiveException;
 import com.hookrelay.auth.user.UserStatus;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsoleProperties;
@@ -49,6 +53,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Pure unit tests for {@link InvitationService} ({@code docs/AUTH_PLAN.md} step A.4, H): the lock
@@ -81,6 +87,8 @@ class InvitationServiceTest {
   @Mock private OrganizationMutationGuard guard;
   @Mock private OrganizationAuditService audit;
   @Mock private InvitationTokens tokens;
+  @Mock private ConsoleActionLimiter actionLimiter;
+  @Mock private PlatformTransactionManager transactionManager;
 
   private InvitationService service;
 
@@ -97,15 +105,114 @@ class InvitationServiceTest {
             null,
             null,
             null,
+            null,
             null);
     service =
         new InvitationService(
-            invitations, organizations, memberships, guard, audit, tokens, properties);
+            invitations,
+            organizations,
+            memberships,
+            guard,
+            audit,
+            tokens,
+            properties,
+            actionLimiter,
+            new TransactionTemplate(transactionManager));
   }
 
   @AfterEach
   void clearContext() {
     ConsoleContext.clear();
+  }
+
+  // ==================== QUOTAS (STEP A.8) ====================
+
+  @Test
+  void givenCreate_whenCharged_thenOrganizationQuotaChargedBeforeTheAddressLock() {
+    // Given
+    caller(Role.OWNER);
+    when(guard.lockForCaller(ORGANIZATION)).thenReturn(Role.OWNER);
+    when(invitations.countPending(ORGANIZATION)).thenReturn(0);
+    when(tokens.generate()).thenReturn(TOKEN);
+    when(invitations.insert(
+            any(UUID.class),
+            eq(ORGANIZATION),
+            eq(EMAIL),
+            eq(Role.DEVELOPER),
+            eq(TOKEN_HASH),
+            eq(CALLER),
+            eq(TTL)))
+        .thenReturn(invitation(Role.DEVELOPER));
+
+    // When
+    service.create(ORGANIZATION, EMAIL, Role.DEVELOPER);
+
+    // Then: the action-limit row first (charge-on-success, inside the transaction), then the locks
+    InOrder order = inOrder(actionLimiter, invitations, guard);
+    order.verify(actionLimiter).acquire(ConsoleAction.INVITATION_CREATE, ORGANIZATION);
+    order.verify(invitations).lockAddress(InvitationAddressLock.key(EMAIL));
+    order.verify(guard).lockForCaller(ORGANIZATION);
+  }
+
+  @Test
+  void givenCreationQuotaUsed_whenCreate_thenRateLimitedBeforeAnyLock() {
+    // Given
+    doThrow(new ConsoleRateLimitedException(120))
+        .when(actionLimiter)
+        .acquire(ConsoleAction.INVITATION_CREATE, ORGANIZATION);
+
+    // When / Then
+    assertThatThrownBy(() -> service.create(ORGANIZATION, EMAIL, Role.DEVELOPER))
+        .isInstanceOf(ConsoleRateLimitedException.class);
+    verifyNoInteractions(invitations, guard, audit, tokens);
+  }
+
+  @Test
+  void givenAccept_whenCharged_thenUserQuotaChargedBeforeTheAcceptTransactionBegins() {
+    // Given
+    activeUser(EMAIL, true);
+    openInvitationOfToken(null, false, false);
+    when(memberships.findRole(ORGANIZATION, CALLER)).thenReturn(Optional.empty());
+    when(memberships.countActive(CALLER)).thenReturn(0);
+
+    // When
+    service.accept(CALLER, TOKEN);
+
+    // Then: the charge, then the transaction, then its first lock (the user row)
+    InOrder order = inOrder(actionLimiter, transactionManager, invitations);
+    order.verify(actionLimiter).acquire(ConsoleAction.INVITATION_ACCEPT, CALLER);
+    order.verify(transactionManager).getTransaction(any());
+    order.verify(invitations).lockUser(CALLER);
+    order.verify(transactionManager).commit(any());
+  }
+
+  @Test
+  void givenAcceptQuotaUsed_whenAccept_thenRateLimitedAndNoTransactionBegun() {
+    // Given
+    doThrow(new ConsoleRateLimitedException(60))
+        .when(actionLimiter)
+        .acquire(ConsoleAction.INVITATION_ACCEPT, CALLER);
+
+    // When / Then
+    assertThatThrownBy(() -> service.accept(CALLER, TOKEN))
+        .isInstanceOf(ConsoleRateLimitedException.class);
+    verifyNoInteractions(transactionManager, invitations, organizations, memberships, audit);
+  }
+
+  @Test
+  void givenInvalidToken_whenAccept_thenChargedAndTransactionRolledBack() {
+    // Given: a well-formed token that names no invitation
+    activeUser(EMAIL, true);
+    when(invitations.organizationOfToken(TOKEN_HASH)).thenReturn(Optional.empty());
+
+    // When / Then: the guess was charged before the transaction, which rolls back
+    assertThatThrownBy(() -> service.accept(CALLER, TOKEN))
+        .isInstanceOf(InvitationInvalidException.class);
+    InOrder order = inOrder(actionLimiter, transactionManager);
+    order.verify(actionLimiter).acquire(ConsoleAction.INVITATION_ACCEPT, CALLER);
+    order.verify(transactionManager).getTransaction(any());
+    order.verify(transactionManager).rollback(any());
+    verify(transactionManager, never()).commit(any());
   }
 
   // ==================== CREATE: LOCK ORDER ====================

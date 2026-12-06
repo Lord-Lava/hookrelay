@@ -673,6 +673,77 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(fixtures.count("organization_invitations")).isZero();
   }
 
+  // ==================== EXPIRED CONSOLE LIMIT RULE TESTS (R10, STEP A.8) ====================
+
+  @Test
+  void givenConsoleLimitWindowsEndedMoreThanADayAgo_whenRetentionRuns_thenOnlyThoseDeleted() {
+    // Given: request and action windows that ended 25 hours ago, 23 hours ago and one still open
+    UUID oldUser = consoleUser();
+    UUID recentUser = consoleUser();
+    UUID openUser = consoleUser();
+    requestWindow(oldUser, Duration.ofHours(25));
+    requestWindow(recentUser, Duration.ofHours(23));
+    requestWindow(openUser, Duration.ofMinutes(-1));
+    UUID oldSubject = UUID.randomUUID();
+    UUID recentSubject = UUID.randomUUID();
+    UUID openSubject = UUID.randomUUID();
+    actionWindow("organization-create", oldSubject, Duration.ofHours(25));
+    actionWindow("invitation-accept", oldSubject, Duration.ofDays(3));
+    actionWindow("organization-create", recentSubject, Duration.ofHours(23));
+    actionWindow("account-delete", openSubject, Duration.ofHours(-20));
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then: rule R10 deletes the windows that ended more than a day ago and keeps the rest
+    assertThat(run.failedRules()).isEmpty();
+    assertThat(run.batches()).containsEntry(RetentionRule.EXPIRED_CONSOLE_LIMITS, 1);
+    assertThat(run.deletedFrom(RetentionTable.CONSOLE_REQUEST_LIMITS)).isEqualTo(1);
+    assertThat(run.deletedFrom(RetentionTable.CONSOLE_ACTION_LIMITS)).isEqualTo(2);
+    assertThat(fixtures.exists("console_request_limits", "user_id", oldUser)).isFalse();
+    assertThat(fixtures.exists("console_request_limits", "user_id", recentUser)).isTrue();
+    assertThat(fixtures.exists("console_request_limits", "user_id", openUser)).isTrue();
+    assertThat(fixtures.exists("console_action_limits", "subject_id", oldSubject)).isFalse();
+    assertThat(fixtures.exists("console_action_limits", "subject_id", recentSubject)).isTrue();
+    assertThat(fixtures.exists("console_action_limits", "subject_id", openSubject)).isTrue();
+    assertThat(
+            registry
+                .get(RetentionJob.DELETED_METRIC)
+                .tag("table", "console_action_limits")
+                .counter()
+                .count())
+        .isEqualTo(2.0);
+  }
+
+  @Test
+  void givenExpiredConsoleLimits_whenPurgeInBatches_thenAtMostBatchRowsPerTablePerStatement() {
+    // Given: three request windows and four action windows that ended two days ago
+    for (int index = 0; index < 3; index++) {
+      requestWindow(consoleUser(), Duration.ofDays(2));
+    }
+    for (int index = 0; index < 4; index++) {
+      actionWindow("api-key-create", UUID.randomUUID(), Duration.ofDays(2));
+    }
+
+    // When
+    BatchResult first =
+        store.purgeExpiredConsoleLimits(RetentionStore.EXPIRED_CONSOLE_LIMIT_AGE, 2);
+    BatchResult rest =
+        store.purgeExpiredConsoleLimits(RetentionStore.EXPIRED_CONSOLE_LIMIT_AGE, 10);
+
+    // Then: a full first batch (the job continues), then the rest
+    assertThat(first.selected()).isEqualTo(2);
+    assertThat(first.deleted())
+        .containsEntry(RetentionTable.CONSOLE_REQUEST_LIMITS, 2)
+        .containsEntry(RetentionTable.CONSOLE_ACTION_LIMITS, 2);
+    assertThat(rest.selected()).isEqualTo(2);
+    assertThat(rest.deleted())
+        .containsEntry(RetentionTable.CONSOLE_REQUEST_LIMITS, 1)
+        .containsEntry(RetentionTable.CONSOLE_ACTION_LIMITS, 2);
+    assertThat(fixtures.count("console_request_limits")).isZero();
+    assertThat(fixtures.count("console_action_limits")).isZero();
+  }
+
   // ==================== BOUNDED WORK TESTS ====================
 
   @Test
@@ -881,6 +952,25 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         owner,
         age.toSeconds());
     return id;
+  }
+
+  /** A request window of {@code user} that ended {@code endedAgo} ago (negative: still open). */
+  private void requestWindow(UUID user, Duration endedAgo) {
+    jdbc.update(
+        "INSERT INTO console_request_limits(user_id,window_end,requests)"
+            + " VALUES (?, now() - (? * interval '1 second'), 3)",
+        user,
+        endedAgo.toSeconds());
+  }
+
+  /** An action window of {@code subject} that ended {@code endedAgo} ago (negative: open). */
+  private void actionWindow(String action, UUID subject, Duration endedAgo) {
+    jdbc.update(
+        "INSERT INTO console_action_limits(action,subject_id,window_end,count)"
+            + " VALUES (?, ?, now() - (? * interval '1 second'), 2)",
+        action,
+        subject,
+        endedAgo.toSeconds());
   }
 
   private static Duration days(long days) {

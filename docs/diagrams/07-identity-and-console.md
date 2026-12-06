@@ -10,8 +10,9 @@ organization audit log ([ADR-030](../architecture.md#adr-030-organizations-membe
 invitations of step A.4 (7.7 to 7.10), and the projects, API keys and explicit actor of step A.5
 (7.11 to 7.13), the console mirrors of the machine project routes of step A.6 (7.14 and 7.15), and
 the account deletion and organization deactivation of step A.7 (7.16 to 7.18,
-[ADR-032](../architecture.md#adr-032-account-deletion-and-organization-deactivation)). Step A.8
-adds its flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+[ADR-032](../architecture.md#adr-032-account-deletion-and-organization-deactivation)), and the
+console rate limits of step A.8 (7.19 and 7.20; the charges also appear in 7.1, 7.2, 7.7, 7.8,
+7.12, 7.14, 7.16 and 7.17). The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
 
 ## 7.1 One console request: authentication, then authorization
 
@@ -43,6 +44,10 @@ sequenceDiagram
     UI->>PG: resolve or provision the user row from the token's subject
     break user not ACTIVE
         UI-->>B: 401 (outcome unauthenticated)
+    end
+    UI->>PG: charge the user's request window (console_request_limits upsert, A.8, 7.19)
+    break window used
+        UI-->>B: 429 console-rate-limited with Retry-After (outcome rate_limited), no context set
     end
     break stored email not verified and the handler is not @AllowUnverifiedEmail
         UI-->>B: 403 email-not-verified (outcome email_unverified)
@@ -104,6 +109,10 @@ sequenceDiagram
     C->>S: create(userId, name)
     rect rgb(225, 238, 255)
         Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>PG: charge organization-create of the user: the console_action_limits upsert, the first statement (A.8, 7.19)
+        break quota used
+            S-->>B: 429 console-rate-limited with Retry-After, rollback
+        end
         S->>PG: SELECT id FROM users WHERE id = ? AND status = 'ACTIVE' FOR NO KEY UPDATE
         break no row: the user is no longer active
             S-->>B: 401, rollback
@@ -348,6 +357,10 @@ sequenceDiagram
     C->>S: create(organizationId from ConsoleContext, email, role)
     rect rgb(225, 238, 255)
         Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>PG: charge invitation-create of the organization: the console_action_limits upsert, the first statement (A.8, 7.19)
+        break quota used
+            S-->>B: 429 console-rate-limited with Retry-After, rollback
+        end
         S->>PG: SELECT pg_advisory_xact_lock(first 8 bytes of SHA-256(email)), held to the end
         S->>G: lockForCaller(organizationId)
         G->>PG: lock the active organization row FOR NO KEY UPDATE, re-read the caller's role
@@ -414,8 +427,12 @@ sequenceDiagram
     B->>C: POST /v1/console/invitations/accept, token
     C->>C: token matches ^hri_[A-Za-z0-9_-]{43}$ (else 400, never echoed)
     C->>S: accept(userId from ConsoleContext, token)
+    S->>PG: charge invitation-accept of the user: one autocommitted upsert, no transaction open,<br/>committed before the acceptance begins (A.8: failed guesses count, one connection at a time)
+    break quota used (20 per hour)
+        S-->>B: 429 console-rate-limited with Retry-After, nothing else ran
+    end
     rect rgb(225, 238, 255)
-        Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        Note over S,PG: tx: one READ COMMITTED transaction (TransactionTemplate, after the charge)
         S->>PG: SELECT status, email_normalized, email_verified FROM users WHERE id = ? FOR NO KEY UPDATE
         break not ACTIVE (DELETION_PENDING or DELETED, also on a repeat)
             S-->>B: 401 console-authentication-required, nothing changed
@@ -613,6 +630,10 @@ sequenceDiagram
     C->>S: create(organizationId, projectId from ConsoleContext, name)
     rect rgb(225, 238, 255)
         Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>PG: charge api-key-create of the project: the console_action_limits upsert, the first statement (A.8, 7.19)
+        break quota used
+            S-->>B: 429 console-rate-limited with Retry-After, rollback
+        end
         S->>G: lockActiveOrganizationOfProject(projectId)
         G->>PG: organization row FOR NO KEY UPDATE while active, caller's role re-read
         break deactivated or caller removed after the check
@@ -740,6 +761,12 @@ sequenceDiagram
     rect rgb(225, 238, 255)
         Note over S,PG: tx: the service's existing transaction
         S->>L: beforeMutation(projectId, CREATE), the first statement
+        opt kind ROTATE_SECRET and a console caller (A.8)
+            L->>PG: charge endpoint-secret-rotate of the project (console_action_limits upsert)
+            break quota used
+                L-->>B: 429 console-rate-limited with Retry-After, rollback
+            end
+        end
         L->>G: lockActiveOrganizationOfProject(projectId)
         G->>PG: organization row FOR NO KEY UPDATE while active, caller's role re-read
         break deactivated, removed or role lowered after the interceptor's check
@@ -845,6 +872,10 @@ sequenceDiagram
     K-->>S: 200 live address and verification, 404, or unreachable
     rect rgb(225, 238, 255)
         Note over S,PG: transaction 1
+        S->>PG: charge account-delete of the user, the first statement (A.8)
+        break quota used
+            S-->>B: 429 console-rate-limited with Retry-After, rollback
+        end
         S->>PG: users row FOR NO KEY UPDATE, must be ACTIVE, with a 200 the live address stored
         S->>A: lockAndRemoveMemberships(userId, confirmed verified address or null)
         A->>PG: pg_advisory_xact_lock(address key), only for a confirmed address
@@ -899,6 +930,10 @@ sequenceDiagram
     C->>D: deactivate(organizationId, confirmName)
     rect rgb(225, 238, 255)
         Note over D,PG: one transaction
+        D->>PG: charge organization-deactivate of the organization, the first statement (A.8)
+        break quota used
+            D-->>B: 429 console-rate-limited with Retry-After, rollback
+        end
         D->>PG: organization row FOR NO KEY UPDATE while active, caller's role re-read (owner)
         alt confirmName, trimmed, is not the name
             D-->>B: 400 The confirmation does not match the organization name, nothing changed
@@ -943,3 +978,91 @@ stateDiagram-v2
 A deletion pending seven days or more whose retry fails again is logged at ERROR and counted
 ([runbooks/keycloak-operations.md](../runbooks/keycloak-operations.md#stuck-offboarding)). The
 table is drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+
+## 7.19 Console rate limits: the request window and the action quotas
+
+Every console request is charged once to its user's fixed window, and seven actions also to a
+quota of their own per authenticated subject (step A.8, ADR-030 amendment). Both limiters run one
+statement that reads the database clock once; no returned row means refused, and the window's end
+gives `Retry-After`. `ON CONFLICT DO UPDATE` locks the conflicting row even when its `WHERE` is
+false, so concurrent charges of one subject serialize: exactly the limit is admitted. The limiter's
+row is always the operation's first lock (Section 5.6 of [AUTH_PLAN.md](../AUTH_PLAN.md), "Combined
+order"). A database failure is a 503, never an admission.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant UI as ConsoleUserInterceptor
+    participant RL as ConsoleRateLimiter
+    participant S as A limited operation's service
+    participant AL as ConsoleActionLimiter
+    participant PG as PostgreSQL
+
+    B->>UI: console request with a valid token, user resolved
+    UI->>RL: acquire(userId)
+    RL->>PG: WITH clock AS MATERIALIZED (SELECT clock_timestamp())<br/>INSERT INTO console_request_limits ... ON CONFLICT (user_id) DO UPDATE<br/>SET requests = 1 or requests + 1, window_end = new or kept<br/>WHERE window_end <= now OR requests < limit RETURNING requests (autocommit)
+    break no row returned: the window is used
+        RL->>PG: SELECT seconds until window_end
+        UI-->>B: 429 console-rate-limited, Retry-After, no-store (before the permission check)
+    end
+    UI->>S: verified-email rule, permission check, then the handler
+    alt charge-on-attempt (invitation-accept, and checkout-start in B.5)
+        S->>AL: acquire(action, subject), no transaction open
+        AL->>PG: INSERT INTO console_action_limits ... ON CONFLICT (action, subject_id) DO UPDATE ... (autocommit)
+        break no row returned
+            S-->>B: 429 console-rate-limited, the operation does not run
+        end
+        S->>PG: the operation's own transaction (a failure there keeps the charge)
+    else charge-on-success (every other action)
+        rect rgb(225, 238, 255)
+            Note over S,PG: the operation's transaction
+            S->>AL: acquire(action, subject), the first statement
+            AL->>PG: the same upsert, its row lock held to the end of the transaction
+            break no row returned
+                S-->>B: 429 console-rate-limited, rollback
+            end
+            S->>PG: user row, organization row, the operation's rows
+            Note over S,PG: COMMIT counts the action, a rollback (409, 404, 400, 503) does not
+        end
+    end
+    S-->>B: the operation's answer
+```
+
+| Action | Subject | Default | Charged |
+|---|---|---|---|
+| request window | user | 600 per 60 s | every console request, after the user is resolved |
+| `organization-create` | user | 5 per 24 h | on success |
+| `invitation-create` | organization | 30 per hour | on success |
+| `invitation-accept` | user | 20 per hour | on attempt |
+| `api-key-create` | project | 30 per hour | on success |
+| `endpoint-secret-rotate` | project | 30 per hour, console rotations only | on success |
+| `account-delete` | user | 3 per 24 h | on success (transaction 1) |
+| `organization-deactivate` | organization | 3 per 24 h | on success |
+| `checkout-start` (Phase B) | organization | 10 per hour | on attempt (B.5) |
+
+`ConsoleActionLimiter` refuses a charge-on-attempt action inside a transaction and a
+charge-on-success action outside one. Sources:
+[`ConsoleRateLimiter`](../../backend/src/main/java/com/hookrelay/auth/console/ConsoleRateLimiter.java),
+[`ConsoleActionLimiter`](../../backend/src/main/java/com/hookrelay/auth/console/ConsoleActionLimiter.java),
+[`ConsoleAction`](../../backend/src/main/java/com/hookrelay/console/ConsoleAction.java),
+[`ConsoleRateLimitProperties`](../../backend/src/main/java/com/hookrelay/console/ConsoleRateLimitProperties.java),
+[`V35__console_rate_limits.sql`](../../backend/src/main/resources/db/migration/V35__console_rate_limits.sql).
+
+## 7.20 A fixed window
+
+One row per user or per action and subject. A refused charge changes nothing; the first charge
+after the window ended opens a new one. Retention rule R10 deletes rows whose window ended more
+than a day ago ([6.7 retention job](06-operations.md#67-retention-job)).
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open: first charge, count 1, window_end = now + window
+    Open --> Open: charge while count < limit, count + 1
+    Open --> Full: charge that reaches the limit
+    Full --> Full: charge refused (429, Retry-After = window_end - now), count unchanged
+    Open --> Ended: window_end passes
+    Full --> Ended: window_end passes
+    Ended --> Open: next charge, count 1, a new window_end
+    Ended --> [*]: retention R10, more than a day after window_end
+```

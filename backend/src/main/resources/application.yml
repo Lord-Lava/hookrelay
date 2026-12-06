@@ -312,6 +312,55 @@ hookrelay:
       # Pause between two runs of UserOffboardingJob, which retries the Keycloak deletion of accounts
       # left DELETION_PENDING (1m to 1h; step A.7). The first run is one interval after start-up.
       retry-interval: 5m
+    rate-limit:
+      # Console rate limits (step A.8 of docs/AUTH_PLAN.md, ADR-030 amendment; ConsoleRateLimitProperties,
+      # the values are its defaults, approved 2026-12-05). Counted in PostgreSQL across instances, per
+      # authenticated subject, in fixed windows; beyond a limit the console answers 429
+      # console-rate-limited with Retry-After. A database failure of a limiter is a 503, never an
+      # admission. Console requests are never charged by the machine API's hookrelay.rate-limit below,
+      # and machine requests never by these. Rows whose window ended more than a day ago are deleted by
+      # retention rule R10.
+      # Console requests one user may make per window (1 to 100000), in each fixed window of
+      # window-seconds (1 to 3600); charged once per request after the user is resolved.
+      requests: ${CONSOLE_REQUESTS_PER_WINDOW:600}
+      window-seconds: ${CONSOLE_REQUEST_WINDOW_SECONDS:60}
+      # Per-action quotas: limit (1 to 1000000) per window (whole seconds, 1s to 31d) and subject. An
+      # unknown action key fails startup. invitation-accept and checkout-start (billing step B.5) are
+      # charged on attempt, before the operation's transaction, so failed attempts count; every other
+      # action is charged inside the operation's transaction and only when it commits.
+      actions:
+        # Per user.
+        organization-create:
+          limit: 5
+          window: 24h
+        # Per organization.
+        invitation-create:
+          limit: 30
+          window: 1h
+        # Per user, charged on attempt.
+        invitation-accept:
+          limit: 20
+          window: 1h
+        # Per project.
+        api-key-create:
+          limit: 30
+          window: 1h
+        # Per project, console rotations only.
+        endpoint-secret-rotate:
+          limit: 30
+          window: 1h
+        # Per user.
+        account-delete:
+          limit: 3
+          window: 24h
+        # Per organization.
+        organization-deactivate:
+          limit: 3
+          window: 24h
+        # Per organization, charged on attempt (billing step B.5).
+        checkout-start:
+          limit: 10
+          window: 1h
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}

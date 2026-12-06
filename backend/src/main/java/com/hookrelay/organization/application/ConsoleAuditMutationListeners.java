@@ -1,5 +1,7 @@
 package com.hookrelay.organization.application;
 
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsoleMutationGuard;
@@ -30,8 +32,10 @@ import java.util.UUID;
  *       order step 5): the lock that the audit row's composite foreign key takes at the end, taken
  *       before the service locks its own rows. Without it, a machine endpoint creation that holds
  *       the project row {@code FOR UPDATE} and waits for the console change's endpoint row (the
- *       same URL in the active-URL unique index) deadlocks with the audit insert. The console
- *       action quota of step A.8 for a secret rotation will be charged here, before the locks.
+ *       same URL in the active-URL unique index) deadlocks with the audit insert. A console secret
+ *       rotation is first charged to the project's {@code endpoint-secret-rotate} quota (step A.8),
+ *       before those locks (Section 5.6, "Combined order"): inside the rotation's transaction, so a
+ *       rotation that fails is not charged. Machine rotations are never charged.
  *   <li>{@code on...}: one {@code organization_audit_events} row in the mutation's transaction,
  *       with the caller as the actor, the project as {@code project_id} and the endpoint or the
  *       delivery as the target. Subscriptions record their validated {@code eventType}, a replay
@@ -44,12 +48,17 @@ public class ConsoleAuditMutationListeners
   private final ConsoleMutationGuard guard;
   private final ProjectRepository projects;
   private final OrganizationAuditService audit;
+  private final ConsoleActionLimiter actionLimiter;
 
   public ConsoleAuditMutationListeners(
-      ConsoleMutationGuard guard, ProjectRepository projects, OrganizationAuditService audit) {
+      ConsoleMutationGuard guard,
+      ProjectRepository projects,
+      OrganizationAuditService audit,
+      ConsoleActionLimiter actionLimiter) {
     this.guard = guard;
     this.projects = projects;
     this.audit = audit;
+    this.actionLimiter = actionLimiter;
   }
 
   // ==================== ENDPOINTS AND SUBSCRIPTIONS ====================
@@ -57,6 +66,9 @@ public class ConsoleAuditMutationListeners
   @Override
   public void beforeMutation(UUID projectId, EndpointMutation kind) {
     Objects.requireNonNull(kind, "kind");
+    if (kind == EndpointMutation.ROTATE_SECRET && consoleCaller(projectId).isPresent()) {
+      actionLimiter.acquire(ConsoleAction.ENDPOINT_SECRET_ROTATE, projectId);
+    }
     lockForConsoleCaller(projectId);
   }
 

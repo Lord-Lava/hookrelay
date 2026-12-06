@@ -4,9 +4,11 @@ import com.hookrelay.auth.apikey.ApiKeyGenerator;
 import com.hookrelay.auth.apikey.ApiKeyManagementService;
 import com.hookrelay.auth.apikey.ApiKeyRepository;
 import com.hookrelay.auth.console.ConsoleAccessDeniedHandler;
+import com.hookrelay.auth.console.ConsoleActionLimiter;
 import com.hookrelay.auth.console.ConsoleAuthenticationEntryPoint;
 import com.hookrelay.auth.console.ConsoleJwtDecoderFactory;
 import com.hookrelay.auth.console.ConsolePrincipalConverter;
+import com.hookrelay.auth.console.ConsoleRateLimiter;
 import com.hookrelay.auth.console.ConsoleRequestMetrics;
 import com.hookrelay.auth.console.ConsoleUserInterceptor;
 import com.hookrelay.auth.console.OidcUserInfoClaimsLookup;
@@ -78,7 +80,9 @@ import tools.jackson.databind.ObjectMapper;
  * MutationListenerDefaults} declares their no-op defaults instead. Step A.7 adds offboarding: the
  * Keycloak admin client, account deletion with its organization port and its scheduled retry loop
  * ({@link #userOffboardingJob}, the sixth scheduler loop), organization deactivation, and the
- * choice of the live claim lookup ({@link #authoritativeUserClaimsLookup}).
+ * choice of the live claim lookup ({@link #authoritativeUserClaimsLookup}). Step A.8 adds the
+ * console's request window ({@link ConsoleRateLimiter}, charged by {@link ConsoleUserInterceptor})
+ * and the per-action quotas ({@link ConsoleActionLimiter}, charged by the limited operations).
  *
  * <p>{@code consoleSecurityFilterChain} (order 1) takes {@code /v1/console} and everything under it
  * (Spring Security's path-pattern matcher on the path within the application):
@@ -109,6 +113,8 @@ import tools.jackson.databind.ObjectMapper;
   ConsoleJwtDecoderFactory.class,
   ConsoleAuthenticationEntryPoint.class,
   ConsoleAccessDeniedHandler.class,
+  ConsoleRateLimiter.class,
+  ConsoleActionLimiter.class,
   ConsoleUserInterceptor.class,
   UserRepository.class,
   UserProvisioningService.class,

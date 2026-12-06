@@ -86,6 +86,8 @@ class ConsoleBeansConditionalTest extends AbstractHookRelayIntegrationTest {
     assertThat(context.getBeanNamesForType(AuthoritativeUserClaimsLookup.class)).isEmpty();
     assertThat(context.getBeanNamesForType(UserOffboardingService.class)).isEmpty();
     assertThat(context.getBeanNamesForType(UserOffboardingJob.class)).isEmpty();
+    assertThat(context.getBeanNamesForType(ConsoleRateLimiter.class)).isEmpty();
+    assertThat(context.getBeanNamesForType(ConsoleActionLimiter.class)).isEmpty();
     assertThat(context.getBeansOfType(SecurityFilterChain.class)).hasSize(1);
     assertThat(context.getBean(RequestRejectedHandler.class))
         .isInstanceOf(PathRejectedRequestHandler.class);

@@ -1,10 +1,13 @@
 package com.hookrelay.auth.apikey;
 
 import com.hookrelay.auth.apikey.ApiKeyGenerator.GeneratedApiKey;
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.common.pagination.KeysetCursor;
 import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import com.hookrelay.common.pagination.Page;
 import com.hookrelay.common.pagination.PageLimits;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleAuditLog;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsoleMutationGuard;
@@ -41,29 +44,34 @@ public class ApiKeyManagementService {
   private final ConsoleMutationGuard guard;
   private final ConsoleAuditLog audit;
   private final ConsoleProperties properties;
+  private final ConsoleActionLimiter actionLimiter;
 
   public ApiKeyManagementService(
       ApiKeyRepository keys,
       ApiKeyGenerator generator,
       ConsoleMutationGuard guard,
       ConsoleAuditLog audit,
-      ConsoleProperties properties) {
+      ConsoleProperties properties,
+      ConsoleActionLimiter actionLimiter) {
     this.keys = keys;
     this.generator = generator;
     this.guard = guard;
     this.audit = audit;
     this.properties = properties;
+    this.actionLimiter = actionLimiter;
   }
 
   /**
    * Creates a key of the authorized project for the console user (H.3). One transaction: the
-   * organization lock with the caller's re-checked {@code API_KEY_MANAGE}, then the project row
-   * {@code FOR NO KEY UPDATE}, then the count of active keys against {@code
-   * hookrelay.console.api-keys.max-active-per-project}, then up to {@value #MAX_ATTEMPTS} inserts
-   * {@code ON CONFLICT (key_prefix) DO NOTHING}, each with a fresh key, then {@code
-   * API_KEY_CREATED} with the prefix. The raw key exists only in the returned value.
+   * project's {@code api-key-create} quota first (step A.8, charge-on-success: a creation that
+   * fails rolls the charge back), then the organization lock with the caller's re-checked {@code
+   * API_KEY_MANAGE}, then the project row {@code FOR NO KEY UPDATE}, then the count of active keys
+   * against {@code hookrelay.console.api-keys.max-active-per-project}, then up to {@value
+   * #MAX_ATTEMPTS} inserts {@code ON CONFLICT (key_prefix) DO NOTHING}, each with a fresh key, then
+   * {@code API_KEY_CREATED} with the prefix. The raw key exists only in the returned value.
    *
    * @param name the validated name (trimmed, 1 to 80 characters, no control characters)
+   * @throws ConsoleRateLimitedException when the project's creation quota is used
    * @throws ApiKeyLimitReachedException when the project holds the most active keys allowed
    * @throws IllegalStateException when every attempt met a taken prefix (500), or the authorized
    *     project is not in its organization (a wiring fault)
@@ -71,6 +79,7 @@ public class ApiKeyManagementService {
   @Transactional
   public CreatedApiKey create(UUID organizationId, UUID projectId, String name) {
     Objects.requireNonNull(name, "name");
+    actionLimiter.acquire(ConsoleAction.API_KEY_CREATE, projectId);
     guard.lockActiveOrganizationOfProject(projectId);
     if (!keys.lockProject(organizationId, projectId)) {
       throw new IllegalStateException("The authorized project is not in its organization");

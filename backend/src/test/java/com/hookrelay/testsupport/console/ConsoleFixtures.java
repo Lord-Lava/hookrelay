@@ -45,6 +45,9 @@ public final class ConsoleFixtures {
 
   private static final SecureRandom RANDOM = new SecureRandom();
 
+  /** The per-user request windows of the console limiter (step A.8, V35). */
+  public static final String REQUEST_WINDOWS = "console_request_limits";
+
   private final JdbcTemplate jdbc;
   private final TestOidcProvider oidc;
 
@@ -172,13 +175,21 @@ public final class ConsoleFixtures {
         organization);
   }
 
-  /** The number of rows of every table of the context's schema. */
+  /**
+   * The number of rows of every table of the context's schema, except {@value #REQUEST_WINDOWS}:
+   * every console request, admitted or refused, is charged to its user's request window (step A.8),
+   * so a user's first request adds that row whatever the route then decides. Tests of the window
+   * assert on it directly.
+   */
   public Map<String, Integer> rowCounts() {
     Map<String, Integer> counts = new TreeMap<>();
     for (String table :
         jdbc.queryForList(
             "SELECT table_name FROM information_schema.tables"
-                + " WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
+                + " WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'"
+                + " AND table_name <> '"
+                + REQUEST_WINDOWS
+                + "'",
             String.class)) {
       // The name comes from the catalog, never from input.
       counts.put(
@@ -376,6 +387,6 @@ public final class ConsoleFixtures {
 
   /** Removes every console row and every tenant row (organizations cascade to projects). */
   public void truncate() {
-    jdbc.execute("TRUNCATE users, organizations CASCADE");
+    jdbc.execute("TRUNCATE users, organizations, console_action_limits CASCADE");
   }
 }

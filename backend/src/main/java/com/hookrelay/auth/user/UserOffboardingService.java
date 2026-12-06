@@ -1,11 +1,14 @@
 package com.hookrelay.auth.user;
 
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.auth.keycloak.KeycloakAdminClient;
 import com.hookrelay.auth.keycloak.KeycloakAdminUnavailableException;
 import com.hookrelay.auth.keycloak.KeycloakUser;
 import com.hookrelay.auth.user.UserOffboardingRepository.LockedUser;
 import com.hookrelay.auth.user.UserOffboardingRepository.PendingDeletion;
 import com.hookrelay.auth.user.UserOffboardingRepository.StoredAddress;
+import com.hookrelay.console.ConsoleAction;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -24,13 +27,15 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <ol start="0">
  *   <li><b>Live address.</b> {@link KeycloakAdminClient#getUser}: the address Keycloak holds now
  *       ({@code 200}), no such user ({@code 404}) or Keycloak unreachable.
- *   <li><b>Transaction 1.</b> The user's row {@code FOR NO KEY UPDATE} (it must be {@code ACTIVE});
- *       with a live answer the stored address becomes the live one. Only a live-confirmed verified
- *       address takes the address lock and reaches other organizations' invitations ({@link
- *       OrganizationOffboardingPort}). A sole owner of an active organization gets 409 and nothing
- *       changes; otherwise the memberships go and the row becomes {@code DELETION_PENDING} with
- *       {@code deletion_email_confirmed} recording the live confirmation. From the commit on, every
- *       console request of the user is 401.
+ *   <li><b>Transaction 1.</b> First the user's {@code account-delete} quota (step A.8,
+ *       charge-on-success: a deletion refused with 409 rolls the charge back), then the user's row
+ *       {@code FOR NO KEY UPDATE} (it must be {@code ACTIVE}); with a live answer the stored
+ *       address becomes the live one. Only a live-confirmed verified address takes the address lock
+ *       and reaches other organizations' invitations ({@link OrganizationOffboardingPort}). A sole
+ *       owner of an active organization gets 409 and nothing changes; otherwise the memberships go
+ *       and the row becomes {@code DELETION_PENDING} with {@code deletion_email_confirmed}
+ *       recording the live confirmation. From the commit on, every console request of the user is
+ *       401.
  *   <li><b>Keycloak deletion</b>, when Keycloak answered and still had the user.
  *   <li><b>Transaction 2</b> after a deletion or a {@code 404}: the row lock, the invitation sweep
  *       of a persisted confirmed verified address, and the anonymised {@code DELETED} row.
@@ -51,16 +56,19 @@ public class UserOffboardingService {
   private final OrganizationOffboardingPort organizations;
   private final KeycloakAdminClient keycloak;
   private final TransactionTemplate transactions;
+  private final ConsoleActionLimiter actionLimiter;
 
   public UserOffboardingService(
       UserOffboardingRepository users,
       OrganizationOffboardingPort organizations,
       KeycloakAdminClient keycloak,
-      TransactionTemplate transactions) {
+      TransactionTemplate transactions,
+      ConsoleActionLimiter actionLimiter) {
     this.users = users;
     this.organizations = organizations;
     this.keycloak = keycloak;
     this.transactions = transactions;
+    this.actionLimiter = actionLimiter;
   }
 
   /** How a deletion request ended. */
@@ -76,6 +84,7 @@ public class UserOffboardingService {
    *
    * @param userId the user ({@code users.id})
    * @param subject its Keycloak user ID
+   * @throws ConsoleRateLimitedException when the user's deletion quota is used; nothing changed
    * @throws AccountDeletionBlockedException when the user is the only owner of active
    *     organizations; nothing changed
    * @throws ConsoleUserInactiveException when the user is no longer active (a concurrent deletion)
@@ -143,6 +152,7 @@ public class UserOffboardingService {
 
   /** Transaction 1; an empty list after the user became {@code DELETION_PENDING}. */
   private List<UUID> phaseOne(TransactionStatus status, UUID userId, LiveAddress live) {
+    actionLimiter.acquire(ConsoleAction.ACCOUNT_DELETE, userId);
     users
         .lock(userId)
         .filter(user -> user.status() == UserStatus.ACTIVE)

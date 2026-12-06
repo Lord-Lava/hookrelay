@@ -34,17 +34,45 @@ application logs, which never log keys:
 docker compose logs --since 15m backend | grep -c "401"
 ```
 
+**Console (dashboard) requests** have their own outcomes (`docs/observability.md`): `unauthenticated`
+(401: no, a rejected or an expired token, or a user being deleted), `email_unverified`, `forbidden`,
+`not_found` and, from step A.8, `rate_limited` (429 `console-rate-limited`: a user's request
+window of `hookrelay.console.rate-limit.requests` per `window-seconds`, default 600 per 60 s, or a
+limited action's quota, such as 20 invitation acceptances per user and hour):
+
+```promql
+sum by (outcome) (rate(hookrelay_console_requests_total[5m]))
+```
+
+Which users or subjects are at a limit now (identifiers only; no address or token is stored):
+
+```sql
+SELECT user_id, requests, window_end FROM console_request_limits WHERE window_end > now() ORDER BY requests DESC LIMIT 20;
+SELECT action, subject_id, count, window_end FROM console_action_limits WHERE window_end > now() ORDER BY count DESC LIMIT 20;
+```
+
+Many `invitation-accept` windows at 20 with few accepted invitations is token guessing through the
+dashboard (each failed guess is charged); one user at the request limit is usually a dashboard
+loop or a script using a session.
+
 ## Actions
 
 1. A known client with an old key: contact the owning project; it updates the key.
 2. Guessing from a few sources: block them at the edge (WAF, CDN or Caddy rate limits, ruling
    X-19). Do not weaken admission or add exemptions.
 3. A key that leaked: follow [api-key-compromise.md](api-key-compromise.md).
+4. Console `rate_limited` from one user or subject: the limit is doing its job; find the cause
+   (a dashboard bug, a script, guessing) before changing anything. Raise a limit only by
+   configuration (`hookrelay.console.rate-limit.*`, [configuration](../configuration.md), a
+   restart) when legitimate use needs it; never delete limiter rows to let a client through, and
+   do not lower the limits below the approved values without a maintainer decision.
 
 ## Verification
 
 - `sum(rate(hookrelay_auth_requests_total{outcome="unauthenticated"}[5m]))` falls under 5 and the
   alert resolves.
+- For the console, `sum(rate(hookrelay_console_requests_total{outcome=~"unauthenticated|rate_limited"}[5m]))`
+  returns to its usual level.
 
 ## Rollback
 

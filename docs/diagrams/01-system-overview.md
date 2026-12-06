@@ -167,7 +167,7 @@ flowchart TB
     security["security<br/>AesGcmSigningSecretService,<br/>DefaultSsrfUrlValidator, PublicInternetAddressPolicy,<br/>SystemDnsResolver"]:::component
     retentionpkg["retention<br/>RetentionJob, RetentionStore"]:::component
     config["config<br/>FilterConfiguration, RabbitMqConfiguration,<br/>ProductionConfigurationGuard, ConnectionBudgetValidator,<br/>TomcatHardeningConfiguration, RetentionConfiguration"]:::component
-    consolepkg["console + auth.console + auth.user + auth.apikey + organization + project<br/>console security chain, ConsoleUserInterceptor,<br/>ConsolePermissionInterceptor, ConsoleAccessService,<br/>OrganizationService, MembershipService, OrganizationAuditService,<br/>InvitationService, ProjectService, ApiKeyManagementService,<br/>ConsoleAuditMutationListeners"]:::component
+    consolepkg["console + auth.console + auth.user + auth.apikey + organization + project<br/>console security chain, ConsoleUserInterceptor,<br/>ConsolePermissionInterceptor, ConsoleAccessService,<br/>OrganizationService, MembershipService, OrganizationAuditService,<br/>InvitationService, ProjectService, ApiKeyManagementService,<br/>ConsoleAuditMutationListeners, ConsoleRateLimiter, ConsoleActionLimiter"]:::component
     placeholders["billing, dlq<br/>package-info.java only"]:::planned
 
     pg[("PostgreSQL")]:::store
@@ -205,7 +205,7 @@ flowchart TB
 
 | Package | Owns |
 |---|---|
-| [`auth`](../../backend/src/main/java/com/hookrelay/auth) | default-deny admission: canonical path check, `X-Api-Key` authentication, per-project request window, tenant context with its explicit `Actor` (step A.5), 401 entry point; in `auth.console` and `auth.user`, the console's bearer-token validation and the users table (step A.2); in `auth.apikey`, API keys created, listed and revoked through the console (step A.5) |
+| [`auth`](../../backend/src/main/java/com/hookrelay/auth) | default-deny admission: canonical path check, `X-Api-Key` authentication, per-project request window, tenant context with its explicit `Actor` (step A.5), 401 entry point; in `auth.console` and `auth.user`, the console's bearer-token validation and the users table (step A.2) and the console's request window and action quotas (step A.8); in `auth.apikey`, API keys created, listed and revoked through the console (step A.5) |
 | [`common`](../../backend/src/main/java/com/hookrelay/common) | request ID, streaming body cap, RFC 9457 problem responses and the exception mapping, frozen-body codec, MDC keys, meter names |
 | [`config`](../../backend/src/main/java/com/hookrelay/config) | filter order, broker topology, Tomcat hardening, production configuration guard (rules CFG-01 to CFG-14), connection budget, retention wiring, the console's security chain and beans |
 | [`console`](../../backend/src/main/java/com/hookrelay/console) | the console's leaf primitives: configuration, request-scoped caller, `Permission`, `Role`, `@ConsolePermission` and the interfaces other packages call (`ConsoleMutationGuard`, `ConsoleMembershipQuery`, `ConsoleAuditLog`) |
@@ -216,7 +216,7 @@ flowchart TB
 | [`delivery`](../../backend/src/main/java/com/hookrelay/delivery) | fan-out consumer, delivery state machine, claim and attempt execution, retry policy, signing, SSRF-safe transport, read API, dead letters and replay, and their console mirrors (step A.6) |
 | [`endpoint`](../../backend/src/main/java/com/hookrelay/endpoint) | endpoints and subscriptions, URL identity, signing-secret creation, rotation, re-encryption and verification jobs; the console mirrors of the endpoint and subscription routes (step A.6) |
 | [`security`](../../backend/src/main/java/com/hookrelay/security) | AES-256-GCM secret encryption with a key ring, the SSRF URL validator, address policy and bounded DNS resolver |
-| [`retention`](../../backend/src/main/java/com/hookrelay/retention) | the batched retention rules R1 to R9 (disabled by default) |
+| [`retention`](../../backend/src/main/java/com/hookrelay/retention) | the batched retention rules R1 to R10 (disabled by default) |
 
 Decisions: [ADR-001](../architecture.md#adr-001-start-as-a-modular-monolith),
 [ADR-016](../architecture.md#adr-016-default-deny-admission-without-spring-security),

@@ -5,12 +5,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.auth.keycloak.KeycloakAdminClient;
 import com.hookrelay.auth.keycloak.KeycloakAdminUnavailableException;
 import com.hookrelay.auth.keycloak.KeycloakUser;
@@ -18,6 +21,7 @@ import com.hookrelay.auth.user.UserOffboardingRepository.LockedUser;
 import com.hookrelay.auth.user.UserOffboardingRepository.PendingDeletion;
 import com.hookrelay.auth.user.UserOffboardingRepository.StoredAddress;
 import com.hookrelay.auth.user.UserOffboardingService.Outcome;
+import com.hookrelay.console.ConsoleAction;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -62,6 +66,7 @@ class UserOffboardingServiceTest {
   @Mock private UserOffboardingRepository users;
   @Mock private OrganizationOffboardingPort organizations;
   @Mock private KeycloakAdminClient keycloak;
+  @Mock private ConsoleActionLimiter actionLimiter;
 
   private final List<Boolean> transactionDuringKeycloakCall = new ArrayList<>();
   private RecordingTransactions transactions;
@@ -72,7 +77,7 @@ class UserOffboardingServiceTest {
     transactions = new RecordingTransactions();
     service =
         new UserOffboardingService(
-            users, organizations, keycloak, new TransactionTemplate(transactions));
+            users, organizations, keycloak, new TransactionTemplate(transactions), actionLimiter);
   }
 
   @AfterEach
@@ -80,6 +85,47 @@ class UserOffboardingServiceTest {
     TransactionSynchronizationManager.setActualTransactionActive(false);
     // AGENTS.md rule 9: no Keycloak call while a transaction is open
     assertThat(transactionDuringKeycloakCall).doesNotContain(true);
+  }
+
+  // ==================== QUOTA TESTS (STEP A.8) ====================
+
+  @Test
+  void givenDeletion_whenRequested_thenQuotaChargedFirstInTransactionOneAfterTheLiveLookup() {
+    // Given
+    liveUser(Optional.of(VERIFIED));
+    when(users.lock(USER))
+        .thenReturn(Optional.of(ACTIVE))
+        .thenReturn(Optional.of(PENDING_CONFIRMED));
+    when(users.syncLiveAddress(USER, VERIFIED.email(), true))
+        .thenReturn(new StoredAddress(ADDRESS, true));
+    when(organizations.lockAndRemoveMemberships(USER, ADDRESS)).thenReturn(List.of());
+    deletes(true);
+    when(users.finalizeDeletion(USER)).thenReturn(true);
+
+    // When
+    service.requestDeletion(USER, SUBJECT);
+
+    // Then: the Keycloak lookup (no transaction), then transaction 1's first statement, the charge
+    InOrder order = inOrder(keycloak, actionLimiter, users);
+    order.verify(keycloak).getUser(SUBJECT);
+    order.verify(actionLimiter).acquire(ConsoleAction.ACCOUNT_DELETE, USER);
+    order.verify(users).lock(USER);
+  }
+
+  @Test
+  void givenDeletionQuotaUsed_whenRequested_thenRateLimitedAndTransactionOneRolledBack() {
+    // Given
+    liveUser(Optional.of(VERIFIED));
+    doThrow(new ConsoleRateLimitedException(7200))
+        .when(actionLimiter)
+        .acquire(ConsoleAction.ACCOUNT_DELETE, USER);
+
+    // When / Then: nothing locked or changed, no Keycloak deletion
+    assertThatThrownBy(() -> service.requestDeletion(USER, SUBJECT))
+        .isInstanceOf(ConsoleRateLimitedException.class);
+    verifyNoInteractions(users, organizations);
+    verify(keycloak, never()).deleteUser(anyString());
+    assertThat(transactions.outcomes).containsExactly("rollback");
   }
 
   // ==================== REQUEST TESTS ====================

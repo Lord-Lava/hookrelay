@@ -269,7 +269,15 @@ encoded separators and control characters).
   services with `testsupport.console.ProjectResourceFixtures` and compare each console body with
   the machine API's body for the same project, called through `testsupport.console.MachineHttp`;
   `OpenApiContractTest` checks that every mirror documents its twin's parameters, body, schemas
-  and statuses, plus 403 and 404 and without the project request quota's 429. Invitation tokens and their hashes are made in the fixture independently
+  and statuses, plus 403, 404 and the console's own 429 instead of the project request quota's.
+  The console rate limits of step A.8 have their own every-operation 429 proof
+  (`ConsoleRateLimitHttpIntegrationTest`, a context with a request window of three per hour, so no
+  window ends during a test; an elapsed window is made by moving the stored `window_end` one
+  second ahead and polling) and `ConsoleActionQuotaHttpIntegrationTest` for the action quotas with
+  the default limits, including a spy proof that the `invitation-accept` charge commits before the
+  accept transaction with no connection held. `ConsoleFixtures.rowCounts()` leaves out
+  `console_request_limits`, because every console request is charged to its user's window, so the
+  "changes no row" assertions of refused requests stay about tenant data. Invitation tokens and their hashes are made in the fixture independently
   of the production code. Where one status of an operation can answer with more than one problem
   type (step A.4), the response references the first component and the operation's
   `x-problem-alternatives` extension (status to component names) lists the others:

@@ -124,8 +124,9 @@ info:
     the machine components (the same type, title and detail, with the console's headers). A mirror
     adds 403 (the caller's role, or an unverified email) and, where the machine operation has none,
     404 (a project the caller cannot see), and it has no 429 of the project request quota: console
-    requests are not charged by it. The replay mirror keeps its 429: the project's replay quota is
-    shared by machine and console replays. Reading needs ENDPOINT_READ, EVENT_READ or
+    requests are not charged by it; its 429 is the console's own (step A.8, below). The replay
+    mirror also keeps the replay quota's 429: the project's replay quota is shared by machine and
+    console replays. Reading needs ENDPOINT_READ, EVENT_READ or
     DELIVERY_READ (every member), changing endpoints and subscriptions ENDPOINT_WRITE and replaying
     DELIVERY_REPLAY (owner, admin, developer). Every change is checked again under the
     organization's row lock and writes one row of the organization's audit log, except an
@@ -149,6 +150,17 @@ info:
     invitation is revoked in the same transaction (a revoked key is refused with 401 from the next
     request on), every console route of the organization and its projects answers 404 from then
     on, and deliveries of accepted events still reach their terminal states.
+    Console rate limits (step A.8): every console operation documents 429
+    urn:hookrelay:problem:console-rate-limited (ConsoleRateLimited, with Retry-After and
+    Cache-Control: no-store). Each user's console requests are counted once per request in a fixed
+    window (default 600 per 60 seconds), after the token is validated and before the permission
+    check; creating an organization (5 per 24 hours per user), creating an invitation (30 per hour
+    per organization), accepting one (20 per hour per user, every attempt counts), creating an API
+    key and rotating an endpoint secret through the console (30 per hour per project each),
+    deleting the account (3 per 24 hours) and deactivating an organization (3 per 24 hours) also
+    have a quota of their own, charged only when the change commits except for acceptance. The
+    limits are configuration (hookrelay.console.rate-limit), counted in PostgreSQL across
+    instances; a limiter that cannot reach the database answers 503, never admits.
 
     Webhook requests HookRelay sends to registered endpoints are described by
     webhooks.eventDelivered; docs/receiving-webhooks.md is the receiver guide (signature
@@ -1141,6 +1153,8 @@ paths:
           $ref: '#/components/responses/ConsoleUnauthorized'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1214,6 +1228,9 @@ paths:
           $ref: '#/components/responses/AccountDeletionLastOwner'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the caller''s account-delete quota (default 3 per 24 hours), is used; Retry-After gives the seconds until the window ends. A deletion refused with 409 is not charged.'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1255,6 +1272,8 @@ paths:
           $ref: '#/components/responses/EmailNotVerified'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1313,6 +1332,9 @@ paths:
           description: 'The caller owns the most organizations allowed (detail Organization limit reached) or holds the most memberships allowed (detail Membership limit reached)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the caller''s organization-create quota (default 5 per 24 hours per user), is used; Retry-After gives the seconds until the window ends. A creation that fails is not charged.'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1361,6 +1383,8 @@ paths:
           description: 'Unknown or deactivated organization, or the caller is not a member'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1417,6 +1441,8 @@ paths:
           description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1481,6 +1507,9 @@ paths:
           description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the organization''s organization-deactivate quota (default 3 per 24 hours), is used; Retry-After gives the seconds until the window ends. A deactivation that fails is not charged.'
         '415':
           $ref: '#/components/responses/ConsoleUnsupportedMediaType'
         '503':
@@ -1535,6 +1564,8 @@ paths:
           description: 'Unknown or deactivated organization, or the caller is not a member'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1600,6 +1631,8 @@ paths:
           description: 'The change would demote the organization''s last owner'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1649,6 +1682,8 @@ paths:
           description: 'The removal would leave the organization without an owner'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1709,6 +1744,8 @@ paths:
           description: 'Unknown or deactivated organization, or the caller is not a member'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1782,6 +1819,9 @@ paths:
           description: 'An active member has this address (already-member); a verified account with this address is being deleted (InvitationAddressUnavailable); or the organization holds the most pending invitations allowed (InvitationLimitReached); the alternatives are in x-problem-alternatives'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the organization''s invitation-create quota (default 30 per hour), is used; Retry-After gives the seconds until the window ends. A creation that fails is not charged.'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1835,6 +1875,8 @@ paths:
           description: 'Unknown or deactivated organization, or the caller is not a member'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1885,6 +1927,8 @@ paths:
           description: 'Unknown or deactivated organization or the caller is not a member (Organization not found), or invitationId is not an open invitation of the organization (Invitation not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1952,6 +1996,9 @@ paths:
           description: 'The caller is a member already (already-member), or holds the most memberships allowed (OrganizationLimitReached, detail Membership limit reached, x-problem-alternatives)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the caller''s invitation-accept quota (default 20 per hour per user), is used; Retry-After gives the seconds until the window ends. Every acceptance attempt is charged before it runs, also one with an invalid token.'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2000,6 +2047,8 @@ paths:
           description: 'Unknown or deactivated organization, or the caller is not a member'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2068,6 +2117,8 @@ paths:
           description: 'The organization has a project of this name in this environment (detail A project with this name and environment already exists), or holds the most projects allowed (detail Project limit reached)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2116,6 +2167,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2178,6 +2231,8 @@ paths:
           description: 'Another project of the organization has this name in this project''s environment (detail A project with this name and environment already exists)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2233,6 +2288,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2299,6 +2356,9 @@ paths:
           description: 'The project holds the most active API keys allowed (api-key-limit-reached)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the project''s api-key-create quota (default 30 per hour), is used; Retry-After gives the seconds until the window ends. A creation that fails is not charged.'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2350,6 +2410,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (Project not found), or apiKeyId is not a key of the project (API key not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2415,6 +2477,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2481,6 +2545,8 @@ paths:
           description: 'Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/SigningUnavailable'
         '500':
@@ -2535,6 +2601,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2605,6 +2673,8 @@ paths:
           description: 'Endpoint URL already exists for this project'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2659,6 +2729,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint, an endpoint already deleted or an endpoint of another project (detail Endpoint not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2714,6 +2786,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2769,6 +2843,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2829,6 +2905,9 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the project''s endpoint-secret-rotate quota (default 30 console rotations per hour; machine rotations are not charged), is used; Retry-After gives the seconds until the window ends. A rotation that fails is not charged.'
         '503':
           $ref: '#/components/responses/SigningUnavailable'
         '500':
@@ -2912,6 +2991,8 @@ paths:
           description: 'The endpoint already has the maximum number of active subscriptions (hookrelay.endpoints.max-subscriptions-per-endpoint, default 100); an existing subscription is still returned with 200'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -2969,6 +3050,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or subscription, or an endpoint of another project (detail Endpoint not found or Subscription not found for event type)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3028,6 +3111,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3083,6 +3168,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown event, an event of another project, or an event the retention job deleted (detail Event not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3140,6 +3227,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown event, an event of another project, or an event the retention job deleted (never an empty page)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3214,6 +3303,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3267,6 +3358,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (detail Delivery not found)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3322,6 +3415,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3377,6 +3472,8 @@ paths:
           description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3419,6 +3516,7 @@ paths:
             pattern: '^[A-Za-z0-9._:-]+$'
       x-problem-alternatives:
         '403': [EmailNotVerified]
+        '429': [RateLimited]
       requestBody:
         required: false
         content:
@@ -3480,8 +3578,8 @@ paths:
           $ref: '#/components/responses/ConsoleUnsupportedMediaType'
           description: 'Unsupported content type; use application/json'
         '429':
-          $ref: '#/components/responses/RateLimited'
-          description: 'The project''s replay quota (default 10 requests per 60 seconds), shared by its machine and console replays, is used for the current window; Retry-After gives the seconds until it ends. Console requests are not charged by the project''s request quota.'
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window is used (ConsoleRateLimited), or the project''s replay quota (default 10 requests per 60 seconds), shared by its machine and console replays, is used for the current window (the RateLimited problem instead, x-problem-alternatives); Retry-After gives the seconds until the window ends. Console requests are not charged by the project''s request quota.'
         '503':
           $ref: '#/components/responses/SigningUnavailable'
         '500':
@@ -4034,6 +4132,40 @@ components:
             status: 403
             detail: Your role does not allow this action.
             timestamp: '2026-12-05T10:15:30.123456Z'
+    ConsoleRateLimited:
+      description: >-
+        Console routes only (step A.8 of docs/AUTH_PLAN.md): the caller's console request window
+        (default 600 requests per 60 seconds per user, every console request counts once) is used,
+        or a limited console action's quota is (organization-create, invitation-create,
+        invitation-accept, api-key-create, endpoint-secret-rotate, account-delete,
+        organization-deactivate; hookrelay.console.rate-limit.actions). Each limit is a fixed window
+        counted in PostgreSQL per authenticated user, organization or project, so one user cannot use
+        up another's. Retry-After gives the seconds until the window ends. The detail is fixed and
+        names neither the limit nor its subject. Console requests are never charged by the machine
+        API's project request quota.
+      headers:
+        Retry-After:
+          required: true
+          schema: { type: integer, minimum: 1, description: Seconds until the window ends }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:console-rate-limited
+            title: Too Many Requests
+            status: 429
+            detail: Console rate limit exceeded
+            timestamp: '2026-12-06T10:15:30.123456Z'
     EmailNotVerified:
       description: >-
         Console routes only: the user's stored email is not verified, and the route requires a

@@ -60,5 +60,12 @@ public final class ProblemTypes {
   public static final URI API_KEY_LIMIT_REACHED =
       URI.create("urn:hookrelay:problem:api-key-limit-reached");
 
+  /**
+   * 429 when a console request exceeds its user's request window, or a limited console action its
+   * subject's quota, with {@code Retry-After} (step A.8).
+   */
+  public static final URI CONSOLE_RATE_LIMITED =
+      URI.create("urn:hookrelay:problem:console-rate-limited");
+
   private ProblemTypes() {}
 }

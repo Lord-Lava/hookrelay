@@ -18,10 +18,13 @@ import static org.mockito.Mockito.when;
 
 import com.hookrelay.auth.apikey.ApiKeyGenerator.GeneratedApiKey;
 import com.hookrelay.auth.apikey.ApiKeyManagementService.CreatedApiKey;
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.common.pagination.InvalidCursorException;
 import com.hookrelay.common.pagination.KeysetCursor;
 import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import com.hookrelay.common.pagination.Page;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleAuditLog;
 import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
@@ -68,6 +71,7 @@ class ApiKeyManagementServiceTest {
   @Mock private ApiKeyGenerator generator;
   @Mock private ConsoleMutationGuard guard;
   @Mock private ConsoleAuditLog audit;
+  @Mock private ConsoleActionLimiter actionLimiter;
 
   private ApiKeyManagementService service;
 
@@ -89,7 +93,9 @@ class ApiKeyManagementServiceTest {
                 null,
                 new ConsoleProperties.ApiKeys(LIMIT),
                 null,
-                null));
+                null,
+                null),
+            actionLimiter);
     ConsoleContext.set(
         new ConsoleCaller(USER, "subject", true)
             .withAccess(ORGANIZATION, PROJECT, Role.DEVELOPER, Permission.API_KEY_MANAGE));
@@ -98,6 +104,57 @@ class ApiKeyManagementServiceTest {
   @AfterEach
   void clearContext() {
     ConsoleContext.clear();
+  }
+
+  // ==================== QUOTA TESTS (STEP A.8) ====================
+
+  @Test
+  void givenRoomForKey_whenCreate_thenCreationQuotaChargedBeforeTheOrganizationLock() {
+    // Given
+    when(keys.lockProject(ORGANIZATION, PROJECT)).thenReturn(true);
+    when(generator.generate()).thenReturn(GENERATED);
+    when(keys.insert(
+            any(UUID.class),
+            eq(PROJECT),
+            eq("CI key"),
+            eq(GENERATED.prefix()),
+            eq(GENERATED.hash()),
+            eq(USER)))
+        .thenReturn(Optional.of(KEY));
+    when(keys.find(PROJECT, KEY)).thenReturn(Optional.of(key()));
+
+    // When
+    service.create(ORGANIZATION, PROJECT, "CI key");
+
+    // Then: the project's api-key-create row first (Section 5.6), then the organization lock
+    InOrder order = inOrder(actionLimiter, guard);
+    order.verify(actionLimiter).acquire(ConsoleAction.API_KEY_CREATE, PROJECT);
+    order.verify(guard).lockActiveOrganizationOfProject(PROJECT);
+  }
+
+  @Test
+  void givenCreationQuotaUsed_whenCreate_thenRateLimitedBeforeAnyLockOrKey() {
+    // Given
+    doThrow(new ConsoleRateLimitedException(30))
+        .when(actionLimiter)
+        .acquire(ConsoleAction.API_KEY_CREATE, PROJECT);
+
+    // When / Then
+    assertThatThrownBy(() -> service.create(ORGANIZATION, PROJECT, "CI key"))
+        .isInstanceOf(ConsoleRateLimitedException.class);
+    verifyNoInteractions(guard, keys, generator, audit);
+  }
+
+  @Test
+  void givenRevoke_whenCalled_thenNoQuotaCharged() {
+    // Given
+    when(keys.revoke(PROJECT, KEY, USER)).thenReturn(true);
+
+    // When
+    service.revoke(ORGANIZATION, PROJECT, KEY);
+
+    // Then: revocation has no console action quota
+    verifyNoInteractions(actionLimiter);
   }
 
   // ==================== CREATE TESTS ====================

@@ -310,6 +310,7 @@ erDiagram
 | `organization_memberships` | deferred constraint trigger `trg_organization_has_owner`, error `ck_organization_has_owner` (V28) | an active organization keeps at least one owner, checked at commit under the organization row lock ([7.4](07-identity-and-console.md#74-the-last-owner-invariant-at-commit)) |
 | `organization_audit_events` | `ck_audit_actor`; `fk_org_audit_project` `(organization_id, project_id)` to `projects`; details object of at most 2,048 bytes; `idx_org_audit_org_created`, `idx_org_audit_created`; trigger `trg_org_audit_append_only` (V28) | a user actor names its user; a project only of the row's own organization; append-only except the retention purge |
 | `organization_invitations` | `uq_invitation_token` unique `token_hash` (64 lower-case hex characters by CHECK); `uq_invitation_open_email` unique `(organization_id, email_normalized)` where neither accepted nor revoked; CHECKs `ck_invitation_expiry`, `ck_invitation_single_outcome`, `ck_invitation_accepted_pair`, `ck_invitation_revoked_pair`, lower-case address with an `@`, role; `idx_invitations_org_created`, `idx_invitations_closed`, `idx_invitations_open_address` (V29) | only the token's SHA-256 is stored and found by equality; one open invitation per organization and address; accepted or revoked, never both, each with its user; list pages; retention rule R9 |
+| `console_request_limits`, `console_action_limits` | primary keys `user_id` and `(action, subject_id)`; CHECKs `requests > 0`, `count > 0` and the action pattern; `user_id` references `users` (V35) | the limiters' `ON CONFLICT` upsert, one row per window; its row lock serializes one subject's charges, so exactly the limit is admitted |
 
 Removed by later migrations: table `project_dispatch_controls` (V9, dropped by V20), index
 `idx_outbox_claimable` (V18), `idx_deliveries_due_global` (V21) and the project-wide
@@ -329,7 +330,10 @@ assigns an owner ([identity-operations.md](../identity-operations.md)). `organiz
 token, the invited role, the expiry by the database clock and at most one outcome (accepted or
 revoked, with the user); nothing references its rows, which retention rule R9 deletes 30 days after
 they closed. V30 and V31 (step A.5) record the console user who created a project or an API key
-and who revoked a key; the columns stay empty for rows an operator wrote with SQL.
+and who revoked a key; the columns stay empty for rows an operator wrote with SQL. V35 (step A.8)
+adds the console limiters' fixed windows: `console_request_limits`, one row per user, and
+`console_action_limits`, one row per action and subject (a user, an organization or a project, so
+without a foreign key); retention rule R10 deletes rows whose window ended more than a day ago.
 
 ```mermaid
 erDiagram
@@ -343,6 +347,7 @@ erDiagram
     organizations ||--o{ organization_invitations : "invites"
     users ||--o{ organization_invitations : "created by, accepted by, revoked by"
     users |o--o{ projects : "created by (V30)"
+    users ||--o| console_request_limits : "request window (V35)"
     projects ||--o{ api_keys : "authenticated by"
     users |o--o{ api_keys : "created by, revoked by (V31)"
 
@@ -416,6 +421,17 @@ erDiagram
         timestamptz revoked_at "nullable, never with accepted_at"
         uuid revoked_by_user_id FK "set exactly with revoked_at"
     }
+    console_request_limits {
+        uuid user_id PK, FK "one row per user"
+        timestamptz window_end "end of the fixed window, database clock"
+        integer requests "requests counted in the window, at least 1"
+    }
+    console_action_limits {
+        varchar action PK "an action key, ^[a-z][a-z-]{2,31}$"
+        uuid subject_id PK "user, organization or project ID, no foreign key"
+        timestamptz window_end "end of the fixed window, database clock"
+        integer count "actions counted in the window, at least 1"
+    }
 ```
 
 Sources: migrations
@@ -424,7 +440,8 @@ Sources: migrations
 [`V28`](../../backend/src/main/resources/db/migration/V28__organizations_memberships_audit.sql),
 [`V29`](../../backend/src/main/resources/db/migration/V29__organization_invitations.sql),
 [`V30`](../../backend/src/main/resources/db/migration/V30__console_project_actor_columns.sql) to
-[`V34`](../../backend/src/main/resources/db/migration/V34__validate_console_actor_constraints.sql).
+[`V34`](../../backend/src/main/resources/db/migration/V34__validate_console_actor_constraints.sql),
+[`V35`](../../backend/src/main/resources/db/migration/V35__console_rate_limits.sql).
 Decisions: [ADR-030](../architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model),
 [ADR-031](../architecture.md#adr-031-human-actors-and-the-organization-audit-log). The flows over
 these tables are in [7](07-identity-and-console.md).

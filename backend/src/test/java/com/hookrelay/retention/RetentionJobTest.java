@@ -46,6 +46,9 @@ class RetentionJobTest {
   /** Step A.4 of docs/AUTH_PLAN.md: closed invitations are kept 30 days (fixed, not a setting). */
   private static final Duration CLOSED_INVITATION_AGE = Duration.ofDays(30);
 
+  /** Step A.8 of docs/AUTH_PLAN.md: expired console limit rows are kept one day (fixed). */
+  private static final Duration EXPIRED_CONSOLE_LIMIT_AGE = Duration.ofDays(1);
+
   @Mock private RetentionStore store;
 
   private SimpleMeterRegistry registry;
@@ -84,6 +87,8 @@ class RetentionJobTest {
         .thenReturn(full(RetentionTable.ORGANIZATION_AUDIT_EVENTS, 10));
     when(store.purgeClosedInvitations(CLOSED_INVITATION_AGE, 10))
         .thenReturn(full(RetentionTable.ORGANIZATION_INVITATIONS, 10));
+    when(store.purgeExpiredConsoleLimits(EXPIRED_CONSOLE_LIMIT_AGE, 10))
+        .thenReturn(full(RetentionTable.CONSOLE_ACTION_LIMITS, 10));
 
     // When
     RetentionRun run = job.runOnce();
@@ -98,9 +103,11 @@ class RetentionJobTest {
     verify(store, times(3)).purgeFanoutRejections(REJECTION_AGE, 10);
     verify(store, times(3)).purgeOrganizationAuditEvents(ORGANIZATION_AUDIT_AGE, 10);
     verify(store, times(3)).purgeClosedInvitations(CLOSED_INVITATION_AGE, 10);
+    verify(store, times(3)).purgeExpiredConsoleLimits(EXPIRED_CONSOLE_LIMIT_AGE, 10);
     assertThat(run.deletedFrom(RetentionTable.FANOUT_REJECTIONS)).isEqualTo(30);
     assertThat(run.deletedFrom(RetentionTable.ORGANIZATION_AUDIT_EVENTS)).isEqualTo(30);
     assertThat(run.deletedFrom(RetentionTable.ORGANIZATION_INVITATIONS)).isEqualTo(30);
+    assertThat(run.deletedFrom(RetentionTable.CONSOLE_ACTION_LIMITS)).isEqualTo(30);
     assertThat(run.deletedFrom(RetentionTable.OUTBOX_MESSAGES)).isEqualTo(30);
     assertThat(run.failedRules()).isEmpty();
   }
@@ -176,6 +183,7 @@ class RetentionJobTest {
     verify(store).purgeFanoutRejections(REJECTION_AGE, 500);
     verify(store).purgeOrganizationAuditEvents(ORGANIZATION_AUDIT_AGE, 500);
     verify(store).purgeClosedInvitations(CLOSED_INVITATION_AGE, 500);
+    verify(store).purgeExpiredConsoleLimits(EXPIRED_CONSOLE_LIMIT_AGE, 500);
     verify(store).sampleBlockedEvents(EVENT_RETENTION, AUDIT_AGE, 500);
   }
 
@@ -284,6 +292,7 @@ class RetentionJobTest {
     when(store.purgeFanoutRejections(REJECTION_AGE, batch)).thenReturn(empty());
     when(store.purgeOrganizationAuditEvents(ORGANIZATION_AUDIT_AGE, batch)).thenReturn(empty());
     when(store.purgeClosedInvitations(CLOSED_INVITATION_AGE, batch)).thenReturn(empty());
+    when(store.purgeExpiredConsoleLimits(EXPIRED_CONSOLE_LIMIT_AGE, batch)).thenReturn(empty());
   }
 
   private void stubEmptyAfterOutbox(int batch) {

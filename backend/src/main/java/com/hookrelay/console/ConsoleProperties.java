@@ -31,6 +31,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param keycloakAdmin the Keycloak Admin REST API client of account deletion (step A.7); never
  *     null (defaults, not configured)
  * @param offboarding the retry loop of account deletions (step A.7); never null (defaults)
+ * @param rateLimit the console's per-user request window and per-action quotas (step A.8, {@link
+ *     ConsoleRateLimitProperties}); never null (defaults)
  */
 @ConfigurationProperties(prefix = "hookrelay.console", ignoreUnknownFields = false)
 public record ConsoleProperties(
@@ -43,7 +45,8 @@ public record ConsoleProperties(
     Projects projects,
     ApiKeys apiKeys,
     KeycloakAdmin keycloakAdmin,
-    Offboarding offboarding) {
+    Offboarding offboarding,
+    ConsoleRateLimitProperties rateLimit) {
 
   /** The local dashboard's origin (Grafana holds 127.0.0.1:3000 locally). */
   public static final String DEFAULT_DASHBOARD_BASE_URL = "http://localhost:3001";
@@ -63,6 +66,7 @@ public record ConsoleProperties(
     apiKeys = apiKeys == null ? ApiKeys.defaults() : apiKeys;
     keycloakAdmin = keycloakAdmin == null ? KeycloakAdmin.defaults() : keycloakAdmin;
     offboarding = offboarding == null ? Offboarding.defaults() : offboarding;
+    rateLimit = rateLimit == null ? ConsoleRateLimitProperties.defaults() : rateLimit;
     dashboardBaseUrl =
         dashboardBaseUrl == null || dashboardBaseUrl.isBlank()
             ? DEFAULT_DASHBOARD_BASE_URL

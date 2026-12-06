@@ -1,6 +1,9 @@
 package com.hookrelay.organization.application;
 
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.auth.user.ConsoleUserInactiveException;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleMembershipQuery;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.console.Role;
@@ -28,28 +31,33 @@ public class OrganizationService {
   private final OrganizationMutationGuard guard;
   private final OrganizationAuditService audit;
   private final ConsoleProperties properties;
+  private final ConsoleActionLimiter actionLimiter;
 
   public OrganizationService(
       OrganizationRepository organizations,
       MembershipRepository memberships,
       OrganizationMutationGuard guard,
       OrganizationAuditService audit,
-      ConsoleProperties properties) {
+      ConsoleProperties properties,
+      ConsoleActionLimiter actionLimiter) {
     this.organizations = organizations;
     this.memberships = memberships;
     this.guard = guard;
     this.audit = audit;
     this.properties = properties;
+    this.actionLimiter = actionLimiter;
   }
 
   /**
-   * Creates an organization owned by {@code userId} (H.1). One transaction: the user's row is
-   * locked {@code FOR NO KEY UPDATE} first (lock order step 1), which serializes one user's
-   * concurrent creations, then the limits are counted, then the organization, the owner membership
-   * and the {@code ORGANIZATION_CREATED} audit row are inserted. The audit details are empty: an
-   * organization name can be personal data.
+   * Creates an organization owned by {@code userId} (H.1). One transaction: the user's {@code
+   * organization-create} quota is charged first (step A.8, charge-on-success: a creation that fails
+   * rolls the charge back), then the user's row is locked {@code FOR NO KEY UPDATE} (lock order
+   * step 1), which serializes one user's concurrent creations, then the limits are counted, then
+   * the organization, the owner membership and the {@code ORGANIZATION_CREATED} audit row are
+   * inserted. The audit details are empty: an organization name can be personal data.
    *
    * @param name the validated name (trimmed, 1 to 120 characters, no control characters)
+   * @throws ConsoleRateLimitedException when the user's creation quota is used
    * @throws OrganizationLimitReachedException when the user owns the most active organizations
    * @throws MembershipLimitReachedException when the user holds the most memberships
    * @throws ConsoleUserInactiveException when the user is no longer active
@@ -57,6 +65,7 @@ public class OrganizationService {
   @Transactional
   public MemberOrganization create(UUID userId, String name) {
     Objects.requireNonNull(name, "name");
+    actionLimiter.acquire(ConsoleAction.ORGANIZATION_CREATE, userId);
     if (!organizations.lockActiveUser(userId)) {
       throw new ConsoleUserInactiveException();
     }

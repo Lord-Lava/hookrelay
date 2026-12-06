@@ -6,6 +6,7 @@ import com.hookrelay.auth.apikey.ApiKeyLimitReachedException;
 import com.hookrelay.auth.apikey.ApiKeyNotFoundException;
 import com.hookrelay.auth.console.ConsoleAuthenticationEntryPoint;
 import com.hookrelay.auth.console.ConsoleAuthenticationRequiredException;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.auth.console.EmailNotVerifiedException;
 import com.hookrelay.auth.user.AccountDeletionBlockedException;
 import com.hookrelay.auth.user.AccountDeletionNotConfirmedException;
@@ -553,6 +554,26 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 status,
                 ProblemTypes.CONSOLE_AUTHENTICATION_REQUIRED,
                 ConsoleAuthenticationEntryPoint.DETAIL));
+  }
+
+  // ==================== CONSOLE (docs/AUTH_PLAN.md step A.8) ====================
+
+  /**
+   * A console request beyond its user's request window, or a limited action beyond its subject's
+   * quota: 429 {@code console-rate-limited} with {@code Retry-After} (the seconds until the window
+   * ends) and {@code no-store}.
+   */
+  @ExceptionHandler(ConsoleRateLimitedException.class)
+  public ResponseEntity<ProblemDetail> handleConsoleRateLimited(
+      ConsoleRateLimitedException exception) {
+    HttpStatus status = HttpStatus.TOO_MANY_REQUESTS;
+    return ResponseEntity.status(status)
+        .header(HttpHeaders.RETRY_AFTER, Integer.toString(exception.retryAfterSeconds()))
+        .cacheControl(CacheControl.noStore())
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(
+            Problems.of(
+                status, ProblemTypes.CONSOLE_RATE_LIMITED, ConsoleRateLimitedException.DETAIL));
   }
 
   // ==================== SERVER ERRORS ====================

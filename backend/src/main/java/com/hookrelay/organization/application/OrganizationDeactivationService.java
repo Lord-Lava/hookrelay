@@ -1,6 +1,9 @@
 package com.hookrelay.organization.application;
 
 import com.hookrelay.auth.apikey.ApiKeyRepository;
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditTargetType;
@@ -17,6 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
  * the owner's stop of all use at once. One transaction:
  *
  * <ol>
+ *   <li>the organization's {@code organization-deactivate} quota is charged (step A.8,
+ *       charge-on-success: a deactivation that fails rolls the charge back), before any lock;
  *   <li>the organization row {@code FOR NO KEY UPDATE} while it is active, with the caller's role
  *       re-read ({@link OrganizationMutationGuard}, {@code ORG_DEACTIVATE}: owners only); a
  *       deactivated organization or a removed caller is 404, a lowered role 403. (From {@code
@@ -42,18 +47,21 @@ public class OrganizationDeactivationService {
   private final ApiKeyRepository apiKeys;
   private final OrganizationMutationGuard guard;
   private final OrganizationAuditService audit;
+  private final ConsoleActionLimiter actionLimiter;
 
   public OrganizationDeactivationService(
       OrganizationRepository organizations,
       InvitationRepository invitations,
       ApiKeyRepository apiKeys,
       OrganizationMutationGuard guard,
-      OrganizationAuditService audit) {
+      OrganizationAuditService audit,
+      ConsoleActionLimiter actionLimiter) {
     this.organizations = organizations;
     this.invitations = invitations;
     this.apiKeys = apiKeys;
     this.guard = guard;
     this.audit = audit;
+    this.actionLimiter = actionLimiter;
   }
 
   /**
@@ -61,6 +69,7 @@ public class OrganizationDeactivationService {
    *
    * @param confirmName the name the caller typed, or null
    * @return when it was deactivated and what was revoked
+   * @throws ConsoleRateLimitedException when the organization's deactivation quota is used
    * @throws OrganizationNotFoundException when it was deactivated, or the caller removed, after the
    *     permission check
    * @throws InsufficientRoleException when the caller is no longer an owner
@@ -68,6 +77,7 @@ public class OrganizationDeactivationService {
    */
   @Transactional
   public Deactivation deactivate(UUID organizationId, String confirmName) {
+    actionLimiter.acquire(ConsoleAction.ORGANIZATION_DEACTIVATE, organizationId);
     guard.lockForCaller(organizationId);
     Organization current =
         organizations.findActive(organizationId).orElseThrow(OrganizationNotFoundException::new);

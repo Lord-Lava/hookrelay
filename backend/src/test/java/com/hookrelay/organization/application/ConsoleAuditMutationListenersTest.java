@@ -1,12 +1,16 @@
 package com.hookrelay.organization.application;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsoleMutationGuard;
@@ -55,12 +59,13 @@ class ConsoleAuditMutationListenersTest {
   @Mock private ConsoleMutationGuard guard;
   @Mock private ProjectRepository projects;
   @Mock private OrganizationAuditService audit;
+  @Mock private ConsoleActionLimiter actionLimiter;
 
   private ConsoleAuditMutationListeners listeners;
 
   @BeforeEach
   void setUp() {
-    listeners = new ConsoleAuditMutationListeners(guard, projects, audit);
+    listeners = new ConsoleAuditMutationListeners(guard, projects, audit, actionLimiter);
   }
 
   @AfterEach
@@ -170,6 +175,62 @@ class ConsoleAuditMutationListenersTest {
     order.verify(guard).lockActiveOrganizationOfProject(PROJECT);
     order.verify(projects).lockKeyShare(ORGANIZATION, PROJECT);
     verifyNoInteractions(audit);
+  }
+
+  @Test
+  void givenConsoleCaller_whenBeforeRotateSecret_thenRotationQuotaChargedBeforeTheLocks() {
+    // Given
+    consoleCaller(PROJECT);
+    when(projects.lockKeyShare(ORGANIZATION, PROJECT)).thenReturn(true);
+
+    // When
+    listeners.beforeMutation(PROJECT, EndpointMutation.ROTATE_SECRET);
+
+    // Then: the project's endpoint-secret-rotate row first (step A.8, Section 5.6), then the locks
+    InOrder order = inOrder(actionLimiter, guard, projects);
+    order.verify(actionLimiter).acquire(ConsoleAction.ENDPOINT_SECRET_ROTATE, PROJECT);
+    order.verify(guard).lockActiveOrganizationOfProject(PROJECT);
+    order.verify(projects).lockKeyShare(ORGANIZATION, PROJECT);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = EndpointMutation.class,
+      names = "ROTATE_SECRET",
+      mode = EnumSource.Mode.EXCLUDE)
+  void givenConsoleCaller_whenBeforeOtherMutation_thenNoQuotaCharged(EndpointMutation kind) {
+    // Given
+    consoleCaller(PROJECT);
+    when(projects.lockKeyShare(ORGANIZATION, PROJECT)).thenReturn(true);
+
+    // When
+    listeners.beforeMutation(PROJECT, kind);
+
+    // Then: only a secret rotation has a console action quota
+    verifyNoInteractions(actionLimiter);
+  }
+
+  @Test
+  void givenRotationQuotaUsed_whenBeforeRotateSecret_thenRateLimitedBeforeAnyLock() {
+    // Given
+    consoleCaller(PROJECT);
+    doThrow(new ConsoleRateLimitedException(900))
+        .when(actionLimiter)
+        .acquire(ConsoleAction.ENDPOINT_SECRET_ROTATE, PROJECT);
+
+    // When / Then
+    assertThatThrownBy(() -> listeners.beforeMutation(PROJECT, EndpointMutation.ROTATE_SECRET))
+        .isInstanceOf(ConsoleRateLimitedException.class);
+    verifyNoInteractions(guard, projects, audit);
+  }
+
+  @Test
+  void givenMachineRequest_whenBeforeRotateSecret_thenNotChargedAndNothingLocked() {
+    // When: no console caller on the thread (an API-key rotation)
+    listeners.beforeMutation(PROJECT, EndpointMutation.ROTATE_SECRET);
+
+    // Then
+    verifyNoInteractions(actionLimiter, guard, projects, audit);
   }
 
   @Test

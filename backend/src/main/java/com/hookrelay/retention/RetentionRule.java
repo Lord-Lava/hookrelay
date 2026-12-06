@@ -25,7 +25,13 @@ public enum RetentionRule {
    * R9: {@code organization_invitations} accepted, revoked or expired more than {@link
    * RetentionStore#CLOSED_INVITATION_AGE} ago (step A.4 of {@code docs/AUTH_PLAN.md}).
    */
-  CLOSED_INVITATIONS("closed_invitations");
+  CLOSED_INVITATIONS("closed_invitations"),
+  /**
+   * R10: {@code console_request_limits} and {@code console_action_limits} rows whose window ended
+   * more than {@link RetentionStore#EXPIRED_CONSOLE_LIMIT_AGE} ago (step A.8 of {@code
+   * docs/AUTH_PLAN.md}).
+   */
+  EXPIRED_CONSOLE_LIMITS("expired_console_limits");
 
   private final String code;
 

@@ -72,6 +72,7 @@ class ProjectServiceTest {
                 new ConsoleProperties.Projects(LIMIT),
                 null,
                 null,
+                null,
                 null));
     ConsoleContext.set(
         new ConsoleCaller(USER, "subject", true)

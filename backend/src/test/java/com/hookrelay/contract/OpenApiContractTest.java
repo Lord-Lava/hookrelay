@@ -574,6 +574,8 @@ class OpenApiContractTest {
       "com.hookrelay.auth.console.ConsoleAuthenticationHttpIntegrationTest#";
   private static final String CONSOLE_FAILURE =
       "com.hookrelay.auth.console.ConsoleFailureHttpIntegrationTest#";
+  private static final String CONSOLE_RATE_LIMIT =
+      "com.hookrelay.auth.console.ConsoleRateLimitHttpIntegrationTest#";
   private static final String ORGANIZATIONS =
       "com.hookrelay.organization.api.OrganizationConsoleHttpIntegrationTest#";
   private static final String MEMBERS =
@@ -640,7 +642,10 @@ class OpenApiContractTest {
       CONSOLE_DELIVERIES
           + "givenInvalidReplayRequests_whenReplayedThroughConsole_thenSameProblemsAsMachineApi";
 
-  /** The console mirror of the replay, the only console operation with a 429 before step A.8. */
+  /**
+   * The console mirror of the replay: besides the console's own 429 (step A.8), it answers the
+   * replay quota's 429, shared with machine replays (step A.6), as a problem alternative.
+   */
   private static final String CONSOLE_REPLAY =
       "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay";
 
@@ -668,7 +673,8 @@ class OpenApiContractTest {
    * Statuses that apply to every console operation (security scheme {@code consoleBearer}, step A.2
    * of {@code docs/AUTH_PLAN.md}), each proven by one HTTP test that calls every console operation
    * with a valid token, or without one for the 401. Console operations are never charged by the
-   * project quota; their 429 joins with step A.8.
+   * project quota; their 429 is the console's own request window (step A.8), proven on every
+   * console operation and on no machine operation.
    */
   private static final Map<String, String> EVERY_CONSOLE_OPERATION_PROOFS =
       Map.of(
@@ -677,6 +683,8 @@ class OpenApiContractTest {
               + "givenNoAuthorizationHeader_whenCallingEveryConsoleRoute_then401ConsoleProblemDocumented",
           "413",
           CONSOLE_FAILURE + "givenOversizedBody_whenCallingEveryConsoleRoute_then413Documented",
+          "429",
+          CONSOLE_RATE_LIMIT + "givenEveryConsoleOperation_whenQuotaExhausted_then429Documented",
           "500",
           CONSOLE_FAILURE + "givenUnexpectedFailure_whenCallingEveryConsoleRoute_then500Documented",
           "503",
@@ -1828,7 +1836,11 @@ class OpenApiContractTest {
           Map.entry(
               "ConsoleUnsupportedMediaType",
               CONSOLE_ENDPOINTS
-                  + "givenUnsupportedContentType_whenWritingThroughConsole_then415ConsoleUnsupportedMediaType"));
+                  + "givenUnsupportedContentType_whenWritingThroughConsole_then415ConsoleUnsupportedMediaType"),
+          Map.entry(
+              "ConsoleRateLimited",
+              CONSOLE_RATE_LIMIT
+                  + "givenRequestLimitThree_whenFourthRequestInWindow_then429ConsoleRateLimitedWithRetryAfter"));
 
   /**
    * Every {@code x-problem-alternatives} entry ({@code "<method> <path> <status> <component>"}) to
@@ -1912,7 +1924,12 @@ class OpenApiContractTest {
               List.of(MIRROR_UNVERIFIED_EMAIL)),
           Map.entry(
               "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 403 EmailNotVerified",
-              List.of(MIRROR_UNVERIFIED_EMAIL)));
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 429 RateLimited",
+              List.of(
+                  CONSOLE_DELIVERIES
+                      + "givenReplayQuotaExhaustedByMachineClient_whenConsoleReplay_then429")));
 
   @Test
   void
@@ -1939,7 +1956,7 @@ class OpenApiContractTest {
     // Then: every declared alternative is proven, and no proof names an undeclared one
     assertThat(ALTERNATIVE_PROOFS.keySet()).containsExactlyInAnyOrderElementsOf(declared.keySet());
     ALTERNATIVE_PROOFS.values().forEach(tests -> assertThat(tests).isNotEmpty());
-    assertThat(declared).hasSize(21);
+    assertThat(declared).hasSize(22);
   }
 
   /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
@@ -2072,8 +2089,8 @@ class OpenApiContractTest {
     List<Operation> operations = OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER);
 
     // When / Then: the console's 401 and 500 components, the shared body cap and database 503
-    // (the signing 503 on the mirrors that issue or use a secret, step A.6), and no 429 before
-    // step A.8 adds the console quota, except the replay mirror's replay quota (step A.6)
+    // (the signing 503 on the mirrors that issue or use a secret, step A.6); the console's 429 is
+    // checked below (step A.8)
     for (Operation operation : operations) {
       Map<?, ?> responses = at(operation.definition(), "responses");
       String key = operation.method() + " " + operation.pathTemplate();
@@ -2090,11 +2107,6 @@ class OpenApiContractTest {
           .as("%s", operation)
           .isEqualTo(
               SIGNING_OPERATIONS.contains(key) ? SIGNING_UNAVAILABLE_REF : SERVICE_UNAVAILABLE_REF);
-      if (CONSOLE_REPLAY.equals(key)) {
-        assertThat(ref(responses, "429")).as("%s", operation).isEqualTo(RESPONSES + "RateLimited");
-      } else {
-        assertThat(responses.containsKey("429")).as("%s", operation).isFalse();
-      }
       assertThat(operation.definition().get("tags"))
           .as("%s", operation)
           .isEqualTo(List.of("console"));
@@ -2106,6 +2118,40 @@ class OpenApiContractTest {
     assertThat(at(spec, "info").get("description").toString())
         .contains("Request paths must be canonical")
         .contains("/v1;x/events");
+  }
+
+  @Test
+  void givenEveryConsoleOperation_whenInspectingResponses_then429ConsoleRateLimitedDocumented() {
+    // Given: the console's operations (step A.8 of docs/AUTH_PLAN.md)
+    List<Operation> operations = OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER);
+
+    // When / Then: every one documents the console's 429; only the replay mirror also answers the
+    // replay quota's problem, as its alternative
+    for (Operation operation : operations) {
+      Map<?, ?> responses = at(operation.definition(), "responses");
+      String key = operation.method() + " " + operation.pathTemplate();
+      assertThat(ref(responses, "429"))
+          .as("%s", operation)
+          .isEqualTo(RESPONSES + "ConsoleRateLimited");
+      assertThat(OpenApiContract.problemAlternatives(operation, "429"))
+          .as("%s", operation)
+          .isEqualTo(CONSOLE_REPLAY.equals(key) ? List.of("RateLimited") : List.of());
+    }
+    assertThat(operations).hasSize(40);
+    // Then: the component is the console's typed problem with Retry-After and no-store, and no
+    // machine operation references it
+    Map<?, ?> component = at(spec, "components", "responses", "ConsoleRateLimited");
+    assertThat(OpenApiContract.problemExample("ConsoleRateLimited").get("type"))
+        .isEqualTo("urn:hookrelay:problem:console-rate-limited");
+    assertThat(at(component, "headers", "Retry-After").get("required")).isEqualTo(true);
+    assertThat(at(component, "headers", "Cache-Control", "schema").get("const"))
+        .isEqualTo("no-store");
+    assertThat(machineResponseComponents()).doesNotContain("ConsoleRateLimited");
+    assertThat(EVERY_API_KEY_OPERATION_PROOFS.get("429"))
+        .isNotEqualTo(EVERY_CONSOLE_OPERATION_PROOFS.get("429"));
+    assertThat(at(spec, "info").get("description").toString())
+        .contains("every console operation documents 429")
+        .contains("urn:hookrelay:problem:console-rate-limited");
   }
 
   // ==================== CONSOLE MIRRORS (step A.6 of docs/AUTH_PLAN.md) ====================
@@ -2135,7 +2181,6 @@ class OpenApiContractTest {
           Map.entry("UnsupportedMediaType", "ConsoleUnsupportedMediaType"),
           Map.entry("InternalError", "ConsoleInternalError"),
           Map.entry("PayloadTooLarge", "PayloadTooLarge"),
-          Map.entry("RateLimited", "RateLimited"),
           Map.entry("ServiceUnavailable", "ServiceUnavailable"),
           Map.entry("SigningUnavailable", "SigningUnavailable"));
 
@@ -2164,13 +2209,13 @@ class OpenApiContractTest {
       Operation twin = machine.get(twinKey);
       Map<?, ?> twinResponses = at(twin.definition(), "responses");
       Map<?, ?> mirrorResponses = at(mirror.definition(), "responses");
-      // Then: the twin's statuses plus 403 (role or email) and 404 (the project selector), minus
-      // the project request quota's 429, which console requests are never charged; the replay
-      // mirror keeps the replay quota's 429
+      // Then: the twin's statuses plus 403 (role or email), 404 (the project selector) and the
+      // console's own 429 (step A.8), which replaces the project request quota's: console requests
+      // are never charged by it; the replay mirror answers the replay quota's 429 as well
       Set<String> expected = new TreeSet<>(twin.statuses());
-      if (!REPLAY_QUOTA_OPERATIONS.contains(twinKey)) expected.remove("429");
       expected.add("403");
       expected.add("404");
+      expected.add("429");
       assertThat(new TreeSet<>(mirror.statuses())).as("%s", mirror).isEqualTo(expected);
       // Then: the console's credential and tag, and a unique operationId prefixed console
       assertThat(mirror.definition().get("tags")).as("%s", mirror).isEqualTo(List.of("console"));
@@ -2190,7 +2235,7 @@ class OpenApiContractTest {
       // Then: every shared status answers the twin's content, or its problem's console
       // counterpart; every 2xx is never stored
       for (String status : twin.statuses()) {
-        if (!expected.contains(status)) continue;
+        if (status.equals("429")) continue;
         Map<?, ?> twinResponse = object(twinResponses.get(status));
         Map<?, ?> mirrorResponse = object(mirrorResponses.get(status));
         if (status.startsWith("2")) {
@@ -2225,6 +2270,15 @@ class OpenApiContractTest {
       assertThat(ref(mirrorResponses, "404"))
           .as("%s", mirror)
           .isEqualTo(RESPONSES + "ConsoleNotFound");
+      // Then: the 429 is the console's; the replay quota's problem is the replay mirror's
+      // alternative
+      assertThat(ref(mirrorResponses, "429"))
+          .as("%s", mirror)
+          .isEqualTo(RESPONSES + "ConsoleRateLimited");
+      assertThat(OpenApiContract.problemAlternatives(mirror, "429"))
+          .as("%s", mirror)
+          .isEqualTo(
+              REPLAY_QUOTA_OPERATIONS.contains(twinKey) ? List.of("RateLimited") : List.of());
     });
 
     // Then: every machine operation but the listed ones has exactly one mirror, 18 in all

@@ -54,7 +54,7 @@ public abstract class AbstractDeliveryIntegrationTest {
    * the seeded fixture templates, so the EXPLAIN gates plan against the same schema as every other
    * delivery test.
    */
-  private static final String MIGRATION_TARGET = "34";
+  private static final String MIGRATION_TARGET = "35";
 
   /** Seeded fixture templates by test class and fixture name; dropped after each class. */
   private static final Map<Class<?>, Map<String, SeededTemplate>> TEMPLATES =

@@ -12,7 +12,9 @@ import io.micrometer.core.instrument.MeterRegistry;
  * <p>The outcomes are decisions, not requests: {@code authenticated}, {@code unauthenticated} and
  * {@code email_unverified} are the user checks (step A.2); {@code forbidden} and {@code not_found}
  * (step A.3) are the permission interceptor's decisions on a request that was {@code authenticated}
- * first, so such a request counts under both.
+ * first, so such a request counts under both. {@code rate_limited} (step A.8) is a 429: a request
+ * beyond its user's request window, counted instead of {@code authenticated} because the user check
+ * stops there, or a limited action beyond its quota, counted after {@code authenticated}.
  */
 public class ConsoleRequestMetrics {
 
@@ -21,6 +23,7 @@ public class ConsoleRequestMetrics {
   private final Counter emailUnverified;
   private final Counter forbidden;
   private final Counter notFound;
+  private final Counter rateLimited;
   private final Counter jwksFetchFailures;
 
   public ConsoleRequestMetrics(MeterRegistry registry) {
@@ -29,6 +32,7 @@ public class ConsoleRequestMetrics {
     emailUnverified = outcome(registry, "email_unverified");
     forbidden = outcome(registry, "forbidden");
     notFound = outcome(registry, "not_found");
+    rateLimited = outcome(registry, "rate_limited");
     jwksFetchFailures =
         Counter.builder(HookRelayMeters.CONSOLE_JWKS_FETCH_FAILURES)
             .description("JWKS retrievals from the identity provider that failed")
@@ -67,6 +71,11 @@ public class ConsoleRequestMetrics {
    */
   public void notFound() {
     notFound.increment();
+  }
+
+  /** 429: the user's request window, or an action's quota, is used (step A.8). */
+  public void rateLimited() {
+    rateLimited.increment();
   }
 
   /** A JWKS request failed (connection, timeout, non-2xx status, oversized body). */

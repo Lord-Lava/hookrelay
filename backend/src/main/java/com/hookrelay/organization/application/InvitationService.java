@@ -1,5 +1,7 @@
 package com.hookrelay.organization.application;
 
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
 import com.hookrelay.auth.console.EmailNotVerifiedException;
 import com.hookrelay.auth.user.ConsoleUserInactiveException;
 import com.hookrelay.auth.user.UserStatus;
@@ -7,6 +9,7 @@ import com.hookrelay.common.pagination.KeysetCursor;
 import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import com.hookrelay.common.pagination.Page;
 import com.hookrelay.common.pagination.PageLimits;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.console.Role;
@@ -28,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Invitations of an organization ({@code docs/AUTH_PLAN.md} step A.4, H; ADR-030 amendment): an
@@ -35,20 +39,25 @@ import org.springframework.transaction.annotation.Transactional;
  * verified address accepts once, before the invitation expires.
  *
  * <ul>
- *   <li><b>Create</b> (H.1), one transaction: the address's advisory lock, then the organization
- *       lock with the caller's role re-read ({@link OrganizationMutationGuard}); the rank rule on
- *       the new role; an address whose verified account is being deleted is refused; an active
- *       member's address is refused; an open invitation of the address is replaced only if the
- *       caller may revoke its role; the pending limit is counted after that revocation, so an
- *       authorized replacement at the limit succeeds and an expired one cannot exceed it.
+ *   <li><b>Create</b> (H.1), one transaction: the organization's {@code invitation-create} quota
+ *       (step A.8, charge-on-success), then the address's advisory lock, then the organization lock
+ *       with the caller's role re-read ({@link OrganizationMutationGuard}); the rank rule on the
+ *       new role; an address whose verified account is being deleted is refused; an active member's
+ *       address is refused; an open invitation of the address is replaced only if the caller may
+ *       revoke its role; the pending limit is counted after that revocation, so an authorized
+ *       replacement at the limit succeeds and an expired one cannot exceed it.
  *   <li><b>Revoke</b> (H.2): the organization lock, then the open invitation's row lock and the
  *       rank rule on its role.
- *   <li><b>Accept</b> (H.3), one transaction: the user row first (only an {@code ACTIVE} user with
- *       a verified address accepts, also on a repeat), then the token's organization (active) and
- *       invitation rows; every invalid state is the same 404.
+ *   <li><b>Accept</b> (H.3): the user's {@code invitation-accept} quota is charged first, in its
+ *       own statement committed before the accept transaction begins (step A.8, charge-on-attempt:
+ *       a failed token guess counts, and the request holds one pool connection at a time, never the
+ *       accept transaction's and a second one). Then one transaction: the user row first (only an
+ *       {@code ACTIVE} user with a verified address accepts, also on a repeat), then the token's
+ *       organization (active) and invitation rows; every invalid state is the same 404.
  * </ul>
  *
- * <p>Lock order (ADR-030): user row (acceptance), address lock (creation), organization row,
+ * <p>Lock order (ADR-030, Section 5.6): the action-limit row (creation; committed before the
+ * transaction for acceptance), user row (acceptance), address lock (creation), organization row,
  * invitation and membership rows. Every mutation records its audit rows in its transaction; the
  * address is never copied into the log.
  */
@@ -68,6 +77,8 @@ public class InvitationService {
   private final OrganizationAuditService audit;
   private final InvitationTokens tokens;
   private final ConsoleProperties properties;
+  private final ConsoleActionLimiter actionLimiter;
+  private final TransactionTemplate transactions;
 
   public InvitationService(
       InvitationRepository invitations,
@@ -76,7 +87,9 @@ public class InvitationService {
       OrganizationMutationGuard guard,
       OrganizationAuditService audit,
       InvitationTokens tokens,
-      ConsoleProperties properties) {
+      ConsoleProperties properties,
+      ConsoleActionLimiter actionLimiter,
+      TransactionTemplate transactions) {
     this.invitations = invitations;
     this.organizations = organizations;
     this.memberships = memberships;
@@ -84,6 +97,8 @@ public class InvitationService {
     this.audit = audit;
     this.tokens = tokens;
     this.properties = properties;
+    this.actionLimiter = actionLimiter;
+    this.transactions = transactions;
   }
 
   /**
@@ -91,6 +106,7 @@ public class InvitationService {
    *
    * @param email the validated, normalized (lower-case) address
    * @return the invitation and its accept link, which holds the only copy of the token
+   * @throws ConsoleRateLimitedException when the organization's creation quota is used
    * @throws OrganizationNotFoundException when the organization was deactivated, or the caller
    *     removed, after the permission check
    * @throws InsufficientRoleException when the caller may not grant {@code role}, or may not revoke
@@ -105,6 +121,7 @@ public class InvitationService {
   public CreatedInvitation create(UUID organizationId, String email, Role role) {
     Objects.requireNonNull(email, "email");
     Objects.requireNonNull(role, "role");
+    actionLimiter.acquire(ConsoleAction.INVITATION_CREATE, organizationId);
     invitations.lockAddress(InvitationAddressLock.key(email));
     Role actor = guard.lockForCaller(organizationId);
     if (!RoleChangePolicy.mayChange(actor, Role.VIEWER, role, false)) {
@@ -200,11 +217,16 @@ public class InvitationService {
   }
 
   /**
-   * Accepts the invitation of {@code token} for the console request's user (H.3).
+   * Accepts the invitation of {@code token} for the console request's user (H.3): the user's {@code
+   * invitation-accept} quota is charged and committed first, then the acceptance runs in a
+   * transaction of its own. Sequential, not nested: a {@code REQUIRES_NEW} charge would hold the
+   * accept transaction's connection and user-row lock while taking a second pool connection.
    *
    * @param token a token of the documented shape
    * @return the organization joined and the role granted; the same answer again for a repeat by the
    *     user who accepted it
+   * @throws ConsoleRateLimitedException when the user's acceptance quota is used; nothing else ran
+   * @throws IllegalStateException inside a transaction (the charge must commit on its own)
    * @throws ConsoleUserInactiveException when the user is no longer active (under its row lock)
    * @throws EmailNotVerifiedException when the user's stored address is no longer verified
    * @throws InvitationInvalidException for an unknown, expired, revoked or someone else's
@@ -214,9 +236,16 @@ public class InvitationService {
    * @throws AlreadyMemberException when the user is a member already
    * @throws MembershipLimitReachedException when the user holds the most memberships allowed
    */
-  @Transactional
   public AcceptedInvitation accept(UUID userId, String token) {
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(token, "token");
+    actionLimiter.acquire(ConsoleAction.INVITATION_ACCEPT, userId);
+    return Objects.requireNonNull(
+        transactions.execute(status -> acceptInTransaction(userId, token)), "accepted");
+  }
+
+  /** H.3's transaction, after the committed charge. */
+  private AcceptedInvitation acceptInTransaction(UUID userId, String token) {
     LockedUser user =
         invitations
             .lockUser(userId)

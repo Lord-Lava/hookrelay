@@ -3,6 +3,7 @@ package com.hookrelay.organization.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -10,6 +11,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.hookrelay.auth.apikey.ApiKeyRepository;
+import com.hookrelay.auth.console.ConsoleActionLimiter;
+import com.hookrelay.auth.console.ConsoleRateLimitedException;
+import com.hookrelay.console.ConsoleAction;
 import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.Permission;
@@ -55,6 +59,7 @@ class OrganizationDeactivationServiceTest {
   @Mock private ApiKeyRepository apiKeys;
   @Mock private OrganizationMutationGuard guard;
   @Mock private OrganizationAuditService audit;
+  @Mock private ConsoleActionLimiter actionLimiter;
   @InjectMocks private OrganizationDeactivationService service;
 
   @BeforeEach
@@ -67,6 +72,37 @@ class OrganizationDeactivationServiceTest {
   @AfterEach
   void clearContext() {
     ConsoleContext.clear();
+  }
+
+  // ==================== QUOTA TESTS (STEP A.8) ====================
+
+  @Test
+  void givenDeactivation_whenRequested_thenQuotaChargedBeforeTheOrganizationLock() {
+    // Given
+    when(organizations.findActive(ORGANIZATION))
+        .thenReturn(Optional.of(new Organization(ORGANIZATION, "Acme", CREATED)));
+    when(organizations.deactivate(ORGANIZATION, OWNER)).thenReturn(Optional.of(DEACTIVATED));
+
+    // When
+    service.deactivate(ORGANIZATION, "Acme");
+
+    // Then: the organization's organization-deactivate row first (Section 5.6), then its lock
+    InOrder order = inOrder(actionLimiter, guard);
+    order.verify(actionLimiter).acquire(ConsoleAction.ORGANIZATION_DEACTIVATE, ORGANIZATION);
+    order.verify(guard).lockForCaller(ORGANIZATION);
+  }
+
+  @Test
+  void givenDeactivationQuotaUsed_whenRequested_thenRateLimitedBeforeAnyLockOrWrite() {
+    // Given
+    doThrow(new ConsoleRateLimitedException(86_400))
+        .when(actionLimiter)
+        .acquire(ConsoleAction.ORGANIZATION_DEACTIVATE, ORGANIZATION);
+
+    // When / Then
+    assertThatThrownBy(() -> service.deactivate(ORGANIZATION, "Acme"))
+        .isInstanceOf(ConsoleRateLimitedException.class);
+    verifyNoInteractions(guard, organizations, apiKeys, invitations, audit);
   }
 
   // ==================== DEACTIVATE TESTS ====================

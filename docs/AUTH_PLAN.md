@@ -457,7 +457,7 @@ Rule labels in the `prod` column are symbolic (Section 0, "Configuration-guard r
 | `hookrelay.console.keycloak-admin.client-id` | string | `hookrelay-backend-admin` | — | — | no | non-blank | A.7 |
 | `hookrelay.console.keycloak-admin.client-secret` | string | empty | — | none (file secret only) | **yes** | rule *CFG-AUTH-KEYCLOAK-ADMIN*: non-blank when console enabled | A.7 |
 | `hookrelay.console.offboarding.retry-interval` | duration | `5m` | minutes | — | no | 1 min to 1 h | A.7 |
-| `hookrelay.console.rate-limit.requests` / `window-seconds` | int / int | `600` / `60` (PROPOSED) | count / s | `CONSOLE_REQUESTS_PER_WINDOW` / `CONSOLE_REQUEST_WINDOW_SECONDS` | no | 1 to 100,000 / 1 to 3,600 | A.8 |
+| `hookrelay.console.rate-limit.requests` / `window-seconds` | int / int | `600` / `60` (PROPOSED; **APPROVED 2026-12-05**, Q-A10) | count / s | `CONSOLE_REQUESTS_PER_WINDOW` / `CONSOLE_REQUEST_WINDOW_SECONDS` | no | 1 to 100,000 / 1 to 3,600 | A.8 |
 | `hookrelay.console.rate-limit.actions.<action>.limit` / `.window` | int / duration | Section A.8 table | — | — | no | positive | A.8 |
 | `hookrelay.retention.organization-audit-age` | duration | `400d` (**APPROVED 2026-12-05**) | days | — | no | at least 90 d | A.3 |
 
@@ -2277,7 +2277,7 @@ Statement (both tables, shape of `ProjectRateLimiter.acquire`): `WITH clock AS M
 Every console operation documents `429` (`ConsoleRateLimited`: `type urn:hookrelay:problem:console-rate-limited`, headers `Retry-After`, `Cache-Control: no-store`).
 
 #### G. Configuration and deployment
-Request limit `hookrelay.console.rate-limit.requests` 600 per `window-seconds` 60 (PROPOSED). Action quotas (PROPOSED, `hookrelay.console.rate-limit.actions.<action>.{limit,window}`):
+Request limit `hookrelay.console.rate-limit.requests` 600 per `window-seconds` 60 (PROPOSED; **APPROVED 2026-12-05**, Q-A10). Action quotas (PROPOSED; **APPROVED 2026-12-05**, Q-A10; `hookrelay.console.rate-limit.actions.<action>.{limit,window}`):
 
 | Action | Subject | Limit | Window |
 |---|---|---|---|
@@ -2326,6 +2326,59 @@ Risk MEDIUM (a too-low limit locks users out): values are PROPOSED and configura
 Completion gate: **PASS** when criteria 1 to 6 hold; **FAIL** if any existing test was weakened or removed.
 
 ---
+
+#### O. Implementation record (2026-12-06)
+Facts verified while implementing A.8 against the resolved Spring Boot 4.1.2 (Spring Framework
+7.0.10, HikariCP of the Boot BOM) classes and PostgreSQL 18.7, and where the implementation differs
+from D to K above. The code, ADR-030's A.8 implementation notes and `docs/openapi.yaml` are
+authoritative for the details.
+- Migration: `V35__console_rate_limits.sql` (the next free version after A.5's V34), exactly E's
+  DDL. Retention rule R10 (`EXPIRED_CONSOLE_LIMITS`, R1 to R9 exist) deletes rows of both tables
+  whose window ended more than one day ago (`RetentionStore.EXPIRED_CONSOLE_LIMIT_AGE`, fixed).
+- Configuration: D's `auth/console/ConsoleRateLimitProperties` is `console.ConsoleRateLimitProperties`,
+  bound as `ConsoleProperties.rateLimit()`: `hookrelay.console` refuses unknown keys, so a second
+  `@ConfigurationProperties` binding of `hookrelay.console.rate-limit` would fail start-up (the
+  reason A.7 nested its settings), and the leaf package keeps it next to `ConsoleAction`. Beyond
+  "positive", an action's `limit` is at most 1,000,000 and its `window` whole seconds up to 31
+  days. The request window keeps Section 8's ranges and environment variables; the action keys
+  have none (a map key's dash cannot be written in an environment variable name).
+- Charging rule enforced in code: `ConsoleActionLimiter.acquire` refuses (`IllegalStateException`)
+  a charge-on-attempt action inside a transaction and a charge-on-success action outside one.
+  `InvitationService.accept` is no longer `@Transactional`: it charges, then runs H.3 through a
+  `TransactionTemplate`, so the charge is committed before the accept transaction begins and the
+  request holds one connection at a time (measured in the J test: no transaction and 0 active
+  Hikari connections at the charge, 1 inside the accept transaction, which already sees the
+  committed charge from another connection). `account-delete` is charged as the first statement of
+  A.7's transaction 1, after the Keycloak lookup that runs before any transaction.
+- Request window placement: after the user is resolved (an inactive user stays 401) and before
+  the verified-email rule, so an unverified user's requests count too; `hookrelay.console.requests`
+  gains the outcome `rate_limited` (also counted for an action quota's 429).
+- Tests: J's list is split over two Spring contexts, because the request-window cases need a
+  request limit of three and the action cases twenty or more requests of one user:
+  `auth/console/ConsoleRateLimitHttpIntegrationTest` (limit 3 per 3,600 s: the red-first case, two
+  users, the elapsed window, 32 racing requests admitting exactly 3, the every-operation 429 proof,
+  a limiter database failure answering 503, `checkout-start`'s default) and
+  `auth/console/ConsoleActionQuotaHttpIntegrationTest` (defaults: 21 invalid acceptances, the
+  connection and commit proof, console and machine rotations, the failed rotation and key creation,
+  and every limited action at its quota answering 429 with nothing changed). The elapsed-window case
+  sets the user's stored window to end one second ahead and polls (`Poll`), instead of configuring a
+  one-second window for the class, which the other request-window cases could outlive.
+  `ConsoleRateLimitPropertiesTest` is in `console`, next to the record it binds.
+- Row-count snapshots: `testsupport.console.ConsoleFixtures.rowCounts()` leaves out
+  `console_request_limits`, because every console request, admitted or refused, is charged to its
+  user's window, so a refused request's first call adds that row by design; the request-window
+  tests assert on the table directly.
+- OpenAPI: every console operation references `ConsoleRateLimited` for 429 (40 operations); the
+  replay mirror's replay-quota 429 is its `x-problem-alternatives` entry `RateLimited` (22
+  alternatives now). The seven action-limited operations describe their quota on the 429.
+- Interplay with A.3's limit: `organization-create` (5 per 24 h) equals the owned-organization
+  limit (5), so a user who created five organizations within a day is refused with 429 before the
+  409 `organization-limit-reached`; both values are approved, and the 409 remains for organizations
+  created over a longer period. Project creation has no action quota: G's table has none.
+- Rebase: the branch was rebased onto `main` `934fdf0` (PRs #46 and #47) at the maintainer's
+  request before this step; PR #47's new `DeliveryReplayServiceTest` passes an explicit
+  `ApiKeyActor` (step A.5's actor API), and `scripts/verify-compose-prod.py` merges v0.1.1's
+  `postgres-readiness` rule and two live assertions with the Keycloak and console rules.
 
 ### Step A.9 — Identity verification suite with a real Keycloak, alerts, documentation and the Phase A gate
 

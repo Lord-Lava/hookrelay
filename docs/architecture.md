@@ -3910,6 +3910,17 @@ meters: [observability.md](observability.md#console-authentication).
    used and proven; the A.8 thread-local case is not added as a disabled test (the build fails on
    skipped tests) and is listed for A.8 instead.
 
+**Amendment (step A.8 of [AUTH_PLAN.md](AUTH_PLAN.md), 2026-12-06).** Step A.8: every console
+operation documents 429 `urn:hookrelay:problem:console-rate-limited`; the console-scheme
+every-operation 429 proof covers it; console requests are never charged by the project request
+allowance. The proof is
+`ConsoleRateLimitHttpIntegrationTest#givenEveryConsoleOperation_whenQuotaExhausted_then429Documented`
+(all 40 console operations, against the `ConsoleRateLimited` component with `Retry-After` and
+`Cache-Control: no-store`), registered only for the `consoleBearer` scheme; the API-key scheme's
+429 proof (`givenExhaustedProjectQuota_whenCallingEveryOperation_then429Documented`) calls only the
+machine operations. The console replay mirror answers the replay quota's 429 (`RateLimited`) as a
+problem alternative of the same status.
+
 ## ADR-030: Organizations, memberships, roles and the console permission model
 
 **Status.** Accepted. Written by step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
@@ -4146,6 +4157,65 @@ endpoint, subscription, event and delivery operations.
    declare. `OpenApiContractTest.givenMirroredOperations_whenComparedWithTwins_thenSameStatusesDocumentedPlus403`
    enforces it. A path value that needs percent-encoding is refused by step A.2's canonical check
    with the 400 "Request path is not acceptable" before a mirror runs.
+
+**Amendment (step A.8, 2026-12-06).** Console rate limits (step A.8): every console request is
+charged once to its user's fixed window (`hookrelay.console.rate-limit.requests` per
+`window-seconds`, default 600 per 60 s) after the user is resolved and before the permission check,
+and seven actions have a quota of their own per authenticated subject: `organization-create` (user,
+5 per 24 h), `invitation-create` (organization, 30 per hour), `invitation-accept` (user, 20 per
+hour), `api-key-create` (project, 30 per hour), `endpoint-secret-rotate` (project, 30 console
+rotations per hour; machine rotations are not charged), `account-delete` (user, 3 per 24 h) and
+`organization-deactivate` (organization, 3 per 24 h); `checkout-start` (organization, 10 per hour)
+is defined now for Phase B's checkout creation (`docs/BILLING_PLAN.md` B.5), which charges it, and
+the other billing actions (`spend-cap-change`, `trial-start`, `subscription-cancel`,
+`plan-change`) are added by the billing steps that charge them. All values are APPROVED
+2026-12-05 (question Q-A10) and configuration-only. `invitation-accept` and `checkout-start` are
+charged on attempt, in their own statement committed before the operation's transaction (failed
+token guesses count, and no request holds two pool connections); every other action is charged as
+the first statement inside the operation's transaction, before the user and organization locks,
+and only counts when the operation commits. A request or action beyond its limit is 429
+`console-rate-limited` with `Retry-After`; a limiter that cannot reach the database is a 503, never
+an admission.
+
+**Implementation notes (step A.8, PostgreSQL 18.7).**
+
+1. **Schema.** `V35__console_rate_limits.sql` creates `console_request_limits` (one row per user,
+   foreign key to `users`) and `console_action_limits` (one row per action and subject, no foreign
+   key because the subject is a user, an organization or a project; the action name is checked
+   against `^[a-z][a-z-]{2,31}$`), exactly as the plan's E. Retention rule R10 deletes rows whose
+   window ended more than one day ago (`RetentionStore.EXPIRED_CONSOLE_LIMIT_AGE`, fixed).
+2. **Statement.** `auth.console.ConsoleRateLimiter` and `ConsoleActionLimiter` run the shape of
+   `ProjectRateLimiter.acquire`: `WITH clock AS MATERIALIZED (SELECT clock_timestamp())` and one
+   `INSERT … ON CONFLICT … DO UPDATE … WHERE window_end <= now OR count < limit RETURNING`; no
+   returned row means refused, and the `Retry-After` is read from the row's `window_end`. Because
+   `ON CONFLICT DO UPDATE` locks the conflicting row also when its `WHERE` is false, concurrent
+   charges of one subject serialize on that row: 32 racing requests against a limit of three admit
+   exactly three. Inside an operation's transaction the row lock is held until it ends, so one
+   subject's limited operations run one at a time; the limiter's row is in its own table and is
+   always the first lock of the operation (Section 5.6, "Combined order").
+3. **Charging rule enforced.** `ConsoleAction` (in the leaf `console` package) records whether an
+   action is charged on attempt; `ConsoleActionLimiter.acquire` throws `IllegalStateException` for a
+   charge-on-attempt action inside a transaction and for a charge-on-success action outside one, so
+   a misplaced charge fails instead of counting wrongly. `InvitationService.accept` charges, then
+   runs the acceptance through a `TransactionTemplate` (sequential, not a nested `REQUIRES_NEW`).
+   The secret-rotation charge runs in `ConsoleAuditMutationListeners.beforeMutation` for
+   `ROTATE_SECRET` and a console caller only, inside `EndpointService`'s transaction before the
+   organization lock.
+4. **Request window.** `ConsoleUserInterceptor` charges after the user is resolved (an inactive
+   user is 401 first) and before the verified-email rule, the permission interceptor and any
+   context, so a 429 leaves nothing on the thread
+   (`ConsoleContextLeakHttpIntegrationTest#givenRateLimitedConsoleRequest_whenNextRequestOnSameThread_thenConsoleContextEmpty`).
+   `hookrelay.console.requests{outcome="rate_limited"}` counts each refusal of the request window
+   (instead of `authenticated`) and of an action quota (after `authenticated`).
+5. **Configuration.** The limits bind as `ConsoleProperties.rateLimit()`
+   (`console.ConsoleRateLimitProperties`, not a separate `@ConfigurationProperties` class in
+   `auth.console` as the plan's D names it: `hookrelay.console` refuses unknown keys, so a second
+   binding of `hookrelay.console.rate-limit` would fail start-up). An unknown action key, a
+   non-positive limit or window, or a value out of range fails start-up naming the property.
+6. **Interplay with the existing limits.** With the defaults, `organization-create` (5 per 24 h)
+   equals the owned-organization limit (5), so a user who owns five organizations created in the
+   last day gets 429 before the 409 `organization-limit-reached`; the 409 still answers once the
+   window ended, or for organizations created over more than a day.
 
 ## ADR-031: Human actors and the organization audit log
 
