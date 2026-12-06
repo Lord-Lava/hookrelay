@@ -162,6 +162,11 @@ detection failed`, its next call meets `08003 This connection has been closed.`,
 retry a setup failure, whatever `initialization-fail-timeout` says. The first start of v0.1.0 on the
 Azure host failed this way and Docker restarted the backend (v0.1.1 release notes). Raising the value
 would hide a stalled database and lengthen every borrow-time check; investigate the stall instead.
+`ConnectionPoolFirstConnectionStallIntegrationTest` pins this behaviour with the packaged settings: a
+first `SHOW TRANSACTION ISOLATION LEVEL` held back for a third of the timeout starts the pool; held
+back for twice the timeout plus 200 ms (6.2 s today) it fails after the timeout with that signature
+and one connection attempt, also with a long `initialization-fail-timeout`. If this test starts
+failing after a HikariCP or pgjdbc upgrade, the v0.1.1 decision needs a new look.
 
 ### HTTP server and Tomcat
 
