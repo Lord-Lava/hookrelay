@@ -2222,8 +2222,8 @@ authoritative for the details.
   `deletionPendingFor`; both scan a table of one row per dashboard user. Not added: no plan at the
   expected size shows the need; the follow-up is a partial index on
   `(deletion_requested_at, id) WHERE status = 'DELETION_PENDING'`.
-- Q-A16 is still PROPOSED: the code and the procedure implement its default (refuse an ownerless
-  reactivation until an ACTIVE owner is assigned).
+- Q-A16: the code and the procedure implement its default (refuse an ownerless reactivation until
+  an ACTIVE owner is assigned), **APPROVED 2026-12-05** with every other PROPOSED Phase A default.
 - Tests beyond J: `UserOffboardingServiceTest`, `UserOffboardingJobTest`,
   `OrganizationOffboardingAdapterTest`, `OrganizationDeactivationServiceTest`, `SchedulerLoopsTest`
   (unit), the unverified-email 403 and the 415 of the deactivation, the operator procedure for a
@@ -2467,7 +2467,9 @@ evidence and gate record.
   requires. The restart test uses `docker restart` on the singleton (same container, database and
   fixed host port) and asserts that the container's start time changed.
 - VERIFY AT IMPLEMENTATION items of Section 15 settled on real tokens: the access token's `typ` is
-  `Bearer` (ID token `ID`, refresh token `Refresh`, both refused by the console); `sub` is the user's
+  `Bearer` (ID token `ID`, refresh token `Refresh`; the console refuses both, the ID token by its
+  audience and the refresh token by its signature, and `ConsoleJwtValidatorsTest` isolates the
+  `typ` check); `sub` is the user's
   ID in the Admin REST API, and the backend's `KeycloakAdminClient` reads and deletes that user (A.7's
   stub-only item); `KC_HOSTNAME_BACKCHANNEL_DYNAMIC` keeps `iss` at the public URL for a code
   exchanged on the internal host; the userinfo endpoint, called on the internal host with the public
@@ -2589,7 +2591,7 @@ Each question has a recommendation; the maintainer answers in the PR of the step
 | Q-A13 | Approve the BFF client-authentication method (D-A15): `client_secret_basic` with PKCE S256, `state` and `nonce`, Keycloak's OAuth 2.1 confidential-client profile not applied. | **APPROVED 2026-12-05** for the beta: `client_secret_basic` + PKCE S256 under the custom profile `hookrelay-dashboard-profile`, no OAuth 2.1 profile (implemented in A.1). Alternative: `private_key_jwt` (openid-client 6 `PrivateKeyJwt`; removes the shared secret) once a key-rotation procedure exists and Keycloak's client-assertion audience check has been verified against the public-issuer / internal-token-endpoint split (A.9 can test it). Same answer applies to `docs/FRONTEND_PLAN.md` F.2. | A.1, F.2 |
 | Q-A14 | Approve D-A16 (PROPOSED): keep `StrictHttpFirewall`, so non-canonical machine paths such as `/v1;x/events` change from accepted to 400 (pre-release contract change), and close console reachability with the Caddy regular expression plus the backend's raw-URI canonical check. | Approve. Alternative: serve `/v1/console/**` only on a dedicated internal connector (for example port 8081) that Caddy never proxies to; strongest by construction, but it changes the nft rules, the BFF's backend URL and the compose checks of all three plans, so it is a follow-up decision rather than part of A.2. **APPROVED 2026-12-05**: `StrictHttpFirewall` kept at its defaults (implemented in A.2; ADR-029, `docs/openapi.yaml`). | A.2 |
 | Q-A15 | D-A18, beta-only cleartext credential-bearing internal hops. | DECIDED: maintainer accepted 2026-12-04 under the documented controls and mandatory TLS/mTLS revisit triggers. | A.1, A.2, A.7, F.2 |
-| Q-A16 | Approve ownerless deactivated-organization reactivation policy (A.7 H.3, PROPOSED). | Refuse reactivation until an ACTIVE owner exists; an alternative is assigning an owner in the reactivation transaction. | A.7 |
+| Q-A16 | Approve ownerless deactivated-organization reactivation policy (A.7 H.3, PROPOSED). | Refuse reactivation until an ACTIVE owner exists; an alternative is assigning an owner in the reactivation transaction. **APPROVED 2026-12-05** as proposed (implemented in A.7; ADR-032). | A.7 |
 
 Risks (beyond the questions): R-A1 authorization bug exposing another organization's data (mitigation: one access SQL path, 404 for non-members, matrix and cross-tenant tests over every route, independent review of A.2/A.3/A.5); R-A2 Keycloak misconfiguration drift through the admin console (change scripts, realm check, export-and-diff follow-up); R-A3 memory pressure on the VM (Q-A05); R-A4 Spring Security altering machine-API responses (header regression test in A.2); R-A5 lock contention from audit and limit rows (bounded per subject; measured in A.9's soak); R-A6 request-scoped context leaking across requests on a pooled thread (mitigation: D-A17 cleanup filter, defensive clear in the machine filter, one-thread-pool regression tests in A.2 and A.8); R-A7 machine-API behaviour change from Spring Security's firewall (D-A16, documented and tested; Q-A14); R-A8 cross-boundary Keycloak email release between `getUser` and Phase 1 database locks in `DELETE /v1/console/me` (accepted residual risk in A.7 H.1/N: network calls are forbidden inside transactions, zero data or access leaks, and affected organizations can immediately issue a fresh invitation once deletion completes).
 

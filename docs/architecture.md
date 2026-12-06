@@ -4358,8 +4358,8 @@ the rule-6 waits, V31's lock timeout) and `LocalDevDataInitializerIntegrationTes
 ## ADR-032: Account deletion and organization deactivation
 
 **Status.** Accepted. Written by step A.7 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-06). The refusal
-of an ownerless reactivation is the plan's proposed default of question Q-A16, awaiting the
-maintainer's approval. Operator procedures:
+of an ownerless reactivation is the plan's default for question Q-A16, approved by the maintainer
+on 2026-12-05 with every other PROPOSED Phase A default. Operator procedures:
 [identity-operations.md](identity-operations.md#deleting-the-account-of-a-data-subject-who-cannot-sign-in)
 and [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md#stuck-offboarding). Flows:
 [diagrams 7.16 to 7.18](diagrams/07-identity-and-console.md#716-deleting-an-account).

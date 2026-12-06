@@ -306,7 +306,8 @@ class ConsoleKeycloakE2ETest extends AbstractHookRelayIntegrationTest {
           assertThat(found.displayName()).isEqualTo("End ToEnd");
         });
     // and only the access token is a console credential: Keycloak's ID and refresh tokens carry
-    // other typ values, which the console refuses
+    // other typ values and are refused (the ID token by its audience, the refresh token by its
+    // signature); ConsoleJwtValidatorsTest isolates the typ check itself
     assertThat(console.get(ME, session.accessToken()).statusCode()).isEqualTo(200);
     assertThat(claims(session.idToken()).path("typ").asString()).isEqualTo("ID");
     assertThat(claims(session.refreshToken()).path("typ").asString()).isEqualTo("Refresh");

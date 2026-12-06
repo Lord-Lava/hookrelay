@@ -66,7 +66,7 @@ cache 5 minutes, at most two fetches per 30 seconds, outage tolerance 1 hour).
 | `givenCodeExchangedWithWrongVerifier_whenExchanged_thenRejected` | a wrong verifier gets 400 `invalid_grant`, and the code is spent: the right verifier cannot redeem it afterwards | passed |
 | `givenRefreshTokenUsedTwice_whenRefreshed_thenSecondUseRejected` | refresh-token rotation (`revokeRefreshToken`, reuse 0): the first use returns a new refresh token and an access token the backend accepts; the second use of the old one gets 400 `invalid_grant` | passed |
 | `givenTokenExchangedAtInternalUrl_whenInspected_thenIssuerIsPublicUrl` | `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`: a code exchanged on the backchannel host yields access and ID tokens whose `iss` is the browser-side URL; `aud` contains `hookrelay-api` (audience mapper), `azp` is `hookrelay-dashboard`, `alg` RS256; the backend accepts the token | passed |
-| `givenRealAccessToken_whenInspected_thenSubEqualsAdminApiUserIdAndTypIsBearer` | `sub` is the user's ID in the Admin REST API, `typ` is `Bearer`; the backend's own `KeycloakAdminClient` reads that user (A.7 had tested it only against a stub); the ID token (`typ` `ID`) and refresh token (`typ` `Refresh`) get 401 | passed |
+| `givenRealAccessToken_whenInspected_thenSubEqualsAdminApiUserIdAndTypIsBearer` | `sub` is the user's ID in the Admin REST API, `typ` is `Bearer`; the backend's own `KeycloakAdminClient` reads that user (A.7 had tested it only against a stub); the ID token (`typ` `ID`) and refresh token (`typ` `Refresh`) get 401, the ID token by its audience and the refresh token by its signature (`ConsoleJwtValidatorsTest` isolates the `typ` check) | passed |
 | `givenEmailChangedAfterTokenIssued_whenLiveClaimsLookedUp_thenBothLookupsReturnNewAddress` | after the address changes in Keycloak, both lookups that settle a same-second claim conflict answer from the current state: userinfo on the backchannel host with the token of the public issuer (the local stack, which has no admin client) and the Admin REST API (production, CFG-16) | passed |
 | `givenRpInitiatedLogout_whenPostLogoutRedirectIsSignedOut_thenKeycloakRedirectsWithoutError` | the end-session endpoint answers 400 without a redirect for another post-logout URI, then for `id_token_hint` with exactly `http://localhost:3001/signed-out` a 302 to it with the `state` and no error; the session's refresh token is refused afterwards | passed |
 | `givenUserDeletedThroughConsole_whenOldTokenUsed_then401` | step A.7's `DELETE /v1/console/me` through the real Admin REST API answers 204; the old, unexpired token gets 401 `console-authentication-required`; the row is `DELETED` and anonymised; Keycloak answers 404 for the user; the next sign-in shows the login form again; no token, client secret or the password appears in the captured output | passed |
@@ -157,7 +157,7 @@ unless stated), or is open with the reason.
 | # | Threat | Control | Tests | Status |
 |---|---|---|---|---|
 | T1 | Credential stuffing | Keycloak brute-force detection (`bruteForceProtected`, `failureFactor` 10, temporary lockout of 60 s up to 900 s, no permanent lockout), password policy (A.1 H.2) | `ConsoleKeycloakE2ETest#givenTenWrongPasswords_whenRightPasswordSubmitted_thenRefusedWhileLockedOut` (runtime); `scripts/test_check_keycloak_realm.py` `test_givenRealmWithoutBruteForceProtection_whenChecked_thenViolation` and `scripts/check-keycloak-realm.py` on both realm files (static) | covered |
-| T2 | Token forgery and confusion | RS256 only; exact `iss`, `aud` `hookrelay-api`, `azp`, `typ` `Bearer`, `iat`, lifetime, `sub` (A.2) | `ConsoleAuthenticationHttpIntegrationTest#givenUnsignedToken_whenGetMe_then401ConsoleProblem`, `#givenHs256TokenKeyedWithPublicKey_whenGetMe_then401ConsoleProblem`, `#givenTokenFromOtherIssuer_whenGetMe_then401ConsoleProblem`, `#givenTokenWithoutApiAudience_whenGetMe_then401ConsoleProblem`, `#givenTokenOfOtherClient_whenGetMe_then401ConsoleProblem`, `#givenIdToken_whenGetMe_then401ConsoleProblem`, `#givenExpiredToken_whenGetMe_then401ConsoleProblem`, `#givenTokenNotYetValid_whenGetMe_then401ConsoleProblem`, `#givenOtherRejectedToken_whenGetMe_then401ConsoleProblem`, `#givenUnknownKidFlood_whenRequested_thenAtMostTwoJwksFetchesPerRefetchInterval`; with real Keycloak tokens: `ConsoleKeycloakE2ETest#givenRealAccessToken_whenInspected_thenSubEqualsAdminApiUserIdAndTypIsBearer` (ID and refresh tokens refused) and M1 (a wrong issuer refuses every real token) | covered |
+| T2 | Token forgery and confusion | RS256 only; exact `iss`, `aud` `hookrelay-api`, `azp`, `typ` `Bearer`, `iat`, lifetime, `sub` (A.2) | `ConsoleAuthenticationHttpIntegrationTest#givenUnsignedToken_whenGetMe_then401ConsoleProblem`, `#givenHs256TokenKeyedWithPublicKey_whenGetMe_then401ConsoleProblem`, `#givenTokenFromOtherIssuer_whenGetMe_then401ConsoleProblem`, `#givenTokenWithoutApiAudience_whenGetMe_then401ConsoleProblem`, `#givenTokenOfOtherClient_whenGetMe_then401ConsoleProblem`, `#givenIdToken_whenGetMe_then401ConsoleProblem`, `#givenExpiredToken_whenGetMe_then401ConsoleProblem`, `#givenTokenNotYetValid_whenGetMe_then401ConsoleProblem`, `#givenOtherRejectedToken_whenGetMe_then401ConsoleProblem`, `#givenUnknownKidFlood_whenRequested_thenAtMostTwoJwksFetchesPerRefetchInterval`; with real Keycloak tokens: `ConsoleKeycloakE2ETest#givenRealAccessToken_whenInspected_thenSubEqualsAdminApiUserIdAndTypIsBearer` (ID and refresh tokens refused, by audience and signature), `ConsoleJwtValidatorsTest` for the `typ` check itself, and M1 (a wrong issuer refuses every real token) | covered |
 | T3 | Cross-tenant read, update, delete, replay | one membership lookup per request; 404 for a non-member; IDs bound from the lookup (A.3, A.5, A.6) | the cross-tenant tests of section 4 (all 40 routes) and M6 | covered |
 | T4 | Role escalation | permission matrix, rank and self rules, re-check under the organization lock (A.3), the rank rule on invitations (A.4) | the role matrix of section 4 (176 cases); `RoleTest#givenRoleAndPermission_whenChecked_thenMatchesPlanMatrix`; `RoleChangePolicyTest#givenActorTargetAndNewRole_whenMayChange_thenMatchesRankRule`, `#givenSelfChange_whenMayChange_thenMatchesSelfTable`; `InvitationConsoleHttpIntegrationTest#givenAdmin_whenInviteOwner_then403InsufficientRole`, `#givenAdminAndOwnerInvitation_whenRevoked_then403AndUnchanged` | covered |
 | T5 | CSRF and session fixation | BFF: exact Origin check, a new session after sign-in (F.2); backend: authenticates only the `Authorization` header, never a cookie | backend half: `ConsoleKeycloakE2ETest#givenRealKeycloakLogin_whenGetMe_then200AndUserProvisioned` (Keycloak's cookies alone get 401), `ConsoleAuthenticationHttpIntegrationTest#givenNoAuthorizationHeader_whenCallingEveryConsoleRoute_then401ConsoleProblemDocumented`. BFF half: F.2's tests do not exist yet | **open**: no BFF exists, so nothing serves a cookie session yet; criterion M.8 is CONDITIONAL and must pass before R9.2. Proposed owner `@Lord-Lava` (CODEOWNERS), due with F.2's merge; not an accepted risk, the maintainer decides |
@@ -249,12 +249,11 @@ code flow as in `ConsoleKeycloakE2ETest`).
 | M.6 | This document lists S-A1 to S-A5 and G-A1 to G-A4; the dated hand-off pointer is in `docs/testing.md` and the `README.md` status row | met (section 8) |
 | M.7 | (CONDITIONAL without F.3) the Playwright sign-in journey passes | **conditional**: F.3 is not implemented |
 | M.8 | (CONDITIONAL without F.2) the BFF's CSRF and session-fixation tests pass | **conditional**: F.2 is not implemented |
-| M.9 | An independent reviewer records APPROVE on this document | **pending** the review |
+| M.9 | An independent reviewer records APPROVE on this document | met: APPROVE on `7914e28` (section 12) |
 
 Gate decision. By the plan's rule (PASS when M.1 to M.9 hold, CONDITIONAL PASS when only M.7 and M.8
-are pending, FAIL otherwise), the gate is **not decided yet**: M.1 waits for a CI run and M.9 for the
-review. If both hold, the result is **CONDITIONAL PASS**, with M.7 and M.8 to pass before R9.2. The
-reviewer records the decision in an addendum below.
+are pending, FAIL otherwise), the gate is **CONDITIONAL PASS** once M.1 holds: the review approved this document (section 12),
+and M.1 waits only for the Phase A pull request's CI run. M.7 and M.8 must pass before R9.2.
 
 ## 10. NOT VERIFIED
 
@@ -276,10 +275,31 @@ reviewer records the decision in an addendum below.
 
 ## 11. Open items for the maintainer
 
-- ADR-032 records question Q-A16 (refuse an ownerless reactivation until an ACTIVE owner exists) as
-  "awaiting the maintainer's approval", while the maintainer approved all PROPOSED Phase A defaults
-  on 2026-12-05. Confirm that Q-A16 is included, then the ADR's status line can say so.
+- Q-A16 (refuse an ownerless reactivation until an ACTIVE owner exists) was a PROPOSED default, so
+  the maintainer's approval of every PROPOSED Phase A default on 2026-12-05 covers it; ADR-032 and
+  `docs/AUTH_PLAN.md` now record it as approved.
 - No alert watches `hookrelay_console_requests_total{outcome="rate_limited"}` or
   `hookrelay_console_keycloak_admin_requests_total{outcome="failure"}`; both are runbook diagnosis
   queries ([`docs/observability.md`](../observability.md#alerts-and-thresholds) gives the reasons).
 - T5's owner and due date are proposed, not decided (section 5).
+
+## 12. Independent review (criterion M.9)
+
+Reviewed 2026-12-06 on `7914e28` by a separate review agent that did not write A.9's changes. Verdict:
+**APPROVE**, gate **CONDITIONAL PASS** (M.1 pending CI; M.7 and M.8 conditional by the plan's rule).
+
+- Re-ran `clean check bootJar` on `7914e28`: `test` 3,960 tests and `e2eTest` 43 tests, 0 failed,
+  0 errors, 0 skipped; R-A5 read p95 14 ms, rename p95 24 ms.
+- Re-ran every section L command: the identity `e2eTest` (20 tests), promtool `check rules` (31
+  rules) and `test rules`, the script unit tests (454), `verify-observability.py`,
+  `verify-compose-prod.py --live` (22 of 22 static rules, 22 of 22 live assertions, images rebuilt
+  from `7914e28`), the `check-*.py` scripts, the Postman lint and the Mermaid render (60 of 60).
+- Repeated mutations M6 and M9 (3 of 219 matrix tests fail) and four alert-rule mutations (each
+  fails its promtool scenario), so the new tests and scenarios are not vacuous.
+- Confirmed that A.9 removes or weakens no test (0 test methods removed since `f6a0ecb`, 16 added)
+  and changes nothing under `backend/src/main`, the lockfiles, the Dockerfiles or the migrations.
+- Finding (minor, fixed after the review): the evidence wording said the console refuses Keycloak's
+  ID and refresh tokens because of their `typ`; with the `typ` validator removed the E2E test still
+  passes, because the ID token fails the audience check and the refresh token the signature check.
+  Sections 3 and 5, the test comment and `docs/AUTH_PLAN.md` now say so and cite
+  `ConsoleJwtValidatorsTest` for the `typ` check itself.
