@@ -745,7 +745,7 @@ legal review before any sale, customer contract or public image publication:
 
 ## Console authentication - 2026-12-05 (step A.2 of AUTH_PLAN.md)
 
-Evidence of this review was produced on 2026-12-05 on branch `remediation/phaseA` (ADR-029; the plan's
+Evidence of this review was produced on 2026-12-05 on branch `feature/phase-a-console-identity` (ADR-029; the plan's
 admission notes are [AUTH_PLAN.md](AUTH_PLAN.md) Section 12). Gradle commands ran through the Wrapper
 with `--no-daemon` (the local helper adds only a JDK path and a truststore).
 

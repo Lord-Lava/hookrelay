@@ -11,7 +11,7 @@ reads; it is never rewritten after merge (corrections are dated addenda).
 
 | Field | Value |
 |---|---|
-| Step | A.9 of [`AUTH_PLAN.md`](../AUTH_PLAN.md) (Phase A gate), branch `remediation/phaseA` |
+| Step | A.9 of [`AUTH_PLAN.md`](../AUTH_PLAN.md) (Phase A gate), branch `feature/phase-a-console-identity` |
 | Commit verified | `86b20fb4436b0c5cf29d33392b13a7921462493c` (`86b20fb`): steps A.1 to A.9 on `main` `934fdf0` (the merge of PR #46). This record's final form comes in the next commit, which changes only this file (no Gradle test task reads `docs/verification/`). The same commands had passed on `6a65298`, the last commit that changed code or tests; `06aa1da` added A.9's documentation and `86b20fb` corrected the alert-denominator wording in `docs/observability.md`, the auth-failure runbook and the plan, two of which Gradle tests read, so everything below was run again on `86b20fb` |
 | Date | 2026-12-06 (UTC) |
 | Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); OpenJDK 25.0.2 (Homebrew build 25.0.2; CI uses the baseline's Temurin 25.0.5+8); Gradle 9.9.3 (the committed Wrapper); Docker Engine 29.9.3 (linux/arm64, Docker Desktop); Python 3.14.7 |

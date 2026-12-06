@@ -10,8 +10,8 @@ Mermaid 11 or later renderer works too. They complement, and never replace, the 
 **Source state.** The diagrams reflect the code, migrations V1 to V25, configuration, Compose files
 and scripts of commit `2bb58f0` (`main` after the merge of remediation phase 8), read on
 2026-12-05 on the branch `docs/approve-trivy-exceptions` at `73cf2da`, whose three later commits
-change documentation, licence metadata and scan-exception records only. On the branch
-`remediation/phaseA`, step A.3 of [`docs/AUTH_PLAN.md`](../AUTH_PLAN.md) added
+change documentation, licence metadata and scan-exception records only. In Phase A (branch
+`feature/phase-a-console-identity`), step A.3 of [`docs/AUTH_PLAN.md`](../AUTH_PLAN.md) added
 [7](07-identity-and-console.md) and [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log)
 (migrations V26 to V28) and updated 1.3, 5.4 and 6.7; steps A.4 to A.8 added 7.7 to 7.20 and
 extended 5.5. Step A.9 added 7.21 to 7.23 (sign-in, tokens and signing keys, as its end-to-end
