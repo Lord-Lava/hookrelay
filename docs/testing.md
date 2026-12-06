@@ -470,6 +470,10 @@ from a clean checkout. Docker layers are not cached: the BuildKit cache backend 
 needs actions that the repository has not admitted, and every image is built from source on every
 run.
 
+`scripts/gradle-ci.sh` runs every CI Gradle invocation. It retries only a build that failed with
+HTTP 429 from a repository, at most five attempts, after 10, 20, 40 and 80 s, each with a random
+jitter of up to a quarter of the delay, so the waits add up to at most 187 s.
+
 ## Rules for new tests
 
 - Name every test method `givenX_whenY_thenZ` and structure its body with `// Given`, `// When`
