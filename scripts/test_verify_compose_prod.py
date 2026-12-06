@@ -246,6 +246,13 @@ COMPLIANT_CADDYFILE = '''{
 \t\t\trequest>headers>Proxy-Authorization delete
 \t\t\trequest>headers>Cookie delete
 \t\t\tresp_headers>Set-Cookie delete
+\t\t\trequest>uri query {
+\t\t\t\treplace key REDACTED
+\t\t\t\treplace session_code REDACTED
+\t\t\t\treplace id_token_hint REDACTED
+\t\t\t\treplace login_hint REDACTED
+\t\t\t\treplace code REDACTED
+\t\t\t}
 \t\t\twrap json
 \t\t}
 \t}
@@ -1338,6 +1345,22 @@ class KeycloakPolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertTrue({'caddy-auth-site', 'caddy-structure'} & rules(violations), label)
+
+    def test_givenAccessLogKeepsAQueryCredential_whenChecked_thenViolation(self):
+        for key in verify.REDACTED_QUERY_KEYS:
+            with self.subTest(key=key):
+                # Given the shared access log without the replacement of one query value
+                caddyfiles, files = caddy_files()
+                line = f'\t\t\t\treplace {key} REDACTED\n'
+                self.assertIn(line, files['snippets/edge-hardening.caddy'])
+                files['snippets/edge-hardening.caddy'] = files['snippets/edge-hardening.caddy'].replace(line, '')
+
+                # When
+                violations = (verify.check_caddyfile(caddyfiles['Caddyfile'], reader(files))
+                              + verify.check_caddy_structure(caddyfiles, files))
+
+                # Then both the sign-in site and the snippet structure report it
+                self.assertTrue({'caddy-auth-site', 'caddy-structure'} <= rules(violations), violations)
 
     def test_givenSiteWithoutEdgeHardeningSnippet_whenChecked_thenViolation(self):
         for file in ('hookrelay-site.caddy', 'keycloak-site.caddy'):

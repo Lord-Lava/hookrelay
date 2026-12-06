@@ -83,8 +83,9 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   `X-Forwarded-For`, `-Proto` and `-Host` and deletes every other forwarded header a client could
   send (`X-Forwarded-Prefix`, `-Port`, `-Ssl`, `Forwarded`, `X-Real-IP`), because the `prod` profile
   trusts forwarded headers. It routes only to a ready backend (readiness on 9090, every 5 s). Its
-  access log deletes `X-Api-Key`, `Authorization`, `Proxy-Authorization` and cookies. Its admin API
-  is off: a configuration change is a container restart.
+  access log deletes `X-Api-Key`, `Authorization`, `Proxy-Authorization` and cookies, and replaces
+  credential query values (Keycloak's action tokens, `id_token_hint` and the others listed in
+  `snippets/edge-hardening.caddy`) with `REDACTED`. Its admin API is off: a configuration change is a container restart.
 
 ### Host firewall
 

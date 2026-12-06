@@ -39,7 +39,10 @@
 (edge-log) {
 	# Access log on stdout (json-file rotation of the container). The API key header is deleted and
 	# the client's credential and cookie headers are redacted, and so are the session cookies an
-	# upstream sets; request bodies are never logged.
+	# upstream sets; request bodies are never logged. Query values that carry a credential or an
+	# address are replaced as well: Keycloak's action tokens (?key=, the links of password reset and
+	# email verification), its login-flow session_code, the ID token of a logout (id_token_hint), a
+	# login_hint and an authorization code. The API takes no credential in its query string.
 	log {
 		output stdout
 		format filter {
@@ -48,6 +51,13 @@
 			request>headers>Proxy-Authorization delete
 			request>headers>Cookie delete
 			resp_headers>Set-Cookie delete
+			request>uri query {
+				replace key REDACTED
+				replace session_code REDACTED
+				replace id_token_hint REDACTED
+				replace login_hint REDACTED
+				replace code REDACTED
+			}
 			wrap json
 		}
 	}

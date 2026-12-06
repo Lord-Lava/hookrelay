@@ -784,6 +784,19 @@ def caddy_redacts_secrets(block):
                     for header in ('X-Api-Key', 'Authorization', 'Proxy-Authorization', 'Cookie')))
 
 
+# Query parameters whose values the access log of the sign-in site replaces (pull request #48 review):
+# Keycloak's action tokens (password reset and email verification links), its login-flow session
+# code, the ID token of a logout, a login hint (an address) and an authorization code.
+REDACTED_QUERY_KEYS = ('key', 'session_code', 'id_token_hint', 'login_hint', 'code')
+
+
+def caddy_redacts_query(block):
+    query = re.search(r'request>uri\s+query\s*\{([^}]*)\}', block)
+    return query is not None and all(
+        re.search(rf'^\s*(replace\s+{key}\s+\S+|delete\s+{key})\s*$', query.group(1), re.MULTILINE) is not None
+        for key in REDACTED_QUERY_KEYS)
+
+
 def check_global_options(text):
     found = []
 
@@ -863,6 +876,8 @@ def check_auth_site(lines):
     require(any(caddy_redacts_secrets(block) and re.search(r'resp_headers>Set-Cookie\s+delete\b', block)
                 for block in log_filter_blocks(body)),
             'the access log does not delete credential headers and Keycloak\'s Set-Cookie values')
+    require(any(caddy_redacts_query(block) for block in log_filter_blocks(body)),
+            f'the access log does not replace the query values {", ".join(REDACTED_QUERY_KEYS)}')
     cap = re.search(r'request_body\s*\{[^}]*max_size\s+(\S+)', body)
     size = size_bytes(cap.group(1)) if cap else None
     require(size is not None and size <= 1024 ** 2, 'request_body max_size is missing or above 1MB')
@@ -956,8 +971,11 @@ def check_caddy_structure(caddyfiles, files):
     for header in ('X-Forwarded-Prefix', 'X-Forwarded-Port', 'X-Forwarded-Ssl', 'X-Real-IP', 'Forwarded'):
         if not re.search(rf'header_up\s+-{header}(\s|$)', proxy_headers):
             problem(f'edge-proxy-headers does not remove {header}')
-    if not any(caddy_redacts_secrets(block) for block in log_filter_blocks('\n'.join(defined.get('edge-log') or []))):
+    edge_log = log_filter_blocks('\n'.join(defined.get('edge-log') or []))
+    if not any(caddy_redacts_secrets(block) for block in edge_log):
         problem('edge-log does not redact X-Api-Key and credentials')
+    if not any(caddy_redacts_query(block) for block in edge_log):
+        problem(f'edge-log does not replace the query values {", ".join(REDACTED_QUERY_KEYS)}')
     for file in (SITE_SNIPPET, AUTH_SITE_FILE):
         lines = strip_comments(files.get(file, '')).splitlines()
         stripped = [line.strip() for line in lines]
@@ -1752,14 +1770,28 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
     session_values = [part.split('=', 1)[1].split(';', 1)[0] for part in re.split(r',\s*(?=[A-Za-z_]+=)',
                       login_headers.get('set-cookie', '')) if '=' in part]
     session_values = [value for value in session_values if len(value) >= 8]
+    # An action-token link (password reset, email verification) and a logout with an ID token: both
+    # carry a credential in the query string, which the access log must replace.
+    action_token = 'synthetic-action-token-' + secrets.token_hex(16)
+    id_token_hint = 'synthetic-id-token-' + secrets.token_hex(16)
+    live.https('GET', '/realms/hookrelay/login-actions/action-token?' + urllib.parse.urlencode(
+        {'key': action_token, 'client_id': 'hookrelay-dashboard'}), host=AUTH_HOST)
+    live.https('GET', '/realms/hookrelay/protocol/openid-connect/logout?' + urllib.parse.urlencode(
+        {'id_token_hint': id_token_hint}), host=AUTH_HOST)
     caddy_log = live.compose('logs', '--no-color', 'caddy').stdout
-    leaked = [label for label, value in [('bearer token', bearer), ('cookie', cookie)]
+    leaked = [label for label, value in [('bearer token', bearer), ('cookie', cookie), ('action token', action_token),
+                                         ('id_token_hint', id_token_hint)]
               + [(f'Set-Cookie value {index}', value) for index, value in enumerate(session_values)] if value in caddy_log]
+    # The query filter re-encodes the logged query string with sorted keys, so the login request is
+    # found by its path and its state value rather than by the exact URL.
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(login).query)['state'][0]
+    logged = '/realms/hookrelay/protocol/openid-connect/auth?' in caddy_log and f'state={state}' in caddy_log
     report.check('live-auth-log-redaction',
-                 status == 200 and session_values and not leaked and login in caddy_log.replace('\\u0026', '&'),
+                 status == 200 and session_values and not leaked and logged and 'key=REDACTED' in caddy_log
+                 and 'id_token_hint=REDACTED' in caddy_log,
                  f'login page HTTP {status} with Authorization: Bearer and a Cookie sent and {len(session_values)} '
-                 f'Keycloak session cookies set: the access log records the request and none of the values'
-                 + (f'; leaked: {leaked}' if leaked else ''))
+                 f'Keycloak session cookies set, an action-token link and a logout with id_token_hint: the access '
+                 f'log records the requests and none of the values' + (f'; leaked: {leaked}' if leaked else ''))
 
     environment = isolated_compose_env(HOOKRELAY_COMPOSE=' '.join(live.command))
     ensured = subprocess.run(['bash', str(ENSURE_KEYCLOAK_DATABASE)], text=True, capture_output=True,
