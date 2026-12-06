@@ -1896,6 +1896,16 @@ ADR-031 (with its implementation notes) are authoritative for the details.
   is therefore parameterized over the two starting versions; the migration headers say which lock
   each migration can wait for. The SHARE ROW EXCLUSIVE lock on `users` for the new foreign keys can
   wait only for the console's single-statement user upsert.
+- Populated run (L): V30 to V34 applied with `psql -1` per file (Flyway's transaction per
+  migration) to a PostgreSQL 18.7 container at V29 seeded with `generate_series` (5,000 projects,
+  10,000 API keys, 200,000 dead-lettered deliveries, 300,000 cycles of which 100,000 API-key
+  replays, 100,000 replay audit rows; the R5.4 seeders fill only the outbox, which A.5 does not
+  touch). With no concurrent session every statement of V30 to V33 took under 5 ms (the V31 index
+  build 4.3 ms, V32's DO block 2.0 ms), and in V34 only `VALIDATE CONSTRAINT
+  ck_cycle_replay_fields` took long, 1.5 s, under SHARE UPDATE EXCLUSIVE, which does not block reads
+  or writes; the other seven validations took under 20 ms. All eight constraints ended validated
+  and every replay cycle and audit row kept its API-key actor. This was a local scratch run on a
+  laptop, not the reference runner.
 - API-key creation locks through `ConsoleMutationGuard.lockActiveOrganizationOfProject(projectId)`
   (prepared in A.3; the same organization row, found from the project, with the role re-read)
   instead of H's `lockActiveOrganization(organizationId)` literal, then the project row `FOR NO KEY
