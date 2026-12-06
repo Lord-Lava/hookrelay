@@ -8,10 +8,15 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-hookrelay}
       POSTGRES_USER: ${POSTGRES_USER:-hookrelay}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_only_change_me}
+      # Read by config/postgres/initdb-local/20-keycloak.sh (local Keycloak's role, step A.1).
+      KEYCLOAK_LOCAL_DB_PASSWORD: ${KEYCLOAK_LOCAL_DB_PASSWORD:-local_only_change_me}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
+      # Runs only when the data directory is empty; for an existing volume run
+      # config/postgres/bin/ensure-keycloak-local.sh (README.md "Local Keycloak").
+      - ./config/postgres/initdb-local:/docker-entrypoint-initdb.d:ro
     healthcheck:
       # TCP like the backend, never the Unix socket: the entrypoint's temporary initialisation
       # server answers only there (deploy/compose.prod.yml, v0.1.1).
@@ -112,6 +117,44 @@ services:
         condition: service_healthy
       rabbitmq-definitions:
         condition: service_completed_successfully
+    networks: [hookrelay]
+
+  # Dashboard identity provider (step A.1 of docs/AUTH_PLAN.md, ADR-028; README.md "Local Keycloak"):
+  # the optimized image of deploy/keycloak/Dockerfile with the local realm file
+  # config/keycloak/hookrelay-realm.local.json (redirects to http://localhost:3001, email
+  # verification off). Imported once: Keycloak skips the import when realm hookrelay exists.
+  # KC_HOSTNAME fixes the issuer at http://localhost:8180/realms/hookrelay; with
+  # KC_HOSTNAME_BACKCHANNEL_DYNAMIC, containers call http://keycloak:8080 for the token endpoint and
+  # JWKS without changing it. No administrator exists until you create a temporary one
+  # (docs/runbooks/keycloak-operations.md). Nothing depends on it: the machine API runs without it.
+  keycloak:
+    build:
+      context: ./deploy/keycloak
+    restart: unless-stopped
+    command: ["start", "--optimized", "--import-realm"]
+    environment:
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_LOCAL_DB_PASSWORD:-local_only_change_me}
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_STRICT: "true"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_PORT: "8080"
+    # The management port 9000 (health, metrics) stays unpublished, like the backend's 9090.
+    ports:
+      - "127.0.0.1:8180:8080"
+    volumes:
+      - ./config/keycloak/hookrelay-realm.local.json:/opt/keycloak/data/import/hookrelay-realm.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks: [hookrelay]
 
   # Opt-in observability stack (remediation step R6.3, ADR-022; docs/observability.md "Running the

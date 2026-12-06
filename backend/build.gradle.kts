@@ -141,6 +141,10 @@ tasks.withType<Test>().configureEach {
     inputs.dir(rootProject.file("../postman"))
     // RunbookQueriesIntegrationTest EXPLAINs every SQL block of the runbooks (remediation step R8.6).
     inputs.dir(rootProject.file("../docs/runbooks"))
+    // KeycloakRealmImportE2ETest builds deploy/keycloak/Dockerfile and imports the local realm file
+    // (step A.1 of docs/AUTH_PLAN.md).
+    inputs.dir(rootProject.file("../deploy/keycloak"))
+    inputs.dir(rootProject.file("../config/keycloak"))
     testLogging {
         events("failed", "skipped")
     }
@@ -226,9 +230,10 @@ tasks.test {
 }
 
 val e2eTest = tasks.register<Test>("e2eTest") {
-    description = "Runs the e2e-tagged tests that need the loopback TLS receiver and Docker."
+    description = "Runs the e2e-tagged tests that need the loopback TLS receiver, a real Keycloak and Docker."
     group = "verification"
-    extra["minimumTestCount"] = 22
+    // 22 before step A.1, plus its seven KeycloakRealmImportE2ETest tests and the Keycloak restore drill.
+    extra["minimumTestCount"] = 30
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform {

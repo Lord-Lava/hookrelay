@@ -1,0 +1,54 @@
+# Shared edge hardening of every public HookRelay site (step A.1 of docs/AUTH_PLAN.md, Section 5.3;
+# extracted unchanged from the API site of remediation step R8.3). Caddyfile snippets are valid only
+# at the top level (https://caddyserver.com/docs/caddyfile/concepts#snippets), so Caddyfile and
+# Caddyfile.smoke import this file once, after the global options and before any site block; the
+# sites then import the snippets by name. scripts/verify-compose-prod.py checks that structure and
+# runs `caddy validate` of the pinned Caddy image on both Caddyfiles.
+#
+#   edge-headers        every site: HSTS, nosniff, no Server or Via banner. Never Referrer-Policy:
+#                       each site sets its own (no-referrer for the API and sign-in sites,
+#                       same-origin for the dashboard site of F.3).
+#   edge-proxy-headers  inside every reverse_proxy: drop the forwarded headers a client could forge.
+#   edge-log            the access log of the API and sign-in sites, with credentials removed.
+
+(edge-headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		# No server or proxy banner (Caddy adds Via to proxied responses).
+		-Server
+		-Via
+	}
+}
+
+(edge-proxy-headers) {
+	# Caddy is the only ingress, and both upstreams trust its forwarded headers (the backend through
+	# server.forward-headers-strategy: framework under the prod profile, Keycloak through
+	# proxy-headers xforwarded), so a client must never supply one. Caddy itself replaces
+	# X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host with values from the connection and
+	# ignores incoming ones (no trusted_proxies is configured; an edge provider in front of Caddy
+	# would be named there). Every other forwarded header the upstreams read is passed through by
+	# default, so it is removed here.
+	header_up -X-Forwarded-Prefix
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Ssl
+	header_up -X-Real-IP
+	header_up -Forwarded
+}
+
+(edge-log) {
+	# Access log on stdout (json-file rotation of the container). The API key header is deleted and
+	# the client's credential and cookie headers are redacted, and so are the session cookies an
+	# upstream sets; request bodies are never logged.
+	log {
+		output stdout
+		format filter {
+			request>headers>X-Api-Key delete
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			resp_headers>Set-Cookie delete
+			wrap json
+		}
+	}
+}

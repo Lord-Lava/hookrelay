@@ -150,6 +150,31 @@ class RepositoryRulesTest(unittest.TestCase):
                 self.assertEqual(list(observability.RUNBOOK_SECTIONS),
                                  observability.runbook_sections(text))
 
+    def test_given_keycloak_runbook_when_parsed_then_has_the_seven_canonical_sections_in_order(self):
+        for name in observability.RUNBOOKS_ADDED_BY_A1:
+            with self.subTest(runbook=name):
+                # Given
+                text = read(observability.RUNBOOK_DIR / name)
+
+                # When
+                problems = observability.runbook_problems(name, text)
+
+                # Then
+                self.assertEqual([], problems)
+                self.assertEqual(list(observability.RUNBOOK_SECTIONS),
+                                 observability.runbook_sections(text))
+
+    def test_given_index_without_a1_marker_on_a_keycloak_runbook_when_cross_checked_then_problem(self):
+        # Given
+        readme = read(observability.RUNBOOK_DIR / 'README.md').replace(
+            'database lost (restore) | no | written by A.1 |', 'database lost (restore) | no | complete |')
+
+        # When
+        problems = observability.index_problems(readme, repository_rules())
+
+        # Then
+        self.assertIn('README: keycloak-outage.md is not linked and marked "written by A.1"', problems)
+
     def test_given_index_without_link_to_a_secrets_runbook_when_cross_checked_then_problem(self):
         # Given: the row of the rotation runbook as R6.3 left it, unlinked and "added by R8.4"
         readme = read(observability.RUNBOOK_DIR / 'README.md').replace(
@@ -172,7 +197,7 @@ class RepositoryRulesTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], problems)
-        self.assertEqual(23, len(observability.CANONICAL_RUNBOOKS))
+        self.assertEqual(25, len(observability.CANONICAL_RUNBOOKS))
 
     def test_given_runbook_directory_when_listed_then_holds_exactly_the_stubs_and_index(self):
         # Given
@@ -181,7 +206,8 @@ class RepositoryRulesTest(unittest.TestCase):
         # When
         files = {path.name for path in directory.glob('*.md')}
 
-        # Then: the 21 runbooks of R6.3, the two secrets runbooks of R8.4 and the index
+        # Then: the 21 runbooks of R6.3, the two secrets runbooks of R8.4, the two Keycloak runbooks of
+        # step A.1 and the index
         self.assertEqual(set(observability.CANONICAL_RUNBOOKS) | {'README.md'}, files)
 
     # ==================== DASHBOARD TESTS ====================
@@ -544,6 +570,20 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(['127.0.0.1::9090'], isolated['services']['prometheus']['ports'])
         self.assertNotIn('profiles', isolated['services']['prometheus'])
         self.assertEqual('hookrelay', config['name'], 'the input is not modified')
+
+    def test_given_resolved_compose_with_keycloak_when_isolated_then_keycloak_is_left_out(self):
+        # Given: the local stack's Keycloak (step A.1), which nothing in the stack depends on
+        config = {'services': {
+            'backend': {'build': {'context': '.'}},
+            'keycloak': {'build': {'context': './deploy/keycloak'},
+                         'ports': [{'target': 8080, 'published': '8180', 'host_ip': '127.0.0.1'}]}}}
+
+        # When
+        isolated = observability.isolate(config, 'hookrelay-review:local', {'backend': [8080]})
+
+        # Then
+        self.assertEqual({'backend'}, set(isolated['services']))
+        self.assertIn('keycloak', config['services'], 'the input is not modified')
 
     def test_given_published_ports_when_checked_then_private_and_non_loopback_ports_reported(self):
         # Given

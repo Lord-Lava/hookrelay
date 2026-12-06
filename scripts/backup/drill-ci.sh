@@ -2,6 +2,7 @@
 # CI and local end-to-end backup drill on real containers (remediation step R8.5; nightly workflow).
 #
 #   drill-ci.sh --app-image <backend image> --postgres-image <hookrelay-postgres image> [--report-dir DIR] [--events N]
+#               [--keycloak-image <hookrelay-keycloak image>]
 #
 # Disposable Compose project: the custom PostgreSQL image with a posix pgBackRest repository (always
 # encrypted), RabbitMQ and the backend (fan-out on, dispatcher off, so deliveries stay in the
@@ -11,17 +12,21 @@
 # --app-check (expects batch 1 + 2 and application readiness 200) -> restore-drill.sh --pitr T1
 # (expects batch 1 only). Both reports must say PASS with rto_seconds <= 600. Reports go to
 # --report-dir (default ./drill-reports); they hold counts only. Everything is removed on exit.
+# With --keycloak-image (step A.1 of docs/AUTH_PLAN.md) a Keycloak of that image imports the local
+# realm into the cluster's keycloak database before batch 1; pg-dump.sh then dumps it as well, and
+# both drills must restore realm hookrelay (restore-drill.sh --expect-keycloak-realm).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
-app_image='' pg_image='' report_dir=./drill-reports events=40
+app_image='' pg_image='' report_dir=./drill-reports events=40 keycloak_image=''
 while [ $# -gt 0 ]; do
 	case $1 in
 	--app-image) app_image=${2:?}; shift 2 ;;
 	--postgres-image) pg_image=${2:?}; shift 2 ;;
 	--report-dir) report_dir=${2:?}; shift 2 ;;
 	--events) events=${2:?}; shift 2 ;;
+	--keycloak-image) keycloak_image=${2:?}; shift 2 ;;
 	*) echo "drill-ci: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -38,17 +43,19 @@ secrets="$work/secrets"
 # 0444 files, as render-secrets.sh renders Compose secrets).
 mkdir -m 0700 "$secrets"
 secret() { python3 -c 'import secrets; print(secrets.token_hex(24))'; }
-for file in postgres-superuser-password spring.datasource.password spring.rabbitmq.password; do
+for file in postgres-superuser-password spring.datasource.password spring.rabbitmq.password keycloak-db-password; do
 	secret >"$secrets/$file"
 done
 python3 -c 'import secrets; print(secrets.token_urlsafe(48))' >"$secrets/pgbackrest-repo1-cipher-pass"
 chmod 0600 "$secrets"/*
 pg_secrets="$work/postgres-secrets"
 mkdir -m 0755 "$pg_secrets"
-for file in postgres-superuser-password spring.datasource.password pgbackrest-repo1-cipher-pass; do
+for file in postgres-superuser-password spring.datasource.password pgbackrest-repo1-cipher-pass keycloak-db-password; do
 	cp "$secrets/$file" "$pg_secrets/$file"
 	chmod 0444 "$pg_secrets/$file"
 done
+printf 'db-password=%s\n' "$(cat "$secrets/keycloak-db-password")" >"$pg_secrets/keycloak.conf"
+chmod 0444 "$pg_secrets/keycloak.conf"
 app_password=$(cat "$secrets/spring.datasource.password")
 rabbit_password=$(cat "$secrets/spring.rabbitmq.password")
 api_key="hr_live_drillaaa_$(secret)"
@@ -73,6 +80,7 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres-superuser-password
       HOOKRELAY_DB_APP_ROLE: hookrelay
       HOOKRELAY_DB_APP_PASSWORD_FILE: /run/secrets/spring.datasource.password
+      HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE: /run/secrets/keycloak-db-password
       HOOKRELAY_PGBACKREST_REPO_TYPE: posix
     volumes:
       - pgdata:/var/lib/postgresql
@@ -123,6 +131,41 @@ volumes:
   pgdata:
   repo:
 YAML
+if [ -n "$keycloak_image" ]; then
+	# Keycloak with its database in the drilled cluster: the local realm is imported at the first start.
+	mkdir -m 0755 "$work/keycloak-import"
+	cp "$repo/config/keycloak/hookrelay-realm.local.json" "$work/keycloak-import/hookrelay-realm.json"
+	chmod 0644 "$work/keycloak-import/hookrelay-realm.json"
+	cat >>"$work/compose.yml" <<YAML
+  keycloak:
+    image: $keycloak_image
+    command: ["--config-file=/run/secrets/keycloak.conf", "start", "--optimized", "--import-realm"]
+    environment:
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_HOSTNAME: http://localhost:8080
+      KC_HTTP_ENABLED: "true"
+    volumes:
+      - $pg_secrets/keycloak.conf:/run/secrets/keycloak.conf:ro
+      - $work/keycloak-import:/opt/keycloak/data/import:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      postgres: {condition: service_healthy}
+YAML
+	# The services block ends before "volumes:"; move the keycloak service above it.
+	python3 - "$work/compose.yml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+head, tail = text.split('\nvolumes:\n', 1)
+volumes, keycloak = tail.split('\n  keycloak:\n', 1)
+open(path, 'w').write(head + '\n  keycloak:\n' + keycloak.rstrip('\n') + '\nvolumes:\n' + volumes.rstrip('\n') + '\n')
+PY
+fi
 
 compose=(docker compose -f "$work/compose.yml")
 export HOOKRELAY_COMPOSE="${compose[*]}"
@@ -195,29 +238,38 @@ echo "drill-ci: logical dump"
 "$here/pg-dump.sh" --plaintext-local-only --out-dir "$work/dumps"
 dump=$(ls "$work"/dumps/hookrelay-*.dump)
 base=${dump%.dump}
+keycloak_options=()
+if [ -n "$keycloak_image" ]; then
+	keycloak_options=(--keycloak-dump "$(ls "$work"/dumps/keycloak-*.dump)" --expect-keycloak-realm)
+fi
 
 echo "drill-ci: dump drill with application readiness"
 dump_status=0
 "$here/restore-drill.sh" --image "$pg_image" --dump "$dump" --lower "$base.manifest.json" --upper "$base.manifest-after.json" \
-	--exact-tables events,deliveries --app-check "$app_image" --report "$report_dir/drill-report-dump.json" --max-rto 600 || dump_status=$?
+	--exact-tables events,deliveries --app-check "$app_image" --report "$report_dir/drill-report-dump.json" --max-rto 600 \
+	"${keycloak_options[@]+"${keycloak_options[@]}"}" || dump_status=$?
 
 echo "drill-ci: point-in-time drill to T1"
 pitr_status=0
 export HOOKRELAY_PGBACKREST_REPO_TYPE=posix
 "$here/restore-drill.sh" --image "$pg_image" --pitr "$t1" --secrets-dir "$secrets" --repo-volume "${project}_repo" \
 	--lower "$work/m1.json" --upper "$work/m2.json" --exact-tables events,deliveries \
-	--report "$report_dir/drill-report-pitr.json" --max-rto 600 || pitr_status=$?
+	--report "$report_dir/drill-report-pitr.json" --max-rto 600 \
+	${keycloak_image:+--expect-keycloak-realm} || pitr_status=$?
 
-python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" <<'PY'
+python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" "${keycloak_image:+1}" <<'PY'
 import json, sys
 directory, events, dump_status, pitr_status = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+with_keycloak = sys.argv[5] == '1'
 problems = []
 for name, expected_events in (('dump', 2 * events), ('pitr', events)):
     report = json.load(open(f'{directory}/drill-report-{name}.json'))
     counts = report['counts']
     print(f"drill-ci: {name}: status={report['status']} rto_seconds={report['rto_seconds']} "
           f"events={counts.get('events')} deliveries={counts.get('deliveries')} flyway={report['flyway_version']} "
-          f"readiness={report['app_readiness_http_status']}")
+          f"readiness={report['app_readiness_http_status']} keycloak_realm_rows={report.get('keycloak_realm_rows')}")
+    if with_keycloak and report.get('keycloak_realm_rows') != 1:
+        problems.append(f'{name} drill did not restore realm hookrelay (rows {report.get("keycloak_realm_rows")})')
     if report['status'] != 'PASS':
         problems.append(f'{name} drill status {report["status"]}: {report["problems"]}')
     if counts.get('events') != expected_events or counts.get('deliveries') != expected_events:

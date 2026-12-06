@@ -78,6 +78,32 @@ so each workload is seeded once per class and every test runs on its own copy of
   their meaning because every window the gates assert is hours or days wide, far beyond a class's
   run time.
 
+### Keycloak (`testsupport/keycloak/KeycloakTestContainer`, step A.1)
+
+`KeycloakTestContainer.instance()` starts one Keycloak per test JVM, lazily, like
+`SharedContainers`, and Ryuk removes it at JVM exit. Its image is built with `ImageFromDockerfile`
+from `deploy/keycloak/Dockerfile` (the deployment's optimized build of the digest-pinned official
+image), named `hookrelay-keycloak-test:<16 hex of the Dockerfile's SHA-256>` and kept after the
+run, so only the first run after a Dockerfile change pulls and builds (a few minutes). It imports
+the local realm file `config/keycloak/hookrelay-realm.local.json` and uses a fresh database
+`keycloak_<n>` of the shared PostgreSQL server, which it reaches through
+`host.testcontainers.internal` (`Testcontainers.exposeHostPorts`), because the shared server runs
+without a Testcontainers network. Memory is limited to 1 GiB.
+
+- **Issuer.** The HTTP listener is bound to the fixed loopback port **18180** and `KC_HOSTNAME` is
+  `http://localhost:18180`, so every token's `iss` is `http://localhost:18180/realms/hookrelay`.
+  Browser-side requests use `frontendUrl(...)` (`localhost`); backchannel requests (token endpoint,
+  JWKS, Admin REST API) use `backchannelUrl(...)` (`127.0.0.1`), which
+  `KC_HOSTNAME_BACKCHANNEL_DYNAMIC` serves without changing the issuer. The helper fails with a
+  clear message when port 18180 is in use; stop the process holding it.
+- **Administrator.** A random bootstrap administrator exists in the test container only (test
+  code); the deployment never has one at rest.
+- **Cookies.** Keycloak marks its cookies `Secure`; the tests' small cookie helper sends them over
+  plain `http://localhost` as a browser does for localhost.
+- `anotherContainer(database)` returns a second, unstarted Keycloak of the same image for tests
+  that need their own database (the second-start import test; the Keycloak restore drill). Reuse
+  the singleton for anything else (step A.9).
+
 ## Spring context flavours
 
 ### `AbstractHookRelayIntegrationTest`
@@ -298,7 +324,7 @@ Gradle task runs them:
 | Task | Runs | Floor |
 |---|---|---|
 | `./gradlew test` | every test except `@Tag(Tags.E2E)` and `@Tag(Tags.BENCH)` (the fast loop) | at least 250 tests |
-| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 22 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 30 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 | `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 10 tests |
 | `./gradlew testShard1` to `testShard3` | one shard of what `test` runs (see [Test shards](#test-shards)); never part of `check` | per shard, from `backend/test-shards.txt` |
@@ -370,7 +396,8 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 22, `bench` 10). A task that ran fewer tests
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 30 since step A.1 added eight Keycloak tests,
+  `bench` 10). A task that ran fewer tests
   fails with `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not
   exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
@@ -420,6 +447,14 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   `AGENTS.md` section 2 table and `docs/stack-versions.md` with the versions the build pins and
   fails on any difference, on disagreeing copies of one pin (for example two image tags), and on a
   pin that has no `docs/stack-versions.md` row.
+
+- **Keycloak realm policy.** `python3 scripts/check-keycloak-realm.py` checks both realm files
+  (`deploy/keycloak/realm/hookrelay-realm.json` and the local
+  `config/keycloak/hookrelay-realm.local.json`) against the realm rules of step A.1: PKCE S256 and
+  the custom client profile only, no implicit or password grant, exact redirect and post-logout
+  URIs, `basic` in the dashboard client's scopes, brute-force protection, token lifetimes, email
+  verification (local exemption), required actions, the least-privilege service account, no
+  secret values, and no drift of the local file beyond its exemptions.
 
 - **Configuration hygiene.** `python3 scripts/check-config-hygiene.py` refuses test-only flags
   (`scheduling-enabled: false`), the `local` profile, unsafe Actuator exposure, error-detail and

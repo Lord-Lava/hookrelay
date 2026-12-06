@@ -4,7 +4,8 @@
 #   restore-drill.sh --image <postgres image> (--dump FILE | --pitr "<UTC timestamp>") \
 #       (--expected MANIFEST | --lower MANIFEST --upper MANIFEST [--exact-tables a,b]) \
 #       [--app-check <backend image>] [--secrets-dir DIR] [--repo-volume NAME] \
-#       [--identity AGE_IDENTITY_FILE] [--report FILE] [--max-rto SECONDS]
+#       [--identity AGE_IDENTITY_FILE] [--report FILE] [--max-rto SECONDS] \
+#       [--keycloak-dump FILE] [--expect-keycloak-realm]
 #
 # Starts a FRESH container of the same PostgreSQL image on a private network and a new volume, restores
 #   --dump: pg_restore of a pg_dump -Fc file (an .age file is decrypted with --identity first), or
@@ -19,12 +20,18 @@
 # the restored schema), and writes drill-report.json: status, started_at, restored_at, rto_seconds,
 # flyway_version, counts (never row contents). The restored server runs with archiving OFF so it can
 # never write into the real repository. Everything it creates is removed on exit. Exit 0 = PASS.
+#
+# Keycloak (step A.1 of docs/AUTH_PLAN.md): with --dump, --keycloak-dump restores pg-dump.sh's
+# keycloak-<UTC>.dump(.age) into the keycloak database that 20-keycloak-database.sh creates on the
+# fresh server; with --pitr the keycloak database is part of the restored cluster. The report holds
+# keycloak_realm_rows (SELECT count(*) FROM realm WHERE name = 'hookrelay', null without a Keycloak
+# database), and --expect-keycloak-realm fails the drill unless it is 1.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
 image='' dump='' pitr='' expected='' lower='' upper='' exact_tables='' app_image='' secrets_dir='' repo_volume=''
-identity='' report=./drill-report.json max_rto=''
+identity='' report=./drill-report.json max_rto='' keycloak_dump='' expect_realm=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--image) image=${2:?}; shift 2 ;;
@@ -40,6 +47,8 @@ while [ $# -gt 0 ]; do
 	--identity) identity=${2:?}; shift 2 ;;
 	--report) report=${2:?}; shift 2 ;;
 	--max-rto) max_rto=${2:?}; shift 2 ;;
+	--keycloak-dump) keycloak_dump=${2:?}; shift 2 ;;
+	--expect-keycloak-realm) expect_realm=1; shift ;;
 	*) echo "restore-drill: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -56,6 +65,10 @@ if [ -n "$pitr" ] && [ -z "$secrets_dir" ]; then
 	echo "restore-drill: --pitr needs --secrets-dir (the repository passphrase and credentials)" >&2
 	exit 2
 fi
+if [ -n "$keycloak_dump" ] && [ -n "$pitr" ]; then
+	echo "restore-drill: --keycloak-dump belongs to --dump; a --pitr restore holds the keycloak database already" >&2
+	exit 2
+fi
 
 mode=dump
 [ -z "$pitr" ] || mode=pitr
@@ -70,6 +83,7 @@ started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 restored_at=''
 rto=''
 flyway_version=''
+keycloak_realm_rows=''
 
 teardown() {
 	docker rm -f "$name-app" "$name-rabbit" "$name-db" >/dev/null 2>&1 || true
@@ -96,9 +110,9 @@ write_report() {
 	local status=$1
 	[ -n "$restored_at" ] || { restored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ); rto=$(($(date +%s) - started)); }
 	python3 - "$report" "$status" "$mode" "$started_at" "$restored_at" "$rto" "$flyway_version" \
-		"$actual_json" "$app_readiness" "${problems[@]+"${problems[@]}"}" <<'PY'
+		"$actual_json" "$app_readiness" "$keycloak_realm_rows" "${problems[@]+"${problems[@]}"}" <<'PY'
 import json, os, sys
-report, status, mode, started_at, restored_at, rto, flyway, actual, readiness, *problems = sys.argv[1:]
+report, status, mode, started_at, restored_at, rto, flyway, actual, readiness, realm_rows, *problems = sys.argv[1:]
 counts = {}
 if os.path.exists(actual):
     try:
@@ -107,7 +121,8 @@ if os.path.exists(actual):
         pass
 document = {'status': status, 'mode': mode, 'started_at': started_at, 'restored_at': restored_at,
             'rto_seconds': int(rto), 'flyway_version': flyway or None, 'counts': counts,
-            'app_readiness_http_status': int(readiness) if readiness else None, 'problems': problems}
+            'app_readiness_http_status': int(readiness) if readiness else None,
+            'keycloak_realm_rows': int(realm_rows) if realm_rows else None, 'problems': problems}
 with open(report, 'w', encoding='utf-8') as handle:
     json.dump(document, handle, indent=2, sort_keys=True)
     handle.write('\n')
@@ -151,7 +166,7 @@ if [ -n "$secrets_dir" ]; then
 	secrets_mount="$work/secrets"
 	mkdir -m 0755 "$secrets_mount"
 	for file in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key postgres-superuser-password \
-		spring.datasource.password; do
+		spring.datasource.password keycloak-db-password; do
 		if [ -f "$secrets_dir/$file" ]; then
 			cp "$secrets_dir/$file" "$secrets_mount/$file"
 			chmod 0444 "$secrets_mount/$file"
@@ -162,14 +177,15 @@ if [ -n "$secrets_dir" ]; then
 else
 	secrets_mount="$work/secrets"
 	mkdir -m 0755 "$secrets_mount"
-	for file in postgres-superuser-password spring.datasource.password spring.rabbitmq.password; do
+	# keycloak-db-password: role keycloak of the fresh server (20-keycloak-database.sh); hex is [A-Za-z0-9].
+	for file in postgres-superuser-password spring.datasource.password spring.rabbitmq.password keycloak-db-password; do
 		random_secret >"$secrets_mount/$file"
 		chmod 0644 "$secrets_mount/$file"
 	done
 fi
 db_environment=(-e POSTGRES_DB=hookrelay -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres-superuser-password
 	-e HOOKRELAY_DB_APP_ROLE=hookrelay -e HOOKRELAY_DB_APP_PASSWORD_FILE=/run/secrets/spring.datasource.password
-	-e HOOKRELAY_ARCHIVE=off)
+	-e HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE=/run/secrets/keycloak-db-password -e HOOKRELAY_ARCHIVE=off)
 for setting in HOOKRELAY_PGBACKREST_REPO_TYPE HOOKRELAY_PGBACKREST_REPO_PATH HOOKRELAY_PGBACKREST_AZURE_ACCOUNT HOOKRELAY_PGBACKREST_AZURE_CONTAINER; do
 	[ -z "${!setting:-}" ] || db_environment+=(-e "$setting=${!setting}")
 done
@@ -227,6 +243,28 @@ if [ "$mode" = dump ]; then
 		abort "pg_restore failed"
 	}
 	docker exec -u 0 "$name-db" rm -f /tmp/restore.dump
+	if [ -n "$keycloak_dump" ]; then
+		file=$keycloak_dump
+		if [ -f "$checksums" ]; then
+			entry=$(grep -F -- "  $(basename "$keycloak_dump")" "$checksums" || true)
+			[ -n "$entry" ] || abort "$checksums does not list $(basename "$keycloak_dump")"
+			(cd "$(dirname "$keycloak_dump")" && printf '%s\n' "$entry" | "${verify[@]}") >/dev/null 2>&1 ||
+				abort "the checksum of $(basename "$keycloak_dump") does not match $checksums"
+		fi
+		if [[ $keycloak_dump == *.age ]]; then
+			[ -n "$identity" ] || abort "an .age dump needs --identity"
+			age -d -i "$identity" -o "$work/keycloak.dump" "$keycloak_dump" || abort "cannot decrypt the Keycloak dump"
+			file="$work/keycloak.dump"
+		fi
+		docker cp "$file" "$name-db:/tmp/keycloak.dump"
+		docker exec -u 0 "$name-db" chmod 0644 /tmp/keycloak.dump
+		docker exec "$name-db" pg_restore --no-owner --no-acl --role=keycloak --exit-on-error -U postgres -d keycloak /tmp/keycloak.dump \
+			>"$work/pg_restore-keycloak.log" 2>&1 || {
+			tail -n 5 "$work/pg_restore-keycloak.log" >&2
+			abort "pg_restore of the Keycloak database failed"
+		}
+		docker exec -u 0 "$name-db" rm -f /tmp/keycloak.dump
+	fi
 fi
 
 psql_db -f - <"$here/manifest.sql" >"$actual_json" || abort "manifest.sql failed on the restored database"
@@ -239,6 +277,16 @@ print('restore-drill: in-progress deliveries %s, in-flight outbox rows %s (recov
 sys.exit(1 if checks['in_recovery'] or checks['failed_migrations'] != 0 else 0)
 PY
 flyway_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["flyway"]["version"])' "$actual_json")
+# Keycloak's realm (step A.1): its row, signing keys and users come back with the keycloak database.
+if [ "$(psql_db -c "SELECT count(*) FROM pg_database WHERE datname = 'keycloak'")" = 1 ] &&
+	[ "$(docker exec -i "$name-db" psql -h 127.0.0.1 -U postgres -d keycloak -At -c "SELECT to_regclass('public.realm') IS NOT NULL")" = t ]; then
+	keycloak_realm_rows=$(docker exec -i "$name-db" psql -h 127.0.0.1 -U postgres -d keycloak -At -v ON_ERROR_STOP=1 \
+		-c "SELECT count(*) FROM realm WHERE name = 'hookrelay'") || abort "cannot count the hookrelay realm in database keycloak"
+	echo "restore-drill: keycloak database restored; realm hookrelay rows: $keycloak_realm_rows"
+fi
+if [ "$expect_realm" = 1 ] && [ "$keycloak_realm_rows" != 1 ]; then
+	problem "realm hookrelay is not in the restored keycloak database (rows: ${keycloak_realm_rows:-no keycloak database})"
+fi
 if [ -n "$expected" ]; then
 	python3 "$here/compare-manifest.py" --expected "$expected" --actual "$actual_json" || problem "restored manifest differs from $expected"
 else

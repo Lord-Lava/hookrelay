@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Idempotent post-start configuration of realm hookrelay (step A.1 of docs/AUTH_PLAN.md, ADR-028).
+# Run as root on the beta host after the first start of Keycloak, after every client-secret rotation
+# and after a change of the SMTP settings (docs/runbooks/keycloak-operations.md):
+#
+#   sudo deploy/keycloak/bin/configure-realm.sh --admin-user NAME
+#
+# It signs in with a master-realm administrator and, through kcadm.sh inside the keycloak container:
+#   - sets the client secrets of hookrelay-dashboard and hookrelay-backend-admin from the files
+#     keycloak-dashboard-client-secret and hookrelay.console.keycloak-admin.client-secret of
+#     HOOKRELAY_SECRETS_DIR, piped as a JSON document on standard input (never a command-line argument);
+#   - grants the service account of hookrelay-backend-admin exactly realm-management/manage-users and
+#     realm-management/view-users, removing any other realm-management role;
+#   - disables direct access grants on realm hookrelay's built-in admin-cli client;
+#   - removes offline_access from the default role default-roles-hookrelay (Keycloak's import adds
+#     it back while it creates the built-in offline_access client scope, so the realm file cannot);
+#   - with KEYCLOAK_SMTP_ENABLED=true sets the realm's SMTP server from KEYCLOAK_SMTP_HOST, _PORT,
+#     _FROM and _USER of deploy/.env.prod and the secret file keycloak-smtp-password; with false it
+#     clears it (SMTP is deferred for the beta, question Q-A03).
+#
+# Every kcadm.sh call passes --config /tmp/kcadm.config: the container's root file system is read-only
+# and /tmp is its tmpfs. The file holds the administrator's tokens and is deleted on exit.
+#
+# The administrator's password. On a terminal, kcadm.sh itself prompts for it (docker compose exec
+# with a TTY), so this script never sees it. Without a terminal (automation, the CI smoke of
+# scripts/verify-compose-prod.py) it is read from standard input and handed to kcadm.sh in the exec
+# environment as KC_CLI_PASSWORD, kcadm.sh's documented alternative: kcadm.sh 26.8.2 refuses a
+# password on standard input without a console. It is never a command-line argument.
+#
+# Environment: HOOKRELAY_ENV_FILE (default deploy/.env.prod), HOOKRELAY_COMPOSE (default
+# "docker compose --env-file <env file> -f deploy/compose.prod.yml"). Prints names, never values.
+set -euo pipefail
+set +o xtrace
+
+deploy_dir=$(cd "$(dirname "$0")/../.." && pwd)
+env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
+read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $env_file -f $deploy_dir/compose.prod.yml}"
+config=/tmp/kcadm.config
+realm=hookrelay
+admin_user=
+
+fail() {
+	echo "configure-realm: $*" >&2
+	exit 1
+}
+
+note() {
+	echo "configure-realm: $*"
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--admin-user)
+		[ $# -ge 2 ] && [ -n "$2" ] || fail "--admin-user needs the name of a master-realm administrator"
+		admin_user=$2
+		shift 2
+		;;
+	*) echo "usage: configure-realm.sh --admin-user NAME" >&2; exit 2 ;;
+	esac
+done
+[ -n "$admin_user" ] || { echo "usage: configure-realm.sh --admin-user NAME" >&2; exit 2; }
+[[ $admin_user =~ ^[A-Za-z0-9._@-]{1,64}$ ]] || fail "--admin-user is not a user name"
+[ -f "$env_file" ] || fail "$env_file is missing"
+
+setting() { sed -n -E "s/^$1=(.*)$/\1/p" "$env_file" | tail -n 1; }
+secrets_dir=$(setting HOOKRELAY_SECRETS_DIR)
+smtp_enabled=$(setting KEYCLOAK_SMTP_ENABLED)
+smtp_enabled=${smtp_enabled:-false}
+[[ $smtp_enabled =~ ^(true|false)$ ]] || fail "KEYCLOAK_SMTP_ENABLED must be true or false"
+[ -d "$secrets_dir" ] || fail "HOOKRELAY_SECRETS_DIR $secrets_dir is not a directory"
+for name in keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret; do
+	LC_ALL=C grep -Eqx '[A-Za-z0-9_-]{43,}' "$secrets_dir/$name" 2>/dev/null ||
+		fail "secret file $name is missing or not 43 or more base64url characters (render-secrets.sh)"
+done
+
+kcadm() { "${compose[@]}" exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@" --config "$config"; }
+cleanup() { "${compose[@]}" exec -T keycloak rm -f "$config" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+# JSON documents built from secret files by python3, so no value passes through a shell variable or
+# an argument list; kcadm.sh reads them on standard input (-f -). A client update needs --merge (kcadm.sh
+# merges by default only without --file): the client policy of hookrelay-dashboard refuses a partial
+# representation without its PKCE attribute.
+secret_document() { # file -> {"secret": "<content>"}
+	python3 -c 'import json, sys; print(json.dumps({"secret": open(sys.argv[1], encoding="utf-8").read().rstrip("\n")}))' "$1"
+}
+
+sign_in=(/opt/keycloak/bin/kcadm.sh config credentials --config "$config" --server http://localhost:8080
+	--realm master --user "$admin_user")
+if [ -t 0 ]; then
+	"${compose[@]}" exec keycloak "${sign_in[@]}" || fail "sign-in as $admin_user failed"
+else
+	IFS= read -r KC_CLI_PASSWORD || true
+	[ -n "$KC_CLI_PASSWORD" ] || fail "no administrator password on standard input"
+	export KC_CLI_PASSWORD
+	"${compose[@]}" exec -T -e KC_CLI_PASSWORD keycloak "${sign_in[@]}" </dev/null >/dev/null ||
+		{ unset KC_CLI_PASSWORD; fail "sign-in as $admin_user failed"; }
+	unset KC_CLI_PASSWORD
+fi
+note "signed in as $admin_user (master realm)"
+
+client_id_of() { # clientId -> internal id
+	local id
+	id=$(kcadm get clients -r "$realm" -q "clientId=$1" --fields id --format csv --noquotes | tr -d '\r')
+	[[ $id =~ ^[0-9a-f-]{36}$ ]] || fail "client $1 not found exactly once in realm $realm"
+	printf '%s' "$id"
+}
+
+dashboard=$(client_id_of hookrelay-dashboard)
+backend_admin=$(client_id_of hookrelay-backend-admin)
+admin_cli=$(client_id_of admin-cli)
+
+secret_document "$secrets_dir/keycloak-dashboard-client-secret" | kcadm update "clients/$dashboard" -r "$realm" --merge -f -
+note "set the client secret of hookrelay-dashboard (keycloak-dashboard-client-secret)"
+secret_document "$secrets_dir/hookrelay.console.keycloak-admin.client-secret" | kcadm update "clients/$backend_admin" -r "$realm" --merge -f -
+note "set the client secret of hookrelay-backend-admin (hookrelay.console.keycloak-admin.client-secret)"
+
+service_account=service-account-hookrelay-backend-admin
+for role in $(kcadm get-roles -r "$realm" --uusername "$service_account" --cclientid realm-management --fields name --format csv --noquotes | tr -d '\r'); do
+	case "$role" in
+	manage-users | view-users) ;;
+	*)
+		kcadm remove-roles -r "$realm" --uusername "$service_account" --cclientid realm-management --rolename "$role"
+		note "removed realm-management/$role from $service_account"
+		;;
+	esac
+done
+kcadm add-roles -r "$realm" --uusername "$service_account" --cclientid realm-management \
+	--rolename manage-users --rolename view-users
+note "$service_account holds exactly realm-management/manage-users and realm-management/view-users"
+
+kcadm update "clients/$admin_cli" -r "$realm" -s directAccessGrantsEnabled=false
+note "admin-cli of realm $realm: direct access grants disabled"
+
+if kcadm get-roles -r "$realm" --rname "default-roles-$realm" --fields name --format csv --noquotes | tr -d '\r' | grep -qx offline_access; then
+	kcadm remove-roles -r "$realm" --rname "default-roles-$realm" --rolename offline_access
+fi
+note "default-roles-$realm grants no offline_access"
+
+if [ "$smtp_enabled" = true ]; then
+	smtp_host=$(setting KEYCLOAK_SMTP_HOST)
+	smtp_port=$(setting KEYCLOAK_SMTP_PORT)
+	smtp_from=$(setting KEYCLOAK_SMTP_FROM)
+	smtp_user=$(setting KEYCLOAK_SMTP_USER)
+	[[ $smtp_host =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || fail "KEYCLOAK_SMTP_HOST must be a DNS name"
+	[[ $smtp_port =~ ^(465|587)$ ]] || fail "KEYCLOAK_SMTP_PORT must be 465 (implicit TLS) or 587 (STARTTLS): the host policy allows no other"
+	[[ $smtp_from =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || fail "KEYCLOAK_SMTP_FROM is not an email address"
+	[ -n "$smtp_user" ] || fail "KEYCLOAK_SMTP_USER is not set"
+	[ -s "$secrets_dir/keycloak-smtp-password" ] || fail "secret file keycloak-smtp-password is missing"
+	python3 - "$secrets_dir/keycloak-smtp-password" "$smtp_host" "$smtp_port" "$smtp_from" "$smtp_user" <<'PY' |
+import json, sys
+password_file, host, port, sender, user = sys.argv[1:]
+implicit_tls = port == '465'
+print(json.dumps({'smtpServer': {
+    'host': host, 'port': port, 'from': sender, 'auth': 'true', 'user': user,
+    'password': open(password_file, encoding='utf-8').read().rstrip('\n'),
+    'ssl': 'true' if implicit_tls else 'false', 'starttls': 'false' if implicit_tls else 'true'}}))
+PY
+		kcadm update "realms/$realm" -f -
+	note "SMTP server of realm $realm set to $smtp_host:$smtp_port (password from keycloak-smtp-password)"
+else
+	printf '%s\n' '{"smtpServer": {}}' | kcadm update "realms/$realm" -f -
+	note "SMTP is off (KEYCLOAK_SMTP_ENABLED=false): realm $realm sends no email"
+fi
+note "realm $realm configured"

@@ -3742,3 +3742,74 @@ beyond the 5 s `lock_timeout` failing fast with `55P03` and the retry succeeding
 the previous build during V15 and V16, V19, V23, V24 and V25 committing without deadlock, Release
 A ignoring V18 as a future migration), and `DeliveryStoreIntegrationTest.upgradesV7ButRefusesUnexpectedLegacyDeliveryHistory`
 (the V8 guard). Both classes exist and run in `./gradlew check`.
+
+## ADR-028: Dashboard identity — Keycloak authenticates, HookRelay authorizes
+
+**Status.** Accepted. Written by step A.1 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
+approved defaults of questions Q-A10 and Q-A13 / decision D-A15 (client authentication
+`client_secret_basic` with PKCE S256 under the custom client profile `hookrelay-dashboard-profile`;
+Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
+[runbooks/keycloak-operations.md](runbooks/keycloak-operations.md) and
+[runbooks/keycloak-outage.md](runbooks/keycloak-outage.md); deployment:
+[deploy/README.md](../deploy/README.md#keycloak-dashboard-identity-step-a1).
+
+*Context.* HookRelay had only machine credentials (project API keys, ADR-005, ADR-011). A dashboard needs human sign-up, sign-in, email verification, password reset and brute-force protection. Building these in the backend would add password storage and recovery flows to a codebase whose security effort is concentrated on delivery; a hosted identity service would add a vendor dependency and data residency questions. The beta runs on one Azure VM with Docker Compose (ADR-024).
+
+*Decision.* Run Keycloak (Apache-2.0, release 26.8.2 at adoption, image pinned by digest, built with the optimized two-stage procedure) as a Compose service on the same VM, with one realm `hookrelay`, its own PostgreSQL database and least-privilege role in the existing cluster, and its realm configuration in `deploy/keycloak/realm/` applied once by import and changed afterwards only by reviewed idempotent `kcadm.sh` scripts. Keycloak provides authentication only (OIDC Authorization Code with PKCE S256 for the confidential client `hookrelay-dashboard`; a service-account client `hookrelay-backend-admin` limited to user management). Organizations, memberships and roles live in HookRelay's database (ADR-030); Keycloak's Organizations feature and realm roles are not used for authorization. Caddy exposes only `/realms/hookrelay/*` and `/resources/*` on a dedicated sign-in host; the admin console is reachable only through an SSH tunnel to the container's private address. Keycloak has no published port, no Internet egress except SMTP, and no start-up dependency in either direction with the machine API.
+
+*Consequences.* One more JVM on the VM (about 1 GiB; Q-A05) and one more component to patch (Keycloak release notes are reviewed on every bump; the image is Trivy-scanned in the release workflow). Keycloak's database is covered by the existing pgBackRest and logical backups. A Keycloak outage blocks sign-in and console use but not ingestion or delivery. Realm drift is possible through the admin console; the change-script rule and `scripts/check-keycloak-realm.py` on the committed file are the controls, and an export-and-diff check is a follow-up. Moving to a managed identity provider later changes only the issuer, JWKS and client settings of the backend and BFF, because authorization data stays in HookRelay.
+
+**Implementation notes (step A.1, verified against Keycloak 26.8.2).**
+
+1. **Image.** `deploy/keycloak/Dockerfile` pins `quay.io/keycloak/keycloak:26.8.2` by its
+   multi-platform index digest in both stages. `db`, `health-enabled`, `metrics-enabled` and
+   `http-relative-path` are build options of the builder stage; `cache` is a run-time option in
+   26.8.2 (`kc.sh build` ignores it), so `KC_CACHE=local` is set in the runtime stage. The release
+   workflow builds, Trivy-scans, pushes and signs `hookrelay-keycloak` and publishes
+   `keycloak-image-digest.txt`; `deploy.sh` refuses a `KEYCLOAK_IMAGE` that differs from it.
+2. **Container.** Read-only root file system with three tmpfs mounts (`/tmp`,
+   `/opt/keycloak/data/tmp`, and `/opt/keycloak/data/transaction-logs`, without which the
+   transaction manager fails at start with ARJUNA048006), no capability, `no-new-privileges`,
+   1,024 MiB and 512 processes. The database password reaches Keycloak only in the file secret
+   `keycloak.conf` (`--config-file` before the subcommand; `kc.sh` refuses it after `start`), derived
+   by `render-secrets.sh` from `keycloak-db-password`. Hostname v2: `KC_HOSTNAME` is the public
+   `https://` sign-in origin, `KC_HOSTNAME_ADMIN` `http://localhost:8081` (the SSH tunnel),
+   backchannel dynamic, forwarded headers only from Caddy, which overwrites them.
+3. **Realm.** The import file carries the settings that the representation honours; three
+   corrections the import does not keep are applied by `deploy/keycloak/bin/configure-realm.sh`
+   (with the client secrets and the service-account roles): `offline_access` is removed from
+   `default-roles-hookrelay` (the import adds it back while it creates the built-in client scope),
+   direct-access grants on realm `hookrelay`'s `admin-cli`, and the SMTP settings. Each executor of
+   `hookrelay-dashboard-profile` carries `"auto-configure": "false"` (an empty configuration makes
+   `reject-ropc-grant` throw a NullPointerException on every client update), and the policy's
+   `client-attributes` condition uses the key `is-negative-logic`. `hookrelay-backend-admin` has
+   `fullScopeAllowed: false`, client-scope mappings of only `realm-management/manage-users` and
+   `view-users`, and the client scope `kc-admin-api` (audience `realm-management`, which the Admin
+   REST API requires). The realm file is rendered with the sign-in and dashboard origins by
+   `deploy/keycloak/bin/render-realm.py`; Keycloak skips the import once the realm exists.
+4. **Database.** Role `keycloak` (no superuser, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS; 20
+   connections) owns database `keycloak` only; PUBLIC's privileges on both databases are revoked,
+   so neither role can connect to the other's database. The SQL turns statement, error-statement
+   and slow-statement logging off for its session before the password literal.
+5. **Network and firewall.** Keycloak is `172.30.0.30` on `edge` and `172.29.0.12` on `data`.
+   `from_edge` admits Caddy, the backend and the frontend address to port 8080 only (9000 stays
+   closed); `from_data` admits Keycloak to PostgreSQL 5432 only. SMTP is deferred (question Q-A03):
+   the overlay `deploy/compose.smtp.yml` adds network `kc-egress` (`172.32.0.0/24`, `hr-kc-egress`,
+   Keycloak `172.32.0.30`; `172.31.0.0/24` is the backup network of R8.5) only when
+   `KEYCLOAK_SMTP_ENABLED=true`, and `from_kc_egress` allows TCP 465 and 587 to public addresses.
+   Until then email verification and password reset cannot complete; the runbook's procedure for
+   marking a known user's email as verified is a PROPOSED maintainer decision.
+6. **Local stack.** `docker-compose.yml` runs the same image with the local realm file
+   (`config/keycloak/hookrelay-realm.local.json`, `verifyEmail` false, `http://localhost:3001`)
+   on `127.0.0.1:8180`, issuer `http://localhost:8180/realms/hookrelay`.
+
+**Evidence.** `KeycloakRealmImportE2ETest` (discovery and S256, no code without a code challenge,
+unregistered redirect refused, import skipped on a second start, `client_secret_basic` + PKCE code
+exchange with `sub`, `aud` `hookrelay-api` and `azp`, `client_secret_post` without PKCE refused,
+only `hookrelay-dashboard-profile` applied); the live smoke of `scripts/verify-compose-prod.py`
+(discovery through Caddy, 404 for the admin console, the master realm and metrics, forwarded-header
+injection without effect, no credential in the access log, no password in a container log with
+`log_statement=all`, the two cross-database `psql` refusals, `configure-realm.sh` twice, the
+machine API with Keycloak stopped); `scripts/check-keycloak-realm.py` and its tests; the restore
+drill with `--keycloak-image`; 1,000 scripted logins (Authorization Code + PKCE + client secret)
+against the local stack under a 1,024 MiB limit: about 480 MiB before and 600 MiB after, no failure.

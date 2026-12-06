@@ -48,12 +48,17 @@ PROFILE = 'observability'
 OBSERVABILITY_SERVICES = {'prometheus': 9090, 'grafana': 3000, 'alertmanager': 9093}
 # The only host ports the profile may publish, all on loopback (AGENTS.md 13, ADR-022).
 ALLOWED_PUBLISHED = {'prometheus': '9091', 'grafana': '3000', 'alertmanager': '9093'}
+# Services of docker-compose.yml the disposable observability stack leaves out: Keycloak (step A.1)
+# serves only the dashboard sign-in, which the observability checks do not use, and building its
+# image would add minutes. Nothing in the stack depends on it.
+SERVICES_NOT_STARTED = ('keycloak',)
 SEVERITIES = ('critical', 'warning', 'info')
 RUNBOOK_URL_PREFIX = 'https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/'
 RUNBOOK_SECTIONS = ('Trigger', 'Severity', 'Diagnosis', 'Actions', 'Verification', 'Rollback',
                     'Escalation')
 # The canonical runbook set (ruling X-17): 21 files created by R6.3 plus the two secrets runbooks
-# written by R8.4, which the README index links and marks "written by R8.4".
+# written by R8.4 and the two Keycloak runbooks written by step A.1 of docs/AUTH_PLAN.md, which the
+# README index links and marks "written by R8.4" and "written by A.1".
 RUNBOOK_STUBS = (
     'backend-down.md', 'broker-outage.md', 'outbox-backlog.md', 'fanout-paused.md',
     'broker-dlq-growth.md', 'dispatcher-stalled.md', 'stuck-leases.md', 'worker-saturation.md',
@@ -63,7 +68,8 @@ RUNBOOK_STUBS = (
     'certificate-acme-failure.md', 'disk-full.md', 'api-key-compromise.md',
 )
 RUNBOOKS_ADDED_BY_R84 = ('signing-master-key-rotation.md', 'secret-compromise.md')
-CANONICAL_RUNBOOKS = RUNBOOK_STUBS + RUNBOOKS_ADDED_BY_R84
+RUNBOOKS_ADDED_BY_A1 = ('keycloak-operations.md', 'keycloak-outage.md')
+CANONICAL_RUNBOOKS = RUNBOOK_STUBS + RUNBOOKS_ADDED_BY_R84 + RUNBOOKS_ADDED_BY_A1
 DIAGNOSIS_LANGUAGES = ('promql', 'sql', 'shell')
 # Dashboard variables, legends or alert labels must never be bound to tenant data (AGENTS.md 7.5).
 TENANT_WORDS = re.compile(r'tenant|project|organi[sz]ation|endpoint|event_?id|delivery_?id|'
@@ -338,8 +344,8 @@ def isolate(config, image, ports):
     """Return a copy of a resolved Compose document safe to run beside the developer's stack.
 
     Drops the fixed project, network and volume names (so every network and volume belongs to the
-    disposable project and `down --volumes` removes it) and the service profiles, replaces the
-    backend build by `image`, and
+    disposable project and `down --volumes` removes it), the service profiles and the services of
+    SERVICES_NOT_STARTED, replaces the backend build by `image`, and
     replaces every published port: `ports` maps a service to the container ports it may publish on
     an ephemeral loopback port; every other service publishes nothing.
     """
@@ -349,6 +355,8 @@ def isolate(config, image, ports):
         for definition in (isolated.get(section) or {}).values():
             if isinstance(definition, dict):
                 definition.pop('name', None)
+    for name in SERVICES_NOT_STARTED:
+        isolated['services'].pop(name, None)
     for name, service in isolated['services'].items():
         service.pop('container_name', None)
         # The profile was applied when the document was resolved; the disposable project runs
@@ -530,10 +538,11 @@ def index_problems(readme, rules):
     for name in CANONICAL_RUNBOOKS:
         if f'`{name}`' not in readme and f'({name})' not in readme:
             problems.append(f'README: canonical runbook {name} not listed')
-    for name in RUNBOOKS_ADDED_BY_R84:
-        row = next((line for line in readme.splitlines() if name in line), '')
-        if f']({name})' not in row or 'written by R8.4' not in row:
-            problems.append(f'README: {name} is not linked and marked "written by R8.4"')
+    for names, step in ((RUNBOOKS_ADDED_BY_R84, 'R8.4'), (RUNBOOKS_ADDED_BY_A1, 'A.1')):
+        for name in names:
+            row = next((line for line in readme.splitlines() if name in line), '')
+            if f']({name})' not in row or f'written by {step}' not in row:
+                problems.append(f'README: {name} is not linked and marked "written by {step}"')
     schema = runbook_section_text(readme, 'Section schema')
     positions = [schema.find(f'**{section}**') for section in RUNBOOK_SECTIONS]
     if -1 in positions or positions != sorted(positions):

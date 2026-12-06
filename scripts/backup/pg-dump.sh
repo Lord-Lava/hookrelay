@@ -6,7 +6,9 @@
 #
 # Writes hookrelay-<UTC>.dump (pg_dump -Fc --no-owner --no-acl of the whole application database),
 # hookrelay-<UTC>.manifest.json and .manifest-after.json (per-table row counts taken before and after
-# the dump, counts only), and hookrelay-<UTC>.sha256. A dump holds customer payloads and encrypted
+# the dump, counts only), keycloak-<UTC>.dump (the same of Keycloak's database, step A.1 of
+# docs/AUTH_PLAN.md, when the cluster has one: users, credential hashes, sessions and the realm's
+# signing keys) and hookrelay-<UTC>.sha256 (the checksums of all of them). A dump holds customer payloads and encrypted
 # signing secrets, so ENCRYPTION IS REQUIRED: without --recipient the script refuses unless
 # --plaintext-local-only is given, and --upload is refused without --recipient (the dump is then
 # streamed through age and the plaintext is never written to disk). The dump never goes through a
@@ -22,7 +24,7 @@
 # Environment: HOOKRELAY_COMPOSE (default "docker compose --env-file deploy/.env.prod -f
 # deploy/compose.prod.yml", with both paths resolved from this script's checkout so that cron and
 # systemd units need no cd), HOOKRELAY_PG_SERVICE (postgres), HOOKRELAY_PG_SUPERUSER (postgres),
-# HOOKRELAY_DB (hookrelay).
+# HOOKRELAY_DB (hookrelay), HOOKRELAY_KEYCLOAK_DB (keycloak).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -60,33 +62,48 @@ read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $repo/depl
 service=${HOOKRELAY_PG_SERVICE:-postgres}
 superuser=${HOOKRELAY_PG_SUPERUSER:-postgres}
 database=${HOOKRELAY_DB:-hookrelay}
+keycloak_database=${HOOKRELAY_KEYCLOAK_DB:-keycloak}
 psql_manifest() { "${compose[@]}" exec -T "$service" psql -U "$superuser" -d "$database" -At -v ON_ERROR_STOP=1 -f - <"$here/manifest.sql"; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 mkdir -p "$out_dir"
 umask 077
-name=hookrelay-$(date -u +%Y%m%dT%H%M%SZ)
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+name=hookrelay-$stamp
 base="$out_dir/$name"
-trap 'rm -f "$base.dump.partial" "$base.dump.age.partial"' EXIT
+keycloak_base="$out_dir/keycloak-$stamp"
+trap 'rm -f "$base.dump.partial" "$base.dump.age.partial" "$keycloak_base.dump.partial" "$keycloak_base.dump.age.partial"' EXIT
 
-dump_command=("${compose[@]}" exec -T "$service" pg_dump -Fc --no-owner --no-acl -U "$superuser" -d "$database")
+dump_database() { # database, file base -> prints the artefact path
+	local command=("${compose[@]}" exec -T "$service" pg_dump -Fc --no-owner --no-acl -U "$superuser" -d "$1")
+	if [ -n "$recipient" ]; then
+		# The plaintext dump never touches the disk: pg_dump streams into age (pipefail fails the
+		# pipeline when either side fails) and the partial file is renamed only on success.
+		"${command[@]}" | age -r "$recipient" -o "$2.dump.age.partial"
+		[ -s "$2.dump.age.partial" ] || { echo "pg-dump: the encrypted dump of $1 is empty" >&2; exit 1; }
+		mv "$2.dump.age.partial" "$2.dump.age"
+		printf '%s' "$2.dump.age"
+	else
+		"${command[@]}" >"$2.dump.partial"
+		[ -s "$2.dump.partial" ] || { echo "pg-dump: the dump of $1 is empty" >&2; exit 1; }
+		mv "$2.dump.partial" "$2.dump"
+		printf '%s' "$2.dump"
+	fi
+}
+
 psql_manifest >"$base.manifest.json"
-if [ -n "$recipient" ]; then
-	# The plaintext dump never touches the disk: pg_dump streams into age (pipefail fails the pipeline
-	# when either side fails) and the partial file is renamed only on success.
-	"${dump_command[@]}" | age -r "$recipient" -o "$base.dump.age.partial"
-	psql_manifest >"$base.manifest-after.json"
-	[ -s "$base.dump.age.partial" ] || { echo "pg-dump: the encrypted dump is empty" >&2; exit 1; }
-	mv "$base.dump.age.partial" "$base.dump.age"
-	artefact="$base.dump.age"
-else
-	"${dump_command[@]}" >"$base.dump.partial"
-	psql_manifest >"$base.manifest-after.json"
-	[ -s "$base.dump.partial" ] || { echo "pg-dump: the dump is empty" >&2; exit 1; }
-	mv "$base.dump.partial" "$base.dump"
-	artefact="$base.dump"
+artefact=$(dump_database "$database" "$base")
+psql_manifest >"$base.manifest-after.json"
+artefacts=("$artefact" "$base.manifest.json" "$base.manifest-after.json")
+# Keycloak's database (step A.1), in the same container, with the same encryption, when it exists.
+has_keycloak=$("${compose[@]}" exec -T "$service" psql -U "$superuser" -d postgres -At -v ON_ERROR_STOP=1 \
+	-c "SELECT count(*) FROM pg_database WHERE datname = '$keycloak_database'")
+if [ "$has_keycloak" = 1 ]; then
+	keycloak_artefact=$(dump_database "$keycloak_database" "$keycloak_base")
+	artefacts+=("$keycloak_artefact")
+	echo "pg-dump: wrote $keycloak_artefact ($(wc -c <"$keycloak_artefact" | tr -d ' ') bytes), database $keycloak_database"
 fi
-(cd "$out_dir" && sha256 "$(basename "$artefact")" "$name.manifest.json" "$name.manifest-after.json") >"$base.sha256"
+(cd "$out_dir" && sha256 "${artefacts[@]##*/}") >"$base.sha256"
 echo "pg-dump: wrote $artefact ($(wc -c <"$artefact" | tr -d ' ') bytes) with manifests and checksums"
 
 if [ "$upload" = 1 ]; then
@@ -96,7 +113,7 @@ if [ "$upload" = 1 ]; then
 	[ -r "$sas_file" ] || { echo "pg-dump: cannot read $sas_file" >&2; exit 1; }
 	sas=$(cat "$sas_file")
 	sas=${sas#\?}
-	for file in "$artefact" "$base.manifest.json" "$base.manifest-after.json" "$base.sha256"; do
+	for file in "${artefacts[@]}" "$base.sha256"; do
 		# The URL (which carries the SAS) goes to curl on stdin; nothing secret is in argv or output.
 		printf 'url = "https://%s.blob.core.windows.net/%s/logical/%s?%s"\n' \
 			"$account" "$container" "$(basename "$file")" "$sas" |
@@ -106,4 +123,4 @@ if [ "$upload" = 1 ]; then
 	echo "pg-dump: uploaded to $container/logical/ (encrypted)"
 fi
 
-find "$out_dir" -maxdepth 1 -name 'hookrelay-*' -type f -mmin "+$((keep_days * 1440))" -delete
+find "$out_dir" -maxdepth 1 \( -name 'hookrelay-*' -o -name 'keycloak-*' \) -type f -mmin "+$((keep_days * 1440))" -delete

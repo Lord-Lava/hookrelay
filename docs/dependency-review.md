@@ -438,6 +438,58 @@ Admitted by remediation step R7.3 as a CI test-harness image (section above). Th
 now runs it on a public host as the R9.2 game-day destination, so it is scanned like the other
 deployed images (findings above); `deploy/egress/verify-egress.sh` uses it for its probe container.
 
+## Dashboard identity provider — 2026-12-05 (step A.1 of AUTH_PLAN.md)
+
+Step A.1 ([AUTH_PLAN.md](AUTH_PLAN.md), ADR-028) adds one deployed component: Keycloak, built as
+the HookRelay image `hookrelay-keycloak` from `deploy/keycloak/Dockerfile`. No Gradle dependency,
+lockfile entry or verification-metadata entry changed; the test helper uses the existing
+Testcontainers `GenericContainer` and `ImageFromDockerfile`.
+
+### Keycloak 26.8.2 (`quay.io/keycloak/keycloak`, new)
+
+- Identity: the Keycloak project's official container image `quay.io/keycloak/keycloak`
+  (https://www.keycloak.org/server/containers), source https://github.com/keycloak/keycloak, a CNCF
+  incubating project. Pinned in both stages of the Dockerfile by the multi-platform index digest
+  `sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` of tag `26.8.2`
+  (resolved with `docker buildx imagetools inspect quay.io/keycloak/keycloak:26.8.2`); the row is
+  in [stack-versions.md](stack-versions.md), and `scripts/check-image-pins.py` and
+  `scripts/check-stack-versions.py` enforce it. Dependabot watches `/deploy/keycloak`.
+- Maintenance: monthly patch releases on the 26.x line; 26.8.2 (2026-11-05) is the latest release
+  on 2026-12-05 (GitHub releases API). Security policy and advisories:
+  https://github.com/keycloak/keycloak/security.
+- Advisories (GitHub repository advisories, read on 2026-12-05): none lists 26.8.x in its vulnerable
+  range. The most recent, GHSA-6qm4-x97f-55fh (critical, 2026-11-19, account takeover through a
+  reset-credentials flow bypass), affects 26.0.0 to before 26.4.15, 26.5.0 to before 26.6.6 and
+  26.7.0 to before 26.7.2; GHSA-xpwp-2pcm-8xq3 (high, 2026-09-16) affects 26.7.0 to before 26.7.4.
+  OSV and NVD were not queried separately. Keycloak's own advisories are the primary source for a
+  bump; Dependabot proposes new digests, and a Keycloak advisory is handled by
+  [keycloak-operations.md](runbooks/keycloak-operations.md#upgrade).
+- Image scan: the image is Trivy-gated like the backend image, **without** an ignore file, in
+  `Verify` and in `Release` before the push ([release-process.md](release-process.md#scan-scope)).
+  **Not verified locally**: Trivy could not download its vulnerability database behind the
+  development proxy (x509: certificate signed by unknown authority), so no result exists yet; the
+  first result is the CI run. If the gate finds HIGH or CRITICAL findings that no newer Keycloak
+  digest fixes, the image cannot be released until the maintainer approves version-scoped,
+  expiring exceptions (and a `hookrelay-keycloak` case in `scripts/scan-containers.sh`).
+- Licence: Apache-2.0 (the server and the image's Keycloak distribution). The image's base is Red
+  Hat Universal Base Image 9 (RHEL 9.9 user space, Red Hat's UBI end-user licence agreement, which
+  permits redistribution of UBI-based images) with Red Hat's OpenJDK 21.0.13.1 LTS. HookRelay
+  publishes the derived image to GHCR, so the UBI terms apply to that distribution: **flagged for
+  the maintainer's review** (AGENTS.md section 4.1), not decided here.
+- Footprint: about 756 MB; the JVM is Keycloak's own (Java 21), separate from HookRelay's Java 25
+  toolchain. The optimized build fixes the database vendor (PostgreSQL), health and metrics on the
+  management port 9000 and the root path; features beyond the defaults are not enabled, and the
+  Organizations feature is not used (authorization stays in HookRelay, ADR-030).
+- Use: the dashboard sign-in host behind Caddy (`/realms/hookrelay/*` and `/resources/*` only),
+  read-only root file system, no capability, no published port, no Internet egress except SMTP
+  through the opt-in overlay. Memory: 1,024 MiB limit (PROPOSED, Q-A05); 1,000 scripted logins on
+  the local stack under that limit measured about 480 MiB before and 600 MiB after, without
+  failures.
+- Alternatives: a managed identity service (a vendor dependency and data-residency questions),
+  authentication built into the backend (password storage and recovery flows in a codebase whose
+  security effort is on delivery), another self-hosted IdP (Keycloak is the most widely deployed
+  Apache-2.0 option with OIDC, PKCE, brute-force protection and an Admin API).
+
 ## Release tooling — 2026-12-03 (remediation step R8.2)
 
 The release workflow (`.github/workflows/release.yml`, [release-process.md](release-process.md))

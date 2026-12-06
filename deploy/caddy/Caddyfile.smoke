@@ -26,7 +26,14 @@
 	}
 }
 
+import /etc/caddy/snippets/edge-hardening.caddy
+
 {$HOOKRELAY_PUBLIC_HOST} {
 	tls internal
 	import /etc/caddy/hookrelay-site.caddy
+}
+
+{$HOOKRELAY_AUTH_HOST} {
+	tls internal
+	import /etc/caddy/keycloak-site.caddy
 }

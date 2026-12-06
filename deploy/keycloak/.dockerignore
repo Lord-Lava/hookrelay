@@ -1,0 +1,4 @@
+# The image copies nothing from its build context (deploy/keycloak/Dockerfile): keep the context to
+# the Dockerfile, so a rendered realm file or anything else in this directory never reaches the daemon.
+*
+!Dockerfile

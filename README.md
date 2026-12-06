@@ -74,6 +74,7 @@ its own run.
 | Beta deployment (hardened Compose, Caddy TLS, egress policy) | Implemented on `remediation/phase8` (R8.3); verified locally, not yet on a beta host | `scripts/verify-compose-prod.py` (static and `--live`), `deploy/egress/verify-egress.sh`; [`deploy/README.md`](deploy/README.md), ADR-024 |
 | Secret store, file injection and rotation runbooks; KMS | Implemented on `remediation/phase8` (R8.4); rotation drilled locally, not yet on a beta host; KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
 | Backups and restore drill | pgBackRest + nightly encrypted dump + drill scripts and CI drill implemented (step R8.5); host drill and first nightly run pending | [docs/operations/backup-restore.md](docs/operations/backup-restore.md) |
+| Dashboard identity provider (Keycloak 26.8.2: sign-in host, realm as code, own database, admin console by SSH tunnel only) | Implemented on `remediation/phaseA` (step A.1 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally, not yet on a beta host; no backend or dashboard code uses it yet (steps A.2 and F.2); SMTP deferred | `KeycloakRealmImportE2ETest` (`e2eTest`), `scripts/check-keycloak-realm.py`, `scripts/verify-compose-prod.py` (static and `--live`); [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), ADR-028 |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
 | Batch replay, API-key management API, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
@@ -158,9 +159,31 @@ Services of the local stack:
 | PostgreSQL | `localhost:5432` |
 | RabbitMQ AMQP / management UI | `localhost:5672` / `http://localhost:15672` |
 | Prometheus, Grafana, Alertmanager (observability profile) | `http://localhost:9091`, `http://localhost:3000` (login `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`), `http://localhost:9093` |
+| Keycloak (dashboard sign-in, realm `hookrelay`) | `http://localhost:8180`, issuer `http://localhost:8180/realms/hookrelay`; the management port 9000 stays unpublished |
 
 The `local` Spring profile, which Compose uses, seeds a development organization and project and
 registers the API key from `HOOKRELAY_DEV_API_KEY`; the key is never logged.
+
+**Local Keycloak.** `docker compose up` also builds and starts Keycloak (step A.1 of
+[`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md), ADR-028) from `deploy/keycloak/Dockerfile` with the
+local realm file `config/keycloak/hookrelay-realm.local.json` (redirects to the local dashboard at
+`http://localhost:3001`, email verification off, local only). Nothing depends on it, and the
+first build pulls the pinned Keycloak image. Its database and role are created by
+`config/postgres/initdb-local/20-keycloak.sh` with the password `KEYCLOAK_LOCAL_DB_PASSWORD` of
+`.env`, but only when PostgreSQL initialises an empty volume. For a volume created before step
+A.1, either run the same script in the running container:
+
+```bash
+docker compose up -d --wait postgres
+config/postgres/bin/ensure-keycloak-local.sh
+docker compose up -d keycloak
+```
+
+or delete every local volume, including all local events and endpoints, with
+`docker compose down -v`. There is no administrator; create a temporary one when you need the
+admin console (`docker compose stop keycloak`, then
+`docker compose run --rm --no-deps keycloak bootstrap-admin user --optimized --username tmp-admin`,
+then `docker compose start keycloak`; the console is `http://localhost:8180/admin/`).
 
 **Profiles.** `local` is for laptops and the disposable Compose smoke stacks only; the Gradle
 tests use `test`; the private beta and every later environment run `prod`
@@ -348,6 +371,16 @@ Operator documentation:
 | Beta host deployment | [`deploy/README.md`](deploy/README.md) (R8.3); the Azure host: [`deploy/azure/README.md`](deploy/azure/README.md) (R8.3a) | available; the Azure setup (one Ubuntu 24.04 VM per environment, manual `az` steps and one cloud-init file, no infrastructure-as-code tool) is checked statically, no VM created yet |
 | Backups and restore | R8.5 | implemented on a branch (pgBackRest to Azure Blob, encrypted dumps, drill); the host drill is step R9.2 |
 | Capacity | [`docs/capacity/README.md`](docs/capacity/README.md) | available |
+| Dashboard identity (Keycloak) | [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), [`keycloak-operations.md`](docs/runbooks/keycloak-operations.md), [`keycloak-outage.md`](docs/runbooks/keycloak-outage.md), ADR-028 | step A.1; verified locally, not yet on a beta host |
+
+**Deployment.** The private beta runs on one hardened host with Docker Compose
+([`deploy/README.md`](deploy/README.md), ADR-024): Caddy terminates TLS for the API host and, since
+step A.1, for the sign-in host of Keycloak (`api.` and `auth.` of one domain; `app.` is reserved for
+the dashboard of step F.3). Keycloak runs in the same Compose project with its own database and
+role in the existing PostgreSQL cluster, has no published port and no Internet egress (SMTP is
+deferred), and the machine API runs whether it is up or not. The provisioning order, the secrets
+and the verification commands are in the deployment README; the operator procedures are the two
+Keycloak runbooks.
 
 ### Operator switches
 

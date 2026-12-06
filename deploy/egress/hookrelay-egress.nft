@@ -11,8 +11,15 @@
 #     platform address, TCP 443 to public addresses, nothing else, and no IPv6 at all. SSRF is therefore enforced twice: by the application's connection-time
 #     checks (ADR-026) and here, independently of the JVM (guarantee G13).
 #   - data (hr-data): the backend (172.29.0.20) may open PostgreSQL (172.29.0.10:5432) and AMQP
-#     (172.29.0.11:5672) only; PostgreSQL and RabbitMQ open nothing.
-#   - edge (hr-edge): Caddy (172.30.0.10) may open the backend's API (8080) and readiness (9090) only.
+#     (172.29.0.11:5672) only; Keycloak (172.29.0.12, step A.1) may open PostgreSQL only; PostgreSQL
+#     and RabbitMQ open nothing.
+#   - edge (hr-edge): Caddy (172.30.0.10) may open the backend's API (8080) and readiness (9090);
+#     Caddy, the backend (172.30.0.20) and the frontend (172.30.0.40, FRONTEND_PLAN F.3) may open
+#     Keycloak's HTTP listener (172.30.0.30:8080, step A.1). Keycloak's management port 9000 (health,
+#     metrics) is open to no container: its own health check uses 127.0.0.1.
+#   - kc-egress (hr-kc-egress, 172.32.0.0/24, step A.1): only when the SMTP overlay compose.smtp.yml
+#     runs; Keycloak (172.32.0.30) may open TCP 465 and 587 to public addresses (its SMTP relay),
+#     nothing else, no IPv6, and no new connection enters the bridge.
 #   - ingress (hr-ingress, Caddy's outbound network): TCP 80 and 443 to public addresses (ACME,
 #     certificate status), nothing else.
 #   - edge admission (decision D-07): every new connection to Caddy passes chain edge_admission, on
@@ -130,6 +137,9 @@ table inet hookrelay_egress {
 	counter backup_denied {
 	}
 
+	counter kc_egress_denied {
+	}
+
 	counter edge_denied {
 	}
 
@@ -148,6 +158,8 @@ table inet hookrelay_egress {
 		iifname "hr-data" jump from_data
 		iifname "hr-backup" jump from_backup
 		oifname "hr-backup" ct state new counter name "backup_denied" drop
+		iifname "hr-kc-egress" jump from_kc_egress
+		oifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop
 		iifname "hr-edge" jump from_edge
 		iifname "hr-ingress" jump from_ingress
 		# New connections to Caddy that Docker's DNAT forwards (IPv4 clients of the published ports).
@@ -170,13 +182,16 @@ table inet hookrelay_egress {
 		counter name "egress_denied_port" drop
 	}
 
-	# PostgreSQL and RabbitMQ are reachable from the backend only, and open nothing themselves on data.
+	# PostgreSQL and RabbitMQ are reachable from the backend, PostgreSQL also from Keycloak; they open
+	# nothing themselves on data.
 	chain from_data {
 		meta nfproto ipv6 counter name "data_denied" drop
 		ct state established,related accept
 		ct state invalid drop
 		ip saddr 172.29.0.20 ip daddr 172.29.0.10 tcp dport 5432 accept
 		ip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
+		# A.1: Keycloak's own database (database keycloak, role keycloak) and nothing else.
+		ip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-data-deny: " level warn
 		counter name "data_denied" drop
 	}
@@ -217,8 +232,25 @@ table inet hookrelay_egress {
 		ct state established,related accept
 		ct state invalid drop
 		ip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport { 8080, 9090 } accept
+		# A.1: Caddy (.10), backend (.20) and frontend (.40, from F.3) reach Keycloak's HTTP listener only.
+		ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30 tcp dport 8080 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-edge-deny: " level warn
 		counter name "edge_denied" drop
+	}
+
+	# Keycloak's SMTP egress (step A.1, network kc-egress of compose.smtp.yml): Keycloak (172.32.0.30)
+	# to an SMTP relay on a public address, TCP 465 (implicit TLS) or 587 (STARTTLS), and nothing else.
+	chain from_kc_egress {
+		meta nfproto ipv6 counter name "kc_egress_denied" drop
+		ip saddr != 172.32.0.30 counter name "kc_egress_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @bogons_v4 counter name "kc_egress_denied" drop
+		ip daddr @platform_v4 counter name "kc_egress_denied" drop
+		tcp dport { 465, 587 } accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-kc-egress-deny: " level warn
+		counter name "kc_egress_denied" drop
 	}
 
 	# Caddy's own outbound traffic: ACME and certificate status over HTTP(S), and DNS.

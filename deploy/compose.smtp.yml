@@ -1,0 +1,28 @@
+# Keycloak's outbound email (step A.1 of docs/AUTH_PLAN.md, ADR-028). An overlay of compose.prod.yml,
+# used only when deploy/.env.prod sets KEYCLOAK_SMTP_ENABLED=true; deploy/bin/deploy.sh then adds
+# "-f compose.smtp.yml". SMTP is deferred for the beta (question Q-A03, maintainer decision
+# 2026-12-05): without it Keycloak has no Internet egress at all, and email verification and password
+# reset cannot complete (docs/runbooks/keycloak-operations.md).
+#
+# The network kc-egress is Keycloak's only path out: a bridge with a fixed subnet and bridge name
+# that the host policy (deploy/egress/hookrelay-egress.nft, chain from_kc_egress) limits to TCP 465
+# and 587 on public addresses, IPv6 off. 172.31.0.0/24 is hr-backup, so kc-egress takes 172.32.0.0/24.
+# The realm's SMTP server, sender, user and TLS mode come from configure-realm.sh, the password from
+# the secret file keycloak-smtp-password.
+services:
+  keycloak:
+    networks:
+      kc-egress:
+        ipv4_address: 172.32.0.30
+        # The only network of keycloak with a gateway: SMTP leaves through it.
+        gw_priority: 1
+
+networks:
+  kc-egress:
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: hr-kc-egress
+    ipam:
+      config:
+        - subnet: 172.32.0.0/24

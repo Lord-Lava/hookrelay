@@ -1,0 +1,257 @@
+# Keycloak operations
+
+Procedure runbook for the dashboard identity provider (step A.1 of
+[AUTH_PLAN.md](../AUTH_PLAN.md), [ADR-028](../architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes)):
+the temporary administrator, the admin console through an SSH tunnel, realm changes, client-secret
+and database-password rotation, SMTP, upgrades, and marking a known user's email as verified while
+SMTP is deferred. The outage procedure is [keycloak-outage.md](keycloak-outage.md).
+
+Every command runs as root in `/opt/hookrelay` on the beta host. Keycloak has no published port and
+no administrator between procedures: an administrator exists only for the duration of one procedure
+and is deleted at its end. `kcadm.sh` runs inside the container with `--config /tmp/kcadm.config`
+(the root file system is read-only; `/tmp` is a tmpfs) and the file is deleted afterwards. When
+`KEYCLOAK_SMTP_ENABLED=true`, Compose commands that create containers (`up`) go through
+`deploy/bin/deploy.sh`, which adds `deploy/compose.smtp.yml`; `exec`, `logs`, `stop`, `start` and
+`run` work with the base file alone.
+
+## Trigger
+
+- First deployment of step A.1: `deploy/bin/deploy.sh` has started Keycloak with the realm import;
+  the client secrets, service-account roles and the corrections of `configure-realm.sh` are not
+  applied yet.
+- A reviewed realm change (`deploy/keycloak/changes/`, [README](../../deploy/keycloak/changes/README.md)).
+- Scheduled rotation of `keycloak-dashboard-client-secret`,
+  `hookrelay.console.keycloak-admin.client-secret` or `keycloak-db-password`; after an exposure,
+  [secret-compromise.md](secret-compromise.md) first.
+- SMTP is enabled or its settings change (question Q-A03; SMTP is deferred for the beta).
+- A Keycloak release or security advisory (a Dependabot pull request on `deploy/keycloak/Dockerfile`).
+- A beta user cannot finish email verification because SMTP is deferred.
+- Support needs the admin console (a locked-out user, a session to end).
+
+## Severity
+
+Planned procedures: no alert and no paging. A Keycloak security advisory for a component reachable
+from the sign-in host is a `warning` (patch within the business day), `critical` when it is
+exploited in the wild. A rotation after an exposure follows the severity of
+[secret-compromise.md](secret-compromise.md). Customers are affected only during the restart of a
+procedure: sign-in and console use pause; ingestion and delivery do not depend on Keycloak.
+
+## Diagnosis
+
+State of the container, the database and the edge (all three should be `running` and `healthy`):
+
+```shell
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml ps keycloak postgres caddy
+```
+
+The image in use and the reference the deployment expects:
+
+```shell
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml images keycloak
+grep '^KEYCLOAK_IMAGE=' deploy/.env.prod
+cat deploy/keycloak-image-digest.txt
+```
+
+Whether the realm was imported on the first start and skipped afterwards (the expected lines are
+`Realm 'hookrelay' imported` once and `Realm 'hookrelay' already exists. Import skipped` on every
+later start):
+
+```shell
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml logs keycloak | grep -E "Realm 'hookrelay' (imported|already exists)"
+```
+
+The public discovery document (replace the example host with the deployment's sign-in host,
+`HOOKRELAY_AUTH_HOST`):
+
+```shell
+curl -fsS https://auth.hookrelay.example/realms/hookrelay/.well-known/openid-configuration | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["issuer"], d["code_challenge_methods_supported"])'
+```
+
+Whether the private listener answers from the host (the SSH tunnel's target):
+
+```shell
+curl -s -o /dev/null -w '%{http_code}\n' http://172.30.0.30:8080/realms/hookrelay/.well-known/openid-configuration
+```
+
+## Actions
+
+### Bootstrap administrator
+
+Create a temporary master-realm administrator for one procedure. Keycloak must be stopped: the
+command starts a short-lived Keycloak with the server's own options (`keycloak.conf` from the
+secrets directory) on the same addresses, so the firewall rule for Keycloak's database address
+applies. Keycloak prompts for the password; choose a random one and keep it only for this session.
+
+```shell
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml stop keycloak
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml run --rm --no-deps keycloak \
+  --config-file=/run/secrets/keycloak.conf bootstrap-admin user --optimized --username tmp-admin
+docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml start keycloak
+```
+
+`--config-file` comes before the subcommand (`kc.sh` refuses it after `bootstrap-admin`). Wait for
+`healthy` in `ps`. At the end of the procedure, delete the administrator (it is marked temporary in
+the console, but it does not expire):
+
+```shell
+dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
+dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
+  --server http://localhost:8080 --realm master --user tmp-admin
+id=$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r master -q username=tmp-admin -q exact=true \
+  --fields id --format csv --noquotes --config /tmp/kcadm.config | tr -d '\r')
+dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "users/$id" -r master --config /tmp/kcadm.config
+dc exec -T keycloak rm -f /tmp/kcadm.config
+```
+
+### First configuration of the realm
+
+After the first deployment (and after every client-secret rotation or SMTP change):
+
+```shell
+deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin
+```
+
+It sets both client secrets from the secrets directory, grants the service account of
+`hookrelay-backend-admin` exactly `realm-management/manage-users` and `view-users`, disables direct
+access grants on realm `hookrelay`'s `admin-cli`, removes `offline_access` from the default roles
+and applies or clears the SMTP settings. It is idempotent and prints names, never values. Then
+delete the temporary administrator.
+
+### Admin console through an SSH tunnel
+
+The console is never published: Caddy answers 404 for `/admin/` and the master realm on the
+sign-in host. Check from the host that the private listener answers (Diagnosis, last command), then
+open the tunnel from the operator's machine, with the host's SSH address and the operator's account:
+
+```shell
+ssh -N -L 8081:172.30.0.30:8080 operator@203.0.113.10
+```
+
+Open `http://localhost:8081/admin/master/console/` and sign in as the temporary administrator.
+The port 8081 matters: `KC_HOSTNAME_ADMIN` is `http://localhost:8081`, so the console's own links
+and redirects point at the tunnel. Close the tunnel and delete the administrator when done.
+Not yet exercised on a beta host (R8.3a); the local check is the live smoke of
+`scripts/verify-compose-prod.py`, which uses the Admin API inside the container.
+
+### Realm change
+
+Follow [deploy/keycloak/changes/README.md](../../deploy/keycloak/changes/README.md): a reviewed,
+idempotent `NNNN-<slug>.sh` script plus the matching edit of both realm files, checked by
+`python3 scripts/check-keycloak-realm.py`. On the host, with a temporary administrator, run the new
+scripts in sequence order. Never edit the realm in the console without a matching script.
+
+### Client-secret rotation
+
+The two client secrets have no dual-secret overlap in Keycloak's configuration: the overlap is the
+access-token lifetime (300 s). Sign-ins and token refreshes of a client that still holds the old
+secret fail from the moment Keycloak has the new one until the client is redeployed.
+
+1. In the operations repository, `sops edit hookrelay.prod.enc.yaml` and replace
+   `keycloak-dashboard-client-secret` and/or `hookrelay.console.keycloak-admin.client-secret` with
+   `openssl rand -base64 48 | tr '+/' '-_' | tr -d '='` (64 base64url characters; render-secrets
+   requires 43 or more). Copy the store to the host.
+2. Render: `deploy/bin/render-secrets.sh --provider sops --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets`.
+3. Create a temporary administrator, run `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin`,
+   and immediately redeploy the clients that use the secret: the dashboard BFF for
+   `keycloak-dashboard-client-secret` and the backend (`deploy/bin/deploy.sh --recreate-backend`) for
+   `hookrelay.console.keycloak-admin.client-secret`. Until steps A.2 and F.3 ship, no deployed
+   client reads either secret and the redeployment is a no-op.
+4. Delete the temporary administrator.
+
+### Database password rotation (`keycloak-db-password`)
+
+1. `sops edit` the store: `keycloak-db-password` from `openssl rand -hex 32` (render-secrets accepts
+   only 32 or more of `[A-Za-z0-9]`, so the value needs no quoting in SQL or in `keycloak.conf`).
+2. Render as above; render-secrets also writes the derived `keycloak.conf`.
+3. `deploy/bin/deploy.sh --recreate-keycloak`: it runs
+   `deploy/postgres/bin/ensure-keycloak-database.sh` (`ALTER ROLE keycloak ... PASSWORD`, logging
+   off for that session) and then recreates Keycloak, which reads `keycloak.conf` at start.
+
+### SMTP settings (deferred, question Q-A03)
+
+The beta starts with `KEYCLOAK_SMTP_ENABLED=false`, so Keycloak sends no email: registration stops
+at "verify your email", and password reset cannot complete. To enable it, after the provider is
+chosen and its egress reviewed:
+
+1. Add `keycloak-smtp-password` to the store and render; set `KEYCLOAK_SMTP_ENABLED=true`,
+   `KEYCLOAK_SMTP_HOST`, `KEYCLOAK_SMTP_PORT` (465 implicit TLS or 587 STARTTLS), `KEYCLOAK_SMTP_FROM`
+   and `KEYCLOAK_SMTP_USER` in `deploy/.env.prod`.
+2. `deploy/bin/deploy.sh`: it adds `deploy/compose.smtp.yml` (network `kc-egress`, Keycloak at
+   `172.32.0.30`); the host firewall's chain `from_kc_egress` allows only TCP 465 and 587 to public
+   addresses.
+3. With a temporary administrator, `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin`
+   writes the realm's SMTP settings and password. Test with the console's "Test connection".
+
+### Mark a known user's email as verified while SMTP is deferred (PROPOSED)
+
+**PROPOSED maintainer decision (step A.1, 2026-12-05):** for staging and the private beta only, an
+operator may mark a user's email as verified when the user's control of the address was confirmed
+out of band (for example the user wrote from that address to the support mailbox and the operator
+replied there). Never on a user's request alone, never for an address the operator has not
+confirmed, and never once SMTP is enabled. Record the user, the evidence and the operator in the
+change ticket.
+
+```shell
+dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
+dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
+  --server http://localhost:8080 --realm master --user tmp-admin
+dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email=jane@example.com -q exact=true \
+  --fields id,username,email,emailVerified,requiredActions --config /tmp/kcadm.config
+```
+
+If exactly one user is listed and its `requiredActions` is `[ "VERIFY_EMAIL" ]`, set it verified
+with that user's `id`; when other required actions are listed, keep them in the array:
+
+```shell
+dc exec -T keycloak /opt/keycloak/bin/kcadm.sh update users/d62af635-6023-419c-ac60-29cbc4072bd7 -r hookrelay \
+  -s emailVerified=true -s 'requiredActions=[]' --config /tmp/kcadm.config
+dc exec -T keycloak rm -f /tmp/kcadm.config
+```
+
+The user signs in again; the token's `email_verified` is `true`. Delete the temporary administrator.
+
+### Upgrade
+
+1. Read the release notes and the upgrading guide of every release between the current and the
+   new version (https://www.keycloak.org/docs/latest/upgrading/index.html): removed options, changed
+   defaults (hostname, cookies, client scopes), database migrations, and the changes to the realm
+   representation that `scripts/check-keycloak-realm.py` relies on.
+2. The pull request changes the digest in both stages of `deploy/keycloak/Dockerfile` and the row
+   in `docs/stack-versions.md`, and passes the E2E tests (`KeycloakRealmImportE2ETest`), the live
+   smoke and the release workflow's Trivy gate.
+3. Before deploying: a logical dump of database `keycloak` (`scripts/backup/pg-dump.sh`, which dumps
+   it with the application database). Keycloak migrates its schema at the first start of the new
+   version and cannot run an older version against a migrated schema.
+4. Install the release's `keycloak-image-digest.txt` as `deploy/keycloak-image-digest.txt`
+   (root-owned, 0644), set `KEYCLOAK_IMAGE` to the same reference, and run `deploy/bin/deploy.sh`.
+
+## Verification
+
+- `deploy/bin/deploy.sh` ends with `smoke passed: https://.../realms/hookrelay discovery 200 with
+  S256; /admin/, /realms/master/ and /metrics 404 at the sign-in host`.
+- `configure-realm.sh` prints `hookrelay-dashboard`, `hookrelay-backend-admin`, `admin-cli`,
+  `default-roles-hookrelay` lines and exits 0; a second run gives the same output.
+- After a deletion, `kcadm.sh get users -r master -q username=tmp-admin` lists nothing.
+- After a password rotation, Keycloak is `healthy` and the discovery document answers.
+- After an upgrade, `images keycloak` shows the new digest and the import line says
+  `already exists. Import skipped`.
+
+## Rollback
+
+- Bootstrap administrator: delete it (above).
+- Client-secret rotation: render the previous store version (`git` history of the operations
+  repository), run `configure-realm.sh` and redeploy the clients.
+- Database password: render the previous store version and run `deploy.sh --recreate-keycloak`.
+- SMTP: set `KEYCLOAK_SMTP_ENABLED=false`, deploy, run `configure-realm.sh` (it clears the realm's
+  SMTP server).
+- Upgrade: stop Keycloak, restore the pre-upgrade dump of database `keycloak`
+  ([keycloak-outage.md](keycloak-outage.md#actions), "Restore"), set `KEYCLOAK_IMAGE` and
+  `deploy/keycloak-image-digest.txt` back, and deploy.
+- Email marked verified by mistake: set `emailVerified=false` and `requiredActions=["VERIFY_EMAIL"]`
+  for that user and end their sessions in the console.
+
+## Escalation
+
+Escalate to the HookRelay maintainer before any realm change that is not in a reviewed script,
+before restoring database `keycloak`, and when an upgrade fails its start. Paging and contacts:
+[incident-response.md](incident-response.md#alert-routing-and-paging).

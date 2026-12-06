@@ -54,12 +54,14 @@ updates:
       prefix: chore(deps)
     labels:
       - dependencies
-  # The PostgreSQL image of the beta deployment (remediation step R8.5) and the Newman test-tool
-  # image (R7.3) pin <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and digest
-  # together.
+  # The PostgreSQL image of the beta deployment (remediation step R8.5), the Keycloak image (step A.1;
+  # every bump needs a release-notes review, docs/runbooks/keycloak-operations.md) and the Newman
+  # test-tool image (R7.3) pin <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and
+  # digest together.
   - package-ecosystem: docker
     directories:
       - /deploy/postgres
+      - /deploy/keycloak
       - /postman/newman
     schedule:
       interval: weekly

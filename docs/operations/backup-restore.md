@@ -13,6 +13,17 @@ only transient notifications; the application redeclares its topology at start-u
 key is not in the database**: a restored database cannot sign or decrypt anything without the key and
 the retired keys of its era (escrow in [secrets.md](../secrets.md), ADR-025 and ADR-010).
 
+**Keycloak's database** (step A.1 of [AUTH_PLAN.md](../AUTH_PLAN.md), ADR-028) lives in the same
+cluster: database `keycloak`, owned by role `keycloak`, holds the dashboard users, their credential
+hashes, sessions and the realm's signing keys. pgBackRest backs it up with the cluster (a
+point-in-time restore restores both databases together); `pg-dump.sh` writes
+`keycloak-<UTC>.dump(.age)` next to the application dump whenever the database exists, with the same
+encryption, and lists it in the same `hookrelay-<UTC>.sha256`. A dump of it is as sensitive as the
+application dump: with it, an attacker can attempt offline guessing of user passwords and can sign
+tokens with the realm's keys. The realm's configuration is also code (`deploy/keycloak/realm/`), but
+users and keys exist only in the database. Restoring it alone is in
+[keycloak-outage.md](../runbooks/keycloak-outage.md#actions).
+
 ## Tooling
 
 | Layer | Tool | Why |
@@ -257,7 +268,11 @@ Flyway installed rank and version match, no migration failed, the server is out 
 `--app-check <backend image>`) the application, started with the `prod` profile with fan-out and the
 dispatcher off against the restored database, answers readiness 200 (this proves Flyway
 validate-on-migrate accepts the restored schema); `rto_seconds` is the time from the start of the
-drill to the end of those checks, and `--max-rto` makes a slower drill fail.
+drill to the end of those checks, and `--max-rto` makes a slower drill fail. With
+`--keycloak-dump keycloak-<UTC>.dump(.age)` (dump drills) the Keycloak dump is restored into the
+fresh server's database `keycloak` as role `keycloak`, and `--expect-keycloak-realm` fails the drill
+unless realm `hookrelay` is present after the restore (`keycloak_realm_rows` = 1 in the report; a
+PITR drill restores database `keycloak` with the cluster).
 
 ```shell
 # dump drill (the dump must be decrypted; an .age file is decrypted with --identity)
@@ -283,10 +298,16 @@ meant to start from.
 `scripts/backup/drill-ci.sh` is the end-to-end version on disposable containers: seed batch 1 through
 `POST /v1/events`, full backup, `T1` from the database clock, seed batch 2, then the dump drill with
 application readiness (expects both batches) and the PITR drill to `T1` (expects batch 1 only); both
-must report PASS with `rto_seconds` <= 600. The JUnit class `BackupRestoreDrillIntegrationTest` runs on
+must report PASS with `rto_seconds` <= 600. With `--keycloak-image <hookrelay-keycloak image>` (the
+nightly workflow passes it) a Keycloak of that image imports the local realm into the cluster before
+batch 1, and both drills must restore realm `hookrelay`; locally on 2026-12-05 both drills passed
+with `keycloak_realm_rows` 1. The JUnit class `BackupRestoreDrillIntegrationTest` runs on
 every PR: a seeded schema is dumped with `pg_dump -Fc` and restored with `pg_restore` into a second
 fresh server; row counts of every table, the Flyway head, Flyway validation, the lease columns of an
-`IN_PROGRESS` delivery and the schema scope of the dump are checked.
+`IN_PROGRESS` delivery and the schema scope of the dump are checked. Its e2e-tagged test
+`givenBackupWithKeycloakDatabase_whenRestored_thenHookrelayRealmPresent` dumps the database of a
+real Keycloak (`KeycloakTestContainer`) and restores it into a new database: realm `hookrelay`, its
+key components and client `hookrelay-dashboard` are present.
 
 ## Real restore on the host (summary; the runbook is R8.6)
 

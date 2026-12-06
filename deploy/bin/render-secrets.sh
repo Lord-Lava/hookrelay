@@ -31,7 +31,24 @@
 #                                                    access policy (si=)
 #   pgbackrest-repo1-cipher-pass           required  backups (step R8.5): repository passphrase, 32 or
 #                                                    more of [A-Za-z0-9+/=_-]
-# The script derives rabbitmq-application-password.conf ("default_pass = <spring.rabbitmq.password>").
+#   keycloak-db-password                   required  Keycloak (step A.1): the password of PostgreSQL role
+#                                                    keycloak, 32 or more of [A-Za-z0-9] ONLY (40 are
+#                                                    generated): keycloak.conf is read by SmallRye
+#                                                    configuration, which interprets ${...} and
+#                                                    backslashes, and the psql literal of the role script
+#                                                    must need no escaping
+#   keycloak-dashboard-client-secret       required  Keycloak: the client secret of hookrelay-dashboard,
+#                                                    base64url of 32 random bytes (43 or more of
+#                                                    [A-Za-z0-9_-]); configure-realm.sh sets it, the
+#                                                    frontend (F.3) sends it
+#   hookrelay.console.keycloak-admin.client-secret
+#                                          required  Keycloak: the client secret of hookrelay-backend-admin,
+#                                                    same format; configure-realm.sh sets it, the backend
+#                                                    (A.7) binds it as this property
+#   keycloak-smtp-password                 optional  Keycloak: the SMTP relay password, one line, only with
+#                                                    KEYCLOAK_SMTP_ENABLED=true (configure-realm.sh)
+# The script derives rabbitmq-application-password.conf ("default_pass = <spring.rabbitmq.password>")
+# and keycloak.conf (the single line "db-password=<keycloak-db-password>", Keycloak's --config-file).
 # The key version is SIGNING_KEY_VERSION in deploy/.env.prod and never a file here: an imported
 # hookrelay.signing.key-version file would override it (SigningPropertiesBindingTest).
 #
@@ -97,9 +114,12 @@ target=${target%/}
 [ -n "$target" ] || fail "--target must not be /"
 
 required=(hookrelay.signing.encryption-key spring.datasource.password spring.rabbitmq.password
-	postgres-superuser-password pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass)
+	postgres-superuser-password pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass
+	keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret)
+optional=(keycloak-smtp-password)
 keyring=hookrelay.signing.decryption-keys
 derived=rabbitmq-application-password.conf
+keycloak_conf=keycloak.conf
 
 # Standard library helpers; none prints a value: "explode" writes a decrypted SOPS map read from
 # stdin into one file per name, "copy" copies a value without its trailing newline, "key" checks a
@@ -258,11 +278,27 @@ for path in "$store"/* "$store"/.[!.]*; do
 	pgbackrest-repo1-cipher-pass)
 		LC_ALL=C grep -Eqx '[A-Za-z0-9+/=_-]{32,}' "$path" || fail "$name must be 32 or more of [A-Za-z0-9+/=_-] (openssl rand -base64 48)"
 		;;
+	keycloak-db-password)
+		# Letters and digits only: keycloak.conf is SmallRye configuration (${...} and backslashes are
+		# interpreted) and the role script's psql literal must need no escaping (docs/AUTH_PLAN.md A.1 G.4).
+		LC_ALL=C grep -Eqx '[A-Za-z0-9]{32,}' "$path" ||
+			fail "$name must be 32 or more letters or digits (LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)"
+		;;
+	keycloak-dashboard-client-secret | hookrelay.console.keycloak-admin.client-secret)
+		LC_ALL=C grep -Eqx '[A-Za-z0-9_-]{43,}' "$path" ||
+			fail "$name must be base64url of 32 or more random bytes (openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+		;;
+	keycloak-smtp-password)
+		LC_ALL=C grep -Eqx '[[:print:]]{8,}' "$path" || fail "$name must be one line of 8 or more printable characters"
+		;;
 	hookrelay.signing.key-version)
 		fail "$name is not a secret: set SIGNING_KEY_VERSION in deploy/.env.prod (a file would override it)"
 		;;
 	"$derived")
 		fail "$name is derived from spring.rabbitmq.password; remove it from the store"
+		;;
+	"$keycloak_conf")
+		fail "$name is derived from keycloak-db-password; remove it from the store"
 		;;
 	*) fail "unknown name in the store: $name (docs/secrets.md, inventory)" ;;
 	esac
@@ -273,6 +309,14 @@ done
 if cmp -s "$store/spring.datasource.password" "$store/postgres-superuser-password"; then
 	fail "postgres-superuser-password must differ from spring.datasource.password"
 fi
+for other in spring.datasource.password postgres-superuser-password; do
+	if cmp -s "$store/keycloak-db-password" "$store/$other"; then
+		fail "keycloak-db-password must differ from $other (role keycloak is a role of its own)"
+	fi
+done
+if cmp -s "$store/keycloak-dashboard-client-secret" "$store/hookrelay.console.keycloak-admin.client-secret"; then
+	fail "the two Keycloak client secrets must differ"
+fi
 for path in "$store/$keyring".*; do
 	[ -e "$path" ] || continue
 	if cmp -s "$path" "$store/hookrelay.signing.encryption-key"; then
@@ -281,7 +325,7 @@ for path in "$store/$keyring".*; do
 done
 
 # The new file set, complete, in the private directory.
-for name in "${required[@]}"; do
+for name in "${required[@]}" "${optional[@]}"; do
 	[ -f "$store/$name" ] || continue
 	cp "$store/$name" "$render/$name"
 done
@@ -295,6 +339,11 @@ done
 	cat "$store/spring.rabbitmq.password"
 	printf '\n'
 } >"$render/$derived"
+{
+	printf 'db-password='
+	cat "$store/keycloak-db-password"
+	printf '\n'
+} >"$render/$keycloak_conf"
 
 # Update the target in place (see Output above). Only regular files and the key-ring directory may
 # be in it, owned by the caller and writable by nobody else.

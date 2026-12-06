@@ -1,15 +1,33 @@
 # CI and local smoke override of compose.prod.yml (scripts/verify-compose-prod.py --live, remediation
 # step R8.3). Never deploy it. It changes only what a host without public DNS needs:
 #   - Caddy publishes 443/tcp on an ephemeral loopback port instead of 80 and 443 on every interface;
-#   - Caddyfile.smoke issues the certificate from Caddy's internal CA (tls internal) for localhost,
-#     with the same shared site configuration as the production Caddyfile.
+#   - Caddyfile.smoke issues the certificates from Caddy's internal CA (tls internal) for
+#     api.localhost and auth.localhost, with the same shared site configurations as the production
+#     Caddyfile;
+# and one thing that makes the smoke stricter (step A.1): PostgreSQL logs every statement, so the
+# assertion that no generated password reaches a container log also proves the logging guards of the
+# role scripts (deploy/postgres/initdb, deploy/postgres/bin/ensure-keycloak-database.sh).
 # Every other property (networks, addresses, secrets as files, read-only containers, no capability,
 # limits, the prod profile) is the production topology unchanged.
 services:
   caddy:
     environment:
-      HOOKRELAY_PUBLIC_HOST: localhost
+      HOOKRELAY_PUBLIC_HOST: api.localhost
+      HOOKRELAY_AUTH_HOST: auth.localhost
     ports: !override
       - {target: 443, host_ip: 127.0.0.1, published: "0", protocol: tcp}
     volumes:
       - ./caddy/Caddyfile.smoke:/etc/caddy/Caddyfile:ro
+  postgres:
+    command:
+      - postgres
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - log_parameter_max_length_on_error=0
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - log_statement=all

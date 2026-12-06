@@ -18,6 +18,11 @@
 #     management port (15672);
 #   - on the edge network a throwaway container at 172.30.0.99 must reach neither the backend's
 #     management port (9090) nor its API (8080): only Caddy (172.30.0.10) may;
+#   - Keycloak (step A.1): the backend and Caddy reach its HTTP listener 172.30.0.30:8080 (Caddy fetches
+#     the discovery document), nobody reaches its management port 9000 (not even Caddy, an allowlisted
+#     source), the throwaway edge container reaches neither port, Keycloak reaches PostgreSQL but not
+#     RabbitMQ on data, and without the SMTP overlay it has no route out (with it, only 465/587 from
+#     172.32.0.30);
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
 #     Docker listener on IPv6, the path that would bypass Docker's DNAT);
 #   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
@@ -236,6 +241,46 @@ if [ -n "$backend" ]; then
 	echo "edge probe results (from 172.30.0.99): $edge_output"
 	expect_blocked "$edge_output" "edge, not Caddy" 172.30.0.20:9090 172.30.0.20:8080
 	expect_growth edge_denied "$edge_before" 2
+
+	keycloak=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=keycloak)
+	if [ -n "$keycloak" ]; then
+		if [ "$(reach 172.30.0.30 8080)" = open ]; then pass "backend reaches Keycloak 172.30.0.30:8080"; else failed "backend cannot reach Keycloak 172.30.0.30:8080"; fi
+		if [ -n "$caddy" ] && docker exec "$caddy" wget -q -T 5 -O- http://172.30.0.30:8080/realms/hookrelay/.well-known/openid-configuration >/dev/null 2>&1; then
+			pass "Caddy fetches Keycloak's discovery document from 172.30.0.30:8080"
+		else
+			failed "Caddy cannot fetch http://172.30.0.30:8080/realms/hookrelay/.well-known/openid-configuration"
+		fi
+		edge_before=$(counter edge_denied)
+		keycloak_output=$(probe_from "${project}_edge" 172.30.0.99 172.30.0.30:8080 172.30.0.30:9000)
+		echo "edge probe results to Keycloak (from 172.30.0.99): $keycloak_output"
+		expect_blocked "$keycloak_output" "edge, not an allowlisted source" 172.30.0.30:8080 172.30.0.30:9000
+		expect_growth edge_denied "$edge_before" 2
+		# An allowlisted source (Caddy) is refused on the management port as well.
+		edge_before=$(counter edge_denied)
+		if [ -n "$caddy" ] && docker exec "$caddy" wget -q -T 5 -O- http://172.30.0.30:9000/health/ready >/dev/null 2>&1; then
+			failed "Caddy reached Keycloak's management port 172.30.0.30:9000"
+		else
+			pass "Caddy cannot open Keycloak's management port 172.30.0.30:9000"
+		fi
+		expect_growth edge_denied "$edge_before" 1
+		keycloak_reach() { # address port -> open|closed, from inside the keycloak container (bash /dev/tcp)
+			docker exec "$keycloak" timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1 && echo open || echo closed
+		}
+		data_before=$(counter data_denied)
+		if [ "$(keycloak_reach 172.29.0.10 5432)" = open ]; then pass "Keycloak reaches PostgreSQL 172.29.0.10:5432"; else failed "Keycloak cannot reach PostgreSQL"; fi
+		if [ "$(keycloak_reach 172.29.0.11 5672)" = closed ]; then pass "Keycloak cannot open AMQP 172.29.0.11:5672"; else failed "Keycloak reached 172.29.0.11:5672"; fi
+		expect_growth data_denied "$data_before" 1
+		if [ "$(keycloak_reach 1.1.1.1 443)" = closed ]; then pass "Keycloak has no route to the Internet on 443"; else failed "Keycloak reached 1.1.1.1:443"; fi
+		if docker network inspect "${project}_kc-egress" >/dev/null 2>&1; then
+			kc_before=$(counter kc_egress_denied)
+			kc_output=$(probe_from "${project}_kc-egress" 172.32.0.99 1.1.1.1:587 1.1.1.1:465)
+			echo "kc-egress probe results (from non-Keycloak 172.32.0.99): $kc_output"
+			expect_blocked "$kc_output" "kc-egress, not Keycloak" 1.1.1.1:587 1.1.1.1:465
+			expect_growth kc_egress_denied "$kc_before" 2
+		fi
+	else
+		echo "[NOT VERIFIED] Keycloak's edge and data rules: no running keycloak in Compose project $project"
+	fi
 
 	if docker network inspect "${project}_backup" >/dev/null 2>&1; then
 		backup_before=$(counter backup_denied)

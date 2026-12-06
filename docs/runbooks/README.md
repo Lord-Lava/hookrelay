@@ -2,8 +2,8 @@
 
 This directory holds the operator runbooks of HookRelay. Remediation step R6.3 created this index,
 the alert-to-runbook mapping and first-response stubs; remediation step R8.6 completed every one
-(incident process, rollback procedures, alert routing), and R8.4 wrote the two secrets runbooks
-(ruling X-17). Every alert of [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml)
+(incident process, rollback procedures, alert routing), R8.4 wrote the two secrets runbooks
+(ruling X-17), and step A.1 of [AUTH_PLAN.md](../AUTH_PLAN.md) wrote the two Keycloak runbooks. Every alert of [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml)
 links one runbook here through its `runbook_url` annotation.
 
 `scripts/test_verify_observability.py` enforces this index, the canonical file list and the
@@ -13,8 +13,9 @@ runbooks against a running Prometheus. The dashboards and alerts are described i
 
 ## Canonical runbook set
 
-The canonical set is 23 runbooks: 21 created by R6.3 and completed by R8.6, and two
-written by R8.4. No other runbook file is added without updating this list and the check.
+The canonical set is 25 runbooks: 21 created by R6.3 and completed by R8.6, two
+written by R8.4 and two written by step A.1 (Keycloak). No other runbook file is added without
+updating this list and the check.
 
 | Runbook | Covers | Alerts | Status |
 |---|---|---|---|
@@ -41,6 +42,8 @@ written by R8.4. No other runbook file is added without updating this list and t
 | [`api-key-compromise.md`](api-key-compromise.md) | a leaked project API key | no | complete (R8.6) |
 | [`signing-master-key-rotation.md`](signing-master-key-rotation.md) | rotation of the signing master key with the re-encryption job, escrow and rollback | no | written by R8.4 (drilled 2026-12-04) |
 | [`secret-compromise.md`](secret-compromise.md) | a leaked signing master key (alone or with the database), database, broker, age, API, ACME or backup credential; L-19 checklist | no | written by R8.4 |
+| [`keycloak-operations.md`](keycloak-operations.md) | Keycloak procedures: temporary administrator, admin console tunnel, realm changes, client-secret and database-password rotation, SMTP, upgrade, verified email while SMTP is deferred | no | written by A.1 |
+| [`keycloak-outage.md`](keycloak-outage.md) | Keycloak down, unhealthy or unreachable through Caddy; its database lost (restore) | no | written by A.1 |
 
 ## Section schema
 

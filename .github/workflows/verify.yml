@@ -142,6 +142,8 @@ jobs:
         run: python3 scripts/check-config-hygiene.py
       - name: Check that Dockerfile base images, deploy images and the scanner are pinned by digest
         run: python3 scripts/check-image-pins.py
+      - name: Check the Keycloak realm files against the realm policy (step A.1, D-A15)
+        run: python3 scripts/check-keycloak-realm.py
       - name: Check the Azure host setup statically (NSG ports, cloud-init, Docker pins, no secrets)
         # Remediation step R8.3a: deploy/azure/README.md and deploy/azure/cloud-init.yaml.
         run: python3 scripts/check-azure-host.py
@@ -437,12 +439,16 @@ jobs:
         # renders repo1-storage-ca-file and refuses an untrusted server. The live checks against a
         # public Azure Blob Storage account report [SKIP] (not verified) when it is unreachable.
         run: python3 scripts/verify-postgres-image.py --image hookrelay-postgres:local --live-tls azureopendatastorage.blob.core.windows.net
+      - name: Build the Keycloak image of the beta deployment (optimized build of the pinned image, step A.1)
+        run: docker build --progress=plain -t hookrelay-keycloak:local deploy/keycloak
       - name: Verify the beta deployment topology live (Caddy TLS, private networks, file secrets, read-only containers)
         # deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
         # internal CA, generated secrets, the prod profile; asserts 401 with HSTS over verified TLS, 404
         # for Actuator at the edge, no published backend, database or broker port, liveness only inside
-        # the container, read-only root filesystems, least-privilege roles and ingestion through the edge.
-        run: python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local --postgres-image hookrelay-postgres:local
+        # the container, read-only root filesystems, least-privilege roles and ingestion through the edge;
+        # since step A.1 also the sign-in host (discovery, 404 for admin and master realm, forwarded and
+        # log hygiene), Keycloak's database and role, configure-realm.sh and the API with Keycloak stopped.
+        run: python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local
       - name: Validate alert rules, Prometheus and Alertmanager configuration
         # The images are the digest-pinned references of docker-compose.yml's observability profile.
         shell: bash
@@ -491,6 +497,13 @@ jobs:
           printf '%s\n' "$postgres_id" > backend/build/reports/postgres-scan-image-id.txt
           scripts/scan-containers.sh
           test "$(docker image inspect --format '{{.Id}}' "$HOOKRELAY_IMAGE")" = "$postgres_id"
+      - name: Scan the Keycloak image of the beta deployment (hookrelay-keycloak, step A.1)
+        # The HIGH/CRITICAL gate without exceptions: a HookRelay-built image is never scanned with an
+        # ignore file (scripts/scan-containers.sh); reports trivy-keycloak.json and trivy-keycloak-sbom.cdx.json.
+        env:
+          HOOKRELAY_IMAGE: hookrelay-keycloak:local
+          HOOKRELAY_SCAN_REPORT_NAME: keycloak
+        run: scripts/scan-containers.sh
       - name: Scan the third-party images of the beta deployment
         # Caddy, PostgreSQL, RabbitMQ and the staging receiver's Python image, pinned by digest under
         # deploy/ (remediation step R8.3; docs/release-process.md, "Scan scope"); same threshold, with

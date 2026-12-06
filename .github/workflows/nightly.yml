@@ -74,19 +74,21 @@ jobs:
         run: docker build --progress=plain -t hookrelay-review:local backend
       - name: Build the PostgreSQL image
         run: docker build --progress=plain -t hookrelay-postgres:local deploy/postgres
+      - name: Build the Keycloak image (step A.1; the drills restore its database too)
+        run: docker build --progress=plain -t hookrelay-keycloak:local deploy/keycloak
       - name: Unit-test the drill's comparison and encryption rules
         run: python3 -m unittest scripts/test_compare_manifest.py scripts/test_pg_dump_script.py
-      - name: Run the restore drills (dump with application readiness, point in time)
+      - name: Run the restore drills (dump with application readiness, point in time, Keycloak's realm)
         run: |
           scripts/backup/drill-ci.sh --app-image hookrelay-review:local --postgres-image hookrelay-postgres:local \
-            --report-dir "$RUNNER_TEMP/drill-reports"
+            --keycloak-image hookrelay-keycloak:local --report-dir "$RUNNER_TEMP/drill-reports"
       - name: Summarise the drill reports
         if: always()
         shell: bash
         run: |
           for report in "$RUNNER_TEMP"/drill-reports/drill-report-*.json; do
             [ -f "$report" ] || continue
-            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s: %s, rto_seconds=%s, flyway=%s, events=%s" % (d["mode"], d["status"], d["rto_seconds"], d["flyway_version"], d["counts"].get("events")))' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s: %s, rto_seconds=%s, flyway=%s, events=%s, keycloak_realm_rows=%s" % (d["mode"], d["status"], d["rto_seconds"], d["flyway_version"], d["counts"].get("events"), d.get("keycloak_realm_rows")))' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Upload the drill reports
         if: always()

@@ -9,13 +9,20 @@
 # fixed subnet, fixed addresses and a fixed bridge name, because the host's nftables policy
 # (deploy/egress/hookrelay-egress.nft) keys on them; change both together.
 #   ingress  bridge,   172.27.0.0/24, hr-ingress: Caddy (.10) only; published ports and ACME
-#   edge     internal, 172.30.0.0/24, hr-edge:    Caddy (.10) -> backend (.20) 8080, readiness 9090
-#   data     internal, 172.29.0.0/24, hr-data:    postgres (.10), rabbitmq (.11), backend (.20)
+#   edge     internal, 172.30.0.0/24, hr-edge:    Caddy (.10) -> backend (.20) 8080, readiness 9090;
+#                                                 Caddy and backend -> keycloak (.30) 8080 (step A.1)
+#   data     internal, 172.29.0.0/24, hr-data:    postgres (.10), rabbitmq (.11), backend (.20),
+#                                                 keycloak (.12, PostgreSQL only)
 #   egress   bridge,   172.28.0.0/24, hr-egress:  backend (.20) only; outbound webhooks, IPv6 off
 #   backup   bridge,   172.31.0.0/24, hr-backup:  postgres (.10) only; Azure Blob backups over 443, IPv6 off
+#   kc-egress bridge,  172.32.0.0/24, hr-kc-egress: keycloak (.30) only, SMTP 465/587, IPv6 off; defined
+#                                                 by the overlay compose.smtp.yml, used only when
+#                                                 KEYCLOAK_SMTP_ENABLED=true (off in the beta: SMTP deferred)
 # The management port 9090 is never published (ADR-022): only Caddy's readiness probe reaches it,
-# over edge. PostgreSQL (5432) and RabbitMQ (5672, 15672) are reachable from backend on data only;
-# hr-backup permits only outbound pgBackRest traffic from PostgreSQL and drops all new inbound connections.
+# over edge. PostgreSQL (5432) and RabbitMQ (5672, 15672) are reachable from backend on data only,
+# and PostgreSQL also from keycloak; hr-backup permits only outbound pgBackRest traffic from
+# PostgreSQL and drops all new inbound connections. Keycloak's management port 9000 (health,
+# metrics) is closed to every other container; its own health check uses 127.0.0.1.
 #
 # Secrets are files (Compose secrets, bind-mounted read-only), never environment variables. The
 # backend binds /run/secrets/<property name> through the prod profile's configtree import
@@ -27,8 +34,9 @@
 # A Compose file secret is a bind mount, so its uid, gid and mode attributes are ignored: the host
 # directory's 0700 mode is what keeps other host users out.
 #
-# Images: the backend is a release digest supplied at deploy time (docs/release-process.md);
-# every other image is pinned by tag and multi-platform index digest (scripts/check-image-pins.py).
+# Images: the backend, hookrelay-postgres and hookrelay-keycloak are release digests supplied at
+# deploy time (docs/release-process.md); every other image is pinned by tag and multi-platform index
+# digest (scripts/check-image-pins.py).
 name: hookrelay-prod
 
 x-logging: &logging
@@ -55,6 +63,7 @@ services:
       - /config:rw,nosuid,nodev,noexec,size=1m
     environment:
       HOOKRELAY_PUBLIC_HOST: ${HOOKRELAY_PUBLIC_HOST:?set the public DNS name of the API}
+      HOOKRELAY_AUTH_HOST: ${HOOKRELAY_AUTH_HOST:?set the public DNS name of the sign-in host}
       ACME_EMAIL: ${ACME_EMAIL:?set the ACME account contact address}
     # IPv4 only (host_ip 0.0.0.0; the API's public name has an A record only). Without it Docker
     # also listens on [::] through docker-proxy, a second path into Caddy that bypasses Docker's
@@ -66,6 +75,9 @@ services:
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy/hookrelay-site.caddy:/etc/caddy/hookrelay-site.caddy:ro
+      # Step A.1: the shared snippets and the sign-in site (deploy/caddy, ADR-028).
+      - ./caddy/snippets/edge-hardening.caddy:/etc/caddy/snippets/edge-hardening.caddy:ro
+      - ./caddy/keycloak-site.caddy:/etc/caddy/keycloak-site.caddy:ro
       # Certificates, the ACME account key and locks. Keep it across deployments (CA rate limits).
       - caddy_data:/data
     deploy:
@@ -75,6 +87,7 @@ services:
           pids: 256
     stop_grace_period: 15s
     logging: *logging
+    # Never on keycloak: the API site must start and serve while Keycloak is down (step A.1).
     depends_on:
       backend:
         condition: service_healthy
@@ -172,6 +185,9 @@ services:
       # The application's non-superuser role, created by postgres/initdb/10-application-role.sh.
       HOOKRELAY_DB_APP_ROLE: hookrelay
       HOOKRELAY_DB_APP_PASSWORD_FILE: /run/secrets/spring.datasource.password
+      # Keycloak's role and database (step A.1): postgres/initdb/20-keycloak-database.sh on a fresh data
+      # directory, postgres/bin/ensure-keycloak-database.sh (deploy.sh) on an existing one.
+      HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE: /run/secrets/keycloak-db-password
       # WAL archiving and base backups to the Azure Blob container (docs/operations/backup-restore.md).
       # With archiving on the container refuses to start without the repository secrets.
       HOOKRELAY_PGBACKREST_REPO_TYPE: azure
@@ -193,6 +209,7 @@ services:
     secrets:
       - postgres-superuser-password
       - spring.datasource.password
+      - keycloak-db-password
       - pgbackrest-repo1-azure-key
       - pgbackrest-repo1-cipher-pass
     volumes:
@@ -215,7 +232,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1g
+          # 1,280 MiB since step A.1 (PROPOSED, docs/AUTH_PLAN.md Section 5.10): the cluster holds the
+          # keycloak database as well.
+          memory: 1280m
           pids: 256
     # Room for a fast (not crash-recovery) shutdown of PostgreSQL.
     stop_grace_period: 60s
@@ -269,6 +288,78 @@ services:
     networks:
       data:
         ipv4_address: 172.29.0.11
+
+  keycloak:
+    # Keycloak for the dashboard's sign-in (step A.1 of docs/AUTH_PLAN.md, ADR-028): the release's
+    # hookrelay-keycloak image by digest, built from deploy/keycloak/Dockerfile (an optimized build of
+    # the pinned official image). It authenticates users only; authorization lives in HookRelay's
+    # database. Nothing depends on it: the machine API serves while it is down (H.5).
+    image: ${KEYCLOAK_IMAGE:?set the release digest of the hookrelay-keycloak image}
+    restart: unless-stopped
+    # The image's own user (keycloak, uid 1000, group root).
+    user: "1000:0"
+    # --config-file is an option of kc.sh itself and precedes the command (Keycloak 26.8.2 refuses it
+    # after start). keycloak.conf holds only db-password; --import-realm reads the rendered realm file
+    # and skips it when the realm already exists.
+    command: ["--config-file=/run/secrets/keycloak.conf", "start", "--optimized", "--import-realm"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m
+      - /opt/keycloak/data/tmp:rw,nosuid,nodev,noexec,size=64m
+      # The transaction manager's object store. Keycloak uses no XA datasource
+      # (transaction-xa-enabled defaults to false), so nothing in it must survive a restart; without
+      # a writable directory its recovery modules fail to start (ARJUNA048006).
+      - /opt/keycloak/data/transaction-logs:rw,nosuid,nodev,noexec,size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      # Ten connections at most, within the role's CONNECTION LIMIT 20 and PostgreSQL's 100 next to
+      # the backend's 24 (docs/AUTH_PLAN.md A.1 E).
+      KC_DB_POOL_INITIAL_SIZE: "2"
+      KC_DB_POOL_MIN_SIZE: "2"
+      KC_DB_POOL_MAX_SIZE: "10"
+      # Every token's iss is https://<auth host>/realms/hookrelay, also for the backend's and the
+      # frontend's requests to http://keycloak:8080 on the edge network (backchannel-dynamic).
+      KC_HOSTNAME: https://${HOOKRELAY_AUTH_HOST:?set the public DNS name of the sign-in host}
+      # The admin console through the SSH tunnel of docs/runbooks/keycloak-operations.md only.
+      KC_HOSTNAME_ADMIN: http://localhost:8081
+      KC_HOSTNAME_STRICT: "true"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      # Plain HTTP on the internal edge network behind Caddy's TLS (decision D-A18, beta only).
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_PORT: "8080"
+      KC_PROXY_HEADERS: xforwarded
+      KC_LOG_CONSOLE_OUTPUT: json
+    secrets:
+      - keycloak.conf
+    volumes:
+      # Rendered by deploy/keycloak/bin/render-realm.py (deploy.sh) from deploy/keycloak/realm/; no secret.
+      - ${HOOKRELAY_RUNTIME_DIR:?set the runtime directory}/keycloak-import:/opt/keycloak/data/import:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 15s
+      timeout: 3s
+      retries: 20
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          # PROPOSED (Q-A05): Keycloak's sizing guide recommends 1,360 MB for 10,000 cached sessions;
+          # the beta has far fewer.
+          memory: 1024m
+          pids: 512
+    stop_grace_period: 30s
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      edge:
+        ipv4_address: 172.30.0.30
+      data:
+        ipv4_address: 172.29.0.12
 
 networks:
   ingress:
@@ -336,6 +427,19 @@ secrets:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/pgbackrest-repo1-azure-key
   pgbackrest-repo1-cipher-pass:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/pgbackrest-repo1-cipher-pass
+  # Keycloak (step A.1): keycloak.conf is the single line "db-password=<keycloak-db-password>", derived
+  # by render-secrets.sh; the password itself is mounted into postgres only.
+  keycloak.conf:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak.conf
+  keycloak-db-password:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak-db-password
+  # The two client secrets of realm hookrelay. No service mounts them in step A.1:
+  # deploy/keycloak/bin/configure-realm.sh reads them on the host and sets them in Keycloak; the
+  # frontend (FRONTEND_PLAN F.3) and the backend (A.7) mount them when they use them.
+  keycloak-dashboard-client-secret:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak-dashboard-client-secret
+  hookrelay.console.keycloak-admin.client-secret:
+    file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/hookrelay.console.keycloak-admin.client-secret
 
 volumes:
   postgres_data:

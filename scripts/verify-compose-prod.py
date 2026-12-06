@@ -108,6 +108,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import uuid
 from collections import namedtuple
 from pathlib import Path
@@ -116,10 +117,22 @@ ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / 'deploy'
 COMPOSE_FILE = DEPLOY / 'compose.prod.yml'
 SMOKE_FILE = DEPLOY / 'compose.smoke.yml'
+SMTP_FILE = DEPLOY / 'compose.smtp.yml'
 ENV_EXAMPLE = DEPLOY / '.env.prod.example'
 CADDYFILE = DEPLOY / 'caddy' / 'Caddyfile'
 SMOKE_CADDYFILE = DEPLOY / 'caddy' / 'Caddyfile.smoke'
 SITE_SNIPPET = 'hookrelay-site.caddy'
+AUTH_SITE_FILE = 'keycloak-site.caddy'
+SNIPPETS_FILE = 'snippets/edge-hardening.caddy'
+API_SITE = '{$HOOKRELAY_PUBLIC_HOST}'
+AUTH_SITE = '{$HOOKRELAY_AUTH_HOST}'
+EDGE_SNIPPETS = ('edge-headers', 'edge-proxy-headers', 'edge-log')
+# Every file the Caddyfiles import, bind-mounted read-only at the same path under /etc/caddy.
+CADDY_FILES = ('Caddyfile', SITE_SNIPPET, AUTH_SITE_FILE, SNIPPETS_FILE)
+# The pinned Caddy image of compose.prod.yml (the caddy-validate rule runs it).
+CADDY_IMAGE_LINE = re.compile(r'^\s*image:\s*(caddy:[^\s@]+@sha256:[0-9a-f]{64})\s*$', re.MULTILINE)
+KEYCLOAK_DB_SCRIPTS = (DEPLOY / 'postgres' / 'initdb' / '20-keycloak-database.sh',
+                       DEPLOY / 'postgres' / 'bin' / 'ensure-keycloak-database.sh')
 EGRESS_POLICY = DEPLOY / 'egress' / 'hookrelay-egress.nft'
 STAGING_COMPOSE = DEPLOY / 'staging-receiver' / 'compose.yml'
 STAGING_ENV_EXAMPLE = DEPLOY / 'staging-receiver' / '.env.example'
@@ -128,8 +141,9 @@ Violation = namedtuple('Violation', 'rule detail')
 
 RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-networks',
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
-         'image-digest', 'postgres-logging', 'postgres-readiness', 'caddy-edge', 'egress-policy',
-         'staging-receiver', 'deploy-scripts')
+         'image-digest', 'postgres-logging', 'postgres-readiness', 'keycloak-service', 'smtp-overlay', 'caddy-edge',
+         'caddy-auth-site', 'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
+         'render-secrets', 'staging-receiver', 'deploy-scripts')
 
 # The topology the host policy keys on (deploy/compose.prod.yml header).
 NETWORKS = {
@@ -144,7 +158,12 @@ ADDRESSES = {
     'backend': {'edge': '172.30.0.20', 'data': '172.29.0.20', 'egress': '172.28.0.20'},
     'postgres': {'data': '172.29.0.10', 'backup': '172.31.0.10'},
     'rabbitmq': {'data': '172.29.0.11'},
+    'keycloak': {'edge': '172.30.0.30', 'data': '172.29.0.12'},
 }
+# Keycloak's SMTP egress, added only by the overlay compose.smtp.yml (KEYCLOAK_SMTP_ENABLED=true).
+# 172.31.0.0/24 is hr-backup, so kc-egress takes 172.32.0.0/24.
+SMTP_NETWORKS = dict(NETWORKS, **{'kc-egress': {'internal': False, 'subnet': '172.32.0.0/24', 'bridge': 'hr-kc-egress'}})
+SMTP_ADDRESSES = dict(ADDRESSES, keycloak=dict(ADDRESSES['keycloak'], **{'kc-egress': '172.32.0.30'}))
 CADDY_PORTS = {(80, 'tcp'), (443, 'tcp'), (443, 'udp')}
 IPV4_ANY = '0.0.0.0'
 EDGE_PORTS = frozenset({'80', '443'})
@@ -152,10 +171,19 @@ KEYRING_SECRET = 'hookrelay.signing.decryption-keys'
 BACKEND_SECRETS = ('hookrelay.signing.encryption-key', KEYRING_SECRET, 'spring.datasource.password',
                    'spring.rabbitmq.password')
 RENDER_SECRETS = DEPLOY / 'bin' / 'render-secrets.sh'
+RENDER_REALM = DEPLOY / 'keycloak' / 'bin' / 'render-realm.py'
+CONFIGURE_REALM = DEPLOY / 'keycloak' / 'bin' / 'configure-realm.sh'
+ENSURE_KEYCLOAK_DATABASE = DEPLOY / 'postgres' / 'bin' / 'ensure-keycloak-database.sh'
 FORBIDDEN_ENVIRONMENT = frozenset({
     'SIGNING_ENCRYPTION_KEY', 'SPRING_DATASOURCE_PASSWORD', 'SPRING_RABBITMQ_PASSWORD',
     'POSTGRES_PASSWORD', 'RABBITMQ_DEFAULT_PASS', 'RABBITMQ_DEFAULT_PASS_FILE',
-    'HOOKRELAY_DEV_API_KEY', 'SPRING_APPLICATION_JSON'})
+    'HOOKRELAY_DEV_API_KEY', 'SPRING_APPLICATION_JSON',
+    # Keycloak (step A.1): its database password is a line of the keycloak.conf file secret, and the
+    # bootstrap administrator is created interactively (docs/runbooks/keycloak-operations.md).
+    'KC_DB_PASSWORD', 'KC_BOOTSTRAP_ADMIN_PASSWORD', 'KC_BOOTSTRAP_ADMIN_USERNAME', 'KEYCLOAK_ADMIN',
+    'KEYCLOAK_ADMIN_PASSWORD'})
+# KC_SPI_*PASSWORD* (an SPI option carrying a password) is refused by SECRET_NAME below as well.
+FORBIDDEN_ENVIRONMENT_PATTERN = re.compile(r'^(KC_SPI_.*PASSWORD|KC_BOOTSTRAP_ADMIN_)')
 SECRET_NAME = re.compile(r'(PASS|SECRET|TOKEN|CREDENTIAL|(^|_)KEY($|_))')
 # Variables whose name matches SECRET_NAME but whose value is not secret.
 NOT_SECRET = frozenset({'SIGNING_KEY_VERSION'})
@@ -168,6 +196,17 @@ OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED')
 # One-shot jobs of a master-key rotation (remediation step R8.4); false unless the runbook says so.
 ROTATION_SWITCHES = ('SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP')
 MIN_STOP_GRACE_SECONDS = 30
+# Secret -> (the only service that mounts it, its target): Keycloak's password reaches PostgreSQL as
+# a file of its own and Keycloak only inside keycloak.conf (step A.1, G.4).
+SECRET_CONSUMERS = {'keycloak.conf': ('keycloak', '/run/secrets/keycloak.conf'),
+                    'keycloak-db-password': ('postgres', '/run/secrets/keycloak-db-password')}
+KEYCLOAK_COMMAND = ['--config-file=/run/secrets/keycloak.conf', 'start', '--optimized', '--import-realm']
+KEYCLOAK_TMPFS = ('/tmp', '/opt/keycloak/data/tmp', '/opt/keycloak/data/transaction-logs')
+KEYCLOAK_ENVIRONMENT = {'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak', 'KC_DB_USERNAME': 'keycloak',
+                        'KC_HOSTNAME_ADMIN': 'http://localhost:8081', 'KC_HOSTNAME_STRICT': 'true',
+                        'KC_HOSTNAME_BACKCHANNEL_DYNAMIC': 'true', 'KC_HTTP_ENABLED': 'true',
+                        'KC_HTTP_PORT': '8080', 'KC_PROXY_HEADERS': 'xforwarded', 'KC_LOG_CONSOLE_OUTPUT': 'json'}
+KEYCLOAK_IMPORT = '/opt/keycloak/data/import'
 PINNED_IMAGE = re.compile(r'^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
 APPLICATION_BODY_CAP = 270_336
 BOGONS_V4 = ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
@@ -233,10 +272,12 @@ def check_ports(config):
     return found
 
 
-def check_networks(config):
+def check_networks(config, expected_networks=None, addresses=None):
+    expected_networks = NETWORKS if expected_networks is None else expected_networks
+    addresses = ADDRESSES if addresses is None else addresses
     found = []
     networks = config.get('networks') or {}
-    for name, expected in NETWORKS.items():
+    for name, expected in expected_networks.items():
         network = networks.get(name)
         if network is None:
             found.append(Violation('internal-networks', f'network {name} is missing'))
@@ -253,9 +294,9 @@ def check_networks(config):
         bridge = (network.get('driver_opts') or {}).get('com.docker.network.bridge.name')
         if bridge != expected['bridge'] or network.get('driver', 'bridge') != 'bridge':
             found.append(Violation('internal-networks', f'network {name} bridge {bridge!r}, expected {expected["bridge"]}'))
-    for name in sorted(set(networks) - set(NETWORKS)):
+    for name in sorted(set(networks) - set(expected_networks)):
         found.append(Violation('internal-networks', f'unexpected network {name}'))
-    for service, attachments in ADDRESSES.items():
+    for service, attachments in addresses.items():
         joined = (config.get('services', {}).get(service) or {}).get('networks') or {}
         if set(joined) != set(attachments):
             found.append(Violation('service-networks', f'{service} joins {sorted(joined)}, expected {sorted(attachments)}'))
@@ -277,7 +318,8 @@ def secret_variables(variables):
     for variable in variables:
         upper = variable.upper()
         secret_like = SECRET_NAME.search(upper) and not upper.endswith('_FILE') and upper not in NOT_SECRET
-        if upper in FORBIDDEN_ENVIRONMENT or secret_like or RELAXED_SIGNING.match(relaxed_name(variable)):
+        if (upper in FORBIDDEN_ENVIRONMENT or FORBIDDEN_ENVIRONMENT_PATTERN.match(upper) or secret_like
+                or RELAXED_SIGNING.match(relaxed_name(variable))):
             refused.append(variable)
     return refused
 
@@ -302,6 +344,15 @@ def check_secrets(config):
     for name, secret in (config.get('secrets') or {}).items():
         if not secret.get('file'):
             found.append(Violation('secret-files', f'secret {name} is not file-based'))
+    for secret, (consumer, target) in SECRET_CONSUMERS.items():
+        users = sorted(name for name, service in config.get('services', {}).items()
+                       if any(item.get('source') == secret for item in service.get('secrets') or []))
+        if users != [consumer]:
+            found.append(Violation('secret-files', f'secret {secret} is mounted into {users or "no service"}, '
+                                                   f'expected {consumer} only'))
+        service = config.get('services', {}).get(consumer) or {}
+        if not any(item.get('source') == secret and item.get('target') == target for item in service.get('secrets') or []):
+            found.append(Violation('secret-files', f'{consumer} does not mount {secret} at {target}'))
     return found
 
 
@@ -465,11 +516,78 @@ def check_readiness(config):
     return found
 
 
-def check_config(config):
+def check_keycloak(config):
+    """The keycloak service of step A.1 (G.1): optimized start with the file secret, the three
+    tmpfs mounts of a read-only root, the hostname and proxy settings, the read-only realm import, the
+    management-port health check, PostgreSQL as its only dependency, and nothing depending on it."""
+    services = config.get('services', {})
+    keycloak = services.get('keycloak')
+    if keycloak is None:
+        return [Violation('keycloak-service', 'no keycloak service')]
+    found = []
+
+    def problem(detail):
+        found.append(Violation('keycloak-service', detail))
+
+    if list(keycloak.get('command') or []) != KEYCLOAK_COMMAND:
+        problem(f'keycloak command is {keycloak.get("command")}, expected {KEYCLOAK_COMMAND}')
+    if keycloak.get('read_only') is not True:
+        problem('keycloak root filesystem is writable')
+    if keycloak.get('ports'):
+        problem(f'keycloak publishes {keycloak.get("ports")}')
+    mounted = {str(entry).split(':', 1)[0] for entry in keycloak.get('tmpfs') or []}
+    for path in KEYCLOAK_TMPFS:
+        if path not in mounted:
+            problem(f'keycloak has no tmpfs at {path}')
+    environment = environment_of(keycloak)
+    for variable, value in KEYCLOAK_ENVIRONMENT.items():
+        if environment.get(variable) != value:
+            problem(f'keycloak {variable} is {environment.get(variable)!r}, expected {value!r}')
+    hostname = environment.get('KC_HOSTNAME') or ''
+    if not re.fullmatch(r'https://[a-z0-9.-]+', hostname):
+        problem(f'keycloak KC_HOSTNAME is {hostname!r}, expected https://<sign-in host>')
+    try:
+        pool = int(environment.get('KC_DB_POOL_MAX_SIZE', '100'))
+    except ValueError:
+        pool = 100
+    if pool > 20:
+        problem(f'keycloak KC_DB_POOL_MAX_SIZE is {pool}, above the role\'s CONNECTION LIMIT 20')
+    if 'password' in (environment.get('KC_DB_URL') or '').lower():
+        problem('keycloak KC_DB_URL carries a password')
+    imports = [volume for volume in keycloak.get('volumes') or [] if volume.get('target') == KEYCLOAK_IMPORT]
+    if len(imports) != 1 or not imports[0].get('read_only'):
+        problem(f'keycloak does not mount the realm import read-only at {KEYCLOAK_IMPORT}')
+    probe = ' '.join(((keycloak.get('healthcheck') or {}).get('test')) or [])
+    if '/dev/tcp/127.0.0.1/9000' not in probe or '/health/ready' not in probe:
+        problem('keycloak has no health check of /health/ready on 127.0.0.1:9000')
+    if set(keycloak.get('depends_on') or {}) != {'postgres'}:
+        problem(f'keycloak depends on {sorted(keycloak.get("depends_on") or {})}, expected postgres only')
+    for name, service in services.items():
+        if 'keycloak' in (service.get('depends_on') or {}):
+            problem(f'{name} depends on keycloak: the machine API must start and serve while Keycloak is down')
+    return found
+
+
+def check_config(config, networks=None, addresses=None):
     """Every compose-level rule; returns the list of violations (empty = compliant)."""
-    return (check_ports(config) + check_networks(config) + check_secrets(config) + check_backend(config)
-            + check_containers(config) + check_images(config) + check_postgres(config)
-            + check_readiness(config))
+    return (check_ports(config) + check_networks(config, networks, addresses) + check_secrets(config)
+            + check_backend(config) + check_containers(config) + check_images(config) + check_postgres(config)
+            + check_readiness(config) + check_keycloak(config) + check_caddy_mounts(config))
+
+
+def check_smtp_overlay(config):
+    """compose.prod.yml with compose.smtp.yml: every compose rule with network kc-egress, which only
+    keycloak joins (at 172.32.0.30, its gateway network)."""
+    found = [Violation('smtp-overlay', violation.detail)
+             for violation in check_config(config, SMTP_NETWORKS, SMTP_ADDRESSES)]
+    joined = sorted(name for name, service in config.get('services', {}).items()
+                    if 'kc-egress' in (service.get('networks') or {}))
+    if joined != ['keycloak']:
+        found.append(Violation('smtp-overlay', f'kc-egress is joined by {joined}, expected keycloak only'))
+    attachment = ((config.get('services', {}).get('keycloak') or {}).get('networks') or {}).get('kc-egress') or {}
+    if attachment.get('gw_priority') != 1:
+        found.append(Violation('smtp-overlay', 'kc-egress is not keycloak\'s gateway network (gw_priority 1)'))
+    return found
 
 
 # ==================== CADDYFILE ====================
@@ -479,12 +597,109 @@ def strip_comments(text):
 
 
 def resolve_imports(text, read):
-    """Inlines `import <path>` lines; read(path) returns the imported file's text."""
+    """Inlines `import <path>` lines of files; read(path) returns the imported file's text. Snippet
+    imports (`import <name>`) are left as they are (parse_caddyfile resolves them)."""
     lines = []
     for line in strip_comments(text).splitlines():
-        match = re.match(r'^\s*import\s+(\S+)\s*$', line)
+        match = re.match(r'^\s*import\s+(/\S+)\s*$', line)
         lines.extend(resolve_imports(read(match.group(1)), read).splitlines() if match else [line])
     return '\n'.join(lines)
+
+
+def opens_block(line):
+    """A Caddyfile block opens with a brace that ends its line ({$VAR} placeholders are not blocks)."""
+    stripped = line.strip()
+    return stripped == '{' or (stripped.endswith('{') and stripped[-2:-1].isspace())
+
+
+def caddy_items(lines):
+    """The items of one block level: (head, body lines) for a block, (head, None) for a single line."""
+    items, index = [], 0
+    while index < len(lines):
+        head = lines[index].strip()
+        index += 1
+        if not head:
+            continue
+        if not opens_block(head):
+            items.append((head, None))
+            continue
+        depth, body = 1, []
+        while index < len(lines):
+            line = lines[index]
+            index += 1
+            stripped = line.strip()
+            if stripped == '}':
+                depth -= 1
+                if depth == 0:
+                    break
+            elif opens_block(stripped):
+                depth += 1
+            body.append(line)
+        items.append((head[:-1].strip(), body))
+    return items
+
+
+CaddyConfig = namedtuple('CaddyConfig', 'global_block snippets sites problems')
+SNIPPET_HEAD = re.compile(r'\(([A-Za-z0-9_.-]+)\)')
+
+
+def refuse_import(path):
+    raise ValueError(f'import of {path} without a file reader')
+
+
+def expand(lines, snippets, read, problems, where, depth=0):
+    """Lines of a block with every `import <file>` and `import <snippet>` inlined. A snippet
+    definition inside a block is a problem: Caddy accepts snippets at the top level only."""
+    if depth > 8:
+        problems.append(f'{where}: imports nest more than 8 levels')
+        return []
+    out = []
+    for line in strip_comments('\n'.join(lines)).splitlines():
+        stripped = line.strip()
+        match = re.fullmatch(r'import\s+(\S+)', stripped)
+        if opens_block(stripped) and SNIPPET_HEAD.fullmatch(stripped[:-1].strip()):
+            problems.append(f'{where}: snippet {stripped[:-1].strip()} is defined inside a block; '
+                            'snippets are valid only at the top level')
+            out.append(line)
+        elif match and match.group(1).startswith('/'):
+            out.extend(expand(read(match.group(1)).splitlines(), snippets, read, problems, match.group(1), depth + 1))
+        elif match:
+            name = match.group(1)
+            if name in snippets:
+                out.extend(expand(snippets[name], snippets, read, problems, name, depth + 1))
+            else:
+                problems.append(f'{where}: import {name} names no snippet defined at the top level')
+        else:
+            out.append(line)
+    return out
+
+
+def parse_caddyfile(text, read=None):
+    """The effective configuration of a Caddyfile: the global options block, the snippets defined at
+    the top level (also by top-level file imports), and every site's lines with all imports inlined."""
+    read = read or refuse_import
+    global_block, snippets, sites, problems = [], {}, {}, []
+
+    def top(content, source, first):
+        for head, body in caddy_items(strip_comments(content).splitlines()):
+            match = re.fullmatch(r'import\s+(\S+)', head)
+            if body is None and match and match.group(1).startswith('/'):
+                top(read(match.group(1)), match.group(1), False)
+            elif body is None:
+                problems.append(f'{source}: top-level line {head!r} is neither a file import nor a block')
+            elif head == '':
+                if not first:
+                    problems.append(f'{source}: the global options block is not the first block')
+                global_block.extend(body)
+            elif SNIPPET_HEAD.fullmatch(head):
+                snippets[head[1:-1]] = body
+            else:
+                sites[head] = body
+            first = False
+
+    top(text, 'Caddyfile', True)
+    expanded = {address: expand(body, snippets, read, problems, address) for address, body in sites.items()}
+    return CaddyConfig(global_block, snippets, expanded, problems)
 
 
 def size_bytes(text):
@@ -536,10 +751,25 @@ def caddy_redacts_secrets(block):
                     for header in ('X-Api-Key', 'Authorization', 'Proxy-Authorization', 'Cookie')))
 
 
-def check_caddyfile(text):
-    """Edge rules of an effective (imports resolved) production Caddyfile."""
+def check_global_options(text):
     found = []
-    body = strip_comments(text)
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('caddy-edge', detail))
+
+    for setting in ('read_body', 'read_header', 'idle'):
+        require(re.search(rf'timeouts\s*\{{[^}}]*\b{setting}\s+\S+', text), f'servers timeouts lack {setting}')
+    require(re.search(r'max_header_size\s+\S+', text), 'servers max_header_size is not set')
+    require(re.search(r'^\s*admin\s+off\s*$', text, re.MULTILINE), 'the admin API is not off')
+    require(any(caddy_redacts_secrets(block) for block in log_filter_blocks(text)),
+            'the global log options do not redact X-Api-Key and credentials (default error log)')
+    return found
+
+
+def check_api_site(body):
+    """Edge rules of the API site (remediation step R8.3), on its lines with imports inlined."""
+    found = []
 
     def require(condition, detail):
         if not condition:
@@ -559,21 +789,77 @@ def check_caddyfile(text):
     size = size_bytes(cap.group(1)) if cap else None
     require(size is not None and APPLICATION_BODY_CAP <= size <= 1024 ** 2,
             f'request_body max_size must lie between the application cap ({APPLICATION_BODY_CAP} bytes) and 1MB')
-    for setting in ('read_body', 'read_header', 'idle'):
-        require(re.search(rf'timeouts\s*\{{[^}}]*\b{setting}\s+\S+', body), f'servers timeouts lack {setting}')
-    require(re.search(r'max_header_size\s+\S+', body), 'servers max_header_size is not set')
-    require(re.search(r'^\s*admin\s+off\s*$', body, re.MULTILINE), 'the admin API is not off')
     upstreams = re.findall(r'reverse_proxy\s+([^\s{]+)', body)
     require(upstreams == ['backend:8080'], f'reverse_proxy upstreams {upstreams}, expected only backend:8080')
     for header in ('X-Forwarded-Prefix', 'Forwarded'):
         require(re.search(rf'header_up\s+-{header}\s*$', body, re.MULTILINE),
                 f'client {header} is not removed before proxying')
-    global_block = global_options_block(body)
-    require(any(caddy_redacts_secrets(block) for block in log_filter_blocks(global_block)),
-            'the global log options do not redact X-Api-Key and credentials (default error log)')
-    site_body = body[body.find(global_block) + len(global_block):] if global_block else body
-    require(any(caddy_redacts_secrets(block) for block in log_filter_blocks(site_body)),
+    require(any(caddy_redacts_secrets(block) for block in log_filter_blocks(body)),
             'the site log does not redact X-Api-Key and credentials')
+    return found
+
+
+def check_auth_site(lines):
+    """The sign-in site of step A.1 (G.2): the shared edge headers and log, only /realms/hookrelay/*
+    and /resources/* proxied to Keycloak's HTTP listener, and a final 404 for everything else."""
+    found = []
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('caddy-auth-site', detail))
+
+    body = '\n'.join(lines)
+    hsts = re.search(r'Strict-Transport-Security\s+"max-age=(\d+);\s*includeSubDomains"', body)
+    require(hsts and int(hsts.group(1)) >= 31_536_000,
+            'no Strict-Transport-Security with max-age >= 31536000 and includeSubDomains')
+    require(re.search(r'X-Content-Type-Options\s+"?nosniff', body), 'no X-Content-Type-Options nosniff')
+    require(re.search(r'Referrer-Policy\s+"?no-referrer"?\s*$', body, re.MULTILINE), 'no Referrer-Policy no-referrer')
+    for banner in ('Server', 'Via'):
+        require(re.search(rf'^\s*-{banner}\s*$', body, re.MULTILINE), f'the {banner} header is not removed')
+    require(any(caddy_redacts_secrets(block) and re.search(r'resp_headers>Set-Cookie\s+delete\b', block)
+                for block in log_filter_blocks(body)),
+            'the access log does not delete credential headers and Keycloak\'s Set-Cookie values')
+    cap = re.search(r'request_body\s*\{[^}]*max_size\s+(\S+)', body)
+    size = size_bytes(cap.group(1)) if cap else None
+    require(size is not None and size <= 1024 ** 2, 'request_body max_size is missing or above 1MB')
+    upstreams = re.findall(r'reverse_proxy\s+([^\s{]+)', body)
+    require(upstreams == ['172.30.0.30:8080'],
+            f'reverse_proxy upstreams {upstreams}, expected only Keycloak\'s HTTP listener 172.30.0.30:8080')
+    items = caddy_items(lines)
+    require(not [head for head, _ in items if head.split()[0] in ('reverse_proxy', 'route', 'handle_path', 'rewrite', 'uri')],
+            'a reverse_proxy, route or rewrite outside the two handle blocks')
+    matchers = {name: sorted(paths.split()) for name, paths in re.findall(r'^\s*@(\w+)\s+path\s+([^\n{]+?)\s*$', body, re.MULTILINE)}
+    handles = [(head.split()[1:], inner) for head, inner in items if inner is not None and head.split()[0] == 'handle']
+    matched = [(arguments[0][1:], inner) for arguments, inner in handles if len(arguments) == 1 and arguments[0].startswith('@')]
+    catch_all = [inner for arguments, inner in handles if not arguments]
+    require(len(matched) == 1 and matchers.get(matched[0][0]) == ['/realms/hookrelay/*', '/resources/*']
+            and re.findall(r'reverse_proxy\s+([^\s{]+)', '\n'.join(matched[0][1])) == ['172.30.0.30:8080'],
+            'Keycloak is not proxied in exactly one handle of path /realms/hookrelay/* /resources/*')
+    require(len(handles) == 2 and len(catch_all) == 1
+            and [line.strip() for line in catch_all[0] if line.strip()] == ['respond 404'],
+            'no final "handle { respond 404 }": /admin/*, /realms/master/*, /metrics and /health would reach Keycloak')
+    proxied = '\n'.join(matched[0][1]) if matched else ''
+    for header in ('X-Forwarded-Prefix', 'X-Forwarded-Port', 'Forwarded'):
+        require(re.search(rf'header_up\s+-{header}\s*$', proxied, re.MULTILINE),
+                f'client {header} is not removed before proxying to Keycloak')
+    return found
+
+
+def check_caddyfile(text, read=None):
+    """Edge rules of a production Caddyfile; read(path) returns an imported file's text."""
+    config = parse_caddyfile(text, read)
+    found = [Violation('caddy-structure', problem) for problem in config.problems]
+    found += check_global_options('\n'.join(config.global_block))
+    if API_SITE in config.sites:
+        found += check_api_site('\n'.join(config.sites[API_SITE]))
+    else:
+        found.append(Violation('caddy-edge', f'no site {API_SITE}'))
+    if AUTH_SITE in config.sites:
+        found += check_auth_site(config.sites[AUTH_SITE])
+    else:
+        found.append(Violation('caddy-auth-site', f'no site {AUTH_SITE}'))
+    for address in sorted(set(config.sites) - {API_SITE, AUTH_SITE}):
+        found.append(Violation('caddy-edge', f'unexpected site {address}'))
     return found
 
 
@@ -587,6 +873,76 @@ def check_smoke_caddyfile(prod_text, smoke_text):
         found.append(Violation('caddy-edge', 'Caddyfile.smoke global log does not redact X-Api-Key and credentials'))
     if re.search(r'^\s*tls\s+internal', strip_comments(prod_text), re.MULTILINE):
         found.append(Violation('caddy-edge', 'the production Caddyfile uses tls internal'))
+    return found
+
+
+def check_caddy_structure(caddyfiles, files):
+    """The snippet structure of Section 5.3: caddyfiles maps Caddyfile and Caddyfile.smoke to their
+    text, files maps the imported files (relative to /etc/caddy) to theirs. Each Caddyfile imports
+    the snippets file once at the top level and each site file inside its site; the snippets file
+    defines exactly the three edge snippets (edge-headers without Referrer-Policy); both site files
+    import edge-headers and edge-log, and every reverse_proxy imports edge-proxy-headers."""
+    found = []
+
+    def problem(detail):
+        found.append(Violation('caddy-structure', detail))
+
+    for name, text in caddyfiles.items():
+        items = caddy_items(strip_comments(text).splitlines())
+        top = [head for head, body in items if body is None]
+        if top.count(f'import /etc/caddy/{SNIPPETS_FILE}') != 1:
+            problem(f'{name} does not import /etc/caddy/{SNIPPETS_FILE} exactly once at the top level')
+        sites = {head: body for head, body in items if body is not None and head}
+        for site, file in ((API_SITE, SITE_SNIPPET), (AUTH_SITE, AUTH_SITE_FILE)):
+            lines = [line.strip() for line in sites.get(site) or []]
+            if f'import /etc/caddy/{file}' not in lines:
+                problem(f'{name} site {site} does not import /etc/caddy/{file}')
+        for site, body in sites.items():
+            if any(SNIPPETS_FILE in line for line in body):
+                problem(f'{name} imports the snippets file inside site {site}; snippets are valid only at the top level')
+    snippets_text = files.get(SNIPPETS_FILE, '')
+    items = caddy_items(strip_comments(snippets_text).splitlines())
+    defined = {head[1:-1]: body for head, body in items if body is not None and SNIPPET_HEAD.fullmatch(head)}
+    if sorted(defined) != sorted(EDGE_SNIPPETS) or len(items) != len(EDGE_SNIPPETS):
+        problem(f'{SNIPPETS_FILE} defines {sorted(defined)} and {len(items) - len(defined)} other item(s), '
+                f'expected exactly {list(EDGE_SNIPPETS)}')
+    if any('Referrer-Policy' in line for line in defined.get('edge-headers') or []):
+        problem('edge-headers sets Referrer-Policy; it is per site (no-referrer for API and sign-in, same-origin for the dashboard)')
+    proxy_headers = ' '.join(defined.get('edge-proxy-headers') or [])
+    for header in ('X-Forwarded-Prefix', 'X-Forwarded-Port', 'X-Forwarded-Ssl', 'X-Real-IP', 'Forwarded'):
+        if not re.search(rf'header_up\s+-{header}(\s|$)', proxy_headers):
+            problem(f'edge-proxy-headers does not remove {header}')
+    if not any(caddy_redacts_secrets(block) for block in log_filter_blocks('\n'.join(defined.get('edge-log') or []))):
+        problem('edge-log does not redact X-Api-Key and credentials')
+    for file in (SITE_SNIPPET, AUTH_SITE_FILE):
+        lines = strip_comments(files.get(file, '')).splitlines()
+        stripped = [line.strip() for line in lines]
+        for snippet in ('edge-headers', 'edge-log'):
+            if f'import {snippet}' not in [head for head, body in caddy_items(lines) if body is None]:
+                problem(f'{file} does not import {snippet} at its top level')
+        for head, body in caddy_items(lines):
+            if head.startswith('handle'):
+                body_items = caddy_items(body)
+            else:
+                body_items = [(head, body)]
+            for inner_head, inner in body_items:
+                if inner_head.startswith('reverse_proxy') and 'import edge-proxy-headers' not in [l.strip() for l in inner or []]:
+                    problem(f'{file}: {inner_head} does not import edge-proxy-headers')
+        if any(opens_block(line) and SNIPPET_HEAD.fullmatch(line[:-1].strip()) for line in stripped if line):
+            problem(f'{file} defines a snippet; snippets live in {SNIPPETS_FILE}')
+    return found
+
+
+def check_caddy_mounts(config):
+    """Every file the Caddyfiles import is bind-mounted read-only into caddy at /etc/caddy/<file>."""
+    caddy = config.get('services', {}).get('caddy') or {}
+    mounts = {volume.get('target'): volume for volume in caddy.get('volumes') or []}
+    found = []
+    for file in CADDY_FILES:
+        volume = mounts.get(f'/etc/caddy/{file}')
+        source = str((volume or {}).get('source', ''))
+        if volume is None or not volume.get('read_only') or not source.endswith(f'caddy/{file}'):
+            found.append(Violation('caddy-structure', f'caddy does not mount deploy/caddy/{file} read-only at /etc/caddy/{file}'))
     return found
 
 
@@ -653,12 +1009,59 @@ def check_egress_policy(text):
             and (backup_targets.strip().splitlines()[-1].strip().endswith('drop') if backup_targets.strip() else False),
             'backup_targets_only must admit only @backup_endpoints_v4 on TCP 443 and end with a drop')
     found.extend(check_edge_admission(text))
+    found.extend(check_keycloak_policy(text))
     return found
 
 
 def chain_rules(text, name):
     """The rules of a chain, one per line, with whitespace normalised."""
     return [' '.join(line.split()) for line in nft_chain(text, name).splitlines() if line.strip()]
+
+
+KEYCLOAK_EDGE_RULE = 'ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30 tcp dport 8080 accept'
+KEYCLOAK_DATA_RULE = 'ip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept'
+
+
+def check_keycloak_policy(text):
+    """Step A.1 (G.3): on edge only Caddy, the backend and the frontend reach Keycloak, on 8080 only
+    (never the management port 9000); on data Keycloak reaches PostgreSQL only; kc-egress lets Keycloak
+    reach SMTP ports 465 and 587 on public addresses only."""
+    found = []
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('egress-policy', detail))
+
+    edge = chain_rules(text, 'from_edge')
+    require(edge and re.match(r'^meta nfproto ipv6\b.*\bdrop$', edge[0]), 'IPv6 from the edge bridge is not dropped first')
+    require('ip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport { 8080, 9090 } accept' in edge,
+            'from_edge does not allow Caddy to the backend on 8080 and 9090')
+    require(KEYCLOAK_EDGE_RULE in edge, f'from_edge lacks "{KEYCLOAK_EDGE_RULE}"')
+    accepted = [rule for rule in edge if rule.endswith('accept') and not rule.startswith('ct state')]
+    to_keycloak = [rule for rule in accepted if '172.30.0.30' in rule]
+    require(to_keycloak == [KEYCLOAK_EDGE_RULE], f'from_edge accepts other flows to Keycloak: {to_keycloak}')
+    require(not [rule for rule in accepted if re.search(r'\b9000\b', rule)],
+            'from_edge accepts Keycloak\'s management port 9000 (health, metrics): only its own health check may use it')
+    require(edge and edge[-1].endswith('drop'), 'the edge chain does not end with a drop')
+    data = chain_rules(text, 'from_data')
+    require(KEYCLOAK_DATA_RULE in data, f'from_data lacks "{KEYCLOAK_DATA_RULE}"')
+    require([rule for rule in data if '172.29.0.12' in rule] == [KEYCLOAK_DATA_RULE],
+            'from_data accepts other flows from Keycloak than PostgreSQL 5432')
+    forward = chain_rules(text, 'forward')
+    require('iifname "hr-kc-egress" jump from_kc_egress' in forward, 'hr-kc-egress is not filtered')
+    require(any(re.match(r'^oifname "hr-kc-egress" ct state new\b.*\bdrop$', rule) for rule in forward),
+            'new inbound connections into hr-kc-egress are not dropped')
+    smtp = chain_rules(text, 'from_kc_egress')
+    require(smtp and re.match(r'^meta nfproto ipv6\b.*\bdrop$', smtp[0]), 'IPv6 from the kc-egress bridge is not dropped first')
+    require(any(re.match(r'^ip saddr != 172\.32\.0\.30\b.*\bdrop$', rule) for rule in smtp),
+            'from_kc_egress does not restrict the source to Keycloak 172.32.0.30')
+    for name in ('bogons_v4', 'platform_v4'):
+        require(any(re.match(rf'^ip daddr @{name}\b.*\bdrop$', rule) for rule in smtp),
+                f'from_kc_egress does not drop @{name}')
+    ports = [match.group(1) for rule in smtp for match in [re.match(r'^tcp dport (.+) accept$', rule)] if match]
+    require(ports == ['{ 465, 587 }'], f'from_kc_egress accepts TCP ports {ports}, expected only {{ 465, 587 }}')
+    require(smtp and smtp[-1].endswith('drop'), 'the kc-egress chain does not end with a drop')
+    return found
 
 
 def check_edge_admission(text):
@@ -692,6 +1095,94 @@ def check_edge_admission(text):
 
 def check_all(config, caddyfile, egress_policy):
     return check_config(config) + check_caddyfile(caddyfile) + check_egress_policy(egress_policy)
+
+
+# ==================== KEYCLOAK DATABASE AND SECRETS ====================
+
+LOGGING_GUARD = ("SET log_statement = 'none';", "SET log_min_error_statement = 'panic';",
+                 "SET log_min_duration_statement = -1;")
+
+
+def heredoc_sql(text):
+    """The SQL of a quoted heredoc (<<'SQL' ... SQL), in which the shell expands nothing."""
+    match = re.search(r"<<'SQL'\n(.*?)\nSQL\n", text, re.DOTALL)
+    return match.group(1) if match else None
+
+
+def check_keycloak_sql(scripts):
+    """The two scripts that create role keycloak (step A.1, E): scripts maps a name to its text.
+    Each pipes a quoted heredoc to psql with --no-psqlrc, ON_ERROR_STOP and the password file as a
+    psql variable; the three SET log_* lines of the logging guard come before the \\set that reads
+    the password, \\unset follows the ALTER ROLE that uses it, no password literal appears, and both
+    scripts pipe the same SQL."""
+    found, bodies = [], {}
+
+    def problem(detail):
+        found.append(Violation('keycloak-database', detail))
+
+    for name, text in scripts.items():
+        sql = heredoc_sql(text)
+        if sql is None:
+            problem(f'{name} pipes no quoted heredoc (<<\'SQL\') to psql')
+            continue
+        bodies[name] = sql
+        lines = [line.strip() for line in sql.splitlines()]
+        setter = next((index for index, line in enumerate(lines) if line.startswith('\\set keycloak_password')), -1)
+        alter = next((index for index, line in enumerate(lines)
+                      if line.startswith('ALTER ROLE keycloak WITH PASSWORD :\'keycloak_password\'')), -1)
+        unset = lines.index('\\unset keycloak_password') if '\\unset keycloak_password' in lines else -1
+        guard = [lines.index(line) if line in lines else -1 for line in LOGGING_GUARD]
+        if setter < 0 or -1 in guard or max(guard) > setter:
+            problem(f'{name}: the logging guard ({"; ".join(LOGGING_GUARD)}) does not precede \\set keycloak_password')
+        if setter >= 0 and lines[setter] != "\\set keycloak_password `cat :'password_file'`":
+            problem(f'{name}: the password is not read from the password file by psql')
+        if alter < 0 or unset < alter:
+            problem(f'{name}: \\unset keycloak_password does not follow ALTER ROLE keycloak WITH PASSWORD')
+        if re.search(r"PASSWORD\s+'", sql):
+            problem(f'{name}: a password literal appears in the SQL')
+        for option in ('--no-psqlrc', '--set ON_ERROR_STOP=1', '--set password_file='):
+            if option not in text:
+                problem(f'{name}: psql runs without {option}')
+    if len(set(bodies.values())) > 1:
+        problem(f'{" and ".join(bodies)} pipe different SQL; keep them identical')
+    return found
+
+
+def render_secrets_branch(text, name):
+    """The body of the case branch of render-secrets.sh that validates exactly this store name."""
+    match = re.search(rf'^\s*{re.escape(name)}\)\s*\n(.*?)^\s*;;', text, re.DOTALL | re.MULTILINE)
+    return match.group(1) if match else ''
+
+
+def check_render_secrets(text):
+    """deploy/bin/render-secrets.sh accepts only [A-Za-z0-9] for keycloak-db-password (G.4) and
+    derives keycloak.conf from it."""
+    found = []
+    branch = render_secrets_branch(text, 'keycloak-db-password')
+    if not re.search(r"grep -Eqx '\[A-Za-z0-9\]\{32,\}'", branch):
+        found.append(Violation('render-secrets', 'render-secrets.sh does not restrict keycloak-db-password to '
+                                                 '32 or more of [A-Za-z0-9] in a branch of its own'))
+    if not re.search(r"printf 'db-password='\n\s*cat \"\$store/keycloak-db-password\"", text):
+        found.append(Violation('render-secrets', 'render-secrets.sh does not derive keycloak.conf from keycloak-db-password'))
+    return found
+
+
+def caddy_validate(image, caddy_dir):
+    """`caddy validate` of both Caddyfiles in the pinned Caddy image, with deploy/caddy mounted at
+    /etc/caddy and placeholder host names: proves the snippet structure and every import to Caddy."""
+    found = []
+    for name in ('Caddyfile', 'Caddyfile.smoke'):
+        result = subprocess.run(
+            ['docker', 'run', '--rm', '--read-only', '--user', '10002:10002',
+             '--tmpfs', '/data:rw,uid=10002,gid=10002', '--tmpfs', '/config:rw,uid=10002,gid=10002',
+             '-v', f'{caddy_dir}:/etc/caddy:ro', '-e', 'HOOKRELAY_PUBLIC_HOST=api.example.com',
+             '-e', 'HOOKRELAY_AUTH_HOST=auth.example.com', '-e', 'ACME_EMAIL=operations@example.com', image,
+             'caddy', 'validate', '--adapter', 'caddyfile', '--config', f'/etc/caddy/{name}'],
+            text=True, capture_output=True, check=False, timeout=120)
+        if result.returncode != 0 or 'Valid configuration' not in result.stdout + result.stderr:
+            found.append(Violation('caddy-validate', f'caddy validate of {name} failed: '
+                                                     f'{(result.stderr or result.stdout).strip()[-300:]}'))
+    return found
 
 
 # ==================== STAGING RECEIVER AND SCRIPTS ====================
@@ -781,6 +1272,30 @@ def tcp_listening_at(timestamped_lines):
     return None
 
 
+def compose_port_published(output):
+    """Whether `docker compose port` printed a host binding; Compose 5 prints ':0' (or nothing) for a
+    port without one."""
+    return re.search(r':[1-9][0-9]*\s*$', output.strip()) is not None
+
+
+def response_headers(pairs):
+    """Lower-case header names; a repeated header's values joined with ', ' (so a duplicate shows)."""
+    headers = {}
+    for name, value in pairs:
+        key = name.lower()
+        headers[key] = f'{headers[key]}, {value}' if key in headers else value
+    return headers
+
+
+DISCOVERY_URL_KEYS = ('issuer', 'authorization_endpoint', 'token_endpoint', 'jwks_uri', 'end_session_endpoint',
+                      'userinfo_endpoint')
+
+
+def discovery_unchanged(plain, spoofed):
+    """The URLs of a discovery document fetched with forged forwarded headers equal the plain one's."""
+    return all(plain.get(key) and plain.get(key) == spoofed.get(key) for key in DISCOVERY_URL_KEYS)
+
+
 def find_leaks(texts, values):
     """[(secret label, text label)] for every secret value that occurs in a text."""
     return [(label, where) for label, value in values.items() if value
@@ -854,16 +1369,36 @@ def run_static():
             else:
                 (secrets_dir / name).write_text('placeholder')
         config = resolved_config([COMPOSE_FILE], ENV_EXAMPLE, secrets_dir)
+        smtp_config = resolved_config([COMPOSE_FILE, SMTP_FILE], ENV_EXAMPLE, secrets_dir)
     staging = json.loads(subprocess.run(
         compose_command([STAGING_COMPOSE], STAGING_ENV_EXAMPLE) + ['config', '--format', 'json'],
         check=True, text=True, capture_output=True).stdout)
     scripts = sorted(path.relative_to(ROOT) for path in DEPLOY.rglob('*.sh'))
     prod = CADDYFILE.read_text(encoding='utf-8')
     smoke = SMOKE_CADDYFILE.read_text(encoding='utf-8')
+    imported = set()
+
+    def recording_reader(path):
+        imported.add(path)
+        return caddy_reader(path)
+
+    caddy = (check_caddyfile(prod, recording_reader) + check_caddyfile(smoke, recording_reader)
+             + check_smoke_caddyfile(prod, smoke)
+             + check_caddy_structure({'Caddyfile': prod, 'Caddyfile.smoke': smoke},
+                                     {file: (DEPLOY / 'caddy' / file).read_text(encoding='utf-8')
+                                      for file in CADDY_FILES[1:]}))
+    caddy += [Violation('caddy-structure', f'{path} is imported but not in the mounted file list {CADDY_FILES}')
+              for path in sorted(imported) if path[len('/etc/caddy/'):] not in CADDY_FILES]
+    caddy_image = CADDY_IMAGE_LINE.search(COMPOSE_FILE.read_text(encoding='utf-8'))
+    caddy += (caddy_validate(caddy_image.group(1), DEPLOY / 'caddy') if caddy_image
+              else [Violation('caddy-validate', 'no pinned Caddy image in compose.prod.yml')])
     groups = {
         'compose': check_config(config),
-        'caddy': check_caddyfile(resolve_imports(prod, caddy_reader)) + check_smoke_caddyfile(prod, smoke),
+        'smtp': check_smtp_overlay(smtp_config),
+        'caddy': caddy,
         'egress': check_egress_policy(EGRESS_POLICY.read_text(encoding='utf-8')),
+        'keycloak': (check_keycloak_sql({path.name: path.read_text(encoding='utf-8') for path in KEYCLOAK_DB_SCRIPTS})
+                     + check_render_secrets(RENDER_SECRETS.read_text(encoding='utf-8'))),
         'staging': check_staging_receiver(staging),
         'scripts': check_scripts([ROOT / path for path in scripts], bash_syntax_ok),
     }
@@ -875,7 +1410,8 @@ def run_static():
         print(f'  {violation.rule}: {violation.detail}', flush=True)
     print(f'Static policy: {len(RULES) - len(failing)} of {len(RULES)} rules pass over '
           f'{len(config["services"])} services, {len(config["networks"])} networks and '
-          f'{len(config.get("secrets", {}))} file secrets of {COMPOSE_FILE.relative_to(ROOT)}, the '
+          f'{len(config.get("secrets", {}))} file secrets of {COMPOSE_FILE.relative_to(ROOT)} (and with '
+          f'{SMTP_FILE.relative_to(ROOT)}), both Caddyfiles (caddy validate), the '
           f'{len(staging["services"])} services of {STAGING_COMPOSE.relative_to(ROOT)} and '
           f'{len(scripts)} shell scripts under deploy/.', flush=True)
     return 1 if violations else 0
@@ -895,7 +1431,23 @@ def load_compose_helpers():
 LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live-fresh-start', 'live-published-ports', 'live-tls-401-hsts',
                    'live-edge-hides-management', 'live-liveness-unpublished', 'live-read-only',
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
-                   'live-ingest-through-edge', 'live-broker-policies', 'live-no-secrets-in-logs')
+                   'live-ingest-through-edge', 'live-broker-policies', 'live-auth-discovery',
+                   'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
+                   'live-keycloak-database', 'live-configure-realm', 'live-api-without-keycloak',
+                   'live-no-secrets-in-logs')
+# The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
+API_HOST = 'api.localhost'
+AUTH_HOST = 'auth.localhost'
+DASHBOARD_HOST = 'app.localhost'
+DISCOVERY = '/realms/hookrelay/.well-known/openid-configuration'
+# Everything but the realm's paths answers 404 at the sign-in site (step A.1, G.2 and I), also in
+# the forms a path-normalising upstream would resolve to the master realm or the admin console.
+AUTH_HIDDEN_PATHS = ('/', '/admin/', '/admin/master/console/', '/admin/realms/hookrelay/users',
+                     '/realms/master/.well-known/openid-configuration', '/realms/master/protocol/openid-connect/token',
+                     '/metrics', '/health', '/health/ready', '/realms/hookrelay/../master/.well-known/openid-configuration',
+                     '/realms/hookrelay/%2e%2e/master/.well-known/openid-configuration',
+                     '/resources/../admin/master/console/', '/realms/hookrelay/..%2fmaster/.well-known/openid-configuration')
+SMOKE_ADMIN = 'smoke-admin'
 SMOKE_PROJECT_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 SMOKE_ORGANIZATION_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 # The health check of deploy/compose.prod.yml in v0.1.0: pg_isready over the Unix socket.
@@ -927,6 +1479,10 @@ def generate_secrets(directory):
         # Never used for a real repository: the smoke stack starts PostgreSQL with archiving off.
         'pgbackrest-repo1-azure-key': 'si=smoke&sv=2025-11-05&sr=c&sig=' + secrets.token_hex(16),
         'pgbackrest-repo1-cipher-pass': secrets.token_urlsafe(48),
+        # Keycloak (step A.1): [A-Za-z0-9] only for the database password (G.4), base64url client secrets.
+        'keycloak-db-password': ''.join(secrets.choice(ALPHANUMERIC) for _ in range(40)),
+        'keycloak-dashboard-client-secret': secrets.token_urlsafe(32),
+        'hookrelay.console.keycloak-admin.client-secret': secrets.token_urlsafe(32),
     }
     store = directory.with_name(directory.name + '-store')
     store.mkdir(mode=0o700)
@@ -942,9 +1498,16 @@ def generate_secrets(directory):
     return values
 
 
-def smoke_env_file(path, image, secrets_dir, postgres_image):
+ALPHANUMERIC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+
+
+def smoke_env_file(path, image, secrets_dir, postgres_image, keycloak_image='hookrelay-keycloak:local',
+                   runtime_dir='/nonexistent'):
     overrides = {'HOOKRELAY_IMAGE': image, 'HOOKRELAY_POSTGRES_IMAGE': postgres_image,
-                 'HOOKRELAY_BACKUP_AZURE_ACCOUNT': 'smokebackups', 'HOOKRELAY_ARCHIVE': 'off', 'HOOKRELAY_PUBLIC_HOST': 'localhost',
+                 'HOOKRELAY_BACKUP_AZURE_ACCOUNT': 'smokebackups', 'HOOKRELAY_ARCHIVE': 'off', 'HOOKRELAY_PUBLIC_HOST': API_HOST,
+                 'HOOKRELAY_AUTH_HOST': AUTH_HOST, 'HOOKRELAY_DASHBOARD_HOST': DASHBOARD_HOST,
+                 'KEYCLOAK_IMAGE': keycloak_image, 'HOOKRELAY_RUNTIME_DIR': str(runtime_dir),
+                 'KEYCLOAK_SMTP_ENABLED': 'false',
                  'ACME_EMAIL': 'smoke@example.invalid', 'HOOKRELAY_SECRETS_DIR': str(secrets_dir),
                  'FANOUT_ENABLED': 'true', 'FANOUT_ROLLOUT_REVIEWED': 'true',
                  'FANOUT_ACCEPT_EVENTS_FROM': '2000-01-01T00:00:00Z',
@@ -982,30 +1545,40 @@ class Live:
     def exec(self, service, *arguments, check=False, input=None, timeout=None):
         return self.compose('exec', '-T', service, *arguments, check=check, input=input, timeout=timeout)
 
-    def psql(self, sql, user='postgres', timeout=None):
-        result = self.exec('postgres', 'psql', '-U', user, '-d', 'hookrelay', '-At', '-v',
+    def psql(self, sql, user='postgres', timeout=None, database='hookrelay'):
+        result = self.exec('postgres', 'psql', '-U', user, '-d', database, '-At', '-v',
                            'ON_ERROR_STOP=1', input=sql, timeout=timeout)
         if result.returncode != 0:
             raise RuntimeError(f'psql failed: {result.stderr.strip()[:300]}')
         return result.stdout.strip()
 
-    def https(self, method, path, headers=None, body=None, timeout=10):
-        """A TLS request through Caddy that verifies its certificate for localhost against the
-        internal CA's root; returns (status, headers, body)."""
+    def https(self, method, path, headers=None, body=None, timeout=10, host=API_HOST, form=None):
+        """A TLS request through Caddy that verifies its certificate for host against the internal
+        CA's root; returns (status, headers, body). A repeated response header is joined with ', '."""
         context = ssl.create_default_context(cafile=str(self.cafile))
         raw = socket.create_connection(('127.0.0.1', self.port), timeout=timeout)
-        connection = http.client.HTTPSConnection('localhost', self.port, context=context, timeout=timeout)
-        connection.sock = context.wrap_socket(raw, server_hostname='localhost')
+        connection = http.client.HTTPSConnection(host, self.port, context=context, timeout=timeout)
+        connection.sock = context.wrap_socket(raw, server_hostname=host)
         try:
             data = None if body is None else json.dumps(body).encode()
             sent = dict(headers or {})
             if data is not None:
                 sent['Content-Type'] = 'application/json'
+            if form is not None:
+                data = urllib.parse.urlencode(form).encode()
+                sent['Content-Type'] = 'application/x-www-form-urlencoded'
             connection.request(method, path, body=data, headers=sent)
             response = connection.getresponse()
-            return response.status, {k.lower(): v for k, v in response.getheaders()}, response.read()
+            return response.status, response_headers(response.getheaders()), response.read()
         finally:
             connection.close()
+
+    def keycloak_http(self, path, token):
+        """Status line of GET path on Keycloak's own listener (127.0.0.1:8080 inside its container, bash
+        /dev/tcp) with a bearer token read from standard input: the Admin REST API is never routed by Caddy."""
+        script = ('IFS= read -r token; exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET %s HTTP/1.0\\r\\nHost: '
+                  'keycloak:8080\\r\\nAuthorization: Bearer %s\\r\\n\\r\\n" "$0" "$token" >&3 && head -n1 <&3')
+        return self.exec('keycloak', 'bash', '-c', script, path, input=token + '\n', timeout=60).stdout.strip()
 
 
 def probe_init_readiness(helpers, postgres_image, health_test, name, scratch):
@@ -1055,19 +1628,187 @@ def probe_init_readiness(helpers, postgres_image, health_test, name, scratch):
         subprocess.run(['docker', 'rm', '--force', '--volumes', name], capture_output=True)
 
 
-def run_live(image, postgres_image):
+def wait_healthy(live, helpers, service, timeout):
+    """Polls docker inspect until the service's health check reports healthy."""
+    def healthy(remaining):
+        try:
+            return (live.inspect(service)['State'].get('Health') or {}).get('Status') == 'healthy'
+        except (subprocess.CalledProcessError, json.JSONDecodeError, IndexError):
+            return False
+    return helpers.poll_until(healthy, timeout, interval=2)
+
+
+def basic_auth(client_id, secret):
+    return 'Basic ' + base64.b64encode(
+        f'{urllib.parse.quote(client_id, safe="")}:{urllib.parse.quote(secret, safe="")}'.encode()).decode()
+
+
+def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_password, bearer, cookie):
+    """The sign-in host, Keycloak's database and role, configure-realm.sh and the machine API without
+    Keycloak (step A.1, J "Live")."""
+    token_path = '/realms/hookrelay/protocol/openid-connect/token'
+    callback = f'https://{DASHBOARD_HOST}/auth/callback'
+
+    def discovery_ready(remaining):
+        try:
+            return live.https('GET', DISCOVERY, host=AUTH_HOST, timeout=helpers.call_timeout(remaining))[0] == 200
+        except (OSError, ssl.SSLError, http.client.HTTPException):
+            return False
+    if not helpers.poll_until(discovery_ready, 120, interval=1):
+        raise RuntimeError(f'https://{AUTH_HOST}{DISCOVERY} did not answer 200 within 120 s')
+    status, headers, body = live.https('GET', DISCOVERY, host=AUTH_HOST)
+    plain = json.loads(body)
+    issuer = f'https://{AUTH_HOST}/realms/hookrelay'
+    report.check('live-auth-discovery',
+                 status == 200 and plain.get('issuer') == issuer
+                 and 'S256' in (plain.get('code_challenge_methods_supported') or [])
+                 and headers.get('strict-transport-security') == 'max-age=31536000; includeSubDomains'
+                 and headers.get('x-content-type-options') == 'nosniff'
+                 and headers.get('referrer-policy') == 'no-referrer'
+                 and 'server' not in headers and 'via' not in headers,
+                 f'GET https://{AUTH_HOST}{DISCOVERY}: HTTP {status}, issuer {plain.get("issuer")}, '
+                 f'code_challenge_methods_supported {plain.get("code_challenge_methods_supported")}, '
+                 f'Strict-Transport-Security "{headers.get("strict-transport-security")}", Referrer-Policy '
+                 f'"{headers.get("referrer-policy")}", Server {headers.get("server", "absent")}, '
+                 f'Via {headers.get("via", "absent")}')
+
+    hidden = {path: live.https('GET', path, host=AUTH_HOST)[0] for path in AUTH_HIDDEN_PATHS}
+    bindings = host_bindings(live.inspect('keycloak')['NetworkSettings']['Ports'])
+    ports = {port: live.compose('port', 'keycloak', port, check=False).stdout.strip() for port in ('8080', '9000')}
+    report.check('live-auth-hides-admin',
+                 all(code == 404 for code in hidden.values()) and not bindings
+                 and not any(compose_port_published(value) for value in ports.values()),
+                 f'at https://{AUTH_HOST}: ' + ', '.join(f'{path} {code}' for path, code in hidden.items())
+                 + f'; docker compose port keycloak 8080 "{ports["8080"]}", 9000 "{ports["9000"]}" (no host binding)')
+
+    status, _, spoofed_body = live.https('GET', DISCOVERY, host=AUTH_HOST, headers={
+        'X-Forwarded-Prefix': '/evil', 'X-Forwarded-Host': 'evil.example', 'X-Forwarded-Port': '8443',
+        'X-Forwarded-Proto': 'http', 'Forwarded': 'host=evil.example;proto=http'})
+    spoofed = json.loads(spoofed_body or b'{}')
+    report.check('live-auth-forwarded-headers',
+                 status == 200 and discovery_unchanged(plain, spoofed)
+                 and b'/evil' not in spoofed_body and b'evil.example' not in spoofed_body,
+                 f'forged X-Forwarded-Prefix /evil, X-Forwarded-Host, -Port, -Proto and Forwarded: HTTP {status}, '
+                 f'discovery URLs unchanged: {discovery_unchanged(plain, spoofed)} '
+                 f'(token_endpoint {spoofed.get("token_endpoint")})')
+
+    verifier = secrets.token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+    login = '/realms/hookrelay/protocol/openid-connect/auth?' + urllib.parse.urlencode({
+        'client_id': 'hookrelay-dashboard', 'redirect_uri': callback, 'response_type': 'code', 'scope': 'openid',
+        'state': secrets.token_hex(8), 'nonce': secrets.token_hex(8), 'code_challenge': challenge,
+        'code_challenge_method': 'S256'})
+    status, login_headers, _ = live.https('GET', login, host=AUTH_HOST, headers={
+        'Authorization': f'Bearer {bearer}', 'Cookie': f'KEYCLOAK_IDENTITY={cookie}'})
+    session_values = [part.split('=', 1)[1].split(';', 1)[0] for part in re.split(r',\s*(?=[A-Za-z_]+=)',
+                      login_headers.get('set-cookie', '')) if '=' in part]
+    session_values = [value for value in session_values if len(value) >= 8]
+    caddy_log = live.compose('logs', '--no-color', 'caddy').stdout
+    leaked = [label for label, value in [('bearer token', bearer), ('cookie', cookie)]
+              + [(f'Set-Cookie value {index}', value) for index, value in enumerate(session_values)] if value in caddy_log]
+    report.check('live-auth-log-redaction',
+                 status == 200 and session_values and not leaked and login in caddy_log.replace('\\u0026', '&'),
+                 f'login page HTTP {status} with Authorization: Bearer and a Cookie sent and {len(session_values)} '
+                 f'Keycloak session cookies set: the access log records the request and none of the values'
+                 + (f'; leaked: {leaked}' if leaked else ''))
+
+    environment = isolated_compose_env(HOOKRELAY_COMPOSE=' '.join(live.command))
+    ensured = subprocess.run(['bash', str(ENSURE_KEYCLOAK_DATABASE)], text=True, capture_output=True,
+                             env=environment, check=False, timeout=120)
+    refusals = {}
+    for user, database in (('hookrelay', 'keycloak'), ('keycloak', 'hookrelay')):
+        result = live.exec('postgres', 'psql', '-U', user, '-d', database, '-At', '-c', 'SELECT 1', timeout=60)
+        refusals[f'{user} -> {database}'] = (result.returncode != 0
+                                              and f'permission denied for database "{database}"' in result.stderr)
+    keycloak_role = live.psql("SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolconnlimit "
+                              "FROM pg_roles WHERE rolname = 'keycloak';"
+                              "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'keycloak';"
+                              "SHOW log_statement;")
+    realm_rows = live.psql("SELECT count(*) FROM realm WHERE name = 'hookrelay';", database='keycloak')
+    postgres_log = live.compose('logs', '--no-color', 'postgres').stdout
+    password_logged = values['keycloak-db-password'] in postgres_log
+    report.check('live-keycloak-database',
+                 ensured.returncode == 0 and all(refusals.values()) and realm_rows == '1' and not password_logged
+                 and keycloak_role.splitlines() == ['f|f|f|f|f|20', 'keycloak', 'all'],
+                 f'ensure-keycloak-database.sh on the existing volume: exit {ensured.returncode}; psql refusals '
+                 f'(permission denied for database): {refusals}; role keycloak no superuser, CREATEDB, CREATEROLE, '
+                 f'REPLICATION or BYPASSRLS, CONNECTION LIMIT 20, owns database keycloak: '
+                 f'{keycloak_role.splitlines()[:2]}; realm rows {realm_rows}; with log_statement=all the Keycloak '
+                 f'database password is in the postgres log: {password_logged}'
+                 + ('' if ensured.returncode == 0 else f'; {ensured.stderr.strip()[-200:]}'))
+
+    # The operator procedure of docs/runbooks/keycloak-operations.md: stop Keycloak, create a bootstrap
+    # administrator with the server's own options (here non-interactively through --password:env), start
+    # Keycloak, then configure the realm (twice: it is idempotent).
+    live.compose('stop', 'keycloak')
+    bootstrap_environment = dict(environment, HR_SMOKE_ADMIN_PASSWORD=admin_password)
+    bootstrap = subprocess.run(live.command + [
+        'run', '--rm', '--no-deps', '-T', '-e', 'HR_SMOKE_ADMIN_PASSWORD', 'keycloak',
+        '--config-file=/run/secrets/keycloak.conf', 'bootstrap-admin', 'user', '--optimized',
+        '--username', SMOKE_ADMIN, '--password:env', 'HR_SMOKE_ADMIN_PASSWORD'],
+        text=True, capture_output=True, env=bootstrap_environment, check=False, timeout=300)
+    live.compose('start', 'keycloak')
+    restarted = wait_healthy(live, helpers, 'keycloak', 300)
+    configure_environment = dict(environment, HOOKRELAY_ENV_FILE=str(env_file))
+    runs = [subprocess.run(['bash', str(CONFIGURE_REALM), '--admin-user', SMOKE_ADMIN], text=True, capture_output=True,
+                           input=admin_password + '\n', env=configure_environment, check=False, timeout=600)
+            for _ in range(2)]
+    dashboard_secret = values['keycloak-dashboard-client-secret']
+    admin_secret = values['hookrelay.console.keycloak-admin.client-secret']
+    bogus_code = {'grant_type': 'authorization_code', 'code': 'not-a-code', 'redirect_uri': callback}
+    dashboard_ok = live.https('POST', token_path, host=AUTH_HOST, form=bogus_code,
+                              headers={'Authorization': basic_auth('hookrelay-dashboard', dashboard_secret)})
+    dashboard_wrong = live.https('POST', token_path, host=AUTH_HOST, form=bogus_code,
+                                 headers={'Authorization': basic_auth('hookrelay-dashboard', secrets.token_urlsafe(32))})
+    granted = live.https('POST', token_path, host=AUTH_HOST, form={'grant_type': 'client_credentials'},
+                         headers={'Authorization': basic_auth('hookrelay-backend-admin', admin_secret)})
+    service_token = json.loads(granted[2] or b'{}').get('access_token', '')
+    users = live.keycloak_http('/admin/realms/hookrelay/users?max=1', service_token)
+    clients = live.keycloak_http('/admin/realms/hookrelay/clients', service_token)
+    password_grant = live.https('POST', token_path, host=AUTH_HOST, form={
+        'grant_type': 'password', 'client_id': 'admin-cli', 'username': SMOKE_ADMIN, 'password': admin_password})
+    report.check('live-configure-realm',
+                 bootstrap.returncode == 0 and bool(restarted) and all(run.returncode == 0 for run in runs)
+                 and dashboard_ok[0] == 400 and b'invalid_grant' in dashboard_ok[2] and dashboard_wrong[0] == 401
+                 and granted[0] == 200 and ' 200 ' in users + ' ' and ' 403 ' in clients + ' '
+                 and password_grant[0] == 400 and b'unauthorized_client' in password_grant[2]
+                 and 'default-roles-hookrelay grants no offline_access' in runs[1].stdout,
+                 f'bootstrap-admin user --optimized with the server\'s options: exit {bootstrap.returncode}; Keycloak '
+                 f'healthy again: {bool(restarted)}; configure-realm.sh twice: exit {[run.returncode for run in runs]}; '
+                 f'dashboard client_secret_basic accepted (bogus code HTTP {dashboard_ok[0]} invalid_grant), wrong '
+                 f'secret HTTP {dashboard_wrong[0]}; hookrelay-backend-admin client_credentials HTTP {granted[0]}, '
+                 f'Admin API users "{users}", clients "{clients}"; admin-cli password grant HTTP {password_grant[0]}'
+                 + ''.join(f'; run {index}: {run.stderr.strip()[-200:]}' for index, run in enumerate(runs) if run.returncode)
+                 + ('' if bootstrap.returncode == 0 else f'; bootstrap: {bootstrap.stderr.strip()[-200:]}'))
+
+    live.compose('stop', 'keycloak')
+    status_401 = live.https('GET', '/v1/endpoints')[0]
+    status_202, _, accepted = live.https('POST', '/v1/events', {'X-Api-Key': api_key},
+                                         {'eventType': 'smoke.keycloak.down', 'data': {'synthetic': True}})
+    sign_in = live.https('GET', DISCOVERY, host=AUTH_HOST)[0]
+    report.check('live-api-without-keycloak', status_401 == 401 and status_202 == 202 and sign_in in (502, 503, 504),
+                 f'with Keycloak stopped: GET https://{API_HOST}/v1/endpoints HTTP {status_401}, POST /v1/events with '
+                 f'the API key HTTP {status_202}, the sign-in host HTTP {sign_in}')
+
+
+def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local'):
     helpers = load_compose_helpers()
     report = helpers.Report(LIVE_ASSERTIONS)
     project = 'hookrelay-prod-smoke-' + secrets.token_hex(4)
     api_key = 'hr_live_prodsmke_' + secrets.token_hex(24)
+    admin_password = ''.join(secrets.choice(ALPHANUMERIC) for _ in range(32))
+    bearer = 'smoke-bearer-' + secrets.token_hex(16)
+    cookie = 'smoke-cookie-' + secrets.token_hex(16)
     failed = False
     with tempfile.TemporaryDirectory(prefix='hookrelay-prod-live-') as scratch:
         temp = Path(scratch)
         temp.chmod(0o700)
         values = generate_secrets(temp / 'secrets')
-        sensitive = dict(values, **{'api key': api_key})
+        sensitive = dict(values, **{'api key': api_key, 'Keycloak smoke administrator password': admin_password,
+                                    'bearer token': bearer, 'cookie': cookie})
         env_file = temp / 'env'
-        smoke_env_file(env_file, image, temp / 'secrets', postgres_image)
+        runtime = temp / 'runtime'
+        smoke_env_file(env_file, image, temp / 'secrets', postgres_image, keycloak_image, runtime)
         live = Live(project, env_file)
         try:
             health_test = json.loads(live.compose('config', '--format', 'json').stdout)['services']['postgres']['healthcheck']['test']
@@ -1079,11 +1820,15 @@ def run_live(image, postgres_image):
                          f'compose.prod.yml health check {"passed" if health_during else "failed"} (expected failed); '
                          f'after the release on the permanent server: {"passed" if health_after else "failed"}')
 
-            started = live.compose('up', '-d', '--wait', '--wait-timeout', '300', check=False)
+            rendered = subprocess.run([sys.executable, str(RENDER_REALM), '--env-file', str(env_file)],
+                                      text=True, capture_output=True, check=False)
+            if rendered.returncode != 0:
+                raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
+            started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
             states = {service: live.inspect(service)['State'] for service in ADDRESSES}
             healthy = (started.returncode == 0 and all(state['Status'] == 'running' for state in states.values())
                        and all((states[name].get('Health') or {}).get('Status') == 'healthy'
-                               for name in ('backend', 'postgres', 'rabbitmq')))
+                               for name in ('backend', 'postgres', 'rabbitmq', 'keycloak')))
             report.check('live-stack-healthy', healthy,
                          ', '.join(f'{name} {state["Status"]}/{(state.get("Health") or {}).get("Status", "no healthcheck")}'
                                    for name, state in states.items())
@@ -1112,8 +1857,9 @@ def run_live(image, postgres_image):
             report.check('live-published-ports',
                          not any(bindings.values()) and len(caddy_bindings) == 1
                          and caddy_bindings[0][:2] == ('443/tcp', '127.0.0.1'),
-                         f'caddy {caddy_bindings}; backend, postgres, rabbitmq publish '
-                         f'{[b for b in bindings.values() if b] or "nothing"} (8080, 9090, 5432, 5672, 15672 unpublished)')
+                         f'caddy {caddy_bindings}; backend, postgres, rabbitmq, keycloak publish '
+                         f'{[b for b in bindings.values() if b] or "nothing"} (8080, 9090, 5432, 5672, 15672 '
+                         f'and Keycloak\'s 8080 and 9000 unpublished)')
             live.port = int(caddy_bindings[0][2])
 
             live.cafile = temp / 'caddy-root.crt'
@@ -1146,8 +1892,8 @@ def run_live(image, postgres_image):
                          and headers.get('x-content-type-options') == 'nosniff'
                          and headers.get('referrer-policy') == 'no-referrer'
                          and 'server' not in headers and 'via' not in headers,
-                         f'GET https://localhost/v1/endpoints (certificate verified against the internal CA '
-                         f'for localhost): HTTP {status}, Strict-Transport-Security "{hsts}", '
+                         f'GET https://{API_HOST}/v1/endpoints (certificate verified against the internal CA '
+                         f'for {API_HOST}): HTTP {status}, Strict-Transport-Security "{hsts}", '
                          f'X-Content-Type-Options {headers.get("x-content-type-options")}, Referrer-Policy '
                          f'{headers.get("referrer-policy")}, Server {headers.get("server", "absent")}, '
                          f'Via {headers.get("via", "absent")}')
@@ -1242,6 +1988,8 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
                          f'rabbitmqctl import_definitions (as deploy/bin/deploy.sh runs it): policies '
                          f'{sorted(p["name"] for p in policies)}')
 
+            keycloak_checks(live, helpers, report, env_file, values, api_key, admin_password, bearer, cookie)
+
             # Force a proxy error with X-Api-Key sent so Caddy's default/error logger is also verified.
             live.compose('stop', 'backend')
             proxy_error_status, _, _ = live.https(
@@ -1250,7 +1998,8 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
             texts = {f'{service} logs': live.compose('logs', '--no-color', service).stdout for service in ADDRESSES}
             leaks = find_leaks(texts, sensitive)
             report.check('live-no-secrets-in-logs', not leaks and proxy_error_status in (502, 503, 504),
-                         f'no generated password, signing key or the API key in any container log '
+                         f'no generated password (the Keycloak database password included, with PostgreSQL '
+                         f'logging every statement), client secret, signing key or the API key in any container log '
                          f'(forced backend outage HTTP {proxy_error_status})'
                          + (f'; leaked: {leaks}' if leaks else ''))
         except helpers.SmokeFailure:
@@ -1277,6 +2026,8 @@ def main(argv=None):
     parser.add_argument('--live', action='store_true', help='also start the topology and assert its runtime behaviour')
     parser.add_argument('--image', default='hookrelay-review:local', help='backend image for --live')
     parser.add_argument('--postgres-image', default='hookrelay-postgres:local', help='hookrelay-postgres image for --live')
+    parser.add_argument('--keycloak-image', default='hookrelay-keycloak:local',
+                        help='hookrelay-keycloak image (deploy/keycloak/Dockerfile) for --live')
     args = parser.parse_args(argv)
     if shutil.which('docker') is None:
         print('NOT VERIFIED: docker is required', flush=True)
@@ -1284,7 +2035,7 @@ def main(argv=None):
     status = run_static()
     if status or not args.live:
         return status
-    return run_live(args.image, args.postgres_image)
+    return run_live(args.image, args.postgres_image, args.keycloak_image)
 
 
 if __name__ == '__main__':
