@@ -81,16 +81,26 @@ class ClassificationTest(unittest.TestCase):
 
     def test_givenHttp403FromAzure_whenClassified_thenTlsVerifiedPass(self):
         output = 'P00  ERROR: [039]: HTTP request failed with 403 (Server failed to authenticate the request.)'
-        self.assertEqual(verify.classify_pgbackrest(output), verify.PASS)
+        self.assertEqual(verify.classify_pgbackrest(39, output), verify.PASS)
 
     def test_givenProductionCertificateError_whenClassified_thenFail(self):
         output = ("P00  ERROR: [095]: unable to verify certificate presented by 'x.blob.core.windows.net:443': "
                   '[20] unable to get local issuer certificate')
-        self.assertEqual(verify.classify_pgbackrest(output), verify.FAIL)
+        self.assertEqual(verify.classify_pgbackrest(95, output), verify.FAIL)
 
     def test_givenUnreachableHost_whenClassified_thenSkip(self):
         output = "P00  ERROR: [049]: unable to get address for 'x.blob.core.windows.net': [-3] Temporary failure"
-        self.assertEqual(verify.classify_pgbackrest(output), verify.SKIP)
+        self.assertEqual(verify.classify_pgbackrest(49, output), verify.SKIP)
+
+    def test_givenSilentTimeout_whenClassified_thenSkip(self):
+        self.assertEqual(verify.classify_pgbackrest(verify.TIMED_OUT, ''), verify.SKIP)
+
+    def test_givenCertificateErrorBeforeTimeout_whenClassified_thenFail(self):
+        output = "P00  ERROR: [095]: unable to verify certificate presented by 'x.blob.core.windows.net:443'"
+        self.assertEqual(verify.classify_pgbackrest(verify.TIMED_OUT, output), verify.FAIL)
+
+    def test_givenOtherFailureWithoutOutput_whenClassified_thenFail(self):
+        self.assertEqual(verify.classify_pgbackrest(1, ''), verify.FAIL)
 
     # ==================== MODE AND DOCKER ARGUMENT TESTS ====================
 

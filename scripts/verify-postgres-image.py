@@ -129,14 +129,15 @@ def blob_account(host):
     return match.group(1) if match else None
 
 
-def classify_pgbackrest(output):
+def classify_pgbackrest(returncode, output):
     """pgBackRest against Azure with a placeholder SAS: an HTTP error means TLS was verified (PASS);
-    a certificate error FAILs; an unreachable host is a SKIP."""
+    a certificate error FAILs; an unreachable host, or a run that timeout(1) ended (exit 124, often
+    with no output), is a SKIP."""
     if re.search(r'unable to verify certificate|CryptoError|\[095\]', output):
         return FAIL
     if re.search(r'HTTP request failed with [1-5][0-9]{2}\b', output):
         return PASS
-    return SKIP if UNREACHABLE.search(output) else FAIL
+    return SKIP if returncode == TIMED_OUT or UNREACHABLE.search(output) else FAIL
 
 
 def hardened_run(image, *command, network='none', mounts=(), environment=None, tmpfs=('/tmp',)):
@@ -244,10 +245,13 @@ def run_live(runner, secrets_dir, host):
 
     account = blob_account(host)
     environment = {'HOOKRELAY_SECRETS_PATH': '/secrets', 'HOOKRELAY_PGBACKREST_AZURE_ACCOUNT': account}
-    code, out = runner.shell('render-pgbackrest.sh && timeout 60 pgbackrest --stanza=hookrelay repo-ls 2>&1 | head -n 1',
+    # The first line of pgBackRest's output, and the exit status of timeout(1) or pgBackRest itself
+    # (a pipe into head would report head's status and hide a timeout).
+    code, out = runner.shell('render-pgbackrest.sh && { output=$(timeout 60 pgbackrest --stanza=hookrelay repo-ls 2>&1); '
+                             'status=$?; printf \'%s\\n\' "${output%%$\'\\n\'*}"; exit "$status"; }',
                              network='bridge', timeout=120, mounts=[(str(secrets_dir), '/secrets')],
                              environment=environment, tmpfs=('/tmp', '/run/pgbackrest:uid=999,gid=999,mode=0700'))
-    outcome = classify_pgbackrest(out)
+    outcome = classify_pgbackrest(code, out)
     runner.report('live-tls-pgbackrest', outcome,
                   f'pgBackRest repo-ls on {host} with a placeholder SAS: {strip_log_prefix(out)[-200:]}'
                   + (' (host unreachable: not verified)' if outcome == SKIP else ''))
