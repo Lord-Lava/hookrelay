@@ -16,9 +16,15 @@ name: Verify
 # runs every job, and so does a pull request whose classification fails.
 #
 # Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
-# keyed by the lockfiles, the catalog and the verification metadata, restored by every Gradle job
-# and saved only by the dependencies job on main, which resolves every configuration. Gradle
-# verifies cached artifacts against gradle/verification-metadata.xml on every build ("Once this
+# keyed by the lockfiles, the catalog and the verification metadata. The gradle-dependencies job
+# downloads every dependency of the build once per run (./gradlew resolveDependencies) and saves
+# the cache when its key was not restored exactly; every other Gradle job needs it and restores
+# that entry, so a cold run sends one job's requests to Maven Central instead of six jobs' at the
+# same moment (run 47593101432 failed with HTTP 429 that way). A pull request's entry is scoped to
+# its merge ref, restorable only by that pull request's runs, and an existing entry cannot be
+# changed, so a pull request never replaces main's entry; runs restore entries of their own ref and
+# of the default branch (https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching,
+# "Restrictions for accessing a cache"). Gradle verifies cached artifacts against gradle/verification-metadata.xml on every build ("Once this
 # file exists, Gradle automatically verifies all dependencies during every build"; a mismatch names
 # "Dependency tampered in local cache" as a cause:
 # https://docs.gradle.org/9.9.3/userguide/securing_dependencies.html). backend/gradle.properties
@@ -74,10 +80,49 @@ jobs:
           # The first parent is the base branch, so this is exactly what the merge would change.
           git diff --name-only --no-renames 'HEAD^1' HEAD > "$RUNNER_TEMP/changed-paths.txt"
           python3 scripts/classify-changes.py --output "$GITHUB_OUTPUT" < "$RUNNER_TEMP/changed-paths.txt"
-  checks:
+  gradle-dependencies:
+    # The warm-up of the dependency cache (see the header comment); skipped for documentation-only
+    # pull requests like every Gradle job.
     needs: changes
-    # Runs for documentation-only pull requests too: the documentation checks and the script tests
-    # read the changed files. The Gradle, Node and cloud-init steps read no documentation.
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (this ref's entry, else main's)
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Download every dependency of the build (all configurations, plugins and the formatter)
+        shell: bash
+        run: |
+          (cd backend && ./gradlew --no-daemon --version)
+          scripts/gradle-ci.sh gradle-resolve resolveDependencies
+      - name: Save the Gradle dependency cache for the other jobs of this run
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+  checks:
+    needs: [changes, gradle-dependencies]
+    # Runs for documentation-only pull requests too (then gradle-dependencies is skipped): the
+    # documentation checks and the script tests read the changed files. The Gradle, Node and
+    # cloud-init steps read no documentation.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -162,7 +207,7 @@ jobs:
           (cd backend && ./gradlew --no-daemon --version)
           scripts/gradle-ci.sh gradle-checks spotlessCheck verifyImportHygiene
   test-shard-1:
-    needs: changes
+    needs: [changes, gradle-dependencies]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -214,7 +259,7 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   test-shard-2:
-    needs: changes
+    needs: [changes, gradle-dependencies]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -266,7 +311,7 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   test-shard-3:
-    needs: changes
+    needs: [changes, gradle-dependencies]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -321,7 +366,7 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   image:
-    needs: changes
+    needs: [changes, gradle-dependencies]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -459,11 +504,13 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   build:
-    # The required check: it passes only when changes, checks, every test shard and image succeeded
-    # (for a documentation-only pull request: when changes and checks succeeded and the others were
-    # skipped by their conditions), and when the shards' results match the plan. always() lets it
-    # fail instead of being skipped when a part fails or is cancelled.
-    needs: [changes, checks, test-shard-1, test-shard-2, test-shard-3, image]
+    # The required check: it passes only when changes, gradle-dependencies, checks, every test shard
+    # and image succeeded (for a documentation-only pull request: when changes and checks succeeded
+    # and the others were skipped by their conditions), and when the shards' results match the
+    # plan. always() lets it fail instead of being skipped when a part fails or is cancelled. A
+    # failed gradle-dependencies job does not skip the jobs after it (!cancelled()); they resolve on
+    # their own, and build still fails.
+    needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, image]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -473,6 +520,7 @@ jobs:
         env:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           CHANGES: ${{ needs.changes.result }}
+          GRADLE_DEPENDENCIES: ${{ needs.gradle-dependencies.result }}
           CHECKS: ${{ needs.checks.result }}
           TEST_SHARD_1: ${{ needs.test-shard-1.result }}
           TEST_SHARD_2: ${{ needs.test-shard-2.result }}
@@ -482,7 +530,8 @@ jobs:
           set -uo pipefail
           if [ "$DOCS_ONLY" = true ]; then expected=skipped; else expected=success; fi
           status=0
-          for part in "changes $CHANGES success" "checks $CHECKS success" \
+          for part in "changes $CHANGES success" "gradle-dependencies $GRADLE_DEPENDENCIES $expected" \
+            "checks $CHECKS success" \
             "test-shard-1 $TEST_SHARD_1 $expected" "test-shard-2 $TEST_SHARD_2 $expected" \
             "test-shard-3 $TEST_SHARD_3 $expected" "image $IMAGE $expected"; do
             read -r name result wanted <<< "$part"
@@ -515,7 +564,7 @@ jobs:
           python3 scripts/check-test-shards.py verify-results "$RUNNER_TEMP/test-shard-1.json" \
             "$RUNNER_TEMP/test-shard-2.json" "$RUNNER_TEMP/test-shard-3.json" "$RUNNER_TEMP/e2e-test.json"
   dependencies:
-    needs: changes
+    needs: [changes, gradle-dependencies]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -528,7 +577,6 @@ jobs:
           distribution: temurin
           java-version: '25.0.5+8'
       - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
-        id: gradle-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/modules-2
@@ -539,12 +587,6 @@ jobs:
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: scripts/gradle-ci.sh gradle-dependencies dependencyCheckAnalyze --rerun-tasks
-      - name: Save the Gradle dependency cache (main only; this job resolves every configuration)
-        if: always() && github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.gradle/caches/modules-2
-          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -571,7 +613,7 @@ jobs:
             --config=backend/osv-scanner.toml
             --lockfile=backend/gradle.lockfile
   static-analysis:
-    needs: changes
+    needs: [changes, gradle-dependencies]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30

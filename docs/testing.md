@@ -428,7 +428,8 @@ record can be checked against the artifacts: the three shards' totals add up to 
 ### Required checks and the build job
 
 Branch protection requires `build`, `dependencies` and `static-analysis`. `build` is an aggregator:
-it needs `changes`, `checks`, the three shard jobs and `image` (jar, SBOM, the image built from
+it needs `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks`, the three shard jobs
+and `image` (jar, SBOM, the image built from
 source with strict dependency verification, the Compose smoke tests with Newman, the beta
 topology checks, the observability checks and every Trivy scan), runs even when one of them failed
 (`always()`), and fails unless each of them succeeded and the shards' results pass the check
@@ -441,23 +442,33 @@ On `pull_request` only, the `changes` job diffs the test merge commit against it
 whether every changed path is a Markdown file that no build, test, image, smoke test or scanner
 reads: a Markdown file at the repository root, under `docs/`, or `frontend/README.md` or
 `infrastructure/README.md`, except the Gradle test inputs `docs/receiving-webhooks.md`,
-`docs/observability.md` and `docs/runbooks/`. For such a pull request the shard, image,
-`dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their conditions, which
-GitHub reports as successful for a required check, and `checks` runs only the documentation
+`docs/observability.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
+shard, image, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
+conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
 checks and the script tests (which read the real documents); `build` then requires exactly that.
 Every other path, an empty or failed classification, and every other event (`push` to `main`,
 `schedule`, `workflow_dispatch`, and `workflow_call` from Release) run every job.
 
 ### Caches
 
-The Gradle jobs restore `~/.gradle/caches/modules-2` (downloaded modules and their metadata only),
-keyed by the lockfiles, the version catalog and `gradle/verification-metadata.xml`; the
-`dependencies` job, which resolves every configuration, saves it on `main`. Gradle verifies cached
-artifacts against the verification metadata on every build. The local build cache that
-`backend/gradle.properties` enables (`~/.gradle/caches/build-cache-1`) is never cached, so no task
-output, test results included, comes from an earlier run; every job starts from a clean checkout.
-Docker layers are not cached: the BuildKit cache backend for GitHub Actions needs actions that the
-repository has not admitted, and every image is built from source on every run.
+The `gradle-dependencies` job runs first (after `changes`, skipped for documentation-only pull
+requests): it restores `~/.gradle/caches/modules-2` (downloaded modules and their metadata only),
+keyed by the lockfiles, the version catalog and `gradle/verification-metadata.xml`, runs
+`./gradlew resolveDependencies`, and saves the cache when the key was not restored exactly. That
+task downloads every artifact of the project's resolvable configurations and the formatter that
+Spotless resolves only when it runs; any invocation resolves the buildscript and settings
+classpaths. Every other Gradle job needs this job and restores its entry, so a cold run sends one
+job's requests to Maven Central, not six jobs' at the same moment (run 47593101432 failed with
+HTTP 429 that way). With only that warm-up in an empty Gradle home, each CI job's Gradle
+invocation passes with `--offline`. A pull request's cache entry is scoped to its merge ref and
+cannot replace `main`'s; a pull request without an entry of its own starts from `main`'s.
+
+Gradle verifies cached artifacts against the verification metadata on every build. The local
+build cache that `backend/gradle.properties` enables (`~/.gradle/caches/build-cache-1`) is never
+cached, so no task output, test results included, comes from an earlier run; every job starts
+from a clean checkout. Docker layers are not cached: the BuildKit cache backend for GitHub Actions
+needs actions that the repository has not admitted, and every image is built from source on every
+run.
 
 ## Rules for new tests
 

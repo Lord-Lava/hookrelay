@@ -427,6 +427,26 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
     }
 }
 
+// CI warm-up (docs/testing.md, "Caches"): the gradle-dependencies job of Verify runs this task once
+// per run, before every other Gradle job, so a cold dependency cache is filled by one job instead
+// of by six at the same moment (HTTP 429 from Maven Central). It downloads every artifact of the
+// project's resolvable configurations (the buildscript and settings classpaths are resolved by
+// any invocation) and the formatter that Spotless resolves only when spotlessJava runs. Every
+// file is checked against gradle/verification-metadata.xml like any other resolution.
+val resolvableConfigurations = configurations.matching { it.isCanBeResolved }
+val spotlessFormatter = configurations.detachedConfiguration(
+    dependencies.create("com.google.googlejavaformat:google-java-format:${libs.versions.google.java.format.get()}")
+)
+tasks.register("resolveDependencies") {
+    description = "Downloads every dependency of the build into the Gradle cache (the CI warm-up job)."
+    group = "help"
+    val artifacts = files(resolvableConfigurations, spotlessFormatter)
+    inputs.files(artifacts)
+    doLast {
+        logger.lifecycle("resolveDependencies: ${artifacts.files.size} files in the Gradle cache")
+    }
+}
+
 tasks.named("check") {
     dependsOn(verifyImportHygiene, e2eTest)
 }
