@@ -17,17 +17,76 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param enabled whether the console API, its Spring Security chain and every console bean exist
  *     (default {@code false})
  * @param oidc how bearer tokens of the identity provider are validated; never null (defaults)
+ * @param organizations organization limits (step A.3); never null (defaults)
+ * @param memberships membership limits (step A.3); never null (defaults)
  */
 @ConfigurationProperties(prefix = "hookrelay.console", ignoreUnknownFields = false)
-public record ConsoleProperties(boolean enabled, Oidc oidc) {
+public record ConsoleProperties(
+    boolean enabled, Oidc oidc, Organizations organizations, Memberships memberships) {
 
   private static final String PREFIX = "hookrelay.console.oidc.";
 
   public ConsoleProperties {
     oidc = oidc == null ? Oidc.defaults() : oidc;
+    organizations = organizations == null ? Organizations.defaults() : organizations;
+    memberships = memberships == null ? Memberships.defaults() : memberships;
     if (enabled && (oidc.issuer() == null || oidc.jwksUri() == null)) {
       throw new IllegalArgumentException(
           PREFIX + "issuer and " + PREFIX + "jwks-uri must be set when hookrelay.console.enabled");
+    }
+  }
+
+  /**
+   * Organization limits ({@code hookrelay.console.organizations.*}, step A.3 of {@code
+   * docs/AUTH_PLAN.md}, Section 8; value approved 2026-12-05).
+   *
+   * @param maxOwnedPerUser how many active organizations one user may own (default 5), 1 to 100;
+   *     creating one more is a 409 {@code organization-limit-reached}
+   */
+  public record Organizations(Integer maxOwnedPerUser) {
+
+    /** Largest {@code max-owned-per-user}. */
+    public static final int MAX_OWNED_PER_USER = 100;
+
+    public Organizations {
+      maxOwnedPerUser = maxOwnedPerUser == null ? 5 : maxOwnedPerUser;
+      if (maxOwnedPerUser < 1 || maxOwnedPerUser > MAX_OWNED_PER_USER) {
+        throw new IllegalArgumentException(
+            "hookrelay.console.organizations.max-owned-per-user must be from 1 to "
+                + MAX_OWNED_PER_USER);
+      }
+    }
+
+    /** The default limit. */
+    public static Organizations defaults() {
+      return new Organizations(null);
+    }
+  }
+
+  /**
+   * Membership limits ({@code hookrelay.console.memberships.*}, step A.3 of {@code
+   * docs/AUTH_PLAN.md}, Section 8; value approved 2026-12-05).
+   *
+   * @param maxPerUser how many memberships of active organizations one user may hold (default 100),
+   *     1 to 1,000; joining one more is a 409 {@code organization-limit-reached} with the detail
+   *     "Membership limit reached"
+   */
+  public record Memberships(Integer maxPerUser) {
+
+    /** Largest {@code max-per-user}. */
+    public static final int MAX_PER_USER = 1000;
+
+    public Memberships {
+      maxPerUser = maxPerUser == null ? 100 : maxPerUser;
+      if (maxPerUser < 1 || maxPerUser > MAX_PER_USER) {
+        throw new IllegalArgumentException(
+            "hookrelay.console.memberships.max-per-user must be from 1 to " + MAX_PER_USER);
+      }
+    }
+
+    /** The default limit. */
+    public static Memberships defaults() {
+      return new Memberships(null);
     }
   }
 
@@ -112,7 +171,7 @@ public record ConsoleProperties(boolean enabled, Oidc oidc) {
     }
 
     /** Every default; issuer and JWKS URI unset. */
-    static Oidc defaults() {
+    public static Oidc defaults() {
       return new Oidc(null, null, null, null, null, null, null, null, null, null);
     }
 

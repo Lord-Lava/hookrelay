@@ -445,13 +445,13 @@ Rule labels in the `prod` column are symbolic (Section 0, "Configuration-guard r
 | `hookrelay.console.oidc.jwks-cache-ttl` | duration | `5m` (PROPOSED) | minutes | — | no | binding: 1 s to 1 h and strictly greater than `jwks-min-refetch-interval` (Nimbus `JWKSourceBuilder.build()` throws otherwise); `prod` (CFG-AUTH-OIDC): at least 1 min | A.2 |
 | `hookrelay.console.oidc.jwks-min-refetch-interval` | duration | `30s` (PROPOSED) | seconds | — | no | binding: 500 ms to 5 min and strictly less than `jwks-cache-ttl`; `prod` (CFG-AUTH-OIDC): at least 5 s. Nimbus semantics: at most **two** JWKS fetches per interval (one spare for key rotation) | A.2 |
 | `hookrelay.console.oidc.jwks-outage-tolerance` | duration | `1h` (PROPOSED) | minutes | — | no | 1 min to 6 h (always on; Nimbus `outageTolerant(long)` with 0 would enable the wrapper with a zero time-to-live rather than disable it, so 0 is not accepted) | A.2 |
-| `hookrelay.console.organizations.max-owned-per-user` | int | `5` (PROPOSED) | count | — | no | 1 to 100 | A.3 |
+| `hookrelay.console.organizations.max-owned-per-user` | int | `5` (**APPROVED 2026-12-05**) | count | — | no | 1 to 100 | A.3 |
 | `hookrelay.console.invitations.ttl` | duration | `7d` (PROPOSED) | days | — | no | 1 h to 30 d | A.4 |
 | `hookrelay.console.invitations.max-pending-per-organization` | int | `50` (PROPOSED) | count | — | no | 1 to 1,000 | A.4 |
 | `hookrelay.console.dashboard-base-url` | URI | `http://localhost:3001` (the local dashboard port; Grafana holds 127.0.0.1:3000 locally) | — | `HOOKRELAY_DASHBOARD_BASE_URL` | no | rule *CFG-AUTH-DASHBOARD-URL*: `https://` when console enabled | A.4 |
 | `hookrelay.console.api-keys.max-active-per-project` | int | `20` (PROPOSED) | count | — | no | 1 to 1,000 | A.5 |
 | `hookrelay.console.projects.max-per-organization` | int | `20` (PROPOSED; replaced by plan limits in B.1) | count | — | no | 1 to 1,000 | A.5 |
-| `hookrelay.console.memberships.max-per-user` | int | `100` (PROPOSED) | count | — | no | 1 to 1,000 | A.3 |
+| `hookrelay.console.memberships.max-per-user` | int | `100` (**APPROVED 2026-12-05**) | count | — | no | 1 to 1,000 | A.3 |
 | `hookrelay.console.keycloak-admin.base-url` | URI | empty | — | `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL` | no | when console enabled, non-blank | A.7 |
 | `hookrelay.console.keycloak-admin.realm` | string | `hookrelay` | — | — | no | non-blank | A.7 |
 | `hookrelay.console.keycloak-admin.client-id` | string | `hookrelay-backend-admin` | — | — | no | non-blank | A.7 |
@@ -459,7 +459,7 @@ Rule labels in the `prod` column are symbolic (Section 0, "Configuration-guard r
 | `hookrelay.console.offboarding.retry-interval` | duration | `5m` | minutes | — | no | 1 min to 1 h | A.7 |
 | `hookrelay.console.rate-limit.requests` / `window-seconds` | int / int | `600` / `60` (PROPOSED) | count / s | `CONSOLE_REQUESTS_PER_WINDOW` / `CONSOLE_REQUEST_WINDOW_SECONDS` | no | 1 to 100,000 / 1 to 3,600 | A.8 |
 | `hookrelay.console.rate-limit.actions.<action>.limit` / `.window` | int / duration | Section A.8 table | — | — | no | positive | A.8 |
-| `hookrelay.retention.organization-audit-age` | duration | `400d` (PROPOSED) | days | — | no | at least 90 d | A.3 |
+| `hookrelay.retention.organization-audit-age` | duration | `400d` (**APPROVED 2026-12-05**) | days | — | no | at least 90 d | A.3 |
 
 Compose (`deploy/.env.prod.example`, placeholders only): `HOOKRELAY_AUTH_HOST`, `HOOKRELAY_DASHBOARD_HOST`, `HOOKRELAY_CONSOLE_ENABLED`, `HOOKRELAY_OIDC_ISSUER`, `KEYCLOAK_IMAGE` (digest), `KEYCLOAK_SMTP_ENABLED`. Secrets directory files added by A.1/A.7: `keycloak.conf` (contains `db-password`), `keycloak-db-password`, `keycloak-dashboard-client-secret`, `hookrelay.console.keycloak-admin.client-secret`. R8.4's `render-secrets.sh` gains these names.
 
@@ -1357,7 +1357,7 @@ Schemas: `Organization {id uuid, name string ≤120, role enum, createdAt date-t
 OpenAPI: the operations above, schemas, `ConsoleForbidden` (typed `insufficient-role`), `LastOwnerConflict`, `OrganizationLimitReached` response components with examples reproduced by named tests (the R7.2 rule). `PROOFS` entries for every documented non-2xx status of every new operation (J lists the tests).
 
 #### G. Configuration and deployment
-Keys: `hookrelay.console.organizations.max-owned-per-user` (5), `hookrelay.console.memberships.max-per-user` (100, PROPOSED), `hookrelay.retention.organization-audit-age` (400d). No Compose change.
+Keys: `hookrelay.console.organizations.max-owned-per-user` (5), `hookrelay.console.memberships.max-per-user` (100, **APPROVED 2026-12-05**), `hookrelay.retention.organization-audit-age` (400d). No Compose change.
 
 #### H. Behaviour
 **H.1 Create organization** (`OrganizationService.create`, one transaction): `SELECT id FROM users WHERE id = ? AND status = 'ACTIVE' FOR NO KEY UPDATE` (serializes one user's concurrent creations; `NO KEY` so that foreign-key checks on the user row — the request limiter's upsert into `console_request_limits.user_id`, membership inserts and audit inserts with `actor_user_id` — do not wait; `console_action_limits.subject_id` has no foreign key); `SELECT count(*) FROM organization_memberships m JOIN organizations o ON o.id = m.organization_id WHERE m.user_id = ? AND m.role = 'owner' AND o.deactivated_at IS NULL` ≥ limit → 409; membership count ≥ `max-per-user` → 409; insert organization (`created_by_user_id`), membership `owner`, audit `ORGANIZATION_CREATED` (`details {"name": …}` is not stored: names can be personal data; details `{}`).
@@ -1418,7 +1418,7 @@ Contract: all new proofs registered; `OpenApiContractTest` green.
 >
 > *Context.* Guarantee G17 requires auditable customer-facing mutations. Machine mutations are audited per feature with the acting API key (`endpoint_audit_events`, `delivery_replay_audit_events`, ADR-020). Console mutations have a user as actor, span several features and must be readable by the customer's owners and admins.
 >
-> *Decision.* One append-only table `organization_audit_events` records every console mutation in the mutation's transaction: organization, optional project, actor type (USER, OPERATOR, SYSTEM) and user, action and target from Java enums, a bounded allowlisted `details` object (≤ 2,048 bytes, never secrets, tokens, raw keys, payloads or free text from requests), request ID and time. A trigger rejects UPDATE and DELETE except inside the retention job's transaction, which sets `hookrelay.audit_purge = 'on'`; rows are kept 400 days (PROPOSED). Existing machine audit tables stay; console actions on shared resources (replay through the console, A.6) record a user actor in those tables too (A.5 makes their actor columns accept a user).
+> *Decision.* One append-only table `organization_audit_events` records every console mutation in the mutation's transaction: organization, optional project, actor type (USER, OPERATOR, SYSTEM) and user, action and target from Java enums, a bounded allowlisted `details` object (≤ 2,048 bytes, never secrets, tokens, raw keys, payloads or free text from requests), request ID and time. A trigger rejects UPDATE and DELETE except inside the retention job's transaction, which sets `hookrelay.audit_purge = 'on'`; rows are kept 400 days (**APPROVED 2026-12-05**). Existing machine audit tables stay; console actions on shared resources (replay through the console, A.6) record a user actor in those tables too (A.5 makes their actor columns accept a user).
 >
 > *Consequences.* Audit writes add one insert per console mutation. Users are never hard-deleted while audit rows reference them; deleted users are anonymised (A.7) and appear as "deleted user". The trigger is a guard against application bugs, not against a database superuser.
 
@@ -1452,6 +1452,51 @@ PR evidence: red run; the matrix test's generated case count (routes × roles); 
 - Not here: invitations (A.4), projects and keys (A.5), project resource routes (A.6), deactivation (A.7), rate limits (A.8).
 - Alternatives rejected: SERIALIZABLE isolation for membership changes (retries everywhere instead of one row lock); a trigger without the organization lock (write skew, finding of the plan review); two annotations for self versus other (one `MEMBER_READ` annotation plus a service-side rule keeps the single-permission interceptor).
 - Completion gate: **PASS** when criteria 1 to 12 hold and the independent review approved `RoleChangePolicy`, the interceptor, the access SQL and the trigger; **FAIL** if any existing test was weakened or removed, or the independent review is missing (HIGH step).
+
+#### O. Implementation record (2026-12-05)
+Facts verified while implementing A.3 against the resolved Spring Framework 7.0.10 and Spring Boot
+4.1.2 classes and PostgreSQL 18.7, and where the implementation differs from D to K above. The code
+and the implementation notes of ADR-030 and ADR-031 are authoritative for the details.
+- Approved values: `max-owned-per-user` 5, `memberships.max-per-user` 100 and
+  `organization-audit-age` 400 days, **APPROVED 2026-12-05** (maintainer decision, all PROPOSED
+  Phase A defaults); Section 8 and ADR-031 are updated.
+- Migrations: `V27__projects_organization_unique.sql` and `V28__organizations_memberships_audit.sql`
+  (V26 was the newest). V28 is E's text except the trigger's `RAISE` message, which also names
+  `ck_organization_has_owner`: the PostgreSQL driver is a runtime-only dependency, so the
+  application cannot read the constraint field of the server message without a new compile
+  dependency, and `ApiExceptionHandler` recognises the deferred violation (SQLSTATE 23514) by the
+  name in the message. Spring Boot 4.1.2 auto-configures a `JdbcTransactionManager`, which
+  translates the commit-time error into a `DataIntegrityViolationException`
+  (`givenLastOwnerDemotedThroughBootTransactionManager_whenCommitted_thenDataIntegrityViolation`).
+- Retention: the new rule is **R8** (`RetentionRule.ORGANIZATION_AUDIT`), not "R6": rules R1 to R7
+  existed (R7 is `fanout_rejections`, step R5.5). The purge runs last in a run, in batches of its
+  own transactions that set `hookrelay.audit_purge`.
+- `ConsoleCaller` also carries the route's `Permission`, so `OrganizationMutationGuard` re-applies
+  the interceptor's permission under the organization lock. `@ConsolePermission.value()` defaults
+  to `ORG_READ`, ignored for `AUTHENTICATED` (Javadoc). A `ProjectNotFoundException` (404 "Project
+  not found", `about:blank`) is the `PROJECT` scope's 404; no route of A.3 uses that scope yet.
+- The interceptor counts `forbidden` and `not_found` for its own decisions; a 403 or 404 from the
+  re-check inside a mutation's transaction is not counted (`docs/observability.md`).
+- Membership limits count memberships and owned organizations of **active** organizations only.
+  The audit list defaults to 50 entries, like the member list.
+- OpenAPI: one 403 response per operation. Operations whose permission every member holds (list,
+  create and read an organization, list members) document `EmailNotVerified`; the others
+  document `ConsoleForbidden` (`insufficient-role`) with a description that names the
+  unverified-email answer. `OpenApiContractTest`'s UUID-route check runs per security scheme:
+  the 15 machine routes keep their assertions, and the 6 console routes must reference
+  `ConsoleBadRequest` (the console's headers) and name their path variables.
+- `docs/identity-operations.md`: the owner lookup also requires `email_verified` (an unverified
+  address is not evidence of identity), and the reactivation writes no audit row because
+  `AuditAction` has no reactivation action. Both procedures were run against a PostgreSQL 18.7
+  database migrated to V28.
+- Build rule: `verifyImportHygiene` enforces the "must not depend on" column of Section 5.11 for
+  `console`, `auth`, `project`, `endpoint`, `delivery` and `event` (production sources).
+- The A.2 console tests clean up with `TRUNCATE users CASCADE`, because the new foreign keys
+  reference `users`; their assertions are unchanged.
+- Diagrams: `docs/diagrams/07-identity-and-console.md` (the console request, organization
+  creation and rename, member changes, the last-owner trigger at commit, the membership lifecycle
+  and the audit log) and `docs/diagrams/05-data-model.md` section 5.5 (V26 to V28); 1.3, 5.4 and
+  6.7 are updated. Rendered with `minlag/mermaid-cli` 12.0.1 (pinned digest) without errors.
 
 ---
 

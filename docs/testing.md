@@ -254,6 +254,11 @@ encoded separators and control characters).
   every-operation proofs with a valid token from `testsupport.oidc.TestOidcProvider`, a loopback
   identity provider that serves a JWKS and userinfo and mints Keycloak-shaped and deliberately
   broken tokens (`ConsoleAuthenticationHttpIntegrationTest`, `ConsoleFailureHttpIntegrationTest`).
+  The console authorization tests (step A.3) seed users, organizations and memberships with
+  `testsupport.console.ConsoleFixtures` and call the console through `testsupport.console.ConsoleHttp`;
+  `ConsolePermissionMatrixHttpIntegrationTest` restates Section 6.3 of the plan as one case per
+  route and role (44 in A.3; steps A.4 to A.7 add their routes) and proves that every
+  organization-scoped route answers another organization's IDs with 404 and changes no row.
   A `HEAD` request is checked against the GET operation of its path (same status and headers, no
   body). Under a servlet context path, pass the context path explicitly; it is stripped once and
   the remainder must match a template in full. A JSON body must have the documented top-level
@@ -437,6 +442,14 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   `OpenApiContractTest`, `HttpSecurityIntegrationTest` and `ApiExceptionHandlerTest` (now in
   `com.hookrelay.api`) as the regression guard. New exception types map in
   `com.hookrelay.api.ApiExceptionHandler`, never in `common`.
+  Step A.3 adds the console package map of `docs/AUTH_PLAN.md` Section 5.11 (its "must not depend
+  on" column, production sources only): `com.hookrelay.console` is a leaf and may import only
+  `com.hookrelay.common` and `com.hookrelay.console`; `auth` may not import `organization`,
+  `endpoint` or `delivery`; `project`, `endpoint`, `delivery` and `event` may not import
+  `organization` (they reach it through the leaf's interfaces, for example `ConsoleMutationGuard`).
+  A violation fails `check` with "Package-direction violation of the console package map
+  (docs/AUTH_PLAN.md section 5.11)", the rule, and the file and line. Later steps add the rows of
+  the packages they create.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
   expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative

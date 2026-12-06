@@ -102,12 +102,14 @@ and a base unit is appended to gauges that declare one. Every series also carrie
 
 ### Console authentication
 
-Only with `hookrelay.console.enabled=true` (step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md), ADR-029); no
-tag carries a user, an organization, a subject or a path.
+Only with `hookrelay.console.enabled=true` (step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md), ADR-029;
+authorization outcomes step A.3, ADR-030); no tag carries a user, an organization, a role, a
+subject or a path. The outcomes are decisions, not requests: a request that the permission
+interceptor refuses was counted `authenticated` first, so it counts under both.
 
 | Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
 |---|---|---|---|---|---|
-| `hookrelay.console.requests` | `hookrelay_console_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `email_unverified` | `ConsoleAuthenticationEntryPoint` (401: missing, rejected or unusable bearer token), `ConsoleUserInterceptor` (401 for a deactivated or deleted user; 403 for an unverified email on a verified-only route; otherwise `authenticated`) | token forgery or replay attempts, a misconfigured BFF, sign-up without email verification |
+| `hookrelay.console.requests` | `hookrelay_console_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `email_unverified`, `forbidden`, `not_found` | `ConsoleAuthenticationEntryPoint` (401: missing, rejected or unusable bearer token), `ConsoleUserInterceptor` (401 for a deactivated or deleted user; 403 for an unverified email on a verified-only route; otherwise `authenticated`), `ConsolePermissionInterceptor` (step A.3: `not_found` when the path's organization or project matches no membership of the user, `forbidden` when the member's role lacks the route's permission; the role checks repeated inside a mutation's transaction are not counted) | token forgery or replay attempts, a misconfigured BFF, sign-up without email verification, ID guessing across tenants (`not_found`), role-escalation attempts (`forbidden`) |
 | `hookrelay.console.jwks_fetch_failures` | `hookrelay_console_jwks_fetch_failures_total` | counter | none | `ConsoleJwtDecoderFactory`'s JWKS retriever: a failed request for the realm's signing keys (connection, timeout, non-2xx status, more than 64 KiB) | Keycloak unreachable from the backend; the last good key set serves for at most `hookrelay.console.oidc.jwks-outage-tolerance` |
 
 ### Outbox
@@ -192,7 +194,7 @@ in `queued` but not in `due` or its age.
 | Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
 |---|---|---|---|---|---|
 | `hookrelay.broker.connected` | `hookrelay_broker_connected` | gauge 0/1 | none | `BrokerConnectionMetrics`, a `ConnectionListener` on the `CachingConnectionFactory`: 1 while the shared RabbitMQ connection is open | broker outage alert (with `rabbitmq_connections` and the outbox gauges; audit M-02) |
-| `hookrelay.retention.deleted` | `hookrelay_retention_deleted_total` | counter | `table` = one of the 12 retention tables | `RetentionJob` (remediation step R5.2) | retention throughput |
+| `hookrelay.retention.deleted` | `hookrelay_retention_deleted_total` | counter | `table` = one of the 13 retention tables (`organization_audit_events` from step A.3, rule R8) | `RetentionJob` (remediation step R5.2) | retention throughput |
 | `hookrelay.retention.blocked` | `hookrelay_retention_blocked_total` | counter | `reason` = `active_deliveries`, `unpublished_outbox`, `missing_fanout`, `young_replay_audit` | `RetentionJob`, rows past their age that were kept, counted once per run | purge blocked alert |
 | `hookrelay.retention.run` | `hookrelay_retention_run_seconds` | timer | none | `RetentionJob`, one run | retention health |
 

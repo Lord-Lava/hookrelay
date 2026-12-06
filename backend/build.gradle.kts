@@ -333,8 +333,8 @@ tasks.register<Test>("bench") {
 
 val verifyImportHygiene = tasks.register("verifyImportHygiene") {
     group = "verification"
-    description = "Reject retired Java EE and Jackson 2 core/databind imports, inline project FQCNs and " +
-        "feature-package imports in common."
+    description = "Reject retired Java EE and Jackson 2 core/databind imports, inline project FQCNs, " +
+        "feature-package imports in common and imports against the console package map."
 
     val javaSources = fileTree("src") {
         include("**/*.java")
@@ -439,6 +439,44 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
                 }
             }
 
+        // docs/AUTH_PLAN.md Section 5.11 (step A.3): the console's package map. Each row is the
+        // "must not depend on" column for production sources: the leaf package console may import
+        // only common and console from the project; auth may not import organization, endpoint or
+        // delivery; project, endpoint, delivery and event may not import organization (they reach
+        // it only through the console leaf interfaces, for example ConsoleMutationGuard).
+        data class PackageRule(val source: String, val forbidden: Regex, val rule: String)
+        val packageRules = listOf(
+            PackageRule(
+                "/src/main/java/com/hookrelay/console/",
+                Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?!(?:common|console)\.)"""),
+                "com.hookrelay.console is a leaf: it may import only com.hookrelay.common and com.hookrelay.console"
+            ),
+            PackageRule(
+                "/src/main/java/com/hookrelay/auth/",
+                Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?:organization|endpoint|delivery)\."""),
+                "com.hookrelay.auth must not import organization, endpoint or delivery"
+            )
+        ) + listOf("project", "endpoint", "delivery", "event").map { feature ->
+            PackageRule(
+                "/src/main/java/com/hookrelay/$feature/",
+                Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.organization\."""),
+                "com.hookrelay.$feature must not import organization"
+            )
+        }
+        val packageMapViolations = packageRules.flatMap { rule ->
+            javaSources.files.sortedBy { it.path }
+                .filter { it.invariantSeparatorsPath.contains(rule.source) }
+                .flatMap { file ->
+                    file.readLines().mapIndexedNotNull { index, line ->
+                        if (rule.forbidden.containsMatchIn(line)) {
+                            "${rule.rule}: ${file.relativeTo(projectDir)}:${index + 1}: $line"
+                        } else {
+                            null
+                        }
+                    }
+                }
+        }
+
         val messages = buildList {
             if (importViolations.isNotEmpty()) {
                 add(
@@ -457,6 +495,12 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
                     "Package-direction violation: com.hookrelay.common must not import feature packages " +
                         "(AGENTS.md section 6, ruling X-09). Move the dependent class out of common, for " +
                         "example to com.hookrelay.api:\n" + directionViolations.joinToString("\n")
+                )
+            }
+            if (packageMapViolations.isNotEmpty()) {
+                add(
+                    "Package-direction violation of the console package map (docs/AUTH_PLAN.md section " +
+                        "5.11):\n" + packageMapViolations.joinToString("\n")
                 )
             }
         }

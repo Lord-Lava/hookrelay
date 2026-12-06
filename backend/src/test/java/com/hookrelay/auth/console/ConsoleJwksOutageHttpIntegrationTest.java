@@ -72,7 +72,7 @@ class ConsoleJwksOutageHttpIntegrationTest extends AbstractHookRelayIntegrationT
   void cleanUp() {
     client.close();
     OIDC.reachable();
-    jdbc.execute("TRUNCATE users");
+    jdbc.execute("TRUNCATE users CASCADE");
   }
 
   @Test

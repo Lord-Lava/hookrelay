@@ -23,14 +23,24 @@ import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.endpoint.application.SubscriptionNotFoundException;
 import com.hookrelay.event.application.EventNotFoundException;
 import com.hookrelay.event.application.IdempotencyConflictException;
+import com.hookrelay.organization.application.InsufficientRoleException;
+import com.hookrelay.organization.application.LastOwnerException;
+import com.hookrelay.organization.application.MemberNotFoundException;
+import com.hookrelay.organization.application.MembershipLimitReachedException;
+import com.hookrelay.organization.application.OrganizationLimitReachedException;
+import com.hookrelay.organization.application.OrganizationNotFoundException;
+import com.hookrelay.organization.application.ProjectNotFoundException;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
+import java.net.URI;
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -77,6 +87,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   /** Detail of a header or parameter the HTTP firewall refused while a handler read it. */
   static final String REQUEST_REJECTED_DETAIL = "Request header or parameter is not acceptable";
+
+  /** SQLSTATE {@code check_violation}, which the last-owner trigger raises. */
+  static final String CHECK_VIOLATION = "23514";
+
+  /** The constraint the deferred last-owner trigger names (V28, decision D-A10). */
+  static final String LAST_OWNER_CONSTRAINT = "ck_organization_has_owner";
+
+  /** Causes {@link #lastOwnerViolation} reads at most. */
+  static final int MAX_CAUSE_DEPTH = 16;
 
   /** {@code Retry-After} of the signing 503: the key is configuration, so retry less eagerly. */
   static final int SIGNING_RETRY_AFTER_SECONDS = 5;
@@ -315,6 +334,97 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         .contentType(MediaType.APPLICATION_PROBLEM_JSON)
         .body(
             Problems.of(status, ProblemTypes.EMAIL_NOT_VERIFIED, EmailNotVerifiedException.DETAIL));
+  }
+
+  // ==================== CONSOLE (docs/AUTH_PLAN.md step A.3) ====================
+
+  /**
+   * An organization, member or project the caller cannot see: unknown, deactivated, another
+   * organization's or without a membership of the caller, all with one fixed detail per kind, so a
+   * guessed ID discloses nothing.
+   */
+  @ExceptionHandler({
+    OrganizationNotFoundException.class,
+    MemberNotFoundException.class,
+    ProjectNotFoundException.class
+  })
+  public ResponseEntity<ProblemDetail> handleConsoleNotFound(RuntimeException exception) {
+    return consoleProblem(HttpStatus.NOT_FOUND, null, exception.getMessage());
+  }
+
+  /** A member whose role does not allow the action. */
+  @ExceptionHandler(InsufficientRoleException.class)
+  public ResponseEntity<ProblemDetail> handleInsufficientRole() {
+    return consoleProblem(
+        HttpStatus.FORBIDDEN, ProblemTypes.INSUFFICIENT_ROLE, InsufficientRoleException.DETAIL);
+  }
+
+  /** A change that would leave an organization without an owner. */
+  @ExceptionHandler(LastOwnerException.class)
+  public ResponseEntity<ProblemDetail> handleLastOwner() {
+    return lastOwner();
+  }
+
+  /** The user owns the most organizations, or holds the most memberships, allowed. */
+  @ExceptionHandler({
+    OrganizationLimitReachedException.class,
+    MembershipLimitReachedException.class
+  })
+  public ResponseEntity<ProblemDetail> handleOrganizationLimitReached(RuntimeException exception) {
+    return consoleProblem(
+        HttpStatus.CONFLICT, ProblemTypes.ORGANIZATION_LIMIT_REACHED, exception.getMessage());
+  }
+
+  /**
+   * A refused integrity constraint. The deferred last-owner trigger ({@value
+   * #LAST_OWNER_CONSTRAINT}, SQLSTATE {@value #CHECK_VIOLATION}) refuses a commit that would leave
+   * an active organization without an owner; that is the same 409 as {@link LastOwnerException}.
+   * The service checks the rule first under the organization lock, so this is the database's
+   * backstop. Any other integrity violation stays a 500, as before step A.3.
+   */
+  @ExceptionHandler(DataIntegrityViolationException.class)
+  public ResponseEntity<?> handleDataIntegrityViolation(
+      DataIntegrityViolationException exception, WebRequest request) {
+    if (lastOwnerViolation(exception)) {
+      LOG.info("Commit refused by {}; answered as last-owner", LAST_OWNER_CONSTRAINT);
+      return lastOwner();
+    }
+    return handleUnexpected(exception, request);
+  }
+
+  /**
+   * Whether the cause chain holds the last-owner trigger's error: SQLSTATE {@value
+   * #CHECK_VIOLATION} and a message naming {@value #LAST_OWNER_CONSTRAINT} (the JDBC driver is a
+   * runtime-only dependency, so its constraint field is read from the message, which the trigger
+   * writes for that purpose). At most {@value #MAX_CAUSE_DEPTH} causes are read, so a cyclic chain
+   * ends.
+   */
+  static boolean lastOwnerViolation(Throwable failure) {
+    Throwable cause = failure;
+    for (int depth = 0;
+        cause != null && depth < MAX_CAUSE_DEPTH;
+        depth++, cause = cause.getCause()) {
+      if (cause instanceof SQLException sql
+          && CHECK_VIOLATION.equals(sql.getSQLState())
+          && sql.getMessage() != null
+          && sql.getMessage().contains(LAST_OWNER_CONSTRAINT)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static ResponseEntity<ProblemDetail> lastOwner() {
+    return consoleProblem(HttpStatus.CONFLICT, ProblemTypes.LAST_OWNER, LastOwnerException.DETAIL);
+  }
+
+  /** A console problem: typed {@code type} (or {@code about:blank}), {@code no-store}. */
+  private static ResponseEntity<ProblemDetail> consoleProblem(
+      HttpStatus status, URI type, String detail) {
+    return ResponseEntity.status(status)
+        .cacheControl(CacheControl.noStore())
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+        .body(type == null ? Problems.of(status, detail) : Problems.of(status, type, detail));
   }
 
   private static ResponseEntity<ProblemDetail> consoleUnauthorized(String challenge) {

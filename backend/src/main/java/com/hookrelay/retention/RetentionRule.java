@@ -15,7 +15,12 @@ public enum RetentionRule {
   /** R6: {@code delivery_replay_audit_events} older than {@code audit-age}. */
   REPLAY_AUDIT("replay_audit"),
   /** R7: {@code fanout_rejections} older than {@code fanout-rejection-age} (remediation R5.5). */
-  FANOUT_REJECTIONS("fanout_rejections");
+  FANOUT_REJECTIONS("fanout_rejections"),
+  /**
+   * R8: {@code organization_audit_events} older than {@code organization-audit-age} (step A.3 of
+   * {@code docs/AUTH_PLAN.md}, ADR-031).
+   */
+  ORGANIZATION_AUDIT("organization_audit");
 
   private final String code;
 

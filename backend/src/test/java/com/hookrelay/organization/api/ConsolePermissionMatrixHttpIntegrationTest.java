@@ -1,0 +1,306 @@
+package com.hookrelay.organization.api;
+
+import static com.hookrelay.testsupport.console.ConsoleFixtures.members;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.hookrelay.testsupport.OpenApiContract;
+import com.hookrelay.testsupport.OpenApiContract.Operation;
+import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
+import com.hookrelay.testsupport.console.ConsoleFixtures;
+import com.hookrelay.testsupport.console.ConsoleFixtures.ConsoleUser;
+import com.hookrelay.testsupport.console.ConsoleHttp;
+import com.hookrelay.testsupport.oidc.TestOidcProvider;
+import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
+import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * The role-escalation and cross-tenant regression net of the console ({@code docs/AUTH_PLAN.md}
+ * step A.3, I and J). The matrix restates Section 6.3 for every console route of this step, route
+ * by role, and calls each with a real token of a member of that role: the status must match, and a
+ * successful mutation must have written exactly one audit row (none for a no-op). Member routes
+ * appear twice, with another member and with the caller as the target, so "developer removes self
+ * is 204" and "developer removes another is 403" are both rows. Steps A.4 to A.7 extend {@link
+ * #matrix()} with their routes; {@link
+ * #givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow} fails when a
+ * documented console operation has no row.
+ *
+ * <p>The cross-tenant test calls every organization route with another organization's ID (and its
+ * member's ID) and requires 404 with no row changed anywhere: a guessed ID is never authorization,
+ * and never an existence oracle.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
+
+  private static final TestOidcProvider OIDC = TestOidcProvider.start();
+  private static final List<String> ROLES = List.of("owner", "admin", "developer", "viewer");
+
+  @DynamicPropertySource
+  static void console(DynamicPropertyRegistry registry) {
+    OIDC.register(registry);
+  }
+
+  @AfterAll
+  static void stopProvider() {
+    OIDC.close();
+  }
+
+  @LocalServerPort private int port;
+  @Autowired private JdbcTemplate jdbc;
+  @Autowired private ObjectMapper mapper;
+  private ConsoleFixtures fixtures;
+  private ConsoleHttp http;
+
+  @BeforeEach
+  void open() {
+    fixtures = new ConsoleFixtures(jdbc, OIDC);
+    http = new ConsoleHttp(port);
+  }
+
+  @AfterEach
+  void cleanUp() {
+    http.close();
+    fixtures.truncate();
+  }
+
+  /** Whom a member route acts on. */
+  enum Target {
+    /** No member in the path. */
+    NONE,
+    /** Another member, a viewer. */
+    OTHER,
+    /** The caller. */
+    SELF
+  }
+
+  /**
+   * One row of Section 6.3 for this step.
+   *
+   * @param method the HTTP method
+   * @param template the documented path template
+   * @param target whom a member route acts on
+   * @param body the JSON body, or null
+   * @param statuses the expected status for owner, admin, developer and viewer
+   * @param audited the audit rows a successful call writes, per role (0 for a no-op or a read)
+   */
+  record Route(
+      String method,
+      String template,
+      Target target,
+      String body,
+      List<Integer> statuses,
+      List<Integer> audited) {
+
+    String name() {
+      return method + " " + template + (target == Target.NONE ? "" : " (" + target + ")");
+    }
+  }
+
+  /** Section 6.3, restated for the routes of step A.3. */
+  static List<Route> matrix() {
+    String organization = "/v1/console/organizations/{organizationId}";
+    String member = organization + "/members/{userId}";
+    return List.of(
+        new Route("GET", "/v1/console/me", Target.NONE, null, all(200), List.of(0, 0, 0, 0)),
+        new Route(
+            "GET", "/v1/console/organizations", Target.NONE, null, all(200), List.of(0, 0, 0, 0)),
+        new Route(
+            "POST",
+            "/v1/console/organizations",
+            Target.NONE,
+            "{\"name\": \"Another\"}",
+            all(201),
+            List.of(1, 1, 1, 1)),
+        new Route("GET", organization, Target.NONE, null, all(200), List.of(0, 0, 0, 0)),
+        new Route(
+            "PATCH",
+            organization,
+            Target.NONE,
+            "{\"name\": \"Renamed\"}",
+            List.of(200, 200, 403, 403),
+            List.of(1, 1, 0, 0)),
+        new Route(
+            "GET", organization + "/members", Target.NONE, null, all(200), List.of(0, 0, 0, 0)),
+        new Route(
+            "PATCH",
+            member,
+            Target.OTHER,
+            "{\"role\": \"developer\"}",
+            List.of(200, 200, 403, 403),
+            List.of(1, 1, 0, 0)),
+        new Route(
+            "PATCH", member, Target.SELF, "{\"role\": \"viewer\"}", all(200), List.of(1, 1, 1, 0)),
+        new Route(
+            "DELETE", member, Target.OTHER, null, List.of(204, 204, 403, 403), List.of(1, 1, 0, 0)),
+        new Route("DELETE", member, Target.SELF, null, all(204), List.of(1, 1, 1, 1)),
+        new Route(
+            "GET",
+            organization + "/audit-events",
+            Target.NONE,
+            null,
+            List.of(200, 200, 403, 403),
+            List.of(0, 0, 0, 0)));
+  }
+
+  static Stream<Arguments> routesByRole() {
+    List<Arguments> cases = new ArrayList<>();
+    for (Route route : matrix()) {
+      for (int index = 0; index < ROLES.size(); index++) {
+        cases.add(
+            Arguments.of(
+                route.name(),
+                ROLES.get(index),
+                route,
+                route.statuses().get(index),
+                route.audited().get(index)));
+      }
+    }
+    return cases.stream();
+  }
+
+  // ==================== ROLE MATRIX ====================
+
+  @ParameterizedTest(name = "{0} as {1} -> {3}")
+  @MethodSource("routesByRole")
+  void givenConsoleRolesMatrix_whenEveryConsoleRouteCalledByEveryRole_thenStatusMatchesMatrix(
+      String name, String role, Route route, int expected, int audited) throws Exception {
+    // Given: an organization with a second owner (so an owner may lower its role or leave), the
+    // caller with the role under test and another member, a viewer
+    ConsoleUser caller = fixtures.user("caller");
+    ConsoleUser secondOwner = fixtures.user("owner");
+    ConsoleUser other = fixtures.user("other");
+    UUID organization =
+        fixtures.organization(
+            "Matrix", members(secondOwner, "owner", caller, role, other, "viewer"));
+    String path =
+        route
+            .template()
+            .replace("{organizationId}", organization.toString())
+            .replace("{userId}", (route.target() == Target.SELF ? caller : other).id().toString());
+    int auditBefore = auditCount();
+
+    // When
+    HttpResponse<String> response =
+        http.send(route.method(), path, fixtures.token(caller), route.body());
+
+    // Then: the documented status, and the audit rows of a successful change
+    assertThat(response.statusCode())
+        .as("%s as %s: %s", name, role, response.body())
+        .isEqualTo(expected);
+    OpenApiContract.expect(response, expected);
+    if (expected == 403) {
+      assertThat(mapper.readTree(response.body()).path("type").asString())
+          .isEqualTo("urn:hookrelay:problem:insufficient-role");
+    }
+    assertThat(auditCount() - auditBefore)
+        .as("audit rows of %s as %s", name, role)
+        .isEqualTo(audited);
+  }
+
+  @Test
+  void givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow() {
+    // Given
+    Set<String> documented = new TreeSet<>();
+    for (Operation operation : OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)) {
+      documented.add(operation.httpMethod() + " " + operation.pathTemplate());
+    }
+
+    // When
+    Set<String> covered = new TreeSet<>();
+    matrix().forEach(route -> covered.add(route.method() + " " + route.template()));
+
+    // Then: 11 rows x 4 roles = 44 cases cover the 9 documented console operations
+    assertThat(covered).isEqualTo(documented);
+    assertThat(routesByRole().count()).isEqualTo(44);
+  }
+
+  // ==================== CROSS-TENANT ====================
+
+  static Stream<Operation> organizationRoutes() {
+    return OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER).stream()
+        .filter(operation -> operation.pathParameters().contains("organizationId"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("organizationRoutes")
+  void givenOtherOrganizationsIdsInEveryRoute_whenCalled_then404AndNoRowsChanged(
+      Operation operation) throws Exception {
+    // Given: the caller owns its organization; another organization has an owner and a viewer
+    ConsoleUser caller = fixtures.user("caller");
+    UUID own = fixtures.organization("Own", members(caller, "owner"));
+    ConsoleUser foreignOwner = fixtures.user("foreign");
+    ConsoleUser foreignViewer = fixtures.user("viewer");
+    UUID foreign =
+        fixtures.organization("Foreign", members(foreignOwner, "owner", foreignViewer, "viewer"));
+    fixtures.project(foreign, "foreign project");
+    String token = fixtures.token(caller);
+    assertThat(http.get("/v1/console/me", token).statusCode()).isEqualTo(200);
+    Map<String, Integer> before = fixtures.rowCounts();
+    String body = sampleBody(operation);
+
+    // When: the other organization's ID with its member, and, for member routes, the caller's own
+    // organization with the other organization's member
+    List<HttpResponse<String>> responses = new ArrayList<>();
+    responses.add(
+        http.send(
+            operation.httpMethod(), path(operation, foreign, foreignViewer.id()), token, body));
+    if (operation.pathParameters().contains("userId")) {
+      responses.add(
+          http.send(operation.httpMethod(), path(operation, own, foreignViewer.id()), token, body));
+    }
+
+    // Then: 404 with a fixed detail, never 403, never data; not a row changed anywhere
+    for (HttpResponse<String> response : responses) {
+      OpenApiContract.expect(response, 404);
+      assertThat(mapper.readTree(response.body()).path("detail").asString())
+          .isIn("Organization not found", "Member not found");
+      assertThat(response.body()).doesNotContain("Foreign", foreignViewer.email());
+    }
+    assertThat(fixtures.rowCounts()).isEqualTo(before);
+    assertThat(fixtures.role(foreign, foreignViewer.id())).isEqualTo("viewer");
+  }
+
+  // ==================== HELPERS ====================
+
+  private static List<Integer> all(int status) {
+    return List.of(status, status, status, status);
+  }
+
+  private int auditCount() {
+    return jdbc.queryForObject("SELECT count(*) FROM organization_audit_events", Integer.class);
+  }
+
+  private static String path(Operation operation, UUID organization, UUID user) {
+    return operation.path(
+        name -> name.equals("organizationId") ? organization.toString() : user.toString());
+  }
+
+  private static String sampleBody(Operation operation) {
+    if (!operation.hasRequestBody()) {
+      return null;
+    }
+    return operation.pathTemplate().endsWith("{userId}")
+        ? "{\"role\": \"viewer\"}"
+        : "{\"name\": \"Renamed\"}";
+  }
+}

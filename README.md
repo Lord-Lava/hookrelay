@@ -75,6 +75,7 @@ its own run.
 | Secret store, file injection and rotation runbooks; KMS | Implemented on `remediation/phase8` (R8.4); rotation drilled locally, not yet on a beta host; KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
 | Backups and restore drill | pgBackRest + nightly encrypted dump + drill scripts and CI drill implemented (step R8.5); host drill and first nightly run pending | [docs/operations/backup-restore.md](docs/operations/backup-restore.md) |
 | Dashboard identity provider (Keycloak 26.8.2: sign-in host, realm as code, own database, admin console by SSH tunnel only) | Implemented on `remediation/phaseA` (step A.1 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally, not yet on a beta host; no backend or dashboard code uses it yet (steps A.2 and F.2); SMTP deferred | `KeycloakRealmImportE2ETest` (`e2eTest`), `scripts/check-keycloak-realm.py`, `scripts/verify-compose-prod.py` (static and `--live`); [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), ADR-028 |
+| Console organizations, memberships, roles and organization audit log | Implemented on `remediation/phaseA` (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet ([`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); invitations, projects and keys follow in A.4 and A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
 | Batch replay, API-key management API, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
@@ -202,14 +203,25 @@ version's minor number goes up with every path or schema change. Every route bel
 `X-Api-Key`; the project comes from the key, never from the request (ADR-005).
 
 **Console API (internal).** `/v1/console/**` (step A.2 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md),
-ADR-029; tag `console` in the contract, today `GET /v1/console/me`) serves the dashboard's
-backend-for-frontend only. It accepts a Keycloak access token of the dashboard client
+ADR-029; tag `console` in the contract) serves the dashboard's backend-for-frontend only. It
+accepts a Keycloak access token of the dashboard client
 (`Authorization: Bearer`, audience `hookrelay-api`) and never an API key, and an API key never
 opens it. It is off unless `HOOKRELAY_CONSOLE_ENABLED=true`, and Caddy answers 404 for
 `/v1/console/*` on the public API host, so it is not part of the public machine API. Request paths
 must be canonical on every route: a path parameter (`;`), an encoded `%`, `.` or `;`, an encoded
 slash or backslash and a dot segment are refused with `400 Request path is not acceptable`, as
 is a method other than `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST` and `PUT` (decision D-A16).
+
+Since step A.3 (ADR-030, ADR-031) the console holds organizations, memberships and roles:
+`GET /v1/console/me` lists the caller's organizations, `/v1/console/organizations` lists, creates,
+reads and renames them, `.../{organizationId}/members` lists members, changes roles and removes
+members (or lets the caller leave), and `.../{organizationId}/audit-events` reads the organization's
+append-only audit log. Each route declares the permission it needs (owner, admin, developer and
+viewer map to the fixed permission sets of `docs/AUTH_PLAN.md` Section 6), a route without one
+stops start-up, and another organization's ID always answers 404. An organization keeps at least
+one owner, enforced in the service and by a deferred database trigger. Organizations created
+before A.3 have no members; [`docs/identity-operations.md`](docs/identity-operations.md) assigns an
+owner.
 
 | Route | Purpose |
 |---|---|

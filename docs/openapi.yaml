@@ -95,6 +95,15 @@ info:
     (urn:hookrelay:problem:<slug>); every other response keeps about:blank. Every console response
     carries Cache-Control: no-store, X-Content-Type-Options: nosniff and X-Frame-Options: DENY;
     machine responses carry none of the latter two.
+    Console authorization (docs/AUTH_PLAN.md Section 6): a user acts in an organization through a
+    membership with one of four roles (owner, admin, developer, viewer), each a fixed set of
+    permissions. An organization or project ID in a console path is a selector honoured only
+    through such a membership, checked on every request; an unknown ID, another organization's ID
+    and a deactivated organization all answer 404 (no existence oracle), a member whose role lacks
+    the route's permission 403 (insufficient-role), and no console route reads an organization or
+    project ID from a request body. Every console change is checked again inside its transaction
+    and writes one row of the organization's audit log
+    (GET /v1/console/organizations/{organizationId}/audit-events).
 
     Webhook requests HookRelay sends to registered endpoints are described by
     webhooks.eventDelivered; docs/receiving-webhooks.md is the receiver guide (signature
@@ -1054,8 +1063,9 @@ paths:
         The caller's HookRelay user, provisioned from the token's Keycloak subject on its first
         console request. email, emailVerified and displayName are the stored, authoritative values,
         written monotonically by the token's issue time (an older token never restores an earlier
-        email or verified flag). Allowed before the email is verified; every other console route
-        requires a verified email. BFF only.
+        email or verified flag). memberships lists the caller's memberships of active organizations
+        with the caller's role, by organization name, at most 100. Allowed before the email is
+        verified; every other console route requires a verified email. BFF only.
       tags: [console]
       security:
         - consoleBearer: []
@@ -1063,7 +1073,7 @@ paths:
         - $ref: '#/components/parameters/RequestId'
       responses:
         '200':
-          description: The caller's profile.
+          description: The caller's profile and memberships.
           headers:
             Cache-Control:
               required: true
@@ -1090,6 +1100,436 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations:
+    get:
+      summary: The caller's organizations (console)
+      description: >-
+        The active organizations the caller is a member of, with the caller's role, ordered by name,
+        at most 100 (the membership limit per user). A deactivated organization is not listed.
+        Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: The caller's organizations.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationList'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    post:
+      summary: Create an organization (console)
+      description: >-
+        Creates an organization whose owner is the caller, and records ORGANIZATION_CREATED in its
+        audit log. A user owns at most hookrelay.console.organizations.max-owned-per-user active
+        organizations (5 by default) and holds at most hookrelay.console.memberships.max-per-user
+        memberships (100 by default). Concurrent creations of one user are serialized, so the limit
+        holds under concurrency. The body may carry other properties; they are ignored. Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizationNameRequest'
+      responses:
+        '201':
+          description: The organization; the caller is its owner.
+          headers:
+            Location:
+              required: true
+              description: The organization's console path, /v1/console/organizations/{id}.
+              schema: { type: string, pattern: '^/v1/console/organizations/[0-9a-f-]{36}$' }
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'The body is not JSON, or name is missing, blank after trimming, longer than 120 characters or holds a control character'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '409':
+          $ref: '#/components/responses/OrganizationLimitReached'
+          description: 'The caller owns the most organizations allowed (detail Organization limit reached) or holds the most memberships allowed (detail Membership limit reached)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}:
+    get:
+      summary: An organization of the caller (console)
+      description: >-
+        The organization with the caller's role. Any member may read it (ORG_READ). An unknown ID,
+        another organization's ID and a deactivated organization all answer 404. Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      responses:
+        '200':
+          description: The organization.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    patch:
+      summary: Rename an organization (console)
+      description: >-
+        Sets the organization's name and records ORGANIZATION_RENAMED (details empty: a name can be
+        personal data); the same name again changes nothing and records nothing. Requires ORG_UPDATE
+        (owner, admin), checked again inside the change's transaction under the organization's row
+        lock, so a removal, a lowered role or a deactivation that commits after the check answers
+        403 or 404 and changes nothing. The organization is always the path's; an organizationId or
+        any other property in the body is ignored. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizationNameRequest'
+      responses:
+        '200':
+          description: The renamed organization.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, the body is not JSON, or name is missing, blank after trimming, longer than 120 characters or holds a control character'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/members:
+    get:
+      summary: The organization's members (console)
+      description: >-
+        A keyset page of the members, ordered by joinedAt and then userId, both ascending. Any
+        member may read it (MEMBER_READ). email and displayName are the users' stored values, null
+        for a user without them (a deleted user is anonymised). Read the next page by sending
+        nextCursor as cursor; a cursor is bound to the organization and the list. Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/consoleLimit'
+        - $ref: '#/components/parameters/consoleCursor'
+      responses:
+        '200':
+          description: A page of members; nextCursor is null on the last page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, limit is not an integer from 1 to 100, or cursor is malformed or bound to another organization or list (detail Invalid cursor)'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/members/{userId}:
+    patch:
+      summary: Change a member's role (console)
+      description: >-
+        Sets the member's role and records MEMBERSHIP_ROLE_CHANGED with details from and to. Any
+        member passes the route's permission (MEMBER_READ); the rules apply inside the change's
+        transaction under the organization's row lock. Another member: the caller needs
+        MEMBER_MANAGE and the rank rule (an owner may set any member to any role; an admin may
+        change only developers and viewers, and only to developer or viewer). The caller's own
+        membership: the role may only be lowered (any role) or kept; raising it is refused. The same
+        role again answers 200 without a change or an audit row. Demoting the last owner is
+        refused with 409; an ownership transfer is a promotion of another member to owner followed
+        by the former owner lowering their own role. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/userId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemberRoleRequest'
+      responses:
+        '200':
+          description: The member with the new role.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId or userId is not a UUID, the body is not JSON, or role is not one of owner, admin, developer, viewer'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The rank rule or the self rule refuses the change (insufficient-role); an unverified email answers the EmailNotVerified problem instead'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization or the caller is not a member (Organization not found), or userId is not a member (Member not found)'
+        '409':
+          $ref: '#/components/responses/LastOwnerConflict'
+          description: 'The change would demote the organization''s last owner'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    delete:
+      summary: Remove a member, or leave (console)
+      description: >-
+        Removes the membership and records MEMBERSHIP_REMOVED, or MEMBERSHIP_LEFT when userId is the
+        caller. Any member may leave; removing another member needs MEMBER_MANAGE and the rank rule
+        (an owner may remove anyone; an admin only developers and viewers). Removing the last owner,
+        the caller included, is refused with 409. A userId that is not a member answers 404, not
+        204, so a mistyped ID is visible. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/userId'
+      responses:
+        '204':
+          description: The membership is gone.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId or userId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller may not remove that member (insufficient-role); an unverified email answers the EmailNotVerified problem instead'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization or the caller is not a member (Organization not found), or userId is not a member (Member not found)'
+        '409':
+          $ref: '#/components/responses/LastOwnerConflict'
+          description: 'The removal would leave the organization without an owner'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/audit-events:
+    get:
+      summary: The organization's audit log (console)
+      description: >-
+        A keyset page of the organization's audit rows, newest first (createdAt, then id, both
+        descending), optionally only one project's (a project of another organization matches
+        nothing). Every console mutation writes one row in its own transaction; rows are kept 400
+        days by default and cannot be changed. details is a small allowlisted object per action
+        (for example from and to of a role change); it never holds secrets, tokens, keys, payloads,
+        names or other free text. Requires AUDIT_READ (owner, admin). Read the next page by sending
+        nextCursor as cursor with the same projectId. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - in: query
+          name: projectId
+          required: false
+          description: Only rows of this project of the organization.
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/consoleLimit'
+        - $ref: '#/components/parameters/consoleCursor'
+      responses:
+        '200':
+          description: A page of audit rows; nextCursor is null on the last page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId or projectId is not a UUID, limit is not an integer from 1 to 100, or cursor is malformed or bound to another organization, project filter or list (detail Invalid cursor)'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
 webhooks:
   eventDelivered:
     post:
@@ -1227,6 +1667,36 @@ components:
       schema:
         type: string
         enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
+    organizationId:
+      in: path
+      name: organizationId
+      required: true
+      description: >-
+        The organization, honoured only through a membership of the caller; an unknown ID, another
+        organization's ID and a deactivated organization answer 404 alike.
+      schema: { type: string, format: uuid }
+    userId:
+      in: path
+      name: userId
+      required: true
+      description: The member's user ID (the id of GET /v1/console/me and of the member list).
+      schema: { type: string, format: uuid }
+    consoleLimit:
+      in: query
+      name: limit
+      required: false
+      description: Most items in the page; at most 100.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    consoleCursor:
+      in: query
+      name: cursor
+      required: false
+      description: >-
+        The nextCursor of the previous page, unchanged. Opaque: its content is not part of the
+        contract. It is bound to the organization, the list and its filters: a cursor of another
+        organization, other filters or another list, or a value that is not exactly what HookRelay
+        writes, is refused with 400 and the detail Invalid cursor.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }
   headers:
     RequestId:
       description: >-
@@ -1498,16 +1968,273 @@ components:
             status: 400
             detail: Request path is not acceptable
             timestamp: '2026-12-03T10:15:30.123456Z'
+    ConsoleBadRequest:
+      description: >-
+        Console routes only: the request is invalid (a path or query value of the wrong type, a body
+        that is not JSON or fails validation, a refused limit or cursor), as BadRequest, sent with
+        the console's headers. The detail is a fixed sentence that may name the parameter or field
+        but never echoes the rejected value.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: Request parameter 'organizationId' has an invalid value
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    ConsoleNotFound:
+      description: >-
+        Console routes only: the organization (or member) does not exist, is deactivated, belongs
+        to an organization the caller is not a member of, or the caller is not a member; all answer
+        alike (detail Organization not found or Member not found), so a guessed ID discloses
+        nothing.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Not Found
+            status: 404
+            detail: Organization not found
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    ConsoleForbidden:
+      description: >-
+        Console routes only: the caller is a member, but its role does not allow the action (the
+        route's permission, the rank rule or the self rule of membership changes). A user whose
+        email is not verified gets the EmailNotVerified problem (also 403) on every route that
+        requires one.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:insufficient-role
+            title: Forbidden
+            status: 403
+            detail: Your role does not allow this action.
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    EmailNotVerified:
+      description: >-
+        Console routes only: the user's stored email is not verified, and the route requires a
+        verified one (every console route except GET /v1/console/me).
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:email-not-verified
+            title: Forbidden
+            status: 403
+            detail: Verify your email address to continue.
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    LastOwnerConflict:
+      description: >-
+        Console routes only: the change would leave the organization without an owner. Checked
+        under the organization's row lock and again by the database when the change commits.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:last-owner
+            title: Conflict
+            status: 409
+            detail: An organization must keep at least one owner.
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    OrganizationLimitReached:
+      description: >-
+        Console routes only: the caller owns the most active organizations allowed (detail
+        Organization limit reached), or holds the most memberships allowed (detail Membership limit
+        reached).
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:organization-limit-reached
+            title: Conflict
+            status: 409
+            detail: Organization limit reached
+            timestamp: '2026-12-05T10:15:30.123456Z'
   schemas:
     ConsoleMe:
       type: object
-      description: The signed-in user (step A.2); step A.3 adds memberships.
-      required: [id, email, emailVerified, displayName]
+      description: The signed-in user (step A.2) and the user's memberships of active organizations (step A.3).
+      required: [id, email, emailVerified, displayName, memberships]
       properties:
         id: { type: string, format: uuid }
         email: { type: [string, 'null'], maxLength: 320 }
         emailVerified: { type: boolean }
         displayName: { type: [string, 'null'], maxLength: 120 }
+        memberships:
+          type: array
+          maxItems: 100
+          description: Memberships of active organizations, by organization name; a deactivated organization is not listed.
+          items:
+            $ref: '#/components/schemas/ConsoleMembership'
+    ConsoleMembership:
+      type: object
+      required: [organizationId, organizationName, role]
+      properties:
+        organizationId: { type: string, format: uuid }
+        organizationName: { type: string, maxLength: 120 }
+        role: { $ref: '#/components/schemas/MemberRole' }
+    MemberRole:
+      type: string
+      description: 'A membership role. owner > admin > developer > viewer; docs/AUTH_PLAN.md Section 6.2 maps each to its permissions.'
+      enum: [owner, admin, developer, viewer]
+    Organization:
+      type: object
+      required: [id, name, role, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        role:
+          $ref: '#/components/schemas/MemberRole'
+          description: The caller's role in the organization.
+        createdAt: { type: string, format: date-time }
+    OrganizationList:
+      type: object
+      required: [organizations]
+      properties:
+        organizations:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Organization'
+    OrganizationNameRequest:
+      type: object
+      description: >-
+        The organization name; surrounding white space is trimmed. Other properties are ignored, as
+        on the machine API: no console request reads an organizationId or projectId from a body.
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: 1 to 120 characters after trimming, without control characters.
+    Member:
+      type: object
+      required: [userId, email, displayName, role, joinedAt]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: [string, 'null'], maxLength: 320, description: "The user's stored email; null when none or the user was deleted." }
+        displayName: { type: [string, 'null'], maxLength: 120 }
+        role: { $ref: '#/components/schemas/MemberRole' }
+        joinedAt: { type: string, format: date-time }
+    MemberList:
+      type: object
+      required: [members, nextCursor]
+      properties:
+        members:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Member'
+        nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
+    MemberRoleRequest:
+      type: object
+      description: The new role. Other properties are ignored.
+      required: [role]
+      properties:
+        role: { $ref: '#/components/schemas/MemberRole' }
+    AuditActor:
+      type: object
+      required: [type, userId, email]
+      properties:
+        type: { type: string, enum: [USER, OPERATOR, SYSTEM] }
+        userId: { type: [string, 'null'], format: uuid, description: 'The acting user; null for the operator and the system.' }
+        email: { type: [string, 'null'], maxLength: 320, description: "The acting user's stored email; null for the operator, the system or a deleted user." }
+    AuditEvent:
+      type: object
+      required: [id, action, targetType, targetId, projectId, actor, details, requestId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        action: { type: string, maxLength: 48, example: MEMBERSHIP_ROLE_CHANGED, description: 'ORGANIZATION_CREATED, ORGANIZATION_RENAMED, MEMBERSHIP_ROLE_CHANGED, MEMBERSHIP_REMOVED, MEMBERSHIP_LEFT and, from later steps, more.' }
+        targetType: { type: string, maxLength: 24, example: MEMBERSHIP, description: 'ORGANIZATION, MEMBERSHIP (targetId is the member''s user ID) and, from later steps, more.' }
+        targetId: { type: [string, 'null'], format: uuid }
+        projectId: { type: [string, 'null'], format: uuid }
+        actor: { $ref: '#/components/schemas/AuditActor' }
+        details:
+          type: object
+          description: 'A small allowlisted object per action, for example {"from": "admin", "to": "developer"}; never secrets, tokens, keys, payloads, names or other free text. At most 2,048 bytes.'
+          additionalProperties: { type: string }
+        requestId: { type: [string, 'null'], maxLength: 64, description: 'The X-Request-Id of the request that made the change.' }
+        createdAt: { type: string, format: date-time }
+    AuditEventList:
+      type: object
+      required: [events, nextCursor]
+      properties:
+        events:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
     Problem:
       type: object
       required: [type, title, status, detail]

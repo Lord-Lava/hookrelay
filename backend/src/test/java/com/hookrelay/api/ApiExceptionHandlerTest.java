@@ -14,6 +14,13 @@ import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.common.pagination.InvalidCursorException;
 import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.event.application.EventNotFoundException;
+import com.hookrelay.organization.application.InsufficientRoleException;
+import com.hookrelay.organization.application.LastOwnerException;
+import com.hookrelay.organization.application.MemberNotFoundException;
+import com.hookrelay.organization.application.MembershipLimitReachedException;
+import com.hookrelay.organization.application.OrganizationLimitReachedException;
+import com.hookrelay.organization.application.OrganizationNotFoundException;
+import com.hookrelay.organization.application.ProjectNotFoundException;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import jakarta.validation.Valid;
@@ -26,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.CannotAcquireLockException;
@@ -317,6 +325,99 @@ class ApiExceptionHandlerTest {
     assertGeneric500WithoutRetryAfter(result);
   }
 
+  // ==================== CONSOLE TESTS (docs/AUTH_PLAN.md step A.3) ====================
+
+  @ParameterizedTest(name = "{0} -> {1} {2}")
+  @CsvSource({
+    "organization-not-found, 404, about:blank,                                     Organization not found",
+    "member-not-found,       404, about:blank,                                     Member not found",
+    "project-not-found,      404, about:blank,                                     Project not found",
+    "insufficient-role,      403, urn:hookrelay:problem:insufficient-role,         Your role does not allow this action.",
+    "last-owner,             409, urn:hookrelay:problem:last-owner,                An organization must keep at least one owner.",
+    "organization-limit,     409, urn:hookrelay:problem:organization-limit-reached, Organization limit reached",
+    "membership-limit,       409, urn:hookrelay:problem:organization-limit-reached, Membership limit reached"
+  })
+  void givenConsoleException_whenHandled_thenTypedProblemWithFixedDetailAndNoStore(
+      String kind, int status, String type, String detail) throws Exception {
+    // When
+    ResultActions result = mockMvc.perform(get("/test/console/" + kind));
+
+    // Then
+    result
+        .andExpect(status().is(status))
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.type").value(type))
+        .andExpect(jsonPath("$.status").value(status))
+        .andExpect(jsonPath("$.detail").value(detail));
+  }
+
+  @Test
+  void givenLastOwnerTriggerRefusedCommit_whenHandled_then409LastOwnerProblem() throws Exception {
+    // When: the deferred trigger's error, as the transaction manager translates it at commit
+    ResultActions result = mockMvc.perform(get("/test/database/last-owner-trigger"));
+
+    // Then: the same answer as the service's own last-owner check, without the database message
+    String body =
+        result
+            .andExpect(status().isConflict())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.type").value("urn:hookrelay:problem:last-owner"))
+            .andExpect(jsonPath("$.detail").value(LastOwnerException.DETAIL))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    assertThat(body).doesNotContain("ck_organization_has_owner").doesNotContain("23514");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"other-check-violation", "last-owner-message-other-state"})
+  void givenOtherIntegrityViolation_whenHandled_thenGeneric500(String kind) throws Exception {
+    // Given: a CHECK violation of another constraint, and the constraint's name under another
+    // SQLSTATE: neither is the last-owner rule
+    String path = "/test/database/" + kind;
+
+    // When
+    ResultActions result = mockMvc.perform(get(path));
+
+    // Then
+    assertGeneric500WithoutRetryAfter(result);
+  }
+
+  @Test
+  void givenCyclicCauseChain_whenCheckedForLastOwner_thenFalseAfterBoundedDepth() {
+    // Given: two causes that name each other, neither of them the trigger's error
+    RuntimeException first = new RuntimeException("first");
+    RuntimeException second = new RuntimeException("second", first);
+    first.initCause(second);
+
+    // When
+    boolean lastOwner =
+        ApiExceptionHandler.lastOwnerViolation(
+            new DataIntegrityViolationException(INTERNAL_MESSAGE, first));
+
+    // Then: the walk ends at its depth bound instead of looping
+    assertThat(lastOwner).isFalse();
+  }
+
+  @Test
+  void givenLastOwnerErrorDeepInCauseChain_whenChecked_thenFoundWithinBound() {
+    // Given: the trigger's error three causes down
+    SQLException trigger =
+        new SQLException(
+            "ERROR: affected organization would have no owner (ck_organization_has_owner)",
+            "23514");
+    Throwable wrapped =
+        new DataIntegrityViolationException(
+            "commit", new IllegalStateException("outer", new RuntimeException("inner", trigger)));
+
+    // When
+    boolean lastOwner = ApiExceptionHandler.lastOwnerViolation(wrapped);
+
+    // Then
+    assertThat(lastOwner).isTrue();
+  }
+
   @Test
   void givenSigningUnavailable_whenHandled_then503WithRetryAfterFiveSeconds() throws Exception {
     // Given
@@ -459,6 +560,20 @@ class ApiExceptionHandlerTest {
       throw new SigningUnavailableException();
     }
 
+    @GetMapping("/test/console/{kind}")
+    String console(@PathVariable String kind) {
+      throw switch (kind) {
+        case "organization-not-found" -> new OrganizationNotFoundException();
+        case "member-not-found" -> new MemberNotFoundException();
+        case "project-not-found" -> new ProjectNotFoundException();
+        case "insufficient-role" -> new InsufficientRoleException();
+        case "last-owner" -> new LastOwnerException();
+        case "organization-limit" -> new OrganizationLimitReachedException();
+        case "membership-limit" -> new MembershipLimitReachedException();
+        default -> new IllegalArgumentException(kind);
+      };
+    }
+
     @GetMapping("/test/database/{kind}")
     String database(@PathVariable String kind) {
       SQLTransientConnectionException poolTimeout =
@@ -483,6 +598,24 @@ class ApiExceptionHandlerTest {
             new CannotCreateTransactionException(
                 "Could not open JDBC Connection for transaction",
                 new SQLException(INTERNAL_MESSAGE + " at db.internal"));
+        case "last-owner-trigger" ->
+            new DataIntegrityViolationException(
+                "JDBC commit; ERROR: affected organization would have no owner",
+                new SQLException(
+                    "ERROR: affected organization would have no owner"
+                        + " (ck_organization_has_owner)",
+                    "23514"));
+        case "other-check-violation" ->
+            new DataIntegrityViolationException(
+                INTERNAL_MESSAGE,
+                new SQLException(
+                    "ERROR: new row for relation \"users\" violates check constraint"
+                        + " \"ck_users_deletion\"",
+                    "23514"));
+        case "last-owner-message-other-state" ->
+            new DataIntegrityViolationException(
+                INTERNAL_MESSAGE,
+                new SQLException("ERROR: ck_organization_has_owner is referenced", "23503"));
         default -> new IllegalStateException("unknown kind");
       };
     }

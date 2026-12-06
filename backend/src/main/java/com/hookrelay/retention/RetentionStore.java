@@ -404,6 +404,26 @@ public class RetentionStore {
       WHERE r.id = ANY (ARRAY(SELECT d.id FROM doomed d))
       """;
 
+  /**
+   * Rule R8 (step A.3 of {@code docs/AUTH_PLAN.md}, ADR-031). {@code organization_audit_events} is
+   * append-only: its trigger refuses a DELETE unless the transaction set {@code
+   * hookrelay.audit_purge} to {@code on}, which only this rule's batch does ({@code SET LOCAL}, so
+   * the setting ends with the batch). Placeholders: age, batch size.
+   */
+  private static final String PURGE_ORGANIZATION_AUDITS =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT a.id
+          FROM organization_audit_events a
+          WHERE a.created_at < statement_timestamp() - (? * interval '1 second')
+          ORDER BY a.created_at
+          LIMIT ?
+          FOR UPDATE OF a SKIP LOCKED
+      )
+      DELETE FROM organization_audit_events a
+      WHERE a.id = ANY (ARRAY(SELECT d.id FROM doomed d))
+      """;
+
   private final JdbcTemplate jdbc;
   private final TransactionTemplate batchTransaction;
 
@@ -611,6 +631,26 @@ public class RetentionStore {
         BatchResult.single(
             RetentionTable.FANOUT_REJECTIONS,
             jdbc.update(PURGE_FANOUT_REJECTIONS, seconds(age), batch)));
+  }
+
+  /**
+   * Rule R8: deletes at most {@code batch} organization audit rows older than {@code age}, in a
+   * batch transaction that sets {@code hookrelay.audit_purge = 'on'} for itself, the only way past
+   * the table's append-only trigger. Nothing references these rows.
+   */
+  public BatchResult purgeOrganizationAuditEvents(Duration age, int batch) {
+    checkBatch(batch);
+    return inBatch(() -> {
+      jdbc.execute("SET LOCAL hookrelay.audit_purge = 'on'");
+      return BatchResult.single(
+          RetentionTable.ORGANIZATION_AUDIT_EVENTS,
+          jdbc.update(PURGE_ORGANIZATION_AUDITS, seconds(age), batch));
+    });
+  }
+
+  /** Rule R8's statement exactly as it is issued (for the plan test). */
+  static String organizationAuditPurgeStatement() {
+    return PURGE_ORGANIZATION_AUDITS;
   }
 
   /** Rule R7's statement exactly as it is issued (for the plan test). */

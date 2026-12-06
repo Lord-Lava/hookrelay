@@ -3892,3 +3892,148 @@ meters: [observability.md](observability.md#console-authentication).
    operation that answers them (A.3), because the contract test requires every component to be
    used and proven; the A.8 thread-local case is not added as a disabled test (the build fails on
    skipped tests) and is listed for A.8 instead.
+
+## ADR-030: Organizations, memberships, roles and the console permission model
+
+**Status.** Accepted. Written by step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
+approved defaults of 2026-12-05 (at most 5 owned organizations and 100 memberships per user).
+Operator procedures: [identity-operations.md](identity-operations.md); configuration:
+[configuration.md](configuration.md#console-api); meters:
+[observability.md](observability.md#console-authentication).
+
+*Context.* Dashboard users need shared access to an organization's projects with different levels of authority. Keycloak authenticates them (ADR-028); authorization data must sit next to the tenant data it protects so every query can join it, and so it is backed up, restored and audited with it.
+
+*Decision.* Four fixed roles per membership (owner, admin, developer, viewer) map to a fixed set of permissions in code (`Role.permissions()`), restated in `docs/AUTH_PLAN.md` Section 6 and in a parameterized test. Membership changes follow a rank rule: owners may change anyone; admins may manage only developers and viewers and grant only those roles. Members may lower their own role and leave; raising one's own role is refused. An organization that has an owner keeps at least one: the service checks it under the organization row lock and a deferred constraint trigger on `organization_memberships` enforces it at commit; the trigger itself first locks the organization row, so two concurrent demotions cannot both pass (no write skew), and the lock is consistent with the lock order below. Every console mutation's first organization lock is the organization row with `deactivated_at IS NULL`, re-checked inside the transaction, so a deactivation between authorization and mutation turns the mutation into a 404. Every console route declares `@ConsolePermission` with an organization or project scope; a route without it stops start-up. The interceptor resolves the path's organization or project ID only through a membership of the token's user (one SQL statement) and binds the IDs it returns; anything else is 404. Project-scoped console requests set the existing `TenantContext`, so existing services run unchanged. Roles are never cached across requests. Lock order: action-limit row (A.8), user row, SHA-256 normalized-email advisory lock during invite creation and verified-account deletion (A.4/A.7), organization rows by ascending ID, membership rows, project rows (and `billing_accounts` in Phase B); `organizations`, `projects` and `users` rows are locked `FOR NO KEY UPDATE`, so foreign-key checks on the ingestion path (`FOR KEY SHARE`) never wait for a console mutation. Invitations (A.4) are email-bound single-use links that grant at most the inviter's manageable roles. An owner move checks both OLD and NEW organization IDs at commit, with the affected organization locks acquired in ascending ID order.
+
+*Consequences.* One extra indexed query per console request. Custom roles, per-project roles and resource-level ACLs are out of scope; adding them means changing the enum, the matrix test and the plan together. Legacy organizations without members are reachable only through API keys until an operator assigns an owner (`docs/identity-operations.md`).
+
+**Implementation notes (step A.3, verified against the resolved Spring Framework 7.0.10 and
+Spring Boot 4.1.2 classes and PostgreSQL 18.7).**
+
+1. **Schema.** `V27__projects_organization_unique.sql` adds `uq_projects_organization_id UNIQUE
+   (organization_id, id)`, the target of ADR-031's composite foreign key.
+   `V28__organizations_memberships_audit.sql` adds the creator and deactivation columns to
+   `organizations`, the table `organization_memberships` (primary key `(organization_id, user_id)`,
+   lower-case role CHECK, indexes `(user_id, organization_id)` and `(organization_id, created_at,
+   user_id)` for the member pages), the last-owner trigger and the audit table of ADR-031. The
+   migration header states the locks taken (ADR-027).
+2. **Last-owner trigger.** `trg_organization_has_owner` is a `DEFERRABLE INITIALLY DEFERRED`
+   constraint trigger `AFTER UPDATE OF role, organization_id OR DELETE`, `FOR EACH ROW WHEN
+   (OLD.role = 'owner')`. Its function locks the OLD and (for an update) NEW organization rows `FOR
+   NO KEY UPDATE` in ascending ID order and then raises `check_violation` (SQLSTATE 23514) with
+   `CONSTRAINT = 'ck_organization_has_owner'` when an affected active organization has no owner; a
+   deactivated organization may lose its owners (A.7). Under READ COMMITTED the second of two
+   concurrent demotions waits for the first one's lock, and its next query takes a new snapshot that
+   sees the first demotion, so it raises. Red-first evidence: with the `PERFORM ... FOR NO KEY
+   UPDATE` line removed, both concurrent demotions committed in the first round; with a check of the
+   role only, moving the sole owner to another organization committed.
+3. **Commit-time failure.** Spring Boot 4.1.2 auto-configures a `JdbcTransactionManager`, which
+   translates an exception thrown by `COMMIT` with the data source's exception translator, so the
+   deferred violation arrives as a `DataIntegrityViolationException` with SQLSTATE 23514
+   (`MembershipRepositoryIntegrationTest`). The PostgreSQL driver is a runtime-only dependency, so
+   the application cannot read the constraint name from the driver's server message without a new
+   compile dependency; the trigger's message therefore names the constraint too, and
+   `ApiExceptionHandler` answers 409 `last-owner` only for SQLSTATE 23514 with that name in the
+   message. Every other integrity violation stays a 500.
+4. **Permission model.** The leaf package `com.hookrelay.console` holds `Permission` (the 19
+   permissions of Section 6.1), `Role` (`rank()`, `permissions()` as a fresh `EnumSet`,
+   `databaseValue()` lower case, `fromDatabase` failing closed without echoing the stored value),
+   `@ConsolePermission` (`value()` defaults to `ORG_READ`, which the `AUTHENTICATED` scope ignores),
+   and the interfaces `ConsoleMutationGuard` and `ConsoleMembershipQuery`, implemented in
+   `organization`, so `auth` (`GET /v1/console/me`) and the feature packages of A.5 and A.6 need no
+   import of `organization`. `ConsoleCaller` carries the authorized organization, project, role and
+   the route's permission.
+5. **Interceptor.** `ConsolePermissionInterceptor` runs after `ConsoleUserInterceptor` on
+   `/v1/console/**`. A selector that is not a canonical UUID is a 400 with the existing
+   type-mismatch detail. The organization statement is `SELECT m.role FROM organization_memberships m
+   JOIN organizations o ON o.id = m.organization_id AND o.deactivated_at IS NULL WHERE
+   m.organization_id = ? AND m.user_id = ?`; the project statement joins `projects` the same way
+   (Section 5.6). No row is a 404 with a fixed detail ("Organization not found", "Project not
+   found"), a role without the permission a 403 `urn:hookrelay:problem:insufficient-role`; both are
+   counted (`forbidden`, `not_found`). `ConsolePermissionCoverageValidator` (a
+   `SmartInitializingSingleton`) inspects every `RequestMappingHandlerMapping` handler with a
+   `/v1/console` pattern: the annotation must be present, every pattern of an `ORGANIZATION` or
+   `PROJECT` route must contain its path variable, an `AUTHENTICATED` route must not contain either,
+   and `@AllowUnverifiedEmail` is allowed only on `GET` and `DELETE /v1/console/me`.
+6. **Mutations.** `OrganizationMutationGuard.lockForCaller` requires an active transaction and the
+   organization the interceptor authorized, runs `SELECT 1 FROM organizations WHERE id = ? AND
+   deactivated_at IS NULL FOR NO KEY UPDATE` (no row: 404), re-reads the caller's membership (none:
+   404) and applies the route's permission again (lacking: 403). Creating an organization first locks
+   the acting user's ACTIVE row `FOR NO KEY UPDATE`, then counts the active organizations the user
+   owns and the user's memberships of active organizations (409
+   `urn:hookrelay:problem:organization-limit-reached` with the details "Organization limit reached"
+   and "Membership limit reached"). Role changes and removals lock the target membership `FOR
+   UPDATE` after the organization, apply `RoleChangePolicy` (another member additionally needs
+   `MEMBER_MANAGE`), check the owner count, write, and record exactly one audit row; the same role
+   again is a 200 without a write. The member routes carry `MEMBER_READ`, so self-leave needs only
+   the membership.
+7. **Build rule.** `verifyImportHygiene` encodes the "must not depend on" column of Section 5.11
+   for production sources: `console` imports only `common` and `console`; `auth` imports neither
+   `organization`, `endpoint` nor `delivery`; `project`, `endpoint`, `delivery` and `event` do not
+   import `organization`. Three deliberate violations were each rejected before they were removed.
+8. **Deviations from the plan's text.** The trigger message names the constraint (note 3).
+   `ConsoleCaller` also carries the route's permission, so the guard can re-apply it under the
+   lock. A `ProjectNotFoundException` (404 "Project not found") exists for the project scope, which
+   no route of this step uses yet. The routes whose 403 is a role refusal document one
+   `ConsoleForbidden` response whose description also covers the unverified-email case (OpenAPI
+   lists one response per status). Membership counts consider active organizations only. The
+   operator lookup of `docs/identity-operations.md` also requires a verified email address. Cleanup
+   in the A.2 console tests uses `TRUNCATE users CASCADE`, because the new foreign keys reference
+   `users`. The retention rule is R8, not R6 (note 4 of ADR-031).
+
+**Evidence.** `RoleTest` (Section 6.2 restated row by row), `RoleChangePolicyTest` (64 changes and
+16 removals derived from the rank rule's text, the 16 self cells restated), the coverage validator
+and interceptor unit tests, `OrganizationMutationGuardTest`, `MembershipServiceTest`,
+`OrganizationServiceTest`, `MembershipRepositoryIntegrationTest` (trigger, owner move, the
+two-transaction race 20 times without an explicit lock, ownership transfer, the translated commit
+failure), the HTTP tests `OrganizationConsoleHttpIntegrationTest`,
+`MemberConsoleHttpIntegrationTest` and `ConsolePermissionMatrixHttpIntegrationTest` (Section 6.3 as
+44 route-and-role cases, and every organization-scoped route with another organization's IDs
+answering 404 with unchanged row counts), and the deactivation race through a spy on
+`ConsoleAccessService`.
+
+## ADR-031: Human actors and the organization audit log
+
+**Status.** Accepted. Written by step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
+approved 400-day retention (2026-12-05). Reading the log by SQL:
+[identity-operations.md](identity-operations.md#reading-the-organization-audit-log).
+
+*Context.* Guarantee G17 requires auditable customer-facing mutations. Machine mutations are audited per feature with the acting API key (`endpoint_audit_events`, `delivery_replay_audit_events`, ADR-020). Console mutations have a user as actor, span several features and must be readable by the customer's owners and admins.
+
+*Decision.* One append-only table `organization_audit_events` records every console mutation in the mutation's transaction: organization, optional project, actor type (USER, OPERATOR, SYSTEM) and user, action and target from Java enums, a bounded allowlisted `details` object (≤ 2,048 bytes, never secrets, tokens, raw keys, payloads or free text from requests), request ID and time. A trigger rejects UPDATE and DELETE except inside the retention job's transaction, which sets `hookrelay.audit_purge = 'on'`; rows are kept 400 days (APPROVED 2026-12-05). Existing machine audit tables stay; console actions on shared resources (replay through the console, A.6) record a user actor in those tables too (A.5 makes their actor columns accept a user).
+
+*Consequences.* Audit writes add one insert per console mutation. Users are never hard-deleted while audit rows reference them; deleted users are anonymised (A.7) and appear as "deleted user". The trigger is a guard against application bugs, not against a database superuser.
+
+**Implementation notes (step A.3).**
+
+1. **Table.** `actor_type` USER requires `actor_user_id` and the other types forbid it
+   (`ck_audit_actor`); `action` and `target_type` are upper-case identifiers by CHECK, their values
+   come from `AuditAction` and `AuditTargetType`; `details` must be a JSON object of at most 2,048
+   bytes. `(organization_id, project_id)` references `projects (organization_id, id)`, so a row can
+   name only a project of its own organization (MATCH SIMPLE: no check when `project_id` is NULL).
+   Indexes: `(organization_id, created_at DESC, id DESC)` for the console read and `(created_at)`
+   for the purge.
+2. **Writing.** `OrganizationAuditService.record` refuses to write outside an active transaction,
+   takes the actor from `ConsoleContext` (USER) or an explicit OPERATOR or SYSTEM actor, the request
+   ID from the MDC (dropped when longer than the column), and accepts only the keys of the action's
+   allowlist (`AuditAction.detailKeys()`: `role` and `reason` for `MEMBERSHIP_ADDED`, `from` and
+   `to` for `MEMBERSHIP_ROLE_CHANGED`, `role` for `MEMBERSHIP_REMOVED` and `MEMBERSHIP_LEFT`; no
+   other action of this step has details) with lower-case token values of at most 64 characters, so
+   no name, email address or other free text reaches the log. Keys are written in sorted order.
+   `ORGANIZATION_CREATED` and `ORGANIZATION_RENAMED` store `{}` (names can be personal data).
+3. **Reading.** `GET /v1/console/organizations/{organizationId}/audit-events` (`AUDIT_READ`: owners
+   and admins) pages newest first by `(created_at, id)` with `common.pagination.KeysetCursor`
+   bound to `("audit", organizationId, projectId or empty)`; the statement binds `organization_id`
+   first and joins `users` for the actor's email (null once the user is gone).
+4. **Retention.** Rule R8 of the retention job (R5.2; rules R1 to R7 existed) deletes rows older
+   than `hookrelay.retention.organization-audit-age` (400 days, at least 90) in batches through
+   `idx_org_audit_created`, each batch in its own transaction that first runs `SET LOCAL
+   hookrelay.audit_purge = 'on'`; `hookrelay.retention.deleted{table=organization_audit_events}`
+   counts the rows. The plan's text called the rule R6; R6 was already taken.
+5. **Append-only.** `trg_org_audit_append_only` raises `insufficient_privilege` on every UPDATE and
+   on a DELETE outside the purge setting (tests for both, and for the purge's DELETE).
+
+**Evidence.** `OrganizationAuditServiceTest`, `MembershipRepositoryIntegrationTest` (append-only
+and composite-key tests), `OrganizationAuditConsoleHttpIntegrationTest`, the per-test audit-row
+assertions of the HTTP tests, `RetentionStoreIntegrationTest` (R8 in batches, younger rows kept),
+`RetentionPlanIntegrationTest` (the purge's plan uses the index) and `RetentionJobTest`.

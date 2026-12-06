@@ -28,7 +28,12 @@ public final class ContractRequests {
           "post /v1/events", "{\"eventType\":\"" + EVENT_TYPE + "\",\"data\":{}}",
           "post /v1/endpoints", "{\"url\":\"https://8.8.8.8/contract\"}",
           "patch /v1/endpoints/{endpointId}", "{}",
-          "post /v1/deliveries/{deliveryId}/replay", "{}");
+          "post /v1/deliveries/{deliveryId}/replay", "{}",
+          "post /v1/console/organizations", "{\"name\":\"Contract organization\"}",
+          "patch /v1/console/organizations/{organizationId}",
+              "{\"name\":\"Contract organization\"}",
+          "patch /v1/console/organizations/{organizationId}/members/{userId}",
+              "{\"role\":\"viewer\"}");
 
   private ContractRequests() {}
 

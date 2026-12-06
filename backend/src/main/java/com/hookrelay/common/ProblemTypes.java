@@ -22,5 +22,15 @@ public final class ProblemTypes {
   /** 403 for a member whose role lacks the route's permission. */
   public static final URI INSUFFICIENT_ROLE = URI.create("urn:hookrelay:problem:insufficient-role");
 
+  /** 409 when a change would leave an organization without an owner (step A.3). */
+  public static final URI LAST_OWNER = URI.create("urn:hookrelay:problem:last-owner");
+
+  /**
+   * 409 when the user owns the most organizations allowed, or holds the most memberships allowed
+   * (step A.3).
+   */
+  public static final URI ORGANIZATION_LIMIT_REACHED =
+      URI.create("urn:hookrelay:problem:organization-limit-reached");
+
   private ProblemTypes() {}
 }

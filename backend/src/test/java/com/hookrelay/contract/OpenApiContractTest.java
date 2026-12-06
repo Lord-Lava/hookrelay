@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.console.api.ConsoleMeController;
 import com.hookrelay.auth.console.api.ConsoleMeResponse;
+import com.hookrelay.auth.console.api.ConsoleMembershipResponse;
 import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.common.IdempotencyKeys;
+import com.hookrelay.console.Role;
 import com.hookrelay.delivery.api.DeliveryAttemptListResponse;
 import com.hookrelay.delivery.api.DeliveryAttemptResponse;
 import com.hookrelay.delivery.api.DeliveryController;
@@ -34,6 +36,21 @@ import com.hookrelay.endpoint.application.EndpointUrls;
 import com.hookrelay.event.api.AcceptedEventResponse;
 import com.hookrelay.event.api.EventController;
 import com.hookrelay.event.api.EventResponse;
+import com.hookrelay.organization.api.AuditActorResponse;
+import com.hookrelay.organization.api.AuditEventListResponse;
+import com.hookrelay.organization.api.AuditEventResponse;
+import com.hookrelay.organization.api.MemberConsoleController;
+import com.hookrelay.organization.api.MemberListResponse;
+import com.hookrelay.organization.api.MemberResponse;
+import com.hookrelay.organization.api.MemberRoleRequest;
+import com.hookrelay.organization.api.OrganizationAuditConsoleController;
+import com.hookrelay.organization.api.OrganizationConsoleController;
+import com.hookrelay.organization.api.OrganizationListResponse;
+import com.hookrelay.organization.api.OrganizationNameRequest;
+import com.hookrelay.organization.api.OrganizationResponse;
+import com.hookrelay.organization.application.PageLimits;
+import com.hookrelay.organization.domain.AuditActor;
+import com.hookrelay.organization.domain.Organization;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
 import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
@@ -132,7 +149,10 @@ class OpenApiContractTest {
             EndpointController.class,
             EndpointSubscriptionController.class,
             EventController.class,
-            ConsoleMeController.class)) {
+            ConsoleMeController.class,
+            OrganizationConsoleController.class,
+            MemberConsoleController.class,
+            OrganizationAuditConsoleController.class)) {
       var root = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
       assertThat(root).isNotNull();
       for (var method : controller.getDeclaredMethods()) {
@@ -184,7 +204,17 @@ class OpenApiContractTest {
             Map.entry("DeliveryCycle", DeliveryCycleResponse.class),
             Map.entry("DeliveryCycleListResponse", DeliveryCycleListResponse.class),
             Map.entry("Event", EventResponse.class),
-            Map.entry("ConsoleMe", ConsoleMeResponse.class))
+            Map.entry("ConsoleMe", ConsoleMeResponse.class),
+            Map.entry("ConsoleMembership", ConsoleMembershipResponse.class),
+            Map.entry("Organization", OrganizationResponse.class),
+            Map.entry("OrganizationList", OrganizationListResponse.class),
+            Map.entry("OrganizationNameRequest", OrganizationNameRequest.class),
+            Map.entry("Member", MemberResponse.class),
+            Map.entry("MemberList", MemberListResponse.class),
+            Map.entry("MemberRoleRequest", MemberRoleRequest.class),
+            Map.entry("AuditActor", AuditActorResponse.class),
+            Map.entry("AuditEvent", AuditEventResponse.class),
+            Map.entry("AuditEventList", AuditEventListResponse.class))
         .forEach((name, dto) -> propertiesMatch(object(schemas.get(name)), dto));
     propertiesMatch(
         at(
@@ -263,10 +293,11 @@ class OpenApiContractTest {
     var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
     var signingHeaders = at(spec, "components", "responses", "SigningUnavailable", "headers");
 
-    // Then: 19 machine operations and, from step A.2 of docs/AUTH_PLAN.md, the console's
+    // Then: 19 machine operations and the console's 9 (step A.2 of docs/AUTH_PLAN.md adds one, A.3
+    // eight)
     assertThat(operations).hasSize(OpenApiContract.operations().size());
     assertThat(OpenApiContract.operations(SecurityScheme.API_KEY)).hasSize(19);
-    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(1);
+    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(9);
     assertThat(missing).isEmpty();
     for (var declared : List.of(headers, signingHeaders)) {
       assertThat(at(declared, "Retry-After").get("required")).isEqualTo(true);
@@ -471,6 +502,24 @@ class OpenApiContractTest {
       "com.hookrelay.auth.console.ConsoleAuthenticationHttpIntegrationTest#";
   private static final String CONSOLE_FAILURE =
       "com.hookrelay.auth.console.ConsoleFailureHttpIntegrationTest#";
+  private static final String ORGANIZATIONS =
+      "com.hookrelay.organization.api.OrganizationConsoleHttpIntegrationTest#";
+  private static final String MEMBERS =
+      "com.hookrelay.organization.api.MemberConsoleHttpIntegrationTest#";
+  private static final String AUDIT_LOG =
+      "com.hookrelay.organization.api.OrganizationAuditConsoleHttpIntegrationTest#";
+  private static final String MATRIX =
+      "com.hookrelay.organization.api.ConsolePermissionMatrixHttpIntegrationTest#";
+  private static final String CONSOLE_MATRIX =
+      MATRIX
+          + "givenConsoleRolesMatrix_whenEveryConsoleRouteCalledByEveryRole_thenStatusMatchesMatrix";
+  private static final String CROSS_TENANT =
+      MATRIX + "givenOtherOrganizationsIdsInEveryRoute_whenCalled_then404AndNoRowsChanged";
+  private static final String MALFORMED_UUIDS =
+      ORGANIZATIONS
+          + "givenMalformedUuidPathVariable_whenCallingEveryOrganizationRoute_then400Documented";
+  private static final String UNVERIFIED_EMAIL =
+      ORGANIZATIONS + "givenUnverifiedEmail_whenCallingOrganizationRoutes_then403EmailNotVerified";
 
   /**
    * Statuses that apply to every API-key operation, each proven by one HTTP test that calls every
@@ -757,6 +806,109 @@ class OpenApiContractTest {
                   CONSOLE
                       + "givenUnknownKidFlood_whenRequested_thenAtMostTwoJwksFetchesPerRefetchInterval",
                   CONSOLE + "givenJwksUnreachableAndUnknownKid_whenGetMe_then401NotServerError")),
+          Map.entry("get /v1/console/organizations 403", List.of(UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/organizations 400",
+              List.of(
+                  ORGANIZATIONS
+                      + "givenInvalidName_whenCreateOrRenameOrganization_then400AndNothingWritten")),
+          Map.entry(
+              "post /v1/console/organizations 403",
+              List.of(
+                  ORGANIZATIONS
+                      + "givenUnverifiedEmail_whenCreateOrganization_then403EmailNotVerified")),
+          Map.entry(
+              "post /v1/console/organizations 409",
+              List.of(
+                  ORGANIZATIONS
+                      + "givenOwnerAtLimit_whenCreateOrganization_then409OrganizationLimitReached",
+                  ORGANIZATIONS
+                      + "givenMembershipLimitReached_whenCreateOrganization_then409MembershipLimitReached")),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId} 400",
+              List.of(
+                  ORGANIZATIONS + "givenMalformedUuid_whenGetOrganization_then400",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId} 403", List.of(UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId} 404",
+              List.of(
+                  ORGANIZATIONS + "givenNonMember_whenGetOrganization_then404",
+                  ORGANIZATIONS + "givenDeactivatedOrganization_whenGetOrganization_then404",
+                  CROSS_TENANT)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId} 400",
+              List.of(
+                  ORGANIZATIONS
+                      + "givenInvalidName_whenCreateOrRenameOrganization_then400AndNothingWritten",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId} 403",
+              List.of(
+                  ORGANIZATIONS + "givenViewer_whenRenameOrganization_then403InsufficientRole",
+                  CONSOLE_MATRIX)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId} 404",
+              List.of(
+                  ORGANIZATIONS
+                      + "givenOrganizationDeactivatedAfterAuthorization_whenRenameOrganization_then404AndNothingChanged",
+                  CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/members 400",
+              List.of(
+                  MEMBERS + "givenCursorOfOtherOrganization_whenUsed_then400InvalidCursor",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/members 403",
+              List.of(UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/members 404", List.of(CROSS_TENANT)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId}/members/{userId} 400",
+              List.of(MEMBERS + "givenInvalidRole_whenChangeRole_then400", MALFORMED_UUIDS)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId}/members/{userId} 403",
+              List.of(
+                  MEMBERS + "givenAdmin_whenPromoteDeveloperToOwner_then403",
+                  MEMBERS + "givenAdmin_whenChangeAdminToViewer_then403",
+                  MEMBERS + "givenDeveloper_whenPromoteSelfToAdmin_then403",
+                  CONSOLE_MATRIX)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId}/members/{userId} 404",
+              List.of(
+                  MEMBERS + "givenUnknownMember_whenChangeOrRemove_then404MemberNotFound",
+                  CROSS_TENANT)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId}/members/{userId} 409",
+              List.of(MEMBERS + "givenSoleOwner_whenDemoteSelf_then409LastOwner")),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/members/{userId} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/members/{userId} 403",
+              List.of(
+                  MEMBERS + "givenDeveloper_whenRemoveOtherMember_then403InsufficientRole",
+                  CONSOLE_MATRIX)),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/members/{userId} 404",
+              List.of(
+                  MEMBERS + "givenUnknownMember_whenChangeOrRemove_then404MemberNotFound",
+                  CROSS_TENANT)),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/members/{userId} 409",
+              List.of(MEMBERS + "givenSoleOwner_whenLeave_then409LastOwner")),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/audit-events 400",
+              List.of(
+                  AUDIT_LOG + "givenCursorOfOtherProjectFilterOrInvalidQuery_whenReadAudit_then400",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/audit-events 403",
+              List.of(AUDIT_LOG + "givenDeveloper_whenReadAudit_then403", CONSOLE_MATRIX)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/audit-events 404",
+              List.of(CROSS_TENANT)),
           Map.entry(
               OpenApiContract.UNMATCHED + " 400",
               List.of(
@@ -845,7 +997,33 @@ class OpenApiContractTest {
               "get /v1/endpoints/{endpointId}/subscriptions 200", STATUS + ENDPOINT_DATA_NO_STORE),
           Map.entry(
               "get /v1/console/me 200",
-              CONSOLE + "givenValidToken_whenGetMe_thenUserProvisionedAnd200NoStore"));
+              CONSOLE + "givenValidToken_whenGetMe_thenUserProvisionedAnd200NoStore"),
+          Map.entry(
+              "get /v1/console/organizations 200",
+              ORGANIZATIONS
+                  + "givenMember_whenListOrganizations_thenActiveOrganizationsByNameWithRole"),
+          Map.entry(
+              "post /v1/console/organizations 201",
+              ORGANIZATIONS
+                  + "givenVerifiedUser_whenCreateOrganization_then201OwnerMembershipAndAuditRow"),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId} 200",
+              ORGANIZATIONS + "givenMember_whenGetOrganization_then200WithCallersRole"),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId} 200",
+              ORGANIZATIONS + "givenAdmin_whenRenameOrganization_then200AndAuditRow"),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/members 200",
+              MEMBERS + "givenMembersPage_whenCursorFollowed_thenAllMembersOnceInOrder"),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId}/members/{userId} 200",
+              MEMBERS + "givenAdmin_whenChangeDeveloperToViewer_then200"),
+          Map.entry(
+              "delete /v1/console/organizations/{organizationId}/members/{userId} 204",
+              MEMBERS + "givenDeveloper_whenLeave_then204AndMembershipLeftAudit"),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/audit-events 200",
+              AUDIT_LOG + "givenAuditEvents_whenReadByAdmin_thenNewestFirstAndNoSecrets"));
 
   /**
    * 2xx responses with a body that are not {@code no-store}, each with the reason. A POST response
@@ -921,7 +1099,25 @@ class OpenApiContractTest {
           Map.entry(
               "ConsoleInternalError",
               CONSOLE_FAILURE
-                  + "givenUnexpectedFailure_whenCallingEveryConsoleRoute_then500Documented"));
+                  + "givenUnexpectedFailure_whenCallingEveryConsoleRoute_then500Documented"),
+          Map.entry(
+              "ConsoleBadRequest",
+              ORGANIZATIONS + "givenMalformedUuid_whenGetOrganization_then400"),
+          Map.entry(
+              "ConsoleNotFound", ORGANIZATIONS + "givenNonMember_whenGetOrganization_then404"),
+          Map.entry(
+              "ConsoleForbidden",
+              ORGANIZATIONS + "givenViewer_whenRenameOrganization_then403InsufficientRole"),
+          Map.entry(
+              "EmailNotVerified",
+              ORGANIZATIONS
+                  + "givenUnverifiedEmail_whenCreateOrganization_then403EmailNotVerified"),
+          Map.entry(
+              "LastOwnerConflict", MEMBERS + "givenSoleOwner_whenDemoteSelf_then409LastOwner"),
+          Map.entry(
+              "OrganizationLimitReached",
+              ORGANIZATIONS
+                  + "givenOwnerAtLimit_whenCreateOrganization_then409OrganizationLimitReached"));
 
   /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
   private static final Map<String, List<String>> WEBHOOK_PROOFS =
@@ -1071,7 +1267,7 @@ class OpenApiContractTest {
           .isEqualTo(List.of("console"));
       assertThat(operation.pathTemplate()).startsWith("/v1/console/");
     }
-    assertThat(operations).hasSize(1);
+    assertThat(operations).hasSize(9);
     assertThat(at(spec, "components", "securitySchemes", "consoleBearer").get("scheme"))
         .isEqualTo("bearer");
     assertThat(at(spec, "info").get("description").toString())
@@ -1081,9 +1277,16 @@ class OpenApiContractTest {
 
   @Test
   void givenEveryOperationWithUuidPathParameter_whenInspectingResponses_then400IsDocumented() {
-    // Given
+    // Given: the machine API's ID routes (the console's, which answer with the console's headers,
+    // are checked below; step A.3 of docs/AUTH_PLAN.md)
     List<Operation> idRoutes =
-        OpenApiContract.operations().stream().filter(Operation::hasUuidPathParameter).toList();
+        OpenApiContract.operations(SecurityScheme.API_KEY).stream()
+            .filter(Operation::hasUuidPathParameter)
+            .toList();
+    List<Operation> consoleIdRoutes =
+        OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER).stream()
+            .filter(Operation::hasUuidPathParameter)
+            .toList();
 
     // When / Then
     for (Operation operation : idRoutes) {
@@ -1094,6 +1297,45 @@ class OpenApiContractTest {
           .containsPattern("(endpointId|deliveryId|eventId)");
     }
     assertThat(idRoutes).hasSize(15);
+    for (Operation operation : consoleIdRoutes) {
+      Map<?, ?> responses = at(operation.definition(), "responses");
+      assertThat(ref(responses, "400"))
+          .as("%s", operation)
+          .isEqualTo(RESPONSES + "ConsoleBadRequest");
+      for (String parameter : operation.pathParameters()) {
+        assertThat(at(responses, "400").get("description").toString())
+            .as("%s", operation)
+            .contains(parameter)
+            .contains("not a UUID");
+      }
+    }
+    assertThat(consoleIdRoutes).hasSize(6);
+  }
+
+  @Test
+  void givenConsoleRoleAndLimitSchemas_whenComparedWithCode_thenValuesMatch() {
+    // Given (step A.3 of docs/AUTH_PLAN.md)
+    var schemas = at(spec, "components", "schemas");
+    var parameters = at(spec, "components", "parameters");
+
+    // When
+    Object roles = at(schemas, "MemberRole").get("enum");
+    Object actorTypes = at(schemas, "AuditActor", "properties", "type").get("enum");
+    var limit = at(parameters, "consoleLimit", "schema");
+    var name = at(schemas, "OrganizationNameRequest", "properties", "name");
+
+    // Then: the role spellings, actor types, page sizes and the name limit are the code's
+    assertThat(roles).isEqualTo(Arrays.stream(Role.values()).map(Role::databaseValue).toList());
+    assertThat(actorTypes)
+        .isEqualTo(Arrays.stream(AuditActor.Type.values()).map(Enum::name).toList());
+    assertThat(limit.get("maximum")).isEqualTo(PageLimits.MAX_LIMIT);
+    assertThat(limit.get("default")).isEqualTo(PageLimits.DEFAULT_LIMIT);
+    assertThat(limit.get("minimum")).isEqualTo(1);
+    assertThat(name.get("maxLength")).isEqualTo(Organization.MAX_NAME_LENGTH);
+    assertThat(at(schemas, "Organization", "properties", "name").get("maxLength"))
+        .isEqualTo(Organization.MAX_NAME_LENGTH);
+    assertThat(at(schemas, "ConsoleMe", "properties", "memberships").get("maxItems"))
+        .isEqualTo(100);
   }
 
   @Test

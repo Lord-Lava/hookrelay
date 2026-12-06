@@ -385,6 +385,42 @@ class RetentionPlanIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertNoWholeTableWork(nodes);
   }
 
+  @ParameterizedTest(name = "plan_cache_mode={0}")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void givenOrganizationAuditRows_whenExplainOrganizationAuditPurge_thenAgeIndexInOrder(
+      String planCacheMode) throws SQLException, IOException {
+    // Given: 20,000 organization audit rows, half of them past the 400-day age (rule R8, step A.3)
+    jdbc.update(
+        """
+        INSERT INTO organization_audit_events(id,organization_id,actor_type,action,target_type,
+          created_at)
+        SELECT gen_random_uuid(), ?, 'SYSTEM', 'ORGANIZATION_RENAMED', 'ORGANIZATION',
+          clock_timestamp() - CASE WHEN g % 2 = 0 THEN interval '500 days' ELSE interval '10 days'
+          END + g * interval '10 milliseconds'
+        FROM generate_series(1, 20000) g
+        """,
+        organizationId);
+    jdbc.execute("ANALYZE organization_audit_events");
+
+    // When: rule R8 with the default age and a batch of 500, in the purge's own transaction
+    JsonNode explain =
+        explain(
+            "organization-audit-" + planCacheMode,
+            planCacheMode,
+            RetentionStore.organizationAuditPurgeStatement(),
+            "bigint, integer",
+            "34560000, 500",
+            List.of("hookrelay.audit_purge = 'on'"));
+
+    // Then: the selection walks idx_org_audit_created and stops at its limit
+    List<JsonNode> nodes = nodes(explain);
+    assertThat(nodes).anyMatch(n -> isIndexScan(n, "idx_org_audit_created"));
+    assertThat(nodes)
+        .filteredOn(n -> n.path("Node Type").asString().equals("Seq Scan"))
+        .noneMatch(n -> n.path("Relation Name").asString().equals("organization_audit_events"));
+    assertNoWholeTableWork(nodes);
+  }
+
   // ==================== GATE SELF-TESTS ====================
 
   /**

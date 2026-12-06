@@ -1,6 +1,7 @@
 package com.hookrelay.retention;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import ch.qos.logback.classic.Level;
@@ -553,6 +554,68 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(fixtures.count("fanout_rejections")).isZero();
   }
 
+  // ==================== ORGANIZATION AUDIT RULE TESTS (R8, STEP A.3) ====================
+
+  @Test
+  void givenAuditOlderThanAge_whenRetentionRuns_thenDeletedInBatches() {
+    // Given: five organization audit rows 401 days old and one 399 days old (age 400 days)
+    for (int index = 0; index < 5; index++) {
+      organizationAudit(days(401));
+    }
+    UUID young = organizationAudit(days(399));
+    RetentionJob batched = new RetentionJob(store, properties(2, 100), registry);
+
+    // When
+    RetentionRun run = batched.runOnce();
+
+    // Then: three batches of at most two rows, each past the append-only trigger through the
+    // purge setting of its own transaction; the younger row is kept
+    assertThat(run.failedRules()).isEmpty();
+    assertThat(run.deletedFrom(RetentionTable.ORGANIZATION_AUDIT_EVENTS)).isEqualTo(5);
+    assertThat(run.batches()).containsEntry(RetentionRule.ORGANIZATION_AUDIT, 3);
+    assertThat(fixtures.exists("organization_audit_events", "id", young)).isTrue();
+    assertThat(fixtures.count("organization_audit_events")).isEqualTo(1);
+    assertThat(
+            registry
+                .get(RetentionJob.DELETED_METRIC)
+                .tag("table", "organization_audit_events")
+                .counter()
+                .count())
+        .isEqualTo(5.0);
+  }
+
+  @Test
+  void givenAuditYoungerThanAge_whenRetentionRuns_thenKept() {
+    // Given: rows of 10 and 399 days, both younger than the 400-day default
+    UUID recent = organizationAudit(days(10));
+    UUID almost = organizationAudit(days(399));
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then
+    assertThat(run.deletedFrom(RetentionTable.ORGANIZATION_AUDIT_EVENTS)).isZero();
+    assertThat(run.batches()).containsEntry(RetentionRule.ORGANIZATION_AUDIT, 1);
+    assertThat(fixtures.exists("organization_audit_events", "id", recent)).isTrue();
+    assertThat(fixtures.exists("organization_audit_events", "id", almost)).isTrue();
+  }
+
+  @Test
+  void givenPurgeBatchCommitted_whenAnotherStatementDeletes_thenAppendOnlyTriggerRefusesIt() {
+    // Given: a purge batch ran (and set hookrelay.audit_purge for its own transaction only)
+    organizationAudit(days(500));
+    UUID kept = organizationAudit(days(1));
+    assertThat(store.purgeOrganizationAuditEvents(Duration.ofDays(400), 10).selected())
+        .isEqualTo(1);
+
+    // When / Then: an ordinary delete outside the purge is still refused
+    assertThatThrownBy(
+            () -> jdbc.update("DELETE FROM organization_audit_events WHERE id = ?", kept))
+        .rootCause()
+        .hasMessageContaining("organization_audit_events is append-only");
+    assertThat(fixtures.exists("organization_audit_events", "id", kept)).isTrue();
+  }
+
   // ==================== BOUNDED WORK TESTS ====================
 
   @Test
@@ -677,6 +740,20 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   // ==================== HELPERS ====================
 
   /** A fan-out rejection record {@code age} old. */
+  private UUID organizationAudit(Duration age) {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        """
+        INSERT INTO organization_audit_events(id,organization_id,actor_type,action,target_type,
+          created_at)
+        VALUES (?,?,'SYSTEM','ORGANIZATION_RENAMED','ORGANIZATION',now() - (? * interval '1 second'))
+        """,
+        id,
+        organizationId,
+        age.toSeconds());
+    return id;
+  }
+
   private UUID rejection(UUID owner, Duration age) {
     UUID id = UUID.randomUUID();
     jdbc.update(
@@ -702,7 +779,7 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private static RetentionProperties properties(int batchSize, int maxBatches) {
     return new RetentionProperties(
-        true, null, null, batchSize, maxBatches, null, null, null, null, null);
+        true, null, null, batchSize, maxBatches, null, null, null, null, null, null);
   }
 
   private double blockedCounter(String reason) {

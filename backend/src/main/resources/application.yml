@@ -220,6 +220,11 @@ hookrelay:
     # fanout_rejections rows (durable records of notifications fan-out rejected to the broker DLQ,
     # remediation step R5.5) older than this are deleted. Positive.
     fanout-rejection-age: 30d
+    # organization_audit_events rows (the console's append-only audit log, step A.3 of
+    # docs/AUTH_PLAN.md, ADR-031) older than this are deleted, in batches whose transaction sets
+    # hookrelay.audit_purge = 'on', the only way past the table's append-only trigger. At least 90d;
+    # 400d approved 2026-12-05.
+    organization-audit-age: 400d
   auth:
     # ApiKeyAuthService (remediation step R5.3, audit M-13); 60 is also the in-code default
     # (approved after the R5.4 benchmark). api_keys.last_used_at is rewritten only when it is unset or
@@ -259,6 +264,14 @@ hookrelay:
       # The last good key set keeps validating tokens for this long while the JWKS endpoint fails
       # (1 min to 6 h). Beyond it, and for a key it never held, a console request fails closed (401).
       jwks-outage-tolerance: 1h
+    organizations:
+      # Active organizations one user may own (1 to 100; step A.3, approved 2026-12-05). Creating
+      # one more is a 409 organization-limit-reached.
+      max-owned-per-user: 5
+    memberships:
+      # Memberships of active organizations one user may hold (1 to 1000; step A.3, approved
+      # 2026-12-05). One more is a 409 organization-limit-reached ("Membership limit reached").
+      max-per-user: 100
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}

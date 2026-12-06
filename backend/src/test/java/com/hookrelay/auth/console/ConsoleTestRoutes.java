@@ -4,6 +4,8 @@ import com.hookrelay.auth.TenantContext;
 import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
+import com.hookrelay.console.ConsolePermission;
+import com.hookrelay.console.ConsolePermission.Scope;
 import jakarta.servlet.Filter;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -20,10 +22,12 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Test-only routes and probes for the console tests (step A.2 of {@code docs/AUTH_PLAN.md}).
- * Imported explicitly; a {@code @TestConfiguration} and its nested classes are excluded from
- * component scanning, so no other context sees them. The nested controllers are registered as
- * member classes of this configuration when it is imported.
+ * Test-only routes and probes for the console tests (step A.2 of {@code docs/AUTH_PLAN.md}). The
+ * console routes carry {@link ConsolePermission} with the {@code AUTHENTICATED} scope, because a
+ * console handler without it stops start-up (step A.3, default deny). Imported explicitly; a
+ * {@code @TestConfiguration} and its nested classes are excluded from component scanning, so no
+ * other context sees them. The nested controllers are registered as member classes of this
+ * configuration when it is imported.
  *
  * <ul>
  *   <li>{@code GET /v1/console/test/verified}: a console route without {@link
@@ -83,11 +87,13 @@ public class ConsoleTestRoutes {
   static class VerifiedOnlyRoutes {
 
     @GetMapping("/v1/console/test/verified")
+    @ConsolePermission(scope = Scope.AUTHENTICATED)
     Map<String, Object> verified() {
       return Map.of("userId", ConsoleContext.require().userId().toString());
     }
 
     @DeleteMapping("/v1/console/test/no-content")
+    @ConsolePermission(scope = Scope.AUTHENTICATED)
     ResponseEntity<Void> noContent() {
       ConsoleContext.require();
       return ResponseEntity.noContent().build();

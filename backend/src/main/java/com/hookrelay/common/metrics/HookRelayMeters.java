@@ -37,8 +37,8 @@ public final class HookRelayMeters {
   // ==================== CONSOLE (docs/AUTH_PLAN.md step A.2) ====================
 
   /**
-   * Counter, {@code outcome} = authenticated, unauthenticated, email_unverified (A.3 adds forbidden
-   * and not_found, A.8 rate_limited).
+   * Counter, {@code outcome} = authenticated, unauthenticated, email_unverified, forbidden and
+   * not_found (step A.3; A.8 adds rate_limited).
    */
   public static final String CONSOLE_REQUESTS = "hookrelay.console.requests";
 

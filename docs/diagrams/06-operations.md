@@ -235,7 +235,7 @@ sampler alerts. Sources: [`application.yml`](../../backend/src/main/resources/ap
 
 `RetentionJob` is a bean only when `RETENTION_ENABLED=true` (default `false`; keep it off until the
 first backup and restore drill have succeeded, because deletion is irreversible). Every `interval`
-(10 min, first run after 2 min) it applies seven rules in order. The row batch size is
+(10 min, first run after 2 min) it applies eight rules in order. The row batch size is
 `batch-size` (500), with at most `max-batches-per-run` (100) batches per rule and run. R2 takes at
 most 50 events per batch (`RetentionStore.MAX_EVENTS_PER_BATCH`) and uses `batch-size` as an
 approximate delivery budget. If any events are eligible, R2 selects at least one, so one
@@ -259,7 +259,8 @@ flowchart TD
     r4 --> r5["R5 endpoint_audit: older than 90 d"]
     r5 --> r6["R6 replay_audit: older than 90 d"]
     r6 --> r7["R7 fanout_rejections: older than 30 d"]
-    r7 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
+    r7 --> r8["R8 organization_audit: older than 400 d, each batch<br/>with SET LOCAL hookrelay.audit_purge = 'on' (step A.3)"]
+    r8 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
 ```
 
 Deleting an event frees its `Idempotency-Key`, so the key is honoured for at least 30 days after

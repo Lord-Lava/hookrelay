@@ -124,7 +124,7 @@ class ConsoleContextLeakHttpIntegrationTest extends AbstractHookRelayIntegration
   @AfterEach
   void cleanUp() {
     client.close();
-    jdbc.execute("TRUNCATE users");
+    jdbc.execute("TRUNCATE users CASCADE");
     jdbc.execute("TRUNCATE organizations CASCADE");
   }
 

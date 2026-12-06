@@ -136,6 +136,11 @@ public class RetentionJob {
         RetentionRule.FANOUT_REJECTIONS,
         batch,
         size -> store.purgeFanoutRejections(properties.fanoutRejectionAge(), size));
+    rule(
+        tally,
+        RetentionRule.ORGANIZATION_AUDIT,
+        batch,
+        size -> store.purgeOrganizationAuditEvents(properties.organizationAuditAge(), size));
     sampleBlocked(tally, eventRetention, auditAge, batch);
 
     Duration duration = Duration.ofNanos(System.nanoTime() - started);

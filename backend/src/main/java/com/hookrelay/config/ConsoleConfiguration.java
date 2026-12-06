@@ -9,6 +9,17 @@ import com.hookrelay.auth.console.ConsoleUserInterceptor;
 import com.hookrelay.auth.console.OidcUserInfoClaimsLookup;
 import com.hookrelay.auth.user.UserProvisioningService;
 import com.hookrelay.auth.user.UserRepository;
+import com.hookrelay.organization.api.ConsolePermissionCoverageValidator;
+import com.hookrelay.organization.api.ConsolePermissionInterceptor;
+import com.hookrelay.organization.application.ConsoleAccessService;
+import com.hookrelay.organization.application.ConsoleMembershipQueryAdapter;
+import com.hookrelay.organization.application.MembershipService;
+import com.hookrelay.organization.application.OrganizationAuditService;
+import com.hookrelay.organization.application.OrganizationMutationGuard;
+import com.hookrelay.organization.application.OrganizationService;
+import com.hookrelay.organization.repository.MembershipRepository;
+import com.hookrelay.organization.repository.OrganizationAuditRepository;
+import com.hookrelay.organization.repository.OrganizationRepository;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -30,7 +41,9 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
  * none of them exists, so a machine key that reaches a {@code /v1/console} path through the
  * admission filter gets the ordinary 404 and no console handler can run with an API-key tenant.
  * Console controllers are found by component scanning and carry the same condition; steps A.3 to
- * A.8 add their beans to the import list.
+ * A.8 add their beans to the import list. Step A.3 adds the organization, membership and audit
+ * beans, the permission interceptor and {@link ConsolePermissionCoverageValidator}, which fails
+ * start-up for a console handler without {@code @ConsolePermission} (default deny).
  *
  * <p>{@code consoleSecurityFilterChain} (order 1) takes {@code /v1/console} and everything under it
  * (Spring Security's path-pattern matcher on the path within the application):
@@ -64,7 +77,18 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
   ConsoleUserInterceptor.class,
   OidcUserInfoClaimsLookup.class,
   UserRepository.class,
-  UserProvisioningService.class
+  UserProvisioningService.class,
+  OrganizationRepository.class,
+  MembershipRepository.class,
+  OrganizationAuditRepository.class,
+  OrganizationAuditService.class,
+  ConsoleAccessService.class,
+  OrganizationMutationGuard.class,
+  OrganizationService.class,
+  MembershipService.class,
+  ConsoleMembershipQueryAdapter.class,
+  ConsolePermissionInterceptor.class,
+  ConsolePermissionCoverageValidator.class
 })
 public class ConsoleConfiguration {
 

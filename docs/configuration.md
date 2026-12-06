@@ -262,6 +262,8 @@ syntax (`500ms`, `30s`, `5m`, `1h`).
 | `hookrelay.console.oidc.jwks-cache-ttl` | `HOOKRELAY_CONSOLE_OIDC_JWKSCACHETTL` (relaxed) | `5m` (PROPOSED); `1s` to `1h`, greater than `jwks-min-refetch-interval` | = | `2s` in the outage test | at least `1m` (CFG-14) | = | = | internal | A.2 |
 | `hookrelay.console.oidc.jwks-min-refetch-interval` | `HOOKRELAY_CONSOLE_OIDC_JWKSMINREFETCHINTERVAL` (relaxed) | `30s` (PROPOSED); `500ms` to `5m`; at most two JWKS fetches per interval | = | `1s` in the outage test | at least `5s` (CFG-14) | = | = | internal | A.2 |
 | `hookrelay.console.oidc.jwks-outage-tolerance` | `HOOKRELAY_CONSOLE_OIDC_JWKSOUTAGETOLERANCE` (relaxed) | `1h` (PROPOSED); `1m` to `6h`; always on | = | `1m` in the outage test | = | = | = | internal | A.2 |
+| `hookrelay.console.organizations.max-owned-per-user` | `HOOKRELAY_CONSOLE_ORGANIZATIONS_MAXOWNEDPERUSER` (relaxed) | `5` (APPROVED 2026-12-05); `1` to `100`; active organizations a user may own; one more `POST /v1/console/organizations` answers 409 `organization-limit-reached` | = | = | = | = | = | internal | A.3 |
+| `hookrelay.console.memberships.max-per-user` | `HOOKRELAY_CONSOLE_MEMBERSHIPS_MAXPERUSER` (relaxed) | `100` (APPROVED 2026-12-05); `1` to `1000`; memberships of active organizations a user may hold; creating one more organization answers 409 `organization-limit-reached` with the detail `Membership limit reached` (A.4 applies it to accepted invitations); `GET /v1/console/me` lists the first 100 by organization name | = | `6` in `OrganizationConsoleHttpIntegrationTest` | = | = | = | internal | A.3 |
 
 ### Tuning: fan-out, outbox and broker
 
@@ -326,6 +328,7 @@ syntax (`500ms`, `30s`, `5m`, `1h`).
 | `hookrelay.retention.deleted-row-age` | `HOOKRELAY_RETENTION_DELETEDROWAGE` (relaxed) | `30d` | = | = | = | = | = | internal | R5.2 |
 | `hookrelay.retention.audit-age` | `HOOKRELAY_RETENTION_AUDITAGE` (relaxed) | `90d` | = | = | = | = | = | internal | R5.2 |
 | `hookrelay.retention.fanout-rejection-age` | `HOOKRELAY_RETENTION_FANOUTREJECTIONAGE` (relaxed) | `30d` | = | = | = | = | = | internal | R5.5 |
+| `hookrelay.retention.organization-audit-age` | `HOOKRELAY_RETENTION_ORGANIZATIONAUDITAGE` (relaxed) | `400d` (APPROVED 2026-12-05); at least `90d`; rule R8 purges `organization_audit_events` rows older than this | = | = | = | = | = | internal | A.3 |
 
 ### Local Compose and tooling variables
 

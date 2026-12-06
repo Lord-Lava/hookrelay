@@ -1,15 +1,20 @@
 # HookRelay architecture diagrams
 
 Mermaid diagrams of the whole application and of every flow implemented on this branch
-(remediation phases 0 to 8). GitHub renders them in place; any Mermaid 11 or later renderer works
-too. They complement, and never replace, the decisions in [`docs/architecture.md`](../architecture.md)
-(ADR-001 to ADR-027) and the receiver contract in [`docs/receiving-webhooks.md`](../receiving-webhooks.md).
+(remediation phases 0 to 8, and from Phase A the console's organizations, memberships and audit log
+of step A.3). GitHub renders them in place; any Mermaid 11 or later renderer works too. They
+complement, and never replace, the decisions in [`docs/architecture.md`](../architecture.md)
+(ADR-001 to ADR-031) and the receiver contract in [`docs/receiving-webhooks.md`](../receiving-webhooks.md).
 
 **Source state.** The diagrams reflect the code, migrations V1 to V25, configuration, Compose files
 and scripts of commit `2bb58f0` (`main` after the merge of remediation phase 8), read on
 2026-12-05 on the branch `docs/approve-trivy-exceptions` at `73cf2da`, whose three later commits
-change documentation, licence metadata and scan-exception records only. Where code and older prose
-disagree, the diagrams follow the code. Update a diagram in the same change as the code it shows.
+change documentation, licence metadata and scan-exception records only. On the branch
+`remediation/phaseA`, step A.3 of [`docs/AUTH_PLAN.md`](../AUTH_PLAN.md) added
+[7](07-identity-and-console.md) and [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log)
+(migrations V26 to V28) and updated 1.3, 5.4 and 6.7; the Keycloak deployment of step A.1 is not
+drawn yet. Where code and older prose disagree, the diagrams follow the code. Update a diagram in
+the same change as the code it shows.
 
 ## Files and diagrams
 
@@ -43,6 +48,7 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
 | | [5.2 Endpoints, events, outbox and fan-out](05-data-model.md#52-endpoints-events-outbox-and-fan-out) | entity relationship |
 | | [5.3 Deliveries, cycles, attempts and replay audit](05-data-model.md#53-deliveries-cycles-attempts-and-replay-audit) | entity relationship |
 | | [5.4 Important constraints and indexes](05-data-model.md#54-important-constraints-and-indexes) | table |
+| | [5.5 Users, organizations, memberships and the organization audit log](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log) | entity relationship |
 | [06-operations.md](06-operations.md) | [6.1 Deployment of the beta host](06-operations.md#61-deployment-of-the-beta-host): networks, subnets, ports, egress policy | flowchart |
 | | [6.2 Release pipeline](06-operations.md#62-release-pipeline) | flowchart |
 | | [6.3 Deploying and rolling back with deploy.sh](06-operations.md#63-deploying-and-rolling-back-with-deploysh) | flowchart |
@@ -50,6 +56,12 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
 | | [6.5 Backups and the restore drill](06-operations.md#65-backups-and-the-restore-drill) | flowchart |
 | | [6.6 Health, metrics and alert routing](06-operations.md#66-health-metrics-and-alert-routing) | flowchart |
 | | [6.7 Retention job](06-operations.md#67-retention-job) | flowchart |
+| [07-identity-and-console.md](07-identity-and-console.md) | [7.1 One console request: authentication, then authorization](07-identity-and-console.md#71-one-console-request-authentication-then-authorization) | sequence |
+| | [7.2 Creating and renaming an organization](07-identity-and-console.md#72-creating-and-renaming-an-organization) | sequence |
+| | [7.3 Changing a role, removing a member, leaving](07-identity-and-console.md#73-changing-a-role-removing-a-member-leaving) | sequence |
+| | [7.4 The last-owner invariant at commit](07-identity-and-console.md#74-the-last-owner-invariant-at-commit), with two concurrent demotions | sequence |
+| | [7.5 Membership lifecycle](07-identity-and-console.md#75-membership-lifecycle) | state |
+| | [7.6 The organization audit log](07-identity-and-console.md#76-the-organization-audit-log) | flowchart |
 
 ## How to read them
 

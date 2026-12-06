@@ -85,7 +85,7 @@ class ConsoleFailureHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     held.clear();
     client.close();
     jdbc.execute("ALTER TABLE IF EXISTS users_a2_fault RENAME TO users");
-    jdbc.execute("TRUNCATE users");
+    jdbc.execute("TRUNCATE users CASCADE");
   }
 
   // ==================== EVERY CONSOLE OPERATION ====================

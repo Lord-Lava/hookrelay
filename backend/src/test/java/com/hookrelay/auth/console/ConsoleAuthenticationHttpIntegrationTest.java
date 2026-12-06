@@ -109,7 +109,7 @@ class ConsoleAuthenticationHttpIntegrationTest extends AbstractHookRelayIntegrat
     client.close();
     OIDC.reachable();
     OIDC.userInfoFailing(false);
-    jdbc.execute("TRUNCATE users");
+    jdbc.execute("TRUNCATE users CASCADE");
     jdbc.execute("TRUNCATE organizations CASCADE");
   }
 
@@ -388,7 +388,7 @@ class ConsoleAuthenticationHttpIntegrationTest extends AbstractHookRelayIntegrat
           .as("%s", operation)
           .containsExactly("no-store");
     }
-    assertThat(operations).hasSize(1);
+    assertThat(operations).hasSize(9);
     assertNoUserRow();
   }
 

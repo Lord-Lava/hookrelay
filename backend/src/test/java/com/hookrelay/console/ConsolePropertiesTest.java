@@ -209,6 +209,59 @@ class ConsolePropertiesTest {
         });
   }
 
+  // ==================== ORGANIZATION AND MEMBERSHIP LIMITS (STEP A.3) ====================
+
+  @Test
+  void givenNoLimitSettings_whenBound_thenApprovedDefaults() {
+    // When
+    consoleContext.run(context -> {
+      // Then: 5 owned organizations and 100 memberships per user (approved 2026-12-05)
+      assertThat(context).hasNotFailed();
+      ConsoleProperties properties = context.getBean(ConsoleProperties.class);
+      assertThat(properties.organizations().maxOwnedPerUser()).isEqualTo(5);
+      assertThat(properties.memberships().maxPerUser()).isEqualTo(100);
+    });
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "organizations.max-owned-per-user=0, hookrelay.console.organizations.max-owned-per-user must"
+        + " be from 1 to 100",
+    "organizations.max-owned-per-user=101, hookrelay.console.organizations.max-owned-per-user must"
+        + " be from 1 to 100",
+    "memberships.max-per-user=0, hookrelay.console.memberships.max-per-user must be from 1 to 1000",
+    "memberships.max-per-user=1001, hookrelay.console.memberships.max-per-user must be from 1 to"
+        + " 1000"
+  })
+  void givenLimitOutOfRange_whenBound_thenStartupFailsNamingTheProperty(
+      String property, String message) {
+    // When
+    consoleContext
+        .withPropertyValues(PREFIX + property)
+        .run(context -> {
+          // Then
+          assertThat(context).hasFailed();
+          assertThat(messageChain(context.getStartupFailure())).contains(message);
+        });
+  }
+
+  @ParameterizedTest
+  @CsvSource({"1, 1", "100, 1000"})
+  void givenLimitsAtTheirBounds_whenBound_thenAccepted(int owned, int memberships) {
+    // When
+    consoleContext
+        .withPropertyValues(
+            PREFIX + "organizations.max-owned-per-user=" + owned,
+            PREFIX + "memberships.max-per-user=" + memberships)
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+          ConsoleProperties properties = context.getBean(ConsoleProperties.class);
+          assertThat(properties.organizations().maxOwnedPerUser()).isEqualTo(owned);
+          assertThat(properties.memberships().maxPerUser()).isEqualTo(memberships);
+        });
+  }
+
   // ==================== PACKAGED CONFIGURATION TESTS ====================
 
   @Test
@@ -227,7 +280,9 @@ class ConsolePropertiesTest {
             "oidc.jwks-read-timeout",
             "oidc.jwks-cache-ttl",
             "oidc.jwks-min-refetch-interval",
-            "oidc.jwks-outage-tolerance")) {
+            "oidc.jwks-outage-tolerance",
+            "organizations.max-owned-per-user",
+            "memberships.max-per-user")) {
       assertThat(packaged)
           .as("application.yml declares %s%s", PREFIX, key)
           .anySatisfy(source -> assertThat(source.containsProperty(PREFIX + key)).isTrue());
@@ -241,7 +296,12 @@ class ConsolePropertiesTest {
           // Then
           assertThat(context).hasNotFailed();
           assertThat(context.getBean(ConsoleProperties.class))
-              .isEqualTo(new ConsoleProperties(false, ConsoleProperties.Oidc.defaults()));
+              .isEqualTo(
+                  new ConsoleProperties(
+                      false,
+                      ConsoleProperties.Oidc.defaults(),
+                      ConsoleProperties.Organizations.defaults(),
+                      ConsoleProperties.Memberships.defaults()));
         });
   }
 

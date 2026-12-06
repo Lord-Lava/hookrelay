@@ -7,6 +7,9 @@ import com.hookrelay.auth.user.UserProvisioningService;
 import com.hookrelay.auth.user.UserRepository;
 import com.hookrelay.config.PathRejectedRequestHandler;
 import com.hookrelay.console.ConsoleProperties;
+import com.hookrelay.organization.api.ConsolePermissionInterceptor;
+import com.hookrelay.organization.application.MembershipService;
+import com.hookrelay.organization.application.OrganizationService;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,10 +25,11 @@ import org.springframework.security.web.firewall.RequestRejectedHandler;
 /**
  * With {@code hookrelay.console.enabled=false} no console bean exists (step A.2 of {@code
  * docs/AUTH_PLAN.md}, D): no bean whose class name starts with {@code Console} or that lives in a
- * {@code console} package, apart from the {@link ConsoleProperties} binding the admission filter
- * reads. The two beans that exist whatever the setting, {@link RequestContextCleanupFilter} and the
- * firewall's {@link PathRejectedRequestHandler}, are named so that the pattern does not match them.
- * The context is the full servlet application (random port), as in production.
+ * {@code console} package or, since step A.3, in {@code com.hookrelay.organization}, apart from the
+ * {@link ConsoleProperties} binding the admission filter reads. The two beans that exist whatever
+ * the setting, {@link RequestContextCleanupFilter} and the firewall's {@link
+ * PathRejectedRequestHandler}, are named so that the pattern does not match them. The context is
+ * the full servlet application (random port), as in production.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ConsoleBeansConditionalTest extends AbstractHookRelayIntegrationTest {
@@ -49,7 +53,8 @@ class ConsoleBeansConditionalTest extends AbstractHookRelayIntegrationTest {
       String packageName = type.getPackageName();
       if (type.getSimpleName().startsWith("Console")
           || packageName.endsWith(".console")
-          || packageName.contains(".console.")) {
+          || packageName.contains(".console.")
+          || packageName.startsWith("com.hookrelay.organization")) {
         consoleBeans.add(name + " (" + type.getName() + ")");
       }
     }
@@ -59,6 +64,9 @@ class ConsoleBeansConditionalTest extends AbstractHookRelayIntegrationTest {
     assertThat(context.getBeanNamesForType(UserRepository.class)).isEmpty();
     assertThat(context.getBeanNamesForType(UserProvisioningService.class)).isEmpty();
     assertThat(context.getBeanNamesForType(JwtDecoder.class)).isEmpty();
+    assertThat(context.getBeanNamesForType(OrganizationService.class)).isEmpty();
+    assertThat(context.getBeanNamesForType(MembershipService.class)).isEmpty();
+    assertThat(context.getBeanNamesForType(ConsolePermissionInterceptor.class)).isEmpty();
     assertThat(context.getBeansOfType(SecurityFilterChain.class)).hasSize(1);
     assertThat(context.getBean(RequestRejectedHandler.class))
         .isInstanceOf(PathRejectedRequestHandler.class);

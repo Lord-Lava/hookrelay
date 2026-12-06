@@ -37,6 +37,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param fanoutRejectionAge age from which {@code fanout_rejections} rows, the durable records of
  *     rejected fan-out notifications, are deleted (default 30 days, the event retention), positive
  *     (remediation step R5.5)
+ * @param organizationAuditAge age from which {@code organization_audit_events} rows are deleted
+ *     (default 400 days, approved 2026-12-05), at least {@value #MIN_ORGANIZATION_AUDIT_AGE_DAYS}
+ *     days (step A.3 of {@code docs/AUTH_PLAN.md}, ADR-031)
  */
 @ConfigurationProperties(prefix = "hookrelay.retention", ignoreUnknownFields = false)
 public record RetentionProperties(
@@ -49,7 +52,8 @@ public record RetentionProperties(
     Duration outboxPublishedAge,
     Duration deletedRowAge,
     Duration auditAge,
-    Duration fanoutRejectionAge) {
+    Duration fanoutRejectionAge,
+    Duration organizationAuditAge) {
 
   /** Largest {@code batch-size}. */
   public static final int MAX_BATCH_SIZE = 1000;
@@ -63,6 +67,9 @@ public record RetentionProperties(
   /** Shortest {@code deleted-row-age}, in days. */
   public static final int MIN_DELETED_ROW_AGE_DAYS = 7;
 
+  /** Shortest {@code organization-audit-age}, in days. */
+  public static final int MIN_ORGANIZATION_AUDIT_AGE_DAYS = 90;
+
   public RetentionProperties {
     enabled = enabled != null && enabled;
     interval = interval == null ? Duration.ofMinutes(10) : interval;
@@ -74,6 +81,8 @@ public record RetentionProperties(
     deletedRowAge = deletedRowAge == null ? Duration.ofDays(30) : deletedRowAge;
     auditAge = auditAge == null ? Duration.ofDays(90) : auditAge;
     fanoutRejectionAge = fanoutRejectionAge == null ? Duration.ofDays(30) : fanoutRejectionAge;
+    organizationAuditAge =
+        organizationAuditAge == null ? Duration.ofDays(400) : organizationAuditAge;
 
     if (!isPositive(interval) || initialDelay.isNegative()) {
       throw new IllegalArgumentException(
@@ -112,11 +121,18 @@ public record RetentionProperties(
       throw new IllegalArgumentException(
           "hookrelay.retention.fanout-rejection-age must be positive");
     }
+    if (organizationAuditAge.compareTo(Duration.ofDays(MIN_ORGANIZATION_AUDIT_AGE_DAYS)) < 0) {
+      throw new IllegalArgumentException(
+          "hookrelay.retention.organization-audit-age must be at least "
+              + MIN_ORGANIZATION_AUDIT_AGE_DAYS
+              + " days");
+    }
   }
 
   /** The defaults of every setting (the job disabled). */
   public static RetentionProperties defaults() {
-    return new RetentionProperties(null, null, null, null, null, null, null, null, null, null);
+    return new RetentionProperties(
+        null, null, null, null, null, null, null, null, null, null, null);
   }
 
   private static boolean isPositive(Duration duration) {
