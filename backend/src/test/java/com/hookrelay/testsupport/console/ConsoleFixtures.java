@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
@@ -47,6 +48,8 @@ public final class ConsoleFixtures {
 
   /** The per-user request windows of the console limiter (step A.8, V35). */
   public static final String REQUEST_WINDOWS = "console_request_limits";
+
+  private static final int TRUNCATE_ATTEMPTS = 5;
 
   private final JdbcTemplate jdbc;
   private final TestOidcProvider oidc;
@@ -385,8 +388,22 @@ public final class ConsoleFixtures {
     jdbc.update(DELETED_UPDATE, user.id());
   }
 
-  /** Removes every console row and every tenant row (organizations cascade to projects). */
+  /**
+   * Removes every console row and every tenant row (organizations cascade to projects). A context
+   * with the delivery dispatcher enabled polls deliveries and their endpoints every 100 ms, locking
+   * them in the opposite order to the cascade, so PostgreSQL may pick the TRUNCATE as a deadlock
+   * victim; it is then retried a bounded number of times.
+   */
   public void truncate() {
-    jdbc.execute("TRUNCATE users, organizations, console_action_limits CASCADE");
+    for (int attempt = 1; ; attempt++) {
+      try {
+        jdbc.execute("TRUNCATE users, organizations, console_action_limits CASCADE");
+        return;
+      } catch (PessimisticLockingFailureException deadlock) {
+        if (attempt == TRUNCATE_ATTEMPTS) {
+          throw deadlock;
+        }
+      }
+    }
   }
 }
