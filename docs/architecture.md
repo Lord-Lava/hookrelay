@@ -391,6 +391,18 @@ with dashboard users. Same-port exposure behind API keys was rejected: API keys 
 credentials. `ManagementExposureIntegrationTest` and `scripts/verify-compose.py` verify both
 listeners.
 
+**Amendment (remediation step X-09, 2026-12-05; ruling X-09).** `ApiExceptionHandler` moved
+unchanged from `com.hookrelay.common` to the feature-neutral package `com.hookrelay.api`
+(maintainer decision 2026-12-03), because it imports the exception types of feature packages and
+AGENTS.md section 6 forbids `common` from depending on them. The class name, its mappings, the
+absence of an `@Order` and every response are unchanged; component scanning of `com.hookrelay`
+still registers it as the only controller advice. `Problems` stays in `common` and is now `public`;
+`ProblemResponseWriter`, `InvalidRequestException`, `PayloadTooLargeException` and
+`DatabaseUnavailability` stay in `common`. `verifyImportHygiene` (part of `check`) now rejects any
+`com.hookrelay` import other than `com.hookrelay.common` in production code under `common`
+(`docs/testing.md`, "Import hygiene"). The `api` package may depend on feature exception types and
+on `common`; no feature package depends on it.
+
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
 
 V8–V11 extend the existing delivery/attempt tables with explicit project ownership,

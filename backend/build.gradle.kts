@@ -324,7 +324,8 @@ tasks.register<Test>("bench") {
 
 val verifyImportHygiene = tasks.register("verifyImportHygiene") {
     group = "verification"
-    description = "Reject retired Java EE and Jackson 2 core/databind imports and inline project FQCNs."
+    description = "Reject retired Java EE and Jackson 2 core/databind imports, inline project FQCNs and " +
+        "feature-package imports in common."
 
     val javaSources = fileTree("src") {
         include("**/*.java")
@@ -407,6 +408,28 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
             }
         }
 
+        // AGENTS.md section 6 (ruling X-09): common must not depend on feature packages. A production
+        // file under src/main/java/com/hookrelay/common/ may import only com.hookrelay.common types
+        // from the project; any other com.hookrelay import, the root package included, is a
+        // violation. Inline qualified names in code are rejected above; an allow-marked line is the
+        // only exception and is reserved for same-named classes, not for bypassing this rule. Tests
+        // are not checked: they are not part of the runtime dependency graph, and some deliberately
+        // cross the boundary (HookRelayMetersTest pins the metric vocabulary against delivery and
+        // security constants, ruling X-04; testsupport fixtures).
+        val commonSourcePath = "/src/main/java/com/hookrelay/common/"
+        val nonCommonProjectImport = Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?!common\.)""")
+        val directionViolations = javaSources.files.sortedBy { it.path }
+            .filter { it.invariantSeparatorsPath.contains(commonSourcePath) }
+            .flatMap { file ->
+                file.readLines().mapIndexedNotNull { index, line ->
+                    if (nonCommonProjectImport.containsMatchIn(line)) {
+                        "${file.relativeTo(projectDir)}:${index + 1}: $line"
+                    } else {
+                        null
+                    }
+                }
+            }
+
         val messages = buildList {
             if (importViolations.isNotEmpty()) {
                 add(
@@ -418,6 +441,13 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
                 add(
                     "Inline fully-qualified project class names detected. Import the class and use its simple name " +
                         "(AGENTS.md section 3.4):\n" + fqcnViolations.joinToString("\n")
+                )
+            }
+            if (directionViolations.isNotEmpty()) {
+                add(
+                    "Package-direction violation: com.hookrelay.common must not import feature packages " +
+                        "(AGENTS.md section 6, ruling X-09). Move the dependent class out of common, for " +
+                        "example to com.hookrelay.api:\n" + directionViolations.joinToString("\n")
                 )
             }
         }

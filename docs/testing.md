@@ -386,16 +386,25 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   exempt, because a class name there is text, not code; code after the closing `"""` of a text
   block is checked. A line that genuinely needs the qualified name (two same-named classes from
   different packages) ends with `// import-hygiene: allow`.
-  The rule checks how classes are named, not which packages depend on which. The one known
-  package-direction exception is ruling X-09: `common.ApiExceptionHandler` imports the
-  exception types of `auth`, `delivery.application`, `endpoint.application`,
-  `event.application`, `security` and `security.ssrf`, although AGENTS.md section 6 forbids
-  `common` from depending on feature packages. R7.4 records it and does not move it (a runtime
-  change outside that step's scope). Decision (maintainer, 2026-12-03): the handler moves. A small
-  follow-up step after Phase 8 moves it into a feature-neutral `api` package without changing a
-  response, with `ApiStatusContractIntegrationTest` and the controller tests as the regression
-  guard, and then adds a package-direction rule. The X-09 tolerance is not extended; until that
-  step lands the dependency is a tracked open item, not an accepted exception.
+  The task also enforces package direction (ruling X-09, AGENTS.md section 6, step X-09): a
+  production file under `backend/src/main/java/com/hookrelay/common/` may import only
+  `com.hookrelay.common` types from the project. Any other `com.hookrelay` import, the root package
+  included, fails `check` with "Package-direction violation: com.hookrelay.common must not import
+  feature packages" and the offending file and line. Tests are not checked: they are not part of the
+  runtime dependency graph, and some deliberately cross the boundary (`HookRelayMetersTest` pins the
+  metric vocabulary against `delivery` and `security` constants, ruling X-04; `testsupport`
+  fixtures). Inline qualified names of feature-package classes cannot bypass the rule: the naming rule
+  above rejects them, and its allow marker is reserved for same-named classes.
+  X-09 is resolved: `ApiExceptionHandler`, which imported the exception types of `auth`,
+  `delivery.application`, `endpoint.application`, `event.application`, `security` and
+  `security.ssrf`, moved unchanged to the feature-neutral package `com.hookrelay.api` (maintainer
+  decision 2026-12-03). That package holds the HTTP error contract; it may depend on feature
+  exception types and on `common`, and no feature package depends on it (documented in its
+  `package-info.java`, not enforced by the build). `Problems` stays in `common` and became `public`
+  so the handler can reach it; no response changed, with `ApiStatusContractIntegrationTest`,
+  `OpenApiContractTest`, `HttpSecurityIntegrationTest` and `ApiExceptionHandlerTest` (now in
+  `com.hookrelay.api`) as the regression guard. New exception types map in
+  `com.hookrelay.api.ApiExceptionHandler`, never in `common`.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
   expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative
