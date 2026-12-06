@@ -145,16 +145,20 @@ declares the interface `EndpointDeliveryHooks` and `delivery` implements it
 customer-visible dead-letter list and replay live in `delivery`. The console API of the identity
 phase (`console`, `auth.console`, `auth.user`, `auth.apikey`, `organization` and `project`, steps
 A.2 to A.5) is drawn as one box; its request flow is
-[7.1](07-identity-and-console.md#71-one-console-request-authentication-then-authorization).
+[7.1](07-identity-and-console.md#71-one-console-request-authentication-then-authorization). The
+console mirrors of the machine project routes (step A.6) live beside their twins in `endpoint`,
+`event` and `delivery`; the services tell `organization` about a console change through the
+interfaces `EndpointMutationListener` and `DeliveryMutationListener`
+([7.14](07-identity-and-console.md#714-an-endpoint-change-through-a-console-mirror)).
 
 ```mermaid
 flowchart TB
     filters["common + auth: filters<br/>RequestIdFilter, ApiKeyAuthenticationFilter,<br/>RequestBodySizeLimitFilter"]:::component
     authsvc["auth<br/>AdmissionPath, ApiKeyAuthService, ProjectRateLimiter,<br/>ApiKeyAuthenticationEntryPoint, TenantContext"]:::component
     errors["api + common<br/>ApiExceptionHandler (api), ProblemResponseWriter,<br/>FanoutBodyCodec, LogContext, HookRelayMeters"]:::component
-    eventpkg["event<br/>EventController, EventIngestionService,<br/>EventQueryService"]:::component
-    endpointpkg["endpoint<br/>EndpointController, EndpointSubscriptionController,<br/>EndpointService, EndpointSubscriptionService,<br/>SigningSecretReencryptionService and runners"]:::component
-    deliveryapi["delivery.api + delivery.application<br/>DeliveryController, DeliveryReplayController,<br/>DeliveryQueryService, DeliveryReplayService,<br/>ReplayAdmissionLimiter"]:::component
+    eventpkg["event<br/>EventController, ConsoleEventController,<br/>EventIngestionService, EventQueryService"]:::component
+    endpointpkg["endpoint<br/>EndpointController, EndpointSubscriptionController,<br/>their console mirrors,<br/>EndpointService, EndpointSubscriptionService,<br/>SigningSecretReencryptionService and runners"]:::component
+    deliveryapi["delivery.api + delivery.application<br/>DeliveryController, DeliveryReplayController,<br/>their console mirrors,<br/>DeliveryQueryService, DeliveryReplayService,<br/>ReplayAdmissionLimiter"]:::component
     outboxpkg["outbox<br/>OutboxPublisher, OutboxStore,<br/>BrokerConnectionMetrics"]:::component
     fanoutpkg["delivery.messaging + delivery.application<br/>FanoutConsumer, EventNotificationParser,<br/>EventFanoutService"]:::component
     engine["delivery.application<br/>DeliveryDispatcher, DeliveryWorker,<br/>DispatchControlService, RetryScheduler"]:::component
@@ -163,7 +167,7 @@ flowchart TB
     security["security<br/>AesGcmSigningSecretService,<br/>DefaultSsrfUrlValidator, PublicInternetAddressPolicy,<br/>SystemDnsResolver"]:::component
     retentionpkg["retention<br/>RetentionJob, RetentionStore"]:::component
     config["config<br/>FilterConfiguration, RabbitMqConfiguration,<br/>ProductionConfigurationGuard, ConnectionBudgetValidator,<br/>TomcatHardeningConfiguration, RetentionConfiguration"]:::component
-    consolepkg["console + auth.console + auth.user + auth.apikey + organization + project<br/>console security chain, ConsoleUserInterceptor,<br/>ConsolePermissionInterceptor, ConsoleAccessService,<br/>OrganizationService, MembershipService, OrganizationAuditService,<br/>InvitationService, ProjectService, ApiKeyManagementService"]:::component
+    consolepkg["console + auth.console + auth.user + auth.apikey + organization + project<br/>console security chain, ConsoleUserInterceptor,<br/>ConsolePermissionInterceptor, ConsoleAccessService,<br/>OrganizationService, MembershipService, OrganizationAuditService,<br/>InvitationService, ProjectService, ApiKeyManagementService,<br/>ConsoleAuditMutationListeners"]:::component
     placeholders["billing, dlq<br/>package-info.java only"]:::planned
 
     pg[("PostgreSQL")]:::store
@@ -190,6 +194,8 @@ flowchart TB
     retentionpkg --> pg
     authsvc --> pg
     consolepkg -->|"users, memberships, projects, api_keys, audit log"| pg
+    endpointpkg -->|"EndpointMutationListener"| consolepkg
+    stores -->|"DeliveryMutationListener (replay)"| consolepkg
     config -.->|"wires and validates"| filters
 
     classDef component fill:#85bbf0,stroke:#5d82a8,color:#000000
@@ -203,12 +209,12 @@ flowchart TB
 | [`common`](../../backend/src/main/java/com/hookrelay/common) | request ID, streaming body cap, RFC 9457 problem responses and the exception mapping, frozen-body codec, MDC keys, meter names |
 | [`config`](../../backend/src/main/java/com/hookrelay/config) | filter order, broker topology, Tomcat hardening, production configuration guard (rules CFG-01 to CFG-14), connection budget, retention wiring, the console's security chain and beans |
 | [`console`](../../backend/src/main/java/com/hookrelay/console) | the console's leaf primitives: configuration, request-scoped caller, `Permission`, `Role`, `@ConsolePermission` and the interfaces other packages call (`ConsoleMutationGuard`, `ConsoleMembershipQuery`, `ConsoleAuditLog`) |
-| [`organization`](../../backend/src/main/java/com/hookrelay/organization) | organizations, memberships, the rank and self rules, the membership lookup and permission interceptor of every console request, the organization audit log, invitations (step A.4) |
+| [`organization`](../../backend/src/main/java/com/hookrelay/organization) | organizations, memberships, the rank and self rules, the membership lookup and permission interceptor of every console request, the organization audit log, invitations (step A.4), the lock and audit row of a console endpoint, subscription or replay change (step A.6) |
 | [`project`](../../backend/src/main/java/com/hookrelay/project) | projects listed, created, read and renamed through the console (step A.5) |
-| [`event`](../../backend/src/main/java/com/hookrelay/event) | `POST /v1/events` and `GET /v1/events/{eventId}`: validation, canonical data, idempotency, the event plus outbox transaction |
+| [`event`](../../backend/src/main/java/com/hookrelay/event) | `POST /v1/events` and `GET /v1/events/{eventId}`: validation, canonical data, idempotency, the event plus outbox transaction; the console mirror of the read (step A.6) |
 | [`outbox`](../../backend/src/main/java/com/hookrelay/outbox) | batch claim, publish with confirms outside a transaction, fenced mark, retry backoff, lease recovery, backlog gauges |
-| [`delivery`](../../backend/src/main/java/com/hookrelay/delivery) | fan-out consumer, delivery state machine, claim and attempt execution, retry policy, signing, SSRF-safe transport, read API, dead letters and replay |
-| [`endpoint`](../../backend/src/main/java/com/hookrelay/endpoint) | endpoints and subscriptions, URL identity, signing-secret creation, rotation, re-encryption and verification jobs |
+| [`delivery`](../../backend/src/main/java/com/hookrelay/delivery) | fan-out consumer, delivery state machine, claim and attempt execution, retry policy, signing, SSRF-safe transport, read API, dead letters and replay, and their console mirrors (step A.6) |
+| [`endpoint`](../../backend/src/main/java/com/hookrelay/endpoint) | endpoints and subscriptions, URL identity, signing-secret creation, rotation, re-encryption and verification jobs; the console mirrors of the endpoint and subscription routes (step A.6) |
 | [`security`](../../backend/src/main/java/com/hookrelay/security) | AES-256-GCM secret encryption with a key ring, the SSRF URL validator, address policy and bounded DNS resolver |
 | [`retention`](../../backend/src/main/java/com/hookrelay/retention) | the batched retention rules R1 to R9 (disabled by default) |
 

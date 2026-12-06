@@ -258,9 +258,16 @@ encoded separators and control characters).
   `testsupport.console.ConsoleFixtures` and call the console through `testsupport.console.ConsoleHttp`;
   `ConsolePermissionMatrixHttpIntegrationTest` restates Section 6.3 of the plan as one case per
   route and role (44 in A.3, 24 more for the invitation routes of A.4, 28 for the seven project and
-  API-key routes of A.5; steps A.6 and A.7 add their routes) and proves that every
+  API-key routes of A.5, 72 for the 18 console mirrors of the machine project routes of A.6; step
+  A.7 adds its routes) and proves that every
   organization-scoped route answers another organization's IDs, and every project route another
-  organization's project and API key, with 404 and changes no row. Invitation tokens and their hashes are made in the fixture independently
+  organization's project and API key, with 404 and changes no row. The mirror tests of step A.6
+  (`ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`,
+  `ConsoleEventHttpIntegrationTest`) make endpoints, events and dead letters through the real
+  services with `testsupport.console.ProjectResourceFixtures` and compare each console body with
+  the machine API's body for the same project, called through `testsupport.console.MachineHttp`;
+  `OpenApiContractTest` checks that every mirror documents its twin's parameters, body, schemas
+  and statuses, plus 403 and 404 and without the project request quota's 429. Invitation tokens and their hashes are made in the fixture independently
   of the production code. Where one status of an operation can answer with more than one problem
   type (step A.4), the response references the first component and the operation's
   `x-problem-alternatives` extension (status to component names) lists the others:
@@ -457,7 +464,11 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   `organization` (they reach it through the leaf's interfaces, for example `ConsoleMutationGuard`).
   A violation fails `check` with "Package-direction violation of the console package map
   (docs/AUTH_PLAN.md section 5.11)", the rule, and the file and line. Later steps add the rows of
-  the packages they create.
+  the packages they create. Step A.6 adds the "listener interfaces only" edges of `organization`:
+  from `endpoint` and `delivery` it may import `endpoint.application.EndpointMutationListener` and
+  `delivery.application.DeliveryMutationListener` (with their nested types) and nothing else, so
+  the console audit of endpoint and replay mutations cannot grow into a dependency on those
+  packages' services or stores.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
   expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative

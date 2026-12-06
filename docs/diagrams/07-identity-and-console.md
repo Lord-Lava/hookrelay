@@ -8,7 +8,8 @@ roles, the permission check on every console request, the last-owner invariant a
 organization audit log ([ADR-030](../architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model),
 [ADR-031](../architecture.md#adr-031-human-actors-and-the-organization-audit-log)), and the
 invitations of step A.4 (7.7 to 7.10), and the projects, API keys and explicit actor of step A.5
-(7.11 to 7.13). Steps A.6 to A.8 add their flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+(7.11 to 7.13), and the console mirrors of the machine project routes of step A.6 (7.14 and 7.15).
+Steps A.7 and A.8 add their flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
 
 ## 7.1 One console request: authentication, then authorization
 
@@ -692,9 +693,127 @@ flowchart LR
     AK --> R{DeliveryStore.replay}
     UA --> R
     R -->|ApiKeyActor| C1["delivery_cycles / delivery_replay_audit_events<br/>actor_api_key_id = key, actor_user_id NULL"]
-    R -->|UserActor, from step A.6| C2["actor_user_id = user, actor_api_key_id NULL"]
+    R -->|UserActor, a console replay of step A.6| C2["actor_user_id = user, actor_api_key_id NULL"]
     C1 --> CHK["ck_cycle_replay_fields and ck_replay_audit_one_actor:<br/>num_nonnulls(actor_api_key_id, actor_user_id) = 1"]
     C2 --> CHK
 ```
 
 The columns and constraints are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+
+## 7.14 An endpoint change through a console mirror
+
+Every machine operation on endpoints, subscriptions, events, deliveries, attempts and cycles, and
+replay, has a console mirror under `/v1/console/projects/{projectId}/...` (step A.6 of
+[AUTH_PLAN.md](../AUTH_PLAN.md)). A mirror runs its machine twin's handler with the twin's
+parameters, so the services, SQL, validation and bodies are the machine API's. The console adds
+the token, the permission of Section 6.3, `Cache-Control: no-store`, and, through the mutation
+listener the existing service calls inside its own transaction, the organization lock and one
+audit row. A machine request (an API key) has no console caller, so the same listener does
+nothing. The URL's DNS resolution and SSRF check stay before the transaction (ADR-008). After the
+organization row, the listener locks the project row `FOR KEY SHARE`, the lock the audit row's
+composite foreign key takes at the end anyway: a machine endpoint creation holds the project row
+`FOR UPDATE` and can wait for the console change's endpoint row (the same URL in the active-URL
+unique index), so a late key-share wait would close a deadlock; taken first, the creation simply
+waits for the console change to commit.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant I as ConsolePermissionInterceptor
+    participant C as ConsoleEndpointController
+    participant T as EndpointController (twin)
+    participant S as EndpointService
+    participant L as ConsoleAuditMutationListeners
+    participant G as ConsoleMutationGuard
+    participant PG as PostgreSQL
+
+    B->>I: POST /v1/console/projects/{projectId}/endpoints (ENDPOINT_WRITE)
+    I->>PG: membership of the caller in the project's active organization
+    I->>I: TenantContext = ProjectIdentity(org, project, UserActor(user)), ConsoleContext = caller
+    I->>C: handler (the projectId path variable is the interceptor's only)
+    C->>T: createEndpoint(request), validated by the console method
+    T->>S: createEndpoint(projectId from TenantContext, url, description)
+    S->>S: SSRF check and DNS resolution, outside any transaction (ADR-008)
+    rect rgb(225, 238, 255)
+        Note over S,PG: tx: the service's existing transaction
+        S->>L: beforeMutation(projectId, CREATE), the first statement
+        L->>G: lockActiveOrganizationOfProject(projectId)
+        G->>PG: organization row FOR NO KEY UPDATE while active, caller's role re-read
+        break deactivated, removed or role lowered after the interceptor's check
+            G-->>B: 404 Project not found or 403, nothing written
+        end
+        L->>PG: SELECT 1 FROM projects WHERE id = ? AND organization_id = ? FOR KEY SHARE
+        Note right of L: the audit row's foreign-key lock, taken before any other row
+        S->>PG: SELECT ... FROM projects FOR UPDATE, count, INSERT endpoints (unchanged)
+        S->>L: onEndpointCreated(projectId, endpointId), after the row change
+        L->>PG: INSERT organization_audit_events ENDPOINT_CREATED, target ENDPOINT
+        Note over S,PG: COMMIT
+    end
+    T-->>B: 201, the twin's body with its signing secret, Cache-Control no-store
+```
+
+| Mirror | Listener calls in the service's transaction | Audit row |
+|---|---|---|
+| create, update, enable, disable, delete, rotate-secret | `beforeMutation` first (deletion: after its two `SET LOCAL` timeouts, so they bound the locks), `on...` after the row change | `ENDPOINT_*`, target the endpoint, no details |
+| subscribe, unsubscribe | the same in `EndpointSubscriptionService` | `SUBSCRIPTION_ADDED` / `SUBSCRIPTION_REMOVED`, target the endpoint, details `eventType` |
+| enable an enabled endpoint, disable a disabled one, subscribe an existing subscription | `beforeMutation` only: no row changes | none |
+| any read | none | none |
+
+Sources: [`ConsoleEndpointController`](../../backend/src/main/java/com/hookrelay/endpoint/api/ConsoleEndpointController.java),
+[`EndpointMutationListener`](../../backend/src/main/java/com/hookrelay/endpoint/application/EndpointMutationListener.java),
+[`ConsoleAuditMutationListeners`](../../backend/src/main/java/com/hookrelay/organization/application/ConsoleAuditMutationListeners.java),
+[`MutationListenerDefaults`](../../backend/src/main/java/com/hookrelay/config/MutationListenerDefaults.java)
+(the no-op listeners while the console is disabled).
+
+## 7.15 A replay through the console
+
+The console replay is the machine replay (ADR-020) with the user as its actor: the same
+preflight, the project's replay quota (shared with the project's machine replays; the project's
+request quota is not charged for console requests), and `DeliveryStore.replay`'s one transaction,
+whose first statement is now the listener's organization lock. An idempotent repeat, by any member
+allowed to replay or by the machine client with the same key and reason, returns the original
+cycle and its original actor and writes nothing.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant C as ConsoleDeliveryReplayController
+    participant R as DeliveryReplayService
+    participant Q as ReplayAdmissionLimiter
+    participant D as DeliveryStore
+    participant L as ConsoleAuditMutationListeners
+    participant PG as PostgreSQL
+
+    B->>C: POST /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay, Idempotency-Key (DELIVERY_REPLAY)
+    C->>R: the twin's replay: projectId and UserActor(user) from TenantContext, key, reason
+    R->>PG: preflight, read only: the delivery of the project, its endpoint enabled, its secret decrypts
+    R->>Q: acquire(projectId), its own statement
+    break the project's replay quota is used
+        Q-->>B: 429 Project replay limit exceeded, Retry-After
+    end
+    R->>D: replay(projectId, deliveryId, UserActor, key, fingerprint, reason, policy)
+    rect rgb(225, 238, 255)
+        Note over D,PG: tx: DeliveryStore.replay
+        D->>L: beforeReplay(projectId), the first statement
+        L->>PG: organization row FOR NO KEY UPDATE while active, caller's role re-read
+        L->>PG: project row FOR KEY SHARE
+        D->>PG: endpoint row FOR SHARE, delivery row FOR UPDATE, the key looked up
+        alt same key and reason as an earlier replay
+            D-->>B: 200 replayed false, the original cycle (its original actor), nothing written
+        else new replay
+            D->>PG: INSERT delivery_cycles (actor_user_id), UPDATE deliveries to PENDING
+            D->>PG: INSERT delivery_replay_audit_events (actor_user_id)
+            D->>L: onReplayed(projectId, deliveryId, cycle)
+            L->>PG: INSERT organization_audit_events DELIVERY_REPLAYED, details cycleNumber
+            Note over D,PG: COMMIT
+            C-->>B: 202 replayed true, Cache-Control no-store
+        end
+    end
+```
+
+Sources: [`ConsoleDeliveryReplayController`](../../backend/src/main/java/com/hookrelay/delivery/api/ConsoleDeliveryReplayController.java),
+[`DeliveryMutationListener`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryMutationListener.java),
+[`DeliveryStore`](../../backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java),
+[`DeliveryReplayService`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryReplayService.java).

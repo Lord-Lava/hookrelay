@@ -78,6 +78,7 @@ its own run.
 | Console organizations, memberships, roles and organization audit log | Implemented on `remediation/phaseA` (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet ([`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); projects and keys added in A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
 | Console invitations (email-bound, single-use, expiring links; no email is sent) | Implemented on `remediation/phaseA` (step A.4 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; rate limits follow in A.8 | `InvitationConsoleHttpIntegrationTest`, `InvitationServiceTest`, `InvitationTokensTest`; [`docs/identity-operations.md`](docs/identity-operations.md#revoking-every-open-invitation-of-an-organization-incident), ADR-030 amendment |
 | Console projects and API keys (a raw key shown once, only its SHA-256 stored; explicit API-key or user actor in the tenant context) | Implemented on `remediation/phaseA` (step A.5 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; console rate limits follow in A.8 | `ProjectConsoleHttpIntegrationTest`, `ApiKeyConsoleHttpIntegrationTest`, `ApiKeyGeneratorTest`, `ActorTest`, `SchemaUpgradeIntegrationTest` (V30 to V34); [Creating API keys](#creating-api-keys), [key compromise runbook](docs/runbooks/api-key-compromise.md), ADR-031 amendment |
+| Console mirrors of the machine project routes (endpoints, subscriptions, events, deliveries, attempts, cycles, replay; the machine API's bodies, a role check and one organization audit row per change) | Implemented on `remediation/phaseA` (step A.6 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; console rate limits follow in A.8 | `ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`, `ConsoleEventHttpIntegrationTest`, `ConsoleAuditMutationListenersTest`, `ConsolePermissionMatrixHttpIntegrationTest`; [`docs/openapi.yaml`](docs/openapi.yaml) (operations `console...`), ADR-030 |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
 | Batch replay, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
@@ -241,6 +242,22 @@ Since step A.5 (ADR-031 amendment) the console manages projects and their API ke
 project's keys (owners, admins and developers; viewers read only). A project ID or key ID of
 another organization answers 404. See [Creating API keys](#creating-api-keys).
 
+Since step A.6 the console mirrors every machine route of a project's resources under
+`/v1/console/projects/{projectId}`: endpoints (`/endpoints`, list, create, read, update, delete,
+`enable`, `disable`, `rotate-secret`), subscriptions (`.../{endpointId}/subscriptions`), one event
+(`/events/{eventId}`, read only; the console has no ingestion route), the deliveries of an event
+(`/events/{eventId}/deliveries`), deliveries with their attempts and cycles (`/deliveries`), and
+replay (`/deliveries/{deliveryId}/replay`). A mirror takes the machine route's parameters and
+body and returns its body and status for the same project, signing secrets of creation and
+rotation included; every member reads, owners, admins and developers change and replay. Each
+change is checked again under the organization's row lock and writes one row of the organization's
+audit log (none for an idempotent no-op such as enabling an enabled endpoint or repeating a
+replay); a machine change writes none. A console replay records the user as its actor and is
+charged by the project's replay quota, shared with the machine client; console requests are not
+charged by the project's request quota. Console paths must be canonical, so a path value that
+needs percent-encoding answers `400 Request path is not acceptable` where the machine route
+validates it.
+
 | Route | Purpose |
 |---|---|
 | `POST /v1/events` | Accept an event (`202`); optional `Idempotency-Key` |
@@ -351,7 +368,7 @@ SQL is for break-glass only, when no member can use the console: the
 [API key compromise runbook](docs/runbooks/api-key-compromise.md) generates a key on the
 maintainer's workstation and inserts only its hash. A key created or revoked with SQL has no
 `created_by_user_id` or `revoked_by_user_id` and no audit row. A replay started through the
-machine API records the API key as its actor; one started through the console (later steps)
+machine API records the API key as its actor; one started through the console (step A.6)
 records the user.
 
 ## Receiving webhooks
@@ -771,15 +788,15 @@ hookrelay/
 │       │   ├── common/               # problem responses, request IDs, body limits, metrics and logging support
 │       │   ├── config/               # framework wiring: RabbitMQ, outbox, fan-out, retention, filters, connection budget
 │       │   ├── delivery/
-│       │   │   ├── api/              # read API and replay controllers and DTOs
+│       │   │   ├── api/              # read API and replay controllers, their console mirrors, and DTOs
 │       │   │   ├── application/      # dispatcher, worker, retry policy, replay, fan-out service
 │       │   │   ├── domain/           # delivery states, attempts, cycles, error codes
 │       │   │   ├── messaging/        # RabbitMQ fan-out consumer and envelope parser
 │       │   │   ├── repository/       # DeliveryStore, FanoutStore, read queries
 │       │   │   ├── signing/          # HMAC-SHA256 webhook signer
 │       │   │   └── transport/        # SSRF-safe HTTPS transport
-│       │   ├── endpoint/             # endpoints, subscriptions, signing-secret lifecycle
-│       │   ├── event/                # event API and ingestion
+│       │   ├── endpoint/             # endpoints, subscriptions, signing-secret lifecycle, console mirrors
+│       │   ├── event/                # event API and ingestion, console mirror of the event read
 │       │   ├── outbox/               # outbox store and batch publisher
 │       │   ├── retention/            # retention job
 │       │   ├── security/             # signing-secret encryption

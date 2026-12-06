@@ -2005,6 +2005,80 @@ Viewer write attempts → 403 and no row change; another organization's project 
 Risk MEDIUM. Rollback: revert (no data change). Not here: event ingestion from the dashboard ("send test event", Q-A09), payload rendering (F.6).
 Completion gate: **PASS** when criteria 1 to 5 hold; **FAIL** if any existing machine-route test or Newman assertion was weakened or removed.
 
+#### O. Implementation record (2026-12-06)
+Facts verified while implementing A.6 against the resolved Spring Boot 4.1.2 classes and
+PostgreSQL 18.7, and where the implementation differs from D to K above. The code, ADR-030's
+implementation notes for A.6 and `docs/openapi.yaml` are authoritative for the details.
+- Mirrors: the five console controllers declare their machine twin's parameters and then call the
+  twin's handler method (`ConsoleEndpointController` calls `EndpointController`, and so on), so
+  binding, validation, services, bodies and problems are the twin's by construction. Eighteen
+  operations: every machine operation except `POST /v1/events`.
+- Listeners: `EndpointMutationListener.beforeMutation` is the first statement of the existing
+  transaction of every endpoint and subscription mutation, before the signing-key check and the
+  event-type validation as well; an endpoint deletion calls it right after its two `SET LOCAL`
+  timeouts, so the 5-second lock timeout bounds the organization lock too. The `on...` calls follow
+  a real row change only: enabling an enabled endpoint, disabling a disabled one and subscribing an
+  existing subscription write no audit row, like a replay repeat. `DeliveryStore.replay` calls
+  `beforeReplay` first and `onReplayed` after `INSERT_REPLAY_AUDIT`, only for a new cycle.
+- Lock order: after `ConsoleMutationGuard.lockActiveOrganizationOfProject` (organization row, step
+  4 of Section 5.6) the listener locks the project row `FOR KEY SHARE` (step 5), the lock that the
+  audit row's composite foreign key `fk_org_audit_project` takes at the insert anyway. Taking it
+  late deadlocked: a machine `POST /v1/endpoints` holds the project row `FOR UPDATE` and waits for
+  a console deletion's or URL change's endpoint row in `idx_endpoints_project_url_active` (the
+  same URL), while that console transaction's audit insert waited for the project row. Reproduced
+  before the fix (`givenConsoleDeletionPausedBeforeItsAuditRow_whenMachineCreatesTheSameUrl_
+  thenNoDeadlockAndBothSucceed`: the machine request was the deadlock victim, 503); with the lock
+  taken first, the creation waits for the console change to commit and both succeed. The key-share
+  lock conflicts only with `FOR UPDATE` (endpoint creation, project rename), never with the
+  key-share locks of ingestion.
+- No-op defaults: `config.MutationListenerDefaults` declares `NoOpEndpointMutationListener` and
+  `NoOpDeliveryMutationListener` under `@ConditionalOnBooleanProperty(name =
+  "hookrelay.console.enabled", havingValue = false, matchIfMissing = true)` (attributes verified
+  with `javap` on `spring-boot-autoconfigure-4.1.2.jar`), the exact complement of
+  `ConsoleConfiguration`, which imports `organization.application.ConsoleAuditMutationListeners`.
+  `@ConditionalOnMissingBean` was not used: outside auto-configuration its outcome depends on the
+  processing order of configuration classes. `EndpointService` and `DeliveryStore` keep their
+  previous constructors (no listener) beside the `@Autowired` ones, so the existing machine-route
+  and store tests that build them stay unmodified (M.3).
+- Audit details: `SUBSCRIPTION_ADDED` and `SUBSCRIPTION_REMOVED` carry `{"eventType": ...}` in
+  the form of the new shared `common.EventTypes` (up to 128 characters, also used by event
+  ingestion and the subscription service, unchanged in behaviour); `DELIVERY_REPLAYED` carries
+  `{"cycleNumber": "<n>"}` (the listener's new cycle number); `ENDPOINT_*` carry none. Target
+  types `ENDPOINT` (subscriptions too) and `DELIVERY`.
+- OpenAPI rule, stricter than D's wording: a mirror documents its twin's statuses plus 403 **and
+  404** (the project selector of Section 5.6, needed where the twin has no 404: `GET` and `POST
+  /v1/endpoints`, `GET /v1/deliveries`), minus the project quota's 429; the replay mirror keeps
+  the replay quota's 429. A read's 403 is `EmailNotVerified` (every role holds `ENDPOINT_READ`,
+  `EVENT_READ` and `DELIVERY_READ`, as for A.5's reads); a change's is `ConsoleForbidden` with
+  `EmailNotVerified` in `x-problem-alternatives`. Problems reference the console counterpart of the
+  twin's component, because every console response carries `Cache-Control: no-store` and the
+  machine `BadRequest`, `NotFound`, `Conflict`, `UnsupportedMediaType` and `InternalError` do not
+  declare it: `ConsoleBadRequest`, `ConsoleNotFound`, `ConsoleInternalError` and the new
+  `ConsoleConflict` and `ConsoleUnsupportedMediaType`; `PayloadTooLarge`, `RateLimited`,
+  `ServiceUnavailable` and `SigningUnavailable` are shared. Only the mirrors carry an
+  `operationId` (`console...`); the machine operations have none and are unchanged.
+- Quotas: console requests are never charged by `ProjectRateLimiter` (they do not pass the API-key
+  filter; tested by reading `project_request_limits`), a console replay is charged by the
+  project's replay quota, shared with machine replays (tested with a quota the machine client
+  exhausted).
+- Package map: `verifyImportHygiene` now enforces Section 5.11's "listener interfaces only": a
+  production file under `organization` may import from `endpoint` and `delivery` only
+  `EndpointMutationListener` and `DeliveryMutationListener` (with their nested types).
+- Tests beyond J: `ConsoleAuditMutationListenersTest` (unit), the A.6 detail forms in
+  `OrganizationAuditServiceTest`, every change and its audit row with the no-ops, every machine
+  change without an organization audit row, a body comparison per mirrored GET and query
+  (M.2), the twin's 400, 409 and 415 problems on the console, the unverified email on all 18
+  mirrors, and the console's missing ingestion route. The matrix adds 18 rows (72 cases) and its
+  cross-tenant project test covers the mirrors. `givenSigningKeyMissing_...` reports the real
+  signing service unconfigured through a Mockito spy (`isConfigured` false) inside the class's own
+  context, instead of a context without a signing key. A.2's
+  `ConsoleContextLeakHttpIntegrationTest` unverified-email case now ends with a machine
+  `POST /v1/endpoints` on the same thread and asserts no organization audit row (A.2's note);
+  A.3's malformed-UUID test malforms only UUID path variables (an event type is not one); A.2's
+  every-route 401 test counts 38 console operations.
+- Diagrams: `docs/diagrams/07-identity-and-console.md` 7.14 (an endpoint change through a mirror)
+  and 7.15 (a console replay); `01-system-overview.md` view 1.3.
+
 ---
 
 ### Step A.7 — Offboarding: account deletion, organization deactivation, Keycloak admin client

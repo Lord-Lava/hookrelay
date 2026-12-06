@@ -4082,6 +4082,54 @@ four invitation routes as 24 route-and-role cases; cross-tenant 404 with the for
 unchanged), `RetentionStoreIntegrationTest` and `RetentionPlanIntegrationTest` (R9),
 `ProductionConfigurationGuardTest` (CFG-15) and the OpenAPI proofs.
 
+**Implementation notes (step A.6, 2026-12-06; no amendment, the decision is unchanged).** The
+console mirrors of the machine project routes apply this ADR's permission model to the existing
+endpoint, subscription, event and delivery operations.
+
+1. **Mirrors.** `ConsoleEndpointController`, `ConsoleEndpointSubscriptionController`,
+   `ConsoleEventController`, `ConsoleDeliveryController` and `ConsoleDeliveryReplayController`
+   (in `endpoint.api`, `event.api` and `delivery.api`, conditional on the console) declare their
+   machine twin's parameters and then run the twin's handler method, so binding, validation,
+   services, SQL, bodies and problems are the twin's and cannot drift. The project is the one
+   `ConsolePermissionInterceptor` set in `TenantContext`; the `projectId` path variable is the
+   interceptor's only. 18 operations: every machine operation except `POST /v1/events`.
+2. **Lock and audit through listeners.** `endpoint.application.EndpointMutationListener` and
+   `delivery.application.DeliveryMutationListener` (the dependency-inversion pattern of ruling
+   X-09) are called by `EndpointService`, `EndpointSubscriptionService` and `DeliveryStore.replay`
+   inside their existing transactions: `before...` as the first statement (an endpoint deletion
+   calls it after its two `SET LOCAL` timeouts, which then bound the organization lock too), `on...`
+   after the row change, only when a row changed. `organization.application.ConsoleAuditMutationListeners`
+   implements both; for a console caller it takes `ConsoleMutationGuard.lockActiveOrganizationOfProject`
+   (the first organization lock, re-checking membership and permission), then the project row
+   `FOR KEY SHARE`, and writes one `organization_audit_events` row; for a machine request it does
+   nothing. The key-share lock is the one the audit row's composite foreign key
+   `fk_org_audit_project` takes at the insert; taken first, it closes a deadlock that a machine
+   `POST /v1/endpoints` (project row `FOR UPDATE`, then waiting for the console change's endpoint
+   row in the active-URL unique index) formed with a console deletion or URL change of the same URL
+   (reproduced: the machine request was the victim, 503). With the console
+   disabled, `config.MutationListenerDefaults` declares no-op listeners instead (keyed on
+   `hookrelay.console.enabled`, not on `@ConditionalOnMissingBean`, whose outcome depends on the
+   processing order of non-auto-configuration classes). `verifyImportHygiene` allows
+   `organization` to import only these two interfaces from `endpoint` and `delivery`.
+3. **Audit details.** `ENDPOINT_*` carry none (a URL can hold secrets); `SUBSCRIPTION_ADDED` and
+   `SUBSCRIPTION_REMOVED` target the endpoint with `{"eventType": ...}` in the form of
+   `common.EventTypes` (up to 128 characters); `DELIVERY_REPLAYED` targets the delivery with
+   `{"cycleNumber": "<n>"}`. Idempotent no-ops (enable an enabled endpoint, disable a disabled
+   one, subscribe an existing subscription, a replay repeat) write none.
+4. **Quotas.** Console requests never pass the API-key filter, so the project request quota
+   (`ProjectRateLimiter`) is not charged; a console replay is charged by the project's replay quota
+   (ADR-020), shared with the machine client. The secret-rotation action quota joins in step A.8,
+   charged in `beforeMutation` before the organization lock.
+5. **Contract.** Each mirror documents the twin's parameters, request body, success schemas and
+   statuses, plus 403 and, where the twin has none, 404 (the project selector), and without the
+   project quota's 429 (the replay mirror keeps its replay-quota 429). Its problems are the console
+   counterparts of the twin's components (`ConsoleBadRequest`, `ConsoleNotFound`, the new
+   `ConsoleConflict` and `ConsoleUnsupportedMediaType`, `ConsoleInternalError`), because every
+   console response carries `Cache-Control: no-store`, which the machine components do not
+   declare. `OpenApiContractTest.givenMirroredOperations_whenComparedWithTwins_thenSameStatusesDocumentedPlus403`
+   enforces it. A path value that needs percent-encoding is refused by step A.2's canonical check
+   with the 400 "Request path is not acceptable" before a mirror runs.
+
 ## ADR-031: Human actors and the organization audit log
 
 **Status.** Accepted. Written by step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
