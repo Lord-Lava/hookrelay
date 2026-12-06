@@ -167,7 +167,8 @@ class RepositoryRulesTest(unittest.TestCase):
     def test_given_index_without_a1_marker_on_a_keycloak_runbook_when_cross_checked_then_problem(self):
         # Given
         readme = read(observability.RUNBOOK_DIR / 'README.md').replace(
-            'database lost (restore) | no | written by A.1 |', 'database lost (restore) | no | complete |')
+            'database lost (restore) | yes (step A.9) | written by A.1 |',
+            'database lost (restore) | yes (step A.9) | complete |')
 
         # When
         problems = observability.index_problems(readme, repository_rules())
@@ -355,7 +356,7 @@ class HelperTest(unittest.TestCase):
             'severity': (rule(severity='page'), 'labels.severity'),
             'missing runbook': (rule(runbook_url=URL + 'disk-full.md'), 'does not exist'),
             'foreign url': (rule(runbook_url='https://example.org/runbook.md'), 'must start with'),
-            'non-canonical': (rule(runbook_url=URL + 'other.md'), 'canonical stub set'),
+            'non-canonical': (rule(runbook_url=URL + 'other.md'), 'canonical runbook set'),
             'not in trigger': (rule(alert='HookRelayOther'), 'Trigger section'),
         }
         for label, (item, expected) in cases.items():
@@ -365,6 +366,20 @@ class HelperTest(unittest.TestCase):
 
                 # Then
                 self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_given_rule_linking_a_keycloak_runbook_when_cross_checked_then_no_problem(self):
+        # Given: step A.9's console alerts link the runbooks written by step A.1
+        (self.runbooks / 'keycloak-outage.md').write_text(
+            runbook(observability.RUNBOOK_SECTIONS).replace(
+                '## Trigger\n\nText.', '## Trigger\n\nHookRelayConsoleExample'), encoding='utf-8')
+        rules = [rule(alert='HookRelayConsoleExample', runbook_url=URL + 'keycloak-outage.md')]
+
+        # When
+        problems = observability.rule_problems(rules, self.runbooks)
+
+        # Then
+        self.assertIn('keycloak-outage.md', observability.RUNBOOKS_ADDED_BY_A1)
+        self.assertEqual([], problems)
 
     def test_given_duplicate_alert_when_cross_checked_then_reported(self):
         # Given

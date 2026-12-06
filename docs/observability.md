@@ -109,10 +109,10 @@ interceptor refuses was counted `authenticated` first, so it counts under both.
 
 | Meter (Micrometer name) | Prometheus name | Type | Tags (bounded values) | Emitted where | Use |
 |---|---|---|---|---|---|
-| `hookrelay.console.requests` | `hookrelay_console_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `email_unverified`, `forbidden`, `not_found`, `rate_limited` | `ConsoleAuthenticationEntryPoint` (401: missing, rejected or unusable bearer token), `ConsoleUserInterceptor` (401 for a deactivated or deleted user; 403 for an unverified email on a verified-only route; otherwise `authenticated`), `ConsolePermissionInterceptor` (step A.3: `not_found` when the path's organization or project matches no membership of the user, `forbidden` when the member's role lacks the route's permission; the role checks repeated inside a mutation's transaction are not counted), `ConsoleUserInterceptor` and `ConsoleActionLimiter` (step A.8: `rate_limited` for a 429, either the user's request window, counted instead of `authenticated`, or a limited action's quota, counted after it) | token forgery or replay attempts, a misconfigured BFF, sign-up without email verification, ID guessing across tenants (`not_found`), role-escalation attempts (`forbidden`), a dashboard loop, a script or invitation-token guessing (`rate_limited`, [auth-failure-spike.md](runbooks/auth-failure-spike.md)) |
-| `hookrelay.console.jwks_fetch_failures` | `hookrelay_console_jwks_fetch_failures_total` | counter | none | `ConsoleJwtDecoderFactory`'s JWKS retriever: a failed request for the realm's signing keys (connection, timeout, non-2xx status, more than 64 KiB) | Keycloak unreachable from the backend; the last good key set serves for at most `hookrelay.console.oidc.jwks-outage-tolerance` |
+| `hookrelay.console.requests` | `hookrelay_console_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `email_unverified`, `forbidden`, `not_found`, `rate_limited` | `ConsoleAuthenticationEntryPoint` (401: missing, rejected or unusable bearer token), `ConsoleUserInterceptor` (401 for a deactivated or deleted user; 403 for an unverified email on a verified-only route; otherwise `authenticated`), `ConsolePermissionInterceptor` (step A.3: `not_found` when the path's organization or project matches no membership of the user, `forbidden` when the member's role lacks the route's permission; the role checks repeated inside a mutation's transaction are not counted), `ConsoleUserInterceptor` and `ConsoleActionLimiter` (step A.8: `rate_limited` for a 429, either the user's request window, counted instead of `authenticated`, or a limited action's quota, counted after it) | token forgery or replay attempts, a misconfigured BFF, sign-up without email verification, ID guessing across tenants (`not_found`), role-escalation attempts (`forbidden`), a dashboard loop, a script or invitation-token guessing (`rate_limited`, [auth-failure-spike.md](runbooks/auth-failure-spike.md)); alert `HookRelayConsoleAuthFailureSpike` on the share of `unauthenticated` |
+| `hookrelay.console.jwks_fetch_failures` | `hookrelay_console_jwks_fetch_failures_total` | counter | none | `ConsoleJwtDecoderFactory`'s JWKS retriever: a failed request for the realm's signing keys (connection, timeout, non-2xx status, more than 64 KiB) | Keycloak unreachable from the backend; the last good key set serves for at most `hookrelay.console.oidc.jwks-outage-tolerance`; alert `HookRelayConsoleJwksFetchFailing` ([runbooks/keycloak-outage.md](runbooks/keycloak-outage.md)) |
 | `hookrelay.console.keycloak_admin_requests` | `hookrelay_console_keycloak_admin_requests_total` | counter | `outcome` = `success`, `not_found`, `failure` | `KeycloakAdminClient` (step A.7, ADR-032): one per Keycloak Admin REST API request of account deletion or of the live claim lookup, after its one token refresh; `not_found` is Keycloak's `404` (no such user, which a deletion counts as deleted); `failure` is a connection failure, a timeout, another status, an unusable answer or an unconfigured client | Keycloak admin API unreachable or misconfigured (credentials, roles): deletions stay `DELETION_PENDING` while `failure` grows |
-| `hookrelay.console.offboarding_stuck` | `hookrelay_console_offboarding_stuck_total` | counter | none | `UserOffboardingJob` (step A.7): a deletion pending seven days or more after its request whose retry failed again, at most once per day per user, with an ERROR line naming the user ID | stuck offboarding ([runbooks/keycloak-operations.md](runbooks/keycloak-operations.md), "Stuck offboarding") |
+| `hookrelay.console.offboarding_stuck` | `hookrelay_console_offboarding_stuck_total` | counter | none | `UserOffboardingJob` (step A.7): a deletion pending seven days or more after its request whose retry failed again, at most once per day per user, with an ERROR line naming the user ID | stuck offboarding: alert `HookRelayConsoleOffboardingStuck` ([runbooks/keycloak-operations.md](runbooks/keycloak-operations.md), "Stuck offboarding") |
 
 ### Outbox
 
@@ -483,7 +483,8 @@ query or a green base step.
 
 ## Alerts and thresholds
 
-`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 28 alerting rules. Every rule has the
+`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 31 alerting rules (28 from R6.3 and
+its follow-ups, three console rules from step A.9 of [AUTH_PLAN.md](AUTH_PLAN.md)). Every rule has the
 label `severity` (`critical`, `warning` or `info`; the policy is in
 [runbooks/README.md](runbooks/README.md)) and the annotations `summary`, `description` and
 `runbook_url`, which links a runbook of `docs/runbooks/` on `main`. Alert labels carry only
@@ -522,6 +523,9 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayErrorLogRate` | `sum(rate(logback_events_total{level="error"}[5m])) > 0.5` | 10m | warning | one ERROR line every two seconds, sustained |
 | `HookRelayAuthFailureSpike` | `sum(rate(hookrelay_auth_requests_total{outcome="unauthenticated"}[5m])) > 5` | 10m | warning | a stale client sends a few per second at most |
 | `HookRelayJvmHeapHigh` | heap used / heap max (regions with a maximum) per instance `> 0.9` | 10m | warning | sustained after collections |
+| `HookRelayConsoleJwksFetchFailing` | `increase(hookrelay_console_jwks_fetch_failures_total[10m]) > 0` | 10m | warning | a fetch fails only when a console request needs keys the cache cannot serve; failures in every window for 10 minutes mean Keycloak is unreachable from the backend, not a restart (a single failed fetch does not fire). The cached key set keeps console use alive for at most the 1-hour outage tolerance |
+| `HookRelayConsoleOffboardingStuck` | `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0` | none | warning | the plan's `hookrelay_console_offboarding_stuck > 0` reads a gauge; the meter is a counter (step A.7) that the job increments once a day per deletion still stuck, so the rule fires on the first report and the 25-hour window (a day plus the job's retry interval and margin) keeps it active between daily reports and across a restart; it resolves 25 hours after the last report |
+| `HookRelayConsoleAuthFailureSpike` | console `unauthenticated` / (`authenticated` + `unauthenticated` + `email_unverified` + `rate_limited`) over 5m `> 0.5`, and that denominator `>= 50` | 15m | warning | the BFF refreshes tokens before they expire, so sustained 401s are a broken BFF, missing keys or forged and replayed tokens; the 50-request floor keeps one user with an expired session from firing it. Each console request counts once in the denominator: `forbidden` and `not_found` are later decisions on an `authenticated` request, and an action quota's `rate_limited` is counted after `authenticated` (it only lowers the ratio) |
 
 Notes on the rule set:
 
@@ -554,7 +558,15 @@ Notes on the rule set:
 - Not alerted yet: `hookrelay_retention_blocked_total` (some reasons are expected, a threshold needs
   a maintainer decision), retention rule failures (no counter exists) and
   `hookrelay_delivery_preflight_failures_total` (registered on first use, so `increase` misses the
-  first failure); the dashboards show them.
+  first failure); the dashboards show them. Of the console meters, `hookrelay_console_requests_total{outcome="rate_limited"}`
+  (a 429 means the limit works; one user at the limit is a dashboard loop or a script,
+  [runbooks/auth-failure-spike.md](runbooks/auth-failure-spike.md)) and
+  `hookrelay_console_keycloak_admin_requests_total{outcome="failure"}` (a failed deletion retries
+  every five minutes; `HookRelayConsoleOffboardingStuck` fires when one stays pending for seven
+  days) have no rule of their own; both runbooks query them.
+- The console rules (step A.9) read meters that exist only with `hookrelay.console.enabled=true`.
+  The local stack enables the console, so the observability smoke checks that the three meters are
+  emitted; on an instance without the console the rules evaluate to no series and stay silent.
 
 Validation (also in CI, with the pinned images):
 

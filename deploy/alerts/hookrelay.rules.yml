@@ -277,3 +277,38 @@ groups:
           summary: "Backend heap usage is above 90 %"
           description: "More than 90 % of the maximum heap of this instance has been in use for 10 minutes."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/jvm-resources.md#diagnosis
+      # Dashboard identity (step A.9 of docs/AUTH_PLAN.md). The console meters exist only on an
+      # instance with hookrelay.console.enabled=true; docs/observability.md "Console authentication".
+      - alert: HookRelayConsoleJwksFetchFailing
+        expr: increase(hookrelay_console_jwks_fetch_failures_total[10m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The backend cannot fetch Keycloak's signing keys"
+          description: "For 10 minutes every 10-minute window has held a failed JWKS request from the backend to Keycloak. Console requests still validate against the last good key set for at most the outage tolerance (1 hour); a token signed with a key the backend has not seen is refused. Machine API ingestion and delivery do not depend on Keycloak."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-outage.md#diagnosis
+      - alert: HookRelayConsoleOffboardingStuck
+        expr: sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "An account deletion has been pending for seven days or more"
+          description: "In the last 25 hours the offboarding job reported an account deletion still DELETION_PENDING seven days after its request whose retry failed again; it reports each such deletion once a day while it stays stuck. The user has no console access, but Keycloak still holds the user."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-operations.md#stuck-offboarding
+      - alert: HookRelayConsoleAuthFailureSpike
+        expr: |-
+          sum(increase(hookrelay_console_requests_total{outcome="unauthenticated"}[5m]))
+          /
+          sum(increase(hookrelay_console_requests_total{outcome=~"authenticated|unauthenticated|email_unverified|rate_limited"}[5m]))
+          > 0.5
+          and
+          sum(increase(hookrelay_console_requests_total{outcome=~"authenticated|unauthenticated|email_unverified|rate_limited"}[5m]))
+          >= 50
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than half of the console requests fail authentication"
+          description: "For 15 minutes more than half of the console requests of each 5-minute window, with at least 50 requests in it, were answered 401. The BFF sends expired or foreign tokens, the backend cannot fetch Keycloak's keys, or someone is replaying or forging tokens."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/auth-failure-spike.md#diagnosis

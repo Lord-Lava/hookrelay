@@ -8,8 +8,12 @@ Keycloak down, unhealthy, unreachable through Caddy, or its database lost. Plann
 Keycloak and the machine API have no start-up dependency in either direction: with Keycloak down,
 `POST /v1/events` and every API-key request keep working (the live smoke of
 `scripts/verify-compose-prod.py` proves it with Keycloak stopped). What stops is sign-in at the
-sign-in host and, once steps A.2 and F.3 ship, every dashboard request that needs a new or
-refreshed token.
+sign-in host, every token refresh, and therefore console use (step A.2) within one access-token
+lifetime (5 minutes): the backend keeps validating unexpired tokens against its cached key set for
+at most `hookrelay.console.oidc.jwks-outage-tolerance` (1 hour), and refuses a token signed with a
+key it has not cached. A restart on the same database is safe: the realm's signing keys and the
+user sessions live in database `keycloak`, so tokens and refresh tokens issued before the restart
+stay valid (`ConsoleKeycloakE2ETest`, step A.9).
 
 ## Trigger
 
@@ -17,18 +21,33 @@ refreshed token.
 - `https://<sign-in host>/realms/hookrelay/...` answers 502 or 503, or times out.
 - The `keycloak` container is `unhealthy`, restarting or exited.
 - Users report that sign-in, registration or password reset fails.
-- No alert exists yet: Keycloak's metrics are not scraped (a follow-up of step A.1 that needs its
-  own firewall rule).
+- `HookRelayConsoleJwksFetchFailing` (step A.9): for 10 minutes every 10-minute window has held a
+  failed request of the backend for the realm's signing keys
+  (`hookrelay_console_jwks_fetch_failures_total`); Keycloak is down or unreachable from the
+  backend on the `edge` network. It needs console traffic: without console requests the backend
+  fetches no keys, so a Keycloak outage at night shows only in the container state below.
+- `HookRelayConsoleAuthFailureSpike` together with the alert above: console requests are refused
+  because their keys cannot be fetched ([auth-failure-spike.md](auth-failure-spike.md)).
+- Keycloak's own metrics are not scraped (a follow-up of step A.1 that needs its own firewall rule).
 
 ## Severity
 
-`warning` while only sign-in and the console are unavailable: no event is lost and no delivery
-stops. `critical` when database `keycloak` is lost or damaged (accounts, credential hashes and the
+`warning` while only sign-in and the console are unavailable (the severity of
+`HookRelayConsoleJwksFetchFailing`): no event is lost and no delivery stops. `critical` when database `keycloak` is lost or damaged (accounts, credential hashes and the
 realm's signing keys), when the outage follows a suspected compromise
 ([secret-compromise.md](secret-compromise.md)), or once the dashboard is the customers' only way to
 manage endpoints.
 
 ## Diagnosis
+
+What the backend sees: failed key fetches in the alert's window, and the console's request outcomes
+(`unauthenticated` rising with the failures means tokens with an uncached key, or the outage
+tolerance of 1 hour has run out):
+
+```promql
+sum(increase(hookrelay_console_jwks_fetch_failures_total[10m]))
+sum by (outcome) (rate(hookrelay_console_requests_total[5m]))
+```
 
 State of the three containers involved:
 
@@ -133,6 +152,9 @@ nft list counter inet hookrelay_egress data_denied
   `https://<sign-in host>/realms/hookrelay`; `deploy/bin/deploy.sh` passes its smoke.
 - The Keycloak log shows `Realm 'hookrelay' already exists. Import skipped` on the last start.
 - A test account signs in at the sign-in host.
+- `sum(increase(hookrelay_console_jwks_fetch_failures_total[10m]))` returns to 0 and
+  `HookRelayConsoleJwksFetchFailing` resolves; the backend needs no restart (its key cache
+  recovers on the next fetch).
 
 ## Rollback
 

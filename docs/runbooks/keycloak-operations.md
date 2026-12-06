@@ -29,15 +29,21 @@ and is deleted at its end. `kcadm.sh` runs inside the container with `--config /
 - A Keycloak release or security advisory (a Dependabot pull request on `deploy/keycloak/Dockerfile`).
 - A beta user cannot finish email verification because SMTP is deferred.
 - Support needs the admin console (a locked-out user, a session to end).
-- An account deletion is stuck: the backend logs `Account deletion of user <id> is still pending
-  seven days after its request` at ERROR (at most once per day per user) and
-  `hookrelay_console_offboarding_stuck_total` increases; or
-  `hookrelay_console_keycloak_admin_requests_total{outcome="failure"}` keeps growing (the alert
-  rule comes with step A.9).
+- `HookRelayConsoleOffboardingStuck` (step A.9): an account deletion is stuck. The backend logs
+  `Account deletion of user <id> is still pending seven days after its request` at ERROR (at most
+  once per day per user) and `hookrelay_console_offboarding_stuck_total` increases; the alert
+  fires on the first report and stays active while the reports continue (25-hour window), see
+  [Stuck offboarding](#stuck-offboarding). A growing
+  `hookrelay_console_keycloak_admin_requests_total{outcome="failure"}` is the earlier sign of the
+  same cause; it has no alert of its own (deletions are rare, and every failed one retries every
+  five minutes before it can become stuck).
 
 ## Severity
 
-Planned procedures: no alert and no paging. A Keycloak security advisory for a component reachable
+Planned procedures: no alert and no paging. `HookRelayConsoleOffboardingStuck` is a `warning`:
+the user has already lost console access and every membership, but Keycloak still holds the
+account and its address, so the deletion is not complete (act within the business day). A
+Keycloak security advisory for a component reachable
 from the sign-in host is a `warning` (patch within the business day), `critical` when it is
 exploited in the wild. A rotation after an exposure follows the severity of
 [secret-compromise.md](secret-compromise.md). Customers are affected only during the restart of a
@@ -78,6 +84,15 @@ Whether the private listener answers from the host (the SSH tunnel's target):
 
 ```shell
 curl -s -o /dev/null -w '%{http_code}\n' http://172.30.0.30:8080/realms/hookrelay/.well-known/openid-configuration
+```
+
+The account-deletion side of the backend (step A.7): stuck reports in the alert's window, and the
+outcomes of the Keycloak Admin REST API requests in the last hour (`failure` growing while
+`success` stays flat is the admin client's credentials, roles or Keycloak itself):
+
+```promql
+sum(increase(hookrelay_console_offboarding_stuck_total[25h]))
+sum by (outcome) (increase(hookrelay_console_keycloak_admin_requests_total[1h]))
 ```
 
 ## Actions
@@ -292,6 +307,8 @@ production profile refuses to start that way (CFG-16).
 - After a stuck offboarding is fixed, the pending and stuck counts above fall to zero within two
   retry intervals for every user Keycloak can delete, and
   `hookrelay_console_keycloak_admin_requests_total{outcome="success"}` increases.
+  `HookRelayConsoleOffboardingStuck` resolves 25 hours after the last stuck report; the SQL counts
+  are the immediate check.
 
 ## Rollback
 

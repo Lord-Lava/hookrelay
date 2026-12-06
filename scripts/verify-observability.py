@@ -429,8 +429,8 @@ def rule_problems(rules, runbook_dir):
             problems.append(f'{where}: runbook_url must start with {RUNBOOK_URL_PREFIX}')
         if name is None:
             continue
-        if name not in RUNBOOK_STUBS:
-            problems.append(f'{where}: runbook {name} is not in the canonical stub set')
+        if name not in CANONICAL_RUNBOOKS:
+            problems.append(f'{where}: runbook {name} is not in the canonical runbook set')
         path = runbook_dir / name
         if not path.is_file():
             problems.append(f'{where}: runbook {name} does not exist')
