@@ -17,6 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -86,9 +87,15 @@ public final class StallingTcpProxy implements AutoCloseable {
   @Override
   public void close() {
     closing.countDown();
-    closeQuietly(server);
-    sockets.forEach(StallingTcpProxy::closeQuietly);
-    BoundedShutdown.stopOrFail(threads, SHUTDOWN_BOUND);
+    try {
+      closeQuietly(server);
+      sockets.forEach(StallingTcpProxy::closeQuietly);
+      BoundedShutdown.stopOrFail(threads, SHUTDOWN_BOUND);
+    } finally {
+      // A connection accepted just before the server socket closed may register after the sweep
+      // above; acceptLoop closes it itself (it re-checks closing), and this sweep repeats it.
+      sockets.forEach(StallingTcpProxy::closeQuietly);
+    }
   }
 
   private void acceptLoop() {
@@ -103,15 +110,24 @@ public final class StallingTcpProxy implements AutoCloseable {
         closeQuietly(client);
         continue;
       }
+      Socket target = new Socket();
       sockets.add(client);
+      sockets.add(target);
+      // close() counts down before it closes the registered sockets, so either its sweep sees these
+      // two or this check sees the count down: a connection accepted during close() never stays
+      // open.
+      if (closing.getCount() == 0) {
+        closeQuietly(client);
+        closeQuietly(target);
+        return;
+      }
       try {
-        Socket target = new Socket();
-        sockets.add(target);
         target.connect(upstream, (int) SHUTDOWN_BOUND.toMillis());
         threads.execute(() -> pump(client, target, true));
         threads.execute(() -> pump(target, client, false));
-      } catch (IOException unreachable) {
+      } catch (IOException | RejectedExecutionException unavailable) {
         closeQuietly(client);
+        closeQuietly(target);
       }
     }
   }
