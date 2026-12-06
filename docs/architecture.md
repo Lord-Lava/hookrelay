@@ -3202,6 +3202,14 @@ gates failed with 7,500 rows read and discarded from `idx_deliveries_project_cre
 run in GitHub Actions, because the branch is not pushed. The Compose end-to-end smoke and both
 Postman collections read deliveries, attempts, cycles and events through this API (R7.3).
 
+**Amendment (step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md), 2026-12-05).** `KeysetCursor` and
+`InvalidCursorException` moved, unchanged in behaviour, from `delivery.application` to the
+feature-neutral `com.hookrelay.common.pagination`, so the console's member list and organization
+audit log reuse the same strict, scope-bound cursors; the time-and-ID position record is now
+`KeysetCursor.TimeIdPosition` (formerly `DeliveryPosition`) and its decoder `decodeTimeId`. Cursor
+texts, bindings and the `400 Invalid cursor` answer are unchanged, so cursors issued before the move
+stay valid.
+
 ## ADR-024: Beta deployment topology — hardened single-host Compose, Kubernetes deferred
 
 **Status.** Accepted (plan decision D-13, rulings X-07, X-19 and X-20). Implemented by remediation

@@ -1,10 +1,10 @@
-package com.hookrelay.delivery.application;
+package com.hookrelay.common.pagination;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.hookrelay.delivery.application.KeysetCursor.DeliveryPosition;
-import com.hookrelay.delivery.application.KeysetCursor.SequencePosition;
+import com.hookrelay.common.pagination.KeysetCursor.SequencePosition;
+import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
@@ -39,13 +39,13 @@ class KeysetCursorTest {
       })
   void givenDeliveryPosition_whenEncodedAndDecoded_thenSamePosition(String createdAt) {
     // Given
-    DeliveryPosition position = new DeliveryPosition(Instant.parse(createdAt), DELIVERY);
+    TimeIdPosition position = new TimeIdPosition(Instant.parse(createdAt), DELIVERY);
 
     // When
     String cursor = KeysetCursor.encode(position, SCOPE);
 
     // Then
-    assertThat(KeysetCursor.decodeDelivery(cursor, SCOPE)).isEqualTo(position);
+    assertThat(KeysetCursor.decodeTimeId(cursor, SCOPE)).isEqualTo(position);
     assertThat(cursor).matches("[A-Za-z0-9_-]+").hasSizeLessThanOrEqualTo(KeysetCursor.MAX_LENGTH);
   }
 
@@ -65,8 +65,7 @@ class KeysetCursorTest {
   @Test
   void givenDeliveryPosition_whenEncoded_thenTextIsTimeIdAndBinding() {
     // Given
-    DeliveryPosition position =
-        new DeliveryPosition(Instant.parse("2026-12-01T12:00:00.5Z"), DELIVERY);
+    TimeIdPosition position = new TimeIdPosition(Instant.parse("2026-12-01T12:00:00.5Z"), DELIVERY);
 
     // When
     String text = text(KeysetCursor.encode(position, SCOPE));
@@ -80,8 +79,7 @@ class KeysetCursorTest {
   @Test
   void givenCursorOfAnotherScope_whenDecoding_thenInvalidCursorException() {
     // Given: the same position issued for another project, another filter and another resource
-    DeliveryPosition position =
-        new DeliveryPosition(Instant.parse("2026-12-01T12:00:00Z"), DELIVERY);
+    TimeIdPosition position = new TimeIdPosition(Instant.parse("2026-12-01T12:00:00Z"), DELIVERY);
     String otherProject =
         KeysetCursor.encode(
             position, KeysetCursor.scope("deliveries", UUID.randomUUID(), "DEAD_LETTERED"));
@@ -93,7 +91,7 @@ class KeysetCursorTest {
 
     // When / Then
     for (String cursor : new String[] {otherProject, otherFilter}) {
-      assertThatThrownBy(() -> KeysetCursor.decodeDelivery(cursor, SCOPE))
+      assertThatThrownBy(() -> KeysetCursor.decodeTimeId(cursor, SCOPE))
           .isInstanceOf(InvalidCursorException.class)
           .hasMessage("Invalid cursor");
     }
@@ -146,7 +144,7 @@ class KeysetCursorTest {
   @ValueSource(strings = {"%%%", "abc=", "a b", "A", "ÄÖ"})
   void givenTextOutsideBase64Url_whenDecoding_thenInvalidCursorException(String cursor) {
     // When / Then
-    assertThatThrownBy(() -> KeysetCursor.decodeDelivery(cursor, SCOPE))
+    assertThatThrownBy(() -> KeysetCursor.decodeTimeId(cursor, SCOPE))
         .isInstanceOf(InvalidCursorException.class);
     assertThatThrownBy(() -> KeysetCursor.decodeSequence(cursor, SCOPE))
         .isInstanceOf(InvalidCursorException.class);
@@ -171,7 +169,7 @@ class KeysetCursorTest {
   @Test
   void givenNullCursor_whenDecoding_thenInvalidCursorException() {
     // When / Then
-    assertThatThrownBy(() -> KeysetCursor.decodeDelivery(null, SCOPE))
+    assertThatThrownBy(() -> KeysetCursor.decodeTimeId(null, SCOPE))
         .isInstanceOf(InvalidCursorException.class);
   }
 
@@ -182,7 +180,7 @@ class KeysetCursorTest {
   void givenCreatedAtOutsideCursorRange_whenEncoding_thenIllegalArgumentException(
       String createdAt) {
     // Given
-    DeliveryPosition position = new DeliveryPosition(Instant.parse(createdAt), DELIVERY);
+    TimeIdPosition position = new TimeIdPosition(Instant.parse(createdAt), DELIVERY);
 
     // When / Then
     assertThatThrownBy(() -> KeysetCursor.encode(position, SCOPE))

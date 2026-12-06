@@ -1,11 +1,11 @@
-package com.hookrelay.delivery.application;
+package com.hookrelay.common.pagination;
 
 import com.hookrelay.common.InvalidRequestException;
 import java.io.Serial;
 
 /**
  * A {@code cursor} query parameter that {@link KeysetCursor} cannot accept: malformed, altered, or
- * issued for another project, another filter set or another resource. Mapped to {@code 400} like
+ * issued for another tenant, another filter set or another resource. Mapped to {@code 400} like
  * every {@link InvalidRequestException}; the detail is one fixed sentence whatever the reason, so
  * it reveals nothing about the cursor or about other tenants.
  */

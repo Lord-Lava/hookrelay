@@ -3,9 +3,9 @@ package com.hookrelay.delivery.api;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.common.pagination.KeysetCursor;
+import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import com.hookrelay.delivery.application.DeliveryPolicyProvider;
-import com.hookrelay.delivery.application.KeysetCursor;
-import com.hookrelay.delivery.application.KeysetCursor.DeliveryPosition;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.repository.DeliveryStore;
@@ -585,7 +585,7 @@ class DeliveryApiHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
     UUID foreign = fanOut(other, createEndpoint(other, URL)).delivery();
     String forged =
         KeysetCursor.encode(
-            new DeliveryPosition(Instant.parse("9999-01-01T00:00:00Z"), UUID.randomUUID()),
+            new TimeIdPosition(Instant.parse("9999-01-01T00:00:00Z"), UUID.randomUUID()),
             KeysetCursor.scope("deliveries", owner.project(), null, null, null, null, null));
 
     // When

@@ -11,7 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.hookrelay.auth.AuthenticationRequiredException;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
-import com.hookrelay.delivery.application.InvalidCursorException;
+import com.hookrelay.common.pagination.InvalidCursorException;
 import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.event.application.EventNotFoundException;
 import com.hookrelay.security.SigningUnavailableException;

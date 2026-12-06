@@ -1,8 +1,8 @@
 package com.hookrelay.delivery.repository;
 
+import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import com.hookrelay.delivery.application.DeliveryFilter;
 import com.hookrelay.delivery.application.DeliveryQueryService;
-import com.hookrelay.delivery.application.KeysetCursor.DeliveryPosition;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryCycle;
@@ -93,7 +93,7 @@ public class DeliveryQueryRepository {
    * @param fetch rows to fetch: the page size plus one look-ahead row
    */
   public List<Delivery> page(
-      UUID projectId, DeliveryFilter filter, DeliveryPosition after, int fetch) {
+      UUID projectId, DeliveryFilter filter, TimeIdPosition after, int fetch) {
     checkFetch(fetch);
     List<Object> arguments = new ArrayList<>();
     arguments.add(projectId);
