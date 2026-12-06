@@ -74,32 +74,39 @@ base="$out_dir/$name"
 keycloak_base="$out_dir/keycloak-$stamp"
 trap 'rm -f "$base.dump.partial" "$base.dump.age.partial" "$keycloak_base.dump.partial" "$keycloak_base.dump.age.partial"' EXIT
 
-dump_database() { # database, file base -> prints the artefact path
+# dump_database <database> <file base>: writes the artefact and sets $dumped to its path. Called
+# directly, never in a command substitution: Bash clears errexit inside $(...), so a pg_dump that
+# fails after writing output would otherwise still be renamed, checksummed and uploaded. Every
+# failure therefore also exits explicitly, and the partial file is renamed only on success.
+dump_database() {
 	local command=("${compose[@]}" exec -T "$service" pg_dump -Fc --no-owner --no-acl -U "$superuser" -d "$1")
+	local partial final
 	if [ -n "$recipient" ]; then
-		# The plaintext dump never touches the disk: pg_dump streams into age (pipefail fails the
-		# pipeline when either side fails) and the partial file is renamed only on success.
-		"${command[@]}" | age -r "$recipient" -o "$2.dump.age.partial"
-		[ -s "$2.dump.age.partial" ] || { echo "pg-dump: the encrypted dump of $1 is empty" >&2; exit 1; }
-		mv "$2.dump.age.partial" "$2.dump.age"
-		printf '%s' "$2.dump.age"
+		# The plaintext dump never touches the disk: pg_dump streams into age, and pipefail fails the
+		# pipeline when either side fails.
+		partial=$2.dump.age.partial final=$2.dump.age
+		"${command[@]}" | age -r "$recipient" -o "$partial" ||
+			{ echo "pg-dump: the encrypted dump of $1 failed" >&2; exit 1; }
 	else
-		"${command[@]}" >"$2.dump.partial"
-		[ -s "$2.dump.partial" ] || { echo "pg-dump: the dump of $1 is empty" >&2; exit 1; }
-		mv "$2.dump.partial" "$2.dump"
-		printf '%s' "$2.dump"
+		partial=$2.dump.partial final=$2.dump
+		"${command[@]}" >"$partial" || { echo "pg-dump: the dump of $1 failed" >&2; exit 1; }
 	fi
+	[ -s "$partial" ] || { echo "pg-dump: the dump of $1 is empty" >&2; exit 1; }
+	mv "$partial" "$final" || { echo "pg-dump: cannot rename the dump of $1" >&2; exit 1; }
+	dumped=$final
 }
 
 psql_manifest >"$base.manifest.json"
-artefact=$(dump_database "$database" "$base")
+dump_database "$database" "$base"
+artefact=$dumped
 psql_manifest >"$base.manifest-after.json"
 artefacts=("$artefact" "$base.manifest.json" "$base.manifest-after.json")
 # Keycloak's database (step A.1), in the same container, with the same encryption, when it exists.
 has_keycloak=$("${compose[@]}" exec -T "$service" psql -U "$superuser" -d postgres -At -v ON_ERROR_STOP=1 \
 	-c "SELECT count(*) FROM pg_database WHERE datname = '$keycloak_database'")
 if [ "$has_keycloak" = 1 ]; then
-	keycloak_artefact=$(dump_database "$keycloak_database" "$keycloak_base")
+	dump_database "$keycloak_database" "$keycloak_base"
+	keycloak_artefact=$dumped
 	artefacts+=("$keycloak_artefact")
 	echo "pg-dump: wrote $keycloak_artefact ($(wc -c <"$keycloak_artefact" | tr -d ' ') bytes), database $keycloak_database"
 fi
