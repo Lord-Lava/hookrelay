@@ -141,7 +141,7 @@ never recycled), so the data volume grows and the RPO does not hold. With `archi
 server that writes any WAL each minute switches segments every minute. Before and after the fix:
 
 ```shell
-df -h /var/lib/docker                       # the data disk; past 80 %: docs/runbooks/disk-full.md first
+df -h /srv/hookrelay-data /                 # data disk (Docker data root, volumes) and OS disk (containerd's image store); past 80 %: docs/runbooks/disk-full.md first
 compose exec -T postgres psql -U postgres -d hookrelay -c \
   "SELECT archived_count, last_archived_wal, last_archived_time, failed_count, last_failed_wal, last_failed_time FROM pg_stat_archiver"
 compose exec -T postgres psql -U postgres -d hookrelay -At -c \
