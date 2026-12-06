@@ -303,7 +303,10 @@ def build_compose(image, password, environment, e2e=None):
             'image': 'postgres:18.7-alpine',
             'environment': {'POSTGRES_DB': 'hookrelay', 'POSTGRES_USER': 'hookrelay',
                             'POSTGRES_PASSWORD': password},
-            'healthcheck': {'test': ['CMD-SHELL', 'pg_isready -U hookrelay -d hookrelay'],
+            # TCP, as docker-compose.yml: the temporary initialisation server answers only on the socket.
+            'healthcheck': {'test': ['CMD', 'psql', '--no-psqlrc', '--no-password', '--quiet', '--host=127.0.0.1',
+                                     '--port=5432', '--username=hookrelay', '--dbname=hookrelay',
+                                     '--tuples-only', '--command=SELECT 1'],
                             'interval': '2s', 'timeout': '3s', 'retries': 30}},
         'rabbitmq': {
             'image': 'rabbitmq:4.4.1-management',

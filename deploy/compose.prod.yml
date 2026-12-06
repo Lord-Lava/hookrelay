@@ -200,8 +200,15 @@ services:
       # step R8.5 keeps this service name and volume path.
       - postgres_data:/var/lib/postgresql
       - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
+    # Ready means the permanent server answers a query over TCP, the way the backend connects
+    # (v0.1.1). The entrypoint runs the initdb scripts on a temporary server that listens only on the
+    # Unix socket (listen_addresses=''), so the former socket check (pg_isready without -h) reported
+    # that server ready and could start the backend before the permanent server existed. psql
+    # authenticates by initdb's trust rule for 127.0.0.1 inside the container and may use a reserved
+    # superuser slot; its query also opens the hookrelay database once before the backend does.
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "hookrelay"]
+      test: ["CMD", "psql", "--no-psqlrc", "--no-password", "--quiet", "--host=127.0.0.1", "--port=5432",
+             "--username=postgres", "--dbname=hookrelay", "--tuples-only", "--command=SELECT 1"]
       interval: 5s
       timeout: 3s
       retries: 30

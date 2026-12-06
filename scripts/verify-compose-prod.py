@@ -34,6 +34,9 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         json-file logs with max-size and max-file, a restart policy, a non-root user
   image-digest          every image is <name>[:<tag>]@sha256:<digest>
   postgres-logging      PostgreSQL logs statements without bound parameter values
+  postgres-readiness    PostgreSQL's health check connects over TCP to 127.0.0.1:5432 (never the Unix
+                        socket, on which the entrypoint's temporary initialisation server also
+                        answers) and the backend starts only once that check passes (service_healthy)
   caddy-edge            the effective Caddyfile (imports resolved) answers 404 for /actuator and
                         /actuator/*, sends HSTS (max-age >= 1 year), nosniff and no-referrer, removes
                         the Server banner, caps request bodies between the application's cap and
@@ -52,7 +55,16 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
 ephemeral loopback 443 with its internal CA, HOOKRELAY_PUBLIC_HOST=localhost, generated secrets)
 as a uniquely named project, asserts the runtime properties below, and always removes the project
 with its volumes:
+  live-readiness-not-init-server
+                              before the stack starts: a container of the PostgreSQL image whose
+                              initialisation script blocks; while its temporary server runs, the
+                              v0.1.0 socket check passes and the health check of compose.prod.yml
+                              fails; after the release the health check passes on the permanent server
   live-stack-healthy          every service running; backend, PostgreSQL and RabbitMQ healthy
+  live-fresh-start            on the new, empty volumes (PostgreSQL ran its initialisation): no
+                              container restarted, the backend log has no HikariCP, Flyway or JDBC
+                              connection failure, and the backend started after the permanent server
+                              listened on TCP
   live-published-ports        only Caddy has a host binding (the loopback 443); 8080, 9090, 5432,
                               5672 and 15672 have none
   live-tls-401-hsts           GET /v1/endpoints over TLS verified for localhost against Caddy's CA:
@@ -89,6 +101,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import ssl
@@ -115,8 +128,8 @@ Violation = namedtuple('Violation', 'rule detail')
 
 RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-networks',
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
-         'image-digest', 'postgres-logging', 'caddy-edge', 'egress-policy', 'staging-receiver',
-         'deploy-scripts')
+         'image-digest', 'postgres-logging', 'postgres-readiness', 'caddy-edge', 'egress-policy',
+         'staging-receiver', 'deploy-scripts')
 
 # The topology the host policy keys on (deploy/compose.prod.yml header).
 NETWORKS = {
@@ -371,10 +384,53 @@ def check_postgres(config):
             if setting not in command]
 
 
+def healthcheck_command(test):
+    """The argument list of a Compose healthcheck test (CMD or CMD-SHELL form), or []."""
+    test = list(test or [])
+    if test[:1] == ['CMD']:
+        return test[1:]
+    if test[:1] == ['CMD-SHELL'] and len(test) == 2:
+        return shlex.split(test[1])
+    return []
+
+
+def tcp_host(arguments):
+    """The --host/-h value of a libpq client command line (pg_isready, psql), or None."""
+    for index, argument in enumerate(arguments):
+        if argument in ('-h', '--host') and index + 1 < len(arguments):
+            return arguments[index + 1]
+        if argument.startswith('--host='):
+            return argument.split('=', 1)[1]
+        if argument.startswith('-h') and len(argument) > 2:
+            return argument[2:]
+    return None
+
+
+def check_readiness(config):
+    """PostgreSQL is ready only when its permanent server answers over TCP (v0.1.1). The official
+    entrypoint runs the initialisation scripts on a temporary server with listen_addresses='', which
+    answers on the Unix socket only: a socket check reports that server ready."""
+    services = config.get('services', {})
+    test = ((services.get('postgres') or {}).get('healthcheck') or {}).get('test')
+    arguments = healthcheck_command(test)
+    found = []
+    if not arguments or os.path.basename(arguments[0]) not in ('psql', 'pg_isready'):
+        found.append(Violation('postgres-readiness', f'postgres health check {test!r} is not psql or pg_isready'))
+    elif tcp_host(arguments) != '127.0.0.1':
+        found.append(Violation('postgres-readiness',
+                               f'postgres health check uses host {tcp_host(arguments)!r}, expected TCP to '
+                               '127.0.0.1 (the Unix socket also answers for the temporary initialisation server)'))
+    condition = (((services.get('backend') or {}).get('depends_on') or {}).get('postgres') or {}).get('condition')
+    if condition != 'service_healthy':
+        found.append(Violation('postgres-readiness', f'backend depends on postgres with {condition!r}, expected service_healthy'))
+    return found
+
+
 def check_config(config):
     """Every compose-level rule; returns the list of violations (empty = compliant)."""
     return (check_ports(config) + check_networks(config) + check_secrets(config) + check_backend(config)
-            + check_containers(config) + check_images(config) + check_postgres(config))
+            + check_containers(config) + check_images(config) + check_postgres(config)
+            + check_readiness(config))
 
 
 # ==================== CADDYFILE ====================
@@ -657,6 +713,35 @@ def profile_active(lines, profile):
     return False
 
 
+# Startup failures of the database connection in the backend log (v0.1.1: the first start on the
+# Azure host failed in HikariCP's connection setup and Docker restarted the backend).
+CONNECTION_FAILURE = re.compile(
+    r'(Default transaction isolation level detection failed|Exception during pool initialization|'
+    r'PoolInitializationException|FlywaySqlUnableToConnectToDbException|Unable to obtain connection|'
+    r'This connection has been closed|An I/O error occurred while sending to the backend|'
+    r'Connection to \S+ refused|the database system is (starting up|shutting down))')
+
+
+def connection_failures(lines):
+    """The backend log lines that report a database connection failure."""
+    return [line for line in lines if CONNECTION_FAILURE.search(line)]
+
+
+def docker_time(text):
+    """A Docker timestamp (RFC 3339, nanoseconds) as an aware datetime (verify-compose.py's parser)."""
+    return load_compose_helpers().parse_instant(text.strip())
+
+
+def tcp_listening_at(timestamped_lines):
+    """When the permanent server listened on TCP: the Docker timestamp of the first 'listening on
+    IPv4 address' line of `docker logs --timestamps` (the temporary server never listens on TCP)."""
+    for line in timestamped_lines:
+        stamp, _, message = line.partition(' ')
+        if 'listening on IPv4 address' in message:
+            return docker_time(stamp)
+    return None
+
+
 def find_leaks(texts, values):
     """[(secret label, text label)] for every secret value that occurs in a text."""
     return [(label, where) for label, value in values.items() if value
@@ -768,12 +853,24 @@ def load_compose_helpers():
     return module
 
 
-LIVE_ASSERTIONS = ('live-stack-healthy', 'live-published-ports', 'live-tls-401-hsts',
+LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live-fresh-start', 'live-published-ports', 'live-tls-401-hsts',
                    'live-edge-hides-management', 'live-liveness-unpublished', 'live-read-only',
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
                    'live-ingest-through-edge', 'live-broker-policies', 'live-no-secrets-in-logs')
 SMOKE_PROJECT_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 SMOKE_ORGANIZATION_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+# The health check of deploy/compose.prod.yml in v0.1.0: pg_isready over the Unix socket.
+SOCKET_CHECK = ('pg_isready', '-U', 'postgres', '-d', 'hookrelay')
+# Holds the entrypoint's temporary initialisation server until /tmp/release-init exists (at most 120 s).
+BLOCKING_INIT_SCRIPT = """#!/bin/sh
+touch /tmp/init-blocked
+attempt=0
+while [ ! -e /tmp/release-init ]; do
+	attempt=$((attempt + 1))
+	[ "$attempt" -le 600 ] || exit 1
+	sleep 0.2
+done
+"""
 LIVENESS_PROBE = ("exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\n"
                   "Host: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3")
 
@@ -872,6 +969,52 @@ class Live:
             connection.close()
 
 
+def probe_init_readiness(helpers, postgres_image, health_test, name, scratch):
+    """(socket check passed during the temporary server, health check passed during it, health check
+    passed after the release) for a hardened container of postgres_image whose init script blocks."""
+    initdb = scratch / 'initdb-blocking'
+    initdb.mkdir(mode=0o755)
+    (initdb / '00-block.sh').write_text(BLOCKING_INIT_SCRIPT)
+    (initdb / '00-block.sh').chmod(0o755)
+    health = healthcheck_command(health_test)
+    docker = ['docker', 'run', '--detach', '--name', name, '--user', '999:999', '--read-only', '--cap-drop', 'ALL',
+              '--security-opt', 'no-new-privileges', '--network', 'none',
+              '--tmpfs', '/run/postgresql:uid=999,gid=999', '--tmpfs', '/tmp',
+              '--tmpfs', '/var/lib/postgresql:uid=999,gid=999', '-e', 'HOOKRELAY_ARCHIVE=off',
+              '-e', 'POSTGRES_DB=hookrelay', '-e', 'POSTGRES_USER=postgres',
+              '-e', 'POSTGRES_PASSWORD=' + secrets.token_hex(24),
+              '-v', f'{initdb}:/docker-entrypoint-initdb.d:ro', postgres_image]
+
+    def succeeds(*command, timeout=10):
+        try:
+            return subprocess.run(['docker', 'exec', name, *command], capture_output=True,
+                                  timeout=timeout).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    def temporary_server_up(remaining):
+        timeout = helpers.call_timeout(remaining)
+        return succeeds('test', '-e', '/tmp/init-blocked', timeout=timeout) and succeeds(*SOCKET_CHECK, timeout=timeout)
+
+    def permanent_server_ready(remaining):
+        return succeeds(*health, timeout=helpers.call_timeout(remaining))
+
+    subprocess.run(docker, check=True, capture_output=True, text=True)
+    try:
+        if not helpers.poll_until(temporary_server_up, 120, interval=0.5):
+            raise RuntimeError('the temporary initialisation server did not start within 120 s')
+        socket_during = succeeds(*SOCKET_CHECK)
+        # Three tries, as Compose would retry; the init script still holds the temporary server.
+        health_during = any(succeeds(*health, timeout=5) for _ in range(3))
+        if succeeds('test', '-e', '/tmp/release-init') or not succeeds('test', '-e', '/tmp/init-blocked'):
+            raise RuntimeError('the initialisation script was not holding the temporary server')
+        succeeds('touch', '/tmp/release-init')
+        health_after = bool(helpers.poll_until(permanent_server_ready, 120, interval=0.5))
+        return socket_during, health_during, health_after
+    finally:
+        subprocess.run(['docker', 'rm', '--force', '--volumes', name], capture_output=True)
+
+
 def run_live(image, postgres_image):
     helpers = load_compose_helpers()
     report = helpers.Report(LIVE_ASSERTIONS)
@@ -887,6 +1030,15 @@ def run_live(image, postgres_image):
         smoke_env_file(env_file, image, temp / 'secrets', postgres_image)
         live = Live(project, env_file)
         try:
+            health_test = json.loads(live.compose('config', '--format', 'json').stdout)['services']['postgres']['healthcheck']['test']
+            socket_during, health_during, health_after = probe_init_readiness(
+                helpers, postgres_image, health_test, project + '-initprobe', temp)
+            report.check('live-readiness-not-init-server', socket_during and not health_during and health_after,
+                         f'while the temporary initialisation server ran: v0.1.0 socket check '
+                         f'{"passed" if socket_during else "failed"} (expected passed: the defect), '
+                         f'compose.prod.yml health check {"passed" if health_during else "failed"} (expected failed); '
+                         f'after the release on the permanent server: {"passed" if health_after else "failed"}')
+
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '300', check=False)
             states = {service: live.inspect(service)['State'] for service in ADDRESSES}
             healthy = (started.returncode == 0 and all(state['Status'] == 'running' for state in states.values())
@@ -896,6 +1048,23 @@ def run_live(image, postgres_image):
                          ', '.join(f'{name} {state["Status"]}/{(state.get("Health") or {}).get("Status", "no healthcheck")}'
                                    for name, state in states.items())
                          + ('' if started.returncode == 0 else f'; up failed: {started.stderr.strip()[-300:]}'))
+
+            inspected_start = {service: live.inspect(service) for service in ADDRESSES}
+            restarts = {service: data.get('RestartCount', 0) for service, data in inspected_start.items()}
+            postgres_log = live.compose('logs', '--no-color', '--no-log-prefix', '--timestamps', 'postgres').stdout.splitlines()
+            backend_log = live.compose('logs', '--no-color', '--no-log-prefix', 'backend').stdout.splitlines()
+            initialised = any('PostgreSQL init process complete' in line for line in postgres_log)
+            listening = tcp_listening_at(postgres_log)
+            backend_started = docker_time(inspected_start['backend']['State']['StartedAt'])
+            failures = connection_failures(backend_log)
+            report.check('live-fresh-start',
+                         initialised and not any(restarts.values()) and not failures
+                         and listening is not None and backend_started > listening,
+                         f'empty volumes initialised: {initialised}; restart counts {restarts}; backend '
+                         f'connection failures: {len(failures)}'
+                         + (f' (first: {helpers.redact(failures[0], list(sensitive.values()))[:160]})' if failures else '')
+                         + f'; permanent server on TCP at {listening and listening.isoformat()}, backend started '
+                         f'{"%.1f s later" % (backend_started - listening).total_seconds() if listening else "(no TCP listener)"}')
 
             bindings = {service: host_bindings(live.inspect(service)['NetworkSettings']['Ports'])
                         for service in ADDRESSES}
