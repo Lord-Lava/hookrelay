@@ -23,6 +23,7 @@ import com.hookrelay.testsupport.oidc.TestOidcProvider;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -62,7 +63,13 @@ import tools.jackson.databind.ObjectMapper;
  * <p>The cross-tenant tests call every organization route with another organization's ID (and its
  * member's or invitation's ID), and every project route with another organization's project (and
  * its API key's ID, or for the mirrors of step A.6 any resource ID), and require 404 with no row
- * changed anywhere: a guessed ID is never authorization, and never an existence oracle.
+ * changed anywhere: a guessed ID is never authorization, and never an existence oracle. Step A.9
+ * adds the five routes without a selector (the caller's own profile, organizations, account and
+ * invitation acceptance): with another organization's data present, and its ID or invitation token
+ * in the request where the route takes a body, they disclose nothing of it and change none of its
+ * rows; {@link
+ * #givenDocumentedConsoleOperations_whenComparedWithCrossTenantTests_thenEveryOperationCovered}
+ * pins the three groups to all documented console operations.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
@@ -893,7 +900,165 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     assertThat(fixtures.apiKeyRow(foreignKey.id())).isEqualTo(foreignKeyBefore);
   }
 
+  /**
+   * The documented answer of each console route without an organization or project selector (scope
+   * {@code AUTHENTICATED}), to a caller who is a developer of its own organization: the account
+   * deletion stays pending (202) because this context has no Keycloak admin client, and the other
+   * organization's invitation is not addressed to the caller (403).
+   */
+  private static final Map<String, Integer> USER_ROUTES =
+      Map.of(
+          "GET /v1/console/me", 200,
+          "DELETE /v1/console/me", 202,
+          "GET /v1/console/organizations", 200,
+          "POST /v1/console/organizations", 201,
+          "POST /v1/console/invitations/accept", 403);
+
+  static Stream<Operation> userRoutes() {
+    return OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER).stream()
+        .filter(operation ->
+            !operation.pathParameters().contains("organizationId")
+                && !operation.pathParameters().contains("projectId"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("userRoutes")
+  void
+      givenOtherOrganizationsData_whenUserScopedRouteCalled_thenNothingDisclosedAndNoRowOfItChanged(
+          Operation operation) throws Exception {
+    // Given: the caller is a developer of its own organization; another organization has an
+    // owner, a viewer, a project with an active key and an open invitation to another address
+    ConsoleUser ownOwner = fixtures.user("owner");
+    ConsoleUser caller = fixtures.user("caller");
+    UUID own = fixtures.organization("Own", members(ownOwner, "owner", caller, "developer"));
+    ConsoleUser foreignOwner = fixtures.user("foreign");
+    ConsoleUser foreignViewer = fixtures.user("viewer");
+    UUID foreign =
+        fixtures.organization("Foreign", members(foreignOwner, "owner", foreignViewer, "viewer"));
+    StoredApiKey foreignKey = fixtures.apiKey(fixtures.project(foreign, "Foreign project"), "key");
+    StoredInvitation foreignInvitation =
+        fixtures.invitation(foreign, "invited@example.com", "admin", foreignOwner.id());
+    Map<String, List<Map<String, Object>>> foreignBefore = organizationState(foreign);
+    Integer expected = USER_ROUTES.get(operation.toString());
+    assertThat(expected).as("documented answer of %s", operation).isNotNull();
+    String body =
+        switch (operation.toString()) {
+          case "POST /v1/console/organizations" ->
+              "{\"name\": \"Mine\", \"organizationId\": \"" + foreign + "\"}";
+          case "POST /v1/console/invitations/accept" ->
+              "{\"token\": \"" + foreignInvitation.token() + "\"}";
+          default -> ContractRequests.body(operation);
+        };
+    Map<String, String> headers =
+        operation.httpMethod().equals("DELETE")
+            ? Map.of("X-Confirm-Delete", "delete-my-account")
+            : Map.of();
+
+    // When: the route itself has no selector; where it takes a body, the body names the other
+    // organization (its ID, or its invitation's token)
+    HttpResponse<String> response =
+        http.send(
+            operation.httpMethod(),
+            operation.pathTemplate(),
+            fixtures.token(caller),
+            body,
+            headers);
+
+    // Then: the documented answer, nothing of the other organization in it, none of its rows
+    // changed, and the caller still not a member of it
+    assertThat(response.statusCode()).as("%s: %s", operation, response.body()).isEqualTo(expected);
+    OpenApiContract.expect(response, expected);
+    assertThat(response.body())
+        .doesNotContain(
+            foreign.toString(),
+            "Foreign",
+            foreignOwner.email(),
+            foreignViewer.email(),
+            "invited@example.com",
+            foreignKey.prefix());
+    assertThat(organizationState(foreign)).isEqualTo(foreignBefore);
+    assertThat(fixtures.role(foreign, caller.id())).isNull();
+    if (operation.toString().equals("GET /v1/console/me")
+        || operation.toString().equals("GET /v1/console/organizations")) {
+      assertThat(response.body()).contains(own.toString());
+    }
+    if (expected == 403) {
+      assertThat(mapper.readTree(response.body()).path("type").asString())
+          .isEqualTo("urn:hookrelay:problem:invitation-email-mismatch");
+    }
+  }
+
+  @Test
+  void
+      givenDocumentedConsoleOperations_whenComparedWithCrossTenantTests_thenEveryOperationCovered() {
+    // Given
+    Set<String> documented = new TreeSet<>();
+    OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)
+        .forEach(operation -> documented.add(operation.toString()));
+
+    // When
+    Set<String> organization = names(organizationRoutes());
+    Set<String> project = names(projectRoutes());
+    Set<String> user = names(userRoutes());
+
+    // Then: 12 organization routes, 23 project routes and the 5 routes without a selector are the
+    // 40 documented console operations, each in exactly one cross-tenant test
+    assertThat(organization).hasSize(12);
+    assertThat(project).hasSize(23);
+    assertThat(user).isEqualTo(USER_ROUTES.keySet());
+    Set<String> covered = new TreeSet<>(organization);
+    covered.addAll(project);
+    covered.addAll(user);
+    assertThat(covered).isEqualTo(documented).hasSize(40);
+    assertThat(organization).doesNotContainAnyElementsOf(project);
+  }
+
   // ==================== HELPERS ====================
+
+  private static Set<String> names(Stream<Operation> operations) {
+    Set<String> names = new TreeSet<>();
+    operations.forEach(operation -> names.add(operation.toString()));
+    return names;
+  }
+
+  /**
+   * Every row of {@code organization} and its members, projects, keys, invitations and audit log,
+   * and its members' user rows, for a before-and-after comparison.
+   */
+  private Map<String, List<Map<String, Object>>> organizationState(UUID organization) {
+    Map<String, List<Map<String, Object>>> state = new LinkedHashMap<>();
+    state.put(
+        "organizations",
+        jdbc.queryForList("SELECT * FROM organizations WHERE id = ?", organization));
+    state.put(
+        "memberships",
+        jdbc.queryForList(
+            "SELECT * FROM organization_memberships WHERE organization_id = ? ORDER BY user_id",
+            organization));
+    state.put(
+        "users",
+        jdbc.queryForList(
+            "SELECT u.* FROM users u JOIN organization_memberships m ON m.user_id = u.id"
+                + " WHERE m.organization_id = ? ORDER BY u.id",
+            organization));
+    state.put(
+        "projects",
+        jdbc.queryForList(
+            "SELECT * FROM projects WHERE organization_id = ? ORDER BY id", organization));
+    state.put(
+        "api_keys",
+        jdbc.queryForList(
+            "SELECT k.* FROM api_keys k JOIN projects p ON p.id = k.project_id"
+                + " WHERE p.organization_id = ? ORDER BY k.id",
+            organization));
+    state.put(
+        "invitations",
+        jdbc.queryForList(
+            "SELECT * FROM organization_invitations WHERE organization_id = ? ORDER BY id",
+            organization));
+    state.put("audit", fixtures.auditRows(organization));
+    return state;
+  }
 
   private static List<Integer> all(int status) {
     return List.of(status, status, status, status);

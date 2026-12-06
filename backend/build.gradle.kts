@@ -239,8 +239,9 @@ tasks.test {
 val e2eTest = tasks.register<Test>("e2eTest") {
     description = "Runs the e2e-tagged tests that need the loopback TLS receiver, a real Keycloak and Docker."
     group = "verification"
-    // 22 before step A.1, plus its seven KeycloakRealmImportE2ETest tests and the Keycloak restore drill.
-    extra["minimumTestCount"] = 30
+    // 22 before step A.1, plus its seven KeycloakRealmImportE2ETest tests and the Keycloak restore drill
+    // (30), plus the eleven ConsoleKeycloakE2ETest tests of step A.9 (41).
+    extra["minimumTestCount"] = 41
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform {
