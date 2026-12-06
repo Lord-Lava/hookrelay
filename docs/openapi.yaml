@@ -135,6 +135,20 @@ info:
     percent-encoding (an invalid event type, for example) is refused with 400 and the detail
     Request path is not acceptable before the operation runs, where the machine operation validates
     the value itself. There is no console event ingestion.
+    Offboarding (step A.7): DELETE /v1/console/me deletes the caller's account. It needs the header
+    X-Confirm-Delete: delete-my-account, is allowed with an unverified email, and is refused with
+    409 (last-owner, with the organizationIds whose ownership must be transferred first) while the
+    caller is the only owner of an active organization. It answers 204 once the Keycloak user is
+    deleted and the user row anonymised, or 202 with status DELETION_PENDING when Keycloak could not
+    be reached (the deletion completes later); from either answer on every console request of the
+    user is 401, and the user's email no longer appears in any console response once the deletion
+    completes. Open invitations to the caller's address are revoked in every organization only when
+    Keycloak confirms the address verified. POST
+    /v1/console/organizations/{organizationId}/deactivate (owners, with the current name typed as
+    confirmName) deactivates the organization: every API key of its projects and every open
+    invitation is revoked in the same transaction (a revoked key is refused with 401 from the next
+    request on), every console route of the organization and its projects answers 404 from then
+    on, and deliveries of accepted events still reach their terminal states.
 
     Webhook requests HookRelay sends to registered endpoints are described by
     webhooks.eventDelivered; docs/receiving-webhooks.md is the receiver guide (signature
@@ -1131,6 +1145,79 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/ConsoleInternalError'
+    delete:
+      summary: Delete the signed-in user's account (console)
+      description: >-
+        Deletes the caller's HookRelay account and its Keycloak user (step A.7 of
+        docs/AUTH_PLAN.md, ADR-032). The caller's live address is read from Keycloak first; the
+        memberships are then removed in one transaction, with one USER_DELETED audit row per
+        organization left, and the user becomes DELETION_PENDING, so every later console request of
+        the user is 401. When Keycloak confirms the address verified, every open invitation to it
+        is revoked in every organization (an INVITATION_REVOKED row each, without the address), and
+        inviting the address is refused with 409 invitation-address-unavailable until the deletion
+        completes; afterwards it can be invited again. The Keycloak user is then deleted and the row
+        anonymised (DELETED: email, name and claims cleared; audit rows keep the user ID without an
+        email). Refused with 409 last-owner while the caller is the only owner of an active
+        organization; nothing changes then. Invitations the caller created for other addresses stay
+        valid. Allowed with an unverified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - in: header
+          name: X-Confirm-Delete
+          required: true
+          description: >-
+            Exactly delete-my-account, which the BFF sends only after the user confirmed; any other
+            value, or none, is refused with 400 and changes nothing.
+          schema: { type: string, const: delete-my-account }
+      responses:
+        '202':
+          description: >-
+            The account is closed for the console; Keycloak could not be reached, and its user is
+            deleted and the row anonymised later by the offboarding job (every 5 minutes).
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDeletionPending'
+        '204':
+          description: The Keycloak user is deleted and the HookRelay user row anonymised; no body.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'X-Confirm-Delete is missing or is not exactly delete-my-account (detail The X-Confirm-Delete header must be delete-my-account to delete the account.), or a request header value holds a control character, which the HTTP firewall refuses'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '409':
+          $ref: '#/components/responses/AccountDeletionLastOwner'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
 
   /v1/console/organizations:
     get:
@@ -1330,6 +1417,72 @@ paths:
           description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/deactivate:
+    post:
+      summary: Deactivate an organization (console)
+      description: >-
+        Deactivates the organization in one transaction (step A.7 of docs/AUTH_PLAN.md, ADR-032):
+        every active API key of its projects and every open invitation is revoked, and one
+        ORGANIZATION_DEACTIVATED audit row records the two counts. A revoked key is refused by the
+        machine API with 401 from the next request on; every console route of the organization and
+        its projects answers 404 from the commit on. Endpoints, subscriptions, events and deliveries
+        are untouched: deliveries of accepted events reach their terminal states, and the data ages
+        out through retention. Memberships stay. There is no self-service reactivation (an operator
+        procedure, docs/identity-operations.md). Requires ORG_DEACTIVATE (owners), checked again
+        under the organization's row lock, and confirmName equal to the organization's current name
+        (exact, after trimming). The body may carry other properties; they are ignored. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizationDeactivationRequest'
+      responses:
+        '200':
+          description: The organization is deactivated; what was revoked.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationDeactivation'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, the body is not JSON, or confirmName is missing or is not the organization''s current name (detail The confirmation does not match the organization name); nothing changes'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is an admin, developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -3929,6 +4082,32 @@ components:
             status: 409
             detail: An organization must keep at least one owner.
             timestamp: '2026-12-05T10:15:30.123456Z'
+    AccountDeletionLastOwner:
+      description: >-
+        DELETE /v1/console/me only: the caller is the only owner of the active organizations listed
+        in organizationIds and must transfer their ownership (or have another member promoted)
+        first. Checked under the organizations' row locks; nothing changes.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/AccountDeletionLastOwnerProblem'
+          example:
+            type: urn:hookrelay:problem:last-owner
+            title: Conflict
+            status: 409
+            detail: Transfer the ownership of these organizations before deleting the account.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+            organizationIds: ['5f0c3b9e-8d7a-4c1b-9e2f-1a2b3c4d5e6f']
     OrganizationLimitReached:
       description: >-
         Console routes only: the caller owns the most active organizations allowed (detail
@@ -4196,6 +4375,46 @@ components:
           description: Memberships of active organizations, by organization name; a deactivated organization is not listed.
           items:
             $ref: '#/components/schemas/ConsoleMembership'
+    AccountDeletionPending:
+      type: object
+      description: The 202 of DELETE /v1/console/me (step A.7).
+      required: [status]
+      properties:
+        status: { type: string, const: DELETION_PENDING }
+    AccountDeletionLastOwnerProblem:
+      type: object
+      description: The Problem of DELETE /v1/console/me's 409, with the organizations that block the deletion (step A.7).
+      required: [type, title, status, detail, organizationIds]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        timestamp: { type: string, format: date-time }
+        instance: { type: string, description: 'The request path the problem answers, as the client sent it.' }
+        organizationIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: The active organizations the caller is the only owner of, sorted.
+          items: { type: string, format: uuid }
+    OrganizationDeactivationRequest:
+      type: object
+      description: The body of POST /v1/console/organizations/{organizationId}/deactivate (step A.7).
+      required: [confirmName]
+      properties:
+        confirmName:
+          type: string
+          maxLength: 120
+          description: The organization's current name, compared exactly after trimming.
+    OrganizationDeactivation:
+      type: object
+      description: The answer of a deactivation (step A.7).
+      required: [deactivatedAt, revokedApiKeys, revokedInvitations]
+      properties:
+        deactivatedAt: { type: string, format: date-time }
+        revokedApiKeys: { type: integer, minimum: 0, description: 'Active API keys of the organization''s projects that were revoked.' }
+        revokedInvitations: { type: integer, minimum: 0, description: 'Open invitations of the organization that were revoked.' }
     ConsoleMembership:
       type: object
       required: [organizationId, organizationName, role]
@@ -4243,7 +4462,7 @@ components:
       required: [userId, email, displayName, role, joinedAt]
       properties:
         userId: { type: string, format: uuid }
-        email: { type: [string, 'null'], maxLength: 320, description: "The user's stored email; null when none or the user was deleted." }
+        email: { type: [string, 'null'], maxLength: 320, description: "The user's stored email; null when none, or when the user's account deletion is pending or done." }
         displayName: { type: [string, 'null'], maxLength: 120 }
         role: { $ref: '#/components/schemas/MemberRole' }
         joinedAt: { type: string, format: date-time }
@@ -4269,7 +4488,7 @@ components:
       properties:
         type: { type: string, enum: [USER, OPERATOR, SYSTEM] }
         userId: { type: [string, 'null'], format: uuid, description: 'The acting user; null for the operator and the system.' }
-        email: { type: [string, 'null'], maxLength: 320, description: "The acting user's stored email; null for the operator, the system or a deleted user." }
+        email: { type: [string, 'null'], maxLength: 320, description: "The acting user's stored email; null for the operator, the system, or a user whose account deletion is pending or done." }
     AuditEvent:
       type: object
       required: [id, action, targetType, targetId, projectId, actor, details, requestId, createdAt]
@@ -4326,7 +4545,7 @@ components:
       required: [userId, email]
       properties:
         userId: { type: [string, 'null'], format: uuid, description: 'The inviting user.' }
-        email: { type: [string, 'null'], maxLength: 320, description: "The inviting user's stored email; null for a deleted user." }
+        email: { type: [string, 'null'], maxLength: 320, description: "The inviting user's stored email; null for a user whose account deletion is pending or done." }
     CreatedInvitation:
       type: object
       required: [invitation, acceptUrl]
@@ -4415,7 +4634,7 @@ components:
       required: [userId, email]
       properties:
         userId: { type: string, format: uuid }
-        email: { type: [string, 'null'], maxLength: 320, description: "The user's stored email; null when none or the user was deleted." }
+        email: { type: [string, 'null'], maxLength: 320, description: "The user's stored email; null when none, or when the user's account deletion is pending or done." }
     ApiKey:
       type: object
       description: An API key's metadata. It never carries the secret or its hash.

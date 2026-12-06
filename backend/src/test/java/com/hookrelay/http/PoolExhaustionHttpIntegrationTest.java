@@ -47,7 +47,7 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>The test holds every connection of the Hikari pool, so the admission filter's API-key lookup
  * cannot obtain one. The pool has {@value #POOL_SIZE} connections, the smallest size the connection
- * budget accepts for this context (5 scheduler threads + 4 web floor; outbox, fan-out and
+ * budget accepts for this context (6 scheduler threads + 4 web floor; outbox, fan-out and
  * dispatcher are off), and a {@value #CONNECTION_TIMEOUT_MS} ms connection timeout, Hikari's
  * minimum.
  *
@@ -60,7 +60,7 @@ import tools.jackson.databind.ObjectMapper;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PoolExhaustionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
 
-  private static final int POOL_SIZE = 9;
+  private static final int POOL_SIZE = 10;
   private static final int CONNECTION_TIMEOUT_MS = 250;
   private static final String KEY = "hr_live_poolexh_abcdefghijklmnopqrstuvwx";
   private static final String EVENT = "{\"eventType\":\"pool.exhausted\",\"data\":{\"n\":1}}";

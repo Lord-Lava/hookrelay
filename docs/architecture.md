@@ -1437,6 +1437,23 @@ Completion-triggered claims: `CompletionTriggeredDispatchIntegrationTest`. Throu
 ([`capacity/README.md`](capacity/README.md) section 4.0). All classes exist; the benchmark runs
 only in `./gradlew bench`, the others in `./gradlew check`.
 
+### Amendment: sixth scheduler loop (step A.7 of AUTH_PLAN.md, 2026-12-06)
+
+- **Scheduler pool.** `spring.task.scheduling.pool.size` is 6: with `hookrelay.console.enabled=true`
+  the account-deletion retry job (`UserOffboardingJob`, ADR-032) is the sixth `@Scheduled` loop,
+  next to the outbox publisher, the dispatcher's three loops and the retention job. The rule stays
+  one thread per loop: `config.SchedulerLoops` holds the loop list, and both the retention job's
+  bean and the offboarding job's bean fail start-up when the pool is below the loops the instance
+  runs (message `spring.task.scheduling.pool.size (5) is below 6, one thread per scheduled loop:
+  retention, outbox, dispatch, lease recovery, horizon expiry, offboarding`). A console-disabled
+  instance has no offboarding bean and runs one loop less.
+- **Connection budget.** `ConnectionBudgetValidator` keeps reserving one connection per scheduler
+  thread of the configured pool, so the minimum with every component on is 6 + 2 + 8 + 4 = 20
+  (the test profile's Hikari maximum is 20; production's default 24 still covers it).
+- **Evidence.** `SchedulerLoopsTest`, `RetentionConfigurationTest`, `ConnectionBudgetValidatorTest`
+  (six-thread rows) and `ConnectionBudgetIntegrationTest`
+  (`givenConsoleEnabledAndPoolFive_whenStarted_thenStartupFails`, a real start-up).
+
 ## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
 
 **Status.** Accepted (remediation step R4.1, 2026-11-27). Decision D-04 of the remediation plan;
@@ -2465,7 +2482,7 @@ Phase 3 plan had decided a 30-day retention without implementing it.
    `audit-age > 0`, `1 <= batch-size <= 1000`, `1 <= max-batches-per-run <= 1000`, positive
    `interval`. The SQL cutoffs use whole seconds, rounded up: a fractional age such as `1500ms`
    keeps rows up to a second longer instead of deleting them, or treating an audit as old, before
-   the configured age (CodeRabbit PR #32 M14). `spring.task.scheduling.pool.size` is 5 (ADR-017 amendment); with the job enabled,
+   the configured age (CodeRabbit PR #32 M14). `spring.task.scheduling.pool.size` is 6 (ADR-017 amendments: 5 for retention, 6 for step A.7's offboarding loop); with the job enabled,
    startup fails when the pool is below the loops the instance runs.
 9. **Idempotency window.** Deleting an event frees `uq_events_project_idempotency`. The published
    contract (README, OpenAPI `Idempotency-Key`): an ingestion key is honoured for at least 30 days
@@ -4259,3 +4276,103 @@ as 28 route-and-role cases; every project route with another organization's proj
 with unchanged rows), `DeliveryReplayIntegrationTest` and `DeliveryReplayHttpIntegrationTest` (actor
 columns), `SchemaUpgradeIntegrationTest` (upgrade with live replay rows, the CHECKs, V32's lookup,
 the rule-6 waits, V31's lock timeout) and `LocalDevDataInitializerIntegrationTest`.
+
+## ADR-032: Account deletion and organization deactivation
+
+**Status.** Accepted. Written by step A.7 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-06). The refusal
+of an ownerless reactivation is the plan's proposed default of question Q-A16, awaiting the
+maintainer's approval. Operator procedures:
+[identity-operations.md](identity-operations.md#deleting-the-account-of-a-data-subject-who-cannot-sign-in)
+and [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md#stuck-offboarding). Flows:
+[diagrams 7.16 to 7.18](diagrams/07-identity-and-console.md#716-deleting-an-account).
+
+*Context.* Users must be able to leave and delete their account; owners must be able to stop all use of an organization at once. HookRelay must never drop accepted work (G1) and must keep audit history (G17). Account data spans HookRelay and Keycloak, and a network call must not run inside a database transaction.
+
+*Decision.* Account deletion is refused while the user is the only owner of an active organization (409 naming the organizations). Otherwise, after reading live address state from the Keycloak admin API outside any transaction, the user's memberships are removed in one transaction, audit rows are written and the user becomes `DELETION_PENDING` (refused by the console from the next request); the Keycloak user is then deleted through the admin API with a least-privilege service account; a final transaction anonymises the row (`DELETED`, email, claims timestamp, confirmation/conflict flags and name cleared). Keycloak failures are retried by a scheduled job that persists live Keycloak email confirmation and revokes cross-organization invitations in a transaction **before** calling `deleteUser`, so any later `404` retry or crash retains confirmed ownership until finalization completes; a `404` with `deletion_email_confirmed = false` leaves other organizations' invitations untouched. Organization deactivation is owner-only, needs the exact name, and in one transaction marks the organization deactivated, revokes every API key and open invitation of its projects and writes an audit row; deliveries of accepted events continue to their terminal states and data ages out through the retention job. There is no hard deletion and no self-service reactivation in Phase A. While an account confirmed as verified in Keycloak (`deletion_email_confirmed = true`) is in `DELETION_PENDING`, offboarding and invite creation serialize on a SHA-256 normalized-address advisory lock; offboarding revokes open invitations matching the address across organizations **only when live Keycloak state confirms `email_verified` is true** under the user-row lock (unverified or unconfirmed deletion touches only the user's own data, preventing stale tokens from revoking another holder's invitations), hides revoked invitations from all invitation reads, and checks ACTIVE under the user lock at acceptance (accepting as a bounded residual risk the sub-millisecond window between pre-check `getUser` and Phase 1 locking if the user completes a Keycloak email change in that exact interval). Once finalization commits (`DELETED`), new invitations to the address are allowed again (there is no permanent address suppression). Reactivation requires an ACTIVE owner under the organization lock (Q-A16).
+
+*Consequences.* Deleted users remain as anonymous rows so audit references stay valid, with no permanent email suppression blocking future legitimate invitations to an address once deletion completes. A deactivated organization's data stays readable to the operator until retention removes it; data-subject requests for faster erasure are handled by the operator (Q-A08). One more scheduler loop (pool size 6) and its reserved connection.
+
+**Implementation notes (step A.7, PostgreSQL 18.7, Keycloak Admin REST API).**
+
+1. **Keycloak admin client.** `auth.keycloak.KeycloakAdminClient` is the backend's first
+   `RestClient`, over Apache HttpClient 5 (`HttpComponentsClientHttpRequestFactory`; Spring
+   Framework 7's factory has no connect-timeout setter, so the pooling connection manager's
+   `ConnectionConfig` sets the 2 s connect and 5 s socket timeouts and the request config the 5 s
+   response timeout). No redirect, no automatic retry, no cookies, at most four connections, bodies
+   of at most 64 KiB. The client-credentials token (HTTP Basic, RFC 6749 section 2.3.1) is kept
+   until 30 s before `expires_in`; a `401` drops it and repeats the request once. A `200` user
+   document must carry the requested ID. Every call refuses to run while the thread has an active
+   transaction (`IllegalStateException`), so AGENTS.md rule 9 is enforced, not only followed. Logs
+   carry status codes and exception class names; the secret and tokens are never logged.
+2. **Configuration.** The keys are the nested record `ConsoleProperties.KeycloakAdmin`
+   (`hookrelay.console.keycloak-admin.base-url`, `realm` default `hookrelay`, `client-id` default
+   `hookrelay-backend-admin`, `client-secret`) and `ConsoleProperties.Offboarding`
+   (`hookrelay.console.offboarding.retry-interval`, 5 minutes, 1 minute to 1 hour), not a separate
+   `KeycloakAdminProperties` class: `hookrelay.console` binds with unknown keys refused, and the
+   leaf package `console` keeps `auth` free of a configuration dependency. The secret is a file
+   secret only (`/run/secrets`); `toString()` redacts it. Production start-up requires the secret
+   and an `http(s)` base URL when the console is enabled (CFG-16). Without them (a local or test
+   instance), the client logs one WARN at start-up and every call fails closed: deletions stay
+   `DELETION_PENDING`, and the live claim lookup of provisioning's equal-`iat` conflicts stays the
+   OIDC `userinfo` endpoint. With them, `KeycloakAdminClaimsLookup` (the admin API's `getUser`)
+   replaces `userinfo` as that lookup.
+3. **Deletion phases.** `auth.user.UserOffboardingService` runs H.1 with a `TransactionTemplate`:
+   the live `getUser` (`200`, `404` or unreachable), transaction 1, the Keycloak deletion, and
+   transaction 2. The organizations' half is the port `auth.user.OrganizationOffboardingPort`,
+   implemented by `organization.application.OrganizationOffboardingAdapter` (`auth` does not
+   depend on `organization`); it takes the confirmed address explicitly
+   (`lockAndRemoveMemberships(userId, confirmedAddress)`, null when unconfirmed or unverified) and
+   has a second method, `revokeOpenInvitations`, for the job's pre-delete confirmation and
+   transaction 2's sweep. Lock order: the user row (`UserOffboardingRepository.lock`), the address
+   advisory lock (`InvitationAddressLock`, as invitation creation), the organizations
+   `WHERE id = ANY(?) ORDER BY id FOR NO KEY UPDATE`, then the membership and invitation rows; a
+   membership outside the locked set (SQL outside the locked paths) rolls the transaction back
+   rather than locking out of order. Audit rows: `USER_DELETED` per organization left (actor and
+   target the user, details its role) and `INVITATION_REVOKED` per revoked invitation (actor
+   SYSTEM, details the role and the reason `account-deleted`). The sole-owner check excludes
+   deactivated organizations; the deferred last-owner trigger (V28) already allowed them to lose
+   their last owner.
+4. **Retry job.** `UserOffboardingJob` reads at most 50 pending deletions per run with one
+   unlocked keyset statement over `(deletion_requested_at, id)`, continuing after the previous
+   run's last row and starting from the oldest again at the end, so a deletion that keeps failing
+   never starves the others. The first Keycloak outage ends the run (the next run continues after
+   that user); any other failure is logged by class and the run goes on. A deletion pending seven
+   days or more (database clock) whose retry fails again is logged at ERROR and counted in
+   `hookrelay.console.offboarding_stuck`, at most once per day per user. Its first run is one
+   interval after start-up. `users` has no index for the job's statement or for invitation
+   creation's `DELETION_PENDING` address check (A.4): the table holds one row per dashboard user,
+   and no plan measured at the expected size shows the need yet; a partial index on
+   `(deletion_requested_at, id) WHERE status = 'DELETION_PENDING'` is the follow-up when it does.
+5. **Masking.** Once a user is no longer `ACTIVE`, its email is masked in every console response
+   that names it (member lists, invitation creators, audit actors, API-key creators and revokers),
+   not only after anonymisation: a `DELETION_PENDING` row still holds the address until
+   transaction 2.
+6. **Deactivation.** `OrganizationDeactivationService` locks the organization with the caller's
+   role re-read (`OrganizationMutationGuard`, `ORG_DEACTIVATE`: owners), compares the trimmed
+   `confirmName` exactly (400 `about:blank` "The confirmation does not match the organization
+   name"), sets `deactivated_at` and `deactivated_by_user_id`, revokes every active key of the
+   organization's projects (H.3's `UPDATE api_keys ... FROM projects`) and every open invitation,
+   and writes `ORGANIZATION_DEACTIVATED` with `revokedApiKeys` and `revokedInvitations` (decimal
+   counts, the only numeric details values). Endpoints, subscriptions, events and deliveries are
+   untouched. The route documents `415` like the other console bodies' routes.
+7. **API.** `DELETE /v1/console/me` (AUTHENTICATED, also for an unverified email) requires the
+   header `X-Confirm-Delete: delete-my-account` exactly (otherwise 400) and answers 204, 202
+   `{"status": "DELETION_PENDING"}`, or 409 `last-owner` with the extension `organizationIds`.
+   `POST /v1/console/organizations/{organizationId}/deactivate` answers 200
+   `{deactivatedAt, revokedApiKeys, revokedInvitations}`.
+8. **Deployment.** `deploy/compose.prod.yml` gives the backend `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL:
+   http://keycloak:8080` and mounts `hookrelay.console.keycloak-admin.client-secret` (which A.1
+   already rendered for `configure-realm.sh`); `scripts/verify-compose-prod.py` requires both. The
+   local Compose file leaves the admin client unconfigured (no secret is committed).
+
+**Evidence.** `KeycloakAdminClientTest` (a `com.sun.net.httpserver` stub of the token endpoint and
+the Admin REST API), `UserOffboardingServiceTest`, `UserOffboardingJobTest`,
+`OrganizationOffboardingAdapterTest`, `OrganizationDeactivationServiceTest`,
+`AccountDeletionHttpIntegrationTest` (every phase over real HTTP with a Mockito spy proving that no
+Keycloak call runs inside a transaction, the races on the address lock and on acceptance, the
+crash between the Keycloak deletion and transaction 2, and the operator procedure as documented),
+`OrganizationDeactivationHttpIntegrationTest` (keys 401 on the next request, a queued delivery
+delivered after the deactivation, every organization and project route 404, the documented
+reactivation refused until an ACTIVE owner is assigned), `ConsolePermissionMatrixHttpIntegrationTest`
+(the two routes for every role), `ProductionConfigurationGuardTest` (CFG-16) and the ADR-017
+amendment's tests.

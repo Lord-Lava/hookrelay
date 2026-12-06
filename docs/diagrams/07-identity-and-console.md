@@ -8,8 +8,10 @@ roles, the permission check on every console request, the last-owner invariant a
 organization audit log ([ADR-030](../architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model),
 [ADR-031](../architecture.md#adr-031-human-actors-and-the-organization-audit-log)), and the
 invitations of step A.4 (7.7 to 7.10), and the projects, API keys and explicit actor of step A.5
-(7.11 to 7.13), and the console mirrors of the machine project routes of step A.6 (7.14 and 7.15).
-Steps A.7 and A.8 add their flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+(7.11 to 7.13), the console mirrors of the machine project routes of step A.6 (7.14 and 7.15), and
+the account deletion and organization deactivation of step A.7 (7.16 to 7.18,
+[ADR-032](../architecture.md#adr-032-account-deletion-and-organization-deactivation)). Step A.8
+adds its flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
 
 ## 7.1 One console request: authentication, then authorization
 
@@ -817,3 +819,127 @@ Sources: [`ConsoleDeliveryReplayController`](../../backend/src/main/java/com/hoo
 [`DeliveryMutationListener`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryMutationListener.java),
 [`DeliveryStore`](../../backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java),
 [`DeliveryReplayService`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryReplayService.java).
+
+## 7.16 Deleting an account
+
+`DELETE /v1/console/me` in three phases, every Keycloak call outside a transaction (the admin
+client refuses one inside). Only an address Keycloak confirms as verified takes the address lock
+of 7.9 and reaches other organizations' invitations. When Keycloak cannot be reached, the request
+ends after transaction 1 with 202, and `UserOffboardingJob` repeats the remaining phases every 5
+minutes; for an unconfirmed address it first asks Keycloak again and commits the confirmation and
+the revocations before it deletes the Keycloak user.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant M as ConsoleMeController
+    participant S as UserOffboardingService
+    participant K as Keycloak Admin REST API
+    participant A as OrganizationOffboardingAdapter
+    participant PG as PostgreSQL
+
+    B->>M: DELETE /v1/console/me, X-Confirm-Delete delete-my-account
+    M->>S: requestDeletion(userId, subject)
+    S->>K: GET /admin/realms/hookrelay/users/{subject}, no transaction open
+    K-->>S: 200 live address and verification, 404, or unreachable
+    rect rgb(225, 238, 255)
+        Note over S,PG: transaction 1
+        S->>PG: users row FOR NO KEY UPDATE, must be ACTIVE, with a 200 the live address stored
+        S->>A: lockAndRemoveMemberships(userId, confirmed verified address or null)
+        A->>PG: pg_advisory_xact_lock(address key), only for a confirmed address
+        A->>PG: organizations of the memberships and invitations WHERE id = ANY ORDER BY id FOR NO KEY UPDATE
+        A->>PG: memberships re-read under the locks
+        alt only owner of an active organization
+            A-->>S: those organizations, sorted
+            S-->>B: 409 last-owner with organizationIds, rolled back
+        else
+            A->>PG: DELETE memberships, USER_DELETED audit rows
+            A->>PG: revoke the address's open invitations, SYSTEM INVITATION_REVOKED rows (confirmed only)
+            S->>PG: status DELETION_PENDING, deletion_email_confirmed
+            Note over S,PG: COMMIT: every console request of the user is 401 from here
+        end
+    end
+    alt Keycloak unreachable in step 3, or the deletion fails
+        S-->>B: 202 DELETION_PENDING, the job retries
+    else
+        S->>K: DELETE /admin/realms/hookrelay/users/{subject} (404 counts as deleted)
+        rect rgb(225, 238, 255)
+            Note over S,PG: transaction 2
+            S->>PG: users row FOR NO KEY UPDATE, still DELETION_PENDING
+            S->>A: revokeOpenInvitations for a persisted confirmed address (the sweep)
+            S->>PG: status DELETED, email, claims and name cleared
+        end
+        S-->>B: 204, Cache-Control no-store
+    end
+```
+
+Sources: [`UserOffboardingService`](../../backend/src/main/java/com/hookrelay/auth/user/UserOffboardingService.java),
+[`UserOffboardingJob`](../../backend/src/main/java/com/hookrelay/auth/user/UserOffboardingJob.java),
+[`OrganizationOffboardingAdapter`](../../backend/src/main/java/com/hookrelay/organization/application/OrganizationOffboardingAdapter.java),
+[`KeycloakAdminClient`](../../backend/src/main/java/com/hookrelay/auth/keycloak/KeycloakAdminClient.java).
+
+## 7.17 Deactivating an organization
+
+One transaction, owners only, the current name typed as confirmation. Machine access ends with
+the commit (every key of the organization's projects revoked); accepted work does not: endpoints,
+subscriptions and deliveries are untouched, and the dispatcher takes queued and retrying
+deliveries to their terminal states.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant C as OrganizationConsoleController
+    participant D as OrganizationDeactivationService
+    participant PG as PostgreSQL
+    participant W as Delivery engine
+
+    B->>C: POST /v1/console/organizations/{organizationId}/deactivate, confirmName (ORG_DEACTIVATE)
+    C->>D: deactivate(organizationId, confirmName)
+    rect rgb(225, 238, 255)
+        Note over D,PG: one transaction
+        D->>PG: organization row FOR NO KEY UPDATE while active, caller's role re-read (owner)
+        alt confirmName, trimmed, is not the name
+            D-->>B: 400 The confirmation does not match the organization name, nothing changed
+        else
+            D->>PG: UPDATE organizations SET deactivated_at, deactivated_by_user_id
+            D->>PG: UPDATE api_keys FROM projects: every active key revoked
+            D->>PG: UPDATE organization_invitations: every open invitation revoked
+            D->>PG: INSERT ORGANIZATION_DEACTIVATED, details revokedApiKeys and revokedInvitations
+            Note over D,PG: COMMIT
+        end
+    end
+    C-->>B: 200 deactivatedAt, revokedApiKeys, revokedInvitations
+    Note over B,PG: from here: the keys answer 401, every console route of the organization 404
+    W->>PG: claims due deliveries as before, they reach DELIVERED or DEAD_LETTER
+```
+
+Reactivation is an operator procedure under the organization's row lock that refuses an
+organization without an ACTIVE owner
+([identity-operations.md](../identity-operations.md#reactivating-a-deactivated-organization)); the
+revoked keys stay revoked.
+
+## 7.18 User lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active: first console request with a valid token
+    Active --> DeletionPending: transaction 1 of a deletion (console, or the operator procedure)
+    DeletionPending --> Deleted: transaction 2 after Keycloak deleted the user or had none
+    DeletionPending --> DeletionPending: job retry while Keycloak cannot be reached
+    Deleted --> [*]
+    note right of DeletionPending
+        No membership left, every console request is 401,
+        a confirmed verified address blocks invitations (409)
+        and is serialized with them by the address lock.
+    end note
+    note right of Deleted
+        Anonymous row kept for audit references, email, name
+        and claims cleared; the address can be invited again.
+    end note
+```
+
+A deletion pending seven days or more whose retry fails again is logged at ERROR and counted
+([runbooks/keycloak-operations.md](../runbooks/keycloak-operations.md#stuck-offboarding)). The
+table is drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).

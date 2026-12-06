@@ -141,6 +141,9 @@ tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("../docs/openapi.yaml"))
     inputs.file(rootProject.file("../docs/receiving-webhooks.md"))
     inputs.file(rootProject.file("../docs/observability.md"))
+    // OrganizationDeactivationHttpIntegrationTest runs the operator SQL of the reactivation and
+    // owner-assignment procedures (step A.7 of docs/AUTH_PLAN.md).
+    inputs.file(rootProject.file("../docs/identity-operations.md"))
     // OpenApiContractTest reads the Postman collections (remediation step R7.3).
     inputs.dir(rootProject.file("../postman"))
     // RunbookQueriesIntegrationTest EXPLAINs every SQL block of the runbooks (remediation step R8.6).

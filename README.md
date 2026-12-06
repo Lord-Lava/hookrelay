@@ -79,6 +79,7 @@ its own run.
 | Console invitations (email-bound, single-use, expiring links; no email is sent) | Implemented on `remediation/phaseA` (step A.4 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; rate limits follow in A.8 | `InvitationConsoleHttpIntegrationTest`, `InvitationServiceTest`, `InvitationTokensTest`; [`docs/identity-operations.md`](docs/identity-operations.md#revoking-every-open-invitation-of-an-organization-incident), ADR-030 amendment |
 | Console projects and API keys (a raw key shown once, only its SHA-256 stored; explicit API-key or user actor in the tenant context) | Implemented on `remediation/phaseA` (step A.5 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; console rate limits follow in A.8 | `ProjectConsoleHttpIntegrationTest`, `ApiKeyConsoleHttpIntegrationTest`, `ApiKeyGeneratorTest`, `ActorTest`, `SchemaUpgradeIntegrationTest` (V30 to V34); [Creating API keys](#creating-api-keys), [key compromise runbook](docs/runbooks/api-key-compromise.md), ADR-031 amendment |
 | Console mirrors of the machine project routes (endpoints, subscriptions, events, deliveries, attempts, cycles, replay; the machine API's bodies, a role check and one organization audit row per change) | Implemented on `remediation/phaseA` (step A.6 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; console rate limits follow in A.8 | `ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`, `ConsoleEventHttpIntegrationTest`, `ConsoleAuditMutationListenersTest`, `ConsolePermissionMatrixHttpIntegrationTest`; [`docs/openapi.yaml`](docs/openapi.yaml) (operations `console...`), ADR-030 |
+| Console offboarding (account deletion with the Keycloak user, organization deactivation revoking every API key; operator reactivation) | Implemented on `remediation/phaseA` (step A.7 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally with a stub of Keycloak's Admin REST API, not yet against a real Keycloak (step A.9); no dashboard uses it yet; console rate limits follow in A.8 | `AccountDeletionHttpIntegrationTest`, `OrganizationDeactivationHttpIntegrationTest`, `KeycloakAdminClientTest`, `UserOffboardingServiceTest`; [`docs/identity-operations.md`](docs/identity-operations.md#deleting-the-account-of-a-data-subject-who-cannot-sign-in), ADR-032 |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
 | Batch replay, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
@@ -257,6 +258,18 @@ charged by the project's replay quota, shared with the machine client; console r
 charged by the project's request quota. Console paths must be canonical, so a path value that
 needs percent-encoding answers `400 Request path is not acceptable` where the machine route
 validates it.
+
+Since step A.7 (ADR-032) users and owners offboard themselves: `DELETE /v1/console/me` with the
+header `X-Confirm-Delete: delete-my-account` deletes the caller's account (`204`; `202` with
+`{"status": "DELETION_PENDING"}` while Keycloak cannot be reached, completed by a retry job within
+minutes; `409 last-owner` listing the active organizations the caller is the only owner of). The
+caller's memberships are removed and its console access ends with the next request; the user row
+stays, anonymised, for the audit log. `POST /v1/console/organizations/{organizationId}/deactivate`
+with `{"confirmName": "<current name>"}` (owners only) deactivates an organization: every API key
+of its projects is revoked at once (the machine API answers `401` from the next request), open
+invitations are revoked, and every console route of the organization answers 404; deliveries of
+events accepted before keep running to their terminal states. Reactivation is an operator
+procedure ([`docs/identity-operations.md`](docs/identity-operations.md)).
 
 | Route | Purpose |
 |---|---|
@@ -782,8 +795,9 @@ hookrelay/
 │       ├── main/java/com/hookrelay/
 │       │   ├── auth/                 # API-key authentication, admission path, tenant context and actor, rate limit
 │       │   │   ├── apikey/           # console API-key management: generator, store, service, controller
-│       │   │   ├── console/          # console bearer-token validation, user interceptor, GET /v1/console/me
-│       │   │   └── user/             # users provisioned from Keycloak tokens
+│       │   │   ├── console/          # console bearer-token validation, user interceptor, GET and DELETE /v1/console/me
+│       │   │   ├── keycloak/         # Keycloak Admin REST API client (account deletion, live claim lookup)
+│       │   │   └── user/             # users provisioned from Keycloak tokens, account deletion and its retry job
 │       │   ├── console/              # console properties, roles, permissions, context and ports shared by the console features
 │       │   ├── common/               # problem responses, request IDs, body limits, metrics and logging support
 │       │   ├── config/               # framework wiring: RabbitMQ, outbox, fan-out, retention, filters, connection budget

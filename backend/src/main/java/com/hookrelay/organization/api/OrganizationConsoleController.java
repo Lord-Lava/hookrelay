@@ -7,6 +7,7 @@ import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
 import com.hookrelay.console.ConsolePermission;
 import com.hookrelay.console.Permission;
+import com.hookrelay.organization.application.OrganizationDeactivationService;
 import com.hookrelay.organization.application.OrganizationService;
 import com.hookrelay.organization.domain.MemberOrganization;
 import java.net.URI;
@@ -23,8 +24,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Organizations of the console ({@code docs/AUTH_PLAN.md} step A.3, F; ADR-030). The organization a
  * route acts on is the one {@code ConsolePermissionInterceptor} authorized ({@link
- * ConsoleCaller#organizationId()}), never the raw path value or a body field. Exists only with
- * {@code hookrelay.console.enabled}.
+ * ConsoleCaller#organizationId()}), never the raw path value or a body field. Step A.7 adds the
+ * owner's deactivation. Exists only with {@code hookrelay.console.enabled}.
  */
 @RestController
 @RequestMapping("/v1/console/organizations")
@@ -32,9 +33,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class OrganizationConsoleController {
 
   private final OrganizationService organizations;
+  private final OrganizationDeactivationService deactivation;
 
-  public OrganizationConsoleController(OrganizationService organizations) {
+  public OrganizationConsoleController(
+      OrganizationService organizations, OrganizationDeactivationService deactivation) {
     this.organizations = organizations;
+    this.deactivation = deactivation;
   }
 
   /** The caller's active organizations, by name. */
@@ -82,5 +86,22 @@ public class OrganizationConsoleController {
         .body(
             OrganizationResponse.of(
                 organizations.rename(ConsoleContext.require().organizationId(), name)));
+  }
+
+  /**
+   * Deactivates the organization (step A.7): every API key of its projects and every open
+   * invitation revoked, console access ended, accepted work still delivered. Owners only, with the
+   * current name typed as confirmation.
+   */
+  @PostMapping("/{organizationId}/deactivate")
+  @ConsolePermission(value = Permission.ORG_DEACTIVATE, scope = ORGANIZATION)
+  public ResponseEntity<OrganizationDeactivationResponse> deactivate(
+      @RequestBody OrganizationDeactivationRequest body) {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            OrganizationDeactivationResponse.of(
+                deactivation.deactivate(
+                    ConsoleContext.require().organizationId(), body.confirmName())));
   }
 }

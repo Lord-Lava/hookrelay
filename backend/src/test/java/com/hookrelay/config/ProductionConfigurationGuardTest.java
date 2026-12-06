@@ -33,6 +33,9 @@ class ProductionConfigurationGuardTest {
 
   private static final String FAKE_PASSWORD = "pw-should-not-appear";
 
+  /** A synthetic Keycloak admin client secret (step A.7); it protects nothing. */
+  private static final String ADMIN_SECRET = "synthetic-admin-client-secret-for-guard-tests";
+
   @Mock private Log log;
 
   private ProductionConfigurationGuard guard;
@@ -358,6 +361,85 @@ class ProductionConfigurationGuardTest {
     assertThatCode(() -> run("prod")).doesNotThrowAnyException();
   }
 
+  // ==================== KEYCLOAK ADMIN TESTS (CFG-AUTH-KEYCLOAK-ADMIN, step A.7)
+  // ====================
+
+  @ParameterizedTest
+  @ValueSource(strings = {"<removed>", "", "   ", "${KEYCLOAK_ADMIN_SECRET}"})
+  void
+      givenConsoleEnabledWithoutAdminSecret_whenPostProcessEnvironment_thenFailsWithCfgAuthKeycloakAdmin(
+          String secret) {
+    // Given: the console is enabled, the admin client's secret is missing, blank or unresolved
+    consoleEnabled(properties);
+    if ("<removed>".equals(secret)) {
+      properties.remove("hookrelay.console.keycloak-admin.client-secret");
+    } else {
+      properties.put("hookrelay.console.keycloak-admin.client-secret", secret);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-16 hookrelay.console.keycloak-admin.client-secret must be set when the"
+                + " console is enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "<removed>",
+        "",
+        "http://keycloak.internal.example:8080",
+        "ftp://keycloak:8080",
+        "${HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL}",
+        "keycloak:8080"
+      })
+  void
+      givenConsoleEnabledWithInvalidAdminBaseUrl_whenPostProcessEnvironment_thenFailsWithCfgAuthKeycloakAdmin(
+          String baseUrl) {
+    // Given: the admin base URL is missing, plain http to a dotted host, another scheme or no URI
+    consoleEnabled(properties);
+    if ("<removed>".equals(baseUrl)) {
+      properties.remove("hookrelay.console.keycloak-admin.base-url");
+    } else {
+      properties.put("hookrelay.console.keycloak-admin.base-url", baseUrl);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-16 hookrelay.console.keycloak-admin.base-url must be set, https:// or"
+                + " http:// to a host name without a dot, when the console is enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"http://keycloak:8080", "https://auth.example.com"})
+  void givenConsoleEnabledWithAdminClient_whenPostProcessEnvironment_thenPassesWithoutTheSecret(
+      String baseUrl) {
+    // Given
+    consoleEnabled(properties);
+    properties.put("hookrelay.console.keycloak-admin.base-url", baseUrl);
+
+    // When / Then: accepted, and no message could carry the secret
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+    verify(log, never()).warn(any());
+  }
+
+  @Test
+  void givenConsoleDisabled_whenPostProcessEnvironment_thenKeycloakAdminNotRequired() {
+    // Given: no account can be deleted while the console is off
+    properties.put("hookrelay.console.enabled", "false");
+    properties.remove("hookrelay.console.keycloak-admin.base-url");
+    properties.remove("hookrelay.console.keycloak-admin.client-secret");
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
   // ==================== MESSAGE CONTENT TESTS ====================
 
   @Test
@@ -379,13 +461,15 @@ class ProductionConfigurationGuardTest {
     properties.put("hookrelay.console.enabled", "true");
     properties.put("hookrelay.console.oidc.issuer", "http://" + FAKE_PASSWORD + ".example");
     properties.put("hookrelay.console.dashboard-base-url", "http://" + FAKE_PASSWORD + ".example");
+    properties.put(
+        "hookrelay.console.keycloak-admin.base-url", "http://" + FAKE_PASSWORD + ".example");
 
     // When / Then
     assertThatThrownBy(() -> run("prod", "local"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContainingAll(
             "CFG-01", "CFG-02", "CFG-03", "CFG-04", "CFG-05", "CFG-06", "CFG-07", "CFG-08",
-            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14", "CFG-15")
+            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14", "CFG-15", "CFG-16")
         .message()
         .doesNotContain(FAKE_PASSWORD)
         .doesNotContain("guest")
@@ -518,6 +602,9 @@ class ProductionConfigurationGuardTest {
         "http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs");
     map.put("hookrelay.console.oidc.jwks-cache-ttl", "5m");
     map.put("hookrelay.console.oidc.jwks-min-refetch-interval", "30s");
+    // Step A.7 (CFG-16): the Keycloak admin client of account deletion.
+    map.put("hookrelay.console.keycloak-admin.base-url", "http://keycloak:8080");
+    map.put("hookrelay.console.keycloak-admin.client-secret", ADMIN_SECRET);
     return map;
   }
 }

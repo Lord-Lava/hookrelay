@@ -95,6 +95,8 @@ class InvitationServiceTest {
             new ConsoleProperties.Invitations(TTL, PENDING_LIMIT),
             "https://app.example.com/",
             null,
+            null,
+            null,
             null);
     service =
         new InvitationService(

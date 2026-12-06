@@ -8,7 +8,8 @@ import java.util.UUID;
  * createdBy}). Null values are sent as {@code null}.
  *
  * @param userId the inviting user
- * @param email the inviting user's stored email, or null (a deleted user)
+ * @param email the inviting user's stored email, or null (a user whose account deletion is pending
+ *     or done, step A.7)
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record InvitationCreatorResponse(UUID userId, String email) {}

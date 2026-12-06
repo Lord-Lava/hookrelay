@@ -17,8 +17,9 @@ checks that do read it are the documentation checks alone, which every run execu
     check-config-hygiene.py, docs/stack-versions.md by check-azure-host.py; their unit tests read
     the real files too);
   - it is not one of the inputs of the Gradle test tasks (backend/build.gradle.kts):
-    docs/receiving-webhooks.md, docs/observability.md and docs/runbooks/ (which
-    check-runbooks.py lints as well). docs/openapi.yaml and postman/ are not Markdown.
+    docs/receiving-webhooks.md, docs/observability.md, docs/identity-operations.md and
+    docs/runbooks/ (which check-runbooks.py lints as well). docs/openapi.yaml and postman/ are not
+    Markdown.
 
 Everything else (Markdown under backend/, scripts/, deploy/, postman/, config/ or .github/, and
 every non-Markdown file) needs the full run, and so does an empty list. Standard library only.
@@ -28,7 +29,8 @@ import sys
 from pathlib import Path
 
 DOCUMENTATION_FILES = frozenset({'frontend/README.md', 'infrastructure/README.md'})
-GRADLE_TEST_INPUTS = frozenset({'docs/receiving-webhooks.md', 'docs/observability.md'})
+GRADLE_TEST_INPUTS = frozenset(
+    {'docs/receiving-webhooks.md', 'docs/observability.md', 'docs/identity-operations.md'})
 GRADLE_TEST_INPUT_DIRECTORIES = ('docs/runbooks/',)
 
 

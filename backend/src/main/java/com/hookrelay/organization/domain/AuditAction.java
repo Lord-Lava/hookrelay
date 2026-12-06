@@ -14,7 +14,11 @@ import java.util.Set;
 public enum AuditAction {
   ORGANIZATION_CREATED,
   ORGANIZATION_RENAMED,
-  ORGANIZATION_DEACTIVATED,
+  /**
+   * Details: how many API keys ({@code revokedApiKeys}) and open invitations ({@code
+   * revokedInvitations}) the deactivation revoked (step A.7), each a non-negative decimal integer.
+   */
+  ORGANIZATION_DEACTIVATED(AuditAction.REVOKED_API_KEYS, AuditAction.REVOKED_INVITATIONS),
   /** Details: the granted {@code role}, and a fixed {@code reason} (an operator assignment). */
   MEMBERSHIP_ADDED("role", "reason"),
   /** Details: the previous role {@code from} and the new role {@code to}. */
@@ -27,7 +31,9 @@ public enum AuditAction {
   INVITATION_CREATED("role"),
   /**
    * Details: the revoked invitation's {@code role}, and the fixed {@code reason} {@code replaced}
-   * when a new invitation to the same address replaced it (step A.4).
+   * when a new invitation to the same address replaced it (step A.4), or {@code account-deleted}
+   * when the deletion of the invited address's verified account revoked it (step A.7, actor
+   * system).
    */
   INVITATION_REVOKED("role", "reason"),
   /** Details: the accepted invitation's {@code role} (step A.4). */
@@ -63,10 +69,20 @@ public enum AuditAction {
   SUBSCRIPTION_REMOVED(AuditAction.EVENT_TYPE),
   /** Details: the {@code cycleNumber} the console replay opened (step A.6). */
   DELIVERY_REPLAYED(AuditAction.CYCLE_NUMBER),
-  USER_DELETED;
+  /**
+   * Step A.7: the deleting user (actor and target) left the organization with its account deletion;
+   * details: the {@code role} it held.
+   */
+  USER_DELETED("role");
 
   /** The details key of an API key's public prefix (step A.5). */
   public static final String KEY_PREFIX = "keyPrefix";
+
+  /** The details key of the API keys a deactivation revoked, a count (step A.7). */
+  public static final String REVOKED_API_KEYS = "revokedApiKeys";
+
+  /** The details key of the invitations a deactivation revoked, a count (step A.7). */
+  public static final String REVOKED_INVITATIONS = "revokedInvitations";
 
   /** The details key of a subscription's event type (step A.6). */
   public static final String EVENT_TYPE = "eventType";

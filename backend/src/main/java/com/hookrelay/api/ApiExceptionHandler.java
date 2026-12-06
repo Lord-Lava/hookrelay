@@ -7,6 +7,8 @@ import com.hookrelay.auth.apikey.ApiKeyNotFoundException;
 import com.hookrelay.auth.console.ConsoleAuthenticationEntryPoint;
 import com.hookrelay.auth.console.ConsoleAuthenticationRequiredException;
 import com.hookrelay.auth.console.EmailNotVerifiedException;
+import com.hookrelay.auth.user.AccountDeletionBlockedException;
+import com.hookrelay.auth.user.AccountDeletionNotConfirmedException;
 import com.hookrelay.auth.user.ConsoleUserInactiveException;
 import com.hookrelay.common.DatabaseUnavailability;
 import com.hookrelay.common.InvalidRequestException;
@@ -26,6 +28,7 @@ import com.hookrelay.endpoint.application.SubscriptionNotFoundException;
 import com.hookrelay.event.application.EventNotFoundException;
 import com.hookrelay.event.application.IdempotencyConflictException;
 import com.hookrelay.organization.application.AlreadyMemberException;
+import com.hookrelay.organization.application.ConfirmationMismatchException;
 import com.hookrelay.organization.application.InsufficientRoleException;
 import com.hookrelay.organization.application.InvitationAddressUnavailableException;
 import com.hookrelay.organization.application.InvitationEmailMismatchException;
@@ -46,6 +49,7 @@ import java.net.URI;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
@@ -103,6 +107,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   /** The constraint the deferred last-owner trigger names (V28, decision D-A10). */
   static final String LAST_OWNER_CONSTRAINT = "ck_organization_has_owner";
+
+  /** The extension of an account deletion's last-owner 409 (step A.7). */
+  static final String ORGANIZATION_IDS = "organizationIds";
 
   /** Causes {@link #lastOwnerViolation} reads at most. */
   static final int MAX_CAUSE_DEPTH = 16;
@@ -450,6 +457,37 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   @ExceptionHandler(InvitationLimitReachedException.class)
   public ResponseEntity<ProblemDetail> handleInvitationLimitReached() {
     return consoleProblem(HttpStatus.CONFLICT, null, InvitationLimitReachedException.DETAIL);
+  }
+
+  // ==================== CONSOLE (docs/AUTH_PLAN.md step A.7) ====================
+
+  /**
+   * An account deletion while the user is the only owner of active organizations: the last-owner
+   * 409 with a fixed detail and the extension {@code organizationIds} (their IDs, which the caller
+   * may see: it is their owner).
+   */
+  @ExceptionHandler(AccountDeletionBlockedException.class)
+  public ResponseEntity<ProblemDetail> handleAccountDeletionBlocked(
+      AccountDeletionBlockedException exception) {
+    ResponseEntity<ProblemDetail> response =
+        consoleProblem(
+            HttpStatus.CONFLICT, ProblemTypes.LAST_OWNER, AccountDeletionBlockedException.DETAIL);
+    ProblemDetail problem = Objects.requireNonNull(response.getBody());
+    problem.setProperty(ORGANIZATION_IDS, exception.organizationIds());
+    return response;
+  }
+
+  /** {@code DELETE /v1/console/me} without the exact confirmation header. */
+  @ExceptionHandler(AccountDeletionNotConfirmedException.class)
+  public ResponseEntity<ProblemDetail> handleAccountDeletionNotConfirmed() {
+    return consoleProblem(
+        HttpStatus.BAD_REQUEST, null, AccountDeletionNotConfirmedException.DETAIL);
+  }
+
+  /** A deactivation whose confirmation is not the organization's name. */
+  @ExceptionHandler(ConfirmationMismatchException.class)
+  public ResponseEntity<ProblemDetail> handleConfirmationMismatch() {
+    return consoleProblem(HttpStatus.BAD_REQUEST, null, ConfirmationMismatchException.DETAIL);
   }
 
   /**

@@ -90,7 +90,9 @@ public class MembershipRepository {
 
   private static final String MEMBER_COLUMNS =
       """
-      SELECT m.user_id, u.email, u.display_name, m.role, m.created_at
+      SELECT m.user_id, CASE WHEN u.status = 'ACTIVE' THEN u.email END AS email,
+             CASE WHEN u.status = 'ACTIVE' THEN u.display_name END AS display_name, m.role,
+             m.created_at
       FROM organization_memberships m
       JOIN users u ON u.id = m.user_id
       """;
@@ -106,6 +108,27 @@ public class MembershipRepository {
       MEMBER_COLUMNS
           + "WHERE m.organization_id = ? AND (m.created_at, m.user_id) > (?, ?)"
           + " ORDER BY m.created_at, m.user_id LIMIT ?";
+
+  /**
+   * Account deletion (step A.7): the organizations the user is a member of (idx_memberships_user).
+   */
+  private static final String ORGANIZATIONS_OF_USER =
+      "SELECT organization_id FROM organization_memberships WHERE user_id = ?";
+
+  /**
+   * Account deletion (step A.7), under the organization locks: each membership of the user with
+   * whether its organization is active and how many owners it has.
+   */
+  private static final String MEMBERSHIPS_OF_USER =
+      """
+      SELECT m.organization_id, m.role, o.deactivated_at IS NULL AS active,
+             (SELECT count(*) FROM organization_memberships owners
+              WHERE owners.organization_id = m.organization_id AND owners.role = 'owner') AS owners
+      FROM organization_memberships m
+      JOIN organizations o ON o.id = m.organization_id
+      WHERE m.user_id = ?
+      ORDER BY m.organization_id
+      """;
 
   private final JdbcTemplate jdbc;
 
@@ -193,6 +216,29 @@ public class MembershipRepository {
     requireOneRow(jdbc.update(DELETE, organizationId, userId));
   }
 
+  /**
+   * The organizations the user is a member of, active or deactivated, without a lock (step A.7).
+   */
+  public List<UUID> organizationsOf(UUID userId) {
+    return jdbc.queryForList(ORGANIZATIONS_OF_USER, UUID.class, userId);
+  }
+
+  /**
+   * The user's memberships with their organization's state, read under the organization locks the
+   * caller holds (step A.7), by organization ID.
+   */
+  public List<UserMembership> membershipsOf(UUID userId) {
+    return jdbc.query(
+        MEMBERSHIPS_OF_USER,
+        (rs, row) ->
+            new UserMembership(
+                rs.getObject("organization_id", UUID.class),
+                Role.fromDatabase(rs.getString("role")),
+                rs.getBoolean("active"),
+                rs.getInt("owners")),
+        userId);
+  }
+
   /** The member with the user's stored profile, or empty. */
   public Optional<Member> findMember(UUID organizationId, UUID userId) {
     return jdbc.query(FIND_MEMBER, (rs, row) -> member(rs), organizationId, userId).stream()
@@ -233,6 +279,23 @@ public class MembershipRepository {
   private static void requireOneRow(int rows) {
     if (rows != 1) {
       throw new IllegalStateException("A locked membership row changed " + rows + " rows");
+    }
+  }
+
+  /**
+   * A membership of a deleting user (step A.7).
+   *
+   * @param organizationId the organization
+   * @param role the user's role in it
+   * @param organizationActive whether the organization is active
+   * @param owners how many owners it has, the user included
+   */
+  public record UserMembership(
+      UUID organizationId, Role role, boolean organizationActive, int owners) {
+
+    /** Whether the user is the only owner of an active organization (H.1's 409). */
+    public boolean soleOwnerOfActiveOrganization() {
+      return organizationActive && role == Role.OWNER && owners == 1;
     }
   }
 

@@ -1,7 +1,7 @@
 # Production profile: private beta and above (remediation step R8.1, docs/configuration.md).
 # Activate with SPRING_PROFILES_ACTIVE=prod, never together with local. Only the production deltas
 # live here; every other value comes from application.yml. ProductionConfigurationGuard refuses
-# to start this profile with unsafe or incomplete configuration (rules CFG-01 to CFG-14), before
+# to start this profile with unsafe or incomplete configuration (rules CFG-01 to CFG-16), before
 # any bean is created, so a rejected configuration never connects to a database or migrates it.
 spring:
   config:

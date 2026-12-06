@@ -83,23 +83,25 @@ class DispatcherEnabledContextIntegrationTest extends AbstractDispatcherEnabledI
   // ==================== EXECUTION MODEL TESTS ====================
 
   @Test
-  void givenDispatcherEnabled_whenContextStarts_thenSchedulerHasFiveHookrelaySchedThreads()
+  void givenDispatcherEnabled_whenContextStarts_thenSchedulerHasSixHookrelaySchedThreads()
       throws Exception {
     // Given: five scheduled loops (outbox publisher, dispatch poll, lease recovery, horizon
-    // expiry and, enabled for this class, retention; remediation step R5.2, ruling X-16)
+    // expiry and, enabled for this class, retention; remediation step R5.2, ruling X-16) on a
+    // pool of six, whose sixth thread serves the offboarding loop of a console-enabled instance
+    // (step A.7 of docs/AUTH_PLAN.md; the console is disabled here)
     ThreadPoolTaskScheduler scheduler = context.getBean(ThreadPoolTaskScheduler.class);
 
-    // When
+    // When: one more task, which the pool runs on its sixth thread
     String loopThread = scheduler.submit(() -> Thread.currentThread().getName()).get(5, SECONDS);
 
     // Then
     assertThat(context.getBeansOfType(RetentionJob.class)).hasSize(1);
-    assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize()).isEqualTo(5);
+    assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize()).isEqualTo(6);
     Poll.untilEquals(
         Duration.ofSeconds(5),
         Duration.ofMillis(50),
-        "scheduler threads started for the five loops",
-        5,
+        "scheduler threads started for the five loops and the submitted task",
+        6,
         scheduler::getPoolSize);
     assertThat(scheduler.getThreadNamePrefix()).isEqualTo("hookrelay-sched-");
     assertThat(loopThread).startsWith("hookrelay-sched-");

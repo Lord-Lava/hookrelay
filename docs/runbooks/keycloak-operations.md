@@ -3,8 +3,10 @@
 Procedure runbook for the dashboard identity provider (step A.1 of
 [AUTH_PLAN.md](../AUTH_PLAN.md), [ADR-028](../architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes)):
 the temporary administrator, the admin console through an SSH tunnel, realm changes, client-secret
-and database-password rotation, SMTP, upgrades, and marking a known user's email as verified while
-SMTP is deferred. The outage procedure is [keycloak-outage.md](keycloak-outage.md).
+and database-password rotation, SMTP, upgrades, marking a known user's email as verified while
+SMTP is deferred, and account deletions that stay pending (step A.7,
+[ADR-032](../architecture.md#adr-032-account-deletion-and-organization-deactivation)). The outage
+procedure is [keycloak-outage.md](keycloak-outage.md).
 
 Every command runs as root in `/opt/hookrelay` on the beta host. Keycloak has no published port and
 no administrator between procedures: an administrator exists only for the duration of one procedure
@@ -27,6 +29,11 @@ and is deleted at its end. `kcadm.sh` runs inside the container with `--config /
 - A Keycloak release or security advisory (a Dependabot pull request on `deploy/keycloak/Dockerfile`).
 - A beta user cannot finish email verification because SMTP is deferred.
 - Support needs the admin console (a locked-out user, a session to end).
+- An account deletion is stuck: the backend logs `Account deletion of user <id> is still pending
+  seven days after its request` at ERROR (at most once per day per user) and
+  `hookrelay_console_offboarding_stuck_total` increases; or
+  `hookrelay_console_keycloak_admin_requests_total{outcome="failure"}` keeps growing (the alert
+  rule comes with step A.9).
 
 ## Severity
 
@@ -210,6 +217,53 @@ dc exec -T keycloak rm -f /tmp/kcadm.config
 
 The user signs in again; the token's `email_verified` is `true`. Delete the temporary administrator.
 
+### Stuck offboarding
+
+An account deletion ends `DELETION_PENDING` when the backend could not reach Keycloak's Admin REST
+API (step A.7): the user has no console access any more and is no longer a member of any
+organization; `UserOffboardingJob` retries every `hookrelay.console.offboarding.retry-interval` (5
+minutes) until Keycloak deletes the user, then anonymises the row. A deletion still pending seven
+days after its request is "stuck". The backend never logs the address or a token; these
+statements show the user IDs only.
+
+The pending deletions, oldest first, and how long each has waited (read-only, in `psql` as in
+[identity-operations.md](../identity-operations.md#conventions)):
+
+```sql
+SELECT id, deletion_requested_at, now() - deletion_requested_at AS pending_for,
+       deletion_email_confirmed
+FROM users
+WHERE status = 'DELETION_PENDING'
+ORDER BY deletion_requested_at, id
+LIMIT 100;
+```
+
+How many are pending and how many are stuck:
+
+```sql
+SELECT count(*) AS pending,
+       count(*) FILTER (WHERE deletion_requested_at <= now() - interval '7 days') AS stuck
+FROM users
+WHERE status = 'DELETION_PENDING';
+```
+
+The cause is almost always the admin client: the backend's WARN lines name the status code or the
+exception class (`Keycloak token endpoint answered 401`: the secret in Keycloak and the mounted
+file differ; `Keycloak admin API answered 403`: the service account lost `manage-users` or
+`view-users`; `Keycloak admin request DELETE failed: ResourceAccessException`: Keycloak is down or
+unreachable on the `edge` network, see [keycloak-outage.md](keycloak-outage.md)). A backend started
+without the secret logs `hookrelay.console.keycloak-admin is not configured` once at start-up; the
+production profile refuses to start that way (CFG-16).
+
+1. Fix the cause: run `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin` with a
+   temporary administrator (it restores the client's secret and its two roles), or rotate the
+   secret (above) and redeploy the backend (`deploy/bin/deploy.sh --recreate-backend`).
+2. Wait one retry interval. The job resumes on its own: each run reads at most 50 pending deletions,
+   stops at the first Keycloak outage and continues after that user in the next run.
+3. A user that Keycloak no longer has (deleted in the console, for example) is not stuck: the job's
+   next run finalizes it (Keycloak's `404` counts as deleted). Never delete or edit the `users` row
+   by hand; the audit log references it.
+
 ### Upgrade
 
 1. Read the release notes and the upgrading guide of every release between the current and the
@@ -235,6 +289,9 @@ The user signs in again; the token's `email_verified` is `true`. Delete the temp
 - After a password rotation, Keycloak is `healthy` and the discovery document answers.
 - After an upgrade, `images keycloak` shows the new digest and the import line says
   `already exists. Import skipped`.
+- After a stuck offboarding is fixed, the pending and stuck counts above fall to zero within two
+  retry intervals for every user Keycloak can delete, and
+  `hookrelay_console_keycloak_admin_requests_total{outcome="success"}` increases.
 
 ## Rollback
 

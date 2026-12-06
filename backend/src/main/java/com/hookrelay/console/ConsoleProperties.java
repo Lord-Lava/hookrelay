@@ -4,6 +4,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.regex.Pattern;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -27,6 +28,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     enabled (CFG-15)
  * @param projects project limits (step A.5); never null (defaults)
  * @param apiKeys API-key limits (step A.5); never null (defaults)
+ * @param keycloakAdmin the Keycloak Admin REST API client of account deletion (step A.7); never
+ *     null (defaults, not configured)
+ * @param offboarding the retry loop of account deletions (step A.7); never null (defaults)
  */
 @ConfigurationProperties(prefix = "hookrelay.console", ignoreUnknownFields = false)
 public record ConsoleProperties(
@@ -37,7 +41,9 @@ public record ConsoleProperties(
     Invitations invitations,
     String dashboardBaseUrl,
     Projects projects,
-    ApiKeys apiKeys) {
+    ApiKeys apiKeys,
+    KeycloakAdmin keycloakAdmin,
+    Offboarding offboarding) {
 
   /** The local dashboard's origin (Grafana holds 127.0.0.1:3000 locally). */
   public static final String DEFAULT_DASHBOARD_BASE_URL = "http://localhost:3001";
@@ -55,6 +61,8 @@ public record ConsoleProperties(
     invitations = invitations == null ? Invitations.defaults() : invitations;
     projects = projects == null ? Projects.defaults() : projects;
     apiKeys = apiKeys == null ? ApiKeys.defaults() : apiKeys;
+    keycloakAdmin = keycloakAdmin == null ? KeycloakAdmin.defaults() : keycloakAdmin;
+    offboarding = offboarding == null ? Offboarding.defaults() : offboarding;
     dashboardBaseUrl =
         dashboardBaseUrl == null || dashboardBaseUrl.isBlank()
             ? DEFAULT_DASHBOARD_BASE_URL
@@ -90,6 +98,135 @@ public record ConsoleProperties(
       trimmed = trimmed.substring(0, trimmed.length() - 1);
     }
     return trimmed;
+  }
+
+  /**
+   * The Keycloak Admin REST API client of account deletion ({@code
+   * hookrelay.console.keycloak-admin.*}, step A.7 of {@code docs/AUTH_PLAN.md}, Section 8, H.2;
+   * ADR-032): the service account {@code hookrelay-backend-admin} of realm {@code hookrelay}, which
+   * holds only {@code manage-users} and {@code view-users} (A.1). A record of this leaf package,
+   * because {@code hookrelay.console.*} binds into {@link ConsoleProperties} with unknown keys
+   * refused. The client is configured only when the base URL and the secret are both set; otherwise
+   * every admin call fails closed as unavailable (a deletion stays {@code DELETION_PENDING}).
+   * Production requires both when the console is enabled (CFG-16). {@link #toString()} never
+   * includes the secret.
+   *
+   * @param baseUrl Keycloak's internal origin, for example {@code http://keycloak:8080}: an
+   *     absolute {@code http} or {@code https} URI with a host and without user information, query
+   *     or fragment, stored without trailing slashes; blank means not configured
+   * @param realm the realm whose users are managed (default {@value #DEFAULT_REALM}), letters,
+   *     digits, {@code .}, {@code _} and {@code -}
+   * @param clientId the confidential client of the service account (default {@value
+   *     #DEFAULT_CLIENT_ID}), the same characters
+   * @param clientSecret the client's secret, a file secret only ({@code
+   *     /run/secrets/hookrelay.console.keycloak-admin.client-secret}); blank means not configured
+   */
+  public record KeycloakAdmin(String baseUrl, String realm, String clientId, String clientSecret) {
+
+    /** The realm of the dashboard's users. */
+    public static final String DEFAULT_REALM = "hookrelay";
+
+    /** The confidential client of A.1 that holds {@code manage-users} and {@code view-users}. */
+    public static final String DEFAULT_CLIENT_ID = "hookrelay-backend-admin";
+
+    private static final String PREFIX = "hookrelay.console.keycloak-admin.";
+
+    /** A realm or client ID: safe as a URL path segment and in HTTP Basic credentials. */
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,255}");
+
+    public KeycloakAdmin {
+      baseUrl = baseUrl == null || baseUrl.isBlank() ? null : baseUrl(baseUrl.trim());
+      realm = realm == null ? DEFAULT_REALM : realm.trim();
+      clientId = clientId == null ? DEFAULT_CLIENT_ID : clientId.trim();
+      clientSecret = clientSecret == null || clientSecret.isBlank() ? null : clientSecret.strip();
+      if (!NAME.matcher(realm).matches() || !NAME.matcher(clientId).matches()) {
+        throw new IllegalArgumentException(
+            PREFIX
+                + "realm and "
+                + PREFIX
+                + "client-id must be 1 to 255 letters, digits, dots, underscores or dashes");
+      }
+    }
+
+    /** Not configured: no base URL and no secret. */
+    public static KeycloakAdmin defaults() {
+      return new KeycloakAdmin(null, null, null, null);
+    }
+
+    /** Whether the base URL and the secret are both set, so the admin API can be called. */
+    public boolean configured() {
+      return baseUrl != null && clientSecret != null;
+    }
+
+    /** Never the secret: only whether one is set. */
+    @Override
+    public String toString() {
+      return "KeycloakAdmin[baseUrl="
+          + baseUrl
+          + ", realm="
+          + realm
+          + ", clientId="
+          + clientId
+          + ", clientSecret="
+          + (clientSecret == null ? "unset" : "set")
+          + "]";
+    }
+
+    private static String baseUrl(String value) {
+      String rule =
+          PREFIX
+              + "base-url must be an absolute http:// or https:// URI without user"
+              + " information, query or fragment";
+      URI uri;
+      try {
+        uri = new URI(value);
+      } catch (URISyntaxException invalid) {
+        throw new IllegalArgumentException(rule, invalid);
+      }
+      String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+      if (!(scheme.equals("https") || scheme.equals("http"))
+          || uri.getHost() == null
+          || uri.getRawUserInfo() != null
+          || uri.getRawQuery() != null
+          || uri.getRawFragment() != null) {
+        throw new IllegalArgumentException(rule);
+      }
+      String trimmed = value;
+      while (trimmed.endsWith("/")) {
+        trimmed = trimmed.substring(0, trimmed.length() - 1);
+      }
+      return trimmed;
+    }
+  }
+
+  /**
+   * The retry loop of account deletions ({@code hookrelay.console.offboarding.*}, step A.7 of
+   * {@code docs/AUTH_PLAN.md}, Section 8, H.1 step 4).
+   *
+   * @param retryInterval the pause between two runs of {@code UserOffboardingJob} (default 5
+   *     minutes), also its delay after start-up; 1 minute to 1 hour
+   */
+  public record Offboarding(Duration retryInterval) {
+
+    /** Shortest {@code retry-interval}. */
+    public static final Duration MIN_RETRY_INTERVAL = Duration.ofMinutes(1);
+
+    /** Longest {@code retry-interval}. */
+    public static final Duration MAX_RETRY_INTERVAL = Duration.ofHours(1);
+
+    public Offboarding {
+      retryInterval = retryInterval == null ? Duration.ofMinutes(5) : retryInterval;
+      if (retryInterval.compareTo(MIN_RETRY_INTERVAL) < 0
+          || retryInterval.compareTo(MAX_RETRY_INTERVAL) > 0) {
+        throw new IllegalArgumentException(
+            "hookrelay.console.offboarding.retry-interval must be between 1m and 1h");
+      }
+    }
+
+    /** The default interval. */
+    public static Offboarding defaults() {
+      return new Offboarding(null);
+    }
   }
 
   /**

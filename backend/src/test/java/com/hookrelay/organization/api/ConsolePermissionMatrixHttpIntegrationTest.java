@@ -54,8 +54,8 @@ import tools.jackson.databind.ObjectMapper;
  * #invitationMatrix()}: the invitation routes, with the rank rule on the invited role and on the
  * role of the invitation revoked. Step A.5 adds {@link #projectMatrix()}: the project and API-key
  * routes. Step A.6 adds {@link #mirrorMatrix()}: the console mirrors of the machine project routes
- * (endpoints, subscriptions, events, deliveries, attempts, cycles, replay). Step A.7 extends the
- * matrix with its routes; {@link
+ * (endpoints, subscriptions, events, deliveries, attempts, cycles, replay). Step A.7 adds {@link
+ * #offboardingMatrix()}: the account deletion and the organization deactivation; {@link
  * #givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow} fails when a
  * documented console operation has no row.
  *
@@ -373,6 +373,69 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
   }
 
   /**
+   * One row of Section 6.3 for an offboarding route (step A.7).
+   *
+   * @param method the HTTP method
+   * @param template the documented path template
+   * @param headers the extra request headers
+   * @param body the JSON body, or null
+   * @param statuses the expected status for owner, admin, developer and viewer
+   * @param audited the audit rows a successful call writes, per role
+   */
+  record OffboardingRoute(
+      String method,
+      String template,
+      Map<String, String> headers,
+      String body,
+      List<Integer> statuses,
+      List<Integer> audited) {
+
+    String name() {
+      return method + " " + template;
+    }
+  }
+
+  /**
+   * Section 6.3 restated for the routes of step A.7: every member may delete its own account (an
+   * AUTHENTICATED route; here 202, because this context has no Keycloak admin client configured, so
+   * the deletion stays pending with the caller's membership removed and audited), and only owners
+   * deactivate (ORG_DEACTIVATE).
+   */
+  static List<OffboardingRoute> offboardingMatrix() {
+    return List.of(
+        new OffboardingRoute(
+            "DELETE",
+            "/v1/console/me",
+            Map.of("X-Confirm-Delete", "delete-my-account"),
+            null,
+            all(202),
+            List.of(1, 1, 1, 1)),
+        new OffboardingRoute(
+            "POST",
+            "/v1/console/organizations/{organizationId}/deactivate",
+            Map.of(),
+            "{\"confirmName\": \"Matrix\"}",
+            List.of(200, 403, 403, 403),
+            List.of(1, 0, 0, 0)));
+  }
+
+  static Stream<Arguments> offboardingRoutesByRole() {
+    List<Arguments> cases = new ArrayList<>();
+    for (OffboardingRoute route : offboardingMatrix()) {
+      for (int index = 0; index < ROLES.size(); index++) {
+        cases.add(
+            Arguments.of(
+                route.name(),
+                ROLES.get(index),
+                route,
+                route.statuses().get(index),
+                route.audited().get(index)));
+      }
+    }
+    return cases.stream();
+  }
+
+  /**
    * One row of Section 6.3 for a console mirror of a machine project route (step A.6).
    *
    * @param method the HTTP method
@@ -563,6 +626,40 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
   }
 
   @ParameterizedTest(name = "{0} as {1} -> {3}")
+  @MethodSource("offboardingRoutesByRole")
+  void givenOffboardingRoutes_whenCalledByEveryRole_thenMatrixHolds(
+      String name, String role, OffboardingRoute route, int expected, int audited)
+      throws Exception {
+    // Given: the caller with the role under test in an organization with another owner (so the
+    // caller is never its last owner), a project of it and an active key of the project
+    ConsoleUser caller = fixtures.user("caller");
+    ConsoleUser secondOwner = fixtures.user("owner");
+    UUID organization =
+        fixtures.organization("Matrix", members(secondOwner, "owner", caller, role));
+    StoredApiKey key = fixtures.apiKey(fixtures.project(organization, "Matrix project"), "key");
+    String path = route.template().replace("{organizationId}", organization.toString());
+    int auditBefore = auditCount();
+
+    // When
+    HttpResponse<String> response =
+        http.send(route.method(), path, fixtures.token(caller), route.body(), route.headers());
+
+    // Then: the documented status, and the audit rows of a successful change
+    assertThat(response.statusCode())
+        .as("%s as %s: %s", name, role, response.body())
+        .isEqualTo(expected);
+    OpenApiContract.expect(response, expected);
+    if (expected == 403) {
+      assertThat(mapper.readTree(response.body()).path("type").asString())
+          .isEqualTo("urn:hookrelay:problem:insufficient-role");
+      assertThat(fixtures.apiKeyRow(key.id())).containsEntry("revoked_at", null);
+    }
+    assertThat(auditCount() - auditBefore)
+        .as("audit rows of %s as %s", name, role)
+        .isEqualTo(audited);
+  }
+
+  @ParameterizedTest(name = "{0} as {1} -> {3}")
   @MethodSource("projectRoutesByRole")
   void givenProjectAndApiKeyRoutes_whenCalledByEveryRole_thenMatrixHolds(
       String name, String role, ProjectRoute route, int expected, int audited) throws Exception {
@@ -668,16 +765,18 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     invitationMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
     projectMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
     mirrorMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
+    offboardingMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
 
     // Then: 11 rows x 4 roles = 44 cases, 6 invitation rows x 4 roles = 24 cases, 7 project and
-    // API-key rows x 4 roles = 28 cases and 18 mirror rows x 4 roles = 72 cases cover the 38
-    // documented console operations
+    // API-key rows x 4 roles = 28 cases, 18 mirror rows x 4 roles = 72 cases and 2 offboarding
+    // rows x 4 roles = 8 cases cover the 40 documented console operations
     assertThat(covered).isEqualTo(documented);
-    assertThat(documented).hasSize(38);
+    assertThat(documented).hasSize(40);
     assertThat(routesByRole().count()).isEqualTo(44);
     assertThat(invitationRoutesByRole().count()).isEqualTo(24);
     assertThat(projectRoutesByRole().count()).isEqualTo(28);
     assertThat(mirrorRoutesByRole().count()).isEqualTo(72);
+    assertThat(offboardingRoutesByRole().count()).isEqualTo(8);
   }
 
   // ==================== CROSS-TENANT ====================

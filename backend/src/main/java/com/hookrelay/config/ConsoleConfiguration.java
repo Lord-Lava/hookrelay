@@ -10,8 +10,16 @@ import com.hookrelay.auth.console.ConsolePrincipalConverter;
 import com.hookrelay.auth.console.ConsoleRequestMetrics;
 import com.hookrelay.auth.console.ConsoleUserInterceptor;
 import com.hookrelay.auth.console.OidcUserInfoClaimsLookup;
+import com.hookrelay.auth.keycloak.KeycloakAdminClaimsLookup;
+import com.hookrelay.auth.keycloak.KeycloakAdminClient;
+import com.hookrelay.auth.user.AuthoritativeUserClaimsLookup;
+import com.hookrelay.auth.user.UserOffboardingJob;
+import com.hookrelay.auth.user.UserOffboardingRepository;
+import com.hookrelay.auth.user.UserOffboardingService;
 import com.hookrelay.auth.user.UserProvisioningService;
 import com.hookrelay.auth.user.UserRepository;
+import com.hookrelay.console.ConsoleProperties;
+import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.organization.api.ConsolePermissionCoverageValidator;
 import com.hookrelay.organization.api.ConsolePermissionInterceptor;
 import com.hookrelay.organization.application.ConsoleAccessService;
@@ -22,15 +30,23 @@ import com.hookrelay.organization.application.InvitationService;
 import com.hookrelay.organization.application.InvitationTokens;
 import com.hookrelay.organization.application.MembershipService;
 import com.hookrelay.organization.application.OrganizationAuditService;
+import com.hookrelay.organization.application.OrganizationDeactivationService;
 import com.hookrelay.organization.application.OrganizationMutationGuard;
+import com.hookrelay.organization.application.OrganizationOffboardingAdapter;
 import com.hookrelay.organization.application.OrganizationService;
 import com.hookrelay.organization.repository.InvitationRepository;
 import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationAuditRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
+import com.hookrelay.outbox.OutboxProperties;
 import com.hookrelay.project.application.ProjectService;
 import com.hookrelay.project.repository.ProjectRepository;
+import com.hookrelay.retention.RetentionProperties;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Clock;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
+import org.springframework.boot.autoconfigure.task.TaskSchedulingProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
@@ -44,6 +60,7 @@ import org.springframework.security.oauth2.server.resource.web.authentication.Be
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AuthenticationEntryPointFailureHandler;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Every bean of the console API (step A.2 of {@code docs/AUTH_PLAN.md}, ADR-029), declared or
@@ -58,7 +75,10 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
  * adapter they write the audit log through. Step A.6 adds {@link ConsoleAuditMutationListeners},
  * the endpoint and delivery mutation listeners through which the existing endpoint, subscription
  * and replay services lock and audit a console mutation; while the console is disabled, {@link
- * MutationListenerDefaults} declares their no-op defaults instead.
+ * MutationListenerDefaults} declares their no-op defaults instead. Step A.7 adds offboarding: the
+ * Keycloak admin client, account deletion with its organization port and its scheduled retry loop
+ * ({@link #userOffboardingJob}, the sixth scheduler loop), organization deactivation, and the
+ * choice of the live claim lookup ({@link #authoritativeUserClaimsLookup}).
  *
  * <p>{@code consoleSecurityFilterChain} (order 1) takes {@code /v1/console} and everything under it
  * (Spring Security's path-pattern matcher on the path within the application):
@@ -90,9 +110,11 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
   ConsoleAuthenticationEntryPoint.class,
   ConsoleAccessDeniedHandler.class,
   ConsoleUserInterceptor.class,
-  OidcUserInfoClaimsLookup.class,
   UserRepository.class,
   UserProvisioningService.class,
+  KeycloakAdminClient.class,
+  UserOffboardingRepository.class,
+  UserOffboardingService.class,
   OrganizationRepository.class,
   MembershipRepository.class,
   OrganizationAuditRepository.class,
@@ -112,10 +134,50 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
   ApiKeyRepository.class,
   ApiKeyGenerator.class,
   ApiKeyManagementService.class,
+  OrganizationOffboardingAdapter.class,
+  OrganizationDeactivationService.class,
   ConsolePermissionInterceptor.class,
   ConsolePermissionCoverageValidator.class
 })
 public class ConsoleConfiguration {
+
+  /**
+   * The live claim lookup of provisioning's equal-{@code iat} conflicts ({@code docs/AUTH_PLAN.md}
+   * A.2 H.3): the Keycloak Admin REST API when {@code hookrelay.console.keycloak-admin} is
+   * configured (step A.7), otherwise the OIDC {@code userinfo} endpoint with the request's token.
+   */
+  @Bean
+  AuthoritativeUserClaimsLookup authoritativeUserClaimsLookup(
+      ConsoleProperties properties, KeycloakAdminClient keycloak, ObjectMapper mapper) {
+    if (properties.keycloakAdmin().configured()) {
+      return new KeycloakAdminClaimsLookup(keycloak);
+    }
+    return new OidcUserInfoClaimsLookup(properties, mapper);
+  }
+
+  /**
+   * The retry loop of account deletions (step A.7, H.1 step 4). One scheduler thread per scheduled
+   * loop: start-up fails when {@code spring.task.scheduling.pool.size} is below the loops this
+   * instance runs, offboarding included ({@link SchedulerLoops}).
+   */
+  @Bean
+  UserOffboardingJob userOffboardingJob(
+      UserOffboardingRepository users,
+      UserOffboardingService offboarding,
+      MeterRegistry registry,
+      TaskSchedulingProperties scheduling,
+      OutboxProperties outbox,
+      ObjectProvider<DeliveryDispatcherProperties> dispatcher,
+      RetentionProperties retention) {
+    DeliveryDispatcherProperties dispatcherProperties = dispatcher.getIfAvailable();
+    SchedulerLoops.require(
+        scheduling.getPool().getSize(),
+        retention.enabled(),
+        outbox.enabled(),
+        dispatcherProperties != null && dispatcherProperties.enabled(),
+        true);
+    return new UserOffboardingJob(users, offboarding, registry, Clock.systemUTC());
+  }
 
   @Bean
   @Order(1)

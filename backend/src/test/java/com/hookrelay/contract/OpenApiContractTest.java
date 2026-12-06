@@ -11,6 +11,7 @@ import com.hookrelay.auth.apikey.api.ApiKeyRequest;
 import com.hookrelay.auth.apikey.api.ApiKeyResponse;
 import com.hookrelay.auth.apikey.api.ApiKeyUserResponse;
 import com.hookrelay.auth.apikey.api.CreatedApiKeyResponse;
+import com.hookrelay.auth.console.api.AccountDeletionResponse;
 import com.hookrelay.auth.console.api.ConsoleMeController;
 import com.hookrelay.auth.console.api.ConsoleMeResponse;
 import com.hookrelay.auth.console.api.ConsoleMembershipResponse;
@@ -70,6 +71,8 @@ import com.hookrelay.organization.api.MemberResponse;
 import com.hookrelay.organization.api.MemberRoleRequest;
 import com.hookrelay.organization.api.OrganizationAuditConsoleController;
 import com.hookrelay.organization.api.OrganizationConsoleController;
+import com.hookrelay.organization.api.OrganizationDeactivationRequest;
+import com.hookrelay.organization.api.OrganizationDeactivationResponse;
 import com.hookrelay.organization.api.OrganizationListResponse;
 import com.hookrelay.organization.api.OrganizationNameRequest;
 import com.hookrelay.organization.api.OrganizationResponse;
@@ -255,7 +258,10 @@ class OpenApiContractTest {
             Map.entry("Event", EventResponse.class),
             Map.entry("ConsoleMe", ConsoleMeResponse.class),
             Map.entry("ConsoleMembership", ConsoleMembershipResponse.class),
+            Map.entry("AccountDeletionPending", AccountDeletionResponse.class),
             Map.entry("Organization", OrganizationResponse.class),
+            Map.entry("OrganizationDeactivationRequest", OrganizationDeactivationRequest.class),
+            Map.entry("OrganizationDeactivation", OrganizationDeactivationResponse.class),
             Map.entry("OrganizationList", OrganizationListResponse.class),
             Map.entry("OrganizationNameRequest", OrganizationNameRequest.class),
             Map.entry("Member", MemberResponse.class),
@@ -358,11 +364,12 @@ class OpenApiContractTest {
     var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
     var signingHeaders = at(spec, "components", "responses", "SigningUnavailable", "headers");
 
-    // Then: 19 machine operations and the console's 38 (step A.2 of docs/AUTH_PLAN.md adds one,
-    // A.3 eight, A.4 four, A.5 seven, A.6 the 18 mirrors of the machine project routes)
+    // Then: 19 machine operations and the console's 40 (step A.2 of docs/AUTH_PLAN.md adds one,
+    // A.3 eight, A.4 four, A.5 seven, A.6 the 18 mirrors of the machine project routes, A.7 the
+    // account deletion and the organization deactivation)
     assertThat(operations).hasSize(OpenApiContract.operations().size());
     assertThat(OpenApiContract.operations(SecurityScheme.API_KEY)).hasSize(19);
-    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(38);
+    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(40);
     assertThat(missing).isEmpty();
     for (var declared : List.of(headers, signingHeaders)) {
       assertThat(at(declared, "Retry-After").get("required")).isEqualTo(true);
@@ -575,6 +582,12 @@ class OpenApiContractTest {
       "com.hookrelay.organization.api.OrganizationAuditConsoleHttpIntegrationTest#";
   private static final String MATRIX =
       "com.hookrelay.organization.api.ConsolePermissionMatrixHttpIntegrationTest#";
+  private static final String ACCOUNT_DELETION =
+      "com.hookrelay.auth.user.AccountDeletionHttpIntegrationTest#";
+  private static final String DEACTIVATION =
+      "com.hookrelay.organization.api.OrganizationDeactivationHttpIntegrationTest#";
+  private static final String OFFBOARDING_MATRIX =
+      MATRIX + "givenOffboardingRoutes_whenCalledByEveryRole_thenMatrixHolds";
   private static final String CONSOLE_MATRIX =
       MATRIX
           + "givenConsoleRolesMatrix_whenEveryConsoleRouteCalledByEveryRole_thenStatusMatchesMatrix";
@@ -916,6 +929,32 @@ class OpenApiContractTest {
                   CONSOLE
                       + "givenUnknownKidFlood_whenRequested_thenAtMostTwoJwksFetchesPerRefetchInterval",
                   CONSOLE + "givenJwksUnreachableAndUnknownKid_whenGetMe_then401NotServerError")),
+          Map.entry(
+              "delete /v1/console/me 400",
+              List.of(ACCOUNT_DELETION + "givenMissingConfirmationHeader_whenDeleteMe_then400")),
+          Map.entry(
+              "delete /v1/console/me 409",
+              List.of(
+                  ACCOUNT_DELETION
+                      + "givenSoleOwnerOfActiveOrganization_whenDeleteMe_then409LastOwnerWithOrganizationIds")),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/deactivate 400",
+              List.of(
+                  DEACTIVATION + "givenWrongConfirmName_whenDeactivate_then400AndNothingChanged",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/deactivate 403",
+              List.of(DEACTIVATION + "givenAdmin_whenDeactivate_then403", OFFBOARDING_MATRIX)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/deactivate 404",
+              List.of(
+                  DEACTIVATION + "givenDeactivatedOrganization_whenAnyConsoleRoute_then404",
+                  CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/deactivate 415",
+              List.of(
+                  DEACTIVATION
+                      + "givenUnsupportedContentType_whenDeactivate_then415ConsoleUnsupportedMediaType")),
           Map.entry("get /v1/console/organizations 403", List.of(UNVERIFIED_EMAIL)),
           Map.entry(
               "post /v1/console/organizations 400",
@@ -1527,6 +1566,16 @@ class OpenApiContractTest {
               "get /v1/console/me 200",
               CONSOLE + "givenValidToken_whenGetMe_thenUserProvisionedAnd200NoStore"),
           Map.entry(
+              "delete /v1/console/me 202",
+              ACCOUNT_DELETION + "givenKeycloakDown_whenDeleteMe_then202AndUserCannotCallConsole"),
+          Map.entry(
+              "delete /v1/console/me 204",
+              ACCOUNT_DELETION
+                  + "givenMemberOnly_whenDeleteMe_then204UserAnonymisedAndMembershipsRemoved"),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/deactivate 200",
+              DEACTIVATION + "givenOwner_whenDeactivate_then200KeysRevokedAndMachineApi401"),
+          Map.entry(
               "get /v1/console/organizations 200",
               ORGANIZATIONS
                   + "givenMember_whenListOrganizations_thenActiveOrganizationsByNameWithRole"),
@@ -1742,6 +1791,10 @@ class OpenApiContractTest {
           Map.entry(
               "LastOwnerConflict", MEMBERS + "givenSoleOwner_whenDemoteSelf_then409LastOwner"),
           Map.entry(
+              "AccountDeletionLastOwner",
+              ACCOUNT_DELETION
+                  + "givenSoleOwnerOfActiveOrganization_whenDeleteMe_then409LastOwnerWithOrganizationIds"),
+          Map.entry(
               "OrganizationLimitReached",
               ORGANIZATIONS
                   + "givenOwnerAtLimit_whenCreateOrganization_then409OrganizationLimitReached"),
@@ -1784,6 +1837,10 @@ class OpenApiContractTest {
    */
   private static final Map<String, List<String>> ALTERNATIVE_PROOFS =
       Map.ofEntries(
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/deactivate 403 EmailNotVerified",
+              List.of(
+                  DEACTIVATION + "givenUnverifiedEmail_whenDeactivate_then403EmailNotVerified")),
           Map.entry(
               "post /v1/console/organizations/{organizationId}/invitations 403 EmailNotVerified",
               List.of(INVITATIONS_UNVERIFIED_EMAIL)),
@@ -1882,7 +1939,7 @@ class OpenApiContractTest {
     // Then: every declared alternative is proven, and no proof names an undeclared one
     assertThat(ALTERNATIVE_PROOFS.keySet()).containsExactlyInAnyOrderElementsOf(declared.keySet());
     ALTERNATIVE_PROOFS.values().forEach(tests -> assertThat(tests).isNotEmpty());
-    assertThat(declared).hasSize(20);
+    assertThat(declared).hasSize(21);
   }
 
   /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
@@ -2043,7 +2100,7 @@ class OpenApiContractTest {
           .isEqualTo(List.of("console"));
       assertThat(operation.pathTemplate()).startsWith("/v1/console/");
     }
-    assertThat(operations).hasSize(38);
+    assertThat(operations).hasSize(40);
     assertThat(at(spec, "components", "securitySchemes", "consoleBearer").get("scheme"))
         .isEqualTo("bearer");
     assertThat(at(spec, "info").get("description").toString())
@@ -2215,7 +2272,7 @@ class OpenApiContractTest {
             .contains("not a UUID");
       }
     }
-    assertThat(consoleIdRoutes).hasSize(34);
+    assertThat(consoleIdRoutes).hasSize(35);
   }
 
   @Test
@@ -2337,15 +2394,24 @@ class OpenApiContractTest {
 
     Set<String> machineComponents = machineResponseComponents();
 
-    // When / Then: each has a five-member example whose status every reference uses; a component
-    // the machine API references keeps type about:blank, a console-only one may be a typed URN
-    // (decision D-A13)
+    // When / Then: each has a five-member example, plus the extension members its schema requires
+    // (the organizationIds of AccountDeletionLastOwner, step A.7), whose status every reference
+    // uses; a component the machine API references keeps type about:blank, a console-only one may
+    // be a typed URN (decision D-A13)
     components.forEach((name, value) -> {
       Map<?, ?> problem = at(value, "content", "application/problem+json");
       Map<?, ?> example = at(problem, "example");
+      List<String> members =
+          new ArrayList<>(List.of("type", "title", "status", "detail", "timestamp"));
+      if (resolve(object(problem.get("schema"))).get("required") instanceof List<?> required) {
+        required.stream()
+            .map(Object::toString)
+            .filter(m -> !members.contains(m))
+            .forEach(members::add);
+      }
       assertThat(names(example))
           .as("%s example", name)
-          .containsExactlyInAnyOrder("type", "title", "status", "detail", "timestamp");
+          .containsExactlyInAnyOrderElementsOf(members);
       if (machineComponents.contains(name.toString())) {
         assertThat(example.get("type")).as("%s", name).isEqualTo("about:blank");
       } else {

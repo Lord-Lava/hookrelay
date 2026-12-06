@@ -63,7 +63,16 @@ class ProjectServiceTest {
             guard,
             audit,
             new ConsoleProperties(
-                false, null, null, null, null, null, new ConsoleProperties.Projects(LIMIT), null));
+                false,
+                null,
+                null,
+                null,
+                null,
+                null,
+                new ConsoleProperties.Projects(LIMIT),
+                null,
+                null,
+                null));
     ConsoleContext.set(
         new ConsoleCaller(USER, "subject", true)
             .withAccess(ORGANIZATION, null, Role.ADMIN, Permission.PROJECT_MANAGE));

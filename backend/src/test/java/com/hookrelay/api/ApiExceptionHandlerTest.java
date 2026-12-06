@@ -11,12 +11,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.hookrelay.auth.AuthenticationRequiredException;
 import com.hookrelay.auth.apikey.ApiKeyLimitReachedException;
 import com.hookrelay.auth.apikey.ApiKeyNotFoundException;
+import com.hookrelay.auth.user.AccountDeletionBlockedException;
+import com.hookrelay.auth.user.AccountDeletionNotConfirmedException;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.common.pagination.InvalidCursorException;
 import com.hookrelay.endpoint.application.SubscriptionCapacityException;
 import com.hookrelay.event.application.EventNotFoundException;
 import com.hookrelay.organization.application.AlreadyMemberException;
+import com.hookrelay.organization.application.ConfirmationMismatchException;
 import com.hookrelay.organization.application.InsufficientRoleException;
 import com.hookrelay.organization.application.InvitationAddressUnavailableException;
 import com.hookrelay.organization.application.InvitationEmailMismatchException;
@@ -38,6 +41,7 @@ import jakarta.validation.constraints.NotBlank;
 import java.net.URI;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -82,6 +86,10 @@ class ApiExceptionHandlerTest {
   private static final String INTERNAL_MESSAGE =
       "SELECT key_hash FROM api_keys WHERE key_prefix = 'hr_live_internal'";
   private static final String GENERIC_500_DETAIL = "An unexpected error occurred";
+  private static final UUID BLOCKING_FIRST =
+      UUID.fromString("10000000-0000-4000-8000-000000000001");
+  private static final UUID BLOCKING_SECOND =
+      UUID.fromString("20000000-0000-4000-8000-000000000002");
 
   private final ApiExceptionHandler handler = new ApiExceptionHandler();
   private MockMvc mockMvc;
@@ -355,7 +363,9 @@ class ApiExceptionHandlerTest {
     "api-key-not-found,      404, about:blank,                                     API key not found",
     "project-limit,          409, about:blank,                                     Project limit reached",
     "project-exists,         409, about:blank,                                     A project with this name and environment already exists",
-    "api-key-limit,          409, urn:hookrelay:problem:api-key-limit-reached,     API key limit reached"
+    "api-key-limit,          409, urn:hookrelay:problem:api-key-limit-reached,     API key limit reached",
+    "deletion-not-confirmed, 400, about:blank,                                     The X-Confirm-Delete header must be delete-my-account to delete the account.",
+    "confirmation-mismatch,  400, about:blank,                                     The confirmation does not match the organization name"
   })
   void givenConsoleException_whenHandled_thenTypedProblemWithFixedDetailAndNoStore(
       String kind, int status, String type, String detail) throws Exception {
@@ -370,6 +380,24 @@ class ApiExceptionHandlerTest {
         .andExpect(jsonPath("$.type").value(type))
         .andExpect(jsonPath("$.status").value(status))
         .andExpect(jsonPath("$.detail").value(detail));
+  }
+
+  @Test
+  void givenAccountDeletionBlocked_whenHandled_then409LastOwnerWithOrganizationIds()
+      throws Exception {
+    // When
+    ResultActions result = mockMvc.perform(get("/test/console/deletion-blocked"));
+
+    // Then: the last-owner problem with the blocking organizations, in the order given
+    result
+        .andExpect(status().isConflict())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.type").value("urn:hookrelay:problem:last-owner"))
+        .andExpect(jsonPath("$.detail").value(AccountDeletionBlockedException.DETAIL))
+        .andExpect(jsonPath("$.organizationIds[0]").value(BLOCKING_FIRST.toString()))
+        .andExpect(jsonPath("$.organizationIds[1]").value(BLOCKING_SECOND.toString()))
+        .andExpect(jsonPath("$.organizationIds.length()").value(2));
   }
 
   @Test
@@ -600,6 +628,10 @@ class ApiExceptionHandlerTest {
         case "project-limit" -> new ProjectLimitReachedException();
         case "project-exists" -> new ProjectAlreadyExistsException();
         case "api-key-limit" -> new ApiKeyLimitReachedException();
+        case "deletion-not-confirmed" -> new AccountDeletionNotConfirmedException();
+        case "confirmation-mismatch" -> new ConfirmationMismatchException();
+        case "deletion-blocked" ->
+            new AccountDeletionBlockedException(List.of(BLOCKING_FIRST, BLOCKING_SECOND));
         default -> new IllegalArgumentException(kind);
       };
     }

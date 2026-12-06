@@ -59,7 +59,9 @@ class ConnectionBudgetValidatorTest {
     "13, 4, 2, 4, 48, 14",
     "7, 4, 0, 0, 0, 8",
     "15, 4, 0, 16, 48, 16",
-    "19, 5, 8, 1000, 0, 25"
+    "19, 5, 8, 1000, 0, 25",
+    // application.yml's six scheduler threads (step A.7) with every component enabled
+    "19, 6, 2, 16, 48, 20"
   })
   void givenPoolBelowBackgroundDemand_whenValidate_thenThrowsNamingKeys(
       int pool, int scheduler, int fanout, int workers, int tomcat, int required) {
@@ -84,7 +86,12 @@ class ConnectionBudgetValidatorTest {
 
   @ParameterizedTest(name = "pool {0}: scheduler {1}, fan-out {2}, workers {3}, tomcat {4}")
   @CsvSource({
-    // application.yml defaults with every component enabled: 4 + 2 + 8 + 4 = 18 <= 24
+    // application.yml defaults with every component enabled: 6 + 2 + 8 + 4 = 20 <= 24 (the sixth
+    // scheduler thread is step A.7's offboarding loop)
+    "24, 6, 2, 16, 48",
+    // the same exactly at the budget (the test profile's Hikari maximum)
+    "20, 6, 2, 16, 40",
+    // four scheduler threads: 4 + 2 + 8 + 4 = 18 <= 24
     "24, 4, 2, 16, 48",
     // exactly at the budget
     "18, 4, 2, 16, 36",

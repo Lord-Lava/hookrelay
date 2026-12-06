@@ -440,7 +440,11 @@ class ConsolePropertiesTest {
             "invitations.max-pending-per-organization",
             "dashboard-base-url",
             "projects.max-per-organization",
-            "api-keys.max-active-per-project")) {
+            "api-keys.max-active-per-project",
+            "keycloak-admin.base-url",
+            "keycloak-admin.realm",
+            "keycloak-admin.client-id",
+            "offboarding.retry-interval")) {
       assertThat(packaged)
           .as("application.yml declares %s%s", PREFIX, key)
           .anySatisfy(source -> assertThat(source.containsProperty(PREFIX + key)).isTrue());
@@ -463,7 +467,9 @@ class ConsolePropertiesTest {
                       ConsoleProperties.Invitations.defaults(),
                       ConsoleProperties.DEFAULT_DASHBOARD_BASE_URL,
                       ConsoleProperties.Projects.defaults(),
-                      ConsoleProperties.ApiKeys.defaults()));
+                      ConsoleProperties.ApiKeys.defaults(),
+                      ConsoleProperties.KeycloakAdmin.defaults(),
+                      ConsoleProperties.Offboarding.defaults()));
         });
   }
 

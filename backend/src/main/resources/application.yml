@@ -11,11 +11,12 @@ spring:
       # events/s); R5.4b's adaptive outbox round and completion-triggered claims still hold at most
       # one connection per scheduler thread, so the budget is unchanged.
       #   component           threads                                   connections reserved
-      #   scheduler loops     spring.task.scheduling.pool.size (5)      5, one each
+      #   scheduler loops     spring.task.scheduling.pool.size (6)      6, one each
       #   fan-out listeners   hookrelay.fanout.concurrency (2)          2 (0 when fan-out is off)
       #   delivery workers    dispatcher.max-concurrent-claims (16)     min(workers, 8) (0 when off)
       #   HTTP requests       server.tomcat.threads.max (48)            web floor 4, then the rest
-      # maximum-pool-size >= 5 + 2 + 8 + 4 = 19 with every component on; 24 leaves 5 more for HTTP.
+      # maximum-pool-size >= 6 + 2 + 8 + 4 = 20 with every component on; 24 leaves 4 more for HTTP.
+      # Step A.7 of docs/AUTH_PLAN.md added the sixth scheduler thread (the offboarding loop).
       maximum-pool-size: ${DB_POOL_MAX_SIZE:24}
       minimum-idle: ${DB_POOL_MIN_IDLE:2}
       # Longest wait for a pooled connection, in milliseconds (Hikari minimum 250). When it expires
@@ -57,7 +58,7 @@ spring:
   task:
     scheduling:
       pool:
-        # One thread per scheduled loop, so a slow loop never delays another. The five loops:
+        # One thread per scheduled loop, so a slow loop never delays another. The six loops:
         #   1. outbox            OutboxPublisher.scheduledPublish
         #   2. dispatch          DeliveryDispatcher.dispatchRound (a claim, then a wait of at
         #                        most one polling interval for a finished attempt)
@@ -65,9 +66,11 @@ spring:
         #                        and the deleted-endpoint sweep run inside this loop)
         #   4. horizon expiry    DeliveryDispatcher.expireHorizon
         #   5. retention         RetentionJob.scheduledRun
+        #   6. offboarding       UserOffboardingJob.scheduledRun (step A.7 of docs/AUTH_PLAN.md)
         # Startup fails when the pool is below the loops this instance runs: 4 with the
-        # dispatcher enabled, plus 1 with hookrelay.retention.enabled=true.
-        size: 5
+        # dispatcher enabled, plus 1 with hookrelay.retention.enabled=true, plus 1 with
+        # hookrelay.console.enabled=true.
+        size: 6
       thread-name-prefix: hookrelay-sched-
       shutdown:
         # Let a loop finish its current statement at shutdown instead of interrupting it.
@@ -293,6 +296,22 @@ hookrelay:
     # requires https:// when the console is enabled (CFG-15); deploy/compose.prod.yml sets
     # https://<HOOKRELAY_DASHBOARD_HOST>.
     dashboard-base-url: ${HOOKRELAY_DASHBOARD_BASE_URL:http://localhost:3001}
+    keycloak-admin:
+      # The Keycloak Admin REST API of account deletion (step A.7, H.2; ADR-032): the service account
+      # hookrelay-backend-admin of the realm, which holds only manage-users and view-users. The base
+      # URL is Keycloak's internal origin, http://keycloak:8080 in deploy/compose.prod.yml (plain HTTP
+      # on the internal network, decision D-A18). The client secret is a file secret only:
+      # /run/secrets/hookrelay.console.keycloak-admin.client-secret through the prod profile's
+      # configuration tree; it is never set here or in an environment variable. Until both are set,
+      # account deletions stay DELETION_PENDING (202) and the provisioning tie-break uses the OIDC
+      # userinfo endpoint; production requires both when the console is enabled (CFG-16).
+      base-url: ${HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL:}
+      realm: hookrelay
+      client-id: hookrelay-backend-admin
+    offboarding:
+      # Pause between two runs of UserOffboardingJob, which retries the Keycloak deletion of accounts
+      # left DELETION_PENDING (1m to 1h; step A.7). The first run is one interval after start-up.
+      retry-interval: 5m
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}

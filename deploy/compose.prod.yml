@@ -135,6 +135,10 @@ services:
       # The dashboard origin that invitation accept links point to (step A.4 of docs/AUTH_PLAN.md);
       # rule CFG-15 requires https:// when the console is enabled.
       HOOKRELAY_DASHBOARD_BASE_URL: https://${HOOKRELAY_DASHBOARD_HOST:?set the public DNS name of the dashboard host}
+      # Keycloak's Admin REST API for account deletion (step A.7 of docs/AUTH_PLAN.md, ADR-032), on
+      # the internal edge network (plain HTTP, decision D-A18, beta only); rule CFG-16 requires it
+      # and the client secret below when the console is enabled.
+      HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL: http://keycloak:8080
       HOOKRELAY_ENVIRONMENT: ${HOOKRELAY_ENVIRONMENT:?set the deployment name, for example beta}
       HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID: ${HOOKRELAY_INSTANCE_ID:-beta-1}
       DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-24}
@@ -143,6 +147,8 @@ services:
       - hookrelay.signing.decryption-keys
       - spring.datasource.password
       - spring.rabbitmq.password
+      # The secret of the Keycloak client hookrelay-backend-admin (manage-users, view-users only).
+      - hookrelay.console.keycloak-admin.client-secret
     deploy:
       resources:
         limits:
@@ -443,9 +449,9 @@ secrets:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak.conf
   keycloak-db-password:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak-db-password
-  # The two client secrets of realm hookrelay. No service mounts them in step A.1:
-  # deploy/keycloak/bin/configure-realm.sh reads them on the host and sets them in Keycloak; the
-  # frontend (FRONTEND_PLAN F.3) and the backend (A.7) mount them when they use them.
+  # The two client secrets of realm hookrelay. deploy/keycloak/bin/configure-realm.sh reads them on
+  # the host and sets them in Keycloak; the backend mounts the admin client's since step A.7, the
+  # frontend (FRONTEND_PLAN F.3) will mount the dashboard client's.
   keycloak-dashboard-client-secret:
     file: ${HOOKRELAY_SECRETS_DIR:?set the root-owned 0700 secrets directory}/keycloak-dashboard-client-secret
   hookrelay.console.keycloak-admin.client-secret:

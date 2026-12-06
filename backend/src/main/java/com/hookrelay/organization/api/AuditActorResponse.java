@@ -9,7 +9,8 @@ import java.util.UUID;
  *
  * @param type {@code USER}, {@code OPERATOR} or {@code SYSTEM}
  * @param userId the acting user, or null
- * @param email the acting user's stored email, or null (an operator, the system, or a deleted user)
+ * @param email the acting user's stored email, or null (an operator, the system, or a user whose
+ *     account deletion is pending or done, step A.7)
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record AuditActorResponse(String type, UUID userId, String email) {}

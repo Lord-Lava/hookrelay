@@ -11,6 +11,7 @@ import java.sql.Types;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -27,7 +28,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * expired, which every statement decides with the database clock ({@code now()}, the transaction's
  * start). Revoked and accepted rows are never returned to a client. Invitation rows are locked
  * {@code FOR UPDATE} (nothing references them); the user row of acceptance {@code FOR NO KEY
- * UPDATE} (Section 5.6 "Row-lock mode"). The locking methods require the caller's transaction.
+ * UPDATE} (Section 5.6 "Row-lock mode"). The locking methods require the caller's transaction. A
+ * creator's email is returned only while the creator is {@code ACTIVE}: never a deleting or deleted
+ * user's (step A.7).
  */
 public class InvitationRepository {
 
@@ -100,7 +103,8 @@ public class InvitationRepository {
               created_by_user_id
       )
       SELECT i.id, i.organization_id, i.email_normalized, i.role, i.created_at, i.expires_at,
-             i.created_by_user_id, u.email AS created_by_email, i.expires_at <= now() AS expired
+             i.created_by_user_id, CASE WHEN u.status = 'ACTIVE' THEN u.email END AS created_by_email,
+             i.expires_at <= now() AS expired
       FROM inserted i
       LEFT JOIN users u ON u.id = i.created_by_user_id
       """;
@@ -109,7 +113,8 @@ public class InvitationRepository {
   private static final String PAGE_COLUMNS =
       """
       SELECT i.id, i.organization_id, i.email_normalized, i.role, i.created_at, i.expires_at,
-             i.created_by_user_id, u.email AS created_by_email, i.expires_at <= now() AS expired
+             i.created_by_user_id, CASE WHEN u.status = 'ACTIVE' THEN u.email END AS created_by_email,
+             i.expires_at <= now() AS expired
       FROM organization_invitations i
       LEFT JOIN users u ON u.id = i.created_by_user_id
       WHERE i.organization_id = ? AND i.accepted_at IS NULL AND i.revoked_at IS NULL
@@ -145,6 +150,36 @@ public class InvitationRepository {
   /** H.3 step 1: the accepting user's row, locked first, with its status and verified address. */
   private static final String LOCK_USER =
       "SELECT status, email_normalized, email_verified FROM users WHERE id = ? FOR NO KEY UPDATE";
+
+  /**
+   * Account deletion (step A.7, H.1): the organizations holding an open invitation (pending or
+   * expired) to a confirmed verified address (idx_invitations_open_address).
+   */
+  private static final String ORGANIZATIONS_INVITING_ADDRESS =
+      """
+      SELECT DISTINCT organization_id
+      FROM organization_invitations
+      WHERE email_normalized = ? AND accepted_at IS NULL AND revoked_at IS NULL
+      """;
+
+  /**
+   * Account deletion: every open invitation to the address in the organizations the caller locked;
+   * the stored address stays (NOT NULL and its CHECK), closed rows age out with rule R9.
+   */
+  private static final String REVOKE_OPEN_FOR_ADDRESS =
+      """
+      UPDATE organization_invitations SET revoked_at = now(), revoked_by_user_id = ?
+      WHERE email_normalized = ? AND organization_id = ANY(?) AND accepted_at IS NULL
+        AND revoked_at IS NULL
+      RETURNING id, organization_id, role
+      """;
+
+  /** Deactivation (step A.7, H.3): every open invitation of the organization. */
+  private static final String REVOKE_ALL_OPEN =
+      """
+      UPDATE organization_invitations SET revoked_at = now(), revoked_by_user_id = ?
+      WHERE organization_id = ? AND accepted_at IS NULL AND revoked_at IS NULL
+      """;
 
   private final JdbcTemplate jdbc;
 
@@ -281,6 +316,47 @@ public class InvitationRepository {
     }
   }
 
+  /** The organizations holding an open invitation to {@code email}, without a lock (step A.7). */
+  public List<UUID> organizationsInviting(String email) {
+    return jdbc.queryForList(ORGANIZATIONS_INVITING_ADDRESS, UUID.class, email);
+  }
+
+  /**
+   * Revokes every open invitation to {@code email} in {@code organizationIds}, whose rows the
+   * caller holds locked, recording {@code revokedBy} (step A.7).
+   *
+   * @return the revoked invitations
+   */
+  public List<RevokedInvitation> revokeOpenFor(
+      String email, Collection<UUID> organizationIds, UUID revokedBy) {
+    if (organizationIds.isEmpty()) {
+      return List.of();
+    }
+    return jdbc.query(
+        REVOKE_OPEN_FOR_ADDRESS,
+        statement -> {
+          statement.setObject(1, revokedBy);
+          statement.setString(2, email);
+          statement.setArray(
+              3, statement.getConnection().createArrayOf("uuid", organizationIds.toArray()));
+        },
+        (rs, row) ->
+            new RevokedInvitation(
+                rs.getObject("id", UUID.class),
+                rs.getObject("organization_id", UUID.class),
+                Role.fromDatabase(rs.getString("role"))));
+  }
+
+  /**
+   * Revokes every open invitation of the organization, whose row the caller holds locked (step A.7,
+   * H.3).
+   *
+   * @return how many were revoked
+   */
+  public int revokeAllOpen(UUID organizationId, UUID revokedBy) {
+    return jdbc.update(REVOKE_ALL_OPEN, revokedBy, organizationId);
+  }
+
   /** Locks the user's row {@code FOR NO KEY UPDATE} and returns its status and address. */
   public Optional<LockedUser> lockUser(UUID userId) {
     return jdbc
@@ -313,6 +389,15 @@ public class InvitationRepository {
         rs.getObject("created_by_user_id", UUID.class),
         rs.getString("created_by_email"));
   }
+
+  /**
+   * An invitation revoked by an account deletion (step A.7).
+   *
+   * @param id the invitation
+   * @param organizationId its organization
+   * @param role the role it offered
+   */
+  public record RevokedInvitation(UUID id, UUID organizationId, Role role) {}
 
   /**
    * An open invitation under its row lock.

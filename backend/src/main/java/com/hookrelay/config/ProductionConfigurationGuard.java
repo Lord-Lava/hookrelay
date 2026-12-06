@@ -62,6 +62,7 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
   private static final String CONSOLE_ENABLED = "hookrelay.console.enabled";
   private static final String OIDC = "hookrelay.console.oidc.";
   private static final String DASHBOARD_BASE_URL = "hookrelay.console.dashboard-base-url";
+  private static final String KEYCLOAK_ADMIN = "hookrelay.console.keycloak-admin.";
 
   private final Log log;
 
@@ -104,6 +105,7 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     checkStructuredLogs(settings, violations);
     checkConsoleOidc(settings, violations);
     checkDashboardBaseUrl(settings, violations);
+    checkKeycloakAdmin(settings, violations);
     if (!violations.isEmpty()) {
       throw new IllegalStateException(FAILURE_PREFIX + String.join("; ", violations));
     }
@@ -322,6 +324,36 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
         .orElse(false)) {
       violations.add(
           "CFG-15 " + DASHBOARD_BASE_URL + " must be an https:// URI when the console is enabled");
+    }
+  }
+
+  /**
+   * Rule CFG-AUTH-KEYCLOAK-ADMIN (step A.7 of {@code docs/AUTH_PLAN.md}, Section 8), assigned
+   * CFG-16: with the console enabled, account deletion reaches the Keycloak Admin REST API, so its
+   * client secret (a file secret, {@code
+   * /run/secrets/hookrelay.console.keycloak-admin.client-secret}) is set and its base URL is {@code
+   * https://}, or {@code http://} to a host name without a dot (the internal {@code keycloak}
+   * service, decision D-A18). Without them a deletion would stay {@code DELETION_PENDING} for ever.
+   */
+  private static void checkKeycloakAdmin(Settings settings, List<String> violations) {
+    if (!settings.isTrue(CONSOLE_ENABLED)) {
+      return;
+    }
+    String secret = KEYCLOAK_ADMIN + "client-secret";
+    if (settings.text(secret).isEmpty()) {
+      violations.add("CFG-16 " + secret + " must be set when the console is enabled");
+    }
+    String baseUrl = KEYCLOAK_ADMIN + "base-url";
+    if (!settings
+        .text(baseUrl)
+        .flatMap(ProductionConfigurationGuard::uri)
+        .map(ProductionConfigurationGuard::isAllowedJwksUri)
+        .orElse(false)) {
+      violations.add(
+          "CFG-16 "
+              + baseUrl
+              + " must be set, https:// or http:// to a host name without a dot, when the console"
+              + " is enabled");
     }
   }
 

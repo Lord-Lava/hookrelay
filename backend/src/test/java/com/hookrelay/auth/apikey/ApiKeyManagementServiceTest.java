@@ -80,7 +80,16 @@ class ApiKeyManagementServiceTest {
             guard,
             audit,
             new ConsoleProperties(
-                false, null, null, null, null, null, null, new ConsoleProperties.ApiKeys(LIMIT)));
+                false,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                new ConsoleProperties.ApiKeys(LIMIT),
+                null,
+                null));
     ConsoleContext.set(
         new ConsoleCaller(USER, "subject", true)
             .withAccess(ORGANIZATION, PROJECT, Role.DEVELOPER, Permission.API_KEY_MANAGE));

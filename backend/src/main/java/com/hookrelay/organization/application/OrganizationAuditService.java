@@ -36,9 +36,11 @@ import tools.jackson.databind.ObjectMapper;
  * role or a fixed reason), except three keys with a form of their own: {@value
  * AuditAction#KEY_PREFIX}, an API key's public prefix ({@link ApiKeyFormat#PREFIX}, step A.5),
  * {@value AuditAction#EVENT_TYPE}, a validated event type ({@link EventTypes}, step A.6), and
- * {@value AuditAction#CYCLE_NUMBER}, a positive decimal integer (step A.6); so no free text from a
- * request, name, email, secret, token, raw key or payload is ever stored. The object is at most
- * {@value #MAX_DETAILS_BYTES} bytes, as the table's CHECK requires.
+ * {@value AuditAction#CYCLE_NUMBER}, a positive decimal integer (step A.6), and the counts {@value
+ * AuditAction#REVOKED_API_KEYS} and {@value AuditAction#REVOKED_INVITATIONS}, non-negative decimal
+ * integers (step A.7); so no free text from a request, name, email, secret, token, raw key or
+ * payload is ever stored. The object is at most {@value #MAX_DETAILS_BYTES} bytes, as the table's
+ * CHECK requires.
  *
  * <p>The log is read newest first in keyset pages ({@link #page}, H.6) whose cursor is bound to the
  * organization and the project filter.
@@ -68,6 +70,9 @@ public class OrganizationAuditService {
   private static final ValueForm DETAIL_VALUE =
       new ValueForm(Pattern.compile("[a-z0-9]+(?:[-_][a-z0-9]+)*"), 64);
 
+  /** A count: a non-negative decimal integer without leading zeros (step A.7). */
+  private static final ValueForm COUNT = new ValueForm(Pattern.compile("0|[1-9][0-9]{0,9}"), 10);
+
   /** Details keys whose values have their own form instead of {@link #DETAIL_VALUE}. */
   private static final Map<String, ValueForm> VALUE_FORMS =
       Map.of(
@@ -76,7 +81,11 @@ public class OrganizationAuditService {
           AuditAction.EVENT_TYPE,
           new ValueForm(Pattern.compile(EventTypes.PATTERN), EventTypes.MAX_LENGTH),
           AuditAction.CYCLE_NUMBER,
-          new ValueForm(Pattern.compile("[1-9][0-9]{0,9}"), 10));
+          new ValueForm(Pattern.compile("[1-9][0-9]{0,9}"), 10),
+          AuditAction.REVOKED_API_KEYS,
+          COUNT,
+          AuditAction.REVOKED_INVITATIONS,
+          COUNT);
 
   private final OrganizationAuditRepository repository;
   private final ObjectMapper mapper;

@@ -175,7 +175,7 @@ IPV4_ANY = '0.0.0.0'
 EDGE_PORTS = frozenset({'80', '443'})
 KEYRING_SECRET = 'hookrelay.signing.decryption-keys'
 BACKEND_SECRETS = ('hookrelay.signing.encryption-key', KEYRING_SECRET, 'spring.datasource.password',
-                   'spring.rabbitmq.password')
+                   'spring.rabbitmq.password', 'hookrelay.console.keycloak-admin.client-secret')
 RENDER_SECRETS = DEPLOY / 'bin' / 'render-secrets.sh'
 RENDER_REALM = DEPLOY / 'keycloak' / 'bin' / 'render-realm.py'
 CONFIGURE_REALM = DEPLOY / 'keycloak' / 'bin' / 'configure-realm.sh'
@@ -204,6 +204,8 @@ OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY
 CONSOLE_PATH_REGEXP = '^/v1(;[^/]*)?/console(;[^/]*)?(/|$)'
 CONSOLE_ISSUER = re.compile(r'^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?/realms/hookrelay$')
 CONSOLE_JWKS_URI = 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs'
+# Keycloak's internal origin for the Admin REST API (step A.7, rule CFG-16; decision D-A18).
+KEYCLOAK_ADMIN_BASE_URL = 'http://keycloak:8080'
 # The dashboard origin of the invitation accept links (step A.4 of docs/AUTH_PLAN.md, rule CFG-15):
 # https:// and a host name only. docs/FRONTEND_PLAN.md F.3 adds the comparison with the frontend.
 CONSOLE_DASHBOARD_BASE_URL = re.compile(r'^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$')
@@ -215,7 +217,10 @@ MIN_STOP_GRACE_SECONDS = 30
 # Secret -> (the only service that mounts it, its target): Keycloak's password reaches PostgreSQL as
 # a file of its own and Keycloak only inside keycloak.conf (step A.1, G.4).
 SECRET_CONSUMERS = {'keycloak.conf': ('keycloak', '/run/secrets/keycloak.conf'),
-                    'keycloak-db-password': ('postgres', '/run/secrets/keycloak-db-password')}
+                    'keycloak-db-password': ('postgres', '/run/secrets/keycloak-db-password'),
+                    # Step A.7: only the backend holds the Keycloak admin client's secret.
+                    'hookrelay.console.keycloak-admin.client-secret':
+                        ('backend', '/run/secrets/hookrelay.console.keycloak-admin.client-secret')}
 KEYCLOAK_COMMAND = ['--config-file=/run/secrets/keycloak.conf', 'start', '--optimized', '--import-realm']
 KEYCLOAK_TMPFS = ('/tmp', '/opt/keycloak/data/tmp', '/opt/keycloak/data/transaction-logs')
 KEYCLOAK_ENVIRONMENT = {'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak', 'KC_DB_USERNAME': 'keycloak',
@@ -415,6 +420,9 @@ def check_backend(config):
     if not CONSOLE_DASHBOARD_BASE_URL.match(environment.get('HOOKRELAY_DASHBOARD_BASE_URL') or ''):
         problem(f'backend HOOKRELAY_DASHBOARD_BASE_URL is {environment.get("HOOKRELAY_DASHBOARD_BASE_URL")!r}, '
                 'expected https://<dashboard host>')
+    if environment.get('HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL') != KEYCLOAK_ADMIN_BASE_URL:
+        problem(f'backend HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL is '
+                f'{environment.get("HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL")!r}, expected {KEYCLOAK_ADMIN_BASE_URL}')
     for variable in ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', 'JAVA_OPTS'):
         if 'trustStore' in (environment.get(variable) or ''):
             problem(f'backend {variable} overrides the JDK trust store')

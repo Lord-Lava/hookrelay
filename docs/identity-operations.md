@@ -1,10 +1,13 @@
 # Identity operations: organizations, owners and the organization audit log
 
-Operator procedures for the console's authorization data (steps A.3 and A.4 of
-[AUTH_PLAN.md](AUTH_PLAN.md), [ADR-030](architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model)
-and [ADR-031](architecture.md#adr-031-human-actors-and-the-organization-audit-log)): assigning an
-owner to an organization that has none, reactivating a deactivated organization, reading the
-organization audit log, and revoking every open invitation of an organization in an incident. Keycloak procedures (users, email verification, client secrets) are in
+Operator procedures for the console's authorization data (steps A.3, A.4 and A.7 of
+[AUTH_PLAN.md](AUTH_PLAN.md), [ADR-030](architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model),
+[ADR-031](architecture.md#adr-031-human-actors-and-the-organization-audit-log) and
+[ADR-032](architecture.md#adr-032-account-deletion-and-organization-deactivation)): assigning an
+owner to an organization that has none, reactivating a deactivated organization, deleting the
+account of a data subject who cannot sign in, reading the organization audit log, and revoking
+every open invitation of an organization in an incident. Keycloak procedures (users, email
+verification, client secrets, deletions that stay pending) are in
 [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md).
 
 Customers manage members themselves through the console API; these procedures are for the cases
@@ -153,6 +156,146 @@ COMMIT;
 `AuditAction` has no reactivation action, so this procedure writes no audit row; the change record
 is the record. Verify with the owner's `GET /v1/console/me`, which lists the organization again.
 Rollback: the owner deactivates it again through the console (step A.7).
+
+The refusal of an organization without an ACTIVE owner is the proposed default of question Q-A16
+(the alternative, assigning the owner and clearing `deactivated_at` in one transaction, is not
+implemented). `OrganizationDeactivationHttpIntegrationTest` runs this section's and the previous
+section's SQL as written: refused while the organization has no owner, accepted after the owner
+assignment, and the deactivation's revoked keys stay revoked.
+
+## Deleting the account of a data subject who cannot sign in
+
+Users delete their own account through the console (`DELETE /v1/console/me`, step A.7). When a
+person asks for the deletion of their account but cannot sign in any more (a lost password with
+SMTP deferred, a lost second factor), the operator performs the first phase of that deletion by
+SQL, and `UserOffboardingJob` completes it within one retry interval (5 minutes): it deletes the
+Keycloak user and anonymises the row (`DELETED`, email and name cleared). The row itself stays, so
+the audit log keeps its references. Faster or wider erasure (events, organizations) is question
+Q-A08 and not a procedure yet.
+
+1. Confirm the requester's identity and their control of the address out of band (the support
+   ticket), as for the owner assignment. Never act on a request alone.
+2. Find the user. Expect one row with status `ACTIVE`; a `DELETION_PENDING` row is a deletion
+   already in progress ([Stuck offboarding](runbooks/keycloak-operations.md#stuck-offboarding)), a
+   `DELETED` row is done.
+
+   ```text
+   \set email 'leaver@example.com'
+   ```
+
+   ```sql
+   SELECT id, subject, status, email_normalized, email_verified, deletion_requested_at
+   FROM users
+   WHERE email_normalized = lower(:'email');
+   ```
+
+3. Read the user's live address in Keycloak (the `subject` is the Keycloak user ID), with a
+   temporary administrator as in [keycloak-operations.md](runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-while-smtp-is-deferred-proposed):
+   `kcadm.sh get users/<subject> -r hookrelay --fields id,email,emailVerified`. Set the values;
+   `keycloak_email_verified` is `true` only when Keycloak lists `emailVerified` as `true`. When
+   Keycloak has no such user, set `keycloak_email` to `''` and `keycloak_email_verified` to `false`.
+
+   ```text
+   \set user_id '5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f'
+   \set keycloak_email 'leaver@example.com'
+   \set keycloak_email_verified false
+   \unset address
+   \unset confirmed
+   ```
+
+4. In one transaction, in the lock order of ADR-030 and of the console's own deletion: the user row,
+   the address lock of invitation creation (only for a confirmed address), the organizations in
+   ascending ID order, then the memberships and invitations. The address counts as confirmed only
+   when HookRelay holds it verified and Keycloak shows the same address verified; only a confirmed
+   address reaches other organizations' invitations, so a stale or unverified address never revokes
+   an invitation another person may hold.
+
+   ```sql
+   BEGIN;
+   -- (a) The ACTIVE user, locked first. No row: \gset fails and leaves the variables unset, so
+   --     the later statements fail too: ROLLBACK.
+   SELECT id AS user_id, coalesce(email_normalized, '') AS address,
+          (email_verified AND email_normalized IS NOT NULL
+           AND email_normalized = lower(:'keycloak_email')
+           AND CAST(:'keycloak_email_verified' AS boolean)) AS confirmed
+   FROM users
+   WHERE id = CAST(:'user_id' AS uuid) AND status = 'ACTIVE'
+   FOR NO KEY UPDATE \gset
+   -- (b) The key of the address lock invitation creation takes (the first eight bytes of the
+   --     SHA-256 of the address, InvitationAddressLock), then the lock for a confirmed address.
+   SELECT ('x' || left(encode(sha256(convert_to(:'address', 'UTF8')), 'hex'), 16))::bit(64)::bigint
+          AS address_lock \gset
+   SELECT pg_advisory_xact_lock(CAST(:'address_lock' AS bigint))
+   WHERE CAST(:'confirmed' AS boolean);
+   -- (c) The organizations of the user's memberships and, for a confirmed address, those with an
+   --     open invitation to it, locked in ascending ID order.
+   SELECT o.id, o.deactivated_at
+   FROM organizations o
+   WHERE o.id IN (SELECT m.organization_id FROM organization_memberships m
+                  WHERE m.user_id = CAST(:'user_id' AS uuid))
+      OR (CAST(:'confirmed' AS boolean)
+          AND o.id IN (SELECT i.organization_id FROM organization_invitations i
+                       WHERE i.email_normalized = :'address'
+                         AND i.accepted_at IS NULL AND i.revoked_at IS NULL))
+   ORDER BY o.id
+   FOR NO KEY UPDATE;
+   -- (d) Active organizations of which the user is the only owner. Expect no row. A row: ROLLBACK;
+   --     the organization needs another owner first (the members promote one, or the previous
+   --     sections' procedures). The last-owner trigger would refuse the COMMIT as well.
+   SELECT m.organization_id
+   FROM organization_memberships m
+   JOIN organizations o ON o.id = m.organization_id AND o.deactivated_at IS NULL
+   WHERE m.user_id = CAST(:'user_id' AS uuid) AND m.role = 'owner'
+     AND NOT EXISTS (SELECT 1 FROM organization_memberships other
+                     WHERE other.organization_id = m.organization_id AND other.role = 'owner'
+                       AND other.user_id <> m.user_id);
+   -- (e) Every membership removed, one USER_DELETED audit row each. Expect INSERT 0 n, n the
+   --     user's memberships.
+   WITH removed AS (
+       DELETE FROM organization_memberships
+       WHERE user_id = CAST(:'user_id' AS uuid)
+       RETURNING organization_id, user_id, role
+   )
+   INSERT INTO organization_audit_events
+       (id, organization_id, actor_type, action, target_type, target_id, details)
+   SELECT gen_random_uuid(), organization_id, 'OPERATOR', 'USER_DELETED', 'USER', user_id,
+          jsonb_build_object('role', role)
+   FROM removed;
+   -- (f) For a confirmed address only: every open invitation to it (pending or expired) revoked,
+   --     one INVITATION_REVOKED audit row each with the reason account-deleted. INSERT 0 0 for an
+   --     unconfirmed address.
+   WITH revoked AS (
+       UPDATE organization_invitations i
+       SET revoked_at = now(), revoked_by_user_id = CAST(:'user_id' AS uuid)
+       WHERE CAST(:'confirmed' AS boolean) AND i.email_normalized = :'address'
+         AND i.accepted_at IS NULL AND i.revoked_at IS NULL
+       RETURNING i.id, i.organization_id, i.role
+   )
+   INSERT INTO organization_audit_events
+       (id, organization_id, actor_type, action, target_type, target_id, details)
+   SELECT gen_random_uuid(), organization_id, 'SYSTEM', 'INVITATION_REVOKED', 'INVITATION', id,
+          jsonb_build_object('role', role, 'reason', 'account-deleted')
+   FROM revoked;
+   -- (g) The user DELETION_PENDING; an unconfirmed address is no longer treated as verified.
+   --     Expect UPDATE 1.
+   UPDATE users
+   SET status = 'DELETION_PENDING', deletion_requested_at = now(),
+       deletion_email_confirmed = CAST(:'confirmed' AS boolean),
+       email_verified = email_verified AND CAST(:'confirmed' AS boolean)
+   WHERE id = CAST(:'user_id' AS uuid) AND status = 'ACTIVE';
+   COMMIT;
+   ```
+
+5. Verify: the user's tokens are refused from the next request (401); within two retry intervals
+   the row is `DELETED` with no email (step 2's query), and the backend logs `Account deletion
+   finalized`. For an unconfirmed address, the job asks Keycloak first and revokes the invitations
+   only if Keycloak then shows the address verified. A row still `DELETION_PENDING` after that is
+   the [Stuck offboarding](runbooks/keycloak-operations.md#stuck-offboarding) procedure.
+
+`AccountDeletionHttpIntegrationTest` runs steps 2 and 4 as written and lets the job finish, for a
+confirmed and for an unconfirmed address. Rollback: none after the `COMMIT`; the memberships and
+invitations are gone and the user is offboarded, as with the console's own deletion. Before the
+`COMMIT`, `ROLLBACK` leaves everything unchanged.
 
 ## Reading the organization audit log
 

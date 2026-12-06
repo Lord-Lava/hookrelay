@@ -36,10 +36,14 @@ public class OrganizationAuditRepository {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?)
       """;
 
-  /** Newest first by (created_at, id) (idx_org_audit_org_created); the actor's stored email. */
+  /**
+   * Newest first by (created_at, id) (idx_org_audit_org_created); the actor's stored email while
+   * the actor is active, never a deleting or deleted user's (step A.7).
+   */
   private static final String SELECT =
       """
-      SELECT a.id, a.project_id, a.actor_type, a.actor_user_id, u.email AS actor_email, a.action,
+      SELECT a.id, a.project_id, a.actor_type, a.actor_user_id,
+             CASE WHEN u.status = 'ACTIVE' THEN u.email END AS actor_email, a.action,
              a.target_type, a.target_id, a.details::text AS details, a.request_id, a.created_at
       FROM organization_audit_events a
       LEFT JOIN users u ON u.id = a.actor_user_id

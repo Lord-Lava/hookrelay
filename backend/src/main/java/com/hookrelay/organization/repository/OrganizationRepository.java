@@ -7,6 +7,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -74,6 +75,21 @@ public class OrganizationRepository {
       LIMIT ?
       """;
 
+  /**
+   * Account deletion (step A.7, H.1): the organizations a deletion touches, active or deactivated,
+   * locked in ascending ID order (the order of the last-owner trigger, V28).
+   */
+  private static final String LOCK_ALL_IN_ORDER =
+      "SELECT id FROM organizations WHERE id = ANY(?) ORDER BY id FOR NO KEY UPDATE";
+
+  /** Deactivation (step A.7, H.3): only an active organization changes. */
+  private static final String DEACTIVATE =
+      """
+      UPDATE organizations SET deactivated_at = now(), deactivated_by_user_id = ?, updated_at = now()
+      WHERE id = ? AND deactivated_at IS NULL
+      RETURNING deactivated_at
+      """;
+
   private final JdbcTemplate jdbc;
 
   public OrganizationRepository(JdbcTemplate jdbc) {
@@ -102,6 +118,38 @@ public class OrganizationRepository {
   /** Locks the active organization of a project {@code FOR NO KEY UPDATE} and returns its ID. */
   public Optional<UUID> lockActiveOfProject(UUID projectId) {
     return jdbc.queryForList(LOCK_ACTIVE_OF_PROJECT, UUID.class, projectId).stream().findFirst();
+  }
+
+  /**
+   * Locks the organizations {@code FOR NO KEY UPDATE} in ascending ID order, active or deactivated
+   * (step A.7). The caller's transaction holds the deleting user's row already.
+   *
+   * @return the IDs locked (an unknown ID is skipped)
+   */
+  public List<UUID> lockAllInOrder(Collection<UUID> organizationIds) {
+    if (organizationIds.isEmpty()) {
+      return List.of();
+    }
+    return jdbc.query(
+        LOCK_ALL_IN_ORDER,
+        statement ->
+            statement.setArray(
+                1, statement.getConnection().createArrayOf("uuid", organizationIds.toArray())),
+        (rs, row) -> rs.getObject("id", UUID.class));
+  }
+
+  /**
+   * Deactivates the active organization, recording {@code deactivatedBy} (step A.7, H.3); the
+   * caller holds its row lock.
+   *
+   * @return when it was deactivated (database clock), or empty when it was not active
+   */
+  public Optional<Instant> deactivate(UUID organizationId, UUID deactivatedBy) {
+    return jdbc
+        .query(
+            DEACTIVATE, (rs, row) -> instant(rs, "deactivated_at"), deactivatedBy, organizationId)
+        .stream()
+        .findFirst();
   }
 
   /** The organization, unless it is unknown or deactivated. */

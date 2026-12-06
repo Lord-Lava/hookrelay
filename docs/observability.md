@@ -111,6 +111,8 @@ interceptor refuses was counted `authenticated` first, so it counts under both.
 |---|---|---|---|---|---|
 | `hookrelay.console.requests` | `hookrelay_console_requests_total` | counter | `outcome` = `authenticated`, `unauthenticated`, `email_unverified`, `forbidden`, `not_found` | `ConsoleAuthenticationEntryPoint` (401: missing, rejected or unusable bearer token), `ConsoleUserInterceptor` (401 for a deactivated or deleted user; 403 for an unverified email on a verified-only route; otherwise `authenticated`), `ConsolePermissionInterceptor` (step A.3: `not_found` when the path's organization or project matches no membership of the user, `forbidden` when the member's role lacks the route's permission; the role checks repeated inside a mutation's transaction are not counted) | token forgery or replay attempts, a misconfigured BFF, sign-up without email verification, ID guessing across tenants (`not_found`), role-escalation attempts (`forbidden`) |
 | `hookrelay.console.jwks_fetch_failures` | `hookrelay_console_jwks_fetch_failures_total` | counter | none | `ConsoleJwtDecoderFactory`'s JWKS retriever: a failed request for the realm's signing keys (connection, timeout, non-2xx status, more than 64 KiB) | Keycloak unreachable from the backend; the last good key set serves for at most `hookrelay.console.oidc.jwks-outage-tolerance` |
+| `hookrelay.console.keycloak_admin_requests` | `hookrelay_console_keycloak_admin_requests_total` | counter | `outcome` = `success`, `not_found`, `failure` | `KeycloakAdminClient` (step A.7, ADR-032): one per Keycloak Admin REST API request of account deletion or of the live claim lookup, after its one token refresh; `not_found` is Keycloak's `404` (no such user, which a deletion counts as deleted); `failure` is a connection failure, a timeout, another status, an unusable answer or an unconfigured client | Keycloak admin API unreachable or misconfigured (credentials, roles): deletions stay `DELETION_PENDING` while `failure` grows |
+| `hookrelay.console.offboarding_stuck` | `hookrelay_console_offboarding_stuck_total` | counter | none | `UserOffboardingJob` (step A.7): a deletion pending seven days or more after its request whose retry failed again, at most once per day per user, with an ERROR line naming the user ID | stuck offboarding ([runbooks/keycloak-operations.md](runbooks/keycloak-operations.md), "Stuck offboarding") |
 
 ### Outbox
 
@@ -141,7 +143,10 @@ interceptor refuses was counted `authenticated` first, so it counts under both.
 
 The retention job (`RetentionJob.scheduledRun`, the fifth loop) is not part of these meters: its
 own `hookrelay.retention.run` timer already measures each run, and a stalled retention job shows
-as a run count that stops increasing.
+as a run count that stops increasing. Neither is the offboarding job of a console-enabled
+instance (`UserOffboardingJob.scheduledRun`, the sixth loop, step A.7): it runs every five minutes
+and usually finds nothing; its INFO summary per non-empty run, `hookrelay.console.keycloak_admin_requests`
+and `hookrelay.console.offboarding_stuck` show its progress.
 
 ### Dispatch and delivery
 
@@ -330,7 +335,7 @@ so a log pipeline can filter on them without parsing.
 | `deliveryId`, `endpointId` | worker | `DeliveryDispatcher` (each task submitted to the worker pool) | UUID |
 | `attempt`, `cycle` | worker, once the attempt started | `DeliveryWorker` | integers: lifetime attempt number, cycle number |
 | `outboxId` | publisher (each failed row), fan-out | `OutboxPublisher`, `FanoutConsumer` | UUID |
-| `loop` | scheduler and sampler threads | each loop body | `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry`, `retention`, `metrics_sampler` |
+| `loop` | scheduler and sampler threads | each loop body | `outbox`, `dispatch`, `lease_recovery`, `horizon_expiry`, `retention`, `offboarding`, `metrics_sampler` |
 
 The keys are set through `com.hookrelay.common.logging.LogContext`, which restores exactly the
 keys it set when it closes. Pooled threads clear the whole MDC when a task ends: each delivery

@@ -34,6 +34,9 @@ public final class ContractRequests {
               "patch /v1/console/organizations/{organizationId}",
               "{\"name\":\"Contract organization\"}"),
           Map.entry(
+              "post /v1/console/organizations/{organizationId}/deactivate",
+              "{\"confirmName\":\"Contract organization\"}"),
+          Map.entry(
               "patch /v1/console/organizations/{organizationId}/members/{userId}",
               "{\"role\":\"viewer\"}"),
           Map.entry(

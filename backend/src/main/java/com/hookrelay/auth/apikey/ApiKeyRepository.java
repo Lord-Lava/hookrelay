@@ -39,8 +39,10 @@ public class ApiKeyRepository {
   private static final String SELECT =
       """
       SELECT k.id, k.name, k.key_prefix, k.created_at, k.last_used_at, k.revoked_at,
-             k.created_by_user_id, cu.email AS created_by_email,
-             k.revoked_by_user_id, ru.email AS revoked_by_email
+             k.created_by_user_id,
+             CASE WHEN cu.status = 'ACTIVE' THEN cu.email END AS created_by_email,
+             k.revoked_by_user_id,
+             CASE WHEN ru.status = 'ACTIVE' THEN ru.email END AS revoked_by_email
       FROM api_keys k
       LEFT JOIN users cu ON cu.id = k.created_by_user_id
       LEFT JOIN users ru ON ru.id = k.revoked_by_user_id
@@ -62,6 +64,17 @@ public class ApiKeyRepository {
       """;
 
   private static final String EXISTS = "SELECT 1 FROM api_keys WHERE id = ? AND project_id = ?";
+
+  /**
+   * Organization deactivation (step A.7, H.3): every active key of the organization's projects at
+   * once, bounded by projects x the active-key limit plus operator keys.
+   */
+  private static final String REVOKE_ALL_OF_ORGANIZATION =
+      """
+      UPDATE api_keys k SET revoked_at = now(), revoked_by_user_id = ?
+      FROM projects p
+      WHERE k.project_id = p.id AND p.organization_id = ? AND k.revoked_at IS NULL
+      """;
 
   private final JdbcTemplate jdbc;
 
@@ -132,6 +145,17 @@ public class ApiKeyRepository {
    */
   public boolean revoke(UUID projectId, UUID id, UUID revokedBy) {
     return jdbc.update(REVOKE, revokedBy, id, projectId) == 1;
+  }
+
+  /**
+   * Revokes every active key of the organization's projects, recording {@code revokedBy} (step A.7,
+   * H.3); the caller holds the organization's row lock. The per-request {@code revoked_at IS NULL}
+   * predicate of {@code ApiKeyAuthService} refuses each key from the next request on.
+   *
+   * @return how many keys were revoked
+   */
+  public int revokeAllOfOrganization(UUID organizationId, UUID revokedBy) {
+    return jdbc.update(REVOKE_ALL_OF_ORGANIZATION, revokedBy, organizationId);
   }
 
   /** Whether {@code id} is a key of the project, active or revoked. */

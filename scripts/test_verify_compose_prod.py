@@ -69,11 +69,13 @@ COMPLIANT_CONFIG = {
                 'HOOKRELAY_OIDC_ISSUER': 'https://auth.example.com/realms/hookrelay',
                 'HOOKRELAY_OIDC_JWKS_URI': 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs',
                 'HOOKRELAY_DASHBOARD_BASE_URL': 'https://app.example.com',
+                'HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL': 'http://keycloak:8080',
                 'DB_POOL_MAX_SIZE': '24',
             },
             'secrets': [{'source': name, 'target': f'/run/secrets/{name}'}
                         for name in ('hookrelay.signing.encryption-key', 'hookrelay.signing.decryption-keys',
-                                     'spring.datasource.password', 'spring.rabbitmq.password')],
+                                     'spring.datasource.password', 'spring.rabbitmq.password',
+                                     'hookrelay.console.keycloak-admin.client-secret')],
             'deploy': {'resources': {'limits': {'memory': '1610612736', 'pids': 512}}},
             'stop_grace_period': '30s',
             'depends_on': {'postgres': {'condition': 'service_healthy', 'required': True, 'restart': False},
@@ -920,6 +922,8 @@ class ComposePolicyTest(unittest.TestCase):
             'http dashboard': ('HOOKRELAY_DASHBOARD_BASE_URL', 'http://app.example.com'),
             'dashboard with path': ('HOOKRELAY_DASHBOARD_BASE_URL', 'https://app.example.com/x'),
             'dashboard missing': ('HOOKRELAY_DASHBOARD_BASE_URL', None),
+            'public keycloak admin': ('HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL', 'https://auth.example.com'),
+            'keycloak admin missing': ('HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL', None),
         }
         for label, (name, value) in mutations.items():
             with self.subTest(mutation=label):
@@ -1234,6 +1238,12 @@ class KeycloakPolicyTest(unittest.TestCase):
             'keycloak.conf in the backend': lambda config: config['services']['backend']['secrets'].append(
                 {'source': 'keycloak.conf', 'target': '/run/secrets/keycloak.conf'}),
             'database password not in postgres': lambda config: config['services']['postgres']['secrets'].pop(),
+            # Step A.7: the Keycloak admin client's secret belongs to the backend alone.
+            'admin client secret in keycloak': lambda config: config['services']['keycloak']['secrets'].append(
+                {'source': 'hookrelay.console.keycloak-admin.client-secret',
+                 'target': '/run/secrets/hookrelay.console.keycloak-admin.client-secret'}),
+            'admin client secret at another path': lambda config: config['services']['backend']['secrets'][-1].update(
+                target='/run/secrets/keycloak-admin'),
         }
         for label, mutate in mutations.items():
             with self.subTest(label):

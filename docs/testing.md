@@ -145,12 +145,14 @@ other's requests.
 
 The profile holds static, infrastructure-independent defaults: the synthetic all-zero signing key,
 `hookrelay.signing.key-version=v1`, outbox, fan-out and dispatcher disabled, fan-out cutoff
-2000-01-01, and a Hikari pool of at most 19 with 1 idle connection. The maximum is the largest
-connection budget a test context needs (dispatcher, fan-out and outbox enabled: 5 + 2 + 8 + 4, see
+2000-01-01, and a Hikari pool of at most 20 with 1 idle connection. The maximum is the largest
+connection budget a test context needs (dispatcher, fan-out and outbox enabled: 6 + 2 + 8 + 4, see
 `ConnectionBudgetValidator`); ruling X-22 approved 6, remediation step R3.4 raised it to 18 when the
-startup budget check was added, and remediation step R5.2 to 19 for the fifth scheduler thread (the
-retention loop). The retention job stays disabled in the profile; tests that need it enable it or
-construct it. Hikari opens connections beyond the idle one only on demand, and
+startup budget check was added, remediation step R5.2 to 19 for the fifth scheduler thread (the
+retention loop) and step A.7 of `docs/AUTH_PLAN.md` to 20 for the sixth (the offboarding loop).
+The retention job stays disabled in the profile; tests that need it enable it or construct it.
+The offboarding job's interval is `1h` in the profile, so its scheduled run stays out of every
+test class; the tests call `UserOffboardingJob.runOnce()` themselves. Hikari opens connections beyond the idle one only on demand, and
 contexts close after each class, so the shared server stays within its connection limit. Values that come from containers or the run stay in
 `@DynamicPropertySource`. The file is in the test source set and is never packaged in the boot jar.
 No production YAML file has a test profile.
@@ -258,8 +260,8 @@ encoded separators and control characters).
   `testsupport.console.ConsoleFixtures` and call the console through `testsupport.console.ConsoleHttp`;
   `ConsolePermissionMatrixHttpIntegrationTest` restates Section 6.3 of the plan as one case per
   route and role (44 in A.3, 24 more for the invitation routes of A.4, 28 for the seven project and
-  API-key routes of A.5, 72 for the 18 console mirrors of the machine project routes of A.6; step
-  A.7 adds its routes) and proves that every
+  API-key routes of A.5, 72 for the 18 console mirrors of the machine project routes of A.6, 8
+  for the account deletion and the organization deactivation of A.7) and proves that every
   organization-scoped route answers another organization's IDs, and every project route another
   organization's project and API key, with 404 and changes no row. The mirror tests of step A.6
   (`ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`,
@@ -274,6 +276,17 @@ encoded separators and control characters).
   `OpenApiContract.expect` checks a problem body whose `type` is another component's example type
   against that component, records `<method> <path> <status> <component>` as evidence, and
   `OpenApiContractTest` requires a proving test for every listed alternative.
+  The offboarding tests of step A.7 replace Keycloak's token endpoint and Admin REST API with
+  `testsupport.keycloak.KeycloakAdminStub` (a `com.sun.net.httpserver` server on a loopback port,
+  with switches for an outage, a `401`, a held answer and a failed deletion);
+  `AccountDeletionHttpIntegrationTest` makes the admin client a Mockito spy that records whether a
+  transaction is open at each Keycloak call and fails the test if one was. Operator SQL that a
+  test must prove as documented runs through `testsupport.sql.PsqlProcedure`, which executes the
+  `sql` blocks of one section of a Markdown procedure the way `psql` would (`:'name'` variables as
+  parameters, `\gset`, `BEGIN`/`COMMIT`): `OrganizationDeactivationHttpIntegrationTest` runs the
+  reactivation and owner assignment of `docs/identity-operations.md`, and
+  `AccountDeletionHttpIntegrationTest` its data-subject deletion, so that file is a Gradle test
+  input.
   A `HEAD` request is checked against the GET operation of its path (same status and headers, no
   body). Under a servlet context path, pass the context path explicitly; it is stripped once and
   the remainder must match a template in full. A JSON body must have the documented top-level
@@ -529,7 +542,7 @@ On `pull_request` only, the `changes` job diffs the test merge commit against it
 whether every changed path is a Markdown file that no build, test, image, smoke test or scanner
 reads: a Markdown file at the repository root, under `docs/`, or `frontend/README.md` or
 `infrastructure/README.md`, except the Gradle test inputs `docs/receiving-webhooks.md`,
-`docs/observability.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
+`docs/observability.md`, `docs/identity-operations.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
 shard, image, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
 conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
 checks and the script tests (which read the real documents); `build` then requires exactly that.

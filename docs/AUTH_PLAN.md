@@ -2162,6 +2162,76 @@ Risk MEDIUM. Rollback: revert; data changes made (anonymisation, revocations) ar
 Alternatives rejected: deleting the Keycloak user synchronously inside the database transaction (network call in a transaction, AGENTS.md rule 9); deleting the user asynchronously only (the user would keep console access until the job runs; phase 1 ends access at once instead); letting Keycloak's account console delete accounts (HookRelay data would be orphaned).
 Completion gate: **PASS** when criteria 1 to 5 hold; **FAIL** if any existing test was weakened or removed, or a Keycloak call happens inside a transaction.
 
+#### O. Implementation record (2026-12-06)
+Facts verified while implementing A.7 against the resolved Spring Boot 4.1.2 (Spring Framework
+7.0.10, Apache HttpClient 5.6.5) classes and PostgreSQL 18.7, and where the implementation differs
+from D to K above. The code, ADR-032's implementation notes and `docs/openapi.yaml` are
+authoritative for the details.
+- Configuration: D's `auth/keycloak/KeycloakAdminProperties` is the nested record
+  `console.ConsoleProperties.KeycloakAdmin` (with `Offboarding` for the retry interval), because
+  `hookrelay.console` binds with unknown fields refused and the leaf package `console` holds the
+  console's configuration; the keys are those of Section 8. CFG-AUTH-KEYCLOAK-ADMIN is CFG-16 and
+  also requires an `https://` base URL or `http://` to a dotless internal host, like CFG-14's JWKS
+  URI. Without the secret (local and most tests) the client logs one WARN and fails closed.
+- Transport: `HttpComponentsClientHttpRequestFactory` of Spring Framework 7 has no connect-timeout
+  setter (verified with `javap`); the 2 s connect timeout is the pooling connection manager's
+  `ConnectionConfig`, the 5 s response timeout the request config's and the factory's read timeout.
+  The client refuses every call while `TransactionSynchronizationManager.isActualTransactionActive()`
+  holds, which makes M.2 an invariant of the code; the tests' spy asserts it as well.
+- Port: `OrganizationOffboardingPort.lockAndRemoveMemberships(UUID userId, String confirmedAddress)`
+  takes the confirmed verified address explicitly (null otherwise) instead of reading it itself,
+  so the decision of H.1 step 1 stays in `UserOffboardingService` under the user lock; a second
+  method `revokeOpenInvitations(userId, confirmedAddress)` serves the job's pre-delete confirmation
+  and transaction 2's sweep. A separate `auth/user/UserOffboardingRepository` holds the deletion's
+  `users` statements (lock, live-address sync, `DELETION_PENDING`, confirmation, finalization, the
+  job's keyset read).
+- Audit: `USER_DELETED` carries `{"role": ...}` (the role left); each invitation revoked by a
+  deletion is a SYSTEM `INVITATION_REVOKED` with `{"reason": "account-deleted", "role": ...}`;
+  `ORGANIZATION_DEACTIVATED` carries `revokedApiKeys` and `revokedInvitations` as decimal strings
+  (the audit service's new count form). The operator procedure writes `USER_DELETED` with actor
+  OPERATOR.
+- Masking (criterion 4): a user's email is masked in member lists, invitation creators, audit
+  actors and API-key creators and revokers as soon as the user is not `ACTIVE`, not only after
+  finalization, because a `DELETION_PENDING` row keeps the address until transaction 2.
+- Job: the in-memory cursor continues after the previous run's last row and wraps to the oldest
+  at the end, and a Keycloak outage ends the run (continuing after that user next time), so a
+  permanently failing deletion never starves the others; the stuck report is at most once per day
+  per user. Its first run is one interval after start-up (`initialDelayString`), which keeps
+  scheduled runs out of the test classes (`retry-interval: 1h` in the test profile).
+- Scheduler and budget: the loop list lives in `config.SchedulerLoops`, used by the retention
+  job's bean and the offboarding job's bean; `ConnectionBudgetValidator` is unchanged (it reserves
+  `spring.task.scheduling.pool.size`, now 6); the test profile's Hikari maximum is 20 and the two
+  minimum-pool tests use 10.
+- OpenAPI: `POST .../deactivate` documents `415` (a body route) and `403` with `EmailNotVerified`
+  in `x-problem-alternatives`; the 409 of `DELETE /v1/console/me` is the new component
+  `AccountDeletionLastOwner` (schema `AccountDeletionLastOwnerProblem` with the required
+  `organizationIds`), and `OpenApiContractTest`'s example rule now allows the extension members a
+  problem schema requires. Billing's 409 (B.6) and the rate limits' 429 (A.8) are not added here.
+- Deployment: `deploy/compose.prod.yml` sets `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL:
+  http://keycloak:8080` and mounts the admin secret into the backend only
+  (`scripts/verify-compose-prod.py` requires both); the local `docker-compose.yml` leaves the admin
+  client unconfigured, because no secret is committed.
+- Data-subject requests: `docs/identity-operations.md` gains "Deleting the account of a data
+  subject who cannot sign in" (phase 1 by SQL with membership removal and an invitation revocation
+  gated on an address both HookRelay and Keycloak hold verified; the job completes it), run as
+  written by `AccountDeletionHttpIntegrationTest` through the new `testsupport.sql.PsqlProcedure`;
+  the reactivation and owner-assignment SQL of A.3 is run the same way by
+  `OrganizationDeactivationHttpIntegrationTest`, so `docs/identity-operations.md` is now a Gradle
+  test input (and not documentation-only for `scripts/classify-changes.py`).
+- Index: `users` has no index for the job's `DELETION_PENDING` read or A.4's
+  `deletionPendingFor`; both scan a table of one row per dashboard user. Not added: no plan at the
+  expected size shows the need; the follow-up is a partial index on
+  `(deletion_requested_at, id) WHERE status = 'DELETION_PENDING'`.
+- Q-A16 is still PROPOSED: the code and the procedure implement its default (refuse an ownerless
+  reactivation until an ACTIVE owner is assigned).
+- Tests beyond J: `UserOffboardingServiceTest`, `UserOffboardingJobTest`,
+  `OrganizationOffboardingAdapterTest`, `OrganizationDeactivationServiceTest`, `SchedulerLoopsTest`
+  (unit), the unverified-email 403 and the 415 of the deactivation, the operator procedure for a
+  confirmed and an unconfirmed address, and the matrix's 8 offboarding cases. The console operation
+  count of the every-route tests is 40.
+- Diagrams: `docs/diagrams/07-identity-and-console.md` 7.16 (account deletion), 7.17
+  (deactivation) and 7.18 (user lifecycle).
+
 ---
 
 ### Step A.8 — Console rate limits and per-action quotas

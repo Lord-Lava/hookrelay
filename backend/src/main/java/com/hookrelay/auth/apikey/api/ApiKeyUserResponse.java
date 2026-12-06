@@ -9,7 +9,8 @@ import java.util.UUID;
  * sent as {@code null}.
  *
  * @param userId the user
- * @param email the user's stored email, or null (none, or a deleted user)
+ * @param email the user's stored email, or null (none, or a user whose account deletion is pending
+ *     or done, step A.7)
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record ApiKeyUserResponse(UUID userId, String email) {
