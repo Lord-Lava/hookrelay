@@ -25,6 +25,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     an absolute {@code http} or {@code https} URI without user information, query or fragment,
  *     stored without a trailing slash. Production requires {@code https} when the console is
  *     enabled (CFG-15)
+ * @param projects project limits (step A.5); never null (defaults)
+ * @param apiKeys API-key limits (step A.5); never null (defaults)
  */
 @ConfigurationProperties(prefix = "hookrelay.console", ignoreUnknownFields = false)
 public record ConsoleProperties(
@@ -33,7 +35,9 @@ public record ConsoleProperties(
     Organizations organizations,
     Memberships memberships,
     Invitations invitations,
-    String dashboardBaseUrl) {
+    String dashboardBaseUrl,
+    Projects projects,
+    ApiKeys apiKeys) {
 
   /** The local dashboard's origin (Grafana holds 127.0.0.1:3000 locally). */
   public static final String DEFAULT_DASHBOARD_BASE_URL = "http://localhost:3001";
@@ -49,6 +53,8 @@ public record ConsoleProperties(
     organizations = organizations == null ? Organizations.defaults() : organizations;
     memberships = memberships == null ? Memberships.defaults() : memberships;
     invitations = invitations == null ? Invitations.defaults() : invitations;
+    projects = projects == null ? Projects.defaults() : projects;
+    apiKeys = apiKeys == null ? ApiKeys.defaults() : apiKeys;
     dashboardBaseUrl =
         dashboardBaseUrl == null || dashboardBaseUrl.isBlank()
             ? DEFAULT_DASHBOARD_BASE_URL
@@ -84,6 +90,60 @@ public record ConsoleProperties(
       trimmed = trimmed.substring(0, trimmed.length() - 1);
     }
     return trimmed;
+  }
+
+  /**
+   * Project limits ({@code hookrelay.console.projects.*}, step A.5 of {@code docs/AUTH_PLAN.md},
+   * Section 8; value approved 2026-12-05; Phase B replaces it with the plan's limit).
+   *
+   * @param maxPerOrganization how many projects one organization may hold (default 20), 1 to 1,000;
+   *     creating one more is a 409 "Project limit reached", and the console lists at most this many
+   */
+  public record Projects(Integer maxPerOrganization) {
+
+    /** Largest {@code max-per-organization}. */
+    public static final int MAX_PER_ORGANIZATION = 1000;
+
+    public Projects {
+      maxPerOrganization = maxPerOrganization == null ? 20 : maxPerOrganization;
+      if (maxPerOrganization < 1 || maxPerOrganization > MAX_PER_ORGANIZATION) {
+        throw new IllegalArgumentException(
+            "hookrelay.console.projects.max-per-organization must be from 1 to "
+                + MAX_PER_ORGANIZATION);
+      }
+    }
+
+    /** The default limit. */
+    public static Projects defaults() {
+      return new Projects(null);
+    }
+  }
+
+  /**
+   * API-key limits ({@code hookrelay.console.api-keys.*}, step A.5 of {@code docs/AUTH_PLAN.md},
+   * Section 8; value approved 2026-12-05).
+   *
+   * @param maxActivePerProject how many unrevoked keys one project may hold (default 20), 1 to
+   *     1,000; creating one more through the console is a 409 {@code api-key-limit-reached}
+   */
+  public record ApiKeys(Integer maxActivePerProject) {
+
+    /** Largest {@code max-active-per-project}. */
+    public static final int MAX_ACTIVE_PER_PROJECT = 1000;
+
+    public ApiKeys {
+      maxActivePerProject = maxActivePerProject == null ? 20 : maxActivePerProject;
+      if (maxActivePerProject < 1 || maxActivePerProject > MAX_ACTIVE_PER_PROJECT) {
+        throw new IllegalArgumentException(
+            "hookrelay.console.api-keys.max-active-per-project must be from 1 to "
+                + MAX_ACTIVE_PER_PROJECT);
+      }
+    }
+
+    /** The default limit. */
+    public static ApiKeys defaults() {
+      return new ApiKeys(null);
+    }
   }
 
   /**

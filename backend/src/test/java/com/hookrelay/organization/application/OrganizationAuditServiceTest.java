@@ -44,6 +44,7 @@ class OrganizationAuditServiceTest {
   private static final UUID USER = UUID.fromString("5b0c4a6e-2f1d-4c83-9a54-0f2e6d7c8b91");
   private static final UUID ORGANIZATION = UUID.fromString("0e2b7f3a-81c4-4d5e-a6f7-1b2c3d4e5f60");
   private static final UUID TARGET = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d");
+  private static final UUID PROJECT = UUID.fromString("3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f");
 
   @Mock private OrganizationAuditRepository repository;
 
@@ -173,7 +174,13 @@ class OrganizationAuditServiceTest {
     "MEMBERSHIP_ROLE_CHANGED, from,  Admin",
     "MEMBERSHIP_ROLE_CHANGED, to,    dev@example.com",
     "MEMBERSHIP_REMOVED,      role,  owner; drop table",
-    "MEMBERSHIP_LEFT,         role,  ''"
+    "MEMBERSHIP_LEFT,         role,  ''",
+    "API_KEY_CREATED,         keyPrefix, hr_live_Q7mZx2Lk9pTb_secret",
+    "API_KEY_CREATED,         keyPrefix, abc",
+    "API_KEY_CREATED,         keyPrefix, Q7mZx2Lk9pTb-x",
+    "API_KEY_CREATED,         role,  owner",
+    "API_KEY_REVOKED,         keyPrefix, Q7mZx2Lk9pTb",
+    "PROJECT_CREATED,         name,  Payments"
   })
   void givenDetailOutsideAllowlistOrFreeText_whenRecord_thenRefusedAndNothingInserted(
       AuditAction action, String key, String value) {
@@ -189,6 +196,36 @@ class OrganizationAuditServiceTest {
         .hasMessageNotContaining(value.isEmpty() ? "\u0000" : value);
     verify(repository, never())
         .insert(any(), any(), any(), any(), any(), any(), any(), anyString(), any());
+  }
+
+  @Test
+  void givenApiKeyCreatedWithMixedCasePrefix_whenRecord_thenPrefixIsTheOnlyDetail() {
+    // Given: the public prefix of a console-created key (step A.5), letters of both cases and
+    // digits, which no lower-case token rule would admit
+    TransactionSynchronizationManager.setActualTransactionActive(true);
+    ConsoleContext.set(new ConsoleCaller(USER, "subject", true));
+
+    // When
+    audit.record(
+        ORGANIZATION,
+        PROJECT,
+        AuditAction.API_KEY_CREATED,
+        AuditTargetType.API_KEY,
+        TARGET,
+        Map.of(AuditAction.KEY_PREFIX, "Q7mZx2Lk9pTb"));
+
+    // Then
+    verify(repository)
+        .insert(
+            any(UUID.class),
+            eq(ORGANIZATION),
+            eq(PROJECT),
+            eq(AuditActor.user(USER)),
+            eq(AuditAction.API_KEY_CREATED),
+            eq(AuditTargetType.API_KEY),
+            eq(TARGET),
+            eq("{\"keyPrefix\":\"Q7mZx2Lk9pTb\"}"),
+            isNull());
   }
 
   @Test

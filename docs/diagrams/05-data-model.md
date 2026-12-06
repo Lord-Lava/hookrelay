@@ -15,10 +15,11 @@ can only reference rows of its own project
 
 `project_request_limits` and `project_replay_limits` hold one fixed-window row per project, shared
 by every instance (`ProjectRateLimiter`, `ReplayAdmissionLimiter`). The columns V28 adds to
-`organizations` (creator, update time, deactivation) are drawn in
+`organizations` (creator, update time, deactivation) and the user columns V30 and V31 add to
+`projects` and `api_keys` (step A.5) are drawn in
 [5.5](#55-users-organizations-memberships-and-the-organization-audit-log). Keys are never stored in
 plaintext: `key_hash` is the SHA-256 hex of the whole key, and `key_prefix` is the indexed lookup
-part.
+part. A key created through the console (step A.5) is a row of the same table.
 
 ```mermaid
 erDiagram
@@ -175,7 +176,9 @@ erDiagram
 A delivery is one event for one endpoint (unique `(event_id, endpoint_id)`). Its current cycle is
 duplicated on the row (`cycle_number`, `cycle_attempt_count`, `cycle_started_at`, `cycle_deadline`,
 `policy_version`, `max_attempts`) for the claim. Cycle 0 has no actor; a replay cycle must name
-the API key that requested it (V9 CHECK). `fk_delivery_current_cycle` to `delivery_cycles`
+exactly one actor, the API key or (from step A.6's console replay) the user that requested it
+(`ck_cycle_replay_fields`, V32, which replaced V9's CHECK that required an API key); its audit
+row names the same actor (`ck_replay_audit_one_actor`, V33). `fk_delivery_current_cycle` to `delivery_cycles`
 is `DEFERRABLE INITIALLY DEFERRED`, so a delivery and its cycle 0 are inserted in one transaction.
 `destination_url` is the URL the current cycle sends to, kept in step with the endpoint by
 retargeting. `delivery_attempts.error_category` (V8) is not written by the code.
@@ -191,7 +194,9 @@ erDiagram
     deliveries ||--o{ delivery_replay_audit_events : "replays"
     delivery_cycles ||--o| delivery_replay_audit_events : "opened by"
     api_keys |o--o{ delivery_cycles : "actor, replay cycles only"
-    api_keys ||--o{ delivery_replay_audit_events : actor
+    api_keys |o--o{ delivery_replay_audit_events : "actor, or"
+    users |o--o{ delivery_cycles : "actor (V32)"
+    users |o--o{ delivery_replay_audit_events : "actor (V33)"
 
     projects {
         uuid id PK
@@ -207,6 +212,9 @@ erDiagram
     api_keys {
         uuid id PK
         uuid project_id FK
+    }
+    users {
+        uuid id PK
     }
     deliveries {
         uuid id PK "unique with project_id"
@@ -243,7 +251,8 @@ erDiagram
         timestamptz terminal_at
         varchar replay_key "unique per delivery, cycles above 0"
         char replay_fingerprint
-        uuid actor_api_key_id FK
+        uuid actor_api_key_id FK "exactly one actor on a replay cycle"
+        uuid actor_user_id FK "V32"
         varchar reason
     }
     delivery_attempts {
@@ -269,7 +278,8 @@ erDiagram
         uuid delivery_id FK
         int previous_cycle_number
         int new_cycle_number FK "previous plus 1"
-        uuid actor_api_key_id FK
+        uuid actor_api_key_id FK "nullable since V33, exactly one actor"
+        uuid actor_user_id FK "V33"
         char replay_fingerprint
         varchar action "REPLAYED"
         timestamptz created_at
@@ -290,11 +300,12 @@ erDiagram
 | `deliveries` | `idx_deliveries_endpoint_due`, `idx_deliveries_endpoint_inflight`, `idx_deliveries_lease_expiry`, `idx_deliveries_cycle_deadline` (V12); `idx_deliveries_due`, `idx_deliveries_expired_lease`, `idx_deliveries_history`, `idx_deliveries_endpoint_active` (V11) | claim head per endpoint, the in-flight check, housekeeping |
 | `deliveries` | `idx_deliveries_endpoint` (V19); `idx_deliveries_dead_lettered` (V24); `idx_deliveries_endpoint_history`, `idx_deliveries_event`, `idx_deliveries_project_created` (V25) | retention, dead-letter gauges, keyset read API |
 | `delivery_attempts` | `UNIQUE (delivery_id, attempt_number)` (V1); `uq_attempt_started` at most one `STARTED` per delivery (V11); CHECKs `ck_attempt_outcome`, `ck_attempt_completion`, `ck_attempt_success`, `ck_attempt_unknown`, `ck_attempt_response` (V10) | one attempt in flight; no stored response body |
-| `delivery_cycles` | primary key `(project_id, delivery_id, cycle_number)`; replay-column CHECK (V9); `uq_delivery_cycle_replay_key` `(project_id, delivery_id, replay_key)` (V14) | replay idempotency per delivery |
-| `delivery_replay_audit_events` | `uq_replay_audit_cycle`, CHECK `new_cycle_number = previous_cycle_number + 1` (V14) | exactly one audit row per replay |
+| `delivery_cycles` | primary key `(project_id, delivery_id, cycle_number)`; `ck_cycle_replay_fields` (V32, replacing V9's replay-column CHECK; `num_nonnulls(actor_api_key_id, actor_user_id) = 1` on replay cycles); `fk_cycle_actor_user` (V32); `uq_delivery_cycle_replay_key` `(project_id, delivery_id, replay_key)` (V14) | replay idempotency per delivery; exactly one actor per replay |
+| `delivery_replay_audit_events` | `uq_replay_audit_cycle`, CHECK `new_cycle_number = previous_cycle_number + 1` (V14); `ck_replay_audit_one_actor`, `fk_replay_audit_actor_user` (V33) | exactly one audit row per replay, naming exactly one actor |
 | `fanout_rejections` | CHECK `ck_fanout_rejection_reason` and bounded-text CHECKs; `idx_fanout_rejections_time`, `idx_fanout_rejections_event` (V22) | durable record of every broker-DLQ reject |
 | `users` | `uq_users_subject` unique `(identity_provider, subject)`, CHECKs `ck_users_email_pair` and `ck_users_deletion`, `idx_users_email_active` (V26) | one row per Keycloak subject; each status keeps its columns consistent |
-| `projects` | `uq_projects_organization_id` unique `(organization_id, id)` (V27) | target of the audit log's composite tenant foreign key |
+| `projects` | `uq_projects_organization_id` unique `(organization_id, id)` (V27); `UNIQUE (organization_id, name, environment)` (V1); `fk_projects_created_by` (V30) | target of the audit log's composite tenant foreign key; the console's `ON CONFLICT` on project creation |
+| `api_keys` | `key_prefix` unique (V1); `fk_api_keys_created_by`, `fk_api_keys_revoked_by`, CHECK `ck_api_keys_revoker` (a revoker only on a revoked key), `idx_api_keys_project_active` `(project_id, created_at DESC, id DESC)` where not revoked (V31) | the console's `ON CONFLICT (key_prefix)` on key creation; who created and revoked a key; the active-key list and count |
 | `organization_memberships` | primary key `(organization_id, user_id)`, role CHECK; `idx_memberships_user` `(user_id, organization_id)`, `idx_memberships_org_created` (V28) | one membership per user and organization; the access lookup of every console request; member pages |
 | `organization_memberships` | deferred constraint trigger `trg_organization_has_owner`, error `ck_organization_has_owner` (V28) | an active organization keeps at least one owner, checked at commit under the organization row lock ([7.4](07-identity-and-console.md#74-the-last-owner-invariant-at-commit)) |
 | `organization_audit_events` | `ck_audit_actor`; `fk_org_audit_project` `(organization_id, project_id)` to `projects`; details object of at most 2,048 bytes; `idx_org_audit_org_created`, `idx_org_audit_created`; trigger `trg_org_audit_append_only` (V28) | a user actor names its user; a project only of the row's own organization; append-only except the retention purge |
@@ -317,7 +328,8 @@ assigns an owner ([identity-operations.md](../identity-operations.md)). `organiz
 (V29, step A.4) holds email-bound, single-use invitations: the SHA-256 of the token, never the
 token, the invited role, the expiry by the database clock and at most one outcome (accepted or
 revoked, with the user); nothing references its rows, which retention rule R9 deletes 30 days after
-they closed.
+they closed. V30 and V31 (step A.5) record the console user who created a project or an API key
+and who revoked a key; the columns stay empty for rows an operator wrote with SQL.
 
 ```mermaid
 erDiagram
@@ -330,6 +342,9 @@ erDiagram
     users |o--o{ organizations : "created by, deactivated by"
     organizations ||--o{ organization_invitations : "invites"
     users ||--o{ organization_invitations : "created by, accepted by, revoked by"
+    users |o--o{ projects : "created by (V30)"
+    projects ||--o{ api_keys : "authenticated by"
+    users |o--o{ api_keys : "created by, revoked by (V31)"
 
     users {
         uuid id PK
@@ -363,6 +378,16 @@ erDiagram
     projects {
         uuid id PK "unique with organization_id (V27)"
         uuid organization_id FK
+        uuid created_by_user_id FK "V30, nullable"
+        timestamptz updated_at "V30, set by a rename"
+    }
+    api_keys {
+        uuid id PK
+        uuid project_id FK
+        varchar key_prefix UK
+        uuid created_by_user_id FK "V31, nullable"
+        timestamptz revoked_at
+        uuid revoked_by_user_id FK "V31, only when revoked"
     }
     organization_audit_events {
         uuid id PK
@@ -397,7 +422,9 @@ Sources: migrations
 [`V26`](../../backend/src/main/resources/db/migration/V26__console_users.sql),
 [`V27`](../../backend/src/main/resources/db/migration/V27__projects_organization_unique.sql),
 [`V28`](../../backend/src/main/resources/db/migration/V28__organizations_memberships_audit.sql),
-[`V29`](../../backend/src/main/resources/db/migration/V29__organization_invitations.sql).
+[`V29`](../../backend/src/main/resources/db/migration/V29__organization_invitations.sql),
+[`V30`](../../backend/src/main/resources/db/migration/V30__console_project_actor_columns.sql) to
+[`V34`](../../backend/src/main/resources/db/migration/V34__validate_console_actor_constraints.sql).
 Decisions: [ADR-030](../architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model),
 [ADR-031](../architecture.md#adr-031-human-actors-and-the-organization-audit-log). The flows over
 these tables are in [7](07-identity-and-console.md).

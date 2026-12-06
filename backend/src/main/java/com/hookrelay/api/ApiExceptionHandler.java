@@ -2,6 +2,8 @@ package com.hookrelay.api;
 
 import com.hookrelay.auth.ApiKeyAuthenticationEntryPoint;
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.auth.apikey.ApiKeyLimitReachedException;
+import com.hookrelay.auth.apikey.ApiKeyNotFoundException;
 import com.hookrelay.auth.console.ConsoleAuthenticationEntryPoint;
 import com.hookrelay.auth.console.ConsoleAuthenticationRequiredException;
 import com.hookrelay.auth.console.EmailNotVerifiedException;
@@ -35,7 +37,9 @@ import com.hookrelay.organization.application.MemberNotFoundException;
 import com.hookrelay.organization.application.MembershipLimitReachedException;
 import com.hookrelay.organization.application.OrganizationLimitReachedException;
 import com.hookrelay.organization.application.OrganizationNotFoundException;
-import com.hookrelay.organization.application.ProjectNotFoundException;
+import com.hookrelay.project.application.ProjectAlreadyExistsException;
+import com.hookrelay.project.application.ProjectLimitReachedException;
+import com.hookrelay.project.application.ProjectNotFoundException;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import java.net.URI;
@@ -380,6 +384,29 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   public ResponseEntity<ProblemDetail> handleOrganizationLimitReached(RuntimeException exception) {
     return consoleProblem(
         HttpStatus.CONFLICT, ProblemTypes.ORGANIZATION_LIMIT_REACHED, exception.getMessage());
+  }
+
+  // ==================== CONSOLE (docs/AUTH_PLAN.md step A.5) ====================
+
+  /** An API key the authorized project does not have: unknown and foreign keys answer alike. */
+  @ExceptionHandler(ApiKeyNotFoundException.class)
+  public ResponseEntity<ProblemDetail> handleApiKeyNotFound() {
+    return consoleProblem(HttpStatus.NOT_FOUND, null, ApiKeyNotFoundException.DETAIL);
+  }
+
+  /** The organization holds the most projects, or already has the name in the environment. */
+  @ExceptionHandler({ProjectLimitReachedException.class, ProjectAlreadyExistsException.class})
+  public ResponseEntity<ProblemDetail> handleProjectConflict(RuntimeException exception) {
+    return consoleProblem(HttpStatus.CONFLICT, null, exception.getMessage());
+  }
+
+  /** The project holds the most active API keys allowed. */
+  @ExceptionHandler(ApiKeyLimitReachedException.class)
+  public ResponseEntity<ProblemDetail> handleApiKeyLimitReached() {
+    return consoleProblem(
+        HttpStatus.CONFLICT,
+        ProblemTypes.API_KEY_LIMIT_REACHED,
+        ApiKeyLimitReachedException.DETAIL);
   }
 
   // ==================== CONSOLE (docs/AUTH_PLAN.md step A.4) ====================

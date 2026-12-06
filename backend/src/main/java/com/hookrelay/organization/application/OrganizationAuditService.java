@@ -1,5 +1,6 @@
 package com.hookrelay.organization.application;
 
+import com.hookrelay.auth.ApiKeyFormat;
 import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.pagination.KeysetCursor;
 import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
@@ -31,9 +32,10 @@ import tools.jackson.databind.ObjectMapper;
  * <p>The actor is the console request's user ({@link ConsoleContext}), or an explicit operator or
  * system actor; the request ID comes from the MDC. {@code details} is checked against the action's
  * allowlist ({@link AuditAction#detailKeys()}) and each value must be a short lower-case token (a
- * role or a fixed reason), so no free text from a request, name, email, secret, token, raw key or
- * payload is ever stored. The object is at most {@value #MAX_DETAILS_BYTES} bytes, as the table's
- * CHECK requires.
+ * role or a fixed reason), except {@value AuditAction#KEY_PREFIX}, which must be an API key's
+ * public prefix ({@link ApiKeyFormat#PREFIX}, step A.5); so no free text from a request, name,
+ * email, secret, token, raw key or payload is ever stored. The object is at most {@value
+ * #MAX_DETAILS_BYTES} bytes, as the table's CHECK requires.
  *
  * <p>The log is read newest first in keyset pages ({@link #page}, H.6) whose cursor is bound to the
  * organization and the project filter.
@@ -54,6 +56,10 @@ public class OrganizationAuditService {
   private static final Pattern DETAIL_VALUE = Pattern.compile("[a-z0-9]+(?:[-_][a-z0-9]+)*");
 
   private static final int MAX_DETAIL_VALUE_LENGTH = 64;
+
+  /** Details keys whose values have their own form instead of {@link #DETAIL_VALUE}. */
+  private static final Map<String, Pattern> VALUE_FORMS =
+      Map.of(AuditAction.KEY_PREFIX, ApiKeyFormat.PREFIX);
 
   private final OrganizationAuditRepository repository;
   private final ObjectMapper mapper;
@@ -150,11 +156,12 @@ public class OrganizationAuditService {
             "Audit details key " + entry.getKey() + " is not allowed for " + action);
       }
       String value = entry.getValue();
+      Pattern form = VALUE_FORMS.getOrDefault(entry.getKey(), DETAIL_VALUE);
       if (value == null
           || value.length() > MAX_DETAIL_VALUE_LENGTH
-          || !DETAIL_VALUE.matcher(value).matches()) {
+          || !form.matcher(value).matches()) {
         throw new IllegalArgumentException(
-            "Audit details value of " + entry.getKey() + " is not a short lower-case token");
+            "Audit details value of " + entry.getKey() + " does not have the allowed form");
       }
     }
     String json = mapper.writeValueAsString(new TreeMap<>(details));

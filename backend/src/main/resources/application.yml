@@ -279,6 +279,15 @@ hookrelay:
       # Pending (open, unexpired) invitations one organization may hold (1 to 1000; step A.4,
       # approved 2026-12-05). One more is a 409 "Too many pending invitations".
       max-pending-per-organization: 50
+    projects:
+      # Projects one organization may hold (1 to 1000; step A.5, approved 2026-12-05; Phase B
+      # replaces it with the plan's limit). One more is a 409 "Project limit reached"; the console
+      # lists at most this many.
+      max-per-organization: 20
+    api-keys:
+      # Unrevoked API keys one project may hold for creation through the console (1 to 1000; step
+      # A.5, approved 2026-12-05). One more is a 409 api-key-limit-reached.
+      max-active-per-project: 20
     # The dashboard origin that invitation links point to: <base>/invitations/accept#token=...
     # (step A.4). The default is the local dashboard port (Grafana holds 127.0.0.1:3000). Production
     # requires https:// when the console is enabled (CFG-15); deploy/compose.prod.yml sets

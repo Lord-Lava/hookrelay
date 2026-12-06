@@ -279,6 +279,85 @@ public final class ConsoleFixtures {
     }
   }
 
+  // ==================== PROJECTS AND API KEYS (STEP A.5) ====================
+
+  /**
+   * An API key stored with plain SQL as an operator creates one (no creating user), and the raw key
+   * whose hash it holds.
+   *
+   * @param id the key ID
+   * @param prefix its prefix
+   * @param rawKey the whole key, {@code hr_live_<prefix>_<secret>}
+   */
+  public record StoredApiKey(UUID id, String prefix, String rawKey) {}
+
+  /** A project of {@code organization} in {@code environment} (lower case). */
+  public UUID project(UUID organization, String name, String environment) {
+    UUID project = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO projects (id, organization_id, name, environment) VALUES (?, ?, ?, ?)",
+        project,
+        organization,
+        name,
+        environment);
+    return project;
+  }
+
+  /**
+   * An active key of {@code project} created {@code createdAgo} ago, of the documented form, made
+   * independently of the production code: {@code hr_live_}, 12 letters or digits, an underscore and
+   * the unpadded base64url form of 32 random bytes; stored as the lowercase hex SHA-256 of the
+   * whole key.
+   */
+  public StoredApiKey apiKey(UUID project, String name, Duration createdAgo) {
+    UUID id = UUID.randomUUID();
+    String prefix = randomPrefix();
+    byte[] secret = new byte[32];
+    RANDOM.nextBytes(secret);
+    String rawKey =
+        "hr_live_" + prefix + "_" + Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+    jdbc.update(
+        "INSERT INTO api_keys (id, project_id, name, key_prefix, key_hash, created_at)"
+            + " VALUES (?, ?, ?, ?, ?, now() - ? * interval '1 microsecond')",
+        id,
+        project,
+        name,
+        prefix,
+        tokenHash(rawKey),
+        createdAgo.toNanos() / 1000);
+    return new StoredApiKey(id, prefix, rawKey);
+  }
+
+  /** An active key of {@code project} created now. */
+  public StoredApiKey apiKey(UUID project, String name) {
+    return apiKey(project, name, Duration.ZERO);
+  }
+
+  /** The key row's columns except the hash: name, prefix, creator, revocation, project. */
+  public Map<String, Object> apiKeyRow(UUID apiKey) {
+    return jdbc.queryForMap(
+        "SELECT id, project_id, name, key_prefix, created_by_user_id, revoked_at,"
+            + " revoked_by_user_id FROM api_keys WHERE id = ?",
+        apiKey);
+  }
+
+  /** The number of active (unrevoked) keys of {@code project}. */
+  public int activeApiKeys(UUID project) {
+    return jdbc.queryForObject(
+        "SELECT count(*) FROM api_keys WHERE project_id = ? AND revoked_at IS NULL",
+        Integer.class,
+        project);
+  }
+
+  private static String randomPrefix() {
+    String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    StringBuilder prefix = new StringBuilder();
+    for (int index = 0; index < 12; index++) {
+      prefix.append(alphabet.charAt(RANDOM.nextInt(alphabet.length())));
+    }
+    return prefix.toString();
+  }
+
   // ==================== ACCOUNT DELETION STATES (STEP A.7'S, BY SQL) ====================
 
   /**

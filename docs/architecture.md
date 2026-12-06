@@ -4127,3 +4127,87 @@ approved 400-day retention (2026-12-05). Reading the log by SQL:
 and composite-key tests), `OrganizationAuditConsoleHttpIntegrationTest`, the per-test audit-row
 assertions of the HTTP tests, `RetentionStoreIntegrationTest` (R8 in batches, younger rows kept),
 `RetentionPlanIntegrationTest` (the purge's plan uses the index) and `RetentionJobTest`.
+
+**Amendment (step A.5, 2026-12-06).** Step A.5: `ProjectIdentity` carries an explicit `Actor` (API
+key or user). `delivery_cycles` and `delivery_replay_audit_events` accept exactly one of
+`actor_api_key_id` and `actor_user_id` (CHECK `num_nonnulls(...) = 1`). API keys record the
+creating and revoking user. Members create and rename projects and create, list and revoke project
+API keys through the console; each of these mutations writes one row of this log. A key created
+through the console lives in the same `api_keys` table with the same SHA-256 hash as an
+operator-created one, so the machine API authenticates it unchanged (ADR-011), and its secret is
+shown once, in the creating response only. The flows are drawn in
+[diagrams 7.11 to 7.13](diagrams/07-identity-and-console.md#711-creating-and-renaming-a-project).
+
+**Implementation notes (step A.5, PostgreSQL 18.7).**
+
+1. **Actor.** `auth.Actor` is a sealed interface with the records `ApiKeyActor(apiKeyId)` and
+   `UserActor(userId)`; `ProjectIdentity(organizationId, projectId, actor)` requires all three.
+   `ApiKeyAuthService` builds the `ApiKeyActor`; `ConsolePermissionInterceptor` sets a project
+   route's tenant with the caller's `UserActor`. `DeliveryStore.replay`, which owns the replay
+   transaction, binds exactly one of the two columns in its cycle and audit inserts from an
+   exhaustive `switch`. Replay keys stay scoped to project and delivery (ADR-020): an idempotent
+   repeat returns the original cycle, whose actor is whoever opened it. Console replay itself is
+   step A.6.
+2. **Schema, one existing table per migration (ADR-027 rule 6).** V30 `projects`
+   (`created_by_user_id`, `updated_at`), V31 `api_keys` (`created_by_user_id`,
+   `revoked_by_user_id`, `ck_api_keys_revoker`, `idx_api_keys_project_active`), V32
+   `delivery_cycles` (`actor_user_id`; V9's unnamed replay-fields CHECK, found by its definition
+   with `SELECT ... INTO STRICT` so that zero or two matches stop the migration, becomes the named
+   `ck_cycle_replay_fields`), V33 `delivery_replay_audit_events` (`actor_user_id`,
+   `actor_api_key_id` nullable, `ck_replay_audit_one_actor`), V34 validates the eight NOT VALID
+   constraints under SHARE UPDATE EXCLUSIVE. Measured: an open replay transaction of the previous
+   build (cycle inserted, audit row not yet) makes a deployment from V29 wait in V31 for
+   `api_keys`, on which `fk_cycle_actor`'s key-share check took ROW SHARE (the plan expected the
+   first wait in V32), and a deployment from V31 wait in V32 for `delivery_cycles`; in both cases
+   the waiting migration holds no other application table and both sides commit. Behind an open
+   API-key lookup, V31 gives up after its 5 s `lock_timeout` (55P03) and rolls back completely. The
+   SHARE ROW EXCLUSIVE lock on `users` for the new foreign keys can wait only for the console's
+   single-statement user upsert, which locks no other table.
+3. **Projects.** `ProjectService.create` locks the organization row first
+   (`ConsoleMutationGuard.lockActiveOrganization`, with the caller's `PROJECT_MANAGE` re-read),
+   counts against `hookrelay.console.projects.max-per-organization` (20, 409 "Project limit
+   reached"), inserts `ON CONFLICT (organization_id, name, environment) DO NOTHING` (no row: 409
+   "A project with this name and environment already exists") and records `PROJECT_CREATED`.
+   `rename` locks through `lockActiveOrganizationOfProject` and runs one `UPDATE ... AND name <>
+   ?`, which takes the implicit row `FOR UPDATE` of a uniquely indexed column (Section 5.6 of the
+   plan); the unique index is the arbiter (a `DuplicateKeyException` is the same 409), and the same
+   name again writes and records nothing. The list is ordered by name, environment and ID and
+   bounded by the limit.
+4. **Keys.** `ApiKeyGenerator` (one `new SecureRandom()`, never `getInstanceStrong()`) draws a
+   12-character prefix from `[A-Za-z0-9]` by rejection sampling (bytes 248 to 255 are discarded,
+   so each character has four of the 248 accepted byte values) and 32 random bytes as the unpadded
+   base64url secret, and checks the result against `ApiKeyFormat.KEY_PATTERN`, the pattern
+   `ApiKeyAuthService` and `LocalDevDataInitializer` now share. `ApiKeyManagementService.create`
+   locks the project's organization while active (`lockActiveOrganizationOfProject`, because
+   `ApiKeyAuthService` does not read `organizations`), then the project row `FOR NO KEY UPDATE`,
+   counts active keys against `hookrelay.console.api-keys.max-active-per-project` (20, 409
+   `api-key-limit-reached`), and tries at most three fresh keys with `ON CONFLICT (key_prefix) DO
+   NOTHING` (three misses: `IllegalStateException`, 500). `revoke` sets `revoked_at` and
+   `revoked_by_user_id` on the project's active key; a key of the project that is revoked already
+   answers 204 without a write or an audit row, any other ID 404 "API key not found". The secret
+   travels only in the 201 body (`Cache-Control: no-store`); the service and response records
+   redact it from `toString()`, no read of `auth.apikey` selects `key_hash`, and the list returns
+   metadata with the creating and revoking users.
+5. **Audit.** The leaf interface `console.ConsoleAuditLog`, implemented by
+   `organization.application.ConsoleAuditLogAdapter`, lets `project` and `auth.apikey` write this
+   log without depending on `organization`: `PROJECT_CREATED` and `PROJECT_RENAMED` (details
+   empty), `API_KEY_CREATED` with `{"keyPrefix": "<prefix>"}` and `API_KEY_REVOKED`. The key
+   prefix is the only details value that is not a lower-case token; the audit service accepts it
+   only in the form `ApiKeyFormat.PREFIX`.
+6. **Packages.** `project` and `auth.apikey` depend on `console`, `auth` and `common` only
+   (`verifyImportHygiene`); `ProjectNotFoundException` moved to `project.application`, and the
+   console's `Page` and `PageLimits` to `common.pagination`.
+7. **Local seed.** `LocalDevDataInitializer` still seeds by SQL and re-activates the development
+   key on start; it now also clears `revoked_by_user_id`, which `ck_api_keys_revoker` allows only on
+   a revoked key.
+
+**Evidence (step A.5).** `ActorTest`, `ApiKeyGeneratorTest`, `ApiKeyManagementServiceTest`,
+`ProjectServiceTest`, `ConsoleAuditLogAdapterTest`, `ApiKeyConsoleHttpIntegrationTest` (a console
+key authenticating `POST /v1/events` and refused after its revocation, the secret only in the 201
+response and never in the log, the limit under concurrency, a deactivation between the permission
+check and the creation, another project's key 404 and still active),
+`ProjectConsoleHttpIntegrationTest`, `ConsolePermissionMatrixHttpIntegrationTest` (the seven routes
+as 28 route-and-role cases; every project route with another organization's project and key 404
+with unchanged rows), `DeliveryReplayIntegrationTest` and `DeliveryReplayHttpIntegrationTest` (actor
+columns), `SchemaUpgradeIntegrationTest` (upgrade with live replay rows, the CHECKs, V32's lookup,
+the rule-6 waits, V31's lock timeout) and `LocalDevDataInitializerIntegrationTest`.

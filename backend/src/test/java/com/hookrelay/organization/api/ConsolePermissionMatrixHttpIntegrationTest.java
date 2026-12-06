@@ -9,6 +9,7 @@ import com.hookrelay.testsupport.OpenApiContract.Operation;
 import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
 import com.hookrelay.testsupport.console.ConsoleFixtures;
 import com.hookrelay.testsupport.console.ConsoleFixtures.ConsoleUser;
+import com.hookrelay.testsupport.console.ConsoleFixtures.StoredApiKey;
 import com.hookrelay.testsupport.console.ConsoleFixtures.StoredInvitation;
 import com.hookrelay.testsupport.console.ConsoleHttp;
 import com.hookrelay.testsupport.oidc.TestOidcProvider;
@@ -44,12 +45,14 @@ import tools.jackson.databind.ObjectMapper;
  * appear twice, with another member and with the caller as the target, so "developer removes self
  * is 204" and "developer removes another is 403" are both rows. Step A.4 adds {@link
  * #invitationMatrix()}: the invitation routes, with the rank rule on the invited role and on the
- * role of the invitation revoked. Steps A.5 to A.7 extend the matrix with their routes; {@link
+ * role of the invitation revoked. Step A.5 adds {@link #projectMatrix()}: the project and API-key
+ * routes. Steps A.6 and A.7 extend the matrix with their routes; {@link
  * #givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow} fails when a
  * documented console operation has no row.
  *
- * <p>The cross-tenant test calls every organization route with another organization's ID (and its
- * member's or invitation's ID) and requires 404 with no row changed anywhere: a guessed ID is never
+ * <p>The cross-tenant tests call every organization route with another organization's ID (and its
+ * member's or invitation's ID), and every project route with another organization's project (and
+ * its API key's ID), and require 404 with no row changed anywhere: a guessed ID is never
  * authorization, and never an existence oracle.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -281,6 +284,76 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     return cases.stream();
   }
 
+  /**
+   * One row of Section 6.3 for a project or API-key route (step A.5).
+   *
+   * @param method the HTTP method
+   * @param template the documented path template
+   * @param body the JSON body, or null
+   * @param statuses the expected status for owner, admin, developer and viewer
+   * @param audited the audit rows a successful call writes, per role
+   */
+  record ProjectRoute(
+      String method, String template, String body, List<Integer> statuses, List<Integer> audited) {
+
+    String name() {
+      return method + " " + template;
+    }
+  }
+
+  /**
+   * Section 6.3 restated for the routes of step A.5: PROJECT_READ and API_KEY_READ for every
+   * member, PROJECT_MANAGE for owners and admins, API_KEY_MANAGE for every role but viewer.
+   */
+  static List<ProjectRoute> projectMatrix() {
+    String projects = "/v1/console/organizations/{organizationId}/projects";
+    String project = "/v1/console/projects/{projectId}";
+    return List.of(
+        new ProjectRoute("GET", projects, null, all(200), List.of(0, 0, 0, 0)),
+        new ProjectRoute(
+            "POST",
+            projects,
+            "{\"name\": \"Another\", \"environment\": \"staging\"}",
+            List.of(201, 201, 403, 403),
+            List.of(1, 1, 0, 0)),
+        new ProjectRoute("GET", project, null, all(200), List.of(0, 0, 0, 0)),
+        new ProjectRoute(
+            "PATCH",
+            project,
+            "{\"name\": \"Renamed\"}",
+            List.of(200, 200, 403, 403),
+            List.of(1, 1, 0, 0)),
+        new ProjectRoute("GET", project + "/api-keys", null, all(200), List.of(0, 0, 0, 0)),
+        new ProjectRoute(
+            "POST",
+            project + "/api-keys",
+            "{\"name\": \"Matrix key\"}",
+            List.of(201, 201, 201, 403),
+            List.of(1, 1, 1, 0)),
+        new ProjectRoute(
+            "DELETE",
+            project + "/api-keys/{apiKeyId}",
+            null,
+            List.of(204, 204, 204, 403),
+            List.of(1, 1, 1, 0)));
+  }
+
+  static Stream<Arguments> projectRoutesByRole() {
+    List<Arguments> cases = new ArrayList<>();
+    for (ProjectRoute route : projectMatrix()) {
+      for (int index = 0; index < ROLES.size(); index++) {
+        cases.add(
+            Arguments.of(
+                route.name(),
+                ROLES.get(index),
+                route,
+                route.statuses().get(index),
+                route.audited().get(index)));
+      }
+    }
+    return cases.stream();
+  }
+
   // ==================== ROLE MATRIX ====================
 
   @ParameterizedTest(name = "{0} as {1} -> {3}")
@@ -369,6 +442,45 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
         .isEqualTo(audited);
   }
 
+  @ParameterizedTest(name = "{0} as {1} -> {3}")
+  @MethodSource("projectRoutesByRole")
+  void givenProjectAndApiKeyRoutes_whenCalledByEveryRole_thenMatrixHolds(
+      String name, String role, ProjectRoute route, int expected, int audited) throws Exception {
+    // Given: the caller with the role under test in an organization with another owner, a project
+    // of it and an active key of the project
+    ConsoleUser caller = fixtures.user("caller");
+    ConsoleUser secondOwner = fixtures.user("owner");
+    UUID organization =
+        fixtures.organization("Matrix", members(secondOwner, "owner", caller, role));
+    UUID project = fixtures.project(organization, "Matrix project");
+    StoredApiKey key = fixtures.apiKey(project, "matrix key");
+    String path =
+        route
+            .template()
+            .replace("{organizationId}", organization.toString())
+            .replace("{projectId}", project.toString())
+            .replace("{apiKeyId}", key.id().toString());
+    int auditBefore = auditCount();
+
+    // When
+    HttpResponse<String> response =
+        http.send(route.method(), path, fixtures.token(caller), route.body());
+
+    // Then: the documented status, and the audit rows of a successful change
+    assertThat(response.statusCode())
+        .as("%s as %s: %s", name, role, response.body())
+        .isEqualTo(expected);
+    OpenApiContract.expect(response, expected);
+    if (expected == 403) {
+      assertThat(mapper.readTree(response.body()).path("type").asString())
+          .isEqualTo("urn:hookrelay:problem:insufficient-role");
+      assertThat(fixtures.apiKeyRow(key.id())).containsEntry("revoked_at", null);
+    }
+    assertThat(auditCount() - auditBefore)
+        .as("audit rows of %s as %s", name, role)
+        .isEqualTo(audited);
+  }
+
   @Test
   void givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow() {
     // Given
@@ -381,13 +493,15 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     Set<String> covered = new TreeSet<>();
     matrix().forEach(route -> covered.add(route.method() + " " + route.template()));
     invitationMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
+    projectMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
 
-    // Then: 11 rows x 4 roles = 44 cases and 6 invitation rows x 4 roles = 24 cases cover the 13
-    // documented console operations
+    // Then: 11 rows x 4 roles = 44 cases, 6 invitation rows x 4 roles = 24 cases and 7 project
+    // and API-key rows x 4 roles = 28 cases cover the 20 documented console operations
     assertThat(covered).isEqualTo(documented);
-    assertThat(documented).hasSize(13);
+    assertThat(documented).hasSize(20);
     assertThat(routesByRole().count()).isEqualTo(44);
     assertThat(invitationRoutesByRole().count()).isEqualTo(24);
+    assertThat(projectRoutesByRole().count()).isEqualTo(28);
   }
 
   // ==================== CROSS-TENANT ====================
@@ -450,6 +564,60 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     assertThat(fixtures.invitationRow(foreignInvitation.id())).isEqualTo(foreignInvitationBefore);
   }
 
+  static Stream<Operation> projectRoutes() {
+    return OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER).stream()
+        .filter(operation -> operation.pathParameters().contains("projectId"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("projectRoutes")
+  void givenOtherOrganizationsProjectInEveryProjectRoute_whenCalled_then404AndNoRowsChanged(
+      Operation operation) throws Exception {
+    // Given: the caller owns its organization with a project; another organization has a project
+    // with an active key
+    ConsoleUser caller = fixtures.user("caller");
+    UUID own = fixtures.organization("Own", members(caller, "owner"));
+    UUID ownProject = fixtures.project(own, "Own project");
+    ConsoleUser foreignOwner = fixtures.user("foreign");
+    UUID foreign = fixtures.organization("Foreign", members(foreignOwner, "owner"));
+    UUID foreignProject = fixtures.project(foreign, "Foreign project");
+    StoredApiKey foreignKey = fixtures.apiKey(foreignProject, "foreign key");
+    Map<String, Object> foreignKeyBefore = fixtures.apiKeyRow(foreignKey.id());
+    String token = fixtures.token(caller);
+    assertThat(http.get("/v1/console/me", token).statusCode()).isEqualTo(200);
+    Map<String, Integer> before = fixtures.rowCounts();
+    String body = ContractRequests.body(operation);
+
+    // When: the other organization's project with its key, and, for the key route, the caller's
+    // own project with the other organization's key
+    List<HttpResponse<String>> responses = new ArrayList<>();
+    responses.add(
+        http.send(
+            operation.httpMethod(),
+            projectPath(operation, foreignProject, foreignKey.id()),
+            token,
+            body));
+    if (operation.pathParameters().contains("apiKeyId")) {
+      responses.add(
+          http.send(
+              operation.httpMethod(),
+              projectPath(operation, ownProject, foreignKey.id()),
+              token,
+              body));
+    }
+
+    // Then: 404 with a fixed detail, never 403, never data; not a row changed anywhere, and the
+    // foreign key still authenticates (it is unchanged)
+    for (HttpResponse<String> response : responses) {
+      OpenApiContract.expect(response, 404);
+      assertThat(mapper.readTree(response.body()).path("detail").asString())
+          .isIn("Project not found", "API key not found");
+      assertThat(response.body()).doesNotContain("Foreign", foreignKey.prefix());
+    }
+    assertThat(fixtures.rowCounts()).isEqualTo(before);
+    assertThat(fixtures.apiKeyRow(foreignKey.id())).isEqualTo(foreignKeyBefore);
+  }
+
   // ==================== HELPERS ====================
 
   private static List<Integer> all(int status) {
@@ -458,6 +626,15 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
 
   private int auditCount() {
     return jdbc.queryForObject("SELECT count(*) FROM organization_audit_events", Integer.class);
+  }
+
+  private static String projectPath(Operation operation, UUID project, UUID apiKey) {
+    return operation.path(name ->
+        switch (name) {
+          case "projectId" -> project.toString();
+          case "apiKeyId" -> apiKey.toString();
+          default -> throw new IllegalArgumentException("Unexpected path variable " + name);
+        });
   }
 
   private static String path(Operation operation, UUID organization, UUID user, UUID invitation) {

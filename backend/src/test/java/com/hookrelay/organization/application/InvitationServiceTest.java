@@ -93,7 +93,9 @@ class InvitationServiceTest {
             null,
             new ConsoleProperties.Memberships(MEMBERSHIP_LIMIT),
             new ConsoleProperties.Invitations(TTL, PENDING_LIMIT),
-            "https://app.example.com/");
+            "https://app.example.com/",
+            null,
+            null);
     service =
         new InvitationService(
             invitations, organizations, memberships, guard, audit, tokens, properties);

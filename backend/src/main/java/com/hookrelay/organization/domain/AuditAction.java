@@ -32,9 +32,16 @@ public enum AuditAction {
   INVITATION_REVOKED("role", "reason"),
   /** Details: the accepted invitation's {@code role} (step A.4). */
   INVITATION_ACCEPTED("role"),
+  /** Step A.5; details empty (a project name can be personal data). */
   PROJECT_CREATED,
+  /** Step A.5; details empty. */
   PROJECT_RENAMED,
-  API_KEY_CREATED,
+  /**
+   * Details: the new key's public {@code keyPrefix} (step A.5), the only value that is not a
+   * lower-case token; never the secret or its hash.
+   */
+  API_KEY_CREATED(AuditAction.KEY_PREFIX),
+  /** Step A.5; details empty. */
   API_KEY_REVOKED,
   ENDPOINT_CREATED,
   ENDPOINT_UPDATED,
@@ -46,6 +53,9 @@ public enum AuditAction {
   SUBSCRIPTION_REMOVED,
   DELIVERY_REPLAYED,
   USER_DELETED;
+
+  /** The details key of an API key's public prefix (step A.5). */
+  public static final String KEY_PREFIX = "keyPrefix";
 
   private final Set<String> detailKeys;
 

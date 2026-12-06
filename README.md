@@ -75,11 +75,12 @@ its own run.
 | Secret store, file injection and rotation runbooks; KMS | Implemented on `remediation/phase8` (R8.4); rotation drilled locally, not yet on a beta host; KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
 | Backups and restore drill | pgBackRest + nightly encrypted dump + drill scripts and CI drill implemented (step R8.5); host drill and first nightly run pending | [docs/operations/backup-restore.md](docs/operations/backup-restore.md) |
 | Dashboard identity provider (Keycloak 26.8.2: sign-in host, realm as code, own database, admin console by SSH tunnel only) | Implemented on `remediation/phaseA` (step A.1 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally, not yet on a beta host; no backend or dashboard code uses it yet (steps A.2 and F.2); SMTP deferred | `KeycloakRealmImportE2ETest` (`e2eTest`), `scripts/check-keycloak-realm.py`, `scripts/verify-compose-prod.py` (static and `--live`); [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), ADR-028 |
-| Console organizations, memberships, roles and organization audit log | Implemented on `remediation/phaseA` (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet ([`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); projects and keys follow in A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
+| Console organizations, memberships, roles and organization audit log | Implemented on `remediation/phaseA` (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet ([`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); projects and keys added in A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
 | Console invitations (email-bound, single-use, expiring links; no email is sent) | Implemented on `remediation/phaseA` (step A.4 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; rate limits follow in A.8 | `InvitationConsoleHttpIntegrationTest`, `InvitationServiceTest`, `InvitationTokensTest`; [`docs/identity-operations.md`](docs/identity-operations.md#revoking-every-open-invitation-of-an-organization-incident), ADR-030 amendment |
+| Console projects and API keys (a raw key shown once, only its SHA-256 stored; explicit API-key or user actor in the tenant context) | Implemented on `remediation/phaseA` (step A.5 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; console rate limits follow in A.8 | `ProjectConsoleHttpIntegrationTest`, `ApiKeyConsoleHttpIntegrationTest`, `ApiKeyGeneratorTest`, `ActorTest`, `SchemaUpgradeIntegrationTest` (V30 to V34); [Creating API keys](#creating-api-keys), [key compromise runbook](docs/runbooks/api-key-compromise.md), ADR-031 amendment |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
-| Batch replay, API-key management API, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
+| Batch replay, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
 
 ## Quickstart
 
@@ -233,6 +234,13 @@ creating response alone carries the single-use link
 HookRelay stores only its SHA-256 and sends no email. Every invalid token (unknown, expired,
 revoked, used, or of a deactivated organization) answers the same 404.
 
+Since step A.5 (ADR-031 amendment) the console manages projects and their API keys:
+`.../{organizationId}/projects` lists and creates projects (owners and admins create them, at most
+20 per organization by default), `/v1/console/projects/{projectId}` reads and renames one, and
+`/v1/console/projects/{projectId}/api-keys` lists, creates and (with `.../{apiKeyId}`) revokes the
+project's keys (owners, admins and developers; viewers read only). A project ID or key ID of
+another organization answers 404. See [Creating API keys](#creating-api-keys).
+
 | Route | Purpose |
 |---|---|
 | `POST /v1/events` | Accept an event (`202`); optional `Idempotency-Key` |
@@ -324,6 +332,27 @@ again returns `200` with `"replayed": false`; the same key with another reason, 
 not dead-lettered, a disabled endpoint or an event older than 30 days returns `409`; an unknown or
 deleted endpoint's delivery `404`. A project may send 10 replay requests per 60 s (`429` beyond).
 Every replay writes an audit row.
+
+### Creating API keys
+
+Use the console first (step A.5 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)). An owner, admin or
+developer of the project's organization calls `POST /v1/console/projects/{projectId}/api-keys` with
+`{"name": "..."}` through the dashboard. The `201` response, sent with `Cache-Control: no-store`, is
+the only place the whole key appears: `hr_live_<12 letters or digits>_<43 base64url characters>`.
+HookRelay stores only its SHA-256, so a lost key cannot be shown again; revoke it and create a new
+one. The key list shows the name, the prefix, who created and revoked the key, and when it was last
+used, and never the key or its hash. A project holds at most 20 unrevoked keys by default
+(`hookrelay.console.api-keys.max-active-per-project`; one more is `409 api-key-limit-reached`).
+`DELETE /v1/console/projects/{projectId}/api-keys/{apiKeyId}` revokes a key; the next machine-API
+request with it answers `401`, and revoking it again answers `204` without a second audit row.
+Creations and revocations go into the organization's audit log with the key prefix, never the key.
+
+SQL is for break-glass only, when no member can use the console: the
+[API key compromise runbook](docs/runbooks/api-key-compromise.md) generates a key on the
+maintainer's workstation and inserts only its hash. A key created or revoked with SQL has no
+`created_by_user_id` or `revoked_by_user_id` and no audit row. A replay started through the
+machine API records the API key as its actor; one started through the console (later steps)
+records the user.
 
 ## Receiving webhooks
 
@@ -734,7 +763,11 @@ hookrelay/
 │   ├── generate-wrapper.sh / .ps1
 │   └── src/
 │       ├── main/java/com/hookrelay/
-│       │   ├── auth/                 # API-key authentication, admission path, tenant context, rate limit
+│       │   ├── auth/                 # API-key authentication, admission path, tenant context and actor, rate limit
+│       │   │   ├── apikey/           # console API-key management: generator, store, service, controller
+│       │   │   ├── console/          # console bearer-token validation, user interceptor, GET /v1/console/me
+│       │   │   └── user/             # users provisioned from Keycloak tokens
+│       │   ├── console/              # console properties, roles, permissions, context and ports shared by the console features
 │       │   ├── common/               # problem responses, request IDs, body limits, metrics and logging support
 │       │   ├── config/               # framework wiring: RabbitMQ, outbox, fan-out, retention, filters, connection budget
 │       │   ├── delivery/
@@ -751,8 +784,10 @@ hookrelay/
 │       │   ├── retention/            # retention job
 │       │   ├── security/             # signing-secret encryption
 │       │   │   └── ssrf/             # URL and address policy, DNS resolution
-│       │   └── billing/, dlq/, organization/, project/   # placeholders (package-info only)
-│       ├── main/resources/           # application.yml, application-local.yml, application-prod.yml, db/migration (V1 to V25)
+│       │   ├── organization/         # organizations, memberships, roles, invitations, organization audit log
+│       │   ├── project/              # console projects: service, store, controller
+│       │   └── billing/, dlq/        # placeholders (package-info only)
+│       ├── main/resources/           # application.yml, application-local.yml, application-prod.yml, db/migration (V1 to V34)
 │       └── test/                     # unit, store, Spring, HTTP, e2e and bench tests; testsupport harness
 ├── config/rabbitmq/                  # broker definitions (queue policies) and management config
 ├── deploy/

@@ -7,7 +7,8 @@ This file shows the authorization model of step A.3: organizations, memberships 
 roles, the permission check on every console request, the last-owner invariant and the
 organization audit log ([ADR-030](../architecture.md#adr-030-organizations-memberships-roles-and-the-console-permission-model),
 [ADR-031](../architecture.md#adr-031-human-actors-and-the-organization-audit-log)), and the
-invitations of step A.4 (7.7 to 7.10). Steps A.5 to A.8 add their flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+invitations of step A.4 (7.7 to 7.10), and the projects, API keys and explicit actor of step A.5
+(7.11 to 7.13). Steps A.6 to A.8 add their flows here. The tables are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
 
 ## 7.1 One console request: authentication, then authorization
 
@@ -512,3 +513,188 @@ Every transition except expiry writes one audit row (`INVITATION_CREATED`, `INVI
 with `MEMBERSHIP_ADDED`, `INVITATION_REVOKED`). Accepting an expired, revoked or accepted
 invitation answers the single 404 of 7.8. The table is drawn in
 [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).
+
+## 7.11 Creating and renaming a project
+
+Projects belong to an organization; any member reads them (`PROJECT_READ`), owners and admins
+create and rename them (`PROJECT_MANAGE`). Both mutations take the organization row first, only
+while it is active, and re-read the caller's role under it (`ConsoleMutationGuard`, the
+`organization` implementation of the leaf interface), so the `project` package never depends on
+`organization`. Project names are not written to the audit log.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant C as ProjectConsoleController
+    participant S as ProjectService
+    participant G as ConsoleMutationGuard
+    participant A as ConsoleAuditLog
+    participant PG as PostgreSQL
+
+    B->>C: POST /v1/console/organizations/{organizationId}/projects, body name and environment
+    C->>C: name 1 to 120 characters, environment development, staging or production (else 400)
+    C->>S: create(organizationId from ConsoleContext, name, environment)
+    rect rgb(225, 238, 255)
+        Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>G: lockActiveOrganization(organizationId)
+        G->>PG: SELECT 1 FROM organizations WHERE id = ? AND deactivated_at IS NULL FOR NO KEY UPDATE
+        break no row, no membership any more, or the role lost PROJECT_MANAGE
+            G-->>B: 404 Organization not found or 403 insufficient-role, nothing written
+        end
+        S->>PG: SELECT count(*) FROM projects WHERE organization_id = ?
+        break at projects.max-per-organization (20)
+            S-->>B: 409 Project limit reached
+        end
+        S->>PG: INSERT projects (created_by_user_id) ON CONFLICT (organization_id, name, environment) DO NOTHING
+        break no row returned: the name exists in that environment
+            S-->>B: 409 A project with this name and environment already exists
+        end
+        S->>A: projectCreated(organizationId, projectId)
+        A->>PG: INSERT organization_audit_events PROJECT_CREATED, details empty
+        Note over S,PG: COMMIT
+    end
+    C-->>B: 201 Project, Location /v1/console/projects/id
+
+    B->>C: PATCH /v1/console/projects/{projectId}, body name
+    C->>S: rename(organizationId, projectId from ConsoleContext, name)
+    rect rgb(225, 238, 255)
+        Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>G: lockActiveOrganizationOfProject(projectId)
+        G->>PG: SELECT o.id FROM projects p JOIN organizations o ... FOR NO KEY UPDATE OF o
+        break no row, or the caller lost PROJECT_MANAGE
+            G-->>B: 404 Project not found or 403 insufficient-role
+        end
+        S->>PG: UPDATE projects SET name, updated_at WHERE id = ? AND organization_id = ? AND name <> ?
+        Note right of PG: the row is locked FOR UPDATE until COMMIT (name is in a unique index)
+        alt unique violation: the name exists in the project's environment
+            S-->>B: 409, rollback
+        else no row: the same name
+            S->>S: no write, no audit row
+        else renamed
+            S->>A: projectRenamed(organizationId, projectId)
+            A->>PG: INSERT organization_audit_events PROJECT_RENAMED
+        end
+        Note over S,PG: COMMIT
+    end
+    C-->>B: 200 Project
+```
+
+Sources: [`ProjectService`](../../backend/src/main/java/com/hookrelay/project/application/ProjectService.java),
+[`ProjectRepository`](../../backend/src/main/java/com/hookrelay/project/repository/ProjectRepository.java),
+[`ProjectConsoleController`](../../backend/src/main/java/com/hookrelay/project/api/ProjectConsoleController.java),
+[`ConsoleAuditLogAdapter`](../../backend/src/main/java/com/hookrelay/organization/application/ConsoleAuditLogAdapter.java).
+
+## 7.12 Creating and revoking an API key
+
+A console-created key is an ordinary row of `api_keys`: the machine API authenticates it exactly
+like an operator's key (ADR-011), and its revocation is effective on its next request. The whole
+key exists only in the 201 response; HookRelay keeps its SHA-256 and its public prefix.
+`ApiKeyAuthService` does not read `organizations`, so the creation's first lock re-checks that
+the organization is still active: a deactivation committed after the permission check leaves no
+usable key.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as BFF
+    participant C as ApiKeyConsoleController
+    participant S as ApiKeyManagementService
+    participant K as ApiKeyGenerator
+    participant G as ConsoleMutationGuard
+    participant PG as PostgreSQL
+    participant A as ApiKeyAuthService
+    participant M as Machine client
+
+    B->>C: POST /v1/console/projects/{projectId}/api-keys, body name (API_KEY_MANAGE)
+    C->>S: create(organizationId, projectId from ConsoleContext, name)
+    rect rgb(225, 238, 255)
+        Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>G: lockActiveOrganizationOfProject(projectId)
+        G->>PG: organization row FOR NO KEY UPDATE while active, caller's role re-read
+        break deactivated or caller removed after the check
+            G-->>B: 404 Project not found, no key
+        end
+        S->>PG: SELECT 1 FROM projects WHERE id = ? AND organization_id = ? FOR NO KEY UPDATE
+        S->>PG: SELECT count(*) FROM api_keys WHERE project_id = ? AND revoked_at IS NULL
+        break at api-keys.max-active-per-project (20)
+            S-->>B: 409 api-key-limit-reached
+        end
+        loop at most 3 attempts
+            S->>K: generate()
+            K-->>S: hr_live_ + 12-character prefix + _ + base64url of 32 SecureRandom bytes, its SHA-256
+            S->>PG: INSERT api_keys (prefix, hash, created_by_user_id) ON CONFLICT (key_prefix) DO NOTHING
+        end
+        Note right of S: three taken prefixes: 500 (astronomically unlikely)
+        S->>PG: INSERT organization_audit_events API_KEY_CREATED, details keyPrefix
+        Note over S,PG: COMMIT
+    end
+    C-->>B: 201 apiKey and secret, Cache-Control no-store (the only copy of the secret)
+
+    M->>A: POST /v1/events, X-Api-Key: the secret
+    A->>PG: key by prefix, revoked_at IS NULL, constant-time hash comparison
+    A-->>M: 202 Accepted, the tenant's actor is ApiKeyActor(key id)
+
+    B->>C: DELETE /v1/console/projects/{projectId}/api-keys/{apiKeyId}
+    C->>S: revoke(organizationId, projectId, apiKeyId)
+    rect rgb(225, 238, 255)
+        Note over S,PG: tx: one READ COMMITTED transaction (@Transactional)
+        S->>G: lockActiveOrganizationOfProject(projectId)
+        S->>PG: UPDATE api_keys SET revoked_at = now(), revoked_by_user_id = ? WHERE id = ? AND project_id = ? AND revoked_at IS NULL
+        alt one row
+            S->>PG: INSERT organization_audit_events API_KEY_REVOKED
+        else no row, but a key of the project: revoked already
+            S->>S: no write, no audit row
+        else no key of the project
+            S-->>B: 404 API key not found
+        end
+        Note over S,PG: COMMIT
+    end
+    C-->>B: 204
+    M->>A: POST /v1/events with the same key
+    A->>PG: key by prefix, revoked_at IS NULL: no row
+    A-->>M: 401
+```
+
+Sources: [`ApiKeyManagementService`](../../backend/src/main/java/com/hookrelay/auth/apikey/ApiKeyManagementService.java),
+[`ApiKeyGenerator`](../../backend/src/main/java/com/hookrelay/auth/apikey/ApiKeyGenerator.java),
+[`ApiKeyRepository`](../../backend/src/main/java/com/hookrelay/auth/apikey/ApiKeyRepository.java),
+[`ApiKeyAuthService`](../../backend/src/main/java/com/hookrelay/auth/ApiKeyAuthService.java).
+
+## 7.13 API key lifecycle and the actor of a request
+
+A key is active until it is revoked; nothing re-activates it except the `local` profile's seed of
+its own development key. The actor of a request is explicit (`ProjectIdentity.actor()`): a machine
+request acts as its key, a console project route as its user; tables that record an actor bind
+exactly one of `actor_api_key_id` and `actor_user_id`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active: created by a console user (created_by_user_id) or an operator's SQL (none)
+    Active --> Revoked: console DELETE (revoked_by_user_id), operator SQL or (from step A.7) organization deactivation (none)
+    Revoked --> Revoked: console DELETE again (204, no write, no audit row)
+    note right of Active
+        Authenticates the machine API on every request
+        (revoked_at IS NULL); last_used_at is sampled.
+        At most max-active-per-project (20) per project
+        for creation through the console.
+    end note
+    note right of Revoked
+        The next machine request with the key is 401.
+        ck_api_keys_revoker: a revoker only on a revoked key.
+    end note
+```
+
+```mermaid
+flowchart LR
+    K[X-Api-Key] -->|ApiKeyAuthService| AK["ProjectIdentity(org, project, ApiKeyActor(keyId))"]
+    T[Bearer token on a console project route] -->|ConsolePermissionInterceptor| UA["ProjectIdentity(org, project, UserActor(userId))"]
+    AK --> R{DeliveryStore.replay}
+    UA --> R
+    R -->|ApiKeyActor| C1["delivery_cycles / delivery_replay_audit_events<br/>actor_api_key_id = key, actor_user_id NULL"]
+    R -->|UserActor, from step A.6| C2["actor_user_id = user, actor_api_key_id NULL"]
+    C1 --> CHK["ck_cycle_replay_fields and ck_replay_audit_one_actor:<br/>num_nonnulls(actor_api_key_id, actor_user_id) = 1"]
+    C2 --> CHK
+```
+
+The columns and constraints are drawn in [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log).

@@ -11,8 +11,8 @@ HookRelay takes events from a customer's application over HTTPS and sends each o
 webhook receiver of that customer subscribed to its event type, as a signed HTTPS `POST`. Delivery
 is at least once, never exactly once ([ADR-004](../architecture.md#adr-004-at-least-once-not-exactly-once)):
 a receiver deduplicates by `webhook-id`. The operator runs the single beta host: deploys releases,
-renders secrets and creates projects and API keys with SQL, because there is no management API or
-dashboard yet. Every external system below is used by code or scripts in this repository. The
+renders secrets, and creates projects and API keys with SQL where no dashboard user can (step A.5
+added their management through the console API; the dashboard itself is not built yet). Every external system below is used by code or scripts in this repository. The
 dashed box is planned work with no code on this branch.
 
 ```mermaid
@@ -141,10 +141,10 @@ runtime calls. A request passes three servlet filters before a controller; contr
 and call application services, which own every SQL statement through `JdbcTemplate` (no JPA). The
 `endpoint` package needs the delivery engine when an endpoint changes URL or is deleted, so it
 declares the interface `EndpointDeliveryHooks` and `delivery` implements it
-(`DeliveryStoreEndpointDeliveryHooks`). `project`, `billing` and `dlq` hold only a
-`package-info.java`; the customer-visible dead-letter list and replay live in `delivery`. The
-console API of the identity phase (`console`, `auth.console`, `auth.user` and `organization`, steps
-A.2 to A.4) is drawn as one box; its request flow is
+(`DeliveryStoreEndpointDeliveryHooks`). `billing` and `dlq` hold only a `package-info.java`; the
+customer-visible dead-letter list and replay live in `delivery`. The console API of the identity
+phase (`console`, `auth.console`, `auth.user`, `auth.apikey`, `organization` and `project`, steps
+A.2 to A.5) is drawn as one box; its request flow is
 [7.1](07-identity-and-console.md#71-one-console-request-authentication-then-authorization).
 
 ```mermaid
@@ -163,8 +163,8 @@ flowchart TB
     security["security<br/>AesGcmSigningSecretService,<br/>DefaultSsrfUrlValidator, PublicInternetAddressPolicy,<br/>SystemDnsResolver"]:::component
     retentionpkg["retention<br/>RetentionJob, RetentionStore"]:::component
     config["config<br/>FilterConfiguration, RabbitMqConfiguration,<br/>ProductionConfigurationGuard, ConnectionBudgetValidator,<br/>TomcatHardeningConfiguration, RetentionConfiguration"]:::component
-    consolepkg["console + auth.console + auth.user + organization<br/>console security chain, ConsoleUserInterceptor,<br/>ConsolePermissionInterceptor, ConsoleAccessService,<br/>OrganizationService, MembershipService, OrganizationAuditService,<br/>InvitationService"]:::component
-    placeholders["project, billing, dlq<br/>package-info.java only"]:::planned
+    consolepkg["console + auth.console + auth.user + auth.apikey + organization + project<br/>console security chain, ConsoleUserInterceptor,<br/>ConsolePermissionInterceptor, ConsoleAccessService,<br/>OrganizationService, MembershipService, OrganizationAuditService,<br/>InvitationService, ProjectService, ApiKeyManagementService"]:::component
+    placeholders["billing, dlq<br/>package-info.java only"]:::planned
 
     pg[("PostgreSQL")]:::store
     mq[("RabbitMQ")]:::store
@@ -189,7 +189,7 @@ flowchart TB
     stores --> pg
     retentionpkg --> pg
     authsvc --> pg
-    consolepkg -->|"users, memberships, audit log"| pg
+    consolepkg -->|"users, memberships, projects, api_keys, audit log"| pg
     config -.->|"wires and validates"| filters
 
     classDef component fill:#85bbf0,stroke:#5d82a8,color:#000000
@@ -199,11 +199,12 @@ flowchart TB
 
 | Package | Owns |
 |---|---|
-| [`auth`](../../backend/src/main/java/com/hookrelay/auth) | default-deny admission: canonical path check, `X-Api-Key` authentication, per-project request window, tenant context, 401 entry point; in `auth.console` and `auth.user`, the console's bearer-token validation and the users table (step A.2) |
+| [`auth`](../../backend/src/main/java/com/hookrelay/auth) | default-deny admission: canonical path check, `X-Api-Key` authentication, per-project request window, tenant context with its explicit `Actor` (step A.5), 401 entry point; in `auth.console` and `auth.user`, the console's bearer-token validation and the users table (step A.2); in `auth.apikey`, API keys created, listed and revoked through the console (step A.5) |
 | [`common`](../../backend/src/main/java/com/hookrelay/common) | request ID, streaming body cap, RFC 9457 problem responses and the exception mapping, frozen-body codec, MDC keys, meter names |
 | [`config`](../../backend/src/main/java/com/hookrelay/config) | filter order, broker topology, Tomcat hardening, production configuration guard (rules CFG-01 to CFG-14), connection budget, retention wiring, the console's security chain and beans |
-| [`console`](../../backend/src/main/java/com/hookrelay/console) | the console's leaf primitives: configuration, request-scoped caller, `Permission`, `Role`, `@ConsolePermission` and the interfaces other packages call (`ConsoleMutationGuard`, `ConsoleMembershipQuery`) |
+| [`console`](../../backend/src/main/java/com/hookrelay/console) | the console's leaf primitives: configuration, request-scoped caller, `Permission`, `Role`, `@ConsolePermission` and the interfaces other packages call (`ConsoleMutationGuard`, `ConsoleMembershipQuery`, `ConsoleAuditLog`) |
 | [`organization`](../../backend/src/main/java/com/hookrelay/organization) | organizations, memberships, the rank and self rules, the membership lookup and permission interceptor of every console request, the organization audit log, invitations (step A.4) |
+| [`project`](../../backend/src/main/java/com/hookrelay/project) | projects listed, created, read and renamed through the console (step A.5) |
 | [`event`](../../backend/src/main/java/com/hookrelay/event) | `POST /v1/events` and `GET /v1/events/{eventId}`: validation, canonical data, idempotency, the event plus outbox transaction |
 | [`outbox`](../../backend/src/main/java/com/hookrelay/outbox) | batch claim, publish with confirms outside a transaction, fenced mark, retry backoff, lease recovery, backlog gauges |
 | [`delivery`](../../backend/src/main/java/com/hookrelay/delivery) | fan-out consumer, delivery state machine, claim and attempt execution, retry policy, signing, SSRF-safe transport, read API, dead letters and replay |

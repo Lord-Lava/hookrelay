@@ -5,7 +5,8 @@
  * com.hookrelay.console.Permission}, {@link com.hookrelay.console.Role}, {@link
  * com.hookrelay.console.ConsolePermission}) and the interfaces that feature packages call without
  * depending on {@code organization} ({@link com.hookrelay.console.ConsoleMutationGuard}, {@link
- * com.hookrelay.console.ConsoleMembershipQuery}).
+ * com.hookrelay.console.ConsoleMembershipQuery} and, from step A.5, {@link
+ * com.hookrelay.console.ConsoleAuditLog}).
  *
  * <p>A leaf package: it may depend on {@code com.hookrelay.common}, the JDK and Spring, never on a
  * feature package, so that {@code auth}, {@code organization}, {@code project} and the existing

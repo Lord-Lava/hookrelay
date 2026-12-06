@@ -257,9 +257,10 @@ encoded separators and control characters).
   The console authorization tests (step A.3) seed users, organizations and memberships with
   `testsupport.console.ConsoleFixtures` and call the console through `testsupport.console.ConsoleHttp`;
   `ConsolePermissionMatrixHttpIntegrationTest` restates Section 6.3 of the plan as one case per
-  route and role (44 in A.3, 24 more for the invitation routes of A.4; steps A.5 to A.7 add their
-  routes) and proves that every organization-scoped route answers another organization's IDs with
-  404 and changes no row. Invitation tokens and their hashes are made in the fixture independently
+  route and role (44 in A.3, 24 more for the invitation routes of A.4, 28 for the seven project and
+  API-key routes of A.5; steps A.6 and A.7 add their routes) and proves that every
+  organization-scoped route answers another organization's IDs, and every project route another
+  organization's project and API key, with 404 and changes no row. Invitation tokens and their hashes are made in the fixture independently
   of the production code. Where one status of an operation can answer with more than one problem
   type (step A.4), the response references the first component and the operation's
   `x-problem-alternatives` extension (status to component names) lists the others:

@@ -2,12 +2,22 @@ package com.hookrelay.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.auth.ApiKeyFormat;
+import com.hookrelay.auth.apikey.ApiKey;
+import com.hookrelay.auth.apikey.ApiKeyGenerator;
+import com.hookrelay.auth.apikey.api.ApiKeyConsoleController;
+import com.hookrelay.auth.apikey.api.ApiKeyListResponse;
+import com.hookrelay.auth.apikey.api.ApiKeyRequest;
+import com.hookrelay.auth.apikey.api.ApiKeyResponse;
+import com.hookrelay.auth.apikey.api.ApiKeyUserResponse;
+import com.hookrelay.auth.apikey.api.CreatedApiKeyResponse;
 import com.hookrelay.auth.console.api.ConsoleMeController;
 import com.hookrelay.auth.console.api.ConsoleMeResponse;
 import com.hookrelay.auth.console.api.ConsoleMembershipResponse;
 import com.hookrelay.common.FanoutBodyCodec;
 import com.hookrelay.common.IdempotencyKeys;
 import com.hookrelay.common.pagination.PageLimits;
+import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.console.Role;
 import com.hookrelay.delivery.api.DeliveryAttemptListResponse;
 import com.hookrelay.delivery.api.DeliveryAttemptResponse;
@@ -63,6 +73,13 @@ import com.hookrelay.organization.domain.AuditActor;
 import com.hookrelay.organization.domain.Invitation;
 import com.hookrelay.organization.domain.InvitationStatus;
 import com.hookrelay.organization.domain.Organization;
+import com.hookrelay.project.api.ProjectConsoleController;
+import com.hookrelay.project.api.ProjectCreateRequest;
+import com.hookrelay.project.api.ProjectListResponse;
+import com.hookrelay.project.api.ProjectNameRequest;
+import com.hookrelay.project.api.ProjectResponse;
+import com.hookrelay.project.domain.Environment;
+import com.hookrelay.project.domain.Project;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
 import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
@@ -166,7 +183,9 @@ class OpenApiContractTest {
             MemberConsoleController.class,
             OrganizationAuditConsoleController.class,
             InvitationConsoleController.class,
-            InvitationAcceptConsoleController.class)) {
+            InvitationAcceptConsoleController.class,
+            ProjectConsoleController.class,
+            ApiKeyConsoleController.class)) {
       var root = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
       assertThat(root).isNotNull();
       for (var method : controller.getDeclaredMethods()) {
@@ -235,7 +254,16 @@ class OpenApiContractTest {
             Map.entry("CreatedInvitation", CreatedInvitationResponse.class),
             Map.entry("InvitationList", InvitationListResponse.class),
             Map.entry("InvitationAcceptRequest", InvitationAcceptRequest.class),
-            Map.entry("InvitationAccepted", InvitationAcceptResponse.class))
+            Map.entry("InvitationAccepted", InvitationAcceptResponse.class),
+            Map.entry("Project", ProjectResponse.class),
+            Map.entry("ProjectList", ProjectListResponse.class),
+            Map.entry("ProjectCreateRequest", ProjectCreateRequest.class),
+            Map.entry("ProjectNameRequest", ProjectNameRequest.class),
+            Map.entry("ApiKey", ApiKeyResponse.class),
+            Map.entry("ApiKeyUser", ApiKeyUserResponse.class),
+            Map.entry("ApiKeyList", ApiKeyListResponse.class),
+            Map.entry("ApiKeyRequest", ApiKeyRequest.class),
+            Map.entry("CreatedApiKey", CreatedApiKeyResponse.class))
         .forEach((name, dto) -> propertiesMatch(object(schemas.get(name)), dto));
     propertiesMatch(
         at(
@@ -314,11 +342,11 @@ class OpenApiContractTest {
     var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
     var signingHeaders = at(spec, "components", "responses", "SigningUnavailable", "headers");
 
-    // Then: 19 machine operations and the console's 13 (step A.2 of docs/AUTH_PLAN.md adds one,
-    // A.3 eight, A.4 four)
+    // Then: 19 machine operations and the console's 20 (step A.2 of docs/AUTH_PLAN.md adds one,
+    // A.3 eight, A.4 four, A.5 seven)
     assertThat(operations).hasSize(OpenApiContract.operations().size());
     assertThat(OpenApiContract.operations(SecurityScheme.API_KEY)).hasSize(19);
-    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(13);
+    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(20);
     assertThat(missing).isEmpty();
     for (var declared : List.of(headers, signingHeaders)) {
       assertThat(at(declared, "Retry-After").get("required")).isEqualTo(true);
@@ -547,6 +575,19 @@ class OpenApiContractTest {
       MATRIX + "givenInvitationRoutes_whenCalledByEveryRole_thenMatrixHolds";
   private static final String INVITATIONS_UNVERIFIED_EMAIL =
       INVITATIONS + "givenUnverifiedEmail_whenCallingInvitationRoutes_then403EmailNotVerified";
+  private static final String PROJECTS =
+      "com.hookrelay.project.api.ProjectConsoleHttpIntegrationTest#";
+  private static final String API_KEYS =
+      "com.hookrelay.auth.apikey.api.ApiKeyConsoleHttpIntegrationTest#";
+  private static final String PROJECT_MATRIX =
+      MATRIX + "givenProjectAndApiKeyRoutes_whenCalledByEveryRole_thenMatrixHolds";
+  private static final String PROJECT_CROSS_TENANT =
+      MATRIX
+          + "givenOtherOrganizationsProjectInEveryProjectRoute_whenCalled_then404AndNoRowsChanged";
+  private static final String PROJECTS_UNVERIFIED_EMAIL =
+      PROJECTS + "givenUnverifiedEmail_whenCallingProjectRoutes_then403EmailNotVerified";
+  private static final String API_KEYS_UNVERIFIED_EMAIL =
+      API_KEYS + "givenUnverifiedEmail_whenCallingApiKeyRoutes_then403EmailNotVerified";
 
   /**
    * Statuses that apply to every API-key operation, each proven by one HTTP test that calls every
@@ -1022,6 +1063,107 @@ class OpenApiContractTest {
                   INVITATIONS
                       + "givenMembershipLimitReached_whenAccepted_then409MembershipLimitReached")),
           Map.entry(
+              "get /v1/console/organizations/{organizationId}/projects 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/projects 403",
+              List.of(PROJECTS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/projects 404", List.of(CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/projects 400",
+              List.of(
+                  PROJECTS
+                      + "givenInvalidNameOrEnvironment_whenCreateProject_then400AndNothingWritten",
+                  PROJECTS + "givenNameOf121Characters_whenCreateOrRenameProject_then400",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/projects 403",
+              List.of(
+                  PROJECTS + "givenDeveloperOrViewer_whenCreateProject_then403InsufficientRole",
+                  PROJECT_MATRIX)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/projects 404",
+              List.of(
+                  PROJECTS
+                      + "givenOrganizationDeactivatedAfterAuthorization_whenCreateProject_then404AndNothingWritten",
+                  CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/projects 409",
+              List.of(
+                  PROJECTS + "givenDuplicateNameAndEnvironment_whenCreateProject_then409",
+                  PROJECTS
+                      + "givenOrganizationAtProjectLimit_whenCreateProject_then409ProjectLimitReached")),
+          Map.entry("get /v1/console/projects/{projectId} 400", List.of(MALFORMED_UUIDS)),
+          Map.entry("get /v1/console/projects/{projectId} 403", List.of(PROJECTS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId} 404",
+              List.of(
+                  PROJECTS + "givenProjectOfOtherOrganization_whenGetProject_then404",
+                  PROJECTS + "givenProjectOfDeactivatedOrganization_whenGetProject_then404",
+                  PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId} 400",
+              List.of(
+                  PROJECTS + "givenNameOf121Characters_whenCreateOrRenameProject_then400",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId} 403",
+              List.of(
+                  PROJECTS + "givenDeveloperOrViewer_whenRenameProject_then403AndUnchanged",
+                  PROJECT_MATRIX)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId} 404",
+              List.of(
+                  PROJECTS
+                      + "givenOrganizationDeactivatedAfterAuthorization_whenRenameProject_then404AndUnchanged",
+                  PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId} 409",
+              List.of(
+                  PROJECTS + "givenNameTakenInEnvironment_whenRenameProject_then409AndUnchanged")),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/api-keys 400",
+              List.of(
+                  API_KEYS + "givenCursorOfOtherProjectOrFilter_whenListed_then400InvalidCursor",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/api-keys 403",
+              List.of(API_KEYS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/api-keys 404", List.of(PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/api-keys 400",
+              List.of(
+                  API_KEYS + "givenInvalidName_whenCreateApiKey_then400AndNothingWritten",
+                  API_KEYS + "givenNameOf81Characters_whenCreateApiKey_then400ButEightyAccepted",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/api-keys 403",
+              List.of(API_KEYS + "givenViewer_whenCreateApiKey_then403", PROJECT_MATRIX)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/api-keys 404",
+              List.of(
+                  API_KEYS
+                      + "givenOrganizationDeactivatedAfterAuthorization_whenCreateApiKey_then404AndNoKey",
+                  PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/api-keys 409",
+              List.of(
+                  API_KEYS + "givenTwentyActiveKeys_whenAnotherCreated_then409ApiKeyLimitReached")),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/api-keys/{apiKeyId} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/api-keys/{apiKeyId} 403",
+              List.of(
+                  API_KEYS + "givenViewer_whenRevokeApiKey_then403AndKeyActive", PROJECT_MATRIX)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/api-keys/{apiKeyId} 404",
+              List.of(
+                  API_KEYS + "givenKeyOfOtherProject_whenRevoked_then404AndKeyStillActive",
+                  PROJECT_CROSS_TENANT)),
+          Map.entry(
               OpenApiContract.UNMATCHED + " 400",
               List.of(
                   CONSOLE
@@ -1147,8 +1289,29 @@ class OpenApiContractTest {
               INVITATIONS + "givenOwner_whenRevokeInvitation_then204AndAuditRow"),
           Map.entry(
               "post /v1/console/invitations/accept 200",
-              INVITATIONS
-                  + "givenOwner_whenInviteAndInviteeAccepts_thenMembershipWithInvitedRole"));
+              INVITATIONS + "givenOwner_whenInviteAndInviteeAccepts_thenMembershipWithInvitedRole"),
+          Map.entry(
+              "get /v1/console/organizations/{organizationId}/projects 200",
+              PROJECTS + "givenMember_whenListProjects_thenOrganizationsProjectsByName"),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/projects 201",
+              PROJECTS + "givenAdmin_whenCreateProject_then201AndAuditRow"),
+          Map.entry(
+              "get /v1/console/projects/{projectId} 200",
+              PROJECTS + "givenMember_whenGetProject_then200"),
+          Map.entry(
+              "patch /v1/console/projects/{projectId} 200",
+              PROJECTS + "givenAdmin_whenRenameProject_then200AndAuditRow"),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/api-keys 200",
+              API_KEYS + "givenCreatedKey_whenListed_thenNoSecretAndHashNotExposed"),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/api-keys 201",
+              API_KEYS
+                  + "givenDeveloper_whenCreateApiKey_then201SecretOnceAndKeyAuthenticatesMachineApi"),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/api-keys/{apiKeyId} 204",
+              API_KEYS + "givenRevokedKey_whenUsedOnMachineApi_then401"));
 
   /**
    * 2xx responses with a body that are not {@code no-store}, each with the reason. A POST response
@@ -1259,7 +1422,13 @@ class OpenApiContractTest {
           Map.entry(
               "InvitationEmailMismatch",
               INVITATIONS
-                  + "givenDifferentVerifiedEmail_whenAccepted_then403EmailMismatchAndInvitationStaysOpen"));
+                  + "givenDifferentVerifiedEmail_whenAccepted_then403EmailMismatchAndInvitationStaysOpen"),
+          Map.entry(
+              "ProjectConflict",
+              PROJECTS + "givenDuplicateNameAndEnvironment_whenCreateProject_then409"),
+          Map.entry(
+              "ApiKeyLimitReached",
+              API_KEYS + "givenTwentyActiveKeys_whenAnotherCreated_then409ApiKeyLimitReached"));
 
   /**
    * Every {@code x-problem-alternatives} entry ({@code "<method> <path> <status> <component>"}) to
@@ -1300,7 +1469,19 @@ class OpenApiContractTest {
               "post /v1/console/invitations/accept 409 OrganizationLimitReached",
               List.of(
                   INVITATIONS
-                      + "givenMembershipLimitReached_whenAccepted_then409MembershipLimitReached")));
+                      + "givenMembershipLimitReached_whenAccepted_then409MembershipLimitReached")),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/projects 403 EmailNotVerified",
+              List.of(PROJECTS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId} 403 EmailNotVerified",
+              List.of(PROJECTS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/api-keys 403 EmailNotVerified",
+              List.of(API_KEYS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/api-keys/{apiKeyId} 403 EmailNotVerified",
+              List.of(API_KEYS_UNVERIFIED_EMAIL)));
 
   @Test
   void
@@ -1327,7 +1508,7 @@ class OpenApiContractTest {
     // Then: every declared alternative is proven, and no proof names an undeclared one
     assertThat(ALTERNATIVE_PROOFS.keySet()).containsExactlyInAnyOrderElementsOf(declared.keySet());
     ALTERNATIVE_PROOFS.values().forEach(tests -> assertThat(tests).isNotEmpty());
-    assertThat(declared).hasSize(7);
+    assertThat(declared).hasSize(11);
   }
 
   /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
@@ -1479,7 +1660,7 @@ class OpenApiContractTest {
           .isEqualTo(List.of("console"));
       assertThat(operation.pathTemplate()).startsWith("/v1/console/");
     }
-    assertThat(operations).hasSize(13);
+    assertThat(operations).hasSize(20);
     assertThat(at(spec, "components", "securitySchemes", "consoleBearer").get("scheme"))
         .isEqualTo("bearer");
     assertThat(at(spec, "info").get("description").toString())
@@ -1521,7 +1702,7 @@ class OpenApiContractTest {
             .contains("not a UUID");
       }
     }
-    assertThat(consoleIdRoutes).hasSize(9);
+    assertThat(consoleIdRoutes).hasSize(16);
   }
 
   @Test
@@ -1576,6 +1757,57 @@ class OpenApiContractTest {
     assertThat(example).matches(acceptUrl.get("pattern").toString());
     String secret = example.substring(example.indexOf("#token=hri_") + "#token=hri_".length());
     assertThat(Base64.getUrlDecoder().decode(secret)).hasSize(InvitationTokens.SECRET_BYTES);
+  }
+
+  @Test
+  void givenProjectAndApiKeySchemas_whenComparedWithCode_thenValuesMatch() {
+    // Given (step A.5 of docs/AUTH_PLAN.md)
+    var schemas = at(spec, "components", "schemas");
+
+    // When
+    var secret = at(schemas, "CreatedApiKey", "properties", "secret");
+    String secretExample = secret.get("example").toString();
+    String secretPattern = secret.get("pattern").toString();
+
+    // Then: environments, name limits, the list bound and the key's form are the code's
+    assertThat(at(schemas, "Environment").get("enum"))
+        .isEqualTo(Arrays.stream(Environment.values()).map(Environment::databaseValue).toList());
+    for (String name : List.of("Project", "ProjectCreateRequest", "ProjectNameRequest")) {
+      assertThat(at(schemas, name, "properties", "name").get("maxLength"))
+          .as(name)
+          .isEqualTo(Project.MAX_NAME_LENGTH);
+    }
+    for (String name : List.of("ApiKey", "ApiKeyRequest")) {
+      assertThat(at(schemas, name, "properties", "name").get("maxLength"))
+          .as(name)
+          .isEqualTo(ApiKey.MAX_NAME_LENGTH);
+    }
+    assertThat(at(schemas, "ProjectList", "properties", "projects").get("maxItems"))
+        .isEqualTo(ConsoleProperties.Projects.MAX_PER_ORGANIZATION);
+    assertThat(at(schemas, "ApiKey", "properties", "keyPrefix").get("pattern"))
+        .isEqualTo("^" + ApiKeyFormat.PREFIX.pattern() + "$");
+    assertThat(secretPattern)
+        .isEqualTo(
+            "^"
+                + ApiKeyFormat.LIVE_PREFIX
+                + "[A-Za-z0-9]{"
+                + ApiKeyGenerator.PREFIX_LENGTH
+                + "}_[A-Za-z0-9_-]{"
+                + ApiKeyGenerator.SECRET_LENGTH
+                + "}$");
+    int length =
+        ApiKeyFormat.LIVE_PREFIX.length()
+            + ApiKeyGenerator.PREFIX_LENGTH
+            + 1
+            + ApiKeyGenerator.SECRET_LENGTH;
+    assertThat(secret.get("minLength")).isEqualTo(length);
+    assertThat(secret.get("maxLength")).isEqualTo(length);
+    assertThat(secretExample).matches(secretPattern);
+    assertThat(ApiKeyFormat.KEY_PATTERN.matcher(secretExample).matches()).isTrue();
+    String encoded =
+        secretExample.substring(
+            ApiKeyFormat.LIVE_PREFIX.length() + ApiKeyGenerator.PREFIX_LENGTH + 1);
+    assertThat(Base64.getUrlDecoder().decode(encoded)).hasSize(ApiKeyGenerator.SECRET_BYTES);
   }
 
   @Test

@@ -15,6 +15,7 @@ import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
 import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
+import com.hookrelay.project.application.ProjectNotFoundException;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;

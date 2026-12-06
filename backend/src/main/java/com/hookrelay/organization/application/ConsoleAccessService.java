@@ -3,6 +3,7 @@ package com.hookrelay.organization.application;
 import com.hookrelay.console.Permission;
 import com.hookrelay.console.Role;
 import com.hookrelay.organization.repository.MembershipRepository;
+import com.hookrelay.project.application.ProjectNotFoundException;
 import java.util.UUID;
 
 /**

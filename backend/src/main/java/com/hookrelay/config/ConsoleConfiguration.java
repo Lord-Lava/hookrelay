@@ -1,5 +1,8 @@
 package com.hookrelay.config;
 
+import com.hookrelay.auth.apikey.ApiKeyGenerator;
+import com.hookrelay.auth.apikey.ApiKeyManagementService;
+import com.hookrelay.auth.apikey.ApiKeyRepository;
 import com.hookrelay.auth.console.ConsoleAccessDeniedHandler;
 import com.hookrelay.auth.console.ConsoleAuthenticationEntryPoint;
 import com.hookrelay.auth.console.ConsoleJwtDecoderFactory;
@@ -12,6 +15,7 @@ import com.hookrelay.auth.user.UserRepository;
 import com.hookrelay.organization.api.ConsolePermissionCoverageValidator;
 import com.hookrelay.organization.api.ConsolePermissionInterceptor;
 import com.hookrelay.organization.application.ConsoleAccessService;
+import com.hookrelay.organization.application.ConsoleAuditLogAdapter;
 import com.hookrelay.organization.application.ConsoleMembershipQueryAdapter;
 import com.hookrelay.organization.application.InvitationService;
 import com.hookrelay.organization.application.InvitationTokens;
@@ -23,6 +27,8 @@ import com.hookrelay.organization.repository.InvitationRepository;
 import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationAuditRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
+import com.hookrelay.project.application.ProjectService;
+import com.hookrelay.project.repository.ProjectRepository;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -47,7 +53,8 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
  * A.8 add their beans to the import list. Step A.3 adds the organization, membership and audit
  * beans, the permission interceptor and {@link ConsolePermissionCoverageValidator}, which fails
  * start-up for a console handler without {@code @ConsolePermission} (default deny). Step A.4 adds
- * the invitation beans.
+ * the invitation beans, step A.5 the project and API-key beans and the {@code ConsoleAuditLog}
+ * adapter they write the audit log through.
  *
  * <p>{@code consoleSecurityFilterChain} (order 1) takes {@code /v1/console} and everything under it
  * (Spring Security's path-pattern matcher on the path within the application):
@@ -94,6 +101,12 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
   InvitationTokens.class,
   InvitationService.class,
   ConsoleMembershipQueryAdapter.class,
+  ConsoleAuditLogAdapter.class,
+  ProjectRepository.class,
+  ProjectService.class,
+  ApiKeyRepository.class,
+  ApiKeyGenerator.class,
+  ApiKeyManagementService.class,
   ConsolePermissionInterceptor.class,
   ConsolePermissionCoverageValidator.class
 })

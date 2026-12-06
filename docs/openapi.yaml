@@ -111,6 +111,11 @@ info:
     of a console operation can carry more than one problem type, the response references the
     first and the operation's x-problem-alternatives extension lists the response components
     of the others for that status, for example '409': [InvitationLimitReached].
+    Projects and API keys (step A.5): owners and admins create and rename an organization's
+    projects; owners, admins and developers create and revoke a project's API keys. The creating
+    response (201, Cache-Control: no-store) is the only one that carries the whole key
+    (CreatedApiKey.secret); HookRelay stores only its SHA-256, and no list or read returns the key
+    or its hash. A revoked key is refused by the machine API with 401 from the next request on.
 
     Webhook requests HookRelay sends to registered endpoints are described by
     webhooks.eventDelivered; docs/receiving-webhooks.md is the receiver guide (signature
@@ -1780,6 +1785,404 @@ paths:
         '500':
           $ref: '#/components/responses/ConsoleInternalError'
 
+  /v1/console/organizations/{organizationId}/projects:
+    get:
+      summary: The organization's projects (console)
+      description: >-
+        The organization's projects, ordered by name, then environment and id, at most
+        hookrelay.console.projects.max-per-organization (20 by default, the creation limit). Any
+        member may read them (PROJECT_READ). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      responses:
+        '200':
+          description: The organization's projects.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    post:
+      summary: Create a project (console)
+      description: >-
+        Creates a project in the organization with the caller as its creator and records
+        PROJECT_CREATED (details empty: a name can be personal data). Requires PROJECT_MANAGE
+        (owner, admin), checked again inside the creation's transaction under the organization's
+        row lock, so a removal, a lowered role or a deactivation that commits after the check
+        answers 403 or 404 and creates nothing. An organization holds at most
+        hookrelay.console.projects.max-per-organization projects (20 by default); concurrent
+        creations are serialized on the organization, so the limit holds under concurrency. The
+        name is unique within the organization per environment. The organization is always the
+        path's; an organizationId or any other property in the body is ignored. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreateRequest'
+      responses:
+        '201':
+          description: The project.
+          headers:
+            Location:
+              required: true
+              description: The project's console path, /v1/console/projects/{id}.
+              schema: { type: string, pattern: '^/v1/console/projects/[0-9a-f-]{36}$' }
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, the body is not JSON, name is missing, blank after trimming, longer than 120 characters or holds a control character, or environment is not one of development, staging, production'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
+        '409':
+          $ref: '#/components/responses/ProjectConflict'
+          description: 'The organization has a project of this name in this environment (detail A project with this name and environment already exists), or holds the most projects allowed (detail Project limit reached)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}:
+    get:
+      summary: A project of the caller's organization (console)
+      description: >-
+        The project. Any member of its organization may read it (PROJECT_READ). An unknown ID, a
+        project of another organization and a project of a deactivated organization all answer
+        404. Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+      responses:
+        '200':
+          description: The project.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    patch:
+      summary: Rename a project (console)
+      description: >-
+        Sets the project's name and records PROJECT_RENAMED (details empty); the same name again
+        changes nothing and records nothing. The environment never changes. Requires
+        PROJECT_MANAGE (owner, admin), checked again inside the change's transaction under the
+        organization's row lock. Renaming briefly blocks the project's foreign-key checks (event
+        ingestion and fan-out) until it commits, because the name is part of a unique index. The
+        project is always the path's; any property in the body other than name is ignored. BFF
+        only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectNameRequest'
+      responses:
+        '200':
+          description: The renamed project.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, the body is not JSON, or name is missing, blank after trimming, longer than 120 characters or holds a control character'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization (also when it was deactivated after the permission check), or the caller is not a member of its organization (detail Project not found)'
+        '409':
+          $ref: '#/components/responses/ProjectConflict'
+          description: 'Another project of the organization has this name in this project''s environment (detail A project with this name and environment already exists)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/api-keys:
+    get:
+      summary: The project's API keys (console)
+      description: >-
+        A keyset page of the project's API keys, newest first (createdAt, then id, both
+        descending): metadata only, never a secret or hash. Active keys only unless
+        includeRevoked=true. lastUsedAt is accurate to the sampling window of
+        hookrelay.auth.last-used-sampling-seconds (60 s by default). Any member may read them
+        (API_KEY_READ). Read the next page by sending nextCursor as cursor with the same
+        includeRevoked; a cursor is bound to the project, the list and that filter. Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/includeRevoked'
+        - $ref: '#/components/parameters/consoleLimit'
+        - $ref: '#/components/parameters/consoleCursor'
+      responses:
+        '200':
+          description: A page of API keys; nextCursor is null on the last page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, includeRevoked is not true or false, limit is not an integer from 1 to 100, or cursor is malformed or bound to another project, list or includeRevoked value (detail Invalid cursor)'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    post:
+      summary: Create an API key of the project (console)
+      description: >-
+        Creates a project API key and returns it with its secret, the whole key
+        hr_live_<12 letters or digits>_<43 base64url characters> (32 random bytes): this response
+        is the only one that ever contains it; HookRelay stores only its SHA-256 and the prefix,
+        and never logs it. The key authenticates the machine API exactly like an
+        operator-created key, from its first request. Records API_KEY_CREATED with the key's
+        public prefix and the caller as creator. Requires API_KEY_MANAGE (owner, admin,
+        developer), checked again inside the creation's transaction under the organization's row
+        lock, so no key is created in an organization deactivated after the permission check. A
+        project holds at most hookrelay.console.api-keys.max-active-per-project active keys (20
+        by default). The project is always the path's; any property in the body other than name
+        is ignored. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyRequest'
+      responses:
+        '201':
+          description: The key and its secret; shown once.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored; this one holds the secret.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedApiKey'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, the body is not JSON, or name is missing, blank after trimming, longer than 80 characters or holds a control character'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization (also when it was deactivated after the permission check), or the caller is not a member of its organization (detail Project not found)'
+        '409':
+          $ref: '#/components/responses/ApiKeyLimitReached'
+          description: 'The project holds the most active API keys allowed (api-key-limit-reached)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/api-keys/{apiKeyId}:
+    delete:
+      summary: Revoke an API key of the project (console)
+      description: >-
+        Revokes the key with the caller as revoker and records API_KEY_REVOKED; the key's next
+        request to the machine API answers 401. A key of the project that is revoked already
+        answers 204 again without a change or an audit row. A key of another project or
+        organization answers 404 and stays as it is. Requires API_KEY_MANAGE (owner, admin,
+        developer), checked again inside the revocation's transaction under the organization's
+        row lock. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/apiKeyId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '204':
+          description: The key is revoked (now or before).
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or apiKeyId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (Project not found), or apiKeyId is not a key of the project (API key not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
 webhooks:
   eventDelivered:
     post:
@@ -1937,6 +2340,27 @@ components:
       required: true
       description: The invitation's ID (the id of the invitation list and of the creating response).
       schema: { type: string, format: uuid }
+    projectId:
+      in: path
+      name: projectId
+      required: true
+      description: >-
+        The project, honoured only through a membership of the caller in its organization; an
+        unknown ID, another organization's project and a project of a deactivated organization
+        answer 404 alike.
+      schema: { type: string, format: uuid }
+    apiKeyId:
+      in: path
+      name: apiKeyId
+      required: true
+      description: The API key's ID (the id of the key list and of the creating response).
+      schema: { type: string, format: uuid }
+    includeRevoked:
+      in: query
+      name: includeRevoked
+      required: false
+      description: Whether revoked keys are listed too.
+      schema: { type: boolean, default: false }
     consoleLimit:
       in: query
       name: limit
@@ -2252,10 +2676,11 @@ components:
             timestamp: '2026-12-05T10:15:30.123456Z'
     ConsoleNotFound:
       description: >-
-        Console routes only: the organization (or member, or invitation) does not exist, is
-        deactivated, belongs to an organization the caller is not a member of, or the caller is not
-        a member; all answer alike (detail Organization not found, Member not found or Invitation
-        not found), so a guessed ID discloses nothing.
+        Console routes only: the organization (or member, invitation, project or API key) does not
+        exist, is deactivated, belongs to an organization the caller is not a member of, or the
+        caller is not a member; all answer alike (detail Organization not found, Member not found,
+        Invitation not found, Project not found or API key not found), so a guessed ID discloses
+        nothing.
       headers:
         Cache-Control:
           required: true
@@ -2498,6 +2923,56 @@ components:
             status: 403
             detail: This invitation is for a different email address.
             timestamp: '2026-12-06T10:15:30.123456Z'
+    ProjectConflict:
+      description: >-
+        Console routes only: the organization has a project of this name in this environment
+        (detail A project with this name and environment already exists), or holds the most
+        projects allowed, hookrelay.console.projects.max-per-organization, 20 by default (detail
+        Project limit reached). The detail never echoes the name.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: A project with this name and environment already exists
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    ApiKeyLimitReached:
+      description: >-
+        Console routes only: the project holds the most active API keys allowed
+        (hookrelay.console.api-keys.max-active-per-project, 20 by default); revoke one first.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:api-key-limit-reached
+            title: Conflict
+            status: 409
+            detail: API key limit reached
+            timestamp: '2026-12-06T10:15:30.123456Z'
   schemas:
     ConsoleMe:
       type: object
@@ -2682,6 +3157,113 @@ components:
         organizationId: { type: string, format: uuid }
         organizationName: { type: string, maxLength: 120 }
         role: { $ref: '#/components/schemas/MemberRole' }
+    Environment:
+      type: string
+      description: A project's environment.
+      enum: [development, staging, production]
+    Project:
+      type: object
+      required: [id, organizationId, name, environment, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        organizationId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        environment: { $ref: '#/components/schemas/Environment' }
+        createdAt: { type: string, format: date-time }
+    ProjectList:
+      type: object
+      required: [projects]
+      properties:
+        projects:
+          type: array
+          maxItems: 1000
+          description: By name, then environment and id; at most hookrelay.console.projects.max-per-organization.
+          items:
+            $ref: '#/components/schemas/Project'
+    ProjectCreateRequest:
+      type: object
+      description: >-
+        The project's name and environment; surrounding white space of the name is trimmed. Other
+        properties are ignored: the organization is always the path's.
+      required: [name, environment]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: 1 to 120 characters after trimming, without control characters; unique within the organization per environment.
+        environment: { $ref: '#/components/schemas/Environment' }
+    ProjectNameRequest:
+      type: object
+      description: The project's new name. Other properties are ignored; the environment never changes.
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: 1 to 120 characters after trimming, without control characters.
+    ApiKeyUser:
+      type: object
+      required: [userId, email]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: [string, 'null'], maxLength: 320, description: "The user's stored email; null when none or the user was deleted." }
+    ApiKey:
+      type: object
+      description: An API key's metadata. It never carries the secret or its hash.
+      required: [id, name, keyPrefix, createdAt, createdBy, lastUsedAt, revokedAt, revokedBy]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 80 }
+        keyPrefix: { type: string, pattern: '^[A-Za-z0-9]{4,16}$', description: 'The public part of the key after hr_live_ and before the next underscore; 12 characters for keys created through the console.' }
+        createdAt: { type: string, format: date-time }
+        createdBy:
+          oneOf:
+            - $ref: '#/components/schemas/ApiKeyUser'
+            - type: 'null'
+          description: The user who created the key through the console; null for a key an operator created.
+        lastUsedAt: { type: [string, 'null'], format: date-time, description: 'When the key last authenticated, accurate to the sampling window (hookrelay.auth.last-used-sampling-seconds); null when never.' }
+        revokedAt: { type: [string, 'null'], format: date-time }
+        revokedBy:
+          oneOf:
+            - $ref: '#/components/schemas/ApiKeyUser'
+            - type: 'null'
+          description: The user who revoked the key through the console; null while it is active, or when an operator or an organization's deactivation revoked it.
+    ApiKeyList:
+      type: object
+      required: [apiKeys, nextCursor]
+      properties:
+        apiKeys:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ApiKey'
+        nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
+    ApiKeyRequest:
+      type: object
+      description: "The key's name. Other properties are ignored; the project is always the path's."
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: 1 to 80 characters after trimming, without control characters.
+    CreatedApiKey:
+      type: object
+      required: [apiKey, secret]
+      properties:
+        apiKey: { $ref: '#/components/schemas/ApiKey' }
+        secret:
+          type: string
+          pattern: '^hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$'
+          minLength: 64
+          maxLength: 64
+          example: 'hr_live_Q7mZx2Lk9pTb_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA'
+          description: >-
+            The whole key for the X-Api-Key header of the machine API. Shown once: HookRelay
+            stores only its SHA-256 and cannot show it again; a lost key is revoked and replaced.
     Problem:
       type: object
       required: [type, title, status, detail]

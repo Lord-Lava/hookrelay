@@ -53,5 +53,12 @@ public final class ProblemTypes {
   public static final URI INVITATION_ADDRESS_UNAVAILABLE =
       URI.create("urn:hookrelay:problem:invitation-address-unavailable");
 
+  /**
+   * 409 when the project holds the most active API keys allowed for creation through the console
+   * (step A.5).
+   */
+  public static final URI API_KEY_LIMIT_REACHED =
+      URI.create("urn:hookrelay:problem:api-key-limit-reached");
+
   private ProblemTypes() {}
 }

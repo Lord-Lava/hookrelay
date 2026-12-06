@@ -262,6 +262,60 @@ class ConsolePropertiesTest {
         });
   }
 
+  // ==================== PROJECT AND API-KEY LIMITS (STEP A.5) ====================
+
+  @Test
+  void givenNoProjectOrApiKeySettings_whenBound_thenApprovedDefaults() {
+    // When
+    consoleContext.run(context -> {
+      // Then: 20 projects per organization and 20 active keys per project (approved 2026-12-05)
+      assertThat(context).hasNotFailed();
+      ConsoleProperties properties = context.getBean(ConsoleProperties.class);
+      assertThat(properties.projects().maxPerOrganization()).isEqualTo(20);
+      assertThat(properties.apiKeys().maxActivePerProject()).isEqualTo(20);
+    });
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "projects.max-per-organization=0, hookrelay.console.projects.max-per-organization must be"
+        + " from 1 to 1000",
+    "projects.max-per-organization=1001, hookrelay.console.projects.max-per-organization must be"
+        + " from 1 to 1000",
+    "api-keys.max-active-per-project=0, hookrelay.console.api-keys.max-active-per-project must be"
+        + " from 1 to 1000",
+    "api-keys.max-active-per-project=1001, hookrelay.console.api-keys.max-active-per-project must"
+        + " be from 1 to 1000"
+  })
+  void givenProjectOrApiKeyLimitOutOfRange_whenBound_thenStartupFailsNamingTheProperty(
+      String property, String message) {
+    // When
+    consoleContext
+        .withPropertyValues(PREFIX + property)
+        .run(context -> {
+          // Then
+          assertThat(context).hasFailed();
+          assertThat(messageChain(context.getStartupFailure())).contains(message);
+        });
+  }
+
+  @ParameterizedTest
+  @CsvSource({"1, 1", "1000, 1000"})
+  void givenProjectAndApiKeyLimitsAtTheirBounds_whenBound_thenAccepted(int projects, int keys) {
+    // When
+    consoleContext
+        .withPropertyValues(
+            PREFIX + "projects.max-per-organization=" + projects,
+            PREFIX + "api-keys.max-active-per-project=" + keys)
+        .run(context -> {
+          // Then
+          assertThat(context).hasNotFailed();
+          ConsoleProperties properties = context.getBean(ConsoleProperties.class);
+          assertThat(properties.projects().maxPerOrganization()).isEqualTo(projects);
+          assertThat(properties.apiKeys().maxActivePerProject()).isEqualTo(keys);
+        });
+  }
+
   // ==================== INVITATIONS AND DASHBOARD URL (STEP A.4) ====================
 
   @Test
@@ -384,7 +438,9 @@ class ConsolePropertiesTest {
             "memberships.max-per-user",
             "invitations.ttl",
             "invitations.max-pending-per-organization",
-            "dashboard-base-url")) {
+            "dashboard-base-url",
+            "projects.max-per-organization",
+            "api-keys.max-active-per-project")) {
       assertThat(packaged)
           .as("application.yml declares %s%s", PREFIX, key)
           .anySatisfy(source -> assertThat(source.containsProperty(PREFIX + key)).isTrue());
@@ -405,7 +461,9 @@ class ConsolePropertiesTest {
                       ConsoleProperties.Organizations.defaults(),
                       ConsoleProperties.Memberships.defaults(),
                       ConsoleProperties.Invitations.defaults(),
-                      ConsoleProperties.DEFAULT_DASHBOARD_BASE_URL));
+                      ConsoleProperties.DEFAULT_DASHBOARD_BASE_URL,
+                      ConsoleProperties.Projects.defaults(),
+                      ConsoleProperties.ApiKeys.defaults()));
         });
   }
 

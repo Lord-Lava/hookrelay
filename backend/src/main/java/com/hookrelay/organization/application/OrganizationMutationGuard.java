@@ -6,6 +6,7 @@ import com.hookrelay.console.ConsoleMutationGuard;
 import com.hookrelay.console.Role;
 import com.hookrelay.organization.repository.MembershipRepository;
 import com.hookrelay.organization.repository.OrganizationRepository;
+import com.hookrelay.project.application.ProjectNotFoundException;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.transaction.support.TransactionSynchronizationManager;

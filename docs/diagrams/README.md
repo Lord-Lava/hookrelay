@@ -62,6 +62,13 @@ the same change as the code it shows.
 | | [7.4 The last-owner invariant at commit](07-identity-and-console.md#74-the-last-owner-invariant-at-commit), with two concurrent demotions | sequence |
 | | [7.5 Membership lifecycle](07-identity-and-console.md#75-membership-lifecycle) | state |
 | | [7.6 The organization audit log](07-identity-and-console.md#76-the-organization-audit-log) | flowchart |
+| | [7.7 Inviting a person](07-identity-and-console.md#77-inviting-a-person) | sequence |
+| | [7.8 Accepting an invitation](07-identity-and-console.md#78-accepting-an-invitation) | sequence |
+| | [7.9 Address serialization with an account deletion](07-identity-and-console.md#79-address-serialization-with-an-account-deletion) | sequence |
+| | [7.10 Invitation lifecycle](07-identity-and-console.md#710-invitation-lifecycle) | state |
+| | [7.11 Creating and renaming a project](07-identity-and-console.md#711-creating-and-renaming-a-project), with the per-organization limit | sequence |
+| | [7.12 Creating and revoking an API key](07-identity-and-console.md#712-creating-and-revoking-an-api-key): the raw key is shown once | sequence |
+| | [7.13 API key lifecycle and the actor of a request](07-identity-and-console.md#713-api-key-lifecycle-and-the-actor-of-a-request) | state |
 
 ## How to read them
 

@@ -13,7 +13,7 @@ import com.hookrelay.organization.application.InsufficientRoleException;
 import com.hookrelay.organization.application.OrganizationAccess;
 import com.hookrelay.organization.application.OrganizationNotFoundException;
 import com.hookrelay.organization.application.ProjectAccess;
-import com.hookrelay.organization.application.ProjectNotFoundException;
+import com.hookrelay.project.application.ProjectNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Map;

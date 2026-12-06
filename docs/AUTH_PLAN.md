@@ -248,7 +248,7 @@ access token (sub) --> users (subject) --> organization_memberships (role) --> o
   WHERE p.id = ?
   ```
 
-  No row → 404 (`about:blank`, detail "Project not found"); a row without the permission → 403 (`urn:hookrelay:problem:insufficient-role`). The returned IDs, not the path value, are what later statements bind; for project routes the interceptor sets `TenantContext` to `ProjectIdentity(organizationId, projectId, null)` plus a `ConsoleContext` with the user and role, so the existing services (which read `TenantContext.require().projectId()`) run unchanged.
+  No row → 404 (`about:blank`, detail "Project not found"); a row without the permission → 403 (`urn:hookrelay:problem:insufficient-role`). The returned IDs, not the path value, are what later statements bind; for project routes the interceptor sets `TenantContext` to `ProjectIdentity(organizationId, projectId, null)` (since A.5 `ProjectIdentity(organizationId, projectId, new UserActor(userId))`: the actor is explicit, never null) plus a `ConsoleContext` with the user and role, so the existing services (which read `TenantContext.require().projectId()`) run unchanged.
 - **Coexistence with API keys**: a path under `/v1/console/` never consults `X-Api-Key` (the admission filter passes it to the Spring Security chain); every other path never consults `Authorization` (the console chain does not match it). An API key keeps full access to its one project, as today. A user's console access to the same project is limited by the user's role. There is no way to exchange one credential for the other except the console's API-key creation (A.5), which requires `API_KEY_MANAGE`.
 - **Default deny**: a controller method mapped under `/v1/console/**` without a `@ConsolePermission` annotation fails application startup (A.3, `ConsolePermissionCoverageValidator`), so a new route cannot be added without an explicit permission.
 - **Re-check under the lock** (ADR-030 general rule): the interceptor's membership check runs before the mutation's transaction, so a deactivation (A.7) can commit in between. Every console mutation's **first organization lock** therefore is `SELECT 1 FROM organizations WHERE id = ? AND deactivated_at IS NULL FOR NO KEY UPDATE`; no row → 404 (`about:blank`, "Organization not found"), and the actor's membership and role are re-read inside the same transaction. This applies to every mutation in A.3 to A.7 and to the mirrored mutations of A.6 (through `ConsoleMutationGuard.lockActiveOrganization(organizationId)`, called first inside the service transaction or, for the reused machine services of A.6, inside the listener call that precedes the row change — see A.6 D). Per-user operations (organization creation, invitation acceptance, account deletion) lock the user row first and then the organization row with the same predicate (lock order of A.3 E).
@@ -307,7 +307,7 @@ The console spans several feature packages. To keep the package-direction rule o
 
 | Package | Contents | May depend on | Must not depend on |
 |---|---|---|---|
-| `com.hookrelay.console` (new leaf, A.2/A.3) | `ConsolePermission` (annotation), `Permission`, `Role`, `ConsoleCaller`, `ConsoleContext`, `ConsoleProperties`, `ConsoleMutationGuard` and `ConsoleMembershipQuery` (interfaces), `ConsoleAction` | `common`, JDK, Spring | any feature package |
+| `com.hookrelay.console` (new leaf, A.2/A.3) | `ConsolePermission` (annotation), `Permission`, `Role`, `ConsoleCaller`, `ConsoleContext`, `ConsoleProperties`, `ConsoleMutationGuard`, `ConsoleMembershipQuery` and (A.5) `ConsoleAuditLog` (interfaces), `ConsoleAction` | `common`, JDK, Spring | any feature package |
 | `auth` (incl. `auth.console`, `auth.user`, `auth.apikey`, `auth.keycloak`) | token validation, users, API-key management, Keycloak admin client, `OrganizationOffboardingPort` (interface declared in `auth.user`) | `console`, `common`, `api` (exception handler location) | `organization`, `endpoint`, `delivery` |
 | `organization` | organizations, memberships, invitations, audit, `ConsolePermissionInterceptor`, `ConsoleAccessService`, implementations of `OrganizationOffboardingPort`, `ConsoleMutationGuard`, `ConsoleMembershipQuery`, `EndpointMutationListener` and `DeliveryMutationListener` | `console`, `auth`, `project`, `endpoint.application` (listener interfaces only), `delivery.application` (listener interfaces only), `common` | — |
 | `project` | projects | `console`, `auth` (for `TenantContext`/`Actor`), `common` | `organization` |
@@ -449,8 +449,8 @@ Rule labels in the `prod` column are symbolic (Section 0, "Configuration-guard r
 | `hookrelay.console.invitations.ttl` | duration | `7d` (**APPROVED 2026-12-05**) | days | — | no | 1 h to 30 d | A.4 |
 | `hookrelay.console.invitations.max-pending-per-organization` | int | `50` (**APPROVED 2026-12-05**) | count | — | no | 1 to 1,000 | A.4 |
 | `hookrelay.console.dashboard-base-url` | URI | `http://localhost:3001` (the local dashboard port; Grafana holds 127.0.0.1:3000 locally) | — | `HOOKRELAY_DASHBOARD_BASE_URL` | no | rule *CFG-AUTH-DASHBOARD-URL*: `https://` when console enabled | A.4 |
-| `hookrelay.console.api-keys.max-active-per-project` | int | `20` (PROPOSED) | count | — | no | 1 to 1,000 | A.5 |
-| `hookrelay.console.projects.max-per-organization` | int | `20` (PROPOSED; replaced by plan limits in B.1) | count | — | no | 1 to 1,000 | A.5 |
+| `hookrelay.console.api-keys.max-active-per-project` | int | `20` (**APPROVED 2026-12-05**) | count | — | no | 1 to 1,000 | A.5 |
+| `hookrelay.console.projects.max-per-organization` | int | `20` (**APPROVED 2026-12-05**; replaced by plan limits in B.1) | count | — | no | 1 to 1,000 | A.5 |
 | `hookrelay.console.memberships.max-per-user` | int | `100` (**APPROVED 2026-12-05**) | count | — | no | 1 to 1,000 | A.3 |
 | `hookrelay.console.keycloak-admin.base-url` | URI | empty | — | `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL` | no | when console enabled, non-blank | A.7 |
 | `hookrelay.console.keycloak-admin.realm` | string | `hookrelay` | — | — | no | non-blank | A.7 |
@@ -1875,6 +1875,64 @@ ADR-031 amendment (dated): "Step A.5: `ProjectIdentity` carries an explicit `Act
 Risk HIGH (credential issuance; constraint replacement on a hot table). Rollback: revert code; migrations forward-only and compatible with the previous build (it never writes user actors). Not here: project deletion (Q-A08), key expiry dates and scopes (follow-up), console replay (A.6).
 Alternatives rejected: one migration for all four tables (holds ACCESS EXCLUSIVE on `projects` and `api_keys` while waiting for `delivery_cycles`, the opposite of replay's order; ADR-027 rule 6); a separate `user_api_keys` table (two authentication paths).
 Completion gate: **PASS** when criteria 1 to 7 hold and the independent review approved key generation and the constraint change; **FAIL** if any existing test (notably the R4.3 replay tests) was weakened or removed, or the independent review is missing (HIGH step).
+
+#### O. Implementation record (2026-12-06)
+Facts verified while implementing A.5 against PostgreSQL 18.7 and the resolved Spring Boot 4.1.2
+classes, and where the implementation differs from D to K above. The code and the amendment of
+ADR-031 (with its implementation notes) are authoritative for the details.
+- Approved values: `projects.max-per-organization` 20 and `api-keys.max-active-per-project` 20,
+  **APPROVED 2026-12-05** (maintainer decision, all PROPOSED Phase A defaults); Section 8 and
+  `docs/configuration.md` are updated.
+- Migrations: `V30__console_project_actor_columns.sql` to `V34__validate_console_actor_constraints.sql`
+  (V29 was the newest), one existing table each with `SET LOCAL lock_timeout = '5s'`, NOT VALID
+  constraints validated in V34. The DO block of V32 uses `SELECT ... INTO STRICT`, so zero or two
+  matching CHECKs stop the migration (tested both ways).
+- Rule-6 evidence differs from J's expectation: an open replay transaction of the previous build
+  (cycle inserted, audit row not yet) holds ROW SHARE on `api_keys` through the key-share check of
+  `fk_cycle_actor`, so a deployment from V29 first waits in **V31 for `api_keys`**, not in V32 for
+  `delivery_cycles`; a deployment from V31 waits in V32 for `delivery_cycles`. In both cases the
+  waiting migration holds no other application table and both sides commit without `40P01`.
+  `givenOpenReplayTransactionOfPreviousBuild_whenActorMigrationsRun_thenBothCommitWithoutDeadlock`
+  is therefore parameterized over the two starting versions; the migration headers say which lock
+  each migration can wait for. The SHARE ROW EXCLUSIVE lock on `users` for the new foreign keys can
+  wait only for the console's single-statement user upsert.
+- API-key creation locks through `ConsoleMutationGuard.lockActiveOrganizationOfProject(projectId)`
+  (prepared in A.3; the same organization row, found from the project, with the role re-read)
+  instead of H's `lockActiveOrganization(organizationId)` literal, then the project row `FOR NO KEY
+  UPDATE`. A project that is not the caller's answers 404 "Project not found", a key ID that is not
+  the project's 404 "API key not found". Project creation locks with `lockActiveOrganization` as
+  written; a rename locks with `lockActiveOrganizationOfProject`.
+- Packages: the leaf interface `console.ConsoleAuditLog` (implemented by
+  `organization.application.ConsoleAuditLogAdapter`) lets `project` and `auth.apikey` write the
+  organization audit log without importing `organization` (Section 5.11 updated);
+  `ProjectNotFoundException` moved from `organization.application` to `project.application`, and
+  the console's `Page` and `PageLimits` to `common.pagination`. `verifyImportHygiene` enforces the
+  directions.
+- Audit details: `PROJECT_CREATED` and `PROJECT_RENAMED` carry none; `API_KEY_CREATED` carries
+  `{"keyPrefix": "<prefix>"}`, the one details value that is not a lower-case token, accepted only
+  in the form of `ApiKeyFormat.PREFIX`; `API_KEY_REVOKED` carries none. A second revocation of a
+  revoked key answers 204 without a write or an audit row.
+- Key format: `ApiKeyFormat.KEY_PATTERN` is now shared by `ApiKeyAuthService`,
+  `ApiKeyGenerator` and `LocalDevDataInitializer`; generated keys are
+  `hr_live_<12 of [A-Za-z0-9], rejection-sampled>_<43 base64url characters of 32 random bytes>`,
+  inserted with `ON CONFLICT (key_prefix) DO NOTHING` and at most three attempts.
+- The project list is bounded by `projects.max-per-organization` (no cursor; an organization never
+  holds more). Project names are trimmed, 1 to 120 characters; key names 1 to 80. Jackson coerces a
+  JSON number to a string name, as for organization names (A.3), so only non-scalar names are 400.
+- Tests beyond J: `ApiKeyManagementServiceTest`, `ProjectServiceTest`, `EnvironmentTest`,
+  `ConsoleAuditLogAdapterTest`, `LocalDevDataInitializerIntegrationTest` (a console revocation of
+  the development key no longer breaks the local seed), the user-actor replay test in
+  `DeliveryReplayIntegrationTest`, V32's zero-or-two-match refusal, every name and cursor
+  refusal, and the unverified email on every new route. The matrix test's project table covers the
+  seven routes (28 cases) and the cross-tenant test sends another organization's project and key.
+- R4.3 replay tests: the replay signature takes an `Actor`, so the call sites in
+  `DeliveryReplayIntegrationTest` and its siblings pass `new ApiKeyActor(key)` instead of the key's
+  UUID, and the audit column list gains `actor_user_id` (asserted null). No assertion was removed
+  or weakened; M.5's "unmodified" holds for behaviour, not for the source text.
+- Diagrams: `docs/diagrams/07-identity-and-console.md` 7.11 to 7.13 (project creation and rename,
+  key creation and revocation, the key lifecycle with the actor of a request), `05-data-model.md`
+  (5.1, 5.3, 5.4, 5.5) and `01-system-overview.md` (1.1, 1.3). Rendered with
+  `minlag/mermaid-cli` 12.0.1 (pinned digest).
 
 ---
 

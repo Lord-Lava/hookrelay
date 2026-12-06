@@ -9,6 +9,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.hookrelay.auth.AuthenticationRequiredException;
+import com.hookrelay.auth.apikey.ApiKeyLimitReachedException;
+import com.hookrelay.auth.apikey.ApiKeyNotFoundException;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.common.PayloadTooLargeException;
 import com.hookrelay.common.pagination.InvalidCursorException;
@@ -26,7 +28,9 @@ import com.hookrelay.organization.application.MemberNotFoundException;
 import com.hookrelay.organization.application.MembershipLimitReachedException;
 import com.hookrelay.organization.application.OrganizationLimitReachedException;
 import com.hookrelay.organization.application.OrganizationNotFoundException;
-import com.hookrelay.organization.application.ProjectNotFoundException;
+import com.hookrelay.project.application.ProjectAlreadyExistsException;
+import com.hookrelay.project.application.ProjectLimitReachedException;
+import com.hookrelay.project.application.ProjectNotFoundException;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfValidationException;
 import jakarta.validation.Valid;
@@ -331,7 +335,7 @@ class ApiExceptionHandlerTest {
     assertGeneric500WithoutRetryAfter(result);
   }
 
-  // ==================== CONSOLE TESTS (docs/AUTH_PLAN.md steps A.3 and A.4) ====================
+  // ==================== CONSOLE TESTS (docs/AUTH_PLAN.md steps A.3 to A.5) ====================
 
   @ParameterizedTest(name = "{0} -> {1} {2}")
   @CsvSource({
@@ -347,7 +351,11 @@ class ApiExceptionHandlerTest {
     "email-mismatch,         403, urn:hookrelay:problem:invitation-email-mismatch, This invitation is for a different email address.",
     "already-member,         409, urn:hookrelay:problem:already-member,            The invitee is already a member of this organization.",
     "address-unavailable,    409, urn:hookrelay:problem:invitation-address-unavailable, Invitation cannot be created for this address.",
-    "invitation-limit,       409, about:blank,                                     Too many pending invitations"
+    "invitation-limit,       409, about:blank,                                     Too many pending invitations",
+    "api-key-not-found,      404, about:blank,                                     API key not found",
+    "project-limit,          409, about:blank,                                     Project limit reached",
+    "project-exists,         409, about:blank,                                     A project with this name and environment already exists",
+    "api-key-limit,          409, urn:hookrelay:problem:api-key-limit-reached,     API key limit reached"
   })
   void givenConsoleException_whenHandled_thenTypedProblemWithFixedDetailAndNoStore(
       String kind, int status, String type, String detail) throws Exception {
@@ -588,6 +596,10 @@ class ApiExceptionHandlerTest {
         case "already-member" -> new AlreadyMemberException();
         case "address-unavailable" -> new InvitationAddressUnavailableException();
         case "invitation-limit" -> new InvitationLimitReachedException();
+        case "api-key-not-found" -> new ApiKeyNotFoundException();
+        case "project-limit" -> new ProjectLimitReachedException();
+        case "project-exists" -> new ProjectAlreadyExistsException();
+        case "api-key-limit" -> new ApiKeyLimitReachedException();
         default -> new IllegalArgumentException(kind);
       };
     }
