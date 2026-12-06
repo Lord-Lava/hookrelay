@@ -2491,11 +2491,13 @@ evidence and gate record.
   deletion still stuck. The rule is `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0`
   without a `for` clause, so it fires on the first report, stays active between daily reports and
   across a restart, and resolves 25 hours after the last report. `HookRelayConsoleAuthFailureSpike`
-  uses 5-minute windows; its denominator counts each console request once (`authenticated`,
-  `unauthenticated`, `email_unverified`, `rate_limited`; `forbidden` and `not_found` are second
-  decisions on an `authenticated` request). The other two rules are as written in D. No rule was
-  added for `hookrelay_console_requests_total{outcome="rate_limited"}` or the admin API's `failure`
-  outcome (A.8's and A.7's notes): both are diagnosis queries of the runbooks.
+  uses 5-minute windows; its denominator (`authenticated`, `unauthenticated`, `email_unverified`,
+  `rate_limited`) counts each console request once, except a request refused by an action quota,
+  which counts under both `authenticated` and `rate_limited` and can only lower the ratio
+  (`forbidden` and `not_found` are second decisions on an `authenticated` request and are left
+  out). The other two rules are as written in D. No rule was added for
+  `hookrelay_console_requests_total{outcome="rate_limited"}` or the admin API's `failure` outcome
+  (A.8's and A.7's notes): both are diagnosis queries of the runbooks.
 - `scripts/verify-observability.py` accepted only R6.3's 21 runbooks as an alert's target; it now
   accepts every canonical runbook (the two Keycloak runbooks of A.1 included).
 - Not done in A.9: the CI run (criterion 1; the branch is not pushed), F.2 and F.3 (criteria 7 and

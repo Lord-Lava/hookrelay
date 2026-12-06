@@ -50,10 +50,11 @@ sum(increase(hookrelay_console_requests_total{outcome="unauthenticated"}[5m])) /
 sum(increase(hookrelay_console_jwks_fetch_failures_total[10m]))
 ```
 
-The second line is the console alert's ratio. Its denominator counts each console request once:
-`authenticated`, `unauthenticated`, `email_unverified` and `rate_limited`; `forbidden` and
-`not_found` are later decisions on an `authenticated` request and are left out, and an action
-quota's `rate_limited` is counted after `authenticated`, which only lowers the ratio. A non-zero
+The second line is the console alert's ratio. Its denominator (`authenticated`, `unauthenticated`,
+`email_unverified` and `rate_limited`) counts each console request once (`forbidden` and
+`not_found` are later decisions on an `authenticated` request and are left out), except a request
+refused by an action quota, which counts under both `authenticated` and `rate_limited` (a
+request-window 429 counts only under `rate_limited`); that can only lower the ratio. A non-zero
 third line means the backend cannot fetch the realm's keys: follow
 [keycloak-outage.md](keycloak-outage.md) first. The backend never logs a token; it logs each
 rejection at INFO, throttled, with the exception class and the names of the failed checks
