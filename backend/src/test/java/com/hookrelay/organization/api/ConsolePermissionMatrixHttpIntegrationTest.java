@@ -40,9 +40,11 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -58,7 +60,9 @@ import tools.jackson.databind.ObjectMapper;
  * (endpoints, subscriptions, events, deliveries, attempts, cycles, replay). Step A.7 adds {@link
  * #offboardingMatrix()}: the account deletion and the organization deactivation; {@link
  * #givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow} fails when a
- * documented console operation has no row.
+ * documented console operation has no row, and (step A.9) {@link
+ * #givenRunningApplication_whenConsoleHandlerMappingsListed_thenEqualDocumentedOperations} when the
+ * application serves a console route the document does not list, or the reverse.
  *
  * <p>The cross-tenant tests call every organization route with another organization's ID (and its
  * member's or invitation's ID), and every project route with another organization's project (and
@@ -88,6 +92,7 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
   }
 
   @LocalServerPort private int port;
+  @Autowired private ApplicationContext context;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper mapper;
   @Autowired private EndpointService endpointService;
@@ -784,6 +789,39 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     assertThat(projectRoutesByRole().count()).isEqualTo(28);
     assertThat(mirrorRoutesByRole().count()).isEqualTo(72);
     assertThat(offboardingRoutesByRole().count()).isEqualTo(8);
+  }
+
+  @Test
+  void givenRunningApplication_whenConsoleHandlerMappingsListed_thenEqualDocumentedOperations() {
+    // Given
+    Set<String> documented = new TreeSet<>();
+    OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)
+        .forEach(operation -> documented.add(operation.toString()));
+
+    // When: every method and pattern under /v1/console that the application's handler mappings
+    // serve (step A.9: the matrix and the cross-tenant tests iterate over the documented
+    // operations, so this ties them to the routes that really exist)
+    Set<String> mapped = new TreeSet<>();
+    for (RequestMappingHandlerMapping mapping :
+        context.getBeansOfType(RequestMappingHandlerMapping.class).values()) {
+      mapping
+          .getHandlerMethods()
+          .keySet()
+          .forEach(info ->
+              info.getPatternValues().stream()
+                  .filter(pattern -> pattern.startsWith("/v1/console"))
+                  .forEach(pattern -> {
+                    assertThat(info.getMethodsCondition().getMethods())
+                        .as("HTTP methods of %s", pattern)
+                        .isNotEmpty();
+                    info.getMethodsCondition()
+                        .getMethods()
+                        .forEach(method -> mapped.add(method.name() + " " + pattern));
+                  }));
+    }
+
+    // Then
+    assertThat(mapped).isEqualTo(documented).hasSize(40);
   }
 
   // ==================== CROSS-TENANT ====================
