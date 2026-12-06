@@ -370,6 +370,42 @@ digest-pinned and match that release asset installed on the host; see
   maintainer rejects an exception; remediation step R8.5's `deploy/postgres/Dockerfile` (pgBackRest)
   can take the Alpine fixes for PostgreSQL in any case.
 
+#### ca-certificates 20250419+deb13u1 (added in v0.1.1)
+
+- Why: the first Azure deployment of v0.1.0 could not archive or back up. pgBackRest verifies the
+  certificate of Azure Blob Storage, but the image had no CA bundle: the official `postgres:18.7`
+  base does not install `ca-certificates` (`dpkg-query -W ca-certificates` on the pinned digest:
+  not installed, no `/etc/ssl/certs/ca-certificates.crt`), `pgbackrest=2.60.1-1.pgdg13+1` depends on
+  `libssl3t64` but neither depends on nor recommends `ca-certificates` (it suggests only
+  `pgbackrest-doc` and `check-pgbackrest`), and the Dockerfile installs with
+  `--no-install-recommends`. Error: `[20] unable to get local issuer certificate`.
+- Identity: the Debian package `ca-certificates` (source `ca-certificates`, Mozilla's CA list
+  `certdata.txt` plus Debian's `update-ca-certificates`), version `20250419+deb13u1` from
+  `deb.debian.org` `trixie/main` and `trixie-security` (the same version), through the base image's
+  apt sources and Debian archive key. It generates `/etc/ssl/certs/ca-certificates.crt` with 148
+  certificates.
+- Advisories: the Debian security tracker (checked 2026-12-06) lists no open issue for trixie;
+  `20250419+deb13u1` is the fixed version of DSA-6572-1. Trivy on the new image runs in CI only
+  (its database cannot be downloaded behind the local TLS-inspecting proxy): **not verified
+  locally**. `deploy/postgres/trivyignore.yaml` is unchanged; a finding in `ca-certificates` is fixed
+  by upgrading it, never by an ignore entry without review.
+- Licence: GPL-2.0-or-later (Debian's scripts) and MPL-2.0 (Mozilla's certificate data), shipped
+  unmodified like the other Debian packages of the image; covered by the open licence review of the
+  published images (below).
+- Footprint: 387 KiB; depends on `openssl` and `debconf`, both already in the base, so it adds no other
+  package. The OpenSSL floors and the GnuPG purge are unchanged; the purge's `--auto-remove` cannot
+  take it (installed by name and marked manual).
+- Version rule: an exact pin (`CA_CERTIFICATES_VERSION`), like pgBackRest, because it is a package the
+  image adds; version floors are for base packages upgraded past the pinned base. When Debian
+  publishes a newer bundle the old version leaves the mirror and the build fails: review the
+  changelog or DSA (CA removals are security changes) and bump the argument in the same pull request.
+- Verification: `deploy/postgres/check-ca-bundle.sh` fails the build unless the bundle is a non-empty,
+  world-readable file of at least 100 certificates that OpenSSL loads, after the install, after the
+  clean-up and as the runtime user; `render-pgbackrest.sh` runs it at every start of an Azure
+  repository and names the bundle in `repo1-storage-ca-file` with `repo1-storage-verify-tls=y`;
+  `scripts/verify-postgres-image.py` checks the final image in `verify.yml`
+  ([backup-restore.md](operations/backup-restore.md#tls-to-azure-blob-storage-the-ca-bundle-v011)).
+
 ### Caddy: `caddy:2.11.9-alpine` (new)
 
 - Identity: the Docker Official Image `caddy` (docker-library, maintained with the Caddy project),

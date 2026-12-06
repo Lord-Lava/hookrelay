@@ -431,6 +431,12 @@ jobs:
         run: python3 scripts/verify-compose.py --image hookrelay-review:local --expect-revision ${{ github.sha }} --fanout --e2e --newman-image hookrelay-newman:ci
       - name: Build the PostgreSQL image of the beta deployment (pgBackRest, step R8.5)
         run: docker build --progress=plain -t hookrelay-postgres:local deploy/postgres
+      - name: Verify the PostgreSQL image's CA bundle and pgBackRest TLS verification (v0.1.1)
+        # On the final image as uid 999 (read-only, no capability): the CA bundle is readable and
+        # complete, the committed Azure Blob Storage chain verifies offline at a fixed time, pgBackRest
+        # renders repo1-storage-ca-file and refuses an untrusted server. The live checks against a
+        # public Azure Blob Storage account report [SKIP] (not verified) when it is unreachable.
+        run: python3 scripts/verify-postgres-image.py --image hookrelay-postgres:local --live-tls azureopendatastorage.blob.core.windows.net
       - name: Verify the beta deployment topology live (Caddy TLS, private networks, file secrets, read-only containers)
         # deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
         # internal CA, generated secrets, the prod profile; asserts 401 with HSTS over verified TLS, 404
