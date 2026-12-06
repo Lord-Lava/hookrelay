@@ -97,18 +97,19 @@ public class DeliveryReplayService {
   /**
    * Read-only eligibility checks before any write and before the quota is charged. The signing
    * secret is decrypted here, outside the database transaction, and discarded: a replay must not
-   * queue work that the worker could not sign.
+   * queue work that the worker could not sign. The endpoint is read twice (the row, then its
+   * secret) without a lock, so a deletion can commit between the reads; either read finding the
+   * endpoint gone answers "delivery not found", the documented 404.
    */
   private void preflight(UUID projectId, UUID deliveryId) {
     Delivery delivery =
         deliveryStore.find(projectId, deliveryId).orElseThrow(DeliveryNotFoundException::new);
-    WebhookEndpoint endpoint;
     try {
-      endpoint = endpointService.getEndpoint(delivery.endpointId(), projectId);
+      WebhookEndpoint endpoint = endpointService.getEndpoint(delivery.endpointId(), projectId);
+      if (!endpoint.enabled()) throw new EndpointDisabledException();
+      endpointService.getSigningSecret(delivery.endpointId(), projectId);
     } catch (EndpointNotFoundException deleted) {
       throw new DeliveryNotFoundException();
     }
-    if (!endpoint.enabled()) throw new EndpointDisabledException();
-    endpointService.getSigningSecret(delivery.endpointId(), projectId);
   }
 }
