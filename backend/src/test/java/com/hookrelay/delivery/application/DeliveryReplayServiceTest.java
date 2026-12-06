@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.hookrelay.auth.ApiKeyActor;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
@@ -31,7 +32,8 @@ class DeliveryReplayServiceTest {
   private static final UUID PROJECT = UUID.fromString("11111111-1111-4111-8111-111111111111");
   private static final UUID DELIVERY = UUID.fromString("22222222-2222-4222-8222-222222222222");
   private static final UUID ENDPOINT = UUID.fromString("33333333-3333-4333-8333-333333333333");
-  private static final UUID API_KEY = UUID.fromString("44444444-4444-4444-8444-444444444444");
+  private static final ApiKeyActor API_KEY =
+      new ApiKeyActor(UUID.fromString("44444444-4444-4444-8444-444444444444"));
 
   @Mock private DeliveryStore deliveryStore;
   @Mock private EndpointService endpointService;
