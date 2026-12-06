@@ -99,6 +99,8 @@ public abstract class AbstractDeliveryIntegrationTest {
     if (onSeededFixture) {
       if (fixtureCopy != null) {
         SharedContainers.dropDatabase(fixtureCopy);
+        // A reused instance (@TestInstance(PER_CLASS)) takes a fresh copy in its next test
+        fixtureCopy = null;
       }
     } else if (jdbc != null) {
       jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");

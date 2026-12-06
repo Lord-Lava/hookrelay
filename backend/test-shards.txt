@@ -44,4 +44,4 @@ floor total 2500
 2 com.hookrelay.config.ConnectionBudgetIntegrationTest  # 15.9 s, 3 tests
 2 com.hookrelay.http.HealthGroupsIntegrationTest  # 15.6 s, 5 tests
 
-# Shard 3: every other test class (about 170 s, 2,104 tests)
+# Shard 3: every other test class (about 170 s, 2,106 tests)
