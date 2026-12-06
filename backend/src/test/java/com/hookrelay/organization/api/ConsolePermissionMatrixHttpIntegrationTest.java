@@ -3,6 +3,11 @@ package com.hookrelay.organization.api;
 import static com.hookrelay.testsupport.console.ConsoleFixtures.members;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hookrelay.delivery.application.DeliveryPolicyProvider;
+import com.hookrelay.delivery.repository.DeliveryStore;
+import com.hookrelay.delivery.repository.FanoutStore;
+import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.endpoint.application.EndpointSubscriptionService;
 import com.hookrelay.testsupport.ContractRequests;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
@@ -12,6 +17,8 @@ import com.hookrelay.testsupport.console.ConsoleFixtures.ConsoleUser;
 import com.hookrelay.testsupport.console.ConsoleFixtures.StoredApiKey;
 import com.hookrelay.testsupport.console.ConsoleFixtures.StoredInvitation;
 import com.hookrelay.testsupport.console.ConsoleHttp;
+import com.hookrelay.testsupport.console.ProjectResourceFixtures;
+import com.hookrelay.testsupport.console.ProjectResourceFixtures.DeadLetter;
 import com.hookrelay.testsupport.oidc.TestOidcProvider;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.http.HttpResponse;
@@ -46,14 +53,16 @@ import tools.jackson.databind.ObjectMapper;
  * is 204" and "developer removes another is 403" are both rows. Step A.4 adds {@link
  * #invitationMatrix()}: the invitation routes, with the rank rule on the invited role and on the
  * role of the invitation revoked. Step A.5 adds {@link #projectMatrix()}: the project and API-key
- * routes. Steps A.6 and A.7 extend the matrix with their routes; {@link
+ * routes. Step A.6 adds {@link #mirrorMatrix()}: the console mirrors of the machine project routes
+ * (endpoints, subscriptions, events, deliveries, attempts, cycles, replay). Step A.7 extends the
+ * matrix with its routes; {@link
  * #givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow} fails when a
  * documented console operation has no row.
  *
  * <p>The cross-tenant tests call every organization route with another organization's ID (and its
  * member's or invitation's ID), and every project route with another organization's project (and
- * its API key's ID), and require 404 with no row changed anywhere: a guessed ID is never
- * authorization, and never an existence oracle.
+ * its API key's ID, or for the mirrors of step A.6 any resource ID), and require 404 with no row
+ * changed anywhere: a guessed ID is never authorization, and never an existence oracle.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
@@ -74,12 +83,21 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
   @LocalServerPort private int port;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private ObjectMapper mapper;
+  @Autowired private EndpointService endpointService;
+  @Autowired private EndpointSubscriptionService subscriptionService;
+  @Autowired private FanoutStore fanoutStore;
+  @Autowired private DeliveryStore deliveryStore;
+  @Autowired private DeliveryPolicyProvider policies;
   private ConsoleFixtures fixtures;
+  private ProjectResourceFixtures resources;
   private ConsoleHttp http;
 
   @BeforeEach
   void open() {
     fixtures = new ConsoleFixtures(jdbc, OIDC);
+    resources =
+        new ProjectResourceFixtures(
+            jdbc, endpointService, subscriptionService, fanoutStore, deliveryStore, policies);
     http = new ConsoleHttp(port);
   }
 
@@ -354,6 +372,108 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     return cases.stream();
   }
 
+  /**
+   * One row of Section 6.3 for a console mirror of a machine project route (step A.6).
+   *
+   * @param method the HTTP method
+   * @param template the documented path template
+   * @param disabledEndpoint whether {@code {endpointId}} is a disabled endpoint (to enable it)
+   * @param body the JSON body, or null
+   * @param statuses the expected status for owner, admin, developer and viewer
+   * @param audited the audit rows a successful call writes, per role
+   */
+  record MirrorRoute(
+      String method,
+      String template,
+      boolean disabledEndpoint,
+      String body,
+      List<Integer> statuses,
+      List<Integer> audited) {
+
+    String name() {
+      return method + " " + template;
+    }
+  }
+
+  /**
+   * Section 6.3 restated for the mirrors of step A.6: ENDPOINT_READ, EVENT_READ and DELIVERY_READ
+   * for every member, ENDPOINT_WRITE and DELIVERY_REPLAY for every role but viewer. Each change
+   * acts on a state where it really changes a row (the enable route on a disabled endpoint, the
+   * subscription PUT with a new event type, the DELETE with an existing one), so it writes exactly
+   * one audit row.
+   */
+  static List<MirrorRoute> mirrorMatrix() {
+    String project = "/v1/console/projects/{projectId}";
+    String endpoint = project + "/endpoints/{endpointId}";
+    String delivery = project + "/deliveries/{deliveryId}";
+    List<Integer> read = all(200);
+    List<Integer> none = List.of(0, 0, 0, 0);
+    List<Integer> writes = List.of(1, 1, 1, 0);
+    return List.of(
+        new MirrorRoute("GET", project + "/endpoints", false, null, read, none),
+        new MirrorRoute(
+            "POST",
+            project + "/endpoints",
+            false,
+            "{\"url\": \"https://8.8.8.8/matrix\"}",
+            List.of(201, 201, 201, 403),
+            writes),
+        new MirrorRoute("GET", endpoint, false, null, read, none),
+        new MirrorRoute(
+            "PATCH",
+            endpoint,
+            false,
+            "{\"description\": \"Matrix\"}",
+            List.of(200, 200, 200, 403),
+            writes),
+        new MirrorRoute("DELETE", endpoint, false, null, List.of(204, 204, 204, 403), writes),
+        new MirrorRoute(
+            "POST", endpoint + "/enable", true, null, List.of(200, 200, 200, 403), writes),
+        new MirrorRoute(
+            "POST", endpoint + "/disable", false, null, List.of(200, 200, 200, 403), writes),
+        new MirrorRoute(
+            "POST", endpoint + "/rotate-secret", false, null, List.of(200, 200, 200, 403), writes),
+        new MirrorRoute(
+            "PUT",
+            endpoint + "/subscriptions/{eventType}",
+            false,
+            null,
+            List.of(201, 201, 201, 403),
+            writes),
+        new MirrorRoute(
+            "DELETE",
+            endpoint + "/subscriptions/{eventType}",
+            false,
+            null,
+            List.of(204, 204, 204, 403),
+            writes),
+        new MirrorRoute("GET", endpoint + "/subscriptions", false, null, read, none),
+        new MirrorRoute("GET", project + "/events/{eventId}", false, null, read, none),
+        new MirrorRoute("GET", project + "/events/{eventId}/deliveries", false, null, read, none),
+        new MirrorRoute("GET", project + "/deliveries", false, null, read, none),
+        new MirrorRoute("GET", delivery, false, null, read, none),
+        new MirrorRoute("GET", delivery + "/attempts", false, null, read, none),
+        new MirrorRoute("GET", delivery + "/cycles", false, null, read, none),
+        new MirrorRoute(
+            "POST", delivery + "/replay", false, "{}", List.of(202, 202, 202, 403), writes));
+  }
+
+  static Stream<Arguments> mirrorRoutesByRole() {
+    List<Arguments> cases = new ArrayList<>();
+    for (MirrorRoute route : mirrorMatrix()) {
+      for (int index = 0; index < ROLES.size(); index++) {
+        cases.add(
+            Arguments.of(
+                route.name(),
+                ROLES.get(index),
+                route,
+                route.statuses().get(index),
+                route.audited().get(index)));
+      }
+    }
+    return cases.stream();
+  }
+
   // ==================== ROLE MATRIX ====================
 
   @ParameterizedTest(name = "{0} as {1} -> {3}")
@@ -481,6 +601,59 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
         .isEqualTo(audited);
   }
 
+  @ParameterizedTest(name = "{0} as {1} -> {3}")
+  @MethodSource("mirrorRoutesByRole")
+  void givenMirroredProjectRoutes_whenCalledByEveryRole_thenMatrixHolds(
+      String name, String role, MirrorRoute route, int expected, int audited) throws Exception {
+    // Given: the caller with the role under test in an organization with another owner, and a
+    // project of it with an enabled endpoint subscribed to matrix.subscribed, a disabled endpoint
+    // and a dead-lettered delivery with its event
+    ConsoleUser caller = fixtures.user("caller");
+    ConsoleUser secondOwner = fixtures.user("owner");
+    UUID organization =
+        fixtures.organization("Matrix", members(secondOwner, "owner", caller, role));
+    UUID project = fixtures.project(organization, "Matrix project");
+    UUID endpoint = resources.endpoint(project);
+    resources.subscribe(project, endpoint, "matrix.subscribed");
+    UUID disabled = resources.disabledEndpoint(project);
+    DeadLetter story = resources.deadLetter(project);
+    String eventType = route.method().equals("PUT") ? "matrix.added" : "matrix.subscribed";
+    String path =
+        route
+            .template()
+            .replace("{projectId}", project.toString())
+            .replace("{endpointId}", (route.disabledEndpoint() ? disabled : endpoint).toString())
+            .replace("{eventType}", eventType)
+            .replace("{eventId}", story.event().toString())
+            .replace("{deliveryId}", story.delivery().toString());
+    Map<String, String> headers =
+        route.template().endsWith("/replay")
+            ? Map.of("Idempotency-Key", "matrix-" + UUID.randomUUID())
+            : Map.of();
+    Map<String, Object> endpointBefore = resources.endpointRow(endpoint);
+    int auditBefore = auditCount();
+
+    // When
+    HttpResponse<String> response =
+        http.send(route.method(), path, fixtures.token(caller), route.body(), headers);
+
+    // Then: the documented status, the audit rows of a successful change, and for a refused
+    // change no row changed
+    assertThat(response.statusCode())
+        .as("%s as %s: %s", name, role, response.body())
+        .isEqualTo(expected);
+    OpenApiContract.expect(response, expected);
+    if (expected == 403) {
+      assertThat(mapper.readTree(response.body()).path("type").asString())
+          .isEqualTo("urn:hookrelay:problem:insufficient-role");
+      assertThat(resources.endpointRow(endpoint)).isEqualTo(endpointBefore);
+      assertThat(resources.cycles(project, story.delivery())).isOne();
+    }
+    assertThat(auditCount() - auditBefore)
+        .as("audit rows of %s as %s", name, role)
+        .isEqualTo(audited);
+  }
+
   @Test
   void givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow() {
     // Given
@@ -494,14 +667,17 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     matrix().forEach(route -> covered.add(route.method() + " " + route.template()));
     invitationMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
     projectMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
+    mirrorMatrix().forEach(route -> covered.add(route.method() + " " + route.template()));
 
-    // Then: 11 rows x 4 roles = 44 cases, 6 invitation rows x 4 roles = 24 cases and 7 project
-    // and API-key rows x 4 roles = 28 cases cover the 20 documented console operations
+    // Then: 11 rows x 4 roles = 44 cases, 6 invitation rows x 4 roles = 24 cases, 7 project and
+    // API-key rows x 4 roles = 28 cases and 18 mirror rows x 4 roles = 72 cases cover the 38
+    // documented console operations
     assertThat(covered).isEqualTo(documented);
-    assertThat(documented).hasSize(20);
+    assertThat(documented).hasSize(38);
     assertThat(routesByRole().count()).isEqualTo(44);
     assertThat(invitationRoutesByRole().count()).isEqualTo(24);
     assertThat(projectRoutesByRole().count()).isEqualTo(28);
+    assertThat(mirrorRoutesByRole().count()).isEqualTo(72);
   }
 
   // ==================== CROSS-TENANT ====================
@@ -628,11 +804,17 @@ class ConsolePermissionMatrixHttpIntegrationTest extends AbstractHookRelayIntegr
     return jdbc.queryForObject("SELECT count(*) FROM organization_audit_events", Integer.class);
   }
 
+  /**
+   * {@code operation} under {@code project}; the API-key route acts on {@code apiKey}, the mirrors
+   * of step A.6 on fresh resource IDs and a valid event type (the project's 404 comes first).
+   */
   private static String projectPath(Operation operation, UUID project, UUID apiKey) {
     return operation.path(name ->
         switch (name) {
           case "projectId" -> project.toString();
           case "apiKeyId" -> apiKey.toString();
+          case "endpointId", "eventId", "deliveryId" -> UUID.randomUUID().toString();
+          case "eventType" -> "matrix.event";
           default -> throw new IllegalArgumentException("Unexpected path variable " + name);
         });
   }

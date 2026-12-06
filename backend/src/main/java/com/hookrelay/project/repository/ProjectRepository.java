@@ -51,10 +51,27 @@ public class ProjectRepository {
           + " RETURNING "
           + COLUMNS;
 
+  /** The lock a foreign-key check on the row takes; conflicts only with {@code FOR UPDATE}. */
+  private static final String LOCK_KEY_SHARE =
+      "SELECT 1 FROM projects WHERE id = ? AND organization_id = ? FOR KEY SHARE";
+
   private final JdbcTemplate jdbc;
 
   public ProjectRepository(JdbcTemplate jdbc) {
     this.jdbc = jdbc;
+  }
+
+  /**
+   * Locks the project's row {@code FOR KEY SHARE} until the caller's transaction ends (step A.6):
+   * the lock that the foreign-key check of an audit row of the project takes, taken early, so that
+   * a console change that writes such a row later never waits for it while holding other rows. It
+   * conflicts only with {@code FOR UPDATE} (an endpoint creation or a project rename), never with
+   * the key-share locks of ingestion.
+   *
+   * @return whether the project of the organization exists
+   */
+  public boolean lockKeyShare(UUID organizationId, UUID projectId) {
+    return !jdbc.queryForList(LOCK_KEY_SHARE, Integer.class, projectId, organizationId).isEmpty();
   }
 
   /** The organization's projects, counted for the limit. */

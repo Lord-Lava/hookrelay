@@ -8,9 +8,11 @@ import static com.hookrelay.delivery.repository.DeliveryRowMappers.instant;
 import com.hookrelay.auth.Actor;
 import com.hookrelay.auth.ApiKeyActor;
 import com.hookrelay.auth.UserActor;
+import com.hookrelay.delivery.application.DeliveryMutationListener;
 import com.hookrelay.delivery.application.DeliveryNotFoundException;
 import com.hookrelay.delivery.application.EndpointDisabledException;
 import com.hookrelay.delivery.application.InvalidDeliveryStateException;
+import com.hookrelay.delivery.application.NoOpDeliveryMutationListener;
 import com.hookrelay.delivery.application.ReplayKeyConflictException;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.delivery.domain.AttemptOutcome;
@@ -43,6 +45,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
@@ -807,12 +810,33 @@ public class DeliveryStore {
   private final JdbcTemplate jdbc;
   private final TransactionTemplate transactions;
   private final RetryScheduler retryScheduler;
+  private final DeliveryMutationListener mutationListener;
 
+  /**
+   * The store with a mutation listener: {@code organization}'s console audit when the console is
+   * enabled, otherwise {@link NoOpDeliveryMutationListener} (step A.6 of {@code
+   * docs/AUTH_PLAN.md}). Only {@link #replay} calls it.
+   */
+  @Autowired
   public DeliveryStore(
-      JdbcTemplate jdbc, TransactionTemplate transactions, RetryScheduler retryScheduler) {
+      JdbcTemplate jdbc,
+      TransactionTemplate transactions,
+      RetryScheduler retryScheduler,
+      DeliveryMutationListener mutationListener) {
     this.jdbc = jdbc;
     this.transactions = transactions;
     this.retryScheduler = retryScheduler;
+    this.mutationListener = mutationListener;
+  }
+
+  /**
+   * The store without a mutation listener ({@link NoOpDeliveryMutationListener}), as the
+   * application runs with the console disabled; for tests and harnesses that build the store
+   * themselves.
+   */
+  public DeliveryStore(
+      JdbcTemplate jdbc, TransactionTemplate transactions, RetryScheduler retryScheduler) {
+    this(jdbc, transactions, retryScheduler, new NoOpDeliveryMutationListener());
   }
 
   public Optional<Delivery> find(UUID projectId, UUID id) {
@@ -1847,6 +1871,10 @@ public class DeliveryStore {
    * which joins the caller's when one is active. In order:
    *
    * <ol>
+   *   <li>the mutation listener's {@link DeliveryMutationListener#beforeReplay}, the first
+   *       statement: for a console request it locks the project's organization while it is active
+   *       and re-checks the caller (step A.6 of {@code docs/AUTH_PLAN.md}); a machine replay takes
+   *       no lock here;
    *   <li>lock the delivery's {@code endpoints} row {@code FOR SHARE}: a deleted endpoint is {@link
    *       DeliveryNotFoundException}, a disabled one {@link EndpointDisabledException}; the
    *       endpoint's current URL becomes the new cycle's destination;
@@ -1860,8 +1888,10 @@ public class DeliveryStore {
    *       {@code policy.horizon()}, capped at the event's {@code created_at} plus {@link
    *       #EVENT_RETENTION};
    *   <li>insert the cycle (policy version, attempt budget, key, fingerprint, actor, reason), move
-   *       the delivery to {@code PENDING} due at once with a zero cycle attempt count, and insert
-   *       exactly one audit row.
+   *       the delivery to {@code PENDING} due at once with a zero cycle attempt count, insert
+   *       exactly one audit row, and tell the listener ({@link
+   *       DeliveryMutationListener#onReplayed}), which records a console replay in the
+   *       organization's audit log. An idempotent repeat returns before both.
    * </ol>
    *
    * <p>The actor is bound to exactly one column of the cycle and of the audit row: an {@link
@@ -1896,6 +1926,7 @@ public class DeliveryStore {
     Objects.requireNonNull(reason, "reason");
     Objects.requireNonNull(policy, "policy");
     return transactions.execute(tx -> {
+      mutationListener.beforeReplay(projectId);
       ReplayTarget target =
           jdbc
               .query(LOCK_REPLAY_ENDPOINT, (rs, row) -> replayTarget(rs), projectId, projectId, id)
@@ -1953,6 +1984,7 @@ public class DeliveryStore {
           actorColumns.userId(),
           replayFingerprint,
           Timestamp.from(now));
+      mutationListener.onReplayed(projectId, id, cycle);
       return new ReplayResult(id, cycle, true, now);
     });
   }

@@ -16,6 +16,7 @@ import com.hookrelay.organization.api.ConsolePermissionCoverageValidator;
 import com.hookrelay.organization.api.ConsolePermissionInterceptor;
 import com.hookrelay.organization.application.ConsoleAccessService;
 import com.hookrelay.organization.application.ConsoleAuditLogAdapter;
+import com.hookrelay.organization.application.ConsoleAuditMutationListeners;
 import com.hookrelay.organization.application.ConsoleMembershipQueryAdapter;
 import com.hookrelay.organization.application.InvitationService;
 import com.hookrelay.organization.application.InvitationTokens;
@@ -54,7 +55,10 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
  * beans, the permission interceptor and {@link ConsolePermissionCoverageValidator}, which fails
  * start-up for a console handler without {@code @ConsolePermission} (default deny). Step A.4 adds
  * the invitation beans, step A.5 the project and API-key beans and the {@code ConsoleAuditLog}
- * adapter they write the audit log through.
+ * adapter they write the audit log through. Step A.6 adds {@link ConsoleAuditMutationListeners},
+ * the endpoint and delivery mutation listeners through which the existing endpoint, subscription
+ * and replay services lock and audit a console mutation; while the console is disabled, {@link
+ * MutationListenerDefaults} declares their no-op defaults instead.
  *
  * <p>{@code consoleSecurityFilterChain} (order 1) takes {@code /v1/console} and everything under it
  * (Spring Security's path-pattern matcher on the path within the application):
@@ -102,6 +106,7 @@ import org.springframework.security.web.header.writers.StaticHeadersWriter;
   InvitationService.class,
   ConsoleMembershipQueryAdapter.class,
   ConsoleAuditLogAdapter.class,
+  ConsoleAuditMutationListeners.class,
   ProjectRepository.class,
   ProjectService.class,
   ApiKeyRepository.class,

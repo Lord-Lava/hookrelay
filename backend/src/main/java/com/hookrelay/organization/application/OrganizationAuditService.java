@@ -1,6 +1,7 @@
 package com.hookrelay.organization.application;
 
 import com.hookrelay.auth.ApiKeyFormat;
+import com.hookrelay.common.EventTypes;
 import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.pagination.KeysetCursor;
 import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
@@ -32,10 +33,12 @@ import tools.jackson.databind.ObjectMapper;
  * <p>The actor is the console request's user ({@link ConsoleContext}), or an explicit operator or
  * system actor; the request ID comes from the MDC. {@code details} is checked against the action's
  * allowlist ({@link AuditAction#detailKeys()}) and each value must be a short lower-case token (a
- * role or a fixed reason), except {@value AuditAction#KEY_PREFIX}, which must be an API key's
- * public prefix ({@link ApiKeyFormat#PREFIX}, step A.5); so no free text from a request, name,
- * email, secret, token, raw key or payload is ever stored. The object is at most {@value
- * #MAX_DETAILS_BYTES} bytes, as the table's CHECK requires.
+ * role or a fixed reason), except three keys with a form of their own: {@value
+ * AuditAction#KEY_PREFIX}, an API key's public prefix ({@link ApiKeyFormat#PREFIX}, step A.5),
+ * {@value AuditAction#EVENT_TYPE}, a validated event type ({@link EventTypes}, step A.6), and
+ * {@value AuditAction#CYCLE_NUMBER}, a positive decimal integer (step A.6); so no free text from a
+ * request, name, email, secret, token, raw key or payload is ever stored. The object is at most
+ * {@value #MAX_DETAILS_BYTES} bytes, as the table's CHECK requires.
  *
  * <p>The log is read newest first in keyset pages ({@link #page}, H.6) whose cursor is bound to the
  * organization and the project filter.
@@ -50,16 +53,30 @@ public class OrganizationAuditService {
   /** Longest stored request ID ({@code organization_audit_events.request_id}). */
   static final int MAX_REQUEST_ID_LENGTH = 64;
 
-  /**
-   * A details value: a lower-case token such as {@code admin} or {@code legacy-owner-assignment}.
-   */
-  private static final Pattern DETAIL_VALUE = Pattern.compile("[a-z0-9]+(?:[-_][a-z0-9]+)*");
+  /** The form of a details value: its whole-value pattern and its longest length. */
+  private record ValueForm(Pattern pattern, int maxLength) {
 
-  private static final int MAX_DETAIL_VALUE_LENGTH = 64;
+    boolean matches(String value) {
+      return value != null && value.length() <= maxLength && pattern.matcher(value).matches();
+    }
+  }
+
+  /**
+   * A details value: a lower-case token such as {@code admin} or {@code legacy-owner-assignment},
+   * at most 64 characters.
+   */
+  private static final ValueForm DETAIL_VALUE =
+      new ValueForm(Pattern.compile("[a-z0-9]+(?:[-_][a-z0-9]+)*"), 64);
 
   /** Details keys whose values have their own form instead of {@link #DETAIL_VALUE}. */
-  private static final Map<String, Pattern> VALUE_FORMS =
-      Map.of(AuditAction.KEY_PREFIX, ApiKeyFormat.PREFIX);
+  private static final Map<String, ValueForm> VALUE_FORMS =
+      Map.of(
+          AuditAction.KEY_PREFIX,
+          new ValueForm(ApiKeyFormat.PREFIX, 64),
+          AuditAction.EVENT_TYPE,
+          new ValueForm(Pattern.compile(EventTypes.PATTERN), EventTypes.MAX_LENGTH),
+          AuditAction.CYCLE_NUMBER,
+          new ValueForm(Pattern.compile("[1-9][0-9]{0,9}"), 10));
 
   private final OrganizationAuditRepository repository;
   private final ObjectMapper mapper;
@@ -155,11 +172,7 @@ public class OrganizationAuditService {
         throw new IllegalArgumentException(
             "Audit details key " + entry.getKey() + " is not allowed for " + action);
       }
-      String value = entry.getValue();
-      Pattern form = VALUE_FORMS.getOrDefault(entry.getKey(), DETAIL_VALUE);
-      if (value == null
-          || value.length() > MAX_DETAIL_VALUE_LENGTH
-          || !form.matcher(value).matches()) {
+      if (!VALUE_FORMS.getOrDefault(entry.getKey(), DETAIL_VALUE).matches(entry.getValue())) {
         throw new IllegalArgumentException(
             "Audit details value of " + entry.getKey() + " does not have the allowed form");
       }

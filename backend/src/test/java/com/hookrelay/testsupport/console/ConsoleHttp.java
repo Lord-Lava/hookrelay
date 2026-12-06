@@ -6,6 +6,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Map;
 
 /**
  * A JDK {@link HttpClient} for console requests with a bearer token (step A.3 of {@code
@@ -39,11 +40,22 @@ public final class ConsoleHttp implements AutoCloseable {
   /** {@code method path} with {@code token} and, unless null, the JSON body {@code json}. */
   public HttpResponse<String> send(String method, String path, String token, String json)
       throws IOException, InterruptedException {
+    return send(method, path, token, json, Map.of());
+  }
+
+  /**
+   * {@code method path} with {@code token}, unless null the JSON body {@code json}, and the extra
+   * request {@code headers} (for example a replay's {@code Idempotency-Key}, step A.6).
+   */
+  public HttpResponse<String> send(
+      String method, String path, String token, String json, Map<String, String> headers)
+      throws IOException, InterruptedException {
     HttpRequest.Builder request =
         HttpRequest.newBuilder(base.resolve(path.substring(1))).timeout(TIMEOUT);
     if (token != null) {
       request.header("Authorization", "Bearer " + token);
     }
+    headers.forEach(request::header);
     if (json == null) {
       request.method(method, HttpRequest.BodyPublishers.noBody());
     } else {

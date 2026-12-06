@@ -443,7 +443,10 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
         // "must not depend on" column for production sources: the leaf package console may import
         // only common and console from the project; auth may not import organization, endpoint or
         // delivery; project, endpoint, delivery and event may not import organization (they reach
-        // it only through the console leaf interfaces, for example ConsoleMutationGuard).
+        // it only through the console leaf interfaces, for example ConsoleMutationGuard). Step A.6
+        // adds the "listener interfaces only" edges of organization: from endpoint and delivery it
+        // may import EndpointMutationListener and DeliveryMutationListener (with their nested
+        // types) and nothing else.
         data class PackageRule(val source: String, val forbidden: Regex, val rule: String)
         val packageRules = listOf(
             PackageRule(
@@ -455,6 +458,16 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
                 "/src/main/java/com/hookrelay/auth/",
                 Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?:organization|endpoint|delivery)\."""),
                 "com.hookrelay.auth must not import organization, endpoint or delivery"
+            ),
+            PackageRule(
+                "/src/main/java/com/hookrelay/organization/",
+                Regex(
+                    """^\s*import\s+(?:static\s+)?com\.hookrelay\.""" +
+                        """(?:endpoint\.(?!application\.EndpointMutationListener\b)""" +
+                        """|delivery\.(?!application\.DeliveryMutationListener\b))"""
+                ),
+                "com.hookrelay.organization may import only the mutation listener interfaces of " +
+                    "endpoint and delivery"
             )
         ) + listOf("project", "endpoint", "delivery", "event").map { feature ->
             PackageRule(

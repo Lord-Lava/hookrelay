@@ -356,20 +356,23 @@ class OrganizationConsoleHttpIntegrationTest extends AbstractHookRelayIntegratio
   void givenMalformedUuidPathVariable_whenCallingEveryOrganizationRoute_then400Documented(
       Operation operation) throws Exception {
     // Given: an owner of an organization with a second member and a project (step A.5's project
-    // routes), and each UUID variable malformed in turn while the others are valid
+    // routes), and each UUID variable malformed in turn while the others are valid; the event type
+    // of step A.6's subscription mirrors is not a UUID variable and stays valid
     ConsoleUser owner = fixtures.user("owner");
     ConsoleUser member = fixtures.user("member");
     UUID organization = fixtures.organization("Acme", members(owner, "owner", member, "developer"));
     UUID project = fixtures.project(organization, "Acme project");
     Map<String, Integer> before = fixtures.rowCounts();
 
-    for (String malformed : operation.pathParameters()) {
+    for (String malformed :
+        operation.pathParameters().stream().filter(operation::uuidPathParameter).toList()) {
       String path =
           operation.path(name -> {
             if (name.equals(malformed)) return "not-a-uuid";
             return switch (name) {
               case "organizationId" -> organization.toString();
               case "projectId" -> project.toString();
+              case "eventType" -> "order.created";
               default -> member.id().toString();
             };
           });

@@ -389,8 +389,9 @@ class ConsoleAuthenticationHttpIntegrationTest extends AbstractHookRelayIntegrat
           .containsExactly("no-store");
     }
     // GET /v1/console/me (A.2), the eight organization routes (A.3), the four invitation routes
-    // (A.4) and the seven project and API-key routes (A.5)
-    assertThat(operations).hasSize(20);
+    // (A.4), the seven project and API-key routes (A.5) and the 18 mirrors of the machine project
+    // routes (A.6)
+    assertThat(operations).hasSize(38);
     assertNoUserRow();
   }
 

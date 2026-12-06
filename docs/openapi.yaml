@@ -116,6 +116,25 @@ info:
     response (201, Cache-Control: no-store) is the only one that carries the whole key
     (CreatedApiKey.secret); HookRelay stores only its SHA-256, and no list or read returns the key
     or its hash. A revoked key is refused by the machine API with 401 from the next request on.
+    Project resources (step A.6): every machine operation on endpoints, subscriptions, events
+    (read only), deliveries, attempts, cycles and replay has a console mirror under
+    /v1/console/projects/{projectId}/... with the same path below /v1 (its operationId starts with
+    console). For the same project and input a mirror takes the same parameters and body and
+    answers the same response schemas and statuses; its problems are the console counterparts of
+    the machine components (the same type, title and detail, with the console's headers). A mirror
+    adds 403 (the caller's role, or an unverified email) and, where the machine operation has none,
+    404 (a project the caller cannot see), and it has no 429 of the project request quota: console
+    requests are not charged by it. The replay mirror keeps its 429: the project's replay quota is
+    shared by machine and console replays. Reading needs ENDPOINT_READ, EVENT_READ or
+    DELIVERY_READ (every member), changing endpoints and subscriptions ENDPOINT_WRITE and replaying
+    DELIVERY_REPLAY (owner, admin, developer). Every change is checked again under the
+    organization's row lock and writes one row of the organization's audit log, except an
+    idempotent no-op (enabling an enabled endpoint, disabling a disabled one, subscribing an
+    existing subscription, a replay repeat); a machine change writes none. A console replay records
+    the user as its actor. Console paths must be canonical, so a path value that needs
+    percent-encoding (an invalid event type, for example) is refused with 400 and the detail
+    Request path is not acceptable before the operation runs, where the machine operation validates
+    the value itself. There is no console event ingestion.
 
     Webhook requests HookRelay sends to registered endpoints are described by
     webhooks.eventDelivered; docs/receiving-webhooks.md is the receiver guide (signature
@@ -2183,6 +2202,1138 @@ paths:
         '500':
           $ref: '#/components/responses/ConsoleInternalError'
 
+  /v1/console/projects/{projectId}/endpoints:
+    get:
+      operationId: consoleListEndpoints
+      summary: List the project's endpoints (console)
+      description: >-
+        Console mirror of GET /v1/endpoints (step A.6): the same parameters, body, response and
+        statuses for the authorized project, with the console's credential and headers. Signing
+        secrets are not returned. Any member may read them (ENDPOINT_READ). Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 0, default: 0 }
+        - in: query
+          name: size
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: A page of endpoints (signing secrets are not returned).
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [endpoints, page, size, total]
+                properties:
+                  endpoints:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WebhookEndpoint'
+                  page: { type: integer, minimum: 0 }
+                  size: { type: integer, minimum: 1, maximum: 100 }
+                  total: { type: integer, minimum: 0 }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, page is not an integer of at least 0, or size is not an integer from 1 to 100'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    post:
+      operationId: consoleCreateEndpoint
+      summary: Create a webhook endpoint of the project and return its signing secret once (console)
+      description: >-
+        Console mirror of POST /v1/endpoints (step A.6): the same parameters, body, response and
+        statuses for the authorized project, with the console's credential and headers. The URL's
+        DNS resolution and SSRF check run before the transaction (ADR-008). The signing secret is
+        returned exactly as the machine API returns it, once. Requires ENDPOINT_WRITE (owner, admin,
+        developer), checked again inside the change's transaction under the organization's row lock;
+        the change writes one row of the organization's audit log (ENDPOINT_CREATED). Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEndpointRequest'
+      responses:
+        '201':
+          description: Endpoint created; signingSecret is disclosed only once.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedEndpointResult'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy) or invalid request fields'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found); also when the organization was deactivated after the permission check'
+        '409':
+          $ref: '#/components/responses/ConsoleConflict'
+          description: 'Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/SigningUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}:
+    get:
+      operationId: consoleGetEndpoint
+      summary: Get one endpoint of the project (console)
+      description: >-
+        Console mirror of GET /v1/endpoints/{endpointId} (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        An endpoint of another project answers 404. ENDPOINT_READ (every member). Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Endpoint details without signing secrets.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    patch:
+      operationId: consoleUpdateEndpoint
+      summary: Update an endpoint's URL, description, or enabled state (console)
+      description: >-
+        Console mirror of PATCH /v1/endpoints/{endpointId} (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        Omitted or null fields keep their values; a new URL retargets the endpoint's non-terminal
+        deliveries, as on the machine API. Requires ENDPOINT_WRITE (owner, admin, developer),
+        checked again inside the change's transaction under the organization's row lock; the change
+        writes one row of the organization's audit log (ENDPOINT_UPDATED). Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEndpointRequest'
+      responses:
+        '200':
+          description: Endpoint details without signing secrets.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy), invalid request fields, or enabled=true without a configured signing secret'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '409':
+          $ref: '#/components/responses/ConsoleConflict'
+          description: 'Endpoint URL already exists for this project'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    delete:
+      operationId: consoleDeleteEndpoint
+      summary: Soft-delete an endpoint of the project (console)
+      description: >-
+        Console mirror of DELETE /v1/endpoints/{endpointId} (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        Queued deliveries are cancelled with ENDPOINT_DELETED as on the machine API; the request
+        waits at most 5 seconds for its locks, the organization's included, and is then answered 503
+        with Retry-After. Requires ENDPOINT_WRITE (owner, admin, developer), checked again inside
+        the change's transaction under the organization's row lock; the change writes one row of the
+        organization's audit log (ENDPOINT_DELETED). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '204':
+          description: 'Endpoint soft-deleted. At most 10,000 queued deliveries are cancelled before the response; any beyond that are cancelled asynchronously by the engine housekeeping tick.'
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint, an endpoint already deleted or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/enable:
+    post:
+      operationId: consoleEnableEndpoint
+      summary: Enable delivery to an endpoint of the project (console)
+      description: >-
+        Console mirror of POST /v1/endpoints/{endpointId}/enable (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. Enabling an enabled endpoint changes nothing and writes no audit row. Requires
+        ENDPOINT_WRITE (owner, admin, developer), checked again inside the change's transaction
+        under the organization's row lock; the change writes one row of the organization's audit log
+        (ENDPOINT_ENABLED). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '200':
+          description: 'Endpoint enabled'
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, or the endpoint has no configured signing secret'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/disable:
+    post:
+      operationId: consoleDisableEndpoint
+      summary: Disable delivery to an endpoint of the project (console)
+      description: >-
+        Console mirror of POST /v1/endpoints/{endpointId}/disable (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. Disabling a disabled endpoint changes nothing and writes no audit row. Requires
+        ENDPOINT_WRITE (owner, admin, developer), checked again inside the change's transaction
+        under the organization's row lock; the change writes one row of the organization's audit log
+        (ENDPOINT_DISABLED). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '200':
+          description: 'Endpoint disabled'
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret:
+    post:
+      operationId: consoleRotateEndpointSecret
+      summary: Rotate the signing secret of an endpoint of the project, disclosed once (console)
+      description: >-
+        Console mirror of POST /v1/endpoints/{endpointId}/rotate-secret (step A.6): the same
+        parameters, body, response and statuses for the authorized project, with the console's
+        credential and headers. The new secret is returned exactly as the machine API returns it,
+        once. Requires ENDPOINT_WRITE (owner, admin, developer), checked again inside the change's
+        transaction under the organization's row lock; the change writes one row of the
+        organization's audit log (ENDPOINT_SECRET_ROTATED, never the secret). Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '200':
+          description: Signing secret rotated; new value disclosed only once.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotateSecretResult'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/SigningUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType}:
+    put:
+      operationId: consoleSubscribeEndpoint
+      summary: Subscribe an endpoint of the project to an event type, idempotent (console)
+      description: >-
+        Console mirror of PUT /v1/endpoints/{endpointId}/subscriptions/{eventType} (step A.6): the
+        same parameters, body, response and statuses for the authorized project, with the console's
+        credential and headers. Requires ENDPOINT_WRITE (owner, admin, developer), checked again
+        inside the change's transaction under the organization's row lock; the change writes one row
+        of the organization's audit log (SUBSCRIPTION_ADDED with the eventType; an existing
+        subscription is returned with 200 and writes none). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: eventType
+          required: true
+          schema: { type: string, maxLength: 128, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$' }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '201':
+          description: Subscription created.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointSubscription'
+        '200':
+          description: Subscription already exists; returned without duplication.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointSubscription'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted; an eventType that needs percent-encoding never reaches validation: the non-canonical console path is refused first with detail Request path is not acceptable'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '409':
+          $ref: '#/components/responses/ConsoleConflict'
+          description: 'The endpoint already has the maximum number of active subscriptions (hookrelay.endpoints.max-subscriptions-per-endpoint, default 100); an existing subscription is still returned with 200'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    delete:
+      operationId: consoleUnsubscribeEndpoint
+      summary: Remove an endpoint's subscription to an event type (console)
+      description: >-
+        Console mirror of DELETE /v1/endpoints/{endpointId}/subscriptions/{eventType} (step A.6):
+        the same parameters, body, response and statuses for the authorized project, with the
+        console's credential and headers. Requires ENDPOINT_WRITE (owner, admin, developer), checked
+        again inside the change's transaction under the organization's row lock; the change writes
+        one row of the organization's audit log (SUBSCRIPTION_REMOVED with the eventType). Requires
+        a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: eventType
+          required: true
+          schema: { type: string, maxLength: 128, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$' }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '204':
+          description: 'Subscription removed'
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted; an eventType that needs percent-encoding never reaches validation: the non-canonical console path is refused first with detail Request path is not acceptable'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or subscription, or an endpoint of another project (detail Endpoint not found or Subscription not found for event type)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions:
+    get:
+      operationId: consoleListEndpointSubscriptions
+      summary: List the active subscriptions of an endpoint of the project (console)
+      description: >-
+        Console mirror of GET /v1/endpoints/{endpointId}/subscriptions (step A.6): the same
+        parameters, body, response and statuses for the authorized project, with the console's
+        credential and headers. ENDPOINT_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 0, default: 0 }
+        - in: query
+          name: size
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: A page of active subscriptions.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, page is not an integer of at least 0, or size is not an integer from 1 to 100'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/events/{eventId}:
+    get:
+      operationId: consoleGetEvent
+      summary: Get an event of the project, with its data (console)
+      description: >-
+        Console mirror of GET /v1/events/{eventId} (step A.6): the same parameters, body, response
+        and statuses for the authorized project, with the console's credential and headers. The
+        event and its data are returned exactly as the machine API returns them; the BFF decides how
+        to render them. EVENT_READ (every member). There is no console event ingestion. Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: eventId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The event.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or eventId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown event, an event of another project, or an event the retention job deleted (detail Event not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/events/{eventId}/deliveries:
+    get:
+      operationId: consoleListEventDeliveries
+      summary: List the deliveries of one event of the project, newest first (console)
+      description: >-
+        Console mirror of GET /v1/events/{eventId}/deliveries (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        A cursor is bound to the project, the list and the status as on the machine API.
+        DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: eventId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/deliveryStatus'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of the event's deliveries; an event without deliveries has an empty page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or eventId is not a UUID; status is not a delivery status; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, status or list'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown event, an event of another project, or an event the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries:
+    get:
+      operationId: consoleListDeliveries
+      summary: List the project's deliveries, newest first (console)
+      description: >-
+        Console mirror of GET /v1/deliveries (step A.6): the same parameters, body, response and
+        statuses for the authorized project, with the console's credential and headers.
+        status=DEAD_LETTERED is the dead-letter view. A cursor is bound to the project, the filters
+        and the list as on the machine API, so a machine cursor reads the same next page here.
+        DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/deliveryStatus'
+        - in: query
+          name: endpointId
+          required: false
+          description: Only deliveries to this endpoint, including a deleted one.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: eventId
+          required: false
+          description: Only deliveries of this event.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: createdAfter
+          required: false
+          description: Only deliveries created at or after this instant (inclusive). createdAt has microsecond precision; an instant with finer digits is compared exactly, so a delivery created before it is never included.
+          schema: { type: string, format: date-time, example: '2026-12-01T00:00:00Z' }
+        - in: query
+          name: createdBefore
+          required: false
+          description: Only deliveries created before this instant (exclusive); must be later than createdAfter when both are sent. An instant with digits finer than a microsecond is compared exactly, so a delivery created before it is never excluded.
+          schema: { type: string, format: date-time, example: '2026-12-02T00:00:00Z' }
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of deliveries; nextCursor is present while more match.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID; status is not a delivery status; endpointId or eventId is not a UUID; createdAfter or createdBefore is not an ISO-8601 instant between the years 1 and 9999; createdAfter is not earlier than createdBefore; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, filter set or list'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries/{deliveryId}:
+    get:
+      operationId: consoleGetDelivery
+      summary: Get a delivery of the project (console)
+      description: >-
+        Console mirror of GET /v1/deliveries/{deliveryId} (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The delivery's current state; no payload, secret or lease field.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or deliveryId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (detail Delivery not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries/{deliveryId}/attempts:
+    get:
+      operationId: consoleListDeliveryAttempts
+      summary: List a delivery's attempts across all its cycles (console)
+      description: >-
+        Console mirror of GET /v1/deliveries/{deliveryId}/attempts (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/historyLimit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of attempts; a delivery not yet attempted has an empty page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryAttemptListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the attempts of this delivery'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries/{deliveryId}/cycles:
+    get:
+      operationId: consoleListDeliveryCycles
+      summary: List a delivery's cycles (console)
+      description: >-
+        Console mirror of GET /v1/deliveries/{deliveryId}/cycles (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/historyLimit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of cycles.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryCycleListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the cycles of this delivery'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay:
+    post:
+      operationId: consoleReplayDelivery
+      summary: Replay a dead-lettered delivery of the project in a new delivery cycle (console)
+      description: >-
+        Console mirror of POST /v1/deliveries/{deliveryId}/replay (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. The Idempotency-Key is scoped to the delivery whoever replays: a machine and a
+        console request with the same key and reason are one replay, and a repeat returns the
+        original cycle with its original actor. The new cycle and its replay audit row record the
+        console user as the actor (actor_user_id), and the new cycle writes one row of the
+        organization's audit log (DELIVERY_REPLAYED with the cycleNumber); a repeat writes none. The
+        project's replay quota is charged as for a machine replay and shared with it; the project's
+        request quota is not. Requires DELIVERY_REPLAY (owner, admin, developer), checked again
+        inside the replay's transaction under the organization's row lock. Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          description: Client-chosen key, unique per delivery; together with the reason it decides between a new replay, a repeat and a conflict.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9._:-]+$'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayRequest'
+      responses:
+        '202':
+          description: A new cycle was opened (replayed true); the delivery is PENDING and due now.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+        '200':
+          description: Idempotent repeat of an earlier request with the same Idempotency-Key and reason (replayed false); nothing was changed.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'Missing or invalid Idempotency-Key; projectId or deliveryId is not a UUID; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is longer than 160 characters as sent, is blank after trimming or contains control characters'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (DELIVERY_REPLAY is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted (detail Delivery not found)'
+        '409':
+          $ref: '#/components/responses/ConsoleConflict'
+          description: 'The delivery is not DEAD_LETTERED; its endpoint is disabled; its event is outside the 30-day retention window; or the Idempotency-Key was already used for this delivery with a different reason'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+          description: 'The project''s replay quota (default 10 requests per 60 seconds), shared by its machine and console replays, is used for the current window; Retry-After gives the seconds until it ends. Console requests are not charged by the project''s request quota.'
+        '503':
+          $ref: '#/components/responses/SigningUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
 webhooks:
   eventDelivered:
     post:
@@ -2653,7 +3804,8 @@ components:
         Console routes only: the request is invalid (a path or query value of the wrong type, a body
         that is not JSON or fails validation, a refused limit or cursor), as BadRequest, sent with
         the console's headers. The detail is a fixed sentence that may name the parameter or field
-        but never echoes the rejected value.
+        but never echoes the rejected value; on a mirror of a machine operation (step A.6) it is the
+        machine operation's, and bean-validation failures add an errors object keyed by field.
       headers:
         Cache-Control:
           required: true
@@ -2680,7 +3832,9 @@ components:
         exist, is deactivated, belongs to an organization the caller is not a member of, or the
         caller is not a member; all answer alike (detail Organization not found, Member not found,
         Invitation not found, Project not found or API key not found), so a guessed ID discloses
-        nothing.
+        nothing. On a mirror of a machine operation (step A.6) an endpoint, subscription, delivery
+        or event that is not the project's answers the machine operation's detail, which may name
+        the validated endpoint ID or event type.
       headers:
         Cache-Control:
           required: true
@@ -2973,6 +4127,59 @@ components:
             status: 409
             detail: API key limit reached
             timestamp: '2026-12-06T10:15:30.123456Z'
+    ConsoleConflict:
+      description: >-
+        Console routes only: the request conflicts with the current state of the resource or with
+        an earlier request, as Conflict on the machine operation a console route mirrors (step
+        A.6), sent with the console's headers.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: Endpoint URL already exists for this project
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    ConsoleUnsupportedMediaType:
+      description: >-
+        Console routes only: the request body's Content-Type is not supported, as
+        UnsupportedMediaType on the machine operation a console route mirrors (step A.6), sent with
+        the console's headers; Accept lists the media types that are.
+      headers:
+        Accept:
+          required: true
+          schema: { type: string, example: 'application/json, application/*+json' }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unsupported Media Type
+            status: 415
+            detail: The request content type is not supported
+            timestamp: '2026-12-06T10:15:30.123456Z'
   schemas:
     ConsoleMe:
       type: object
@@ -3068,8 +4275,8 @@ components:
       required: [id, action, targetType, targetId, projectId, actor, details, requestId, createdAt]
       properties:
         id: { type: string, format: uuid }
-        action: { type: string, maxLength: 48, example: MEMBERSHIP_ROLE_CHANGED, description: 'ORGANIZATION_CREATED, ORGANIZATION_RENAMED, MEMBERSHIP_ADDED, MEMBERSHIP_ROLE_CHANGED, MEMBERSHIP_REMOVED, MEMBERSHIP_LEFT, INVITATION_CREATED, INVITATION_REVOKED, INVITATION_ACCEPTED and, from later steps, more.' }
-        targetType: { type: string, maxLength: 24, example: MEMBERSHIP, description: 'ORGANIZATION, MEMBERSHIP (targetId is the member''s user ID), INVITATION (targetId is the invitation ID) and, from later steps, more.' }
+        action: { type: string, maxLength: 48, example: MEMBERSHIP_ROLE_CHANGED, description: 'ORGANIZATION_CREATED, ORGANIZATION_RENAMED, MEMBERSHIP_ADDED, MEMBERSHIP_ROLE_CHANGED, MEMBERSHIP_REMOVED, MEMBERSHIP_LEFT, INVITATION_CREATED, INVITATION_REVOKED, INVITATION_ACCEPTED, PROJECT_CREATED, PROJECT_RENAMED, API_KEY_CREATED, API_KEY_REVOKED, ENDPOINT_CREATED, ENDPOINT_UPDATED, ENDPOINT_ENABLED, ENDPOINT_DISABLED, ENDPOINT_DELETED, ENDPOINT_SECRET_ROTATED, SUBSCRIPTION_ADDED, SUBSCRIPTION_REMOVED, DELIVERY_REPLAYED and, from later steps, more.' }
+        targetType: { type: string, maxLength: 24, example: MEMBERSHIP, description: 'ORGANIZATION, MEMBERSHIP (targetId is the member''s user ID), INVITATION (targetId is the invitation ID), PROJECT, API_KEY, ENDPOINT (also for subscription changes, whose details carry the eventType), DELIVERY (a console replay, whose details carry the new cycleNumber) and, from later steps, more.' }
         targetId: { type: [string, 'null'], format: uuid }
         projectId: { type: [string, 'null'], format: uuid }
         actor: { $ref: '#/components/schemas/AuditActor' }

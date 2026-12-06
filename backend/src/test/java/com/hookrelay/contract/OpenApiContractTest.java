@@ -19,6 +19,8 @@ import com.hookrelay.common.IdempotencyKeys;
 import com.hookrelay.common.pagination.PageLimits;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.console.Role;
+import com.hookrelay.delivery.api.ConsoleDeliveryController;
+import com.hookrelay.delivery.api.ConsoleDeliveryReplayController;
 import com.hookrelay.delivery.api.DeliveryAttemptListResponse;
 import com.hookrelay.delivery.api.DeliveryAttemptResponse;
 import com.hookrelay.delivery.api.DeliveryController;
@@ -33,6 +35,8 @@ import com.hookrelay.delivery.application.DeliveryQueryService;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.DeliveryStatus;
 import com.hookrelay.delivery.domain.WebhookHeaders;
+import com.hookrelay.endpoint.api.ConsoleEndpointController;
+import com.hookrelay.endpoint.api.ConsoleEndpointSubscriptionController;
 import com.hookrelay.endpoint.api.CreatedEndpointResponse;
 import com.hookrelay.endpoint.api.EndpointController;
 import com.hookrelay.endpoint.api.EndpointCreateRequest;
@@ -45,6 +49,7 @@ import com.hookrelay.endpoint.api.SubscriptionListResponse;
 import com.hookrelay.endpoint.api.SubscriptionResponse;
 import com.hookrelay.endpoint.application.EndpointUrls;
 import com.hookrelay.event.api.AcceptedEventResponse;
+import com.hookrelay.event.api.ConsoleEventController;
 import com.hookrelay.event.api.EventController;
 import com.hookrelay.event.api.EventResponse;
 import com.hookrelay.organization.api.AuditActorResponse;
@@ -139,12 +144,18 @@ class OpenApiContractTest {
   private static final String SERVICE_UNAVAILABLE_REF = "#/components/responses/ServiceUnavailable";
   private static final String SIGNING_UNAVAILABLE_REF = "#/components/responses/SigningUnavailable";
 
-  /** The operations that need the signing key and document its 503 (remediation step R7.2). */
+  /**
+   * The operations that need the signing key and document its 503 (remediation step R7.2), and
+   * their console mirrors (step A.6 of {@code docs/AUTH_PLAN.md}).
+   */
   private static final Set<String> SIGNING_OPERATIONS =
       Set.of(
           "post /v1/endpoints",
           "post /v1/endpoints/{endpointId}/rotate-secret",
-          "post /v1/deliveries/{deliveryId}/replay");
+          "post /v1/deliveries/{deliveryId}/replay",
+          "post /v1/console/projects/{projectId}/endpoints",
+          "post /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret",
+          "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay");
 
   private Map<?, ?> spec;
 
@@ -185,7 +196,12 @@ class OpenApiContractTest {
             InvitationConsoleController.class,
             InvitationAcceptConsoleController.class,
             ProjectConsoleController.class,
-            ApiKeyConsoleController.class)) {
+            ApiKeyConsoleController.class,
+            ConsoleEndpointController.class,
+            ConsoleEndpointSubscriptionController.class,
+            ConsoleEventController.class,
+            ConsoleDeliveryController.class,
+            ConsoleDeliveryReplayController.class)) {
       var root = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
       assertThat(root).isNotNull();
       for (var method : controller.getDeclaredMethods()) {
@@ -342,11 +358,11 @@ class OpenApiContractTest {
     var headers = at(spec, "components", "responses", "ServiceUnavailable", "headers");
     var signingHeaders = at(spec, "components", "responses", "SigningUnavailable", "headers");
 
-    // Then: 19 machine operations and the console's 20 (step A.2 of docs/AUTH_PLAN.md adds one,
-    // A.3 eight, A.4 four, A.5 seven)
+    // Then: 19 machine operations and the console's 38 (step A.2 of docs/AUTH_PLAN.md adds one,
+    // A.3 eight, A.4 four, A.5 seven, A.6 the 18 mirrors of the machine project routes)
     assertThat(operations).hasSize(OpenApiContract.operations().size());
     assertThat(OpenApiContract.operations(SecurityScheme.API_KEY)).hasSize(19);
-    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(20);
+    assertThat(OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)).hasSize(38);
     assertThat(missing).isEmpty();
     for (var declared : List.of(headers, signingHeaders)) {
       assertThat(at(declared, "Retry-After").get("required")).isEqualTo(true);
@@ -588,6 +604,32 @@ class OpenApiContractTest {
       PROJECTS + "givenUnverifiedEmail_whenCallingProjectRoutes_then403EmailNotVerified";
   private static final String API_KEYS_UNVERIFIED_EMAIL =
       API_KEYS + "givenUnverifiedEmail_whenCallingApiKeyRoutes_then403EmailNotVerified";
+  private static final String CONSOLE_ENDPOINTS =
+      "com.hookrelay.endpoint.api.ConsoleEndpointHttpIntegrationTest#";
+  private static final String CONSOLE_DELIVERIES =
+      "com.hookrelay.delivery.api.ConsoleDeliveryHttpIntegrationTest#";
+  private static final String CONSOLE_EVENTS =
+      "com.hookrelay.event.api.ConsoleEventHttpIntegrationTest#";
+  private static final String MIRROR_MATRIX =
+      MATRIX + "givenMirroredProjectRoutes_whenCalledByEveryRole_thenMatrixHolds";
+  private static final String MIRROR_CROSS_TENANT =
+      CONSOLE_ENDPOINTS
+          + "givenProjectOfOtherOrganization_whenAnyConsoleProjectRoute_then404AndNoRowsChanged";
+  private static final String MIRROR_UNVERIFIED_EMAIL =
+      CONSOLE_ENDPOINTS + "givenUnverifiedEmail_whenCallingMirroredRoutes_then403EmailNotVerified";
+  private static final String MIRROR_MUTATIONS =
+      CONSOLE_ENDPOINTS
+          + "givenDeveloper_whenEveryEndpointMutationThroughConsole_thenOneAuditRowEachExceptNoOps";
+  private static final String MIRROR_ENDPOINT_READS =
+      CONSOLE_ENDPOINTS
+          + "givenEndpointsAndSubscriptions_whenReadThroughConsoleAndMachineApi_thenSameBodies";
+  private static final String MIRROR_INVALID_REPLAYS =
+      CONSOLE_DELIVERIES
+          + "givenInvalidReplayRequests_whenReplayedThroughConsole_thenSameProblemsAsMachineApi";
+
+  /** The console mirror of the replay, the only console operation with a 429 before step A.8. */
+  private static final String CONSOLE_REPLAY =
+      "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay";
 
   /**
    * Statuses that apply to every API-key operation, each proven by one HTTP test that calls every
@@ -1163,6 +1205,238 @@ class OpenApiContractTest {
               List.of(
                   API_KEYS + "givenKeyOfOtherProject_whenRevoked_then404AndKeyStillActive",
                   PROJECT_CROSS_TENANT)),
+          Map.entry("get /v1/console/projects/{projectId}/endpoints 400", List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints/{endpointId} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints/{endpointId} 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints/{endpointId} 404",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenEndpointOfOtherProject_whenFetchedUnderAuthorizedProject_then404",
+                  MIRROR_CROSS_TENANT,
+                  PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/events/{eventId} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/events/{eventId} 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/events/{eventId} 404",
+              List.of(
+                  CONSOLE_EVENTS
+                      + "givenEventOfOtherProject_whenReadUnderAuthorizedProject_then404SameProblemAsMachineApi",
+                  MIRROR_CROSS_TENANT,
+                  PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/events/{eventId}/deliveries 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/events/{eventId}/deliveries 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/events/{eventId}/deliveries 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries 400", List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId} 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId} 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId}/attempts 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId}/attempts 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId}/attempts 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId}/cycles 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId}/cycles 403",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId}/cycles 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints 400",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenInvalidUrlOrEventType_whenWritingThroughConsole_then400SameProblemAsMachineApi",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints 403",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenViewer_whenCreateEndpointThroughConsole_then403AndNoEndpoint",
+                  MIRROR_MATRIX,
+                  MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints 404",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenOrganizationDeactivatedAfterAuthorization_whenConsoleCreateEndpoint_then404AndNoEndpoint",
+                  MIRROR_CROSS_TENANT,
+                  PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints 409",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenDuplicateUrl_whenCreateOrUpdateThroughConsole_then409ConsoleConflict")),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints 415",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenUnsupportedContentType_whenWritingThroughConsole_then415ConsoleUnsupportedMediaType")),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints 503",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenSigningKeyMissing_whenConsoleCreateEndpoint_then503SigningUnavailable")),
+          Map.entry(
+              "patch /v1/console/projects/{projectId}/endpoints/{endpointId} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId}/endpoints/{endpointId} 403",
+              List.of(MIRROR_MATRIX, MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId}/endpoints/{endpointId} 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId}/endpoints/{endpointId} 409",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenDuplicateUrl_whenCreateOrUpdateThroughConsole_then409ConsoleConflict")),
+          Map.entry(
+              "patch /v1/console/projects/{projectId}/endpoints/{endpointId} 415",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenUnsupportedContentType_whenWritingThroughConsole_then415ConsoleUnsupportedMediaType")),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId} 403",
+              List.of(MIRROR_MATRIX, MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId} 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/enable 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/enable 403",
+              List.of(MIRROR_MATRIX, MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/enable 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/disable 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/disable 403",
+              List.of(MIRROR_MATRIX, MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/disable 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret 403",
+              List.of(MIRROR_MATRIX, MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret 503",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenSigningKeyMissing_whenConsoleCreateEndpoint_then503SigningUnavailable")),
+          Map.entry(
+              "put /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 400",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenInvalidUrlOrEventType_whenWritingThroughConsole_then400SameProblemAsMachineApi",
+                  MALFORMED_UUIDS)),
+          Map.entry(
+              "put /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 403",
+              List.of(MIRROR_MATRIX, MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "put /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "put /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 409",
+              List.of(
+                  CONSOLE_ENDPOINTS
+                      + "givenEndpointAtSubscriptionLimit_whenSubscribeThroughConsole_then409AndNoAuditRow")),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 400",
+              List.of(MALFORMED_UUIDS)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 403",
+              List.of(MIRROR_MATRIX, MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 404",
+              List.of(MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 400",
+              List.of(MIRROR_INVALID_REPLAYS, MALFORMED_UUIDS)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 403",
+              List.of(MIRROR_MATRIX, MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 404",
+              List.of(MIRROR_INVALID_REPLAYS, MIRROR_CROSS_TENANT, PROJECT_CROSS_TENANT)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 409",
+              List.of(MIRROR_INVALID_REPLAYS)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 415",
+              List.of(MIRROR_INVALID_REPLAYS)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 429",
+              List.of(
+                  CONSOLE_DELIVERIES
+                      + "givenReplayQuotaExhaustedByMachineClient_whenConsoleReplay_then429")),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 503",
+              List.of(
+                  CONSOLE_DELIVERIES
+                      + "givenSigningKeyMissing_whenConsoleReplay_then503SigningUnavailableAndNoCycle")),
           Map.entry(
               OpenApiContract.UNMATCHED + " 400",
               List.of(
@@ -1311,7 +1585,72 @@ class OpenApiContractTest {
                   + "givenDeveloper_whenCreateApiKey_then201SecretOnceAndKeyAuthenticatesMachineApi"),
           Map.entry(
               "delete /v1/console/projects/{projectId}/api-keys/{apiKeyId} 204",
-              API_KEYS + "givenRevokedKey_whenUsedOnMachineApi_then401"));
+              API_KEYS + "givenRevokedKey_whenUsedOnMachineApi_then401"),
+          Map.entry("get /v1/console/projects/{projectId}/endpoints 200", MIRROR_ENDPOINT_READS),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints 201",
+              CONSOLE_ENDPOINTS
+                  + "givenDeveloper_whenCreateEndpointThroughConsole_then201SameBodyAsMachineApiAndAuditRow"),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints/{endpointId} 200",
+              MIRROR_ENDPOINT_READS),
+          Map.entry(
+              "patch /v1/console/projects/{projectId}/endpoints/{endpointId} 200",
+              MIRROR_MUTATIONS),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId} 204",
+              MIRROR_MUTATIONS),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/enable 200",
+              MIRROR_MUTATIONS),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/disable 200",
+              MIRROR_MUTATIONS),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret 200",
+              MIRROR_MUTATIONS),
+          Map.entry(
+              "put /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 201",
+              MIRROR_MUTATIONS),
+          Map.entry(
+              "put /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 200",
+              MIRROR_MUTATIONS),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 204",
+              MIRROR_MUTATIONS),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions 200",
+              MIRROR_ENDPOINT_READS),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/events/{eventId} 200",
+              CONSOLE_EVENTS + "givenEvent_whenReadThroughConsoleAndMachineApi_thenSameBody"),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/events/{eventId}/deliveries 200",
+              CONSOLE_DELIVERIES
+                  + "givenConsoleEventDeliveries_whenListed_thenSameBodyAsMachineEventDeliveries"),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries 200",
+              CONSOLE_DELIVERIES + "givenViewer_whenListDeliveries_then200SameItemsAsMachineApi"),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId} 200",
+              CONSOLE_DELIVERIES
+                  + "givenDeliveryHistory_whenReadThroughConsoleAndMachineApi_thenSameBodies"),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId}/attempts 200",
+              CONSOLE_DELIVERIES
+                  + "givenDeliveryHistory_whenReadThroughConsoleAndMachineApi_thenSameBodies"),
+          Map.entry(
+              "get /v1/console/projects/{projectId}/deliveries/{deliveryId}/cycles 200",
+              CONSOLE_DELIVERIES
+                  + "givenDeliveryHistory_whenReadThroughConsoleAndMachineApi_thenSameBodies"),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 202",
+              CONSOLE_DELIVERIES
+                  + "givenDeveloper_whenReplayThroughConsole_then202ActorUserRecordedAndAuditRow"),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 200",
+              CONSOLE_DELIVERIES
+                  + "givenIdempotentConsoleReplayRepeat_whenReplayed_then200AndNoSecondAuditRow"));
 
   /**
    * 2xx responses with a body that are not {@code no-store}, each with the reason. A POST response
@@ -1428,7 +1767,15 @@ class OpenApiContractTest {
               PROJECTS + "givenDuplicateNameAndEnvironment_whenCreateProject_then409"),
           Map.entry(
               "ApiKeyLimitReached",
-              API_KEYS + "givenTwentyActiveKeys_whenAnotherCreated_then409ApiKeyLimitReached"));
+              API_KEYS + "givenTwentyActiveKeys_whenAnotherCreated_then409ApiKeyLimitReached"),
+          Map.entry(
+              "ConsoleConflict",
+              CONSOLE_ENDPOINTS
+                  + "givenDuplicateUrl_whenCreateOrUpdateThroughConsole_then409ConsoleConflict"),
+          Map.entry(
+              "ConsoleUnsupportedMediaType",
+              CONSOLE_ENDPOINTS
+                  + "givenUnsupportedContentType_whenWritingThroughConsole_then415ConsoleUnsupportedMediaType"));
 
   /**
    * Every {@code x-problem-alternatives} entry ({@code "<method> <path> <status> <component>"}) to
@@ -1481,7 +1828,34 @@ class OpenApiContractTest {
               List.of(API_KEYS_UNVERIFIED_EMAIL)),
           Map.entry(
               "delete /v1/console/projects/{projectId}/api-keys/{apiKeyId} 403 EmailNotVerified",
-              List.of(API_KEYS_UNVERIFIED_EMAIL)));
+              List.of(API_KEYS_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "patch /v1/console/projects/{projectId}/endpoints/{endpointId} 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId} 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/enable 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/disable 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "put /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "delete /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType} 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay 403 EmailNotVerified",
+              List.of(MIRROR_UNVERIFIED_EMAIL)));
 
   @Test
   void
@@ -1508,7 +1882,7 @@ class OpenApiContractTest {
     // Then: every declared alternative is proven, and no proof names an undeclared one
     assertThat(ALTERNATIVE_PROOFS.keySet()).containsExactlyInAnyOrderElementsOf(declared.keySet());
     ALTERNATIVE_PROOFS.values().forEach(tests -> assertThat(tests).isNotEmpty());
-    assertThat(declared).hasSize(11);
+    assertThat(declared).hasSize(20);
   }
 
   /** Receiver-response semantics of {@code webhooks.eventDelivered}, proven on the transport. */
@@ -1640,10 +2014,12 @@ class OpenApiContractTest {
     // Given: the console's operations (step A.2 of docs/AUTH_PLAN.md)
     List<Operation> operations = OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER);
 
-    // When / Then: the console's 401 and 500 components, the shared body cap and database 503,
-    // and no 429 before step A.8 adds the console quota
+    // When / Then: the console's 401 and 500 components, the shared body cap and database 503
+    // (the signing 503 on the mirrors that issue or use a secret, step A.6), and no 429 before
+    // step A.8 adds the console quota, except the replay mirror's replay quota (step A.6)
     for (Operation operation : operations) {
       Map<?, ?> responses = at(operation.definition(), "responses");
+      String key = operation.method() + " " + operation.pathTemplate();
       assertThat(ref(responses, "401"))
           .as("%s", operation)
           .isEqualTo(RESPONSES + "ConsoleUnauthorized");
@@ -1653,19 +2029,156 @@ class OpenApiContractTest {
       assertThat(ref(responses, "500"))
           .as("%s", operation)
           .isEqualTo(RESPONSES + "ConsoleInternalError");
-      assertThat(ref(responses, "503")).as("%s", operation).isEqualTo(SERVICE_UNAVAILABLE_REF);
-      assertThat(responses.containsKey("429")).as("%s", operation).isFalse();
+      assertThat(ref(responses, "503"))
+          .as("%s", operation)
+          .isEqualTo(
+              SIGNING_OPERATIONS.contains(key) ? SIGNING_UNAVAILABLE_REF : SERVICE_UNAVAILABLE_REF);
+      if (CONSOLE_REPLAY.equals(key)) {
+        assertThat(ref(responses, "429")).as("%s", operation).isEqualTo(RESPONSES + "RateLimited");
+      } else {
+        assertThat(responses.containsKey("429")).as("%s", operation).isFalse();
+      }
       assertThat(operation.definition().get("tags"))
           .as("%s", operation)
           .isEqualTo(List.of("console"));
       assertThat(operation.pathTemplate()).startsWith("/v1/console/");
     }
-    assertThat(operations).hasSize(20);
+    assertThat(operations).hasSize(38);
     assertThat(at(spec, "components", "securitySchemes", "consoleBearer").get("scheme"))
         .isEqualTo("bearer");
     assertThat(at(spec, "info").get("description").toString())
         .contains("Request paths must be canonical")
         .contains("/v1;x/events");
+  }
+
+  // ==================== CONSOLE MIRRORS (step A.6 of docs/AUTH_PLAN.md) ====================
+
+  /** The console path of a project's resources; a mirror's path continues the twin's below /v1. */
+  private static final String CONSOLE_PROJECT = "/v1/console/projects/{projectId}";
+
+  /** Machine operations without a console mirror, each with the reason. */
+  private static final Map<String, String> UNMIRRORED =
+      Map.of("post /v1/events", "the console has no event ingestion (open question Q-A09)");
+
+  /** Machine operations whose 429 the mirror keeps: the replay quota, shared by both APIs. */
+  private static final Set<String> REPLAY_QUOTA_OPERATIONS =
+      Set.of("post /v1/deliveries/{deliveryId}/replay");
+
+  /**
+   * The response component a mirror references for a status where its twin references the key: the
+   * console counterpart (the same problem with the console's headers), or the same component where
+   * the console's response carries nothing undocumented.
+   */
+  private static final Map<String, String> CONSOLE_COUNTERPARTS =
+      Map.ofEntries(
+          Map.entry("BadRequest", "ConsoleBadRequest"),
+          Map.entry("Unauthorized", "ConsoleUnauthorized"),
+          Map.entry("NotFound", "ConsoleNotFound"),
+          Map.entry("Conflict", "ConsoleConflict"),
+          Map.entry("UnsupportedMediaType", "ConsoleUnsupportedMediaType"),
+          Map.entry("InternalError", "ConsoleInternalError"),
+          Map.entry("PayloadTooLarge", "PayloadTooLarge"),
+          Map.entry("RateLimited", "RateLimited"),
+          Map.entry("ServiceUnavailable", "ServiceUnavailable"),
+          Map.entry("SigningUnavailable", "SigningUnavailable"));
+
+  @Test
+  void givenMirroredOperations_whenComparedWithTwins_thenSameStatusesDocumentedPlus403() {
+    // Given: the machine operations, and every console operation of a project whose path below
+    // the project is a machine operation's path below /v1
+    Map<String, Operation> machine = new TreeMap<>();
+    OpenApiContract.operations(SecurityScheme.API_KEY)
+        .forEach(operation ->
+            machine.put(operation.method() + " " + operation.pathTemplate(), operation));
+    Map<String, Operation> mirrors = new TreeMap<>();
+    for (Operation operation : OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)) {
+      if (!operation.pathTemplate().startsWith(CONSOLE_PROJECT + "/")) continue;
+      String twin =
+          operation.method()
+              + " /v1"
+              + operation.pathTemplate().substring(CONSOLE_PROJECT.length());
+      if (machine.containsKey(twin)) mirrors.put(twin, operation);
+    }
+    Map<?, ?> projectId = resolve(at(spec, "components", "parameters", "projectId"));
+    Set<String> operationIds = new HashSet<>();
+
+    // When / Then: each mirror against its twin
+    mirrors.forEach((twinKey, mirror) -> {
+      Operation twin = machine.get(twinKey);
+      Map<?, ?> twinResponses = at(twin.definition(), "responses");
+      Map<?, ?> mirrorResponses = at(mirror.definition(), "responses");
+      // Then: the twin's statuses plus 403 (role or email) and 404 (the project selector), minus
+      // the project request quota's 429, which console requests are never charged; the replay
+      // mirror keeps the replay quota's 429
+      Set<String> expected = new TreeSet<>(twin.statuses());
+      if (!REPLAY_QUOTA_OPERATIONS.contains(twinKey)) expected.remove("429");
+      expected.add("403");
+      expected.add("404");
+      assertThat(new TreeSet<>(mirror.statuses())).as("%s", mirror).isEqualTo(expected);
+      // Then: the console's credential and tag, and a unique operationId prefixed console
+      assertThat(mirror.definition().get("tags")).as("%s", mirror).isEqualTo(List.of("console"));
+      Object operationId = mirror.definition().get("operationId");
+      assertThat(operationId).as("%s operationId", mirror).isInstanceOf(String.class);
+      assertThat(operationId.toString()).as("%s", mirror).matches("console[A-Z][A-Za-z]+");
+      assertThat(operationIds.add(operationId.toString())).as("%s", operationId).isTrue();
+      // Then: the twin's parameters in the twin's order, with the project selector after the
+      // request ID, and the twin's request body
+      List<Map<?, ?>> parameters = new ArrayList<>(mirror.parameters());
+      assertThat(parameters.get(1)).as("%s projectId", mirror).isEqualTo(projectId);
+      parameters.remove(1);
+      assertThat(parameters).as("%s parameters", mirror).isEqualTo(twin.parameters());
+      assertThat(mirror.definition().get("requestBody"))
+          .as("%s requestBody", mirror)
+          .isEqualTo(twin.definition().get("requestBody"));
+      // Then: every shared status answers the twin's content, or its problem's console
+      // counterpart; every 2xx is never stored
+      for (String status : twin.statuses()) {
+        if (!expected.contains(status)) continue;
+        Map<?, ?> twinResponse = object(twinResponses.get(status));
+        Map<?, ?> mirrorResponse = object(mirrorResponses.get(status));
+        if (status.startsWith("2")) {
+          assertThat(mirrorResponse.get("content"))
+              .as("%s %s content", mirror, status)
+              .isEqualTo(twinResponse.get("content"));
+          assertThat(at(mirrorResponse, "headers", "Cache-Control", "schema").get("const"))
+              .as("%s %s", mirror, status)
+              .isEqualTo("no-store");
+        } else {
+          String component = ref(twinResponses, status).substring(RESPONSES.length());
+          assertThat(ref(mirrorResponses, status))
+              .as("%s %s", mirror, status)
+              .isEqualTo(RESPONSES + CONSOLE_COUNTERPARTS.get(component));
+        }
+      }
+      // Then: a read's 403 is the email problem (every role holds the read permissions); a
+      // change's is the role problem with the email problem as its alternative; the selector's 404
+      // is the console's
+      if (mirror.method().equals("get")) {
+        assertThat(ref(mirrorResponses, "403"))
+            .as("%s", mirror)
+            .isEqualTo(RESPONSES + "EmailNotVerified");
+      } else {
+        assertThat(ref(mirrorResponses, "403"))
+            .as("%s", mirror)
+            .isEqualTo(RESPONSES + "ConsoleForbidden");
+        assertThat(OpenApiContract.problemAlternatives(mirror, "403"))
+            .as("%s", mirror)
+            .containsExactly("EmailNotVerified");
+      }
+      assertThat(ref(mirrorResponses, "404"))
+          .as("%s", mirror)
+          .isEqualTo(RESPONSES + "ConsoleNotFound");
+    });
+
+    // Then: every machine operation but the listed ones has exactly one mirror, 18 in all
+    Set<String> unmirrored = new TreeSet<>(machine.keySet());
+    unmirrored.removeAll(mirrors.keySet());
+    assertThat(unmirrored).isEqualTo(UNMIRRORED.keySet());
+    UNMIRRORED.values().forEach(reason -> assertThat(reason).isNotBlank());
+    assertThat(mirrors).hasSize(18);
+    assertThat(at(spec, "info").get("description").toString())
+        .contains("console mirror under")
+        .contains("not charged by it");
   }
 
   @Test
@@ -1702,7 +2215,7 @@ class OpenApiContractTest {
             .contains("not a UUID");
       }
     }
-    assertThat(consoleIdRoutes).hasSize(16);
+    assertThat(consoleIdRoutes).hasSize(34);
   }
 
   @Test

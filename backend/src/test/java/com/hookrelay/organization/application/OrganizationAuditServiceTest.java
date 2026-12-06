@@ -180,7 +180,18 @@ class OrganizationAuditServiceTest {
     "API_KEY_CREATED,         keyPrefix, Q7mZx2Lk9pTb-x",
     "API_KEY_CREATED,         role,  owner",
     "API_KEY_REVOKED,         keyPrefix, Q7mZx2Lk9pTb",
-    "PROJECT_CREATED,         name,  Payments"
+    "PROJECT_CREATED,         name,  Payments",
+    "ENDPOINT_CREATED,        url,   https://example.com/hook",
+    "SUBSCRIPTION_ADDED,      eventType, Order.Created",
+    "SUBSCRIPTION_ADDED,      eventType, order created",
+    "SUBSCRIPTION_ADDED,      eventType, order..created",
+    "SUBSCRIPTION_ADDED,      cycleNumber, 1",
+    "SUBSCRIPTION_REMOVED,    eventType, ''",
+    "DELIVERY_REPLAYED,       cycleNumber, 0",
+    "DELIVERY_REPLAYED,       cycleNumber, -1",
+    "DELIVERY_REPLAYED,       cycleNumber, 01",
+    "DELIVERY_REPLAYED,       cycleNumber, 12345678901",
+    "DELIVERY_REPLAYED,       eventType, order.created"
   })
   void givenDetailOutsideAllowlistOrFreeText_whenRecord_thenRefusedAndNothingInserted(
       AuditAction action, String key, String value) {
@@ -226,6 +237,89 @@ class OrganizationAuditServiceTest {
             eq(TARGET),
             eq("{\"keyPrefix\":\"Q7mZx2Lk9pTb\"}"),
             isNull());
+  }
+
+  @ParameterizedTest(name = "{0}: {1}={2}")
+  @CsvSource({
+    "SUBSCRIPTION_ADDED,   eventType,   order.created",
+    "SUBSCRIPTION_REMOVED, eventType,   invoice_paid-v2",
+    "DELIVERY_REPLAYED,    cycleNumber, 1",
+    "DELIVERY_REPLAYED,    cycleNumber, 1234567890"
+  })
+  void givenStepA6DetailOfItsOwnForm_whenRecord_thenStoredAsTheOnlyDetail(
+      AuditAction action, String key, String value) {
+    // Given: a subscription's validated event type or a replay's new cycle number (step A.6),
+    // whose forms no lower-case token rule would admit (dots, digits only)
+    TransactionSynchronizationManager.setActualTransactionActive(true);
+    ConsoleContext.set(new ConsoleCaller(USER, "subject", true));
+
+    // When
+    audit.record(
+        ORGANIZATION, PROJECT, action, AuditTargetType.ENDPOINT, TARGET, Map.of(key, value));
+
+    // Then
+    verify(repository)
+        .insert(
+            any(UUID.class),
+            eq(ORGANIZATION),
+            eq(PROJECT),
+            eq(AuditActor.user(USER)),
+            eq(action),
+            eq(AuditTargetType.ENDPOINT),
+            eq(TARGET),
+            eq("{\"" + key + "\":\"" + value + "\"}"),
+            isNull());
+  }
+
+  @Test
+  void givenLongestEventType_whenSubscriptionRecorded_thenStoredWhole() {
+    // Given: an event type of the documented 128 characters (EventTypes.MAX_LENGTH)
+    TransactionSynchronizationManager.setActualTransactionActive(true);
+    ConsoleContext.set(new ConsoleCaller(USER, "subject", true));
+    String eventType = "a".repeat(64) + "." + "b".repeat(63);
+
+    // When
+    audit.record(
+        ORGANIZATION,
+        PROJECT,
+        AuditAction.SUBSCRIPTION_ADDED,
+        AuditTargetType.ENDPOINT,
+        TARGET,
+        Map.of(AuditAction.EVENT_TYPE, eventType));
+
+    // Then: accepted whole, where an ordinary details value stops at 64 characters
+    verify(repository)
+        .insert(
+            any(UUID.class),
+            eq(ORGANIZATION),
+            eq(PROJECT),
+            eq(AuditActor.user(USER)),
+            eq(AuditAction.SUBSCRIPTION_ADDED),
+            eq(AuditTargetType.ENDPOINT),
+            eq(TARGET),
+            eq("{\"eventType\":\"" + eventType + "\"}"),
+            isNull());
+  }
+
+  @Test
+  void givenEventTypeLongerThan128_whenSubscriptionRecorded_thenRefused() {
+    // Given
+    TransactionSynchronizationManager.setActualTransactionActive(true);
+    ConsoleContext.set(new ConsoleCaller(USER, "subject", true));
+    String eventType = "a".repeat(129);
+
+    // When / Then
+    assertThatThrownBy(() ->
+            audit.record(
+                ORGANIZATION,
+                PROJECT,
+                AuditAction.SUBSCRIPTION_ADDED,
+                AuditTargetType.ENDPOINT,
+                TARGET,
+                Map.of(AuditAction.EVENT_TYPE, eventType)))
+        .isInstanceOf(IllegalArgumentException.class);
+    verify(repository, never())
+        .insert(any(), any(), any(), any(), any(), any(), any(), anyString(), any());
   }
 
   @Test

@@ -43,19 +43,36 @@ public enum AuditAction {
   API_KEY_CREATED(AuditAction.KEY_PREFIX),
   /** Step A.5; details empty. */
   API_KEY_REVOKED,
+  /** Step A.6, a console endpoint mutation; details empty (a URL can carry secrets). */
   ENDPOINT_CREATED,
+  /** Step A.6; details empty. */
   ENDPOINT_UPDATED,
+  /** Step A.6; details empty. */
   ENDPOINT_ENABLED,
+  /** Step A.6; details empty. */
   ENDPOINT_DISABLED,
+  /** Step A.6; details empty. */
   ENDPOINT_DELETED,
+  /** Step A.6; details empty (never the secret). */
   ENDPOINT_SECRET_ROTATED,
-  SUBSCRIPTION_ADDED,
-  SUBSCRIPTION_REMOVED,
-  DELIVERY_REPLAYED,
+  /**
+   * Details: the subscription's validated {@code eventType} (step A.6); the target is the endpoint.
+   */
+  SUBSCRIPTION_ADDED(AuditAction.EVENT_TYPE),
+  /** Details: the removed subscription's validated {@code eventType} (step A.6). */
+  SUBSCRIPTION_REMOVED(AuditAction.EVENT_TYPE),
+  /** Details: the {@code cycleNumber} the console replay opened (step A.6). */
+  DELIVERY_REPLAYED(AuditAction.CYCLE_NUMBER),
   USER_DELETED;
 
   /** The details key of an API key's public prefix (step A.5). */
   public static final String KEY_PREFIX = "keyPrefix";
+
+  /** The details key of a subscription's event type (step A.6). */
+  public static final String EVENT_TYPE = "eventType";
+
+  /** The details key of the cycle a replay opened, a positive decimal integer (step A.6). */
+  public static final String CYCLE_NUMBER = "cycleNumber";
 
   private final Set<String> detailKeys;
 

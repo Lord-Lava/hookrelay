@@ -144,7 +144,7 @@ class ConsoleContextLeakHttpIntegrationTest extends AbstractHookRelayIntegration
     JsonNode seen = probe();
 
     // Then: neither the filter at its start nor its handler sees a console user; the handler sees
-    // only the machine tenant (step A.6 adds the organization audit row check)
+    // only the machine tenant
     assertThat(threadAtRequestStart()).isEqualTo(consoleThread);
     assertEmptyAtRequestStart();
     assertThat(seen.path("consoleUserId").isMissingNode() || seen.path("consoleUserId").isNull())
@@ -152,6 +152,17 @@ class ConsoleContextLeakHttpIntegrationTest extends AbstractHookRelayIntegration
         .isTrue();
     assertThat(seen.path("mdcUserId").isMissingNode() || seen.path("mdcUserId").isNull()).isTrue();
     assertThat(seen.path("tenantProjectId").asString()).isEqualTo(project.toString());
+
+    // When: a machine mutation on the same worker thread (step A.6: endpoint mutations tell the
+    // console's mutation listener, which acts only for a console caller)
+    HttpResponse<String> created = createEndpointWithApiKey();
+
+    // Then: it runs as the API key alone, with no organization lock and no organization audit row
+    assertThat(threadAtRequestStart()).isEqualTo(consoleThread);
+    assertEmptyAtRequestStart();
+    OpenApiContract.expect(created, 201);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM organization_audit_events", Integer.class))
+        .isZero();
   }
 
   @Test
@@ -229,6 +240,17 @@ class ConsoleContextLeakHttpIntegrationTest extends AbstractHookRelayIntegration
             .timeout(Duration.ofSeconds(20))
             .header("Authorization", "Bearer " + token)
             .GET()
+            .build(),
+        HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> createEndpointWithApiKey() throws Exception {
+    return client.send(
+        HttpRequest.newBuilder(base.resolve("/v1/endpoints"))
+            .timeout(Duration.ofSeconds(20))
+            .header("X-Api-Key", apiKey)
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString("{\"url\":\"https://8.8.4.63/leak\"}"))
             .build(),
         HttpResponse.BodyHandlers.ofString());
   }
