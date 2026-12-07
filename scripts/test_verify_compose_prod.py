@@ -1769,7 +1769,7 @@ class KeycloakPolicyTest(unittest.TestCase):
         deploy_call = '\tpython3 "$deploy_dir/bin/check-secret-storage.py" --path "$directory" >/dev/null ||\n'
         deploy_refusal = ('\t\tfail "refusing to deploy: the secrets must live in memory only (above; '
                           'docs/secrets.md, ADR-025)"\n')
-        target_call = 'python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" ||\n'
+        target_call = 'python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" --unlock ||\n'
         identity_call = 'python3 "$deploy_dir/bin/check-secret-storage.py" --path "$identity_dir" >/dev/null ||\n'
         loop = '\tfor name in "${secret_files[@]}"; do\n'
         read = 'head -c $((identity_limit + 1)) >"$identity"\n'

@@ -150,8 +150,9 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" ||
-	fail "refusing to read the identity or render secrets (above); nothing was read or written"
+# --unlock: an I/O log of sudo's standard input has recorded the identity already, so it is refused.
+python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" --unlock ||
+	fail "refusing to read the identity or render secrets (above); nothing was rendered"
 [ -d "$parent" ] || install -d -m 0755 "$parent"
 # One unlock at a time until the render ended. The lock is flock(2) on file descriptor 8, which this
 # shell keeps open (python3 takes it, the shell holds it). Under it, remove what an unlock or a render

@@ -1322,7 +1322,7 @@ def check_secret_storage(env_example, deploy_files):
     return found
 
 
-STORAGE_CHECK = r'python3 "\$deploy_dir/bin/check-secret-storage\.py" --path "\${name}"(?: >/dev/null)?'
+STORAGE_CHECK = r'python3 "\$deploy_dir/bin/check-secret-storage\.py" --path "\${name}"(?: --unlock)?(?: >/dev/null)?'
 
 
 def guarded_call(lines, name):

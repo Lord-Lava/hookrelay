@@ -259,9 +259,14 @@ the memory, and with it tmpfs, to the OS disk); keep kernel crash dumps off (`kd
 installed by `cloud-init.yaml`; do not install it); keep sudo's I/O logging off (`log_input`, and
 session recording through `log_output` or a `sudo_logsrvd` server): with `log_input` sudo records
 the standard input of `sudo unlock.sh`, the identity, under `/var/log/sudo-io` on the OS disk.
-Ubuntu's sudoers enables neither, and `check-secret-storage.py` warns, without refusing, when a
-`Defaults` line of `/etc/sudoers` or `/etc/sudoers.d` turns `log_input` on (a heuristic, not a
-sudoers parser). Never copy the identity to the host by another way than `unlock.sh` (no `scp`, no
+Ubuntu's sudoers enables neither. `check-secret-storage.py` looks for the logging of standard input
+in `/etc/sudoers` and `/etc/sudoers.d`: `log_input` or `log_stdin` in a `Defaults` line (`log_stdin`
+logs standard input when it is not a terminal, which is the unlock's case), and the `LOG_INPUT:` tag
+of a user specification, continued lines joined (a heuristic, not a sudoers parser: an `@include`
+of another file is not followed). Run by `deploy.sh` it warns. Run by `unlock.sh` it refuses: sudo
+logs standard input as it relays it, so by then this unlock's identity is in the I/O log already;
+the message says to turn the logging off, delete the I/O logs and replace the identity
+([secret-compromise.md](runbooks/secret-compromise.md), case 5). Never copy the identity to the host by another way than `unlock.sh` (no `scp`, no
 paste into a file); keep the workstation copy on an encrypted disk or in the password manager.
 
 ### The unlock

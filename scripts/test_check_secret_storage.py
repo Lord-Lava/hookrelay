@@ -6,7 +6,11 @@ directory, so they need no Linux host and no root. The command line itself reads
 there; docs/secrets.md records the result)."""
 import importlib.util
 import tempfile
+import io
+import os
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -526,6 +530,164 @@ class SudoIoLogTest(unittest.TestCase):
                     if path.name != 'README':
                         path.unlink()
                 self.assertEqual([], warnings)
+
+
+class SudoIoLogMatchingTest(SudoIoLogTest):
+
+    # ==================== WHAT SUDO REALLY LOGS (maintainer comment 11) ====================
+
+    def warned(self, text):
+        (self.included / 'hardening').write_text(text)
+        try:
+            return storage.sudo_io_log_warnings((self.sudoers, self.included))
+        finally:
+            (self.included / 'hardening').unlink()
+
+    def test_givenEveryFormThatLogsStandardInput_whenChecked_thenWarned(self):
+        for label, text in (('the tag on the operator rule', 'deploy ALL=(ALL) LOG_INPUT: ALL\n'),
+                            ('the tag scoped to unlock.sh',
+                             '%sudo ALL=(ALL:ALL) LOG_INPUT: /opt/hookrelay/deploy/bin/unlock.sh\n'),
+                            ('the tag after another tag', 'deploy ALL=(ALL) NOPASSWD:LOG_INPUT: ALL\n'),
+                            ('a continued Defaults line', 'Defaults env_reset, \\\n    log_input\n'),
+                            ('log_stdin', 'Defaults log_stdin\n'),
+                            ('log_stdin with other options', 'Defaults:deploy !log_output, log_stdin\n'),
+                            ('a trailing comment', 'Defaults log_input # hardening baseline\n')):
+            with self.subTest(label):
+                # Given / When
+                warnings = self.warned(text)
+
+                # Then
+                self.assertEqual(1, len(warnings), warnings)
+
+    def test_givenFormsThatLogNoInput_whenChecked_thenNotWarned(self):
+        for label, text in (('the flag as part of a path', 'Defaults iolog_dir=/var/log/sudo-io/log_input\n'),
+                            ('the negated tag', 'deploy ALL=(ALL) NOLOG_INPUT: ALL\n'),
+                            ('log_stdin negated', 'Defaults !log_stdin\n'),
+                            ('a continued comment', '# Defaults env_reset, \\\n# log_input\n'),
+                            ('an alias named like the flag', 'Cmnd_Alias LOG_INPUTS = /usr/bin/true\n')):
+            with self.subTest(label):
+                # Given / When
+                warnings = self.warned(text)
+
+                # Then
+                self.assertEqual([], warnings)
+
+
+class MainTest(unittest.TestCase):
+
+    # ==================== THE COMMAND LINE (maintainer comments 12 and 16) ====================
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        root = Path(self.temporary.name).resolve()
+        self.secrets = root / 'run' / 'hookrelay' / 'secrets'
+        self.secrets.mkdir(parents=True)
+        status = os.stat(self.secrets)
+        self.device = f'{os.major(status.st_dev)}:{os.minor(status.st_dev)}'
+        self.mountinfo = root / 'mountinfo'
+        self.mount('tmpfs')
+        self.swaps = root / 'swaps'
+        self.swaps.write_text(SWAP_HEADER)
+        self.sudoers = root / 'sudoers'
+        self.sudoers.write_text('Defaults env_reset\n')
+        self.etc = root / 'etc-hookrelay'
+        self.etc.mkdir()
+        self.patches = [mock.patch.object(storage, 'MOUNTINFO', self.mountinfo),
+                        mock.patch.object(storage, 'SWAPS', self.swaps),
+                        mock.patch.object(storage, 'IDENTITY_PATHS', (root / 'age.key',)),
+                        mock.patch.object(storage, 'IDENTITY_SCAN', (self.etc,)),
+                        mock.patch.object(storage, 'SUDOERS', (self.sudoers,))]
+        for patch in self.patches:
+            patch.start()
+
+    def mount(self, filesystem):
+        """The mount table: the test directory's own device mounted as the given filesystem."""
+        self.mountinfo.write_text(mountinfo(('/', filesystem, 'none', self.device)))
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        self.temporary.cleanup()
+
+    def main(self, *arguments):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                status = storage.main(list(arguments))
+            except SystemExit as exit_:
+                status = exit_.code if isinstance(exit_.code, int) else 1
+                if not isinstance(exit_.code, int):
+                    stderr.write(str(exit_.code))
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def test_givenSafeStorage_whenRun_thenExitZeroAndOneLineOnStdout(self):
+        # Given / When
+        status, stdout, stderr = self.main('--path', str(self.secrets))
+
+        # Then
+        self.assertEqual((0, ''), (status, stderr))
+        self.assertIn(f'{self.secrets} on tmpfs; no unencrypted swap; no age identity on disk', stdout)
+
+    def test_givenARefusal_whenRun_thenExitOneAndTheReasonsOnStderr(self):
+        for label, change in (('not on tmpfs', lambda: self.mount('ext4')), ('identity on disk',
+                              lambda: (self.etc / 'old.key').write_text('AGE-SECRET-KEY-1' + 'Q' * 58 + '\n'))):
+            with self.subTest(label):
+                # Given
+                self.mount('tmpfs')
+                change()
+
+                # When
+                status, stdout, stderr = self.main('--path', str(self.secrets))
+
+                # Then
+                self.assertEqual((1, ''), (status, stdout))
+                self.assertIn('check-secret-storage: ', stderr)
+                self.assertNotIn('Q' * 58, stderr)
+
+    def test_givenUnreadableTable_whenRun_thenExitOne(self):
+        # Given
+        self.swaps.unlink()
+
+        # When
+        status, _, stderr = self.main('--path', str(self.secrets))
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('cannot read', stderr)
+
+    def test_givenNoPathOrAnUnknownOption_whenRun_thenUsageErrorTwo(self):
+        for arguments in ((), ('--path',), ('--path', '/run/x', '--unknown')):
+            with self.subTest(arguments=arguments):
+                # Given / When
+                status, _, _ = self.main(*arguments)
+
+                # Then
+                self.assertEqual(2, status)
+
+    def test_givenSudoLogsInputDuringADeploy_whenRun_thenWarningOnly(self):
+        # Given
+        self.sudoers.write_text('Defaults log_input\n')
+
+        # When
+        status, _, stderr = self.main('--path', str(self.secrets))
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertIn('warning:', stderr)
+        self.assertIn('would record', stderr)
+
+    def test_givenSudoLogsInputDuringAnUnlock_whenRun_thenRefusedBecauseTheIdentityIsAlreadyRecorded(self):
+        # Given (maintainer comment 12): sudo logs standard input as it relays it, before unlock.sh runs
+        self.sudoers.write_text('deploy ALL=(ALL) NOPASSWD:LOG_INPUT: /opt/hookrelay/deploy/bin/unlock.sh\n')
+
+        # When
+        status, _, stderr = self.main('--unlock', '--path', str(self.secrets))
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('has already recorded the identity of this unlock', stderr)
+        self.assertIn('/var/log/sudo-io', stderr)
+        self.assertIn('secret-compromise.md, case 5', stderr)
 
 
 class CommandLineTest(unittest.TestCase):

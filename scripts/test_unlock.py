@@ -333,7 +333,7 @@ class UnlockSuccessTest(UnlockFixture):
         self.assertEqual(['check-secret-storage.py', 'check-secret-storage.py', 'deploy.sh', 'host-state.py'], names)
         target_check, identity_check = self.calls('check-secret-storage.py')
         identity_dir = str(Path(self.sops()['key_file']).parent)
-        self.assertEqual(['--path', str(self.secrets)], target_check['arguments'])
+        self.assertEqual(['--path', str(self.secrets), '--unlock'], target_check['arguments'])
         self.assertEqual([], target_check['identity_dirs'], 'a directory was created before the storage check')
         self.assertEqual(['--path', identity_dir], identity_check['arguments'])
         self.assertEqual([identity_dir], identity_check['identity_dirs'])

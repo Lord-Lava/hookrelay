@@ -27,9 +27,10 @@ container changes. It refuses, naming each reason and never a value:
              an age secret key (AGE-SECRET-KEY-1...). The host identity lives only in the private
              tmpfs file of an unlock.
 
-It also warns, without refusing, when a sudoers file enables sudo's I/O logging of input
-(log_input): sudo would record the identity piped to `sudo unlock.sh` under /var/log/sudo-io on the
-OS disk (docs/secrets.md, "The rules and their checks").
+It also warns when a sudoers file turns on the logging of standard input (log_input or log_stdin, or
+the LOG_INPUT tag): sudo would record the identity piped to `sudo unlock.sh` under /var/log/sudo-io on
+the OS disk (docs/secrets.md, "The rules and their checks"). With --unlock (unlock.sh's call) that is a
+refusal instead: sudo has then already recorded this unlock's identity, which must not be used.
 
 Linux only: the mount table is /proc/self/mountinfo, the swap table /proc/swaps and the devices
 /sys/dev/block/<major>:<minor> and /sys/block/zramN. The functions take the table texts, the sysfs
@@ -64,7 +65,15 @@ ZRAM = re.compile(r'^/dev/(zram[0-9]+)$')
 # CRYPT-SUBDEV- (the dm-integrity device below a LUKS2 device with integrity: it authenticates, the
 # LUKS2 device above it encrypts), CRYPT-VERITY- and CRYPT-INTEGRITY- (no encryption).
 DM_CRYPT_PREFIXES = ('CRYPT-LUKS1-', 'CRYPT-LUKS2-', 'CRYPT-PLAIN-', 'CRYPT-TCRYPT-', 'CRYPT-BITLK-')
-SUDO_LOG_INPUT = re.compile(r'^\s*Defaults\S*\s.*(?<![!\w])log_input\b')
+# sudoers(5): a Defaults line (Defaults, Defaults:user, @host, >runas, !cmnd) whose options turn on
+# log_input or log_stdin (the latter logs standard input when it is not a terminal, the case of
+# `ssh host 'sudo unlock.sh' < identity`), or the LOG_INPUT tag of a user specification (NOLOG_INPUT
+# turns it off). Backslash-continued lines are joined first; a comment starts at a # that is not
+# followed by a digit (a uid).
+SUDO_DEFAULTS = re.compile(r'^\s*Defaults\S*\s+(.*)$')
+SUDO_INPUT_FLAGS = frozenset({'log_input', 'log_stdin'})
+SUDO_LOG_INPUT_TAG = re.compile(r'(?<![A-Za-z0-9_])LOG_INPUT:')
+SUDO_COMMENT = re.compile(r'#(?![0-9]).*$')
 
 
 def unescape(field):
@@ -254,12 +263,35 @@ def identity_problems(paths=IDENTITY_PATHS, scan=IDENTITY_SCAN):
     return problems
 
 
-def sudo_io_log_warnings(sources=SUDOERS):
-    """sudoers files (a file, or every file of a directory) with a Defaults line that turns on
-    log_input: sudo would record what is piped to `sudo unlock.sh`, the identity, on the OS disk.
-    A heuristic, not a sudoers parser, so it warns and does not refuse; unreadable files (a check
-    run without root) are skipped."""
-    warnings = []
+def sudoers_lines(text):
+    """The logical lines of a sudoers file: continued lines joined, comments removed."""
+    lines, pending = [], ''
+    for line in text.splitlines():
+        if line.endswith('\\'):
+            pending += line[:-1] + ' '
+            continue
+        lines.append(SUDO_COMMENT.sub('', pending + line))
+        pending = ''
+    if pending:
+        lines.append(SUDO_COMMENT.sub('', pending))
+    return lines
+
+
+def logs_input(line):
+    """True when a logical sudoers line turns on the logging of standard input."""
+    defaults = SUDO_DEFAULTS.match(line)
+    if defaults:
+        return any(option.strip() in SUDO_INPUT_FLAGS for option in defaults.group(1).split(','))
+    return bool(SUDO_LOG_INPUT_TAG.search(line))
+
+
+def sudo_input_logging_files(sources=SUDOERS):
+    """sudoers files (a file, or every file of a directory) that turn on the logging of standard
+    input (log_input or log_stdin in a Defaults line, or the LOG_INPUT tag): sudo records what is
+    piped to `sudo unlock.sh`, the identity, under /var/log/sudo-io on the OS disk. A heuristic, not
+    a sudoers parser (an @include of another file is not followed); unreadable files (a check run
+    without root) are skipped."""
+    found = []
     for source in sources:
         source = Path(source)
         try:
@@ -270,14 +302,19 @@ def sudo_io_log_warnings(sources=SUDOERS):
             continue
         for path in files:
             try:
-                lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+                lines = sudoers_lines(path.read_text(encoding='utf-8', errors='replace'))
             except OSError:
                 continue
-            if any(SUDO_LOG_INPUT.search(line) for line in lines if not line.lstrip().startswith('#')):
-                warnings.append(f'{path} turns on sudo\'s log_input: the identity piped to sudo unlock.sh '
-                                'would be recorded under /var/log/sudo-io on the OS disk; turn it off '
-                                '(docs/secrets.md, "The rules and their checks")')
-    return warnings
+            if any(logs_input(line) for line in lines):
+                found.append(path)
+    return found
+
+
+def sudo_io_log_warnings(sources=SUDOERS):
+    """One warning per sudoers file that turns on the logging of standard input."""
+    return [f'{path} turns on the logging of standard input: sudo would record the identity piped to '
+            'sudo unlock.sh under /var/log/sudo-io on the OS disk; turn it off (docs/secrets.md, '
+            '"The rules and their checks")' for path in sudo_input_logging_files(sources)]
 
 
 def read_table(path):
@@ -292,13 +329,24 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
     parser.add_argument('--path', action='append', required=True,
                         help='a directory that holds or will hold secrets; repeatable')
+    parser.add_argument('--unlock', action='store_true',
+                        help='run inside `sudo unlock.sh`: sudo has already read, and logged, the identity')
     arguments = parser.parse_args(argv)
     mounts = parse_mountinfo(read_table(MOUNTINFO))
     problems = (tmpfs_problems(arguments.path, mounts)
                 + swap_problems(parse_swaps(read_table(SWAPS)), mounts)
-                + identity_problems())
-    for warning in sudo_io_log_warnings():
-        print(f'check-secret-storage: warning: {warning}', file=sys.stderr)
+                + identity_problems(IDENTITY_PATHS, IDENTITY_SCAN))
+    for path in sudo_input_logging_files(SUDOERS):
+        if arguments.unlock:
+            # sudo logs standard input as it relays it, so by the time unlock.sh runs this check the
+            # identity, a few hundred bytes, is in the I/O log already: refuse to use it as well.
+            problems.append(f'{path} turns on the logging of standard input, so sudo has already recorded '
+                            'the identity of this unlock under /var/log/sudo-io on the OS disk: turn it off, '
+                            'delete the I/O logs and replace the identity (docs/runbooks/secret-compromise.md, '
+                            'case 5); refusing to render with a recorded identity')
+        else:
+            for warning in sudo_io_log_warnings((path,)):
+                print(f'check-secret-storage: warning: {warning}', file=sys.stderr)
     for problem in problems:
         print(f'check-secret-storage: {problem}', file=sys.stderr)
     if problems:
