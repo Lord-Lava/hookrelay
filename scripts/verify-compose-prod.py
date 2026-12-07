@@ -121,6 +121,7 @@ import http.client
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import secrets
 import shlex
@@ -1303,7 +1304,9 @@ def check_secret_storage(env_example, deploy_files):
     provider no default identity file, and no other deploy file names a disk location of R8.4."""
     found = []
     values = re.findall(r'^HOOKRELAY_SECRETS_DIR=(.*)$', env_example, re.MULTILINE)
-    if len(values) != 1 or not values[0].startswith(SECRETS_DIR_ROOT):
+    # A directory below /run/ after normalisation, without .. components (/run/../etc passes a prefix check).
+    if (len(values) != 1 or '..' in values[0].split('/')
+            or not posixpath.normpath(values[0]).startswith(SECRETS_DIR_ROOT)):
         found.append(Violation('secret-storage', f'.env.prod.example sets HOOKRELAY_SECRETS_DIR to {values}, '
                                                  f'expected one directory under {SECRETS_DIR_ROOT} (tmpfs, ADR-025)'))
     if AGE_KEY_DEFAULT.search(deploy_files.get('bin/render-secrets.sh', '')):

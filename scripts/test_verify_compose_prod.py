@@ -1718,6 +1718,11 @@ class KeycloakPolicyTest(unittest.TestCase):
             'secrets directory on the OS disk': (env_example.replace('/run/hookrelay', '/etc/hookrelay'), files),
             'secrets directory on the data disk': (env_example.replace('/run/hookrelay', '/srv/hookrelay-data'), files),
             'no secrets directory': ('', files),
+            # maintainer comment 8: the prefix must hold after normalisation, and .. is refused
+            'parent step out of /run': (env_example.replace('/run/hookrelay', '/run/../etc/hookrelay'), files),
+            'parent step inside /run': (env_example.replace('/run/hookrelay', '/run/hookrelay/../hookrelay'), files),
+            'relative directory': (env_example.replace('/run/hookrelay', 'run/hookrelay'), files),
+            '/run itself': ('HOOKRELAY_SECRETS_DIR=/run/\n', files),
             'secrets directory set twice': (env_example * 2, files),
             'default identity in render-secrets.sh': (env_example, dict(files, **{
                 'bin/render-secrets.sh': 'age_key=/etc/hookrelay/age.key\n'})),
