@@ -21,7 +21,9 @@ container changes. It refuses, naming each reason and never a value:
              encrypting mode (device-mapper UUID CRYPT-LUKS1-, CRYPT-LUKS2-, CRYPT-PLAIN-,
              CRYPT-TCRYPT- or CRYPT-BITLK-, as cryptsetup names them; not CRYPT-SUBDEV-, the
              dm-integrity device below LUKS2 with integrity, nor CRYPT-VERITY-), directly or below
-             LVM (every lower device of a device-mapper device must then be encrypted). A swap file
+             LVM (every lower device of a device-mapper device must then be encrypted), and whose
+             table (dmsetup table, without keys) has only crypt segments with a real cipher: no
+             cipher_null, and no plaintext segment of a LUKS2 reencryption in progress. A swap file
              is judged by the device of its filesystem (st_dev). Everything else, and a device that
              cannot be resolved, is refused.
   identity   an age identity on a disk: a file at one of the paths that earlier procedures or SOPS's
@@ -44,6 +46,7 @@ import argparse
 import os
 import re
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -163,9 +166,30 @@ def parse_swaps(text):
     return entries
 
 
-def encrypted(device, sys_dev_block, seen=()):
-    """True when the block device major:minor is dm-crypt, or a device-mapper device all of whose
-    lower devices are encrypted (LVM on LUKS)."""
+def read_dm_table(device):
+    """`dmsetup table` of the device-mapper device major:minor (root only); None when it cannot be
+    read. Without --showkeys dmsetup prints no key, and nothing of the table is printed here."""
+    major, minor = device.split(':')
+    try:
+        result = subprocess.run(['dmsetup', 'table', '-j', major, '-m', minor], capture_output=True,
+                                text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def encrypting_table(table):
+    """True when every segment of a dm table is a crypt target with a real cipher. A CRYPT- UUID alone
+    does not prove it: cryptsetup accepts cipher_null, and during a LUKS2 online reencryption part of
+    the device is mapped as plaintext (a linear segment) under the same UUID."""
+    segments = [line.split() for line in (table or '').splitlines() if line.strip()]
+    return bool(segments) and all(len(segment) >= 4 and segment[2] == 'crypt'
+                                  and not segment[3].startswith('cipher_null') for segment in segments)
+
+
+def encrypted(device, sys_dev_block, seen=(), dm_table=read_dm_table):
+    """True when the block device major:minor is dm-crypt with an encrypting table, or a
+    device-mapper device all of whose lower devices are encrypted (LVM on LUKS)."""
     if device in seen:
         return False
     base = Path(sys_dev_block) / device
@@ -175,7 +199,7 @@ def encrypted(device, sys_dev_block, seen=()):
     except OSError:
         return False
     if uuid.startswith(DM_CRYPT_PREFIXES):
-        return True
+        return encrypting_table(dm_table(device))
     lower = []
     try:
         for entry in sorted((base / 'slaves').iterdir()):
@@ -183,7 +207,7 @@ def encrypted(device, sys_dev_block, seen=()):
             lower.append(dev_file.read_text(encoding='ascii').strip())
     except OSError:
         return False
-    return bool(lower) and all(encrypted(item, sys_dev_block, seen + (device,)) for item in lower)
+    return bool(lower) and all(encrypted(item, sys_dev_block, seen + (device,), dm_table) for item in lower)
 
 
 def device_number(path):
@@ -234,7 +258,8 @@ def zram_problem(name, kind, zram_name, sys_dev_block, device_of, sys_block):
 
 
 def swap_problems(swaps, mounts, sys_dev_block=SYS_DEV_BLOCK, device_of=device_number,
-                  resolve=os.path.realpath, sys_block=SYS_BLOCK, device_of_path=path_device):
+                  resolve=os.path.realpath, sys_block=SYS_BLOCK, device_of_path=path_device,
+                  dm_table=read_dm_table):
     problems = []
     for name, kind in swaps:
         zram = ZRAM.match(name)
@@ -257,7 +282,7 @@ def swap_problems(swaps, mounts, sys_dev_block=SYS_DEV_BLOCK, device_of=device_n
                 device = None
             mount = mount_of(path, device, mounts) if device else None
             where = f'swap file {name}' + (f' (on {mount[0]}, {mount[1]})' if mount else '')
-        if device is None or not encrypted(device, sys_dev_block):
+        if device is None or not encrypted(device, sys_dev_block, dm_table=dm_table):
             problems.append(f'{where} is active and not encrypted: tmpfs pages could be written to '
                             'disk; swapoff it and remove it from /etc/fstab, or use dm-crypt swap '
                             '(docs/secrets.md, "Where the files live")')

@@ -63,18 +63,27 @@ UBUNTU_DEVICES = devices({'/run/hookrelay/secrets': '0:25', '/run/hookrelay': '0
                           '/var/lib/docker/rootfs/overlayfs/abc/run/secrets': '0:60', '/runner/secrets': '8:1'})
 
 
+CRYPT_TABLE = '0 4194304 crypt aes-xts-plain64 :64:logon:cryptsetup:0123-d0 0 8:2 4096\n'
+
+
 class SysBlock:
-    """A temporary /sys/dev/block: devices with a device-mapper UUID and lower devices."""
+    """A temporary /sys/dev/block: devices with a device-mapper UUID and lower devices. A device's dm
+    table (what `dmsetup table` prints; not part of sysfs) is kept in a file `table` next to it for
+    the injected dm_table reader; a device whose UUID names dm-crypt gets a crypt table by default."""
 
     def __init__(self, root):
         self.root = Path(root)
 
-    def device(self, number, uuid=None, lower=()):
+    def device(self, number, uuid=None, lower=(), table=None):
         base = self.root / number
         base.mkdir(parents=True)
         if uuid is not None:
             (base / 'dm').mkdir()
             (base / 'dm' / 'uuid').write_text(uuid + '\n')
+            if table is None and uuid.startswith('CRYPT-'):
+                table = CRYPT_TABLE
+        if table:
+            (base / 'table').write_text(table)
         if lower:
             (base / 'slaves').mkdir()
             for index, item in enumerate(lower):
@@ -275,10 +284,16 @@ class SwapCheckTest(unittest.TestCase):
             raise OSError(f'{path} is not a block device')
         return self.devices[path]
 
+    def dm_table(self, device):
+        try:
+            return (self.sys.root / device / 'table').read_text()
+        except OSError:
+            return None
+
     def problems(self, swaps_text):
         return storage.swap_problems(storage.parse_swaps(swaps_text), self.mounts, self.sys.root,
                                      self.device_of, resolve=lambda path: path, sys_block=self.sys_block,
-                                     device_of_path=self.file_devices)
+                                     device_of_path=self.file_devices, dm_table=self.dm_table)
 
     def zram(self, name, backing_dev=None, sysfs=True):
         """A zram device as the kernel shows it: /dev/zramN with major 252, /sys/dev/block/252:N a
@@ -350,6 +365,43 @@ class SwapCheckTest(unittest.TestCase):
                 # Then
                 self.assertEqual(1, len(problems), problems)
                 self.assertIn('is active and not encrypted', problems[0])
+
+    def test_givenDmCryptUuidWithoutAnEncryptingTable_whenChecked_thenRefused(self):
+        # Given (maintainer comment 14): a CRYPT- UUID does not prove that the data is encrypted
+        for label, table in (
+                ('cipher_null', '0 4194304 crypt cipher_null-ecb - 0 8:2 0\n'),
+                ('a LUKS2 reencryption in progress, part of it plaintext',
+                 CRYPT_TABLE.replace(' 4194304 ', ' 2097152 ') + '2097152 2097152 linear 8:2 2101248\n'),
+                ('a table that cannot be read', False),
+                ('an empty table', '\n')):
+            with self.subTest(label):
+                self.sys = SysBlock(Path(self.temporary.name) / label.replace(' ', '-')).device(
+                    '253:0', uuid='CRYPT-LUKS2-0123456789abcdef0123456789abcdef-cryptswap', table=table or '')
+                if table is False:
+                    (self.sys.root / '253:0' / 'table').unlink(missing_ok=True)
+
+                # When
+                problems = self.problems(SWAP_HEADER + '/dev/mapper/cryptswap partition 2097148 0 -2\n')
+
+                # Then
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn('is active and not encrypted', problems[0])
+
+    def test_givenDmTableReader_whenRun_thenItAsksDmsetupForTheTableWithoutKeys(self):
+        # Given a fake dmsetup on PATH
+        directory = Path(self.temporary.name) / 'bin'
+        directory.mkdir()
+        log = directory / 'dmsetup.log'
+        (directory / 'dmsetup').write_text(f'#!/bin/sh\nprintf "%s " "$@" > "{log}"\nprintf "{CRYPT_TABLE}"\n')
+        (directory / 'dmsetup').chmod(0o755)
+
+        # When
+        with mock.patch.dict(os.environ, {'PATH': f'{directory}{os.pathsep}{os.environ["PATH"]}'}):
+            table = storage.read_dm_table('253:7')
+
+        # Then: never --showkeys
+        self.assertEqual(CRYPT_TABLE, table)
+        self.assertEqual(['table', '-j', '253', '-m', '7'], log.read_text().split())
 
     def test_givenDmCryptSwap_whenChecked_thenAccepted(self):
         # Given a LUKS swap partition, a plain dm-crypt one below LVM, and a swap file on an encrypted filesystem
