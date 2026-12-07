@@ -493,7 +493,7 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
 - **Rotation** (before `<sas-expiry>`, and at once on suspicion): create a new policy with a new
   name, generate its token as above, replace `pgbackrest-repo1-azure-key` in the secret store (then
   delete the local `.sas` file), render and recreate `postgres` on the running host with
-  `ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh --recreate-postgres' < hr-beta-host.agekey`
+  `ssh deploy@<dns-label>.<region>.cloudapp.azure.com 'sudo /opt/hookrelay/deploy/bin/unlock.sh --recreate-postgres' < hr-beta-host.agekey`
   (a locked host gets the plain unlock instead; never `--recreate-backend` alone:
   PostgreSQL renders `/run/pgbackrest/pgbackrest.conf` once at container start, so recreating only
   the backend leaves pgBackRest on the old SAS). Run `scripts/backup/pgbackrest.sh check`, then
