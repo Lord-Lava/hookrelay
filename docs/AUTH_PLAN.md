@@ -2316,6 +2316,16 @@ authoritative for the details.
 - Diagrams: `docs/diagrams/07-identity-and-console.md` 7.16 (account deletion), 7.17
   (deactivation) and 7.18 (user lifecycle).
 
+- Review fix (2026-12-07, PR #48 review, comment 16): the machine API's key lookup reads only
+  `revoked_at`, never `organizations.deactivated_at` (H.3), so two paths could bring a deactivated
+  organization's key back. `LocalDevDataInitializer` no longer re-activates the development key
+  while its organization (or the organization of the key with the same prefix) is deactivated, and
+  logs that the key stays revoked; the break-glass insert of `docs/runbooks/api-key-compromise.md`
+  is an `INSERT ... SELECT` that inserts nothing for a deactivated organization, after a documented
+  check. Tests: `LocalDevDataInitializerIntegrationTest.givenDevelopmentOrganizationDeactivated_whenLocalSeedRunsAgain_thenKeyStaysRevoked`
+  and `ApiKeyCompromiseRunbookIntegrationTest` (the runbook's statement as written, active and
+  deactivated organization), both red before the fix. The key lookup itself is unchanged (no
+  extra read per machine request).
 ---
 
 ### Step A.8 — Console rate limits and per-action quotas

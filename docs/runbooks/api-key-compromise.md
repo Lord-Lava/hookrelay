@@ -55,7 +55,8 @@ not every request.
    ```
 
    The `local` profile re-seeds the development key on startup and clears its `revoked_at` and
-   `revoked_by_user_id`; that key is never used outside local development.
+   `revoked_by_user_id`, unless its organization is deactivated; that key is never used outside
+   local development.
 2. Issue a new key.
    - **Through the console (first choice).** A member with `API_KEY_MANAGE` creates it in the
      dashboard (`POST /v1/console/projects/{projectId}/api-keys`); the response shows the whole key
@@ -69,9 +70,22 @@ not every request.
      (keep `$key` out of shell history and logs). Insert the hash, not the key, and hand the key to
      the project once over a channel the project trusts:
 
+   First check that the project's organization is active. The machine API checks only the key's
+   own `revoked_at`, never `organizations.deactivated_at`, so a key inserted into a deactivated
+   organization's project would be accepted while the console answers 404 for the organization.
+   Never issue a key for a deactivated organization; its owner asks the operator to reactivate it
+   first (`docs/identity-operations.md`).
+
+   ```sql
+   SELECT o.id, o.deactivated_at FROM projects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = '22222222-2222-4222-8222-222222222222';
+   ```
+
+   `deactivated_at` must be empty. The insert repeats the check, so it inserts nothing (`INSERT 0 0`)
+   for a deactivated organization:
+
    ```sql
    -- DANGEROUS: mutates state
-   INSERT INTO api_keys (id, project_id, name, key_prefix, key_hash) VALUES ('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', 'replacement key', 'a1b2c3d4', '0000000000000000000000000000000000000000000000000000000000000000');
+   INSERT INTO api_keys (id, project_id, name, key_prefix, key_hash) SELECT '33333333-3333-4333-8333-333333333333', p.id, 'replacement key', 'a1b2c3d4', '0000000000000000000000000000000000000000000000000000000000000000' FROM projects p JOIN organizations o ON o.id = p.organization_id WHERE p.id = '22222222-2222-4222-8222-222222222222' AND o.deactivated_at IS NULL;
    ```
 
    Tell the project which key was revoked and when, and that requests with it were refused from

@@ -19,7 +19,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
  * real PostgreSQL: it still seeds by SQL and still re-activates the development key on every start
  * ({@code docs/AUTH_PLAN.md} step A.5, D: "unchanged behaviour"), also after a revocation through
  * the console, whose {@code revoked_by_user_id} {@code ck_api_keys_revoker} (V31) allows only on a
- * revoked key.
+ * revoked key; but never while its organization is deactivated (PR #48 review, comment 16).
  */
 class LocalDevDataInitializerIntegrationTest {
 
@@ -68,6 +68,29 @@ class LocalDevDataInitializerIntegrationTest {
         .containsEntry("key_hash", ApiKeyAuthService.sha256(RAW_KEY))
         .containsEntry("revoked_at", null)
         .containsEntry("revoked_by_user_id", null);
+  }
+
+  @Test
+  void givenDevelopmentOrganizationDeactivated_whenLocalSeedRunsAgain_thenKeyStaysRevoked() {
+    // Given: the seeded organization deactivated, which revoked its key (step A.7, H.3)
+    LocalDevDataInitializer seed = new LocalDevDataInitializer(jdbc, RAW_KEY);
+    seed.run(new DefaultApplicationArguments());
+    jdbc.update(
+        "UPDATE organizations SET deactivated_at = now() WHERE id = ?",
+        UUID.fromString("11111111-1111-4111-8111-111111111111"));
+    jdbc.update("UPDATE api_keys SET revoked_at = now() WHERE id = ?", API_KEY_ID);
+
+    // When: the local profile starts again
+    seed.run(new DefaultApplicationArguments());
+
+    // Then: the machine API, which never reads deactivated_at, keeps refusing the key
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT revoked_at IS NOT NULL FROM api_keys WHERE id = ?",
+                Boolean.class,
+                API_KEY_ID))
+        .isTrue();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM api_keys", Integer.class)).isOne();
   }
 
   @Test

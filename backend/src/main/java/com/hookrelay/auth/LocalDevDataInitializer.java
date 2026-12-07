@@ -15,7 +15,9 @@ import org.springframework.stereotype.Component;
  * start (the key from {@code HOOKRELAY_DEV_API_KEY}, of the form {@link ApiKeyFormat}; only its
  * SHA-256 is stored). A start re-activates the key: it clears {@code revoked_at} and, since step
  * A.5 of {@code docs/AUTH_PLAN.md}, {@code revoked_by_user_id}, which {@code ck_api_keys_revoker}
- * allows only on a revoked key. Never active outside local development.
+ * allows only on a revoked key. It never does so while the key's organization is deactivated (step
+ * A.7): the machine API reads only {@code revoked_at}, so re-activating the key would let it in
+ * again while the console answers 404 for the organization. Never active outside local development.
  */
 @Slf4j
 @Component
@@ -60,17 +62,29 @@ public class LocalDevDataInitializer implements ApplicationRunner {
         PROJECT_ID,
         ORGANIZATION_ID);
 
-    jdbcTemplate.update(
-        """
-        INSERT INTO api_keys (id, project_id, name, key_prefix, key_hash)
-        VALUES (?, ?, 'Local development key', ?, ?)
-        ON CONFLICT (key_prefix) DO UPDATE
-        SET key_hash = EXCLUDED.key_hash, revoked_at = NULL, revoked_by_user_id = NULL
-        """,
-        API_KEY_ID,
-        PROJECT_ID,
-        matcher.group(1),
-        ApiKeyAuthService.sha256(rawApiKey));
+    int seeded =
+        jdbcTemplate.update(
+            """
+            INSERT INTO api_keys (id, project_id, name, key_prefix, key_hash)
+            SELECT ?, ?, 'Local development key', ?, ?
+            WHERE EXISTS (SELECT 1 FROM organizations WHERE id = ? AND deactivated_at IS NULL)
+            ON CONFLICT (key_prefix) DO UPDATE
+            SET key_hash = EXCLUDED.key_hash, revoked_at = NULL, revoked_by_user_id = NULL
+            WHERE NOT EXISTS (
+                SELECT 1 FROM projects p JOIN organizations o ON o.id = p.organization_id
+                WHERE p.id = api_keys.project_id AND o.deactivated_at IS NOT NULL)
+            """,
+            API_KEY_ID,
+            PROJECT_ID,
+            matcher.group(1),
+            ApiKeyAuthService.sha256(rawApiKey),
+            ORGANIZATION_ID);
+    if (seeded == 0) {
+      log.warn(
+          "LOCAL PROFILE ACTIVE. The development key's organization is deactivated; the key stays"
+              + " revoked.");
+      return;
+    }
 
     log.warn(
         "LOCAL PROFILE ACTIVE. Development API key prefix '{}' is registered; the secret is intentionally not logged.",
