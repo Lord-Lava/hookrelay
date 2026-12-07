@@ -21,7 +21,11 @@ Every later realm change is one pull request with both of:
    scripts applied to an older one.
 
 `python3 scripts/check-keycloak-realm.py` must pass on the edited files, and the pull request names
-the setting, the reason and the rollback.
+the setting, the reason and the rollback. The check allowlists the realm's and each client's keys:
+a change that adds a key extends the allowlist (and pins or bounds the new value) in the same pull
+request. Identity providers, components, authentication flows, `*Flow` bindings and client-scope
+definitions are refused by name and need a recorded decision (an ADR or an `AUTH_PLAN.md` decision)
+before the check can accept them.
 
 Changes made in the admin console are drift: repeat them as a script and a file edit, or revert
 them. `deploy/keycloak/bin/configure-realm.sh` is not a change script: it applies the settings that

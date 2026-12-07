@@ -14,8 +14,16 @@ Rules (each prints "<file>: <rule>: <detail>"):
   brute-force         protection on, temporary lockout only, 10 failures, 60 s increments up to 900 s,
                       failure counts reset after 12 h
   password-policy     length(12) and maxLength(128) and notUsername and notEmail and passwordHistory(3)
+  realm-keys          the realm uses only the approved top-level keys and each client only the approved
+                      client keys; identityProviders, identityProviderMappers, components,
+                      authenticationFlows, authenticatorConfig, clientScopes, every *Flow binding and a
+                      client's authenticationFlowBindingOverrides are refused by name (none is part of
+                      the A.1 realm: Keycloak's built-in flows, components and client scopes apply)
   token-lifetimes     access tokens at most 300 s (realm and every client), SSO idle 1,800 s and maximum
-                      43,200 s, refresh tokens revoked on use with no reuse
+                      43,200 s, refresh tokens revoked on use with no reuse; a client's
+                      client.session.idle.timeout and client.session.max.lifespan, when set, at most the
+                      realm's 1,800 s and 43,200 s (Q-A10), no other client.session.* attribute, and no
+                      client.offline.session.* value (no client is granted offline access)
   default-roles       the default role grants no offline_access
   required-actions    VERIFY_EMAIL, UPDATE_PASSWORD, UPDATE_EMAIL and CONFIGURE_TOTP enabled, none of them
                       a default action; delete_account disabled
@@ -32,6 +40,8 @@ Rules (each prints "<file>: <rule>: <detail>"):
   admin-cli           realm hookrelay's admin-cli exists, public, without direct access grants
   grant-types         no client of the file enables the implicit flow; no client but admin-cli is public
   redirect-uris       no redirect or post-logout URI contains a wildcard
+  protocol-mappers    hookrelay-dashboard's only protocol mapper is hookrelay-api-audience; no other client
+                      has one (a hard-coded claim such as email_verified would forge the token)
   client-policies     exactly the profile hookrelay-dashboard-profile (pkce-enforcer, reject-implicit-grant,
                       reject-ropc-grant, each with auto-configure false) and exactly the policy
                       hookrelay-dashboard-policy applying it through the client-attributes condition
@@ -79,6 +89,24 @@ POLICY = 'hookrelay-dashboard-policy'
 PROFILE_EXECUTORS = ('pkce-enforcer', 'reject-implicit-grant', 'reject-ropc-grant')
 FORBIDDEN_EXECUTORS = ('secure-client-authenticator', 'holder-of-key-enforcer')
 SECRET_KEYS = ('secret', 'password', 'credentials')
+CLIENT_SESSION_LIMITS = {'client.session.idle.timeout': SESSIONS['ssoSessionIdleTimeout'],
+                         'client.session.max.lifespan': SESSIONS['ssoSessionMaxLifespan']}
+REALM_KEYS = frozenset((
+    'accessTokenLifespan', 'bruteForceProtected', 'clientPolicies', 'clientProfiles', 'clientScopeMappings',
+    'clients', 'defaultRole', 'defaultSignatureAlgorithm', 'displayName', 'duplicateEmailsAllowed',
+    'editUsernameAllowed', 'enabled', 'failureFactor', 'loginWithEmailAllowed', 'maxDeltaTimeSeconds',
+    'maxFailureWaitSeconds', 'organizationsEnabled', 'passwordPolicy', 'permanentLockout', 'realm',
+    'refreshTokenMaxReuse', 'registrationAllowed', 'registrationEmailAsUsername', 'rememberMe',
+    'requiredActions', 'resetPasswordAllowed', 'revokeRefreshToken', 'roles', 'sslRequired',
+    'ssoSessionIdleTimeout', 'ssoSessionMaxLifespan', 'verifyEmail', 'waitIncrementSeconds'))
+CLIENT_KEYS = frozenset((
+    'attributes', 'bearerOnly', 'clientAuthenticatorType', 'clientId', 'consentRequired', 'defaultClientScopes',
+    'directAccessGrantsEnabled', 'enabled', 'frontchannelLogout', 'fullScopeAllowed', 'implicitFlowEnabled',
+    'name', 'optionalClientScopes', 'protocol', 'protocolMappers', 'publicClient', 'redirectUris',
+    'serviceAccountsEnabled', 'standardFlowEnabled', 'webOrigins'))
+REFUSED_KEYS = ('identityProviders', 'identityProviderMappers', 'components', 'authenticationFlows',
+                'authenticatorConfig', 'clientScopes')
+PROTOCOL_MAPPERS = {'hookrelay-dashboard': ['hookrelay-api-audience']}
 
 
 def clients(realm):
@@ -103,9 +131,49 @@ def check_settings(realm, profile):
         if realm.get(key) != value:
             found.append(Violation('token-lifetimes', f'{key} is {realm.get(key)!r}, expected {value!r}'))
     for client_id, client in clients(realm).items():
-        override = (client.get('attributes') or {}).get('access.token.lifespan')
+        attributes = client.get('attributes') or {}
+        override = attributes.get('access.token.lifespan')
         if override not in (None, '') and (not str(override).isdigit() or int(override) > MAX_ACCESS_TOKEN_SECONDS):
             found.append(Violation('token-lifetimes', f'{client_id} access.token.lifespan is {override!r}'))
+        found += client_session_violations(client_id, attributes)
+    return found
+
+
+def client_session_violations(client_id, attributes):
+    """Client-level session overrides: never longer than the realm's approved lifetimes, never offline."""
+    found = []
+    for key, value in attributes.items():
+        if not key.startswith(('client.session.', 'client.offline.session.')):
+            continue
+        limit = CLIENT_SESSION_LIMITS.get(key)
+        if key.startswith('client.offline.session.'):
+            if value not in (None, ''):
+                found.append(Violation('token-lifetimes', f'{client_id} {key} is {value!r}; no client is '
+                                                          'granted offline access'))
+        elif limit is None:
+            found.append(Violation('token-lifetimes', f'{client_id} {key} is not an approved session attribute'))
+        elif value not in (None, '') and (not str(value).isdigit() or not 0 < int(value) <= limit):
+            found.append(Violation('token-lifetimes', f'{client_id} {key} is {value!r}, expected 1 to {limit} '
+                                                      '(or empty to inherit the realm value)'))
+    return found
+
+
+def check_keys(realm):
+    """Only the approved realm and client keys: anything else could add a login path or a claim."""
+    found = []
+    for key in realm:
+        if key in REFUSED_KEYS or key.endswith('Flow'):
+            found.append(Violation('realm-keys', f'{key} is refused: identity brokering, authentication flows, '
+                                                 'components and client scopes are not part of the A.1 realm'))
+        elif key not in REALM_KEYS:
+            found.append(Violation('realm-keys', f'{key} is not an approved realm key'))
+    for client_id, client in clients(realm).items():
+        for key in client:
+            if key == 'authenticationFlowBindingOverrides':
+                found.append(Violation('realm-keys', f'{client_id} {key} is refused: the client must use the '
+                                                     "realm's built-in flows"))
+            elif key not in CLIENT_KEYS:
+                found.append(Violation('realm-keys', f'{client_id} {key} is not an approved client key'))
     return found
 
 
@@ -225,6 +293,10 @@ def check_clients(realm):
         marked = (client.get('attributes') or {}).get(POLICY_MARKER[0])
         if marked is not None and client_id != 'hookrelay-dashboard':
             found.append(Violation('client-policies', f'{client_id} carries the dashboard policy marker'))
+        mappers = [mapper.get('name') for mapper in client.get('protocolMappers') or []]
+        expected = PROTOCOL_MAPPERS.get(client_id, [])
+        if mappers != expected:
+            found.append(Violation('protocol-mappers', f'{client_id} protocol mappers {mappers}, expected {expected}'))
     return found
 
 
@@ -299,7 +371,7 @@ def check_realm(realm, profile):
     """Every rule for one parsed realm file; profile is deploy or local."""
     if not isinstance(realm, dict):
         return [Violation('realm-settings', 'the file is not a JSON object')]
-    return (check_settings(realm, profile) + check_default_roles(realm) + check_required_actions(realm)
+    return (check_keys(realm) + check_settings(realm, profile) + check_default_roles(realm) + check_required_actions(realm)
             + check_dashboard(realm, profile) + check_backend_admin(realm) + check_clients(realm)
             + check_client_policies(realm) + check_secrets(realm))
 

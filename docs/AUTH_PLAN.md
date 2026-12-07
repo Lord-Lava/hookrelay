@@ -827,6 +827,15 @@ authoritative for the details.
   - `configure-realm.sh` stops when a role listing fails.
   - G13's exception for the backend-to-Keycloak edge rule is recorded in architecture.md,
     Deployment item 3.
+- Review of PR #48 (comment 12): the realm check also refuses what the import could add beyond
+  H.2: it allowlists the top-level and client keys of the committed file, refuses
+  `identityProviders`, `identityProviderMappers`, `components`, `authenticationFlows`,
+  `authenticatorConfig`, `clientScopes`, every `*Flow` binding and a client's
+  `authenticationFlowBindingOverrides` by name (none is in either realm file, so none is pinned),
+  allows no protocol mapper beyond `hookrelay-api-audience` (a hard-coded `email_verified` claim
+  would bypass the invitation check), and bounds `client.session.idle.timeout` and
+  `client.session.max.lifespan` by the realm's 1,800 s and 43,200 s (Q-A10), with no
+  `client.offline.session.*` value.
 
 ---
 

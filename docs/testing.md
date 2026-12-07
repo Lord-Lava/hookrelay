@@ -540,7 +540,11 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   the custom client profile only, no implicit or password grant, exact redirect and post-logout
   URIs, `basic` in the dashboard client's scopes, brute-force protection, token lifetimes, email
   verification (local exemption), required actions, the least-privilege service account, no
-  secret values, and no drift of the local file beyond its exemptions.
+  secret values, and no drift of the local file beyond its exemptions. It also allowlists the
+  realm's top-level keys and each client's keys, refuses identity providers, components,
+  authentication flows, every `*Flow` binding and client-scope definitions by name, allows no
+  protocol mapper beyond the dashboard's audience mapper, and bounds the client-level
+  `client.session.*` lifetimes by the realm's (no `client.offline.session.*` value).
 
 - **Configuration hygiene.** `python3 scripts/check-config-hygiene.py` refuses test-only flags
   (`scheduling-enabled: false`), the `local` profile, unsafe Actuator exposure, error-detail and

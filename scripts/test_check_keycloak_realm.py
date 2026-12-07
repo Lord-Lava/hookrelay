@@ -261,6 +261,148 @@ class CheckKeycloakRealmTest(unittest.TestCase):
         # Then
         self.assertIn('default-roles', rules(violations))
 
+    def test_givenClientSessionLifetimeOverride_whenChecked_thenViolation(self):
+        # Given: client-level session attributes override the realm's approved SSO lifetimes (Q-A10)
+        overrides = {
+            'idle 30 days': ('client.session.idle.timeout', '2592000'),
+            'idle 1 s over': ('client.session.idle.timeout', '1801'),
+            'maximum 1 s over': ('client.session.max.lifespan', '43201'),
+            'not a number': ('client.session.idle.timeout', 'forever'),
+            'offline idle': ('client.offline.session.idle.timeout', '1800'),
+            'offline maximum': ('client.offline.session.max.lifespan', '43200'),
+            'unknown session attribute': ('client.session.remember.me.idle.timeout', '60'),
+        }
+        for label, (key, value) in overrides.items():
+            for client_id in ('hookrelay-dashboard', 'hookrelay-backend-admin'):
+                with self.subTest(label, client=client_id):
+                    realm = template()
+                    client(realm, client_id)['attributes'][key] = value
+
+                    # When
+                    violations = check.check_realm(realm, 'deploy')
+
+                    # Then
+                    self.assertIn('token-lifetimes', rules(violations))
+
+    def test_givenClientSessionLifetimeWithinApprovedValues_whenChecked_thenNoViolation(self):
+        for key, value in (('client.session.idle.timeout', '1800'), ('client.session.idle.timeout', '900'),
+                           ('client.session.max.lifespan', '43200'), ('client.session.max.lifespan', '')):
+            with self.subTest(key=key, value=value):
+                # Given: a shorter client session than the realm's is allowed; an empty value inherits it
+                realm = template()
+                client(realm, 'hookrelay-dashboard')['attributes'][key] = value
+
+                # When
+                violations = check.check_realm(realm, 'deploy')
+
+                # Then
+                self.assertEqual([], violations)
+
+    # ==================== REALM SURFACE: KEYS, FLOWS, PROVIDERS AND SCOPES ====================
+
+    def test_givenRealmWithIdentityProviderTrustingEmail_whenChecked_thenViolation(self):
+        # Given: a broker login would mark the email verified without HookRelay's verification step
+        realm = template()
+        realm['identityProviders'] = [{'alias': 'oidc-broker', 'providerId': 'oidc', 'enabled': True,
+                                       'trustEmail': True, 'config': {'issuer': 'https://idp.example.com'}}]
+
+        # When
+        violations = check.check_realm(realm, 'deploy')
+
+        # Then
+        self.assertIn(check.Violation('realm-keys', 'identityProviders is refused: identity brokering, '
+                                                    'authentication flows, components and client scopes '
+                                                    'are not part of the A.1 realm'), violations)
+
+    def test_givenRealmWithFlowBinding_whenChecked_thenViolation(self):
+        mutations = {
+            'browserFlow': lambda realm: realm.update(browserFlow='evil-flow'),
+            'firstBrokerLoginFlow': lambda realm: realm.update(firstBrokerLoginFlow='evil-flow'),
+            'directGrantFlow': lambda realm: realm.update(directGrantFlow='evil-flow'),
+            'authenticationFlows': lambda realm: realm.update(authenticationFlows=[
+                {'alias': 'evil-flow', 'providerId': 'basic-flow', 'topLevel': True, 'authenticationExecutions': []}]),
+            'authenticatorConfig': lambda realm: realm.update(authenticatorConfig=[{'alias': 'x', 'config': {}}]),
+            'client flow override': lambda realm: client(realm, 'hookrelay-dashboard').update(
+                authenticationFlowBindingOverrides={'browser': 'evil-flow'}),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                realm = template()
+                mutate(realm)
+
+                # When
+                violations = check.check_realm(realm, 'deploy')
+
+                # Then
+                self.assertIn('realm-keys', rules(violations))
+
+    def test_givenRealmRedefiningBasicClientScope_whenChecked_thenViolation(self):
+        # Given: the backend trusts email_verified for invitations; a hard-coded claim would forge it
+        realm = template()
+        realm['clientScopes'] = [{'name': 'basic', 'protocol': 'openid-connect', 'protocolMappers': [{
+            'name': 'email verified', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-hardcoded-claim-mapper',
+            'config': {'claim.name': 'email_verified', 'claim.value': 'true', 'jsonType.label': 'boolean',
+                       'access.token.claim': 'true'}}]}]
+
+        # When
+        violations = check.check_realm(realm, 'deploy')
+
+        # Then
+        self.assertIn('realm-keys', rules(violations))
+
+    def test_givenClientWithExtraProtocolMapper_whenChecked_thenViolation(self):
+        hardcoded = {'name': 'email verified', 'protocol': 'openid-connect',
+                     'protocolMapper': 'oidc-hardcoded-claim-mapper',
+                     'config': {'claim.name': 'email_verified', 'claim.value': 'true', 'access.token.claim': 'true'}}
+        mutations = {
+            'dashboard': lambda realm: client(realm, 'hookrelay-dashboard')['protocolMappers'].append(hardcoded),
+            'backend admin': lambda realm: client(realm, 'hookrelay-backend-admin').update(protocolMappers=[hardcoded]),
+            'admin-cli': lambda realm: client(realm, 'admin-cli').update(protocolMappers=[hardcoded]),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                realm = template()
+                mutate(realm)
+
+                # When
+                violations = check.check_realm(realm, 'deploy')
+
+                # Then
+                self.assertIn('protocol-mappers', rules(violations))
+
+    def test_givenRealmWithKeyOutsideAllowlist_whenChecked_thenViolation(self):
+        additions = {
+            'components': {'org.keycloak.storage.UserStorageProvider': [{'name': 'ldap', 'providerId': 'ldap'}]},
+            'identityProviderMappers': [{'name': 'm', 'identityProviderAlias': 'oidc-broker'}],
+            'offlineSessionIdleTimeout': 31536000,
+            'scopeMappings': [{'client': 'hookrelay-dashboard', 'roles': ['offline_access']}],
+            'defaultDefaultClientScopes': ['offline_access'],
+        }
+        for key, value in additions.items():
+            with self.subTest(key=key):
+                # Given
+                realm = template()
+                realm[key] = value
+
+                # When
+                violations = check.check_realm(realm, 'deploy')
+
+                # Then
+                self.assertIn('realm-keys', rules(violations))
+
+    def test_givenClientWithKeyOutsideAllowlist_whenChecked_thenViolation(self):
+        # Given
+        realm = template()
+        client(realm, 'hookrelay-dashboard')['defaultRoles'] = ['offline_access']
+
+        # When
+        violations = check.check_realm(realm, 'deploy')
+
+        # Then
+        self.assertIn('realm-keys', rules(violations))
+
     # ==================== CLIENT POLICIES (D-A15) ====================
 
     def test_givenOauth21ConfidentialProfileApplied_whenChecked_thenViolation(self):
