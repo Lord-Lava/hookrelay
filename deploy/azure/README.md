@@ -499,9 +499,9 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   (umask 077 && az storage container generate-sas --account-name <storage-account> --name hookrelay-backups \
     --policy-name <drill-policy> --https-only --auth-mode key --output tsv >hookrelay-drill.sas)
   # install -d -m 0700 a drill secrets directory, install the token as pgbackrest-repo1-azure-key and
-  # the passphrase as pgbackrest-repo1-cipher-pass in it (mode 0400); for --app-check also a copy of
-  # spring.datasource.password (the restored application role keeps it). Run the drill (--latest on
-  # an idle host, docs/operations/backup-restore.md "Which repository drill"), then:
+  # the passphrase as pgbackrest-repo1-cipher-pass in it (mode 0400); nothing else, also for
+  # --app-check (the drill gives the restored application role a throwaway password). Run the drill
+  # (--latest on an idle host, docs/operations/backup-restore.md "Which repository drill"), then:
   az storage container policy delete --account-name <storage-account> --container-name hookrelay-backups \
     --name <drill-policy> --auth-mode key
   ```

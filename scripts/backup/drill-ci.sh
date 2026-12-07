@@ -11,10 +11,11 @@
 # archive WAL -> manifest M2 -> pg-dump.sh (plaintext, local only) -> restore-drill.sh --dump with
 # --app-check (expects batch 1 + 2 and application readiness 200) -> restore-drill.sh --pitr T1
 # (expects batch 1 only) -> backend stopped, WAL switched and archived, manifest M3 ->
-# restore-drill.sh --latest with a drill-only secrets directory that holds just the cipher passphrase
-# (expects exactly M3, as an idle host's drill would). Every report must say PASS with
-# rto_seconds <= 600. Reports go to
-# --report-dir (default ./drill-reports); they hold counts only. Everything is removed on exit.
+# restore-drill.sh --latest with --app-check and a drill-only secrets directory that holds just the
+# cipher passphrase (expects exactly M3, as an idle host's drill would, and application readiness 200:
+# the backend logs in with the throwaway password the drill sets on the restored application role).
+# Every report must say PASS with rto_seconds <= 600. Reports go to --report-dir (default
+# ./drill-reports); they hold counts only. Everything is removed on exit.
 # With --keycloak-image (step A.1 of docs/AUTH_PLAN.md) a Keycloak of that image imports the local
 # realm into the cluster's keycloak database before batch 1; pg-dump.sh then dumps it as well, and
 # every drill must restore realm hookrelay (restore-drill.sh --expect-keycloak-realm).
@@ -263,7 +264,8 @@ export HOOKRELAY_PGBACKREST_REPO_TYPE=posix
 # The newest backup plus every archived segment, as on an idle host: nothing writes to the hookrelay
 # database once the backend is stopped, so the restore must equal M3 exactly. The drill-only secrets
 # directory holds just the cipher passphrase (a posix repository has no token), as
-# docs/operations/backup-restore.md prescribes for the Azure drill.
+# docs/operations/backup-restore.md prescribes for the Azure drill; with --app-check the drill gives
+# the restored application role a throwaway password instead of a copy of the real one.
 echo "drill-ci: latest drill (newest backup and all archived WAL)"
 "${compose[@]}" stop backend >/dev/null
 psql_db -c 'SELECT pg_switch_wal()' >/dev/null
@@ -274,7 +276,7 @@ mkdir -m 0700 "$drill_secrets"
 cp "$secrets/pgbackrest-repo1-cipher-pass" "$drill_secrets/"
 latest_status=0
 "$here/restore-drill.sh" --image "$pg_image" --latest --secrets-dir "$drill_secrets" --repo-volume "${project}_repo" \
-	--expected "$work/m3.json" --report "$report_dir/drill-report-latest.json" --max-rto 600 \
+	--expected "$work/m3.json" --app-check "$app_image" --report "$report_dir/drill-report-latest.json" --max-rto 600 \
 	${keycloak_image:+--expect-keycloak-realm} || latest_status=$?
 
 python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" "$latest_status" "${keycloak_image:+1}" <<'PY'
@@ -297,8 +299,8 @@ for name, expected_events in (('dump', 2 * events), ('pitr', events), ('latest',
         problems.append(f'{name} drill restored events={counts.get("events")} deliveries={counts.get("deliveries")}, expected {expected_events}')
     if report['rto_seconds'] > 600:
         problems.append(f'{name} drill rto_seconds {report["rto_seconds"]} > 600')
-    if name == 'dump' and report['app_readiness_http_status'] != 200:
-        problems.append('dump drill: application readiness is not 200')
+    if name in ('dump', 'latest') and report['app_readiness_http_status'] != 200:
+        problems.append(f'{name} drill: application readiness is not 200')
 if dump_status or pitr_status or latest_status:
     problems.append(f'restore-drill exit statuses: dump {dump_status}, pitr {pitr_status}, latest {latest_status}')
 for problem in problems:

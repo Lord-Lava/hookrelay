@@ -19,8 +19,9 @@
 #           committed after the target, so an idle host (no commit after its last backup) is drilled
 #           with --latest.
 # A repository restore (--pitr, --latest) keeps the cluster's own roles and passwords, so --secrets-dir
-# needs only the two pgBackRest files, plus the application role's real spring.datasource.password
-# for --app-check; a dump drill initialises a fresh server with throwaway passwords instead.
+# needs only the two pgBackRest files; for --app-check the drill sets a throwaway password on the
+# restored application role (as the superuser, never on a command line or in the server log). A dump
+# drill initialises a fresh server with the passwords --secrets-dir holds and throwaway ones for the rest.
 # (a <base>.sha256 written by pg-dump.sh next to the dump is verified first and a mismatch aborts),
 # runs manifest.sql and verify-restore.sql, compares the manifest (compare-manifest.py), optionally
 # starts the backend image (prod profile; fan-out, dispatcher and console off) against the restored database
@@ -85,11 +86,6 @@ if [ -n "$keycloak_dump" ] && [ "$mode" != dump ]; then
 	echo "restore-drill: --keycloak-dump belongs to --dump; a --$mode restore holds the keycloak database already" >&2
 	exit 2
 fi
-if [ "$mode" != dump ] && [ -n "$app_image" ] && [ ! -s "$secrets_dir/spring.datasource.password" ]; then
-	echo "restore-drill: --app-check after --$mode needs spring.datasource.password in --secrets-dir: the restored" \
-		"application role keeps its real password" >&2
-	exit 2
-fi
 recovery_target=''
 [ "$mode" != pitr ] || recovery_target=$pitr
 [ "$mode" != latest ] || recovery_target=latest
@@ -105,6 +101,8 @@ restored_at=''
 rto=''
 flyway_version=''
 keycloak_realm_rows=''
+# The application's login role: HOOKRELAY_DB_APP_ROLE and SPRING_DATASOURCE_USERNAME of deploy/compose.prod.yml.
+app_role=hookrelay
 
 teardown() {
 	docker rm -f "$name-app" "$name-rabbit" "$name-db" >/dev/null 2>&1 || true
@@ -182,11 +180,13 @@ docker volume create "$name-data" >/dev/null
 # The host's secrets directory is root-owned 0700, which the container's uid 999 cannot traverse
 # through a directory bind mount. Copy only the files this container needs into the drill's work
 # directory with Compose's secret modes (0755 directory, 0444 files); rm -rf "$work" removes them.
+# A repository drill copies no password: the restored cluster keeps its own.
 secrets_mount="$work/secrets"
 mkdir -m 0755 "$secrets_mount"
+copied=(pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key)
+[ "$mode" != dump ] || copied+=(postgres-superuser-password spring.datasource.password keycloak-db-password)
 if [ -n "$secrets_dir" ]; then
-	for file in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key postgres-superuser-password \
-		spring.datasource.password keycloak-db-password; do
+	for file in "${copied[@]}"; do
 		if [ -f "$secrets_dir/$file" ]; then
 			cp "$secrets_dir/$file" "$secrets_mount/$file"
 			chmod 0444 "$secrets_mount/$file"
@@ -206,7 +206,7 @@ if [ "$mode" = dump ]; then
 		fi
 	done
 	db_environment+=(-e POSTGRES_PASSWORD_FILE=/run/secrets/postgres-superuser-password
-		-e HOOKRELAY_DB_APP_ROLE=hookrelay -e HOOKRELAY_DB_APP_PASSWORD_FILE=/run/secrets/spring.datasource.password
+		-e "HOOKRELAY_DB_APP_ROLE=$app_role" -e HOOKRELAY_DB_APP_PASSWORD_FILE=/run/secrets/spring.datasource.password
 		-e HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE=/run/secrets/keycloak-db-password)
 else
 	# A restored cluster keeps its roles and starts without any password file. The official
@@ -214,6 +214,11 @@ else
 	# a drill-only --secrets-dir holds just the repository files (docs/operations/backup-restore.md).
 	[ -s "$secrets_mount/pgbackrest-repo1-cipher-pass" ] ||
 		{ echo "restore-drill: $secrets_dir has no pgbackrest-repo1-cipher-pass" >&2; exit 1; }
+	if [ -n "$app_image" ]; then
+		# --app-check: the throwaway password that the application role gets once the server is up.
+		random_secret >"$secrets_mount/spring.datasource.password"
+		chmod 0444 "$secrets_mount/spring.datasource.password"
+	fi
 fi
 for setting in HOOKRELAY_PGBACKREST_REPO_TYPE HOOKRELAY_PGBACKREST_REPO_PATH HOOKRELAY_PGBACKREST_AZURE_ACCOUNT HOOKRELAY_PGBACKREST_AZURE_CONTAINER; do
 	[ -z "${!setting:-}" ] || db_environment+=(-e "$setting=${!setting}")
@@ -270,7 +275,7 @@ if [ "$mode" = dump ]; then
 	fi
 	docker cp "$file" "$name-db:/tmp/restore.dump"
 	docker exec -u 0 "$name-db" chmod 0644 /tmp/restore.dump
-	docker exec "$name-db" pg_restore --no-owner --no-acl --role=hookrelay --exit-on-error -U postgres -d hookrelay /tmp/restore.dump \
+	docker exec "$name-db" pg_restore --no-owner --no-acl "--role=$app_role" --exit-on-error -U postgres -d hookrelay /tmp/restore.dump \
 		>"$work/pg_restore.log" 2>&1 || {
 		tail -n 5 "$work/pg_restore.log" >&2
 		abort "pg_restore failed"
@@ -328,6 +333,22 @@ else
 fi
 
 if [ -n "$app_image" ]; then
+	if [ "$mode" != dump ]; then
+		# The restored application role keeps the production password, which the drill never gets.
+		# Give it the throwaway password from the mounted file, as 10-application-role.sh does: psql
+		# reads the file itself (no command line or environment holds the value) and the session turns
+		# statement logging off first. The cluster is deleted at teardown.
+		docker exec -i "$name-db" psql --no-psqlrc -h 127.0.0.1 -U postgres -d hookrelay -v ON_ERROR_STOP=1 \
+			--set app_role="$app_role" --set password_file=/run/secrets/spring.datasource.password >/dev/null <<'SQL' ||
+SET log_statement = 'none';
+SET log_min_error_statement = 'panic';
+SET log_min_duration_statement = -1;
+\set app_password `cat :'password_file'`
+ALTER ROLE :"app_role" WITH PASSWORD :'app_password';
+\unset app_password
+SQL
+			abort "cannot set a throwaway password on the restored application role $app_role"
+	fi
 	app_secrets="$work/app-secrets"
 	mkdir -m 0755 "$app_secrets" "$app_secrets/hookrelay.signing.decryption-keys"
 	rabbit_password=$(random_secret)
@@ -342,7 +363,7 @@ if [ -n "$app_image" ]; then
 	docker run -d --name "$name-app" --network "$name" --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
 		--cap-drop ALL --security-opt no-new-privileges:true -v "$app_secrets:/run/secrets:ro" \
 		-e SPRING_PROFILES_ACTIVE=prod -e "SPRING_DATASOURCE_URL=jdbc:postgresql://$name-db:5432/hookrelay" \
-		-e SPRING_DATASOURCE_USERNAME=hookrelay -e "SPRING_RABBITMQ_HOST=$name-rabbit" -e SPRING_RABBITMQ_USERNAME=hookrelay \
+		-e "SPRING_DATASOURCE_USERNAME=$app_role" -e "SPRING_RABBITMQ_HOST=$name-rabbit" -e SPRING_RABBITMQ_USERNAME=hookrelay \
 		-e SIGNING_KEY_VERSION=drill -e FANOUT_ENABLED=false -e DELIVERY_DISPATCHER_ENABLED=false -e RETENTION_ENABLED=false \
 		-e HOOKRELAY_CONSOLE_ENABLED=false -e HOOKRELAY_ENVIRONMENT=drill "$app_image" >/dev/null
 	for _ in $(seq 1 120); do

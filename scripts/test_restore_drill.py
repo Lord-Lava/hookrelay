@@ -1,25 +1,58 @@
-"""Tests for scripts/backup/restore-drill.sh: its argument rules and the container it starts.
+"""Tests for scripts/backup/restore-drill.sh: its argument rules and the containers it starts.
 
-A fake `docker` first on PATH records every call; `network`, `volume` and `rm` succeed and every
-`run` fails, so the drill stops at its first container and writes a FAIL report. The tests read the
-recorded `docker run` arguments: which restore type pgBackRest gets, and which password files the
-PostgreSQL entrypoint is told to read. No Docker.
+A fake `docker` first on PATH records every call: its arguments, its standard input and, for a
+`run` that mounts /run/secrets, the files of the mounted directory at that moment. `network`,
+`volume`, `rm` and `run --rm` (the pgBackRest restore) succeed and `run -d` (the PostgreSQL server)
+fails, so the drill stops at its server container and writes a FAIL report. The tests read the
+recorded calls: which restore type pgBackRest gets, and which password files the entrypoint of the
+server is told to read. With server_up=True the fake plays a healthy server and backend instead
+(psql answers, readiness 200), so the drill runs to its PASS report. No Docker.
 """
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / 'backup' / 'restore-drill.sh'
-FAKE_DOCKER = '''#!/usr/bin/env bash
-python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@" >> "$FAKE_DOCKER_LOG"
-[ "$1" = run ] && exit 1
-exit 0
+MANIFEST = {'tables': {'events': 2, 'deliveries': 2}, 'flyway': {'installed_rank': 30, 'version': '30'}}
+FAKE_DOCKER = '''#!/usr/bin/env python3
+import json, os, sys
+arguments = sys.argv[1:]
+stdin = sys.stdin.read() if arguments[:1] == ['exec'] and '-i' in arguments else None
+secrets = None
+for argument in arguments:
+    if argument.endswith(':/run/secrets:ro'):
+        directory = argument[:-len(':/run/secrets:ro')]
+        secrets = {name: open(os.path.join(directory, name)).read() for name in sorted(os.listdir(directory))
+                   if os.path.isfile(os.path.join(directory, name))}
+with open(os.environ['FAKE_DOCKER_LOG'], 'a') as log:
+    log.write(json.dumps({'arguments': arguments, 'stdin': stdin, 'secrets': secrets}) + '\\n')
+server_up = os.environ.get('FAKE_DOCKER_SERVER') == 'up'
+command = arguments[0]
+if command == 'run' and '-d' in arguments[:2] and not server_up:
+    sys.exit(1)
+if command == 'run' and any('/dev/tcp/' in argument for argument in arguments):
+    print('200')
+elif command == 'inspect':
+    print('true')
+elif command == 'exec':
+    text = (stdin or '') + ' '.join(arguments)
+    if 'pg_is_in_recovery()' in text and 'json_build_object' not in text:
+        print('t')
+    elif "'tables'" in text:
+        print(os.environ['FAKE_MANIFEST'])
+    elif "'in_recovery'" in text:
+        print(json.dumps({'in_recovery': False, 'failed_migrations': 0, 'in_progress_deliveries': 0,
+                          'in_flight_outbox_rows': 0}))
+    elif 'FROM pg_database' in text:
+        print('0')
 '''
 PASSWORD_FILE_SETTINGS = ('POSTGRES_PASSWORD_FILE=', 'HOOKRELAY_DB_APP_PASSWORD_FILE=',
                           'HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE=')
+THROWAWAY = re.compile(r'[0-9a-f]{48}\n')
 
 
 class DrillRun:
@@ -32,12 +65,25 @@ class DrillRun:
         report = directory / 'report.json'
         self.report = json.loads(report.read_text()) if report.exists() else None
 
+    def runs(self):
+        return [call for call in self.docker_calls if call['arguments'][0] == 'run']
+
     def first_run(self):
-        runs = [call for call in self.docker_calls if call[0] == 'run']
-        return runs[0] if runs else None
+        runs = self.runs()
+        return runs[0]['arguments'] if runs else None
+
+    def restore_run(self):
+        return next((call for call in self.runs() if call['arguments'][1] == '--rm'), None)
+
+    def server_run(self):
+        return next((call for call in self.runs() if call['arguments'][1] == '-d'), None)
+
+    def container_run(self, suffix):
+        return next(call for call in self.runs()
+                    if call['arguments'][1] == '-d' and call['arguments'][3].endswith(suffix))
 
 
-def run_drill(arguments, secret_files=()):
+def run_drill(arguments, secret_files=(), server_up=False):
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         bin_directory = directory / 'bin'
@@ -54,12 +100,16 @@ def run_drill(arguments, secret_files=()):
             'HOME': temporary,
             'FAKE_DOCKER_LOG': str(directory / 'docker.log'),
             'HOOKRELAY_PGBACKREST_REPO_TYPE': 'posix',
+            'FAKE_MANIFEST': json.dumps(MANIFEST),
         }
+        if server_up:
+            environment['FAKE_DOCKER_SERVER'] = 'up'
+            (directory / 'expected.json').write_text(json.dumps(MANIFEST))
         command = ['bash', str(SCRIPT), '--image', 'hookrelay-postgres:local', '--expected',
                    str(directory / 'expected.json'), '--report', str(directory / 'report.json')]
         command += [str(secrets) if argument == '{secrets}' else argument for argument in arguments]
-        result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60,
-                                check=False)
+        result = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=60, check=False)
         return DrillRun(directory, result.returncode, result.stderr)
 
 
@@ -96,17 +146,6 @@ class RestoreDrillArgumentTest(unittest.TestCase):
                 self.assertIn('needs --secrets-dir', result.stderr)
                 self.assertEqual([], result.docker_calls)
 
-    def test_givenAppCheckAfterRepositoryRestoreWithoutAppPassword_whenStarted_thenUsageErrorBeforeDocker(self):
-        # Given a drill-only secrets directory and --app-check, which logs in as the restored role
-        # When the drill starts
-        result = run_drill(['--latest', '--secrets-dir', '{secrets}', '--app-check', 'hookrelay:local'],
-                           ['pgbackrest-repo1-cipher-pass', 'pgbackrest-repo1-azure-key'])
-
-        # Then it asks for the application role's real password before creating anything
-        self.assertEqual(2, result.returncode, result.stderr)
-        self.assertIn('needs spring.datasource.password in --secrets-dir', result.stderr)
-        self.assertEqual([], result.docker_calls)
-
     def test_givenKeycloakDumpWithRepositoryRestore_whenStarted_thenUsageError(self):
         # Given a Keycloak dump next to a --latest restore, which restores the keycloak database already
         # When the drill starts
@@ -129,35 +168,43 @@ class RestoreDrillArgumentTest(unittest.TestCase):
 
     # ==================== REPOSITORY RESTORE ====================
 
-    def test_givenDrillOnlySecretsDir_whenLatestRestoreRuns_thenTypeDefaultWithoutPasswordFiles(self):
+    def test_givenDrillOnlySecretsDir_whenLatestRestoreRuns_thenTypeDefaultAndServerWithoutPasswordFiles(self):
         # Given the drill-only secrets directory the operations guide prescribes (token and passphrase)
-        # When the drill reaches the restore
+        # When the drill restores and starts the restored server
         result = run_drill(['--latest', '--secrets-dir', '{secrets}'],
                            ['pgbackrest-repo1-cipher-pass', 'pgbackrest-repo1-azure-key'])
 
-        # Then pgBackRest restores to the end of the archive and no password file is required
-        restore = result.first_run()
+        # Then pgBackRest restores to the end of the archive
+        restore = result.restore_run()
         self.assertIsNotNone(restore, result.stderr)
-        self.assertEqual(['restore', '--type=default'], restore[-2:])
-        self.assertEqual([], password_file_settings(restore))
+        self.assertEqual(['restore', '--type=default'], restore['arguments'][-2:])
+        # and the server's entrypoint is told to read no password file, and none is mounted
+        server = result.server_run()
+        self.assertIsNotNone(server, result.stderr)
+        self.assertEqual([], password_file_settings(server['arguments']))
+        self.assertEqual(['pgbackrest-repo1-azure-key', 'pgbackrest-repo1-cipher-pass'], sorted(server['secrets']))
         self.assertEqual('FAIL', result.report['status'])
         self.assertEqual('latest', result.report['mode'])
         self.assertEqual('latest', result.report['recovery_target'])
-        self.assertIn('pgbackrest restore failed', ' '.join(result.report['problems']))
+        self.assertNotIn('pgbackrest restore failed', ' '.join(result.report['problems']))
 
-    def test_givenDrillOnlySecretsDir_whenPitrRestoreRuns_thenTimeTargetWithoutPasswordFiles(self):
+    def test_givenDrillOnlySecretsDir_whenPitrRestoreRuns_thenTimeTargetAndServerWithoutPasswordFiles(self):
         # Given a point-in-time target and the drill-only secrets directory
         target = '2026-12-06 14:47:02+00'
 
-        # When the drill reaches the restore
+        # When the drill restores and starts the restored server
         result = run_drill(['--pitr', target, '--secrets-dir', '{secrets}'],
                            ['pgbackrest-repo1-cipher-pass', 'pgbackrest-repo1-azure-key'])
 
-        # Then pgBackRest restores to that time and promotes, and no password file is required
-        restore = result.first_run()
+        # Then pgBackRest restores to that time and promotes
+        restore = result.restore_run()
         self.assertIsNotNone(restore, result.stderr)
-        self.assertEqual(['restore', '--type=time', f'--target={target}', '--target-action=promote'], restore[-4:])
-        self.assertEqual([], password_file_settings(restore))
+        self.assertEqual(['restore', '--type=time', f'--target={target}', '--target-action=promote'],
+                         restore['arguments'][-4:])
+        # and the server's entrypoint is told to read no password file
+        server = result.server_run()
+        self.assertIsNotNone(server, result.stderr)
+        self.assertEqual([], password_file_settings(server['arguments']))
         self.assertEqual('pitr', result.report['mode'])
         self.assertEqual(target, result.report['recovery_target'])
 
@@ -165,12 +212,93 @@ class RestoreDrillArgumentTest(unittest.TestCase):
         # Given a point-in-time drill
         # When the restore container's command is read
         restore = run_drill(['--pitr', '2026-12-06 14:47:02+00', '--secrets-dir', '{secrets}'],
-                            ['pgbackrest-repo1-cipher-pass']).first_run()
+                            ['pgbackrest-repo1-cipher-pass']).restore_run()['arguments']
 
         # Then the target reaches pgBackRest as an argument, never spliced into the shell command
         command = restore[restore.index('-c') + 1]
         self.assertEqual('render-pgbackrest.sh && exec pgbackrest --stanza=hookrelay "$@" restore', command)
         self.assertNotIn('2026', command)
+
+    # ==================== REPOSITORY RESTORE WITH --app-check ====================
+
+    def test_givenDrillOnlySecretsDirAndAppCheck_whenRepositoryRestore_thenPassesValidationAndRestores(self):
+        for arguments in (['--latest'], ['--pitr', '2026-12-06 14:47:02+00']):
+            with self.subTest(arguments=arguments):
+                # Given --app-check and a drill-only secrets directory without spring.datasource.password
+                # When the drill starts
+                result = run_drill(arguments + ['--secrets-dir', '{secrets}', '--app-check', 'hookrelay:local'],
+                                   ['pgbackrest-repo1-cipher-pass', 'pgbackrest-repo1-azure-key'])
+
+                # Then it passes validation, restores and starts the server, with no password file in its entrypoint
+                self.assertNotIn('spring.datasource.password', result.stderr)
+                self.assertIsNotNone(result.restore_run(), result.stderr)
+                server = result.server_run()
+                self.assertIsNotNone(server, result.stderr)
+                self.assertEqual([], password_file_settings(server['arguments']))
+                # and the mounted application password is a throwaway one
+                self.assertRegex(server['secrets']['spring.datasource.password'], THROWAWAY)
+
+    def test_givenRealAppPasswordInSecretsDir_whenRepositoryRestoreWithAppCheck_thenNeverCopied(self):
+        # Given a secrets directory that also holds the production application and superuser passwords
+        real_files = ['spring.datasource.password', 'postgres-superuser-password', 'keycloak-db-password']
+
+        # When a --latest drill with --app-check restores and starts the server
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}', '--app-check', 'hookrelay:local'],
+                           ['pgbackrest-repo1-cipher-pass'] + real_files)
+
+        # Then no container gets a copy of a real password
+        for call in result.runs():
+            for name, content in (call['secrets'] or {}).items():
+                self.assertFalse(content.startswith('synthetic-') and name in real_files, (name, call['arguments'][:4]))
+        self.assertRegex(result.server_run()['secrets']['spring.datasource.password'], THROWAWAY)
+
+    def test_givenAppCheck_whenLatestDrillRuns_thenThrowawayPasswordSetWithoutLoggingAndBackendUsesIt(self):
+        # Given a healthy restored server and backend, and a drill-only secrets directory
+        # When a --latest drill with --app-check runs to its end
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}', '--app-check', 'hookrelay:local'],
+                           ['pgbackrest-repo1-cipher-pass'], server_up=True)
+
+        # Then it passes with readiness 200
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('PASS', result.report['status'], result.report['problems'])
+        self.assertEqual(200, result.report['app_readiness_http_status'])
+        # and the superuser sets the server's throwaway password on role hookrelay from the mounted file,
+        # with statement logging off first
+        password = result.server_run()['secrets']['spring.datasource.password']
+        self.assertRegex(password, THROWAWAY)
+        alters = [call for call in self.docker_calls_of(result, 'exec') if 'ALTER ROLE' in (call['stdin'] or '')]
+        self.assertEqual(1, len(alters))
+        alter = alters[0]
+        self.assertIn('app_role=hookrelay', alter['arguments'])
+        self.assertIn('password_file=/run/secrets/spring.datasource.password', alter['arguments'])
+        statements = alter['stdin']
+        for setting in ("SET log_statement = 'none';", "SET log_min_error_statement = 'panic';",
+                        'SET log_min_duration_statement = -1;'):
+            self.assertIn(setting, statements)
+            self.assertLess(statements.index(setting), statements.index('ALTER ROLE'), setting)
+        self.assertIn("\\set app_password `cat :'password_file'`", statements)
+        self.assertIn('ALTER ROLE :"app_role" WITH PASSWORD :\'app_password\';', statements)
+        # and the backend logs in as hookrelay with that same password, which no argument or input carries
+        app = result.container_run('-app')
+        self.assertIn('SPRING_DATASOURCE_USERNAME=hookrelay', app['arguments'])
+        self.assertEqual(password, app['secrets']['spring.datasource.password'])
+        for call in result.docker_calls:
+            self.assertNotIn(password.strip(), ' '.join(call['arguments']) + (call['stdin'] or ''))
+
+    def test_givenNoAppCheck_whenLatestDrillRuns_thenApplicationRoleUntouched(self):
+        # Given a healthy restored server and no --app-check
+        # When a --latest drill runs to its end
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}'], ['pgbackrest-repo1-cipher-pass'],
+                           server_up=True)
+
+        # Then it passes without altering a role or mounting an application password
+        self.assertEqual('PASS', result.report['status'], result.report['problems'])
+        self.assertEqual([], [call for call in result.docker_calls if 'ALTER ROLE' in (call['stdin'] or '')])
+        self.assertNotIn('spring.datasource.password', result.server_run()['secrets'])
+
+    @staticmethod
+    def docker_calls_of(result, command):
+        return [call for call in result.docker_calls if call['arguments'][0] == command]
 
     # ==================== DUMP DRILL ====================
 
@@ -180,15 +308,34 @@ class RestoreDrillArgumentTest(unittest.TestCase):
         result = run_drill(['--dump', 'hookrelay.dump'])
 
         # Then the superuser, application and Keycloak roles get (throwaway) password files
-        server = result.first_run()
+        server = result.server_run()
         self.assertIsNotNone(server, result.stderr)
-        self.assertIn('-d', server)
         self.assertEqual(['HOOKRELAY_DB_APP_PASSWORD_FILE=/run/secrets/spring.datasource.password',
                           'HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE=/run/secrets/keycloak-db-password',
                           'POSTGRES_PASSWORD_FILE=/run/secrets/postgres-superuser-password'],
-                         sorted(password_file_settings(server)))
+                         sorted(password_file_settings(server['arguments'])))
+        self.assertIsNone(result.restore_run())
         self.assertEqual('dump', result.report['mode'])
         self.assertIsNone(result.report['recovery_target'])
+
+    def test_givenPartialSecretsDir_whenDumpDrillStartsServer_thenKeepsGivenFilesAndGeneratesOnlyMissingOnes(self):
+        # Given a dump drill with a secrets directory holding only the superuser password and no
+        # repository passphrase (a dump drill does not read the repository)
+        # When the drill starts the fresh server
+        result = run_drill(['--dump', 'hookrelay.dump', '--secrets-dir', '{secrets}'],
+                           ['postgres-superuser-password'])
+
+        # Then the given file is mounted unchanged and only the missing ones get throwaway passwords
+        self.assertNotIn('pgbackrest-repo1-cipher-pass', result.stderr)
+        server = result.server_run()
+        self.assertIsNotNone(server, result.stderr)
+        secrets = server['secrets']
+        self.assertEqual(['keycloak-db-password', 'postgres-superuser-password', 'spring.datasource.password'],
+                         sorted(secrets))
+        self.assertEqual('synthetic-postgres-superuser-password\n', secrets['postgres-superuser-password'])
+        self.assertRegex(secrets['spring.datasource.password'], THROWAWAY)
+        self.assertRegex(secrets['keycloak-db-password'], THROWAWAY)
+        self.assertNotEqual(secrets['spring.datasource.password'], secrets['keycloak-db-password'])
 
 
 if __name__ == '__main__':

@@ -313,9 +313,13 @@ or null for a dump drill.
 
 **Secrets.** A repository drill (`--pitr`, `--latest`) restores the cluster with its own roles and
 passwords, so its drill-only `--secrets-dir` needs only `pgbackrest-repo1-cipher-pass` and
-`pgbackrest-repo1-azure-key` (the read-and-list token); add a copy of `spring.datasource.password`
-only for `--app-check`, because the backend logs in as the restored application role. A dump drill
-initialises a fresh server and generates throwaway passwords for it.
+`pgbackrest-repo1-azure-key` (the read-and-list token), also for `--app-check`: the drill never
+copies a password into its containers. For `--app-check` it sets a throwaway password on the
+restored application role `hookrelay` as the superuser, the way `10-application-role.sh` does (psql
+reads it from a mounted file, so it is on no command line, and the session turns statement logging
+off first), and gives that password to the backend; the disposable cluster is deleted at the end. A
+dump drill initialises a fresh server with the passwords `--secrets-dir` holds and generates
+throwaway ones for the rest; it needs no repository file.
 
 A dump taken while the system runs cannot equal a manifest taken before it, so `pg-dump.sh` writes the
 manifest before and after the dump and the drill requires the restored counts to lie between them (a
