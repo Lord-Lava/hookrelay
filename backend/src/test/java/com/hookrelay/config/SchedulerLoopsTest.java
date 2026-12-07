@@ -27,7 +27,13 @@ class SchedulerLoopsTest {
     "1, false, false, false, true",
     "0, false, false, false, false",
     "2, true, false, false, true",
-    "8, true, true, true, true"
+    "8, true, true, true, true",
+    // a console-disabled instance (moved from RetentionConfigurationTest, PR #48 review, comment
+    // 27)
+    "1, true, false, false, false",
+    "2, true, true, false, false",
+    "4, true, false, true, false",
+    "8, true, true, true, false"
   })
   void givenPoolCoversEveryLoop_whenRequire_thenAccepted(
       int poolSize, boolean retention, boolean outbox, boolean dispatcher, boolean offboarding) {
@@ -50,7 +56,10 @@ class SchedulerLoopsTest {
         "0 | false | false | false | true  | 1 | offboarding",
         "1 | true  | false | false | true  | 2 | retention, offboarding",
         "4 | true  | true  | true  | false | 5 | retention, outbox, dispatch, lease recovery, horizon"
-            + " expiry"
+            + " expiry",
+        "0 | true  | false | false | false | 1 | retention",
+        "1 | true  | true  | false | false | 2 | retention, outbox",
+        "3 | true  | false | true  | false | 4 | retention, dispatch, lease recovery, horizon expiry"
       })
   void givenPoolBelowTheLoops_whenRequire_thenStartupFailsNamingKeyAndLoops(
       int poolSize,

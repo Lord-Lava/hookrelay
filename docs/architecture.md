@@ -1450,8 +1450,8 @@ only in `./gradlew bench`, the others in `./gradlew check`.
 - **Connection budget.** `ConnectionBudgetValidator` keeps reserving one connection per scheduler
   thread of the configured pool, so the minimum with every component on is 6 + 2 + 8 + 4 = 20
   (the test profile's Hikari maximum is 20; production's default 24 still covers it).
-- **Evidence.** `SchedulerLoopsTest`, `RetentionConfigurationTest`, `ConnectionBudgetValidatorTest`
-  (six-thread rows) and `ConnectionBudgetIntegrationTest`
+- **Evidence.** `SchedulerLoopsTest` (with the former `RetentionConfigurationTest` rows),
+  `ConnectionBudgetValidatorTest` (six-thread rows) and `ConnectionBudgetIntegrationTest`
   (`givenConsoleEnabledAndPoolFive_whenStarted_thenStartupFails`, a real start-up).
 
 ## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline

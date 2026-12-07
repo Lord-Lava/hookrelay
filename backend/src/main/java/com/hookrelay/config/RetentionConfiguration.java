@@ -48,15 +48,4 @@ public class RetentionConfiguration {
         consoleProperties != null && consoleProperties.enabled());
     return new RetentionJob(store, properties, meterRegistry);
   }
-
-  /**
-   * Fails when {@code poolSize} is below the retention loop plus the outbox publisher's loop (when
-   * enabled) plus the dispatcher's {@value SchedulerLoops#DISPATCHER_LOOPS} loops (when enabled);
-   * the job's bean adds the offboarding loop of a console-enabled instance ({@link
-   * SchedulerLoops}).
-   */
-  static void requireSchedulerThreads(
-      int poolSize, boolean outboxEnabled, boolean dispatcherEnabled) {
-    SchedulerLoops.require(poolSize, true, outboxEnabled, dispatcherEnabled, false);
-  }
 }
