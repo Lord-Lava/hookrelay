@@ -331,12 +331,14 @@ meant to start from.
 `scripts/backup/drill-ci.sh` is the end-to-end version on disposable containers: seed batch 1 through
 `POST /v1/events`, full backup, `T1` from the database clock, seed batch 2, then the dump drill with
 application readiness (expects both batches) and the PITR drill to `T1` (expects batch 1 only), then
-stops the backend, archives the last WAL segment and runs the latest drill with a drill-only secrets
-directory holding only the cipher passphrase (expects exactly that final state); all three must report
-PASS with `rto_seconds` <= 600. With `--keycloak-image <hookrelay-keycloak image>` (the
-nightly workflow passes it) a Keycloak of that image imports the local realm into the cluster before
-batch 1, and every drill must restore realm `hookrelay`; locally on 2026-12-05 both drills passed
-with `keycloak_realm_rows` 1. The JUnit class `BackupRestoreDrillIntegrationTest` runs on
+stops the backend, archives the last WAL segment and runs the latest drill with application readiness
+and a drill-only secrets directory holding only the cipher passphrase (expects exactly that final state,
+and proves the throwaway application password); all three must report PASS with `rto_seconds` <= 600.
+With `--keycloak-image <hookrelay-keycloak image>` (the nightly workflow passes it) a Keycloak of that
+image imports the local realm into the cluster before batch 1, and every drill must restore realm
+`hookrelay`. Locally on 2026-12-06 (UTC) all three drills passed with 40 events per batch: dump 80/80
+events and deliveries with readiness 200, point in time 40/40, latest 80/80 with readiness 200, and
+`keycloak_realm_rows` 1 in all three. The JUnit class `BackupRestoreDrillIntegrationTest` runs on
 every PR: a seeded schema is dumped with `pg_dump -Fc` and restored with `pg_restore` into a second
 fresh server; row counts of every table, the Flyway head, Flyway validation, the lease columns of an
 `IN_PROGRESS` delivery and the schema scope of the dump are checked. Its e2e-tagged test
