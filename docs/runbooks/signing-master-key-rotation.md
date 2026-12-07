@@ -152,7 +152,9 @@ operator's own project, subscribed to a test event type, on the staging receiver
    step 4. Set `SIGNING_VERIFY_ON_STARTUP=false` and run `deploy/bin/deploy.sh` again. From here
    on, a format-1 or `v1` ciphertext planted in the database no longer decrypts.
 7. **Destroy the old key** after the reminder date, once no backup containing `v1` rows remains
-   (or every such backup was restored and re-encrypted in a drill): delete the entry from the
+   (`scripts/backup/pgbackrest.sh info`: a host that was locked or off delays expiry beyond 35 days,
+   [backup-restore.md](../operations/backup-restore.md#retention-and-encryption-rules); or every
+   such backup was restored and re-encrypted in a drill): delete the entry from the
    escrow store and commit. Earlier revisions of both stores stay in the operations repository's
    history, readable by every identity that was a recipient then; if this rotation answers a
    compromise, also re-key the stores with new recipients

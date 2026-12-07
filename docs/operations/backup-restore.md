@@ -282,6 +282,36 @@ on a small data set; the host drill measures the real number including the downl
   `event-retention` below 28 days requires lowering them too. Residual: an event purged from the
   database at day 30 can still sit in a backup for up to 35 more days; the public statement of the
   retention promise must say that backups expire within 35 days after the data is purged.
+- **While the backup jobs run.** The 35 days hold while the weekly full backup runs. pgBackRest
+  expires only after a successful backup (`expire-auto`), and with time-based retention it removes
+  a full backup only once a newer one is at least 21 days old (pgBackRest configuration reference,
+  `repo-retention-full-type`). A full backup therefore lives for the days until the next full plus
+  21, plus 7 days of soft delete: 35 with weekly fulls, and one more for every day a locked or
+  switched-off host postpones the next full (the unlock runs it as overdue). A switched-off VM had
+  the same gap before the tmpfs secrets. While locked or off the host accepts nothing and the
+  retention job does not run either, so the database too keeps rows past `event-retention` until the
+  unlock, and the residual above grows by that time. The logical dumps in the container are
+  unaffected (the lifecycle rule runs without the host); the host's own dumps wait for the next
+  dump job.
+- **After a host was locked or off for more than about 3 weeks** (with the PROPOSED daily
+  shutdown, a host not started for that long), restore the bound manually once it is unlocked and
+  the overdue full backup has succeeded (`host-state.py status`): list the backups, then expire each
+  backup set whose full backup is older than 28 days by its label, as root on the host:
+
+  ```shell
+  compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
+  /opt/hookrelay/scripts/backup/pgbackrest.sh info
+  # DANGEROUS: deletes backups; the label is an example (the oldest full of `info`)
+  compose exec -T postgres pgbackrest --stanza=hookrelay expire --set=20261101-013000F
+  ```
+
+  pgBackRest removes that set with its differentials and the WAL no remaining backup needs, and
+  always keeps at least one full backup; a point-in-time restore to before the oldest remaining full
+  is no longer possible. Record it in the deployment log. There is no expiry while the host stays
+  locked: pgBackRest would keep the newest full backup anyway, its configuration (the cipher
+  passphrase, the read-write SAS) exists only on an unlocked host, and an Azure lifecycle rule on
+  pgBackRest's prefixes would delete files by age behind its manifests (`backup.info`,
+  `archive.info`), the newest full backup and the WAL a restore needs included, so none is set.
 - **Encryption:** repository AES-256-CBC (pgBackRest) with the passphrase `pgbackrest-repo1-cipher-pass`;
   dumps age-encrypted to a recipient public key; Azure encrypts at rest and the SAS is HTTPS-only.
   Neither the passphrase nor the age key is in the repository or the image. Drill reports hold counts
