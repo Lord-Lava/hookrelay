@@ -10,6 +10,7 @@ import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.endpoint.application.EndpointAlreadyExistsException;
 import com.hookrelay.endpoint.application.EndpointNotFoundException;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.endpoint.application.NoOpEndpointMutationListener;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.AesGcmSigningSecretService;
@@ -463,7 +464,8 @@ class EndpointControllerIntegrationTest extends AbstractHookRelayIntegrationTest
             mapper,
             url -> {},
             transactions,
-            new DeliveryStoreEndpointDeliveryHooks(deliveryStore));
+            new DeliveryStoreEndpointDeliveryHooks(deliveryStore),
+            new NoOpEndpointMutationListener());
     assertThatThrownBy(() -> service.createEndpoint(projectId, "https://8.8.8.8/missing", null))
         .isInstanceOf(SigningUnavailableException.class);
     assertThat(endpointService.countEndpoints(projectId)).isZero();
@@ -490,7 +492,8 @@ class EndpointControllerIntegrationTest extends AbstractHookRelayIntegrationTest
               calls.incrementAndGet();
             },
             transactions,
-            new DeliveryStoreEndpointDeliveryHooks(deliveryStore));
+            new DeliveryStoreEndpointDeliveryHooks(deliveryStore),
+            new NoOpEndpointMutationListener());
     var endpoint =
         service.createEndpoint(projectId, "https://customer.example/hook", "test").endpoint();
     service.updateEndpoint(endpoint.id(), projectId, "https://customer.example/other", null, null);

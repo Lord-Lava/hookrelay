@@ -12,7 +12,6 @@ import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -47,11 +46,11 @@ public class EndpointService {
   private final EndpointMutationListener mutationListener;
 
   /**
-   * The service with a mutation listener: {@code organization}'s console audit when the console is
-   * enabled, otherwise {@link NoOpEndpointMutationListener} (step A.6 of {@code
-   * docs/AUTH_PLAN.md}).
+   * The service with its mutation listener: {@code organization}'s console audit when the console
+   * is enabled, otherwise {@link NoOpEndpointMutationListener} (step A.6 of {@code
+   * docs/AUTH_PLAN.md}). The only constructor, so no caller can drop the listener by accident;
+   * tests and harnesses pass the no-op listener explicitly.
    */
-  @Autowired
   public EndpointService(
       WebhookEndpointRepository endpointRepository,
       SigningSecretService signingSecretService,
@@ -69,30 +68,6 @@ public class EndpointService {
     this.transactions = transactions;
     this.deliveryHooks = deliveryHooks;
     this.mutationListener = mutationListener;
-  }
-
-  /**
-   * The service without a mutation listener ({@link NoOpEndpointMutationListener}), as the
-   * application runs with the console disabled; for tests and harnesses that build the service
-   * themselves.
-   */
-  public EndpointService(
-      WebhookEndpointRepository endpointRepository,
-      SigningSecretService signingSecretService,
-      JdbcTemplate jdbcTemplate,
-      ObjectMapper objectMapper,
-      SsrfUrlValidator ssrfUrlValidator,
-      TransactionTemplate transactions,
-      EndpointDeliveryHooks deliveryHooks) {
-    this(
-        endpointRepository,
-        signingSecretService,
-        jdbcTemplate,
-        objectMapper,
-        ssrfUrlValidator,
-        transactions,
-        deliveryHooks,
-        new NoOpEndpointMutationListener());
   }
 
   /**

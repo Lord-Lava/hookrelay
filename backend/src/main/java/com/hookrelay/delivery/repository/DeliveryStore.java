@@ -45,7 +45,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
@@ -813,11 +812,11 @@ public class DeliveryStore {
   private final DeliveryMutationListener mutationListener;
 
   /**
-   * The store with a mutation listener: {@code organization}'s console audit when the console is
+   * The store with its mutation listener: {@code organization}'s console audit when the console is
    * enabled, otherwise {@link NoOpDeliveryMutationListener} (step A.6 of {@code
-   * docs/AUTH_PLAN.md}). Only {@link #replay} calls it.
+   * docs/AUTH_PLAN.md}). Only {@link #replay} calls it. The only constructor, so no caller can drop
+   * the listener by accident; tests and harnesses pass the no-op listener explicitly.
    */
-  @Autowired
   public DeliveryStore(
       JdbcTemplate jdbc,
       TransactionTemplate transactions,
@@ -827,16 +826,6 @@ public class DeliveryStore {
     this.transactions = transactions;
     this.retryScheduler = retryScheduler;
     this.mutationListener = mutationListener;
-  }
-
-  /**
-   * The store without a mutation listener ({@link NoOpDeliveryMutationListener}), as the
-   * application runs with the console disabled; for tests and harnesses that build the store
-   * themselves.
-   */
-  public DeliveryStore(
-      JdbcTemplate jdbc, TransactionTemplate transactions, RetryScheduler retryScheduler) {
-    this(jdbc, transactions, retryScheduler, new NoOpDeliveryMutationListener());
   }
 
   public Optional<Delivery> find(UUID projectId, UUID id) {

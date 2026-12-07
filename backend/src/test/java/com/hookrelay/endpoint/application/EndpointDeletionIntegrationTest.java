@@ -388,7 +388,8 @@ class EndpointDeletionIntegrationTest extends AbstractHookRelayIntegrationTest {
             objectMapper,
             url -> {},
             transactions,
-            new DeliveryStoreEndpointDeliveryHooks(deliveryStore, 2));
+            new DeliveryStoreEndpointDeliveryHooks(deliveryStore, 2),
+            new NoOpEndpointMutationListener());
 
     // When
     twoBatchService.deleteEndpoint(endpoint, project);

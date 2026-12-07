@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.repository;
 
+import com.hookrelay.delivery.application.NoOpDeliveryMutationListener;
 import com.hookrelay.delivery.application.RetryPolicyProperties;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
@@ -97,7 +98,7 @@ public abstract class AbstractDeliveryIntegrationTest {
     jdbc.execute("CREATE SCHEMA " + schema);
     migrate(MIGRATION_TARGET);
     tx = new TransactionTemplate(new DataSourceTransactionManager(source));
-    deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
+    deliveries = new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
     seedIdentity();
   }
 
@@ -158,7 +159,7 @@ public abstract class AbstractDeliveryIntegrationTest {
     event = template.event();
     connect(fixtureCopy.jdbcUrl());
     tx = new TransactionTemplate(new DataSourceTransactionManager(source));
-    deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
+    deliveries = new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
     return type.cast(template.value());
   }
 
@@ -226,7 +227,7 @@ public abstract class AbstractDeliveryIntegrationTest {
         jdbc.execute("ALTER TABLE " + schema + "." + table + " SET (autovacuum_enabled = false)");
       }
       tx = new TransactionTemplate(new DataSourceTransactionManager(source));
-      deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
+      deliveries = new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
       seedIdentity();
       Object value = seeder.get();
       seeded = true;
