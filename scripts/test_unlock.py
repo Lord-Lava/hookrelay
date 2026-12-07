@@ -343,6 +343,25 @@ class UnlockSuccessTest(UnlockFixture):
                 for name in ('deploy.sh', 'host-state.py'):
                     self.assertEqual(str(env_file), self.calls(name)[0]['environment'].get('HOOKRELAY_ENV_FILE'))
 
+    def test_givenDeferOverdue_whenUnlocked_thenDeployedAndNoJobStartsAndTheLaterCommandIsPrinted(self):
+        for arguments in (('--defer-overdue',), ('--defer-overdue', '--recreate-postgres'),
+                          ('--recreate-postgres', '--defer-overdue')):
+            with self.subTest(arguments=arguments):
+                # Given a first deployment: no job unit installed and no stanza yet (PR #51 review, comment 4)
+                (self.logs / 'calls.jsonl').unlink(missing_ok=True)
+
+                # When
+                result = self.unlock(*arguments)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([[arg for arg in arguments if arg != '--defer-overdue']],
+                                 [call['arguments'] for call in self.calls('deploy.sh')])
+                self.assertEqual([], self.calls('host-state.py'))
+                self.assertIn('overdue jobs deferred', result.stdout)
+                self.assertIn('host-state.py run-overdue', result.stdout)
+                self.assertIdentityGone()
+
     def test_givenRenderOnly_whenUnlocked_thenRenderedWithoutDeployAndTheNextCommandsArePrinted(self):
         # Given
         # When
@@ -662,7 +681,9 @@ class UnlockUsageTest(UnlockFixture):
 
     def test_givenConflictingOrUnknownOptions_whenUnlocked_thenUsageErrorBeforeReading(self):
         for arguments in (['--render-only', '--recreate-backend'], ['--recreate-backend', '--recreate-postgres'],
-                          ['--recreate-backend', '--render-only'], ['--deploy'], ['--store']):
+                          ['--recreate-backend', '--render-only'], ['--deploy'], ['--store'],
+                          ['--render-only', '--defer-overdue'], ['--defer-overdue', '--render-only'],
+                          ['--defer-overdue', '--defer-overdue']):
             with self.subTest(arguments=arguments):
                 # Given
                 # When

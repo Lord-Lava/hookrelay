@@ -12,6 +12,11 @@
 #   unlock.sh --recreate-keycloak   (docs/secrets.md, "Rendering")
 #   unlock.sh --render-only         render only and print the next commands; for runbook steps that must
 #                                   run between the render and the recreate (docs/runbooks/secret-compromise.md)
+#   unlock.sh --defer-overdue       render and deploy (with or without a --recreate-* option), but start no
+#                                   overdue job: the first deployment of a new host, before the backup
+#                                   stanza and the job units exist (deploy/README.md, Provisioning order,
+#                                   steps 5 and 9); the jobs stay overdue and run at their next timer,
+#                                   the next unlock or host-state.py run-overdue
 #   --store FILE                    the SOPS store (default /etc/hookrelay/hookrelay.prod.enc.yaml)
 #
 # What it does, in this order:
@@ -59,10 +64,11 @@ store=/etc/hookrelay/hookrelay.prod.enc.yaml
 deploy_lock=/run/lock/hookrelay-deploy.lock
 deploy_option=
 render_only=false
+defer_overdue=false
 identity_limit=16384
 
 usage() {
-	echo "usage: unlock.sh [--store FILE] [--render-only | --recreate-backend | --recreate-postgres | --recreate-keycloak] < identity" >&2
+	echo "usage: unlock.sh [--store FILE] [--render-only | [--defer-overdue] [--recreate-backend | --recreate-postgres | --recreate-keycloak]] < identity" >&2
 	exit 2
 }
 
@@ -83,8 +89,13 @@ while [ $# -gt 0 ]; do
 		shift 2
 		;;
 	--render-only)
-		[ -z "$deploy_option" ] || usage
+		{ [ -z "$deploy_option" ] && ! $defer_overdue; } || usage
 		render_only=true
+		shift
+		;;
+	--defer-overdue)
+		{ ! $defer_overdue && ! $render_only; } || usage
+		defer_overdue=true
 		shift
 		;;
 	--recreate-backend | --recreate-postgres | --recreate-keycloak)
@@ -180,6 +191,12 @@ fi
 	fail "deploy.sh failed (above); the secrets are rendered, the identity is deleted; fix the cause and run unlock.sh again"
 # The jobs may run for hours: a deployment may start meanwhile.
 exec 9>&-
+if $defer_overdue; then
+	note "deployed; overdue jobs deferred (--defer-overdue): once the backup stanza and the job units of"
+	note "deploy/systemd exist, run $deploy_dir/bin/host-state.py run-overdue (deploy/README.md, Provisioning order, step 9)"
+	note "unlocked"
+	exit 0
+fi
 note "deployed; running every overdue scheduled job"
 if ! python3 "$deploy_dir/bin/host-state.py" run-overdue; then
 	echo "unlock: the host is unlocked and deployed, but an overdue job did not succeed (above):" \

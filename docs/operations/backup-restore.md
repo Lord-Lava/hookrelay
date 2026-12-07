@@ -197,19 +197,26 @@ restores cannot be trusted.
 
 1. Storage and credentials: [deploy/azure/README.md](../../deploy/azure/README.md) step 10 (container,
    stored access policy, service SAS). Put `pgbackrest-repo1-azure-key` and a new
-   `pgbackrest-repo1-cipher-pass` (`openssl rand -base64 48`) into the secret store and unlock with
-   `--recreate-postgres` ([secrets.md, Rendering](../secrets.md#the-secret-store-sops-with-age-private-beta);
-   both files are required since compose mounts them).
+   `pgbackrest-repo1-cipher-pass` (`openssl rand -base64 48`) into the secret store (both files are
+   required since compose mounts them).
 2. `deploy/.env.prod`: `HOOKRELAY_POSTGRES_IMAGE` (release asset `postgres-image-digest.txt`),
-   `HOOKRELAY_BACKUP_AZURE_ACCOUNT`. Deploy (`deploy/bin/deploy.sh`).
+   `HOOKRELAY_BACKUP_AZURE_ACCOUNT` and `HOOKRELAY_DUMP_RECIPIENT`. Then unlock, which renders and
+   deploys ([secrets.md, Rendering](../secrets.md#the-secret-store-sops-with-age-private-beta)):
+   - a new host, before the stanza and the job units exist: `unlock.sh --defer-overdue` (starts no
+     job; a plain unlock would start every job, none having a success record, and end with exit 3);
+   - a locked host (after a boot, the stack stopped): the plain `unlock.sh`, which starts every
+     container with the new files. `--recreate-postgres` starts only PostgreSQL (`--no-deps`) and then
+     needs RabbitMQ and the backend, so it fails on a stopped stack;
+   - a running, unlocked host whose backup secrets changed: `unlock.sh --recreate-postgres`.
 3. Once, after the first start of a new data directory: `scripts/backup/pgbackrest.sh stanza-create`,
-   then `check`, then the first full backup through the job runner, so that its success is recorded
-   (`deploy/bin/host-state.py run backup-full`). WAL archiving fails (and is retried) until the stanza
-   exists; do not run customer traffic before `check` succeeds. A certificate error (`[20] unable to
-   get local issuer certificate`) is [the CA bundle](#tls-to-azure-blob-storage-the-ca-bundle-v011).
+   then `check`. WAL archiving fails (and is retried) until the stanza exists; do not run customer
+   traffic before `check` succeeds. A certificate error (`[20] unable to get local issuer
+   certificate`) is [the CA bundle](#tls-to-azure-blob-storage-the-ca-bundle-v011).
 4. Install the schedules (`deploy/systemd`, [deploy/README.md](../../deploy/README.md#provisioning-order)
-   step 9) and set `HOOKRELAY_DUMP_RECIPIENT` in `deploy/.env.prod`. Keep `RETENTION_ENABLED=false`
-   until the first full backup and the first host drill have succeeded.
+   step 9), then run the jobs the first unlock deferred, through their units, so that each success is
+   recorded: `deploy/bin/host-state.py run-overdue` (the first full backup, the dump, the export and
+   the verification; exit 0 when all succeeded). Later unlocks run the overdue jobs themselves. Keep
+   `RETENTION_ENABLED=false` until the first full backup and the first host drill have succeeded.
 5. Store the age **private** key of the dumps off the host (escrow, separate from the signing master
    key, from the pgBackRest passphrase and from the host's unlock identity: a backup and the means to
    open it must not sit in one place). For a restore on the host it goes into tmpfs only

@@ -401,8 +401,9 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
    before it takes customer data; until then its snapshots and images are secret material.
 4. **Environment.** In `deploy/.env.prod`: `HOOKRELAY_PUBLIC_HOST=<dns-label>.<region>.cloudapp.azure.com`,
    `ACME_EMAIL=<alert-email>`, `HOOKRELAY_ENVIRONMENT` `staging` or `beta`, the rest as step 4 says.
-5. **Unlock and deploy** from your workstation,
-   `ssh deploy@<dns-label>.<region>.cloudapp.azure.com 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey`
+5. **Unlock and deploy** from your workstation, the first time with `--defer-overdue` (no backup
+   stanza and no job unit exist yet; step 7 runs the jobs),
+   `ssh deploy@<dns-label>.<region>.cloudapp.azure.com 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < hr-beta-host.agekey`
    (it renders the secrets and runs `deploy/bin/deploy.sh`), then check that the volumes are on the
    data disk: the command below prints a path under `/srv/hookrelay-data/docker/volumes/`.
 
@@ -413,7 +414,8 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
 6. **Verify the firewall** with `deploy/egress/verify-egress.sh` (step 7), and again after every
    firewall or NSG change. The R9.2 game day runs on the staging environment.
 7. **Backups** (step R8.5) before customer data, with the storage of step 10, and the timers of
-   `deploy/systemd` (deploy/README.md, step 9).
+   `deploy/systemd` (deploy/README.md, step 9), ending with `host-state.py run-overdue` for the jobs
+   the first unlock deferred.
 
 ### 10. Storage for off-host backups (beta)
 
@@ -480,8 +482,9 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   commit, an issue or a log.
 - **Rotation** (before `<sas-expiry>`, and at once on suspicion): create a new policy with a new
   name, generate its token as above, replace `pgbackrest-repo1-azure-key` in the secret store (then
-  delete the local `.sas` file), render (`deploy/bin/render-secrets.sh`) and recreate `postgres` with
-  `/opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres` (never `--recreate-backend` alone:
+  delete the local `.sas` file), render and recreate `postgres` on the running host with
+  `ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh --recreate-postgres' < hr-beta-host.agekey`
+  (a locked host gets the plain unlock instead; never `--recreate-backend` alone:
   PostgreSQL renders `/run/pgbackrest/pgbackrest.conf` once at container start, so recreating only
   the backend leaves pgBackRest on the old SAS). Run `scripts/backup/pgbackrest.sh check`, then
   delete the old policy, which revokes its token within 30 seconds:

@@ -203,12 +203,11 @@ every request. Preserve evidence before restarting anything
    ([certificate-acme-failure.md](certificate-acme-failure.md)).
 8. **Backup credentials** (step R8.5). The SAS token: create a new stored access policy and token
    first (keeping the container limit of five policies in mind), put the new token into the store,
-   render (`render-secrets.sh`) and recreate `postgres` with `/opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres`
-   so PostgreSQL regenerates `/run/pgbackrest/pgbackrest.conf` with the new credential. Run
+   render and recreate `postgres` with `unlock.sh --recreate-postgres` (on the running host; a locked
+   host gets the plain `unlock.sh`, which starts every container) so PostgreSQL regenerates `/run/pgbackrest/pgbackrest.conf` with the new credential. Run
    `/opt/hookrelay/scripts/backup/pgbackrest.sh check` and confirm it succeeds before deleting the old
-   policy. If the check fails, correct the replacement credential or configuration, rerun
-   `render-secrets.sh` as shown above, and recreate `postgres` with
-   `/opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres`. Retry the check before proceeding,
+   policy. If the check fails, correct the replacement credential or configuration in the store and
+   run `unlock.sh --recreate-postgres` again. Retry the check before proceeding,
    unless the immediate-revocation exception below applies. Then delete
    the compromised stored access policy, which revokes its token within 30 seconds
    ([deploy/azure/README.md](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta),

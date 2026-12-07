@@ -235,9 +235,10 @@ on the host's disks: it stays on the operator's workstation or in the password m
    RabbitMQ read their passwords only when they initialise an empty volume; to change one later,
    follow [secret-compromise.md](../docs/runbooks/secret-compromise.md) cases 3 and 4, and for
    the signing key [signing-master-key-rotation.md](../docs/runbooks/signing-master-key-rotation.md).
-   After any later store change: unlock with `--recreate-backend` (backend secrets) or
-   `--recreate-postgres` (PostgreSQL backup secrets — a container reads its secret files when it
-   starts), [docs/secrets.md, Rendering](../docs/secrets.md#the-secret-store-sops-with-age-private-beta).
+   After any later store change on a running, unlocked host: unlock with `--recreate-backend`
+   (backend secrets) or `--recreate-postgres` (PostgreSQL backup secrets — a container reads its
+   secret files when it starts); on a locked host (after a boot) the plain unlock starts every
+   container with the new files, [docs/secrets.md, Rendering](../docs/secrets.md#the-secret-store-sops-with-age-private-beta).
    tmpfs is in no backup, which keeps the files out of backups that outlive the signing-key escrow (ADR-010).
 4. **Environment.** `install -m 0600 /opt/hookrelay/deploy/.env.prod.example /opt/hookrelay/deploy/.env.prod`,
    then set every value: `HOOKRELAY_IMAGE` from the release's `image-digest.txt`,
@@ -254,9 +255,12 @@ on the host's disks: it stays on the operator's workstation or in the password m
    `sudo install -o root -g root -m 0644 postgres-image-digest.txt /opt/hookrelay/deploy/postgres-image-digest.txt`.
    Keep the reference in `.env.prod` and this file in sync when changing the PostgreSQL image.
    Keep the environment file's format: comments and plain `KEY=VALUE` lines only (see Operating).
-5. **Unlock and deploy.** From the workstation:
-   `ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey`
-   ([Unlock after every boot](#unlock-after-every-boot)). It renders the secrets and runs
+5. **Unlock and deploy.** From the workstation, the first time with `--defer-overdue`:
+   `ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < hr-beta-host.agekey`
+   ([Unlock after every boot](#unlock-after-every-boot)). On a new host no job has a success
+   record, so a plain unlock would start every job before step 9 has created the backup stanza and
+   installed the job units, and end with exit status 3; `--defer-overdue` deploys and starts none
+   (step 9 runs them). Every later unlock is the plain form, which runs the overdue jobs. It renders the secrets and runs
    `/opt/hookrelay/deploy/bin/deploy.sh`, which checks the environment file, the secrets (on tmpfs,
    no unencrypted swap, no age identity on disk, modes,
    key length, password strength, the broker file matching its password, the key ring) and the firewall, refuses
@@ -303,7 +307,10 @@ on the host's disks: it stays on the operator's workstation or in the password m
      hookrelay-logical-dump.timer hookrelay-rabbitmq-export.timer
    ```
 
-   Enabling the boot unit on an unlocked host keeps it unlocked. A data directory made by the
+   Enabling the boot unit on an unlocked host keeps it unlocked. Then run the jobs that the first
+   unlock deferred (step 5), through their units, once: the first full backup, the dump, the export
+   and the verification (`sudo /opt/hookrelay/deploy/bin/host-state.py run-overdue`; it exits 0 when
+   all succeeded, and `host-state.py status` shows each job). A data directory made by the
    earlier Alpine image must never be reused (dump and restore only).
 
 ## Unlock after every boot

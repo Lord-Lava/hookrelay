@@ -193,6 +193,12 @@ remain proven by the same class.
   ```bash
   # After a boot: render, deploy.sh, then every overdue scheduled job (docs/runbooks/host-unlock.md).
   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
+  # The first deployment of a new host, before the backup stanza and the job units exist: start no job
+  # yet; run host-state.py run-overdue once they do (deploy/README.md, Provisioning order, steps 5 and 9).
+  ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < hr-beta-host.agekey
+  # The --recreate-* forms are for a running, unlocked stack only: they start one service with --no-deps
+  # and then need RabbitMQ and the backend. On a locked host (after a boot) the plain unlock above
+  # starts every container with the new files.
   # After changing backend secrets (signing key, spring.datasource.password, spring.rabbitmq.password):
   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --recreate-backend' < hr-beta-host.agekey
   # After changing PostgreSQL or backup secrets (pgbackrest-repo1-azure-key, pgbackrest-repo1-cipher-pass):
@@ -290,7 +296,9 @@ The identity is never in a shell variable, an argument list, an environment or t
 from standard input to the file with `head`; sops gets only its path), tracing is off and core dumps
 are disabled for the unlock and its children. Running it again on an unlocked host renders in place
 and redeploys. `--recreate-backend`, `--recreate-postgres` and `--recreate-keycloak` pass through to
-`deploy.sh`; `--render-only` stops after the render for runbook steps that run before a recreate.
+`deploy.sh` (on a running stack only; a locked host gets the plain unlock); `--render-only` stops
+after the render for runbook steps that run before a recreate; `--defer-overdue` deploys but starts
+no overdue job (the first deployment of a new host).
 
 ### After every boot the host is locked
 
