@@ -133,7 +133,10 @@ Alpine and is unaffected.
 
 The schedule is code (remediation step R8.4b): `deploy/systemd` holds one timer per job (the
 names in brackets above, `OnCalendar` in UTC, `Persistent=true`) and one service template,
-`hookrelay-job@.service`, which runs `deploy/bin/host-state.py run <job>`; `host-state.py` holds the
+`hookrelay-job@.service`, which first refuses while the host is locked (`ExecStartPre=
+deploy/bin/host-state.py require-unlocked %i`) and then runs `deploy/bin/host-state.py run
+--if-overdue %i`: the job runs only if it is still overdue once it holds the job lock, which is what
+stops a second run of the same job (an extra run by hand: `host-state.py run <job>`). `host-state.py` holds the
 same table, and `scripts/test_host_state.py` compares the two. The job runs the script of the table
 from the release checkout with only `PATH`, `HOME`, `LANG`, `HOOKRELAY_SECRETS_DIR`,
 `HOOKRELAY_BACKUP_AZURE_ACCOUNT` (the dump upload) and `HOOKRELAY_JOB_DEADLINE` in its environment, and records its success in

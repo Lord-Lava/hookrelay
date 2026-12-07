@@ -85,6 +85,14 @@ time() - hookrelay_host_task_last_success_timestamp_seconds
    ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
    ```
 
+   `sudo` must not ask for a password here: the command has no terminal (`sudo: a terminal is
+   required` otherwise), and `ssh -t` would give standard input a terminal, which `unlock.sh`
+   refuses. Azure gives its admin user `deploy` passwordless `sudo` today. A later sudoers
+   hardening must keep a passwordless rule at least for this command, for example
+   `deploy ALL=(root) NOPASSWD: /opt/hookrelay/deploy/bin/unlock.sh` in a file under
+   `/etc/sudoers.d` (checked with `visudo -cf`), and must not add `LOG_INPUT` or `log_input` for it
+   (docs/secrets.md, "The rules and their checks"), or the host can no longer be unlocked safely.
+
    `unlock.sh` refuses a terminal on standard input, checks that the secrets directory is on tmpfs,
    that no unencrypted swap is active and that no age identity is on a disk, removes what an earlier
    unlock killed by SIGKILL left in `/run/hookrelay`, copies the identity into a private 0600 file in

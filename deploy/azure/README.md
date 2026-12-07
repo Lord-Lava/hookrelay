@@ -374,7 +374,10 @@ settings; `"1"`; `masked`; `docker` among the groups of `deploy`. Reboot when th
 asks for it (unattended upgrades never reboot by themselves; a VM deallocated every evening also
 starts on its newest kernel). Membership of the `docker` group is equivalent to root, and Azure
 gives the admin user passwordless `sudo`: `deploy` is the operator account, never an application
-account.
+account. The unlock after every boot depends on that: `ssh ... 'sudo .../unlock.sh' < identity` has
+no terminal for a password prompt, and `unlock.sh` refuses a terminal on standard input. A sudoers
+hardening must keep a `NOPASSWD` rule for `/opt/hookrelay/deploy/bin/unlock.sh` at least
+([host-unlock.md](../../docs/runbooks/host-unlock.md#actions), Action 1).
 
 A port check from your workstation confirms the NSG (every line must say `closed`):
 
