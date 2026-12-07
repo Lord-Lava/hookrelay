@@ -5065,7 +5065,13 @@ x-unmatched-requests:
     before authentication. A request-target that admission accepts but the HTTP firewall refuses
     (a ;-parameter such as /v1;x/events, an encoded %, . or ;, a line or paragraph separator, or
     a non-standard method) is refused with the same 400 after authentication (decision D-A16). With a valid key, OPTIONS on the path of a documented operation is
-    answered 200 with an empty body and an Allow header listing that path's methods. A request-target the servlet container itself refuses (an encoded
+    answered 200 with an empty body and an Allow header listing that path's methods. Console
+    paths (/v1/console/...) need a valid console bearer token instead, and without one answer the
+    console's 401 (components.responses.ConsoleUnauthorized); with one, OPTIONS on a console
+    operation's path is the same empty 200 with Allow and the console's Cache-Control,
+    X-Content-Type-Options and X-Frame-Options headers, answered before the console's user checks
+    (no user is provisioned or charged, also for an unverified email), and OPTIONS on another
+    console path is 404. The console has no CORS: a preflight gets no Access-Control-* header. A request-target the servlet container itself refuses (an encoded
     slash, an encoded NUL or a malformed escape) or a TRACE request is answered by the container
     with 400 or 405, possibly without a problem body.
   responses:
@@ -5076,6 +5082,18 @@ x-unmatched-requests:
           required: true
           description: The path's methods, HEAD with GET, and OPTIONS, for example GET,HEAD,OPTIONS.
           schema: { type: string, pattern: '^[A-Z]+(,[A-Z]+)*$' }
+        Cache-Control:
+          required: false
+          description: Console paths only.
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: false
+          description: Console paths only.
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: false
+          description: Console paths only.
+          schema: { type: string, const: DENY }
     '400':
       $ref: '#/components/responses/PathRejected'
     '401':

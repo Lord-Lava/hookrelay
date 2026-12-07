@@ -4,6 +4,7 @@ import com.hookrelay.auth.ProjectIdentity;
 import com.hookrelay.auth.TenantContext;
 import com.hookrelay.auth.UserActor;
 import com.hookrelay.auth.console.ConsoleRequestMetrics;
+import com.hookrelay.auth.console.ConsoleUserInterceptor;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
@@ -42,10 +43,11 @@ import org.springframework.web.servlet.HandlerMapping;
  * </ol>
  *
  * <p>A handler that is not a controller method (the resource handler answering an unknown console
- * path with 404) passes. A controller method without the annotation cannot exist ({@link
- * ConsolePermissionCoverageValidator} fails start-up); should one appear, it is refused (fail
- * closed). Nothing is cleared in {@code afterCompletion}: {@code RequestContextCleanupFilter}
- * clears every context in a {@code finally} (decision D-A17).
+ * path with 404) passes, and so does Spring MVC's built-in answer to an {@code OPTIONS} request
+ * ({@link ConsoleUserInterceptor#implicitOptions}), which runs no console code. A controller method
+ * without the annotation cannot exist ({@link ConsolePermissionCoverageValidator} fails start-up);
+ * should one appear, it is refused (fail closed). Nothing is cleared in {@code afterCompletion}:
+ * {@code RequestContextCleanupFilter} clears every context in a {@code finally} (decision D-A17).
  */
 public class ConsolePermissionInterceptor implements HandlerInterceptor {
 
@@ -66,7 +68,8 @@ public class ConsolePermissionInterceptor implements HandlerInterceptor {
   @Override
   public boolean preHandle(
       HttpServletRequest request, HttpServletResponse response, Object handler) {
-    if (!(handler instanceof HandlerMethod method)) {
+    if (!(handler instanceof HandlerMethod method)
+        || ConsoleUserInterceptor.implicitOptions(request, handler)) {
       return true;
     }
     ConsolePermission required = method.getMethodAnnotation(ConsolePermission.class);

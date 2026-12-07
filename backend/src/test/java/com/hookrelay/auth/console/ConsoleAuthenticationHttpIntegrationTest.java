@@ -26,6 +26,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -796,6 +798,99 @@ class ConsoleAuthenticationHttpIntegrationTest extends AbstractHookRelayIntegrat
     assertThat(machine.bodyAsString()).doesNotContain("key").doesNotContain("\u0085");
     assertThat(jdbc.queryForObject("SELECT count(*) FROM events", Integer.class)).isZero();
     assertNoUserRow();
+  }
+
+  // ==================== OPTIONS ====================
+
+  @ParameterizedTest(name = "email verified: {0}")
+  @ValueSource(booleans = {true, false})
+  void givenValidToken_whenOptionsOnEveryConsolePath_then200AllowWithoutProvisioningOrError(
+      boolean emailVerified, CapturedOutput output) throws Exception {
+    // Given: every documented console path and its documented methods, and a valid token
+    String token = OIDC.token().emailVerified(emailVerified).sign();
+    Map<String, Set<String>> methodsByTemplate = new LinkedHashMap<>();
+    OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER)
+        .forEach(operation ->
+            methodsByTemplate
+                .computeIfAbsent(operation.pathTemplate(), template -> new TreeSet<>())
+                .add(operation.httpMethod()));
+
+    // When / Then: Spring MVC's empty 200 whose Allow lists the path's methods, HEAD with GET, and
+    // OPTIONS, with the console's headers; never the 500 of a handler without @ConsolePermission
+    for (Map.Entry<String, Set<String>> entry : methodsByTemplate.entrySet()) {
+      Operation any =
+          new Operation(entry.getValue().iterator().next().toLowerCase(), entry.getKey());
+      String path = ContractRequests.path(any, UUID.randomUUID());
+      HttpResponse<String> response =
+          send(
+              HttpRequest.newBuilder(base.resolve(path))
+                  .timeout(Duration.ofSeconds(20))
+                  .header("Authorization", "Bearer " + token)
+                  .method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
+      OpenApiContract.expectUnmatched(response, "OPTIONS", path, 200);
+      Set<String> expected = new TreeSet<>(entry.getValue());
+      if (expected.contains("GET")) expected.add("HEAD");
+      expected.add("OPTIONS");
+      assertThat(Set.of(response.headers().firstValue("Allow").orElseThrow().split(",")))
+          .as("OPTIONS %s", path)
+          .containsExactlyInAnyOrderElementsOf(expected);
+      assertThat(response.body()).as("OPTIONS %s", path).isEmpty();
+      assertThat(response.headers().allValues("Cache-Control"))
+          .as("OPTIONS %s", path)
+          .containsExactly("no-store");
+    }
+    assertThat(methodsByTemplate).hasSize(28);
+
+    // Then: no user was provisioned, no request window charged, and nothing was logged as an error
+    assertNoUserRow();
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM console_request_limits", Integer.class))
+        .isZero();
+    assertThat(output.getAll())
+        .doesNotContain("@ConsolePermission")
+        .doesNotContain("Unexpected exception while handling a request");
+  }
+
+  @Test
+  void givenNoToken_whenOptionsOnConsolePath_then401ConsoleProblem() throws Exception {
+    // When: a CORS-style preflight without credentials (the console has no CORS)
+    HttpResponse<String> response =
+        send(
+            HttpRequest.newBuilder(base.resolve(ME))
+                .timeout(Duration.ofSeconds(20))
+                .header("Origin", "https://app.example.com")
+                .header("Access-Control-Request-Method", "DELETE")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
+
+    // Then: the chain's 401 ConsoleUnauthorized problem, and no CORS header
+    assertThat(response.statusCode()).isEqualTo(401);
+    assertThat(response.headers().allValues("WWW-Authenticate")).containsExactly(CHALLENGE);
+    assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
+    JsonNode problem = mapper.readTree(response.body());
+    assertThat(problem.path("type").asString())
+        .isEqualTo("urn:hookrelay:problem:console-authentication-required");
+    assertThat(problem.path("detail").asString()).isEqualTo("A valid bearer token is required.");
+    assertThat(response.headers().firstValue("Access-Control-Allow-Origin")).isEmpty();
+    assertNoUserRow();
+  }
+
+  @Test
+  void givenValidToken_whenOptionsOnUnknownConsolePath_then404WithoutProvisioningOrError(
+      CapturedOutput output) throws Exception {
+    // When
+    HttpResponse<String> response =
+        send(
+            HttpRequest.newBuilder(base.resolve("/v1/console/no-such-route"))
+                .timeout(Duration.ofSeconds(20))
+                .header("Authorization", "Bearer " + OIDC.token().sign())
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
+
+    // Then: the not-found problem of an unknown path, without the user checks
+    assertThat(response.statusCode()).isEqualTo(404);
+    assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
+    assertThat(mapper.readTree(response.body()).path("detail").asString())
+        .isEqualTo("The requested resource does not exist");
+    assertNoUserRow();
+    assertThat(output.getAll()).doesNotContain("Unexpected exception while handling a request");
   }
 
   // ==================== LOGS AND AUTO-CONFIGURATION ====================

@@ -6,9 +6,11 @@ import com.hookrelay.auth.user.UserProvisioningService;
 import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.console.ConsoleCaller;
 import com.hookrelay.console.ConsoleContext;
+import com.hookrelay.console.ConsolePermission;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.MDC;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.method.HandlerMethod;
@@ -36,6 +38,13 @@ import org.springframework.web.servlet.HandlerInterceptor;
  *       {@code afterCompletion} is skipped for an interceptor whose {@code preHandle} threw
  *       (decision D-A17).
  * </ol>
+ *
+ * <p>An {@code OPTIONS} request that no console handler serves ({@link #implicitOptions}) passes
+ * this interceptor and the permission interceptor untouched, after the security chain validated its
+ * token: Spring MVC answers it with an empty 200 and the path's {@code Allow}, as on the machine
+ * API, and no user is provisioned, charged or read. Every console handler carries {@link
+ * ConsolePermission} ({@code ConsolePermissionCoverageValidator}), so a console handler that
+ * matched an {@code OPTIONS} request would still get every check.
  */
 public class ConsoleUserInterceptor implements HandlerInterceptor {
 
@@ -55,6 +64,9 @@ public class ConsoleUserInterceptor implements HandlerInterceptor {
   @Override
   public boolean preHandle(
       HttpServletRequest request, HttpServletResponse response, Object handler) {
+    if (implicitOptions(request, handler)) {
+      return true;
+    }
     Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
     if (!(authentication instanceof ConsoleAuthentication console)) {
       metrics.unauthenticated();
@@ -81,6 +93,20 @@ public class ConsoleUserInterceptor implements HandlerInterceptor {
     ConsoleContext.set(new ConsoleCaller(user.id(), user.subject(), user.emailVerified()));
     MDC.put(LogContext.USER_ID, user.id().toString());
     return true;
+  }
+
+  /**
+   * Whether {@code request} is an {@code OPTIONS} request whose handler is not a console handler:
+   * Spring MVC's built-in answer listing the path's methods (a {@link HandlerMethod} without {@link
+   * ConsolePermission}) or a handler that is not a controller method. A console handler always
+   * carries {@link ConsolePermission} and is never skipped.
+   */
+  public static boolean implicitOptions(HttpServletRequest request, Object handler) {
+    if (!HttpMethod.OPTIONS.matches(request.getMethod())) {
+      return false;
+    }
+    return !(handler instanceof HandlerMethod method)
+        || !method.hasMethodAnnotation(ConsolePermission.class);
   }
 
   private static boolean allowsUnverifiedEmail(Object handler) {

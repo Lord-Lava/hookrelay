@@ -1188,6 +1188,18 @@ details.
 - Caddy 2.11.9 matches `path_regexp` on the unescaped, cleaned path (checked with the pinned image:
   `/v1;x/console/me`, `/v1/console;x/me`, `/v1/%63onsole/me`, `/v1%3Bx/console/me`,
   `/v1/./console/me`, doubled slashes all 404), so the expression of D needs no encoded variant.
+- Review fix (2026-12-07, PR #48 review, comment 3): `OPTIONS` on a console path reached
+  `ConsolePermissionInterceptor` with Spring MVC's built-in OPTIONS handler (a handler method
+  without `@ConsolePermission`) and was refused as a wiring fault: 500 and an ERROR stack trace
+  (403 for an unverified email). Both console interceptors now pass an `OPTIONS` request whose
+  handler is not a console handler (`ConsoleUserInterceptor.implicitOptions`), after the security
+  chain validated the token: the answer is Spring MVC's empty 200 with the path's `Allow` and the
+  console headers, as on the machine API, or the 404 of an unknown path, and no user is
+  provisioned, charged or read. Without a valid token it stays the console's 401; there is still no
+  CORS (no `Access-Control-*` header) and CSRF is unchanged. A console handler that matched
+  `OPTIONS` would keep every check, because every console handler carries `@ConsolePermission`.
+  `x-unmatched-requests` documents it; `ConsoleAuthenticationHttpIntegrationTest` "OPTIONS" (every
+  console path, verified and unverified email, no user row, no request window, no ERROR line).
 
 ---
 

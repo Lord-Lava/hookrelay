@@ -242,6 +242,37 @@ class ConsolePermissionInterceptorTest {
     verify(access, never()).authorizeOrganization(any(), any(), any());
   }
 
+  // ==================== OPTIONS ====================
+
+  @Test
+  void givenOptionsAnsweredBySpringMvc_whenPreHandle_thenPassesWithoutLookup() {
+    // Given: Spring MVC's built-in OPTIONS answer is a handler method without the annotation
+    MockHttpServletRequest options = request(Map.of());
+    options.setMethod("OPTIONS");
+
+    // When
+    boolean proceed = interceptor.preHandle(options, response, handler("unannotated"));
+
+    // Then: no 500, no lookup, no context change
+    assertThat(proceed).isTrue();
+    verifyNoInteractions(access, metrics);
+    assertThat(ConsoleContext.require()).isEqualTo(CALLER);
+  }
+
+  @Test
+  void givenOptionsMatchingAConsoleHandler_whenPreHandle_thenItsPermissionStillChecked() {
+    // Given: a console handler that would serve OPTIONS keeps its checks
+    MockHttpServletRequest options = request(Map.of("organizationId", ORGANIZATION.toString()));
+    options.setMethod("OPTIONS");
+    when(access.authorizeOrganization(USER, ORGANIZATION, Permission.ORG_UPDATE))
+        .thenThrow(new OrganizationNotFoundException());
+
+    // When / Then
+    assertThatThrownBy(() -> interceptor.preHandle(options, response, handler("organization")))
+        .isInstanceOf(OrganizationNotFoundException.class);
+    verify(metrics).notFound();
+  }
+
   // ==================== HELPERS ====================
 
   private static MockHttpServletRequest request(Map<String, String> variables) {
