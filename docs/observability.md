@@ -621,7 +621,15 @@ the planned boots are the operator's own VM starts, each followed by the unlock;
 **What pages once observability is deployed**: a node exporter on the host started with
 `--collector.textfile.directory=/run/hookrelay/state`, scraped by a Prometheus that loads
 `deploy/alerts/`, and the Alertmanager of `deploy/observability/alertmanager.yml`, which routes
-`HookRelayHostLocked` (critical) to the `page` receiver. Two conditions follow from the lock itself:
+`HookRelayHostLocked` (critical) to the `page` receiver. `HookRelayTargetDown` excludes a locked
+host in its expression (`unless on () (hookrelay_host_unlocked == 0)`), so the minutes before
+`HookRelayHostLocked` fires page nothing: an Alertmanager inhibition could not cover them, because
+its source alert exists only from the 15th minute and a sent page is not recalled.
+`HookRelayHostStateMissing` (critical, 15 minutes) fires when the host's node exporter (`job="node"`)
+is scraped but exports no `hookrelay_host_unlocked`: the boot unit failed or is not enabled, and
+without it `HookRelayHostLocked` could never fire. A deliberate lock (`host-state.py lock`) pages at
+once; [host-unlock.md](runbooks/host-unlock.md#rollback) says to silence it first. Two conditions
+follow from the lock itself:
 
 - the path that pages must not need the locked secrets. An Alertmanager on the beta host whose
   receiver URL files are rendered secrets cannot send while the host is locked, and a host that is

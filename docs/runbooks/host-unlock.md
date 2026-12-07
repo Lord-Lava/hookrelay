@@ -18,6 +18,12 @@ checkout in `/opt/hookrelay`.
 - Alert `HookRelayHostLocked` (critical): the host booted more than 15 minutes ago and is still
   locked. The beta does not run Prometheus yet, so today nothing pages: see
   [observability.md, Host lock state](../observability.md#host-lock-state) for what pages and when.
+- Alert `HookRelayHostStateMissing` (critical): the host's node exporter is scraped but exports no
+  lock state, so `HookRelayHostLocked` cannot fire. `hookrelay-host-state.service` failed or is not
+  enabled (`systemctl status hookrelay-host-state.service`; deploy/README.md, Provisioning order,
+  step 9): treat the host as locked until `host-state.py status` says otherwise, and enable the unit.
+- While the host is locked `HookRelayTargetDown` does not fire (its expression excludes a locked
+  host), so the first 15 minutes after a boot page nothing and the lock pages once.
 - After you start the VM (`az vm start`, for example after the 19:00 UTC auto-shutdown): every start
   needs an unlock, and a start without one is this runbook.
 - `https://<api host>/v1/endpoints` answers 503 without a body and the sign-in host answers 502, while
@@ -147,6 +153,11 @@ The containers stop, the rendered secrets leave memory (the `find` removes an id
 a decrypted render directory that an unlock killed by SIGKILL left behind), the scheduled jobs
 refuse again and `hookrelay_host_unlocked` returns to 0. Run it when no unlock is in progress. A
 reboot does the same. Unlock again with Action 1.
+
+A deliberate lock pages: the boot is long past, so `HookRelayHostLocked` fires at its next
+evaluation. Once alerting runs, create a silence for it first, for the planned duration and with
+the reason (Alertmanager UI, or `amtool silence add alertname=HookRelayHostLocked --duration=2h
+--comment='planned lock: <reason>'`), and expire the silence after the unlock.
 
 ## Escalation
 

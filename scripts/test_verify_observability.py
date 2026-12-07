@@ -312,8 +312,14 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertEqual(['HookRelayHostLocked', 'HookRelayTargetDown', 'HookRelayBrokerDisconnected',
                           'HookRelayDbPoolTimeouts'], sources)
         # Step R8.4b: the locked host is the cause, so TargetDown must not silence it (mutual
-        # inhibition would silence both).
-        self.assertIn('alertname!~"HookRelayTargetDown|HookRelayHostLocked"', text)
+        # inhibition would silence both); asserted on the parsed rules, not the text (PR #51 review,
+        # CodeRabbit nitpick), so a commented-out rule does not count.
+        rules = {rule['source_matchers'][0]: rule['target_matchers']
+                 for rule in observability.parse_yaml(text)['inhibit_rules']}
+        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!="HookRelayHostLocked"'],
+                         rules['alertname="HookRelayHostLocked"'])
+        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!~"HookRelayTargetDown|HookRelayHostLocked"'],
+                         rules['alertname="HookRelayTargetDown"'])
         self.assertIn('matchers: [severity="critical"]', text)
         self.assertIn('matchers: [severity=~"warning|info"]', text)
         self.assertIn('group_by: [alertname]', text)

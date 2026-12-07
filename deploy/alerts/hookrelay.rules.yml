@@ -8,8 +8,15 @@
 groups:
   - name: hookrelay
     rules:
+      # Not while the beta host is locked (step R8.4b): the backend is down because of the lock, which
+      # HookRelayHostLocked pages once, 15 minutes after the boot. Inhibition cannot cover those 15
+      # minutes (Alertmanager does not recall a sent page), so the expression excludes them. Without
+      # the host-state series (no node exporter, the local profile) the alert behaves as before.
       - alert: HookRelayTargetDown
-        expr: up{job="hookrelay-backend"} == 0
+        expr: |-
+          up{job="hookrelay-backend"} == 0
+          unless on ()
+          (hookrelay_host_unlocked == 0)
         for: 2m
         labels:
           severity: critical
@@ -328,4 +335,20 @@ groups:
         annotations:
           summary: "The beta host has been locked for more than 15 minutes since it booted"
           description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis
+      # The host state above comes only from a textfile: if hookrelay-host-state.service failed or is
+      # not enabled, there is no series and HookRelayHostLocked can never fire. A node exporter that
+      # is scraped (the host runs) but exports no hookrelay_host_unlocked is that case; a stopped VM
+      # has its node target down and does not fire this.
+      - alert: HookRelayHostStateMissing
+        expr: |-
+          absent(hookrelay_host_unlocked)
+          and on ()
+          (up{job="node"} == 1)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The beta host publishes no lock state"
+          description: "The beta host's node exporter has been scraped for 15 minutes without hookrelay_host_unlocked: hookrelay-host-state.service failed or is not enabled (or the textfile collector does not read /run/hookrelay/state), so HookRelayHostLocked cannot fire. Treat the host as locked until host-state.py status says otherwise."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis
