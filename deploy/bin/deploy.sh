@@ -81,6 +81,7 @@ compose_files=(-f "$compose_file")
 postgres_digest_file=$deploy_dir/postgres-image-digest.txt
 keycloak_digest_file=$deploy_dir/keycloak-image-digest.txt
 last_good=$deploy_dir/.last-good
+deploy_lock=/run/lock/hookrelay-deploy.lock
 check_only=false
 recreate_backend=false
 recreate_postgres=false
@@ -479,6 +480,20 @@ record_unlocked() {
 		fail "deployed, but the unlock could not be recorded (deploy/bin/host-state.py, above); the scheduled jobs refuse to run until it is"
 }
 
+# One deployment at a time, and no secret render while one runs (PR #51 review, comment 3):
+# deploy/bin/unlock.sh takes this lock before it renders and runs this script with it open on file
+# descriptor 9, so a file descriptor 9 open on the lock file is taken over (flock on the same open
+# file description succeeds); otherwise the lock is opened and taken here. Refused while held.
+take_deploy_lock() {
+	if python3 -c 'import os, sys; sys.exit(0 if os.path.samestat(os.fstat(9), os.stat(sys.argv[1])) else 1)' \
+		"$deploy_lock" 2>/dev/null; then
+		flock -n 9 || fail "another deployment is running"
+		return 0
+	fi
+	exec 9>"$deploy_lock"
+	flock -n 9 || fail "another deployment is running"
+}
+
 smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuator
 	local host deadline status headers
 	host=$(setting HOOKRELAY_PUBLIC_HOST)
@@ -523,8 +538,7 @@ fi
 [ "$(id -u)" -eq 0 ] || fail "run as root: the secrets directory is readable by root only"
 [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
 	fail "unset DOCKER_HOST and DOCKER_CONTEXT: deploy.sh checks this host's secrets and firewall and deploys to this host's Docker"
-exec 9>/run/lock/hookrelay-deploy.lock
-flock -n 9 || fail "another deployment is running"
+take_deploy_lock
 
 if $rollback; then
 	# Remediation step R8.6: the previous release is the one recorded before the current one. Schema

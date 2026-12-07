@@ -52,39 +52,70 @@ cat "$FAKE_LOG_DIR/store.json"
 '''
 # A recording fake of a Python helper (called as python3 <path> ...): its name, arguments, the
 # environment, and whether an unlock identity directory exists at that moment.
-FAKE_PYTHON_HELPER = '''import glob, json, os, sys
+FAKE_PYTHON_HELPER = '''import fcntl, glob, json, os, sys
 name = os.path.basename(sys.argv[0])
 log_dir = os.environ['FAKE_LOG_DIR']
 parent = os.environ['FAKE_SECRETS_PARENT']
+deploy_lock_free = None
+if os.path.exists(os.environ['FAKE_DEPLOY_LOCK']):
+    with open(os.environ['FAKE_DEPLOY_LOCK'], 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deploy_lock_free = True
+        except BlockingIOError:
+            deploy_lock_free = False
 with open(os.path.join(log_dir, 'calls.jsonl'), 'a') as file:
     file.write(json.dumps({'name': name, 'arguments': sys.argv[1:], 'environment': dict(os.environ),
                            'identity_dirs': glob.glob(os.path.join(parent, '.unlock.*')),
-                           'identity_files': glob.glob(os.path.join(parent, '.unlock.*', '*'))}) + '\\n')
+                           'identity_files': glob.glob(os.path.join(parent, '.unlock.*', '*')),
+                           'deploy_lock_free': deploy_lock_free}) + '\\n')
 status_file = os.path.join(log_dir, name + '.status')
 sys.exit(int(open(status_file).read()) if os.path.exists(status_file) else 0)
 '''
 FAKE_DEPLOY = '''#!/bin/sh
 python3 "$FAKE_LOG_DIR/record.py" deploy.sh "$@"
 '''
-RECORD = '''import fcntl, glob, json, os, sys
+RECORD = '''import fcntl, glob, json, os, sys, time
 log_dir = os.environ['FAKE_LOG_DIR']
 parent = os.environ['FAKE_SECRETS_PARENT']
+deploy_lock = os.environ['FAKE_DEPLOY_LOCK']
 name = sys.argv[1]
-lock_free = None
-if os.path.exists(os.path.join(parent, 'unlock.lock')):
-    with open(os.path.join(parent, 'unlock.lock'), 'a') as lock:
+
+
+def free(path):
+    """Whether another process could take the lock now (a new open file description)."""
+    if not os.path.exists(path):
+        return None
+    with open(path, 'a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            lock_free = True
+            return True
         except BlockingIOError:
-            lock_free = False
+            return False
+
+
+try:
+    inherited = os.path.samestat(os.fstat(9), os.stat(deploy_lock))
+except OSError:
+    inherited = False
+record = {'name': name, 'arguments': sys.argv[2:], 'environment': dict(os.environ),
+          'identity_dirs': glob.glob(os.path.join(parent, '.unlock.*')),
+          'unlock_lock_free': free(os.path.join(parent, 'unlock.lock')),
+          'deploy_lock_free': free(deploy_lock), 'deploy_lock_on_fd_9': inherited}
 with open(os.path.join(log_dir, 'calls.jsonl'), 'a') as file:
-    file.write(json.dumps({'name': name, 'arguments': sys.argv[2:], 'environment': dict(os.environ),
-                           'identity_dirs': glob.glob(os.path.join(parent, '.unlock.*')),
-                           'unlock_lock_free': lock_free}) + '\\n')
+    file.write(json.dumps(record) + '\\n')
+if os.path.exists(os.path.join(log_dir, name + '.block')):
+    # a long deployment: runs until the test releases it (bounded, so a broken test cannot hang)
+    open(os.path.join(log_dir, name + '.started'), 'w').close()
+    deadline = time.monotonic() + 60
+    while not os.path.exists(os.path.join(log_dir, name + '.release')) and time.monotonic() < deadline:
+        time.sleep(0.05)
 status_file = os.path.join(log_dir, name + '.status')
 sys.exit(int(open(status_file).read()) if os.path.exists(status_file) else 0)
 '''
+
+
+DEPLOY_LOCK_LINE = 'deploy_lock=/run/lock/hookrelay-deploy.lock\n'
 
 
 def identity_text():
@@ -123,6 +154,11 @@ class UnlockFixture(unittest.TestCase):
         bin_dir.mkdir(parents=True)
         for name in ('unlock.sh', 'render-secrets.sh'):
             shutil.copy2(BIN / name, bin_dir / name)
+        # deploy.sh's lock, /run/lock/hookrelay-deploy.lock on the host, moved into the test directory
+        self.deploy_lock = self.work / 'hookrelay-deploy.lock'
+        unlock_text = (bin_dir / 'unlock.sh').read_text()
+        self.assertEqual(1, unlock_text.count(DEPLOY_LOCK_LINE))
+        (bin_dir / 'unlock.sh').write_text(unlock_text.replace(DEPLOY_LOCK_LINE, f"deploy_lock='{self.deploy_lock}'\n"))
         self.logs = self.work / 'logs'
         self.logs.mkdir()
         (self.logs / 'record.py').write_text(RECORD)
@@ -157,7 +193,8 @@ class UnlockFixture(unittest.TestCase):
     def environment(self):
         inherited = {name: value for name, value in os.environ.items() if name != 'HOOKRELAY_ENV_FILE'}
         return dict(inherited, PATH=f'{self.fake_bin}{os.pathsep}{os.environ["PATH"]}',
-                    FAKE_LOG_DIR=str(self.logs), FAKE_SECRETS_PARENT=str(self.parent))
+                    FAKE_LOG_DIR=str(self.logs), FAKE_SECRETS_PARENT=str(self.parent),
+                    FAKE_DEPLOY_LOCK=str(self.deploy_lock))
 
     def unlock(self, *arguments, stdin=None, trace=False, environment=None):
         command = ['bash'] + (['-x'] if trace else []) + [str(self.repo / 'deploy' / 'bin' / 'unlock.sh'),
@@ -373,15 +410,100 @@ class UnlockLeftoverTest(UnlockFixture):
         self.assertEqual(1, len(self.calls('check-secret-storage.py')))
         self.assertEqual([], self.calls('deploy.sh'))
 
-    def test_givenUnlock_whenDeployRuns_thenTheUnlockLockIsAlreadyReleased(self):
+    def test_givenUnlock_whenDeployRuns_thenTheUnlockLockIsReleasedAndTheDeploymentLockHandedToDeploy(self):
         # Given
         # When
         result = self.unlock()
 
-        # Then: a second unlock, for example after a dropped session, is not refused during a long deploy
+        # Then: deploy.sh runs under the deployment lock that unlock.sh took before its render, on fd 9
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIs(True, self.calls('deploy.sh')[0]['unlock_lock_free'])
+        deploy = self.calls('deploy.sh')[0]
+        self.assertIs(True, deploy['unlock_lock_free'])
+        self.assertEqual((False, True), (deploy['deploy_lock_free'], deploy['deploy_lock_on_fd_9']))
         self.assertEqual(0o600, mode(self.parent / 'unlock.lock'))
+        # and the overdue jobs run without it: a deployment may start while a backup runs for hours
+        self.assertIs(True, self.calls('host-state.py')[0]['deploy_lock_free'])
+
+
+class UnlockConcurrencyTest(UnlockFixture):
+
+    # ==================== RENDER AND DEPLOYMENT NEVER OVERLAP (PR #51 review, comment 3) ====================
+
+    def test_givenRunningDeployment_whenUnlockedOrRendered_thenRefusedBeforeReadingAndNothingReplaced(self):
+        for arguments in ((), ('--render-only',), ('--recreate-backend',)):
+            with self.subTest(arguments=arguments):
+                # Given a deploy.sh in progress: it holds its lock
+                rendered = self.unlock()
+                self.assertEqual(0, rendered.returncode, rendered.stderr)
+                before = {path.name: path.read_text() for path in self.secrets.iterdir() if path.is_file()}
+                (self.logs / 'calls.jsonl').unlink()
+                (self.logs / 'sops.json').unlink()
+                (self.logs / 'store.json').write_text(json.dumps(store_values()))
+                lock = open(self.deploy_lock, 'a')
+                fcntl.flock(lock, fcntl.LOCK_EX)
+
+                # When
+                try:
+                    result = self.unlock(*arguments)
+                finally:
+                    lock.close()
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn('a deployment is running', result.stderr)
+                self.assertIsNone(self.sops(), 'the store was decrypted during a deployment')
+                self.assertEqual(before, {path.name: path.read_text() for path in self.secrets.iterdir()
+                                          if path.is_file()})
+                self.assertEqual([], self.calls('deploy.sh'))
+                self.assertIdentityGone()
+
+    def test_givenUnlockDeploying_whenASecondUnlockRuns_thenTheSecondNeitherRendersNorDeploys(self):
+        for arguments in ((), ('--render-only',)):
+            with self.subTest(arguments=arguments):
+                # Given unlock A in the middle of its deploy.sh
+                (self.logs / 'calls.jsonl').unlink(missing_ok=True)
+                (self.logs / 'deploy.sh.release').unlink(missing_ok=True)
+                (self.logs / 'deploy.sh.started').unlink(missing_ok=True)
+                (self.logs / 'deploy.sh.block').touch()
+                first = subprocess.Popen(['bash', str(self.repo / 'deploy' / 'bin' / 'unlock.sh'), '--store',
+                                          str(self.store)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, env=self.environment())
+                first.stdin.write(self.identity)
+                first.stdin.close()
+                deadline = time.monotonic() + 60
+                while not (self.logs / 'deploy.sh.started').exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue((self.logs / 'deploy.sh.started').exists(), 'the first deploy.sh never started')
+                rendered = {path.name: path.read_text() for path in self.secrets.iterdir() if path.is_file()}
+                (self.logs / 'sops.json').unlink()
+                (self.logs / 'store.json').write_text(json.dumps(store_values()))
+
+                # When unlock B runs (another session, the same or the next store revision)
+                (self.logs / 'deploy.sh.block').unlink()
+                second = self.unlock(*arguments)
+                (self.logs / 'deploy.sh.release').touch()
+                first_stdout, first_stderr = first.communicate(timeout=120)
+
+                # Then B is refused before it reads its identity; A's deployment kept one generation
+                self.assertEqual(1, second.returncode)
+                self.assertIn('a deployment is running', second.stderr)
+                self.assertIsNone(self.sops(), 'the second unlock decrypted the store')
+                self.assertEqual(rendered, {path.name: path.read_text() for path in self.secrets.iterdir()
+                                            if path.is_file()})
+                self.assertEqual(1, len(self.calls('deploy.sh')))
+                self.assertEqual(0, first.returncode, first_stderr)
+                self.assertIdentityGone()
+
+    def test_givenFinishedUnlock_whenUnlockedAgain_thenTheDeploymentLockIsFreeAgain(self):
+        # Given
+        self.assertEqual(0, self.unlock().returncode)
+
+        # When
+        lock = open(self.deploy_lock, 'a')
+        self.addCleanup(lock.close)
+
+        # Then
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 class UnlockFailureTest(UnlockFixture):

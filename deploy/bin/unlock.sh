@@ -21,16 +21,21 @@
 #      HOOKRELAY_ENV_FILE), and deploy.sh records it for the scheduled jobs;
 #   3. runs deploy/bin/check-secret-storage.py on HOOKRELAY_SECRETS_DIR (tmpfs only, no unencrypted
 #      swap, no age identity on disk): nothing is read or created before it passes. Then it takes the
-#      unlock lock (one unlock at a time), removes the identity and render directories that an unlock
+#      unlock lock (one unlock at a time) and deploy.sh's deployment lock
+#      (/run/lock/hookrelay-deploy.lock, refused while a deployment runs: a render never replaces the
+#      files a starting container reads), removes the identity and render directories that an unlock
 #      killed by SIGKILL or the OOM killer left next to it (.unlock.*, .render-secrets.*), creates a
 #      private directory (0700) there and checks that one as well;
 #   4. copies standard input (at most 16 KiB) into a 0600 file in that directory and checks that it
 #      holds an age identity (AGE-SECRET-KEY-1...), printing nothing of it;
 #   5. runs deploy/bin/render-secrets.sh --provider sops with that file, then deletes the file and the
-#      directory and releases the lock; a trap deletes them on every other exit as well, including a
+#      directory and releases the unlock lock; a trap deletes them on every other exit as well, including a
 #      failure, an interrupt and a closed SSH session (SIGHUP). Only SIGKILL or a power loss leaves
 #      it, in memory, until the next unlock (step 3) or boot;
-#   6. runs deploy/bin/deploy.sh, which records the unlock (deploy/bin/host-state.py mark-unlocked);
+#   6. runs deploy/bin/deploy.sh, which records the unlock (deploy/bin/host-state.py mark-unlocked), and
+#      hands it the deployment lock on file descriptor 9: from before the render until deploy.sh
+#      ended no other unlock renders and no other deployment starts. --render-only releases it after
+#      the render;
 #   7. runs deploy/bin/host-state.py run-overdue: every scheduled job that is overdue by its own
 #      success record runs once, through its unit (systemctl start hookrelay-job@<job>.service, one
 #      after another, each waited for): journaled, and a closed SSH session does not stop the job in
@@ -51,6 +56,7 @@ ulimit -c 0
 deploy_dir=$(cd "$(dirname "$0")/.." && pwd -P)
 env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 store=/etc/hookrelay/hookrelay.prod.enc.yaml
+deploy_lock=/run/lock/hookrelay-deploy.lock
 deploy_option=
 render_only=false
 identity_limit=16384
@@ -137,6 +143,11 @@ python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" ||
 exec 8>>"$parent/unlock.lock"
 python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null ||
 	fail "another unlock.sh is running on this host; wait until it ends, then run it again"
+# Then deploy.sh's lock (always after the unlock lock): no render while a deployment reads the files,
+# and no deployment while this render replaces them. deploy.sh takes it over on file descriptor 9.
+exec 9>>"$deploy_lock"
+python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null ||
+	fail "a deployment is running ($deploy_lock is held); wait until it ends, then run unlock.sh again; nothing was read or written"
 find "$parent" -mindepth 1 -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \) -exec rm -rf -- {} + ||
 	fail "cannot remove what an interrupted unlock left in $parent"
 identity_dir=$(mktemp -d "$parent/.unlock.XXXXXXXX")
@@ -158,6 +169,7 @@ exec 8>&-
 note "the identity file is deleted"
 
 if $render_only; then
+	exec 9>&-
 	note "rendered only. The containers keep the values they read at start; continue with the runbook step"
 	note "that follows the render, then $deploy_dir/bin/deploy.sh [--recreate-backend | --recreate-postgres |"
 	note "--recreate-keycloak] and, if the host was locked, $deploy_dir/bin/host-state.py run-overdue (it starts the overdue jobs' units)"
@@ -166,6 +178,8 @@ fi
 
 "$deploy_dir/bin/deploy.sh" ${deploy_option:+"$deploy_option"} ||
 	fail "deploy.sh failed (above); the secrets are rendered, the identity is deleted; fix the cause and run unlock.sh again"
+# The jobs may run for hours: a deployment may start meanwhile.
+exec 9>&-
 note "deployed; running every overdue scheduled job"
 if ! python3 "$deploy_dir/bin/host-state.py" run-overdue; then
 	echo "unlock: the host is unlocked and deployed, but an overdue job did not succeed (above):" \

@@ -86,7 +86,9 @@ time() - hookrelay_host_task_last_success_timestamp_seconds
    unlock) and then starts every scheduled job that is overdue through its unit, one after another
    (`systemctl start hookrelay-job@<job>.service`, waiting for each). It ends with
    `unlock: unlocked`. Running it again is safe; while one unlock renders, a second is refused
-   (`another unlock.sh is running on this host`).
+   (`another unlock.sh is running on this host`), and while a deployment runs (another unlock's
+   `deploy.sh`, or `deploy.sh` run by hand), an unlock and `--render-only` are refused before they
+   read the identity (`a deployment is running`): wait for it to end, then run it again.
 
    The overdue jobs run under systemd: their output is in the journal (Diagnosis), and if the SSH
    session drops during a long one (Sunday's full backup), that job still completes. A job that

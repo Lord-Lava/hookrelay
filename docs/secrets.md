@@ -270,11 +270,15 @@ ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
 requires the caller to own `deploy/.env.prod` (root), runs the storage check on
 `HOOKRELAY_SECRETS_DIR` before it creates or reads anything, takes the unlock lock
 (`/run/hookrelay/unlock.lock`: one unlock at a time; a second one is refused until the first has
-rendered), removes the identity and render directories that an unlock killed by SIGKILL or the OOM
+rendered) and then `deploy.sh`'s deployment lock (`/run/lock/hookrelay-deploy.lock`, refused while
+a deployment runs, and held until `deploy.sh` ended, which takes it over on file descriptor 9;
+`--render-only` releases it after the render): a render never replaces the files while a
+deployment starts containers that read them, and no deployment starts while a render replaces
+them, which would leave containers on two generations of the files. It removes the identity and render directories that an unlock killed by SIGKILL or the OOM
 killer left next to it (`.unlock.*`, `.render-secrets.*`), creates a private directory (0700) there
 and checks that one too, copies standard input (at most 16 KiB) into a 0600 file there and checks
 that it holds an age identity without printing it, renders with
-`render-secrets.sh --provider sops --age-key <that file>`, deletes the file, releases the lock, runs
+`render-secrets.sh --provider sops --age-key <that file>`, deletes the file, releases the unlock lock, runs
 `deploy.sh`, which records the unlock (`deploy/bin/host-state.py mark-unlocked`), and finally starts
 every scheduled job that is overdue through its unit, one after another, waiting for each
 (`systemctl start hookrelay-job@<job>.service`;
