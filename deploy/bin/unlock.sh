@@ -34,13 +34,15 @@
 #   4. copies standard input (at most 16 KiB) into a 0600 file in that directory and checks that it
 #      holds an age identity (AGE-SECRET-KEY-1...), printing nothing of it;
 #   5. runs deploy/bin/render-secrets.sh --provider sops with that file, then deletes the file and the
-#      directory and releases the unlock lock; a trap deletes them on every other exit as well, including a
-#      failure, an interrupt and a closed SSH session (SIGHUP). Only SIGKILL or a power loss leaves
-#      it, in memory, until the next unlock (step 3) or boot;
-#   6. runs deploy/bin/unlock-deploy.sh, detached from the SSH session as the transient unit
-#      hookrelay-unlock-deploy.service (systemd-run; this session follows its journal and waits for
-#      it; without systemd it runs in this session): deploy/bin/deploy.sh, which takes the
-#      deployment lock and records the unlock (deploy/bin/host-state.py mark-unlocked), then
+#      directory; a trap deletes them on every other exit as well, including a failure, an interrupt
+#      and a closed SSH session (SIGHUP). Only SIGKILL or a power loss leaves it, in memory, until
+#      the next unlock (step 3) or boot;
+#   6. releases the unlock lock once render-only finishes or once the transient unit
+#      hookrelay-unlock-deploy.service has been queued (or before spawning the phase locally), and
+#      runs deploy/bin/unlock-deploy.sh detached from the SSH session (systemd-run; this session
+#      follows its journal and waits for it; without systemd it runs in this session):
+#      deploy/bin/deploy.sh, which takes the deployment lock and records the unlock
+#      (deploy/bin/host-state.py mark-unlocked), then
 #   7. deploy/bin/host-state.py run-overdue: every scheduled job that is overdue by its own
 #      success record runs once, through its unit (systemctl start hookrelay-job@<job>.service, one
 #      after another, each waited for): journaled, and a closed SSH session does not stop the job in
@@ -167,6 +169,26 @@ python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/
 exec 9>>"$deploy_lock"
 python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null ||
 	fail "a deployment is running ($deploy_lock is held); wait until it ends, then run unlock.sh again; nothing was read or written"
+has_systemd=false
+if [ -d "$systemd_dir" ] && command -v systemd-run >/dev/null 2>&1; then
+	has_systemd=true
+fi
+check_phase_unit_idle() {
+	local suffix=$1
+	local state
+	state=$(systemctl show --property=ActiveState --value "$phase_unit" 2>/dev/null || true)
+	case "$state" in
+	active | activating | deactivating | reloading)
+		fail "the deployment of an earlier unlock is still running ($phase_unit: journalctl --unit $phase_unit); $suffix" ;;
+	esac
+}
+if ! $render_only && $has_systemd; then
+	check_phase_unit_idle "nothing was read or rendered; run unlock.sh again once it ended"
+elif $render_only && $has_systemd; then
+	if [ "$(systemctl show --property=ActiveState --value "$phase_unit" 2>/dev/null || true)" = activating ]; then
+		fail "the deployment of an earlier unlock is starting ($phase_unit: journalctl --unit $phase_unit); nothing was read or rendered; run unlock.sh again"
+	fi
+fi
 find "$parent" -mindepth 1 -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \) -exec rm -rf -- {} + ||
 	fail "cannot remove what an interrupted unlock left in $parent"
 identity_dir=$(mktemp -d "$parent/.unlock.XXXXXXXX")
@@ -184,11 +206,11 @@ note "age identity read into a private tmpfs file; rendering $secrets_dir"
 	fail "render-secrets.sh refused or failed (above); $secrets_dir is unchanged"
 rm -rf "$identity_dir"
 identity_dir=
-exec 8>&-
 note "the identity file is deleted"
 
 if $render_only; then
 	exec 9>&-
+	exec 8>&-
 	note "rendered only. The containers keep the values they read at start; continue with the runbook step"
 	note "that follows the render, then $deploy_dir/bin/deploy.sh [--recreate-backend | --recreate-postgres |"
 	note "--recreate-keycloak] and, if the host was locked, $deploy_dir/bin/host-state.py run-overdue (it starts the overdue jobs' units)"
@@ -200,26 +222,23 @@ fi
 # recreated and others not. With systemd it runs as the transient unit hookrelay-unlock-deploy.service
 # (systemd-run without --wait: the private bus of PID 1 suffices), its output in the journal, which
 # this session follows; a closed session stops the following, not the deployment. The unit cannot
-# inherit the deployment lock, so it is released here and deploy.sh takes it itself: a render and a
-# deployment still never overlap, but another unlock may run whole between them (each deployment
-# then reads one complete render). Without systemd the phase runs in this session and takes the
-# lock over on file descriptor 9, as deploy.sh does from a direct call.
+# inherit the deployment lock, so unlock.sh holds unlock.lock until systemd-run queues the unit and
+# releases deploy_lock immediately before systemd-run so deploy.sh can acquire it inside the unit.
+# Without systemd the unlock lock is released right before spawning the phase, which inherits file
+# descriptor 9 as deploy.sh does from a direct call.
 phase=("$deploy_dir/bin/unlock-deploy.sh")
 if $defer_overdue; then phase+=(--defer-overdue); fi
 if [ -n "$deploy_option" ]; then phase+=("$deploy_option"); fi
 status=0
-if [ -d "$systemd_dir" ] && command -v systemd-run >/dev/null 2>&1; then
-	exec 9>&-
-	state=$(systemctl show --property=ActiveState --value "$phase_unit" 2>/dev/null || true)
-	case "$state" in
-	active | activating | deactivating | reloading)
-		fail "the deployment of an earlier unlock is still running ($phase_unit: journalctl --unit $phase_unit); the secrets are rendered, the identity is deleted; run unlock.sh again once it ended" ;;
-	esac
+if $has_systemd; then
+	check_phase_unit_idle "the secrets are rendered, the identity is deleted; run unlock.sh again once it ended"
 	systemctl reset-failed "$phase_unit" >/dev/null 2>&1 || true
 	started=$(date +%s)
+	exec 9>&-
 	systemd-run --unit="$phase_unit" --quiet --description="HookRelay unlock: deploy.sh and the overdue jobs" \
 		--setenv=HOOKRELAY_ENV_FILE="$env_file" --property=UMask=0077 --property=LimitCORE=0 "${phase[@]}" ||
 		fail "systemd-run could not start $phase_unit (above); the secrets are rendered, the identity is deleted; run unlock.sh again"
+	exec 8>&-
 	note "deploying in $phase_unit: a closed SSH session no longer stops it (journalctl --unit $phase_unit)"
 	journalctl --unit "$phase_unit" --follow --output=cat --since "@$started" &
 	follower=$!
@@ -239,6 +258,7 @@ if [ -d "$systemd_dir" ] && command -v systemd-run >/dev/null 2>&1; then
 	systemctl reset-failed "$phase_unit" >/dev/null 2>&1 || true
 else
 	note "no systemd: deploying in this session (a closed SSH session can stop it; run unlock.sh again then)"
+	exec 8>&-
 	"${phase[@]}" &
 	phase_pid=$!
 	exec 9>&- # the phase holds the lock now and releases it before the overdue jobs

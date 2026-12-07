@@ -607,6 +607,7 @@ class UnlockDetachedTest(UnlockFixture):
     def test_givenTheUnitOfAnEarlierUnlockStillRuns_whenUnlocked_thenNoSecondDeploymentStarts(self):
         # Given (a deployment detached from an earlier, dropped session)
         (self.systemd_dir / 'hookrelay-unlock-deploy.service.log').write_text('')
+        before = {path.name: path.read_text() for path in self.secrets.iterdir() if path.is_file()} if self.secrets.exists() else {}
 
         # When
         result = self.unlock()
@@ -614,7 +615,41 @@ class UnlockDetachedTest(UnlockFixture):
         # Then
         self.assertEqual(1, result.returncode)
         self.assertIn('the deployment of an earlier unlock is still running', result.stderr)
+        self.assertIsNone(self.sops(), 'the unlock decrypted the store while the earlier unit ran')
+        after = {path.name: path.read_text() for path in self.secrets.iterdir() if path.is_file()} if self.secrets.exists() else {}
+        self.assertEqual(before, after)
         self.assertEqual([], self.units())
+        self.assertIdentityGone()
+
+    def test_givenSystemdUnlockDeploying_whenASecondUnlockRuns_thenRefusedWithoutDecryptingOrStartingSecondUnit(self):
+        # Given unlock A holding its deployment inside the transient systemd unit
+        (self.logs / 'deploy.sh.block').touch()
+        first = subprocess.Popen(['bash', str(self.repo / 'deploy' / 'bin' / 'unlock.sh'), '--store',
+                                  str(self.store)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, env=self.environment())
+        first.stdin.write(self.identity)
+        first.stdin.close()
+        first.stdin = None
+        deadline = time.monotonic() + 60
+        while not (self.logs / 'deploy.sh.started').exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue((self.logs / 'deploy.sh.started').exists(), 'the first deploy.sh never started')
+        rendered = {path.name: path.read_text() for path in self.secrets.iterdir() if path.is_file()}
+        (self.logs / 'sops.json').unlink()
+        (self.logs / 'store.json').write_text(json.dumps(store_values()))
+
+        # When unlock B runs while unlock A's transient unit is deploying
+        (self.logs / 'deploy.sh.block').unlink()
+        second = self.unlock()
+        (self.logs / 'deploy.sh.release').touch()
+        _, first_stderr = first.communicate(timeout=120)
+
+        # Then B is refused before decrypting or rendering secrets, and only one unit ran
+        self.assertEqual(1, second.returncode)
+        self.assertIsNone(self.sops(), 'the second unlock decrypted the store during detached deploy')
+        self.assertEqual(rendered, {path.name: path.read_text() for path in self.secrets.iterdir() if path.is_file()})
+        self.assertEqual(1, len(self.units()))
+        self.assertEqual(0, first.returncode, first_stderr)
         self.assertIdentityGone()
 
 
@@ -663,6 +698,8 @@ class UnlockConcurrencyTest(UnlockFixture):
                                          stderr=subprocess.PIPE, text=True, env=self.environment())
                 first.stdin.write(self.identity)
                 first.stdin.close()
+                # Clear the closed stdin reference before communicate() so Python 3.12 does not flush it.
+                first.stdin = None
                 deadline = time.monotonic() + 60
                 while not (self.logs / 'deploy.sh.started').exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
