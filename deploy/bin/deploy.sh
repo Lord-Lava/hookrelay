@@ -438,12 +438,13 @@ smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery documen
 		"$issuer/.well-known/openid-configuration") || fail "$issuer/.well-known/openid-configuration did not answer 200"
 	python3 -c 'import json, sys; document = json.loads(sys.argv[1]); sys.exit(0 if document.get("issuer") == sys.argv[2] and "S256" in document.get("code_challenge_methods_supported", []) else 1)' \
 		"$document" "$issuer" || fail "the discovery document of $issuer does not name that issuer and S256"
-	for path in /admin/ /realms/master/.well-known/openid-configuration /metrics; do
+	for path in /admin/ /realms/master/.well-known/openid-configuration /metrics \
+		/realms/hookrelay/clients-registrations/default/hookrelay-dashboard; do
 		status=$(curl --silent --max-time 10 --resolve "$host:443:127.0.0.1" --output /dev/null \
 			--write-out '%{http_code}' "https://$host$path" || true)
 		[ "$status" = 404 ] || fail "https://$host$path answered $status, expected 404"
 	done
-	note "smoke passed: $issuer discovery 200 with S256; /admin/, /realms/master/ and /metrics 404 at the sign-in host"
+	note "smoke passed: $issuer discovery 200 with S256; /admin/, /realms/master/, /metrics and client registration 404 at the sign-in host"
 }
 
 [ "$(id -u)" -eq 0 ] || fail "run as root: the secrets directory is readable by root only"

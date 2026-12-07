@@ -215,6 +215,8 @@ KEYCLOAK_ADMIN_BASE_URL = f'http://{KEYCLOAK_EDGE_ALIAS}:8080'
 # The dashboard origin of the invitation accept links (step A.4 of docs/AUTH_PLAN.md, rule CFG-15):
 # https:// and a host name only. docs/FRONTEND_PLAN.md F.3 adds the comparison with the frontend.
 CONSOLE_DASHBOARD_BASE_URL = re.compile(r'^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$')
+# The sign-in site's block of the realm's client registration (PR #48 review, comment 24).
+CLIENT_REGISTRATION_REGEXP = '(?i)^/realms/hookrelay/clients-registrations(;[^/]*)?(/|$)'
 CONSOLE_EDGE_PATHS = ('/v1/console/me', '/v1;x/console/me', '/v1/console;x/me', '/v1/%63onsole/me')
 CONSOLE_CHALLENGE = 'Bearer realm="hookrelay-console"'
 # One-shot jobs of a master-key rotation (remediation step R8.4); false unless the runbook says so.
@@ -917,6 +919,12 @@ def check_auth_site(lines):
             and [line.strip() for line in catch_all[0] if line.strip()] == ['respond 404'],
             'no final "handle { respond 404 }": /admin/*, /realms/master/*, /metrics and /health would reach Keycloak')
     proxied = '\n'.join(matched[0][1]) if matched else ''
+    # PR #48 review, comment 24: the realm's client registration answers 404 before the proxy.
+    registration = re.search(rf'^\s*@(\w+)\s+path_regexp\s+(?:\w+\s+)?{re.escape(CLIENT_REGISTRATION_REGEXP)}\s*$',
+                             proxied, re.MULTILINE)
+    require(registration and re.search(rf'^\s*respond\s+@{registration.group(1)}\s+404\s*$', proxied, re.MULTILINE),
+            f'the proxied handle does not answer 404 for path_regexp {CLIENT_REGISTRATION_REGEXP} '
+            '(Keycloak\'s client registration would be public)')
     for header in ('X-Forwarded-Prefix', 'X-Forwarded-Port', 'Forwarded'):
         require(re.search(rf'header_up\s+-{header}\s*$', proxied, re.MULTILINE),
                 f'client {header} is not removed before proxying to Keycloak')
@@ -1544,7 +1552,14 @@ AUTH_HIDDEN_PATHS = ('/', '/admin/', '/admin/master/console/', '/admin/realms/ho
                      '/realms/master/.well-known/openid-configuration', '/realms/master/protocol/openid-connect/token',
                      '/metrics', '/health', '/health/ready', '/realms/hookrelay/../master/.well-known/openid-configuration',
                      '/realms/hookrelay/%2e%2e/master/.well-known/openid-configuration',
-                     '/resources/../admin/master/console/', '/realms/hookrelay/..%2fmaster/.well-known/openid-configuration')
+                     '/resources/../admin/master/console/', '/realms/hookrelay/..%2fmaster/.well-known/openid-configuration',
+                     # Client registration (PR #48 review, comment 24), in the forms Keycloak would route.
+                     '/realms/hookrelay/clients-registrations/default/hookrelay-dashboard',
+                     '/realms/hookrelay/clients-registrations/openid-connect/hookrelay-dashboard',
+                     '/realms/hookrelay/clients-registrations;x/default/hookrelay-dashboard',
+                     '/realms/hookrelay/%63lients-registrations/default/hookrelay-dashboard',
+                     '/REALMS/HOOKRELAY/Clients-Registrations/default/hookrelay-dashboard',
+                     '/resources/../realms/hookrelay/clients-registrations/default/hookrelay-dashboard')
 SMOKE_ADMIN = 'smoke-admin'
 SMOKE_PROJECT_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 SMOKE_ORGANIZATION_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
@@ -1790,6 +1805,10 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
                  f'Via {headers.get("via", "absent")}')
 
     hidden = {path: live.https('GET', path, host=AUTH_HOST)[0] for path in AUTH_HIDDEN_PATHS}
+    # An anonymous OIDC dynamic registration attempt (PR #48 review, comment 24).
+    hidden['POST /realms/hookrelay/clients-registrations/openid-connect'] = live.https(
+        'POST', '/realms/hookrelay/clients-registrations/openid-connect', host=AUTH_HOST,
+        body={'redirect_uris': ['https://evil.example/callback'], 'client_name': 'smoke'})[0]
     bindings = host_bindings(live.inspect('keycloak')['NetworkSettings']['Ports'])
     ports = {port: live.compose('port', 'keycloak', port, check=False).stdout.strip() for port in ('8080', '9000')}
     report.check('live-auth-hides-admin',

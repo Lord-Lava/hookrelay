@@ -7,6 +7,7 @@ exercised against real containers by `verify-compose-prod.py --live` in CI.
 import ast
 import copy
 import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -268,6 +269,8 @@ COMPLIANT_CADDYFILE = '''{
 \t}
 \t@keycloak_public path /realms/hookrelay/* /resources/*
 \thandle @keycloak_public {
+\t\t@client_registration path_regexp client_registration (?i)^/realms/hookrelay/clients-registrations(;[^/]*)?(/|$)
+\t\trespond @client_registration 404
 \t\treverse_proxy 172.30.0.30:8080 {
 \t\t\theader_up -X-Forwarded-Prefix
 \t\t\theader_up -X-Forwarded-Port
@@ -1357,6 +1360,35 @@ class KeycloakPolicyTest(unittest.TestCase):
             with self.subTest(label):
                 # Given
                 caddyfiles, files = caddy_files()
+                site = mutate(files['keycloak-site.caddy'])
+                self.assertNotEqual(files['keycloak-site.caddy'], site, 'the mutation must change the site')
+                files['keycloak-site.caddy'] = site
+
+                # When
+                violations = verify.check_caddyfile(caddyfiles['Caddyfile'], reader(files))
+
+                # Then
+                self.assertIn('caddy-auth-site', rules(violations))
+
+    def test_givenAuthSiteProxiesClientRegistration_whenChecked_thenViolation(self):
+        # PR #48 review, comment 24: /realms/hookrelay/clients-registrations/* answers 404 at Caddy.
+        expression = '(?i)^/realms/hookrelay/clients-registrations(;[^/]*)?(/|$)'
+        mutations = {
+            'block removed': lambda site: re.sub(r'\t*@client_registration [^\n]*\n\t*respond @client_registration 404\n',
+                                                 '', site),
+            'plain path matcher': lambda site: site.replace(f'path_regexp client_registration {expression}',
+                                                            'path /realms/hookrelay/clients-registrations/*'),
+            'path parameters let through': lambda site: site.replace('clients-registrations(;[^/]*)?(/|$)',
+                                                                     'clients-registrations(/|$)'),
+            'case-sensitive': lambda site: site.replace('(?i)^/realms', '^/realms'),
+            'answered with 200': lambda site: site.replace('respond @client_registration 404',
+                                                           'respond @client_registration 200'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                caddyfiles, files = caddy_files()
+                self.assertIn(expression, files['keycloak-site.caddy'])
                 site = mutate(files['keycloak-site.caddy'])
                 self.assertNotEqual(files['keycloak-site.caddy'], site, 'the mutation must change the site')
                 files['keycloak-site.caddy'] = site
