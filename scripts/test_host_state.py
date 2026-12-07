@@ -405,6 +405,20 @@ class LockStateTest(HostFixture):
         self.assertEqual(0, self.metric('hookrelay_host_unlocked'))
         self.assertEqual(0, self.metric('hookrelay_host_last_unlock_timestamp_seconds'))
 
+    def test_givenRestrictiveUmask_whenTheStateDirectoryIsCreated_thenItStaysReadableForTheTextfileCollector(self):
+        # Given (maintainer comment 6) unlock.sh's umask 077 and no boot unit (no directory yet)
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+
+        # When
+        self.render_secrets()
+        status, _ = self.call('mark-unlocked')
+
+        # Then a non-root node exporter can list and read the textfile
+        self.assertEqual(0, status)
+        self.assertEqual(0o755, self.state_dir.stat().st_mode & 0o777)
+        self.assertEqual(0o644, (self.state_dir / 'hookrelay-host.prom').stat().st_mode & 0o777)
+
     def test_givenMissingStateFile_whenJobRequiresUnlock_thenRefused(self):
         # Given no boot unit ran (no state at all) although the secrets are rendered
         self.render_secrets()

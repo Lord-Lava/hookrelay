@@ -284,6 +284,9 @@ class Host:
         """The open, exclusively locked file; with wait (seconds) None once that much time passed
         without the lock (polled every LOCK_POLL seconds: flock(2) has no timeout)."""
         self.state_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        # mkdir's mode is reduced by the umask (unlock.sh runs with 077): the textfile collector, a
+        # non-root node exporter, must list the directory.
+        os.chmod(self.state_dir, 0o755)
         handle = open(self.state_dir / name, 'a', encoding='ascii')
         os.chmod(self.state_dir / name, 0o600)
         if wait is None:
