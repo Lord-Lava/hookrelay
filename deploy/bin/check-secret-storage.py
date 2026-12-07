@@ -14,7 +14,9 @@ container changes. It refuses, naming each reason and never a value:
              the one that counts. A device the mount table does not list is refused.
   swap       an active swap area that is not encrypted: tmpfs pages can be swapped out, so any swap
              would put rendered secrets and the identity on a disk. Accepted: zram (compressed RAM)
-             without a writeback device (/sys/block/zramN/backing_dev absent or "none"), and a swap
+             without a writeback device: a partition entry /dev/zramN whose device number resolves,
+             through /sys/dev/block, to that zramN, and whose /sys/block/zramN exists with
+             backing_dev absent or "none" (the name alone is not enough), and a swap
              partition or a swap file on a filesystem whose block device is dm-crypt in an
              encrypting mode (device-mapper UUID CRYPT-LUKS1-, CRYPT-LUKS2-, CRYPT-PLAIN-,
              CRYPT-TCRYPT- or CRYPT-BITLK-, as cryptsetup names them; not CRYPT-SUBDEV-, the
@@ -193,14 +195,42 @@ def device_number(path):
 
 
 def zram_backing_device(name, sys_block):
-    """The writeback device of a zram device ('none' without one; also 'none' when the kernel has no
-    writeback support and so no backing_dev attribute); None when it cannot be read."""
+    """The writeback device of a zram device ('none' without one; also 'none' when the device's
+    directory exists but the kernel has no writeback support, so no backing_dev attribute); None when
+    it cannot be read, a missing device directory included."""
+    directory = Path(sys_block) / name
+    if not directory.is_dir():
+        return None
     try:
-        return (Path(sys_block) / name / 'backing_dev').read_text(encoding='utf-8').strip()
+        return (directory / 'backing_dev').read_text(encoding='utf-8').strip()
     except FileNotFoundError:
         return 'none'
     except OSError:
         return None
+
+
+def zram_problem(name, kind, zram_name, sys_dev_block, device_of, sys_block):
+    """Why a /proc/swaps entry named /dev/zramN is not RAM-only swap, or None. The name is not
+    proof: the entry must be a partition (the device itself), its device number must be the zram
+    device of that name (/sys/dev/block/<major:minor> resolves to .../zramN), and that device must
+    have no writeback device."""
+    if kind != 'partition':
+        return f'zram swap {name} is not a swap partition but a {kind}: only the zram device itself is RAM-only'
+    try:
+        device = device_of(name)
+    except OSError:
+        return f'zram swap {name} cannot be resolved to a block device'
+    if os.path.basename(os.path.realpath(Path(sys_dev_block) / device)) != zram_name:
+        return f'zram swap {name} (device {device}) is not the zram device {zram_name}'
+    backing = zram_backing_device(zram_name, sys_block)
+    if backing is None:
+        return (f'zram swap {name}: {Path(sys_block) / zram_name} cannot be read, so its writeback device is '
+                'unknown')
+    if backing != 'none':
+        return (f'zram swap {name} has the writeback device {backing}: idle or incompressible pages are '
+                'written to it; reset the zram device without backing_dev (docs/secrets.md, "Where the '
+                'files live")')
+    return None
 
 
 def swap_problems(swaps, mounts, sys_dev_block=SYS_DEV_BLOCK, device_of=device_number,
@@ -209,11 +239,9 @@ def swap_problems(swaps, mounts, sys_dev_block=SYS_DEV_BLOCK, device_of=device_n
     for name, kind in swaps:
         zram = ZRAM.match(name)
         if zram:
-            backing = zram_backing_device(zram.group(1), sys_block)
-            if backing != 'none':
-                problems.append(f'zram swap {name} has the writeback device {backing or "(unreadable)"}: '
-                                'idle or incompressible pages are written to it; reset the zram device '
-                                'without backing_dev (docs/secrets.md, "Where the files live")')
+            problem = zram_problem(name, kind, zram.group(1), sys_dev_block, device_of, sys_block)
+            if problem:
+                problems.append(problem)
             continue
         if kind == 'partition':
             try:

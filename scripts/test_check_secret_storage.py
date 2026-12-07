@@ -280,10 +280,19 @@ class SwapCheckTest(unittest.TestCase):
                                      self.device_of, resolve=lambda path: path, sys_block=self.sys_block,
                                      device_of_path=self.file_devices)
 
-    def zram(self, name, backing_dev=None):
-        (self.sys_block / name).mkdir()
-        if backing_dev is not None:
-            (self.sys_block / name / 'backing_dev').write_text(backing_dev + '\n')
+    def zram(self, name, backing_dev=None, sysfs=True):
+        """A zram device as the kernel shows it: /dev/zramN with major 252, /sys/dev/block/252:N a
+        link into the device's directory, and /sys/block/zramN with its backing_dev attribute."""
+        number = f'252:{name[len("zram"):]}'
+        self.devices[f'/dev/{name}'] = number
+        directory = Path(self.temporary.name) / 'devices' / 'virtual' / 'block' / name
+        directory.mkdir(parents=True)
+        self.sys.root.mkdir(parents=True, exist_ok=True)
+        (self.sys.root / number).symlink_to(directory)
+        if sysfs:
+            (self.sys_block / name).mkdir()
+            if backing_dev is not None:
+                (self.sys_block / name / 'backing_dev').write_text(backing_dev + '\n')
 
     # ==================== SWAP ====================
 
@@ -391,6 +400,27 @@ class SwapCheckTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(problems), problems)
         self.assertIn('zram swap /dev/zram0 has the writeback device /dev/sdb2', problems[0])
+
+    def test_givenSomethingThatOnlyLooksLikeZram_whenChecked_thenRefused(self):
+        # Given (maintainer comment 13): the name alone does not prove RAM-only swap
+        self.zram('zram0', 'none')
+        self.zram('zram1', 'none', sysfs=False)
+        self.sys.device('8:2')
+        self.devices['/dev/zram7'] = '8:2'  # a node made with mknod that points at a disk partition
+        (self.sys_block / 'zram7').mkdir()
+        for label, line, reason in (
+                ('a swap file named like the device', '/dev/zram0 file 4038652 0 100', 'is not a swap partition'),
+                ('a node that is not the zram device', '/dev/zram7 partition 4038652 0 100',
+                 'is not the zram device'),
+                ('no sysfs directory of the device', '/dev/zram1 partition 4038652 0 100', 'cannot be read'),
+                ('a node that does not exist', '/dev/zram9 partition 4038652 0 100', 'cannot be resolved')):
+            with self.subTest(label):
+                # When
+                problems = self.problems(SWAP_HEADER + line + '\n')
+
+                # Then
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(reason, problems[0])
 
     def test_givenSwapFileWhoseFilesystemDeviceIsNotTheLongestMountPoint_whenChecked_thenItsStDevDecides(self):
         # Given /secure/data on dm-crypt, then a plain disk filesystem mounted over its parent /secure,
