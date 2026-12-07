@@ -38,6 +38,12 @@ tool = load_tool()
 FAKE_JOB = '''#!/bin/sh
 printf '%s|%s|%s|%s\\n' "$(basename "$0")" "$*" "${HOOKRELAY_SECRETS_DIR:-}" "${HOOKRELAY_BACKUP_AZURE_ACCOUNT:-}" >> "$(dirname "$0")/calls.log"
 env | cut -d= -f1 | sort | tr '\\n' ' ' >> "$(dirname "$0")/environment.log"
+printf '%s\\n' "${HOOKRELAY_JOB_DEADLINE:-}" >> "$(dirname "$0")/deadline.log"
+if [ -f "$(dirname "$0")/$(basename "$0").hang" ]; then
+  sleep 60 &
+  echo $! > "$(dirname "$0")/child.pid"
+  wait
+fi
 echo >> "$(dirname "$0")/environment.log"
 status_file="$(dirname "$0")/$(basename "$0").status"
 [ -f "$status_file" ] && exit "$(cat "$status_file")"
@@ -257,7 +263,8 @@ class SystemdUnitsTest(unittest.TestCase):
         deadline = [timespan(value) for value in values(unit, 'Service', 'TimeoutStartSec')]
 
         # Then the unit never stops a job that waited at most its bound and runs within its budget
-        needed = max(tool.lock_wait_bound(job) + job.timeout for job in tool.JOBS)
+        needed = max(tool.lock_wait_bound(job) + job.timeout + tool.JOB_STOP_GRACE + tool.JOB_KILL_GRACE
+                     for job in tool.JOBS)
         self.assertEqual(1, len(deadline))
         self.assertGreaterEqual(deadline[0], needed + 10 * 60)
 
@@ -265,7 +272,8 @@ class SystemdUnitsTest(unittest.TestCase):
         for job in tool.JOBS:
             with self.subTest(job=job.name):
                 # Given
-                others = sum(other.timeout for other in tool.JOBS if other.name != job.name)
+                others = sum(other.timeout + tool.JOB_STOP_GRACE + tool.JOB_KILL_GRACE
+                             for other in tool.JOBS if other.name != job.name)
 
                 # When
                 bound = tool.lock_wait_bound(job)
@@ -564,7 +572,7 @@ class JobRunTest(HostFixture):
 
         # Then
         names = set((self.backup / 'environment.log').read_text().split())
-        self.assertLessEqual(names, {'PATH', 'HOME', 'LANG', 'HOOKRELAY_SECRETS_DIR',
+        self.assertLessEqual(names, {'PATH', 'HOME', 'LANG', 'HOOKRELAY_SECRETS_DIR', 'HOOKRELAY_JOB_DEADLINE',
                                      'HOOKRELAY_BACKUP_AZURE_ACCOUNT', 'PWD', 'SHLVL', '_', 'OLDPWD'})
 
     def test_givenFailingJob_whenRun_thenFailureLoggedAndNoStamp(self):
@@ -676,20 +684,44 @@ class JobLockWaitTest(HostFixture):
                 fcntl.flock(held, fcntl.LOCK_UN)
         self.on_sleep = release
         timeouts = []
-        real_run = tool.subprocess.run
+        real_popen = tool.subprocess.Popen
 
-        def run(*arguments, **options):
-            timeouts.append(options.get('timeout'))
-            return real_run(*arguments, **options)
+        class Popen(real_popen):
+            def wait(self, timeout=None):
+                timeouts.append(timeout)
+                return super().wait(timeout)
 
         # When
-        with mock.patch.object(tool.subprocess, 'run', run):
+        with mock.patch.object(tool.subprocess, 'Popen', Popen):
             status, output = self.call('run', '--if-overdue', 'backup-verify')
 
-        # Then
+        # Then: the whole budget, and the in-container deadline, count from the lock acquisition
         self.assertEqual(0, status, output)
-        self.assertEqual([tool.job_named('backup-verify').timeout], timeouts)
+        budget = tool.job_named('backup-verify').timeout
+        self.assertEqual([budget + tool.JOB_STOP_GRACE], timeouts)
+        self.assertEqual([str(int(self.clock()) + budget)], (self.backup / 'deadline.log').read_text().split())
         self.assertEqual(['pgbackrest.sh|verify'], [line.rsplit('|', 2)[0] for line in self.calls()])
+
+    def test_givenJobPastItsBudget_whenTheBackstopFires_thenTheWholeProcessGroupIsStoppedAndNoStamp(self):
+        # Given (maintainer comment 2): a job whose wrapper and its child (the docker exec client)
+        # outlive the budget; scaled down to one second
+        self.call('boot')
+        self.unlock()
+        (self.backup / 'pgbackrest.sh.hang').touch()
+        short = tool.Job('backup-diff', tool.DAYS[:6], '01:30', ('scripts/backup/pgbackrest.sh', 'backup', 'diff'), 1)
+
+        # When
+        with mock.patch.object(tool, 'JOBS', (short,)), mock.patch.object(tool, 'JOB_STOP_GRACE', 0), \
+                mock.patch.object(tool, 'JOB_KILL_GRACE', 5):
+            status, output = self.call('run', 'backup-diff')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('backup-diff failed: no result 0 s after its deadline (1 s); its process group was stopped', output)
+        child = int((self.backup / 'child.pid').read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+        self.assertFalse((self.stamp_dir / 'backup-diff.last-success').exists())
 
     def test_givenFreeLock_whenJobRun_thenNoWait(self):
         # Given

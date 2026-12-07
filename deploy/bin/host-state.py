@@ -66,6 +66,7 @@ import fcntl
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -123,11 +124,37 @@ JOB_NAMES = tuple(job.name for job in JOBS)
 # (scripts/test_host_state.py checks it), so systemd never stops a job inside its own budget.
 LOCK_POLL = 5
 LOCK_WAIT_MARGIN = 15 * 60
+# A job's budget ends at its deadline, HOOKRELAY_JOB_DEADLINE: the job scripts run their in-container
+# command under `timeout -k 60` to it (scripts/backup/deadline.sh), because stopping the docker exec
+# client on the host does not stop the process in the container. host-state.py's own backstop waits
+# JOB_STOP_GRACE more seconds (the in-container TERM, its KILL 60 s later, the client's exit), then
+# sends TERM to the job's whole process group and KILL after JOB_KILL_GRACE.
+JOB_STOP_GRACE = 90
+JOB_KILL_GRACE = 30
+
+
+def job_bound(job):
+    """Seconds a job holds jobs.lock at most."""
+    return job.timeout + JOB_STOP_GRACE + JOB_KILL_GRACE
 
 
 def lock_wait_bound(job):
-    """Seconds a job waits for jobs.lock at most: every other job's budget once, plus a margin."""
-    return sum(other.timeout for other in JOBS if other.name != job.name) + LOCK_WAIT_MARGIN
+    """Seconds a job waits for jobs.lock at most: every other job's bound once, plus a margin."""
+    return sum(job_bound(other) for other in JOBS if other.name != job.name) + LOCK_WAIT_MARGIN
+
+
+def stop_process_group(process):
+    """TERM to the job's process group (its wrapper and the docker clients), KILL if it lingers."""
+    for signal_number, grace in ((signal.SIGTERM, JOB_KILL_GRACE), (signal.SIGKILL, None)):
+        try:
+            os.killpg(process.pid, signal_number)
+        except ProcessLookupError:
+            break
+        try:
+            process.wait(timeout=grace)
+            break
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def job_named(name):
@@ -429,16 +456,20 @@ class Host:
                 log(f'{name} failed: {error}')
                 return 1
             started = self.now()
+            environment['HOOKRELAY_JOB_DEADLINE'] = str(int(started) + job.timeout)
             log(f'{name} started')
             try:
-                result = subprocess.run(command, env=environment, cwd=self.checkout, timeout=job.timeout,
-                                        check=False)
-                status = result.returncode
-            except subprocess.TimeoutExpired:
-                log(f'{name} failed: no result after {job.timeout} s')
-                return 1
+                # A session of its own: the backstop below stops the wrapper and all its children.
+                process = subprocess.Popen(command, env=environment, cwd=self.checkout, start_new_session=True)
             except OSError as error:
                 log(f'{name} failed: {error.strerror}')
+                return 1
+            try:
+                status = process.wait(timeout=job.timeout + JOB_STOP_GRACE)
+            except subprocess.TimeoutExpired:
+                stop_process_group(process)
+                log(f'{name} failed: no result {JOB_STOP_GRACE} s after its deadline ({job.timeout} s); its '
+                    'process group was stopped')
                 return 1
             if status != 0:
                 log(f'{name} failed with exit status {status}')

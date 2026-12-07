@@ -19,8 +19,11 @@ Type=oneshot
 ExecStartPre=/opt/hookrelay/deploy/bin/host-state.py require-unlocked %i
 ExecStart=/opt/hookrelay/deploy/bin/host-state.py run --if-overdue %i
 # The start deadline covers the wait for the job lock as well (TimeoutStartSec counts ExecStartPre
-# and the whole ExecStart). host-state.py bounds that wait per job by the budgets of all the other
-# jobs plus 15 minutes, and each job's own budget (6 hours at most: a full backup or verify) counts
-# from the moment it holds the lock; together at most 18 h 30 min. 19h leaves a margin, so systemd
-# never stops a job inside its own budget (scripts/test_host_state.py checks the arithmetic).
+# and the whole ExecStart). Each job's budget (6 hours at most: a full backup or verify) counts from
+# the moment it holds the lock and ends at its deadline, which the in-container command obeys
+# (timeout inside the container, scripts/backup/deadline.sh); host-state.py's backstop then stops
+# the job's process group within 2 more minutes. host-state.py bounds the lock wait by those bounds
+# of all the other jobs plus 15 minutes; wait and run together take at most 18 h 40 min. 19h leaves
+# a margin, so systemd never stops a job inside its own budget (scripts/test_host_state.py checks
+# the arithmetic).
 TimeoutStartSec=19h

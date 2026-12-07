@@ -5,9 +5,12 @@
 # application user's password HASH, so it is written with mode 0600 and must not leave the host
 # unencrypted.   rabbitmq-export-definitions.sh [--out-dir DIR] [--keep-days 7]
 # Exports older than --keep-days are deleted, as pg-dump.sh does for its own files.
-# Environment: HOOKRELAY_COMPOSE (as pg-dump.sh), HOOKRELAY_RABBITMQ_SERVICE (rabbitmq).
+# Environment: HOOKRELAY_COMPOSE (as pg-dump.sh), HOOKRELAY_RABBITMQ_SERVICE (rabbitmq),
+# HOOKRELAY_JOB_DEADLINE (set by deploy/bin/host-state.py: scripts/backup/deadline.sh).
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=scripts/backup/deadline.sh
+. "$repo/scripts/backup/deadline.sh"
 out_dir=./backups keep_days=7
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -23,7 +26,8 @@ mkdir -p "$out_dir"
 umask 077
 target="$out_dir/rabbitmq-definitions-$(date -u +%Y%m%dT%H%M%SZ).json"
 trap 'rm -f "$target.partial"' EXIT
-"${compose[@]}" exec -T "$service" rabbitmqctl export_definitions - >"$target.partial"
+set_deadline
+"${compose[@]}" exec -T "$service" ${deadline[@]+"${deadline[@]}"} rabbitmqctl export_definitions - >"$target.partial"
 [ -s "$target.partial" ] || { echo "rabbitmq-export-definitions: empty export" >&2; exit 1; }
 mv "$target.partial" "$target"
 find "$out_dir" -maxdepth 1 -name 'rabbitmq-definitions-*' -type f -mmin "+$((keep_days * 1440))" -delete

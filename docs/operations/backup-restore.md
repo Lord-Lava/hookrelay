@@ -135,8 +135,8 @@ The schedule is code (remediation step R8.4b): `deploy/systemd` holds one timer 
 names in brackets above, `OnCalendar` in UTC, `Persistent=true`) and one service template,
 `hookrelay-job@.service`, which runs `deploy/bin/host-state.py run <job>`; `host-state.py` holds the
 same table, and `scripts/test_host_state.py` compares the two. The job runs the script of the table
-from the release checkout with only `PATH`, `HOME`, `LANG`, `HOOKRELAY_SECRETS_DIR` and
-`HOOKRELAY_BACKUP_AZURE_ACCOUNT` (the dump upload) in its environment, and records its success in
+from the release checkout with only `PATH`, `HOME`, `LANG`, `HOOKRELAY_SECRETS_DIR`,
+`HOOKRELAY_BACKUP_AZURE_ACCOUNT` (the dump upload) and `HOOKRELAY_JOB_DEADLINE` in its environment, and records its success in
 `/var/lib/hookrelay/jobs/<job>.last-success`. Its settings come from the environment file of this
 boot's deployment: `deploy.sh` passes its file (`HOOKRELAY_ENV_FILE`, default `deploy/.env.prod`)
 to `host-state.py mark-unlocked`, which records it in `/run/hookrelay/state`; a job reads that file
@@ -162,10 +162,14 @@ once; a second unlock the same day runs nothing.
 **Job lock and deadlines.** The jobs share one lock, so on a Sunday the verification can wait for the
 full backup, the dump and the export. A job's own budget (6 hours for a full backup or verify, 3 for
 a differential backup or the dump, 15 minutes for the export) counts from the moment it holds the
-lock. Its wait is bounded by the budgets of all the other jobs plus 15 minutes; a job whose wait runs
-out fails without starting (no success record: it runs at its next timer or unlock). The unit's
-`TimeoutStartSec=19h` covers the longest bound plus budget (18 h 30 min), so systemd never stops a
-job inside its own budget.
+lock and ends at its deadline (`HOOKRELAY_JOB_DEADLINE`). The job scripts run their command inside
+the container under `timeout -k 60` to that deadline (`scripts/backup/deadline.sh`), because killing
+the `docker compose exec` client on the host leaves the process in the container running (a
+pgBackRest backup would keep its stanza lock); 90 seconds after the deadline `host-state.py` stops
+the job's whole process group (TERM, KILL 30 seconds later). The wait for the lock is bounded by
+those limits of all the other jobs plus 15 minutes; a job whose wait runs out fails without starting
+(no success record: it runs at its next timer or unlock). The unit's `TimeoutStartSec=19h` covers
+the longest wait plus run (18 h 40 min), so systemd never stops a job inside its own budget.
 
 **Auto-shutdown and the RPO (PROPOSED default, maintainer decision pending).** Keep the daily 19:00
 UTC auto-shutdown of the beta VM ([deploy/azure/README.md](../../deploy/azure/README.md#7-auto-shutdown-and-budget)
