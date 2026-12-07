@@ -193,7 +193,7 @@ flowchart LR
     mqdefs["rabbitmq-export-definitions.sh nightly 02:45"] --> localdir[("/var/backups/hookrelay")]
     repo --> drill
     blobdump --> drill
-    drill["restore-drill.sh --dump FILE or --pitr TIME:<br/>fresh container and volume, archiving off,<br/>manifest.sql and verify-restore.sql, compare-manifest.py,<br/>optional backend readiness 200, drill-report.json"]
+    drill["restore-drill.sh --dump FILE, --pitr TIME or --latest:<br/>fresh container and volume, archiving off,<br/>manifest.sql and verify-restore.sql, compare-manifest.py,<br/>optional backend readiness 200, drill-report.json"]
     ci["nightly.yml job restore-drill: drill-ci.sh<br/>with a posix repository"] --> drill
 ```
 

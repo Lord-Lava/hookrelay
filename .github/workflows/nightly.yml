@@ -78,7 +78,7 @@ jobs:
         run: docker build --progress=plain -t hookrelay-keycloak:local deploy/keycloak
       - name: Unit-test the drill's comparison and encryption rules
         run: python3 -m unittest scripts/test_compare_manifest.py scripts/test_pg_dump_script.py
-      - name: Run the restore drills (dump with application readiness, point in time, Keycloak's realm)
+      - name: Run the restore drills (dump with application readiness, point in time, latest, Keycloak's realm)
         run: |
           scripts/backup/drill-ci.sh --app-image hookrelay-review:local --postgres-image hookrelay-postgres:local \
             --keycloak-image hookrelay-keycloak:local --report-dir "$RUNNER_TEMP/drill-reports"

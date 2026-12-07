@@ -10,11 +10,14 @@
 # pgBackRest full backup -> manifest M1 and T1 = the database clock -> seed batch 2 -> switch and
 # archive WAL -> manifest M2 -> pg-dump.sh (plaintext, local only) -> restore-drill.sh --dump with
 # --app-check (expects batch 1 + 2 and application readiness 200) -> restore-drill.sh --pitr T1
-# (expects batch 1 only). Both reports must say PASS with rto_seconds <= 600. Reports go to
+# (expects batch 1 only) -> backend stopped, WAL switched and archived, manifest M3 ->
+# restore-drill.sh --latest with a drill-only secrets directory that holds just the cipher passphrase
+# (expects exactly M3, as an idle host's drill would). Every report must say PASS with
+# rto_seconds <= 600. Reports go to
 # --report-dir (default ./drill-reports); they hold counts only. Everything is removed on exit.
 # With --keycloak-image (step A.1 of docs/AUTH_PLAN.md) a Keycloak of that image imports the local
 # realm into the cluster's keycloak database before batch 1; pg-dump.sh then dumps it as well, and
-# both drills must restore realm hookrelay (restore-drill.sh --expect-keycloak-realm).
+# every drill must restore realm hookrelay (restore-drill.sh --expect-keycloak-realm).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -257,12 +260,30 @@ export HOOKRELAY_PGBACKREST_REPO_TYPE=posix
 	--report "$report_dir/drill-report-pitr.json" --max-rto 600 \
 	${keycloak_image:+--expect-keycloak-realm} || pitr_status=$?
 
-python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" "${keycloak_image:+1}" <<'PY'
+# The newest backup plus every archived segment, as on an idle host: nothing writes to the hookrelay
+# database once the backend is stopped, so the restore must equal M3 exactly. The drill-only secrets
+# directory holds just the cipher passphrase (a posix repository has no token), as
+# docs/operations/backup-restore.md prescribes for the Azure drill.
+echo "drill-ci: latest drill (newest backup and all archived WAL)"
+"${compose[@]}" stop backend >/dev/null
+psql_db -c 'SELECT pg_switch_wal()' >/dev/null
+"$here/pgbackrest.sh" check
+manifest "$work/m3.json"
+drill_secrets="$work/drill-secrets"
+mkdir -m 0700 "$drill_secrets"
+cp "$secrets/pgbackrest-repo1-cipher-pass" "$drill_secrets/"
+latest_status=0
+"$here/restore-drill.sh" --image "$pg_image" --latest --secrets-dir "$drill_secrets" --repo-volume "${project}_repo" \
+	--expected "$work/m3.json" --report "$report_dir/drill-report-latest.json" --max-rto 600 \
+	${keycloak_image:+--expect-keycloak-realm} || latest_status=$?
+
+python3 - "$report_dir" "$events" "$dump_status" "$pitr_status" "$latest_status" "${keycloak_image:+1}" <<'PY'
 import json, sys
-directory, events, dump_status, pitr_status = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
-with_keycloak = sys.argv[5] == '1'
+directory, events = sys.argv[1], int(sys.argv[2])
+dump_status, pitr_status, latest_status = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+with_keycloak = sys.argv[6] == '1'
 problems = []
-for name, expected_events in (('dump', 2 * events), ('pitr', events)):
+for name, expected_events in (('dump', 2 * events), ('pitr', events), ('latest', 2 * events)):
     report = json.load(open(f'{directory}/drill-report-{name}.json'))
     counts = report['counts']
     print(f"drill-ci: {name}: status={report['status']} rto_seconds={report['rto_seconds']} "
@@ -278,8 +299,8 @@ for name, expected_events in (('dump', 2 * events), ('pitr', events)):
         problems.append(f'{name} drill rto_seconds {report["rto_seconds"]} > 600')
     if name == 'dump' and report['app_readiness_http_status'] != 200:
         problems.append('dump drill: application readiness is not 200')
-if dump_status or pitr_status:
-    problems.append(f'restore-drill exit statuses: dump {dump_status}, pitr {pitr_status}')
+if dump_status or pitr_status or latest_status:
+    problems.append(f'restore-drill exit statuses: dump {dump_status}, pitr {pitr_status}, latest {latest_status}')
 for problem in problems:
     print('drill-ci: FAIL: ' + problem, file=sys.stderr)
 sys.exit(1 if problems else 0)

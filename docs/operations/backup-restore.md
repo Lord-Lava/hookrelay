@@ -296,7 +296,26 @@ export HOOKRELAY_PGBACKREST_REPO_TYPE=azure HOOKRELAY_PGBACKREST_AZURE_ACCOUNT=<
 scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --pitr "2026-12-04 10:15:00+00" \
   --secrets-dir "$HOOKRELAY_DRILL_SECRETS_DIR" --lower <manifest at the earlier state> --upper <manifest now> \
   --report drill-report.json --max-rto 7200
+
+# latest drill: the newest backup plus every archived WAL segment (pgBackRest --type=default)
+scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --latest \
+  --secrets-dir "$HOOKRELAY_DRILL_SECRETS_DIR" --expected <manifest of the release> \
+  --report drill-report.json --max-rto 7200
 ```
+
+**Which repository drill.** `--pitr` needs a transaction that committed after its target: PostgreSQL
+stops at the first commit past the target, and when the archive ends before one it fails with
+"recovery ended before configured recovery target was reached". On an idle host (no write after the
+last backup, as on the beta host before customers) every target after the backup fails that way, so
+drill it with `--latest`, which replays the whole archive and promotes at its end. `--pitr` proves a
+real point in time once there is traffic. The report's `recovery_target` is the timestamp, `latest`,
+or null for a dump drill.
+
+**Secrets.** A repository drill (`--pitr`, `--latest`) restores the cluster with its own roles and
+passwords, so its drill-only `--secrets-dir` needs only `pgbackrest-repo1-cipher-pass` and
+`pgbackrest-repo1-azure-key` (the read-and-list token); add a copy of `spring.datasource.password`
+only for `--app-check`, because the backend logs in as the restored application role. A dump drill
+initialises a fresh server and generates throwaway passwords for it.
 
 A dump taken while the system runs cannot equal a manifest taken before it, so `pg-dump.sh` writes the
 manifest before and after the dump and the drill requires the restored counts to lie between them (a
@@ -307,10 +326,12 @@ meant to start from.
 
 `scripts/backup/drill-ci.sh` is the end-to-end version on disposable containers: seed batch 1 through
 `POST /v1/events`, full backup, `T1` from the database clock, seed batch 2, then the dump drill with
-application readiness (expects both batches) and the PITR drill to `T1` (expects batch 1 only); both
-must report PASS with `rto_seconds` <= 600. With `--keycloak-image <hookrelay-keycloak image>` (the
+application readiness (expects both batches) and the PITR drill to `T1` (expects batch 1 only), then
+stops the backend, archives the last WAL segment and runs the latest drill with a drill-only secrets
+directory holding only the cipher passphrase (expects exactly that final state); all three must report
+PASS with `rto_seconds` <= 600. With `--keycloak-image <hookrelay-keycloak image>` (the
 nightly workflow passes it) a Keycloak of that image imports the local realm into the cluster before
-batch 1, and both drills must restore realm `hookrelay`; locally on 2026-12-05 both drills passed
+batch 1, and every drill must restore realm `hookrelay`; locally on 2026-12-05 both drills passed
 with `keycloak_realm_rows` 1. The JUnit class `BackupRestoreDrillIntegrationTest` runs on
 every PR: a seeded schema is dumped with `pg_dump -Fc` and restored with `pg_restore` into a second
 fresh server; row counts of every table, the Flyway head, Flyway validation, the lease columns of an
@@ -328,9 +349,9 @@ key components and client `hookrelay-dashboard` are present.
      real restore run `pgbackrest --stanza=hookrelay --type=time --target="<UTC>" --target-action=promote restore`
      in a container of the image with the new volume mounted (archiving off until the result is
      verified). For "the latest possible point" use `--type=default` (no `--target`): recovery replays
-     every archived WAL segment and promotes at the end. A `--type=time` target later than the last
-     archived segment does not promote: PostgreSQL stops with "recovery ended before configured
-     recovery target was reached". Recovery follows `recovery_target_timeline=latest` (the
+     every archived WAL segment and promotes at the end (`restore-drill.sh --latest`). A
+     `--type=time` target after the last commit in the archive does not promote: PostgreSQL stops
+     with "recovery ended before configured recovery target was reached". Recovery follows `recovery_target_timeline=latest` (the
      PostgreSQL 12+ default), so after an earlier restore it follows the newest timeline in the
      repository; to return to a state on an older timeline pass `--target-timeline=<n>` (the
      `0000000N.history` files in `pgbackrest info` and the repository show the timelines).

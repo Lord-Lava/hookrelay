@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restore drill with a measurable contract (remediation step R8.5, docs/operations/backup-restore.md).
 #
-#   restore-drill.sh --image <postgres image> (--dump FILE | --pitr "<UTC timestamp>") \
+#   restore-drill.sh --image <postgres image> (--dump FILE | --pitr "<UTC timestamp>" | --latest) \
 #       (--expected MANIFEST | --lower MANIFEST --upper MANIFEST [--exact-tables a,b]) \
 #       [--app-check <backend image>] [--secrets-dir DIR] [--repo-volume NAME] \
 #       [--identity AGE_IDENTITY_FILE] [--report FILE] [--max-rto SECONDS] \
@@ -12,7 +12,15 @@
 #   --pitr: pgbackrest restore --type=time --target=<UTC> --target-action=promote from the repository
 #           (posix volume --repo-volume for CI; for the Azure repository export the
 #           HOOKRELAY_PGBACKREST_* settings of deploy/postgres/render-pgbackrest.sh and give
-#           --secrets-dir with pgbackrest-repo1-cipher-pass and pgbackrest-repo1-azure-key),
+#           --secrets-dir with pgbackrest-repo1-cipher-pass and pgbackrest-repo1-azure-key), or
+#   --latest: pgbackrest restore --type=default from the same repository: the newest backup plus every
+#           archived WAL segment, promoted at the end of the archive. PostgreSQL ends a --pitr recovery
+#           with "recovery ended before configured recovery target was reached" unless a transaction
+#           committed after the target, so an idle host (no commit after its last backup) is drilled
+#           with --latest.
+# A repository restore (--pitr, --latest) keeps the cluster's own roles and passwords, so --secrets-dir
+# needs only the two pgBackRest files, plus the application role's real spring.datasource.password
+# for --app-check; a dump drill initialises a fresh server with throwaway passwords instead.
 # (a <base>.sha256 written by pg-dump.sh next to the dump is verified first and a mismatch aborts),
 # runs manifest.sql and verify-restore.sql, compares the manifest (compare-manifest.py), optionally
 # starts the backend image (prod profile; fan-out, dispatcher and console off) against the restored database
@@ -30,13 +38,14 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 
-image='' dump='' pitr='' expected='' lower='' upper='' exact_tables='' app_image='' secrets_dir='' repo_volume=''
+image='' dump='' pitr='' latest=0 expected='' lower='' upper='' exact_tables='' app_image='' secrets_dir='' repo_volume=''
 identity='' report=./drill-report.json max_rto='' keycloak_dump='' expect_realm=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--image) image=${2:?}; shift 2 ;;
 	--dump) dump=${2:?}; shift 2 ;;
 	--pitr) pitr=${2:?}; shift 2 ;;
+	--latest) latest=1; shift ;;
 	--expected) expected=${2:?}; shift 2 ;;
 	--lower) lower=${2:?}; shift 2 ;;
 	--upper) upper=${2:?}; shift 2 ;;
@@ -53,25 +62,37 @@ while [ $# -gt 0 ]; do
 	esac
 done
 [ -n "$image" ] || { echo "restore-drill: --image is required" >&2; exit 2; }
-if { [ -n "$dump" ] && [ -n "$pitr" ]; } || { [ -z "$dump" ] && [ -z "$pitr" ]; }; then
-	echo "restore-drill: give exactly one of --dump and --pitr" >&2
+sources=0
+[ -z "$dump" ] || sources=$((sources + 1))
+[ -z "$pitr" ] || sources=$((sources + 1))
+[ "$latest" = 0 ] || sources=$((sources + 1))
+if [ "$sources" != 1 ]; then
+	echo "restore-drill: give exactly one of --dump, --pitr and --latest" >&2
 	exit 2
 fi
+mode=dump
+[ -z "$pitr" ] || mode=pitr
+[ "$latest" = 0 ] || mode=latest
 if [ -z "$expected" ] && { [ -z "$lower" ] || [ -z "$upper" ]; }; then
 	echo "restore-drill: give --expected, or --lower and --upper" >&2
 	exit 2
 fi
-if [ -n "$pitr" ] && [ -z "$secrets_dir" ]; then
-	echo "restore-drill: --pitr needs --secrets-dir (the repository passphrase and credentials)" >&2
+if [ "$mode" != dump ] && [ -z "$secrets_dir" ]; then
+	echo "restore-drill: --$mode needs --secrets-dir (the repository passphrase and credentials)" >&2
 	exit 2
 fi
-if [ -n "$keycloak_dump" ] && [ -n "$pitr" ]; then
-	echo "restore-drill: --keycloak-dump belongs to --dump; a --pitr restore holds the keycloak database already" >&2
+if [ -n "$keycloak_dump" ] && [ "$mode" != dump ]; then
+	echo "restore-drill: --keycloak-dump belongs to --dump; a --$mode restore holds the keycloak database already" >&2
 	exit 2
 fi
-
-mode=dump
-[ -z "$pitr" ] || mode=pitr
+if [ "$mode" != dump ] && [ -n "$app_image" ] && [ ! -s "$secrets_dir/spring.datasource.password" ]; then
+	echo "restore-drill: --app-check after --$mode needs spring.datasource.password in --secrets-dir: the restored" \
+		"application role keeps its real password" >&2
+	exit 2
+fi
+recovery_target=''
+[ "$mode" != pitr ] || recovery_target=$pitr
+[ "$mode" != latest ] || recovery_target=latest
 suffix=$(date +%s)$$
 name=hrdrill-$suffix
 work=$(mktemp -d)
@@ -109,17 +130,17 @@ problem() { problems+=("$*"); echo "restore-drill: PROBLEM: $*" >&2; }
 write_report() {
 	local status=$1
 	[ -n "$restored_at" ] || { restored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ); rto=$(($(date +%s) - started)); }
-	python3 - "$report" "$status" "$mode" "$started_at" "$restored_at" "$rto" "$flyway_version" \
+	python3 - "$report" "$status" "$mode" "$recovery_target" "$started_at" "$restored_at" "$rto" "$flyway_version" \
 		"$actual_json" "$app_readiness" "$keycloak_realm_rows" "${problems[@]+"${problems[@]}"}" <<'PY'
 import json, os, sys
-report, status, mode, started_at, restored_at, rto, flyway, actual, readiness, realm_rows, *problems = sys.argv[1:]
+report, status, mode, target, started_at, restored_at, rto, flyway, actual, readiness, realm_rows, *problems = sys.argv[1:]
 counts = {}
 if os.path.exists(actual):
     try:
         counts = json.load(open(actual))['tables']
     except (ValueError, KeyError):
         pass
-document = {'status': status, 'mode': mode, 'started_at': started_at, 'restored_at': restored_at,
+document = {'status': status, 'mode': mode, 'recovery_target': target or None, 'started_at': started_at, 'restored_at': restored_at,
             'rto_seconds': int(rto), 'flyway_version': flyway or None, 'counts': counts,
             'app_readiness_http_status': int(readiness) if readiness else None,
             'keycloak_realm_rows': int(realm_rows) if realm_rows else None, 'problems': problems}
@@ -158,13 +179,12 @@ random_secret() { python3 -c 'import secrets; print(secrets.token_hex(24))'; }
 docker network create "$name" >/dev/null
 docker volume create "$name-data" >/dev/null
 
-# Secrets of the throwaway server (dump drill) or the real ones (PITR: the restored cluster keeps its roles).
+# The host's secrets directory is root-owned 0700, which the container's uid 999 cannot traverse
+# through a directory bind mount. Copy only the files this container needs into the drill's work
+# directory with Compose's secret modes (0755 directory, 0444 files); rm -rf "$work" removes them.
+secrets_mount="$work/secrets"
+mkdir -m 0755 "$secrets_mount"
 if [ -n "$secrets_dir" ]; then
-	# The host's secrets directory is root-owned 0700, which the container's uid 999 cannot traverse
-	# through a directory bind mount. Copy only the files this container needs into the drill's work
-	# directory with Compose's secret modes (0755 directory, 0444 files); rm -rf "$work" removes them.
-	secrets_mount="$work/secrets"
-	mkdir -m 0755 "$secrets_mount"
 	for file in pgbackrest-repo1-cipher-pass pgbackrest-repo1-azure-key postgres-superuser-password \
 		spring.datasource.password keycloak-db-password; do
 		if [ -f "$secrets_dir/$file" ]; then
@@ -172,20 +192,29 @@ if [ -n "$secrets_dir" ]; then
 			chmod 0444 "$secrets_mount/$file"
 		fi
 	done
+fi
+db_environment=(-e POSTGRES_DB=hookrelay -e POSTGRES_USER=postgres -e HOOKRELAY_ARCHIVE=off)
+if [ "$mode" = dump ]; then
+	# A fresh server: the official entrypoint and the initdb scripts create the superuser, the
+	# application role and role keycloak (20-keycloak-database.sh) from these files. Throwaway
+	# passwords fill whatever --secrets-dir does not hold; keycloak-db-password must be [A-Za-z0-9],
+	# which hex is.
+	for file in postgres-superuser-password spring.datasource.password keycloak-db-password; do
+		if [ ! -s "$secrets_mount/$file" ]; then
+			random_secret >"$secrets_mount/$file"
+			chmod 0444 "$secrets_mount/$file"
+		fi
+	done
+	db_environment+=(-e POSTGRES_PASSWORD_FILE=/run/secrets/postgres-superuser-password
+		-e HOOKRELAY_DB_APP_ROLE=hookrelay -e HOOKRELAY_DB_APP_PASSWORD_FILE=/run/secrets/spring.datasource.password
+		-e HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE=/run/secrets/keycloak-db-password)
+else
+	# A restored cluster keeps its roles and starts without any password file. The official
+	# entrypoint reads POSTGRES_PASSWORD_FILE even for an existing data directory, so it is not set:
+	# a drill-only --secrets-dir holds just the repository files (docs/operations/backup-restore.md).
 	[ -s "$secrets_mount/pgbackrest-repo1-cipher-pass" ] ||
 		{ echo "restore-drill: $secrets_dir has no pgbackrest-repo1-cipher-pass" >&2; exit 1; }
-else
-	secrets_mount="$work/secrets"
-	mkdir -m 0755 "$secrets_mount"
-	# keycloak-db-password: role keycloak of the fresh server (20-keycloak-database.sh); hex is [A-Za-z0-9].
-	for file in postgres-superuser-password spring.datasource.password spring.rabbitmq.password keycloak-db-password; do
-		random_secret >"$secrets_mount/$file"
-		chmod 0644 "$secrets_mount/$file"
-	done
 fi
-db_environment=(-e POSTGRES_DB=hookrelay -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres-superuser-password
-	-e HOOKRELAY_DB_APP_ROLE=hookrelay -e HOOKRELAY_DB_APP_PASSWORD_FILE=/run/secrets/spring.datasource.password
-	-e HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE=/run/secrets/keycloak-db-password -e HOOKRELAY_ARCHIVE=off)
 for setting in HOOKRELAY_PGBACKREST_REPO_TYPE HOOKRELAY_PGBACKREST_REPO_PATH HOOKRELAY_PGBACKREST_AZURE_ACCOUNT HOOKRELAY_PGBACKREST_AZURE_CONTAINER; do
 	[ -z "${!setting:-}" ] || db_environment+=(-e "$setting=${!setting}")
 done
@@ -193,12 +222,16 @@ volumes=(-v "$name-data:/var/lib/postgresql" -v "$secrets_mount:/run/secrets:ro"
 [ -z "$repo_volume" ] || volumes+=(-v "$repo_volume:/var/lib/pgbackrest:ro")
 tmpfs=(--tmpfs /run/pgbackrest:uid=999,gid=999,mode=0700,size=8m --tmpfs /run/postgresql:uid=999,gid=999,size=1m)
 
-if [ "$mode" = pitr ]; then
-	[[ $pitr =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:.]+(\+00|Z|\ UTC)?$ ]] || abort "--pitr must be a UTC timestamp like '2026-12-04 10:15:00+00'"
+if [ "$mode" != dump ]; then
+	if [ "$mode" = pitr ]; then
+		[[ $pitr =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:.]+(\+00|Z|\ UTC)?$ ]] || abort "--pitr must be a UTC timestamp like '2026-12-04 10:15:00+00'"
+		restore_options=(--type=time "--target=$pitr" --target-action=promote)
+	else
+		restore_options=(--type=default)
+	fi
 	docker run --rm --name "$name-restore" --user 999:999 "${volumes[@]}" "${tmpfs[@]}" "${db_environment[@]}" \
-		--entrypoint bash "$image" -c \
-		'render-pgbackrest.sh && exec pgbackrest --stanza=hookrelay --type=time --target="$0" --target-action=promote restore' \
-		"$pitr" >"$work/restore.log" 2>&1 || {
+		--entrypoint bash "$image" -c 'render-pgbackrest.sh && exec pgbackrest --stanza=hookrelay "$@" restore' \
+		restore "${restore_options[@]}" >"$work/restore.log" 2>&1 || {
 		tail -n 5 "$work/restore.log" >&2
 		abort "pgbackrest restore failed"
 	}
