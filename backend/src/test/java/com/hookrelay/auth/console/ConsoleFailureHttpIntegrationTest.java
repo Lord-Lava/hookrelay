@@ -6,6 +6,8 @@ import com.hookrelay.testsupport.ContractRequests;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
 import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
+import com.hookrelay.testsupport.console.ConsoleFixtures;
+import com.hookrelay.testsupport.console.ConsoleFixtures.ConsoleUser;
 import com.hookrelay.testsupport.oidc.TestOidcProvider;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.zaxxer.hikari.HikariDataSource;
@@ -21,10 +23,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -86,9 +91,63 @@ class ConsoleFailureHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     client.close();
     jdbc.execute("ALTER TABLE IF EXISTS users_a2_fault RENAME TO users");
     jdbc.execute("TRUNCATE users CASCADE");
+    jdbc.execute("TRUNCATE organizations CASCADE");
   }
 
   // ==================== EVERY CONSOLE OPERATION ====================
+
+  /** Every console operation that reads a request body (PR #48 review, comment 14). */
+  static Stream<Operation> consoleOperationsWithBody() {
+    List<Operation> operations =
+        OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER).stream()
+            .filter(Operation::hasRequestBody)
+            .toList();
+    assertThat(operations).hasSize(12);
+    return operations.stream();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("consoleOperationsWithBody")
+  void givenTextPlainBody_whenCallingConsoleOperationWithBody_then415Documented(Operation operation)
+      throws Exception {
+    // Given: the owner of an organization and its project, so the route's permission passes and
+    // the body is read; every other ID is random (the body is refused before it is looked up)
+    ConsoleFixtures fixtures = new ConsoleFixtures(jdbc, OIDC);
+    ConsoleUser owner = fixtures.user("owner");
+    UUID organization = fixtures.organization("Acme", ConsoleFixtures.members(owner, "owner"));
+    UUID project = fixtures.project(organization, "Payments");
+    String path =
+        operation.path(name ->
+            switch (name) {
+              case "organizationId" -> organization.toString();
+              case "projectId" -> project.toString();
+              default ->
+                  operation.uuidPathParameter(name)
+                      ? UUID.randomUUID().toString()
+                      : ContractRequests.EVENT_TYPE;
+            });
+
+    HttpRequest.Builder request =
+        HttpRequest.newBuilder(base.resolve(path.substring(1)))
+            .timeout(Duration.ofSeconds(20))
+            .header("Authorization", "Bearer " + fixtures.token(owner))
+            .header("Content-Type", "text/plain")
+            .method(
+                operation.httpMethod(),
+                HttpRequest.BodyPublishers.ofString("not json", StandardCharsets.UTF_8));
+    if (operation.pathTemplate().endsWith("/replay")) {
+      request.header("Idempotency-Key", "contract-" + UUID.randomUUID());
+    }
+
+    // When
+    HttpResponse<String> response = send(request);
+
+    // Then: the documented console 415, with nothing written by the operation
+    OpenApiContract.expect(response, 415);
+    assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM organization_audit_events", Integer.class))
+        .isZero();
+  }
 
   @Test
   void givenOversizedBody_whenCallingEveryConsoleRoute_then413Documented() throws Exception {

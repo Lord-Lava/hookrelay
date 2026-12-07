@@ -784,11 +784,15 @@ class ConsoleAuthenticationHttpIntegrationTest extends AbstractHookRelayIntegrat
 
     // When
     RawHttpResponse console = rawClient.send("GET", ME, consoleHeaders, new byte[0]);
+    RawHttpResponse organizations =
+        rawClient.send("GET", "/v1/console/organizations", consoleHeaders, new byte[0]);
     RawHttpResponse machine = rawClient.send("POST", "/v1/events", machineHeaders, event);
 
     // Then: problem bodies, never an empty 400 or a 500
     OpenApiContract.expect(console, "GET", ME, 400);
     assertPathRejected(console, "GET " + ME);
+    OpenApiContract.expect(organizations, "GET", "/v1/console/organizations", 400);
+    assertPathRejected(organizations, "GET /v1/console/organizations");
     OpenApiContract.expect(machine, "POST", "/v1/events", 400);
     assertThat(machine.header("Cache-Control")).isEmpty();
     JsonNode problem = mapper.readTree(machine.bodyAsString());

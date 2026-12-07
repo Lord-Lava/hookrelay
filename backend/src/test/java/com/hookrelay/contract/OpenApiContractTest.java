@@ -574,6 +574,8 @@ class OpenApiContractTest {
       "com.hookrelay.auth.console.ConsoleAuthenticationHttpIntegrationTest#";
   private static final String CONSOLE_FAILURE =
       "com.hookrelay.auth.console.ConsoleFailureHttpIntegrationTest#";
+  private static final String CONSOLE_TEXT_BODY =
+      CONSOLE_FAILURE + "givenTextPlainBody_whenCallingConsoleOperationWithBody_then415Documented";
   private static final String CONSOLE_RATE_LIMIT =
       "com.hookrelay.auth.console.ConsoleRateLimitHttpIntegrationTest#";
   private static final String ORGANIZATIONS =
@@ -964,6 +966,27 @@ class OpenApiContractTest {
                   DEACTIVATION
                       + "givenUnsupportedContentType_whenDeactivate_then415ConsoleUnsupportedMediaType")),
           Map.entry("get /v1/console/organizations 403", List.of(UNVERIFIED_EMAIL)),
+          Map.entry(
+              "get /v1/console/organizations 400",
+              List.of(
+                  CONSOLE
+                      + "givenHeaderValueWithControlCharacter_whenRequested_then400ProblemBody")),
+          Map.entry("post /v1/console/organizations 415", List.of(CONSOLE_TEXT_BODY)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId} 415", List.of(CONSOLE_TEXT_BODY)),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId}/members/{userId} 415",
+              List.of(CONSOLE_TEXT_BODY)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations 415",
+              List.of(CONSOLE_TEXT_BODY)),
+          Map.entry("post /v1/console/invitations/accept 415", List.of(CONSOLE_TEXT_BODY)),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/projects 415",
+              List.of(CONSOLE_TEXT_BODY)),
+          Map.entry("patch /v1/console/projects/{projectId} 415", List.of(CONSOLE_TEXT_BODY)),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/api-keys 415", List.of(CONSOLE_TEXT_BODY)),
           Map.entry(
               "post /v1/console/organizations 400",
               List.of(
@@ -2290,6 +2313,45 @@ class OpenApiContractTest {
     assertThat(at(spec, "info").get("description").toString())
         .contains("console mirror under")
         .contains("not charged by it");
+  }
+
+  @Test
+  void givenEveryOperationWithRequestBody_whenInspectingResponses_then415IsDocumented() {
+    // Given: every operation that reads a request body (PR #48 review, comment 14)
+    List<Operation> withBody =
+        OpenApiContract.operations().stream().filter(Operation::hasRequestBody).toList();
+
+    // When / Then: another Content-Type is refused with 415 before the handler runs, so each
+    // documents it, with the console's headers on a console operation
+    for (Operation operation : withBody) {
+      Map<?, ?> responses = at(operation.definition(), "responses");
+      assertThat(ref(responses, "415"))
+          .as("%s", operation)
+          .isEqualTo(
+              RESPONSES
+                  + (operation.scheme() == SecurityScheme.CONSOLE_BEARER
+                      ? "ConsoleUnsupportedMediaType"
+                      : "UnsupportedMediaType"));
+    }
+    assertThat(withBody)
+        .filteredOn(operation -> operation.scheme() == SecurityScheme.CONSOLE_BEARER)
+        .isNotEmpty();
+  }
+
+  @Test
+  void givenEveryConsoleOperation_whenInspectingResponses_then400IsDocumented() {
+    // Given: every console operation reads the Authorization header, whose control characters the
+    // HTTP firewall refuses with 400 (PR #48 review, comment 15)
+    List<Operation> operations = OpenApiContract.operations(SecurityScheme.CONSOLE_BEARER);
+
+    // When / Then
+    for (Operation operation : operations) {
+      Map<?, ?> responses = at(operation.definition(), "responses");
+      assertThat(ref(responses, "400"))
+          .as("%s", operation)
+          .isIn(RESPONSES + "ConsoleBadRequest", RESPONSES + "PathRejected");
+    }
+    assertThat(operations).hasSize(40);
   }
 
   @Test

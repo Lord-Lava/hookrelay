@@ -1200,6 +1200,17 @@ details.
   `OPTIONS` would keep every check, because every console handler carries `@ConsolePermission`.
   `x-unmatched-requests` documents it; `ConsoleAuthenticationHttpIntegrationTest` "OPTIONS" (every
   console path, verified and unverified email, no user row, no request window, no ERROR line).
+- Review fix (2026-12-07, PR #48 review, comments 14 and 15): eight console operations with a JSON
+  body (`POST /v1/console/organizations`, `PATCH .../organizations/{organizationId}`,
+  `PATCH .../members/{userId}`, `POST .../invitations`, `POST /v1/console/invitations/accept`,
+  `POST .../organizations/{organizationId}/projects`, `PATCH /v1/console/projects/{projectId}`,
+  `POST .../api-keys`) now document their 415 (`ConsoleUnsupportedMediaType`), and
+  `GET /v1/console/organizations` its firewall 400 (`PathRejected`). `OpenApiContractTest` gains
+  two rules: every operation with a `requestBody` declares 415 (the console component on console
+  operations), and every console operation declares 400.
+  `ConsoleFailureHttpIntegrationTest.givenTextPlainBody_whenCallingConsoleOperationWithBody_then415Documented`
+  sends `text/plain` to each of the 12 console operations with a body as an owner;
+  `ConsoleAuthenticationHttpIntegrationTest`'s control-character case covers the new 400.
 
 ---
 
