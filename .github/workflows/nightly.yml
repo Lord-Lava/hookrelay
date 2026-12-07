@@ -78,7 +78,7 @@ jobs:
         run: docker build --progress=plain -t hookrelay-keycloak:local deploy/keycloak
       - name: Unit-test the drill's comparison and encryption rules
         run: python3 -m unittest scripts/test_compare_manifest.py scripts/test_pg_dump_script.py
-      - name: Run the restore drills (dump with application readiness, point in time, latest, Keycloak's realm)
+      - name: Run the restore drills (dump and latest with application readiness, point in time, Keycloak's realm)
         run: |
           scripts/backup/drill-ci.sh --app-image hookrelay-review:local --postgres-image hookrelay-postgres:local \
             --keycloak-image hookrelay-keycloak:local --report-dir "$RUNNER_TEMP/drill-reports"
@@ -88,7 +88,7 @@ jobs:
         run: |
           for report in "$RUNNER_TEMP"/drill-reports/drill-report-*.json; do
             [ -f "$report" ] || continue
-            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s: %s, rto_seconds=%s, flyway=%s, events=%s, keycloak_realm_rows=%s" % (d["mode"], d["status"], d["rto_seconds"], d["flyway_version"], d["counts"].get("events"), d.get("keycloak_realm_rows")))' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s: %s, recovery_target=%s, rto_seconds=%s, flyway=%s, events=%s, readiness=%s, keycloak_realm_rows=%s" % (d["mode"], d["status"], d.get("recovery_target"), d["rto_seconds"], d["flyway_version"], d["counts"].get("events"), d.get("app_readiness_http_status"), d.get("keycloak_realm_rows")))' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Upload the drill reports
         if: always()
