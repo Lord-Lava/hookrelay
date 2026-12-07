@@ -91,6 +91,12 @@ sum(rate(hookrelay_events_ingested_total[5m]))
 5. Start the backend; Flyway applies only missing forward migrations, and the outbox publishes
    every unpublished row again, including the rows of step 3 (consumers deduplicate, delivery is
    at-least-once).
+6. After a restore from logical dumps (not after a repository restore), run the identity
+   reconciliation of
+   [backup-restore.md](../operations/backup-restore.md#identity-reconciliation-after-a-logical-restore):
+   `hookrelay` and `keycloak` are dumped by separate `pg_dump` runs, so the restored pair can
+   disagree on deleted accounts. Restore both dumps of the same `<UTC>` stamp; when both must agree
+   exactly, prefer the repository restore (point in time or latest).
 
 The backup tooling of remediation step R8.5 is described in full elsewhere: the tooling, schedules, targets, restore semantics and
 the post-restore checklist are in [../operations/backup-restore.md](../operations/backup-restore.md);

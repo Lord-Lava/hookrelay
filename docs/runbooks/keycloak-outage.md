@@ -139,8 +139,11 @@ nft list counter inet hookrelay_egress data_denied
      The file names and the identity path are examples: use the newest dump, its checksum file,
      and the backup age identity of [backup-restore.md](../operations/backup-restore.md) (never
      stored on the host in normal operation). The count must be 1. Changes since the dump (new
-     accounts, password changes) are lost; sessions end, so users sign in again. The nightly drill
-     (`scripts/backup/drill-ci.sh --keycloak-image`) exercises the same restore.
+     accounts, password changes) are lost, and accounts deleted since the dump come back in
+     Keycloak; sessions end, so users sign in again. Run the
+     [identity reconciliation](../operations/backup-restore.md#identity-reconciliation-after-a-logical-restore)
+     once Keycloak runs. The nightly drill (`scripts/backup/drill-ci.sh --keycloak-image`)
+     exercises the same restore.
 6. After any restore, run `deploy/keycloak/bin/configure-realm.sh` with a temporary administrator
    ([keycloak-operations.md](keycloak-operations.md#bootstrap-administrator)), so the client secrets
    match the secrets directory.

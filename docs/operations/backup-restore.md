@@ -24,6 +24,16 @@ tokens with the realm's keys. The realm's configuration is also code (`deploy/ke
 users and keys exist only in the database. Restoring it alone is in
 [keycloak-outage.md](../runbooks/keycloak-outage.md#actions).
 
+**The two logical dumps are two snapshots.** `pg-dump.sh` dumps `hookrelay` and then `keycloak`
+with two separate `pg_dump` runs. Each dump is consistent in itself, but the `keycloak` snapshot is
+taken after the `hookrelay` dump has finished, so a sign-up, an email change or an account deletion
+(step A.7 deletes the Keycloak user, then anonymises the `users` row) in between is in one dump and
+not in the other. Restoring a pair of different `<UTC>` stamps, or `keycloak` alone, widens the gap:
+it can bring back a Keycloak account that an account deletion had removed. When both databases
+must agree, restore from the repository (point in time or latest): pgBackRest restores the whole
+cluster, both databases at one point. After a restore from dumps, restore both files of the same
+stamp and run the [identity reconciliation](#identity-reconciliation-after-a-logical-restore).
+
 ## Tooling
 
 | Layer | Tool | Why |
@@ -328,7 +338,10 @@ key components and client `hookrelay-dashboard` are present.
      (`shasum -a 256 -c` on macOS) checks the `.age` file and the manifests, and `restore-drill.sh`
      does the same for its `--dump` file whenever the `.sha256` sits next to it. Then decrypt with
      `age -d -i <identity>` and run `pg_restore --no-owner --no-acl --role=hookrelay` into a new
-     database of the same image.
+     database of the same image. Restore `keycloak-<UTC>` of the same stamp with it (the two dumps
+     are separate snapshots), and run the
+     [identity reconciliation](#identity-reconciliation-after-a-logical-restore) once the backend
+     and Keycloak run.
 3. Run the post-restore checklist against the restored server while archiving is still off.
 4. Switch the compose project to the new volume **with archiving on** (the default; never set
    `HOOKRELAY_ARCHIVE=off` on the production project, `deploy.sh` refuses any variable that is not in `deploy/.env.prod.example`, and `HOOKRELAY_ARCHIVE` is not), keeping the backend
@@ -338,6 +351,52 @@ key components and client `hookrelay-dashboard` are present.
    the repository: PITR into the window is impossible, and the new full backup is the first
    recoverable point of the new timeline. Note the window in the incident record, then start the
    backend.
+
+## Identity reconciliation after a logical restore
+
+Needed after any restore of `hookrelay` or `keycloak` from a logical dump (both, or one alone, as in
+[keycloak-outage.md](../runbooks/keycloak-outage.md#actions)); not after a repository restore, which
+restores both databases at one point. Run it with Keycloak running, before users are told the
+console is back. The `subject` of a `users` row is its Keycloak user ID, and an anonymised
+`DELETED` row keeps it. Never delete or edit a `users` row by hand: the audit log references it.
+
+1. **`DELETION_PENDING` rows.** Start the backend with the console enabled. `UserOffboardingJob`
+   retries every pending deletion each `hookrelay.console.offboarding.retry-interval` (5 minutes):
+   it deletes the Keycloak user (Keycloak's `404` counts as deleted) and anonymises the row to
+   `DELETED`. After two retry intervals the pending count of
+   [Stuck offboarding](../runbooks/keycloak-operations.md#stuck-offboarding) must be 0; otherwise
+   follow that procedure.
+2. **`DELETED` rows whose Keycloak user came back.** The job never reads `DELETED` rows, so delete
+   these users in Keycloak by hand. The console already refuses them (a non-`ACTIVE` row answers
+   401), but Keycloak still holds the erased person's address and password hash. List the deleted
+   subjects and realm `hookrelay`'s user IDs (read-only), and keep those in both lists:
+
+   ```shell
+   dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
+   dc exec -T postgres psql -U postgres -d hookrelay -At -v ON_ERROR_STOP=1 \
+     -c "SELECT subject FROM users WHERE identity_provider = 'keycloak' AND status = 'DELETED'" | sort >/tmp/deleted-subjects
+   dc exec -T postgres psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1 \
+     -c "SELECT u.id FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'" | sort >/tmp/keycloak-users
+   comm -12 /tmp/deleted-subjects /tmp/keycloak-users
+   ```
+
+   For each listed ID, with a temporary administrator as in
+   [keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator):
+   `dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete users/<id> -r hookrelay --config /tmp/kcadm.config`
+   (DANGEROUS: mutates state). Running the `comm` line again must print nothing.
+3. **`ACTIVE` rows whose Keycloak user is gone.** Write the `ACTIVE` subjects to
+   `/tmp/active-subjects` (the first query with `status = 'ACTIVE'`); `comm -23
+   /tmp/active-subjects /tmp/keycloak-users` lists those rows: the person deleted the
+   account between the two snapshots, an operator deleted the user in Keycloak, or `keycloak` was
+   restored from an older dump than `hookrelay` (then the account itself was lost). Such a user
+   cannot sign in. Escalate each to the maintainer; where the person confirms the deletion request
+   out of band, complete it with
+   [Deleting the account of a data subject who cannot sign in](../identity-operations.md#deleting-the-account-of-a-data-subject-who-cannot-sign-in)
+   (Keycloak has no such user: `keycloak_email` `''`, `keycloak_email_verified` `false`).
+4. Remove the lists: `rm -f /tmp/deleted-subjects /tmp/active-subjects /tmp/keycloak-users`.
+
+A Keycloak user without a `users` row needs nothing: the row is created on the user's next console
+request.
 
 ## Not covered here
 
