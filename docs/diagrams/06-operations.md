@@ -163,7 +163,7 @@ flowchart LR
     unlock["deploy/bin/unlock.sh: check-secret-storage.py (tmpfs, no unencrypted swap,<br/>no identity on disk), identity into /run/hookrelay/.unlock.*/age.key (0600)"] --> render
     sops["SOPS file, age-encrypted (ciphertext on the OS disk)<br/>/etc/hookrelay/hookrelay.prod.enc.yaml"] --> render
     render["deploy/bin/render-secrets.sh --provider sops --age-key that file<br/>clean environment, decrypt and check in a private directory,<br/>then rename each file into place; the identity file is deleted"] --> dir["HOOKRELAY_SECRETS_DIR /run/hookrelay/secrets, tmpfs<br/>root 0700, files 0444, retired-key directory 0555"]
-    dir --> deploy["deploy.sh, then host-state.py run-overdue"]
+    dir --> deploy["transient unit hookrelay-unlock-deploy.service<br/>(detached from the SSH session):<br/>deploy.sh, then host-state.py run-overdue"]
     dir -->|"Compose file secrets, read-only bind mounts"| runsecrets["/run/secrets in the containers"]
     runsecrets --> backend["backend: spring.config.import<br/>optional:configtree:/run/secrets/<br/>hookrelay.signing.encryption-key,<br/>hookrelay.signing.decryption-keys.version,<br/>spring.datasource.password, spring.rabbitmq.password"]
     runsecrets --> pg["postgres: superuser and application passwords,<br/>pgBackRest SAS and cipher pass rendered into tmpfs /run/pgbackrest"]

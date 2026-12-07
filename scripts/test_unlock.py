@@ -98,6 +98,15 @@ try:
     inherited = os.path.samestat(os.fstat(9), os.stat(deploy_lock))
 except OSError:
     inherited = False
+own_lock = None
+if name == 'deploy.sh' and not inherited:
+    # as deploy.sh's take_deploy_lock: open and take the lock, refused while another holds it
+    own_lock = open(deploy_lock, 'a')
+    try:
+        fcntl.flock(own_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print('deploy: another deployment is running', file=sys.stderr)
+        sys.exit(1)
 record = {'name': name, 'arguments': sys.argv[2:], 'environment': dict(os.environ),
           'identity_dirs': glob.glob(os.path.join(parent, '.unlock.*')),
           'unlock_lock_free': free(os.path.join(parent, 'unlock.lock')),
@@ -116,6 +125,56 @@ sys.exit(int(open(status_file).read()) if os.path.exists(status_file) else 0)
 
 
 DEPLOY_LOCK_LINE = 'deploy_lock=/run/lock/hookrelay-deploy.lock\n'
+SYSTEMD_DIR_LINE = 'systemd_dir=/run/systemd/system\n'
+# systemd-run without --wait, as unlock.sh calls it: records the unit, its properties and environment
+# and starts the command in a session of its own (a unit of PID 1 does not get the SSH session's
+# signals), with a minimal environment plus --setenv, its output into <unit>.log (the journal) and
+# its exit status into <unit>.status once it ended.
+FAKE_SYSTEMD_RUN = '''#!/usr/bin/env python3
+import json, os, subprocess, sys
+state = os.environ['FAKE_SYSTEMD']
+arguments = sys.argv[1:]
+unit, properties, setenv = None, [], {}
+while arguments and arguments[0].startswith('--'):
+    option = arguments.pop(0)
+    name, _, value = option.partition('=')
+    if name == '--unit':
+        unit = value
+    elif name == '--property':
+        properties.append(value)
+    elif name == '--setenv':
+        key, _, setting = value.partition('=')
+        setenv[key] = setting
+    elif name not in ('--quiet', '--description'):
+        sys.exit('fake systemd-run: unexpected ' + option)
+with open(os.path.join(state, 'systemd-run.jsonl'), 'a') as log:
+    log.write(json.dumps({'unit': unit, 'properties': properties, 'setenv': setenv, 'command': arguments}) + '\\n')
+environment = {name: value for name, value in os.environ.items() if name == 'PATH' or name.startswith('FAKE_')}
+environment.update(setenv)
+runner = 'import subprocess, sys; status = subprocess.run(sys.argv[2:]).returncode; open(sys.argv[1], "w").write(str(status))'
+with open(os.path.join(state, unit + '.log'), 'w') as output:
+    subprocess.Popen([sys.executable, '-c', runner, os.path.join(state, unit + '.status'), *arguments],
+                     env=environment, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                     start_new_session=True, close_fds=True)
+'''
+# systemctl show --property=ActiveState|ExecMainStatus --value <unit> and reset-failed <unit>.
+FAKE_SYSTEMCTL = '''#!/bin/sh
+state=$FAKE_SYSTEMD
+unit=$(eval echo "\\${$#}")
+case "$1 $2" in
+"show --property=ActiveState")
+  if [ -f "$state/$unit.status" ]; then
+    [ "$(cat "$state/$unit.status")" = 0 ] && echo inactive || echo failed
+  elif [ -f "$state/$unit.log" ]; then echo active; else echo inactive; fi ;;
+"show --property=ExecMainStatus") cat "$state/$unit.status" 2>/dev/null || echo 0 ;;
+"reset-failed $unit") [ -f "$state/$unit.status" ] && rm -f "$state/$unit.status" "$state/$unit.log"; exit 0 ;;
+*) echo "fake systemctl: unexpected $*" >&2; exit 1 ;;
+esac
+'''
+# journalctl --unit <unit> --follow --output=cat --since @<time>: the unit's output, followed.
+FAKE_JOURNALCTL = '''#!/bin/sh
+exec tail -n +1 -f "$FAKE_SYSTEMD/$2.log"
+'''
 
 
 def identity_text():
@@ -152,13 +211,18 @@ class UnlockFixture(unittest.TestCase):
         self.repo = self.work / 'repo'
         bin_dir = self.repo / 'deploy' / 'bin'
         bin_dir.mkdir(parents=True)
-        for name in ('unlock.sh', 'render-secrets.sh'):
+        for name in ('unlock.sh', 'unlock-deploy.sh', 'render-secrets.sh'):
             shutil.copy2(BIN / name, bin_dir / name)
-        # deploy.sh's lock, /run/lock/hookrelay-deploy.lock on the host, moved into the test directory
+        # deploy.sh's lock, /run/lock/hookrelay-deploy.lock on the host, and systemd's runtime
+        # directory, /run/systemd/system, moved into the test directory. Without that directory the
+        # second phase runs in the unlock's session (the fallback); UnlockDetachedTest creates it.
         self.deploy_lock = self.work / 'hookrelay-deploy.lock'
+        self.systemd_dir = self.work / 'systemd-runtime'
         unlock_text = (bin_dir / 'unlock.sh').read_text()
-        self.assertEqual(1, unlock_text.count(DEPLOY_LOCK_LINE))
-        (bin_dir / 'unlock.sh').write_text(unlock_text.replace(DEPLOY_LOCK_LINE, f"deploy_lock='{self.deploy_lock}'\n"))
+        for line in (DEPLOY_LOCK_LINE, SYSTEMD_DIR_LINE):
+            self.assertEqual(1, unlock_text.count(line))
+        unlock_text = unlock_text.replace(DEPLOY_LOCK_LINE, f"deploy_lock='{self.deploy_lock}'\n")
+        (bin_dir / 'unlock.sh').write_text(unlock_text.replace(SYSTEMD_DIR_LINE, f"systemd_dir='{self.systemd_dir}'\n"))
         self.logs = self.work / 'logs'
         self.logs.mkdir()
         (self.logs / 'record.py').write_text(RECORD)
@@ -194,7 +258,7 @@ class UnlockFixture(unittest.TestCase):
         inherited = {name: value for name, value in os.environ.items() if name != 'HOOKRELAY_ENV_FILE'}
         return dict(inherited, PATH=f'{self.fake_bin}{os.pathsep}{os.environ["PATH"]}',
                     FAKE_LOG_DIR=str(self.logs), FAKE_SECRETS_PARENT=str(self.parent),
-                    FAKE_DEPLOY_LOCK=str(self.deploy_lock))
+                    FAKE_DEPLOY_LOCK=str(self.deploy_lock), FAKE_SYSTEMD=str(self.systemd_dir))
 
     def unlock(self, *arguments, stdin=None, trace=False, environment=None):
         command = ['bash'] + (['-x'] if trace else []) + [str(self.repo / 'deploy' / 'bin' / 'unlock.sh'),
@@ -442,6 +506,116 @@ class UnlockLeftoverTest(UnlockFixture):
         self.assertEqual(0o600, mode(self.parent / 'unlock.lock'))
         # and the overdue jobs run without it: a deployment may start while a backup runs for hours
         self.assertIs(True, self.calls('host-state.py')[0]['deploy_lock_free'])
+
+
+class UnlockDetachedTest(UnlockFixture):
+
+    # ==================== THE DEPLOYMENT DETACHED FROM THE SSH SESSION (maintainer comment 5) ====================
+
+    def setUp(self):
+        super().setUp()
+        self.systemd_dir.mkdir()
+        for name, text in (('systemd-run', FAKE_SYSTEMD_RUN), ('systemctl', FAKE_SYSTEMCTL),
+                           ('journalctl', FAKE_JOURNALCTL)):
+            (self.fake_bin / name).write_text(text)
+            (self.fake_bin / name).chmod(0o755)
+
+    def units(self):
+        log = self.systemd_dir / 'systemd-run.jsonl'
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_givenSystemd_whenUnlocked_thenDeployAndTheOverdueJobsRunInTheTransientUnit(self):
+        for arguments, phase in (((), []), (('--recreate-postgres', '--defer-overdue'),
+                                            ['--defer-overdue', '--recreate-postgres'])):
+            with self.subTest(arguments=arguments):
+                # Given
+                (self.logs / 'calls.jsonl').unlink(missing_ok=True)
+                (self.systemd_dir / 'systemd-run.jsonl').unlink(missing_ok=True)
+
+                # When
+                result = self.unlock(*arguments)
+
+                # Then: started after the identity was deleted, with the environment file and no core dumps
+                self.assertEqual(0, result.returncode, result.stderr)
+                unit, = self.units()
+                self.assertEqual('hookrelay-unlock-deploy.service', unit['unit'])
+                self.assertEqual([str(self.repo / 'deploy' / 'bin' / 'unlock-deploy.sh'), *phase], unit['command'])
+                self.assertEqual({'HOOKRELAY_ENV_FILE': str(self.env_file)}, unit['setenv'])
+                self.assertEqual(['UMask=0077', 'LimitCORE=0'], unit['properties'])
+                deploy, = self.calls('deploy.sh')
+                self.assertEqual([], deploy['identity_dirs'])
+                self.assertEqual([arg for arg in arguments if arg != '--defer-overdue'], deploy['arguments'])
+                self.assertEqual(str(self.env_file), deploy['environment']['HOOKRELAY_ENV_FILE'])
+                # deploy.sh holds the lock itself (the unit inherits no descriptor)
+                self.assertEqual((False, False), (deploy['deploy_lock_free'], deploy['deploy_lock_on_fd_9']))
+                self.assertEqual([] if arguments else [['run-overdue']],
+                                 [call['arguments'] for call in self.calls('host-state.py')])
+                self.assertIn('unlock: unlocked', result.stdout)
+                self.assertIdentityGone()
+                self.assertIdentityNeverExposed(result.stdout, result.stderr)
+
+    def test_givenSystemd_whenTheSessionHangsUpDuringTheDeploy_thenTheDeploymentAndTheJobsComplete(self):
+        # Given an unlock whose deploy.sh runs for a while
+        (self.logs / 'deploy.sh.block').touch()
+        process = subprocess.Popen(['bash', str(self.repo / 'deploy' / 'bin' / 'unlock.sh'), '--store',
+                                    str(self.store)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, env=self.environment(),
+                                   start_new_session=True)
+        process.stdin.write(self.identity)
+        process.stdin.close()
+        deadline = time.monotonic() + 60
+        while not (self.logs / 'deploy.sh.started').exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue((self.logs / 'deploy.sh.started').exists(), 'deploy.sh never started')
+
+        # When the SSH session ends (its whole process group gets SIGHUP)
+        os.killpg(process.pid, signal.SIGHUP)
+        process.wait(timeout=60)
+        process.stdout.close()
+        process.stderr.close()
+        (self.logs / 'deploy.sh.release').touch()
+
+        # Then the unlock is gone, but its deployment and the overdue jobs run to the end
+        self.assertNotEqual(0, process.returncode)
+        deadline = time.monotonic() + 60
+        status = self.systemd_dir / 'hookrelay-unlock-deploy.service.status'
+        while not status.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual('0', status.read_text())
+        self.assertEqual([['run-overdue']], [call['arguments'] for call in self.calls('host-state.py')])
+        self.assertIdentityGone()
+
+    def test_givenSystemd_whenAnOverdueJobOrDeployFails_thenTheUnitsStatusIsTheUnlocksResult(self):
+        for name, status, expected, text in (('host-state.py', 1, 3, 'an overdue job did not succeed'),
+                                             ('deploy.sh', 1, 1, 'deploy.sh failed (above)')):
+            with self.subTest(failing=name):
+                # Given
+                for path in self.logs.glob('*.status'):
+                    path.unlink()
+                (self.logs / 'calls.jsonl').unlink(missing_ok=True)
+                self.fail_with(name, status)
+
+                # When
+                result = self.unlock()
+
+                # Then
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                self.assertIn(text, result.stderr)
+                self.assertFalse((self.systemd_dir / 'hookrelay-unlock-deploy.service.status').exists(),
+                                 'the failed unit was not reset')
+
+    def test_givenTheUnitOfAnEarlierUnlockStillRuns_whenUnlocked_thenNoSecondDeploymentStarts(self):
+        # Given (a deployment detached from an earlier, dropped session)
+        (self.systemd_dir / 'hookrelay-unlock-deploy.service.log').write_text('')
+
+        # When
+        result = self.unlock()
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('the deployment of an earlier unlock is still running', result.stderr)
+        self.assertEqual([], self.units())
+        self.assertIdentityGone()
 
 
 class UnlockConcurrencyTest(UnlockFixture):

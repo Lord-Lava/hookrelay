@@ -88,19 +88,23 @@ time() - hookrelay_host_task_last_success_timestamp_seconds
    `unlock.sh` refuses a terminal on standard input, checks that the secrets directory is on tmpfs,
    that no unencrypted swap is active and that no age identity is on a disk, removes what an earlier
    unlock killed by SIGKILL left in `/run/hookrelay`, copies the identity into a private 0600 file in
-   tmpfs, renders the secrets, deletes the file, runs `deploy/bin/deploy.sh` (which records the
-   unlock) and then starts every scheduled job that is overdue through its unit, one after another
-   (`systemctl start hookrelay-job@<job>.service`, waiting for each). It ends with
+   tmpfs, renders the secrets and deletes the file. Then, as the transient unit
+   `hookrelay-unlock-deploy.service` (it follows the unit's journal and returns its result), it runs
+   `deploy/bin/deploy.sh` (which records the unlock) and starts every scheduled job that is overdue
+   through its unit, one after another (`systemctl start hookrelay-job@<job>.service`, waiting for
+   each). It ends with
    `unlock: unlocked`. Running it again is safe; while one unlock renders, a second is refused
    (`another unlock.sh is running on this host`), and while a deployment runs (another unlock's
    `deploy.sh`, or `deploy.sh` run by hand), an unlock and `--render-only` are refused before they
    read the identity (`a deployment is running`): wait for it to end, then run it again.
 
-   The overdue jobs run under systemd: their output is in the journal (Diagnosis), and if the SSH
-   session drops during a long one (Sunday's full backup), that job still completes. A job that
-   `unlock.sh` had not started yet runs at its next timer, or now with
-   `sudo /opt/hookrelay/deploy/bin/host-state.py run-overdue`. A job its timer had already started
-   is not run a second time: the unit re-checks under the job lock that it is still overdue.
+   The deployment and the overdue jobs run under systemd: their output is in the journal
+   (`sudo journalctl --unit hookrelay-unlock-deploy.service`, Diagnosis), and if the SSH session drops
+   once the identity file is deleted, during `deploy.sh` or a long job (Sunday's full backup), both
+   still complete; check the result with `host-state.py status`. An unlock while that unit still
+   runs is refused (`the deployment of an earlier unlock is still running`). A job its timer had
+   already started is not run a second time: the unit re-checks under the job lock that it is still
+   overdue.
 2. **It refuses before reading the identity** (`check-secret-storage: ...`):
    - not on tmpfs: `HOOKRELAY_SECRETS_DIR` in `deploy/.env.prod` must be `/run/hookrelay/secrets`;
    - unencrypted swap: `sudo swapoff --all` and remove the swap entry from `/etc/fstab` (and any swap

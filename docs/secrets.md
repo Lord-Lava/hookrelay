@@ -277,19 +277,24 @@ requires the caller to own `deploy/.env.prod` (root), runs the storage check on
 `HOOKRELAY_SECRETS_DIR` before it creates or reads anything, takes the unlock lock
 (`/run/hookrelay/unlock.lock`: one unlock at a time; a second one is refused until the first has
 rendered) and then `deploy.sh`'s deployment lock (`/run/lock/hookrelay-deploy.lock`, refused while
-a deployment runs, and held until `deploy.sh` ended, which takes it over on file descriptor 9;
-`--render-only` releases it after the render): a render never replaces the files while a
-deployment starts containers that read them, and no deployment starts while a render replaces
-them, which would leave containers on two generations of the files. It removes the identity and render directories that an unlock killed by SIGKILL or the OOM
+a deployment runs, held until the render ended; `deploy.sh` takes it again for the deployment): a
+render never replaces the files while a deployment starts containers that read them, and no
+deployment starts while a render replaces them, which would leave containers on two generations
+of the files. Between the render and the deployment another unlock may run whole; each deployment
+still reads one complete render. It removes the identity and render directories that an unlock killed by SIGKILL or the OOM
 killer left next to it (`.unlock.*`, `.render-secrets.*`), creates a private directory (0700) there
 and checks that one too, copies standard input (at most 16 KiB) into a 0600 file there and checks
 that it holds an age identity without printing it, renders with
-`render-secrets.sh --provider sops --age-key <that file>`, deletes the file, releases the unlock lock, runs
-`deploy.sh`, which records the unlock (`deploy/bin/host-state.py mark-unlocked`), and finally starts
-every scheduled job that is overdue through its unit, one after another, waiting for each
-(`systemctl start hookrelay-job@<job>.service`;
-[backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)): the jobs are in the
-journal, and a closed SSH session does not stop the one in progress. A trap deletes the identity on
+`render-secrets.sh --provider sops --age-key <that file>`, deletes the file and releases the locks.
+The rest no longer depends on the SSH session: `deploy/bin/unlock-deploy.sh` runs as the transient
+unit `hookrelay-unlock-deploy.service` (`systemd-run`; `unlock.sh` follows its journal and waits for
+it, and returns its result), so a session that drops in the middle of `compose up` does not leave
+some services recreated and others not. It runs `deploy.sh`, which records the unlock
+(`deploy/bin/host-state.py mark-unlocked`), and finally starts every scheduled job that is overdue
+through its unit, one after another, waiting for each (`systemctl start hookrelay-job@<job>.service`;
+[backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)): all of it is in the
+journal (`journalctl --unit hookrelay-unlock-deploy.service`), and a closed SSH session stops none
+of it. Without systemd (tests) the phase runs in the session. A trap deletes the identity on
 every exit, failures, interrupts and a closed SSH session (SIGHUP) included; only SIGKILL or a power
 loss during the render leaves it, in tmpfs, until the next unlock removes it or the next boot.
 The identity is never in a shell variable, an argument list, an environment or the output (it goes
