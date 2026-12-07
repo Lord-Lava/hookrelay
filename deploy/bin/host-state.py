@@ -402,12 +402,22 @@ class Host:
             return None
 
     def satisfied_at(self, job):
+        """The latest success that satisfies the job; a stamp later than now does not count."""
+        now = self.now()
         stamps = [stamp for stamp in (self.last_success(name) for name in (job.name,) + job.satisfied_by)
-                  if stamp is not None]
+                  if stamp is not None and stamp <= now]
         return max(stamps) if stamps else None
 
     def overdue(self, job):
-        due = previous_run(job, datetime.fromtimestamp(self.now(), tz=timezone.utc))
+        now = self.now()
+        for name in (job.name,) + job.satisfied_by:
+            stamp = self.last_success(name)
+            if stamp is not None and stamp > now:
+                # Written while the clock was ahead (an RTC or NTP correction after the boot): it would
+                # silence the job until real time catches up, so it is not counted.
+                log(f'{name}: its last success ({iso(stamp)}) is later than now ({iso(now)}): the clock was '
+                    f'ahead when it was recorded; it does not count, so {job.name} is due by its schedule')
+        due = previous_run(job, datetime.fromtimestamp(now, tz=timezone.utc))
         satisfied = self.satisfied_at(job)
         return satisfied is None or satisfied < due.timestamp()
 

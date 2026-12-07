@@ -631,6 +631,24 @@ class JobRunTest(HostFixture):
         self.assertEqual(0, status)
         self.assertEqual(['pgbackrest.sh|backup diff'], [line.rsplit('|', 2)[0] for line in self.calls()])
 
+    def test_givenSuccessStampFromTheFuture_whenIfOverdue_thenTheJobRunsAndTheSkewIsLogged(self):
+        # Given (maintainer comment 3) a stamp written while the clock was three days ahead
+        self.stamp('backup-diff', '2026-12-11T08:00')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, output = self.call('run', '--if-overdue', 'backup-diff')
+        _, report = self.call('status')
+
+        # Then
+        self.assertEqual(0, status, output)
+        self.assertEqual(['pgbackrest.sh|backup diff'], [line.rsplit('|', 2)[0] for line in self.calls()])
+        self.assertIn('backup-diff: its last success (2026-12-11T08:00:00Z) is later than now', output)
+        self.assertIn('clock', output)
+        diff = next(line for line in report.splitlines() if line.startswith('backup-diff'))
+        self.assertNotIn('2026-12-11', diff)
+
     def test_givenRunWithoutIfOverdue_whenTheJobIsNotOverdue_thenItRunsAnyway(self):
         # Given (an extra run that the operator asks for)
         self.stamp('backup-diff', '2026-12-08T07:00')
