@@ -69,6 +69,15 @@ def values(unit, section, key):
     return [value for name, value in unit.get(section, []) if name == key]
 
 
+def timespan(text):
+    """Seconds of a systemd time span such as 19h, 90min or 1h 30min."""
+    units = {'h': 3600, 'min': 60, 's': 1}
+    parts = re.findall(r'(\d+)\s*(h|min|s)', text)
+    if not parts or re.sub(r'(\d+)\s*(h|min|s)|\s', '', text):
+        raise ValueError(f'not a time span this test reads: {text}')
+    return sum(int(number) * units[unit] for number, unit in parts)
+
+
 JOB_UNIT = parse_unit((UNITS / 'hookrelay-job@.service').read_text())
 
 
@@ -103,10 +112,21 @@ class HostFixture(unittest.TestCase):
         self.stamp_dir = root / 'var' / 'jobs'
         self.boot_id = 'boot-1'
         self.clock = Clock('2026-12-08T08:00')  # a Tuesday
+        self.elapsed = [0.0]
+        self.sleeps = []
         self.host = tool.Host(self.state_dir, self.stamp_dir, self.checkout, now=self.clock,
-                              boot_id=lambda: self.boot_id, boot_time=lambda: int(utc('2026-12-08T07:58')))
+                              boot_id=lambda: self.boot_id, boot_time=lambda: int(utc('2026-12-08T07:58')),
+                              monotonic=lambda: self.elapsed[0], sleep=self.fake_sleep)
+        self.on_sleep = None
         self.units = []
         self.host.start_unit = self.fake_systemd
+
+    def fake_sleep(self, seconds):
+        """No real wait: advances the monotonic clock and runs what happens meanwhile."""
+        self.sleeps.append(seconds)
+        self.elapsed[0] += seconds
+        if self.on_sleep:
+            self.on_sleep()
 
     def fake_systemd(self, unit):
         """systemctl start <unit> of a oneshot hookrelay-job@<job>.service: ExecStartPre, then
@@ -227,6 +247,31 @@ class SystemdUnitsTest(unittest.TestCase):
         self.assertEqual(['oneshot'], values(unit, 'Service', 'Type'))
         self.assertEqual([], values(unit, 'Service', 'Restart'))
         self.assertTrue(values(unit, 'Service', 'TimeoutStartSec'))
+
+    def test_givenJobService_whenParsed_thenItsStartDeadlineCoversTheLongestLockWaitPlusEveryJobsBudget(self):
+        # Given (PR #51 review, comments 2 and 5): TimeoutStartSec counts ExecStartPre and the whole
+        # ExecStart, the wait for jobs.lock included
+        unit = parse_unit((UNITS / 'hookrelay-job@.service').read_text())
+
+        # When
+        deadline = [timespan(value) for value in values(unit, 'Service', 'TimeoutStartSec')]
+
+        # Then the unit never stops a job that waited at most its bound and runs within its budget
+        needed = max(tool.lock_wait_bound(job) + job.timeout for job in tool.JOBS)
+        self.assertEqual(1, len(deadline))
+        self.assertGreaterEqual(deadline[0], needed + 10 * 60)
+
+    def test_givenEachJob_whenItsLockWaitIsBounded_thenTheBoundAdmitsEveryOtherJobOnceAtItsFullBudget(self):
+        for job in tool.JOBS:
+            with self.subTest(job=job.name):
+                # Given
+                others = sum(other.timeout for other in tool.JOBS if other.name != job.name)
+
+                # When
+                bound = tool.lock_wait_bound(job)
+
+                # Then
+                self.assertGreater(bound, others)
 
     def test_givenBootUnit_whenParsed_thenItWritesTheLockedStateAtEveryBoot(self):
         # Given
@@ -592,6 +637,73 @@ class JobRunTest(HostFixture):
         self.assertEqual(1, len(self.calls()))
 
 
+class JobLockWaitTest(HostFixture):
+
+    # ==================== WAITING FOR THE JOB LOCK (PR #51 review, comments 2 and 5) ====================
+
+    def hold_job_lock(self):
+        held = open(self.state_dir / 'jobs.lock', 'a', encoding='ascii')
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        return held
+
+    def test_givenLockHeldLongerThanTheBound_whenJobRun_thenFailsWithoutStartingIt(self):
+        # Given an unlocked host whose job lock another job keeps
+        self.call('boot')
+        self.unlock()
+        self.hold_job_lock()
+
+        # When
+        status, output = self.call('run', '--if-overdue', 'backup-verify')
+
+        # Then: the job did not start, so neither the unit deadline nor its own budget cut it short
+        bound = tool.lock_wait_bound(tool.job_named('backup-verify'))
+        self.assertEqual(1, status)
+        self.assertEqual([], self.calls())
+        self.assertIn(f'backup-verify failed: the job lock stayed held for {bound} s', output)
+        self.assertGreaterEqual(self.elapsed[0], bound)
+        self.assertLess(self.elapsed[0], bound + 2 * tool.LOCK_POLL)
+        self.assertFalse((self.stamp_dir / 'backup-verify.last-success').exists())
+
+    def test_givenLockReleasedAfterHours_whenJobRun_thenItRunsWithItsWholeBudgetFromTheAcquisition(self):
+        # Given the Sunday full backup holds the lock for five hours of the waiting verification
+        self.call('boot')
+        self.unlock()
+        held = self.hold_job_lock()
+
+        def release():
+            if self.elapsed[0] >= 5 * 3600:
+                fcntl.flock(held, fcntl.LOCK_UN)
+        self.on_sleep = release
+        timeouts = []
+        real_run = tool.subprocess.run
+
+        def run(*arguments, **options):
+            timeouts.append(options.get('timeout'))
+            return real_run(*arguments, **options)
+
+        # When
+        with mock.patch.object(tool.subprocess, 'run', run):
+            status, output = self.call('run', '--if-overdue', 'backup-verify')
+
+        # Then
+        self.assertEqual(0, status, output)
+        self.assertEqual([tool.job_named('backup-verify').timeout], timeouts)
+        self.assertEqual(['pgbackrest.sh|verify'], [line.rsplit('|', 2)[0] for line in self.calls()])
+
+    def test_givenFreeLock_whenJobRun_thenNoWait(self):
+        # Given
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, _ = self.call('run', 'backup-diff')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual([], self.sleeps)
+
+
 class SystemctlStartTest(unittest.TestCase):
 
     # ==================== STARTING A UNIT ====================
@@ -694,29 +806,20 @@ class OverdueTest(HostFixture):
         self.unlock()
         held = open(self.state_dir / 'jobs.lock', 'a', encoding='ascii')
         self.addCleanup(held.close)
-        real_flock = fcntl.flock
-        real_flock(held, fcntl.LOCK_EX)
-        waited = []
+        fcntl.flock(held, fcntl.LOCK_EX)
 
-        def flock(handle, operation):
-            if (operation == fcntl.LOCK_EX and getattr(handle, 'name', '').endswith('jobs.lock')
-                    and handle is not held):
-                # the lock is really held: a non-blocking attempt fails
-                with self.assertRaises(BlockingIOError):
-                    real_flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                waited.append(handle.name)
-                # while run-overdue waits, the timer's run succeeds and releases the lock
-                self.stamp('logical-dump', '2026-12-08T08:00')
-                real_flock(held, fcntl.LOCK_UN)
-            return real_flock(handle, operation)
+        def timer_run_succeeds():
+            # while run-overdue waits, the timer's run succeeds and releases the lock
+            self.stamp('logical-dump', '2026-12-08T08:00')
+            fcntl.flock(held, fcntl.LOCK_UN)
+        self.on_sleep = timer_run_succeeds
 
         # When
-        with mock.patch.object(tool.fcntl, 'flock', flock):
-            status, output = self.call('run-overdue')
+        status, output = self.call('run-overdue')
 
         # Then the job is not started a second time
         self.assertEqual(0, status, output)
-        self.assertEqual(1, len(waited), 'run-overdue never waited for the job lock')
+        self.assertEqual(1, len(self.sleeps), 'run-overdue never waited for the job lock')
         self.assertEqual([], self.calls())
         self.assertIn('logical-dump skipped: it succeeded at 2026-12-08T08:00:00Z', output)
 

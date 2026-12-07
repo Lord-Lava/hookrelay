@@ -18,5 +18,9 @@ After=docker.service hookrelay-host-state.service
 Type=oneshot
 ExecStartPre=/opt/hookrelay/deploy/bin/host-state.py require-unlocked %i
 ExecStart=/opt/hookrelay/deploy/bin/host-state.py run --if-overdue %i
-# The longest job (a full backup or verify) is bounded by host-state.py at 6 hours.
-TimeoutStartSec=7h
+# The start deadline covers the wait for the job lock as well (TimeoutStartSec counts ExecStartPre
+# and the whole ExecStart). host-state.py bounds that wait per job by the budgets of all the other
+# jobs plus 15 minutes, and each job's own budget (6 hours at most: a full backup or verify) counts
+# from the moment it holds the lock; together at most 18 h 30 min. 19h leaves a margin, so systemd
+# never stops a job inside its own budget (scripts/test_host_state.py checks the arithmetic).
+TimeoutStartSec=19h

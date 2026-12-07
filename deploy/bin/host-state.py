@@ -20,7 +20,8 @@ runs once (docs/operations/backup-restore.md, "Schedules").
                                       --if-overdue (ExecStart of hookrelay-job@.service) only if it is
                                       still overdue once the job lock is held, so a run that waited for
                                       another run of the same job does not repeat it. Without it the
-                                      job runs regardless (an extra run the operator asks for)
+                                      job runs regardless (an extra run the operator asks for). The
+                                      wait for the job lock is bounded (lock_wait_bound below)
   host-state.py run-overdue           for every job whose last success is older than its most recent
                                       scheduled time, in the order of JOBS and one after another:
                                       `systemctl start hookrelay-job@<job>.service`, which waits until
@@ -111,6 +112,22 @@ JOBS = (
     Job('backup-verify', ('Sun',), '03:30', ('scripts/backup/pgbackrest.sh', 'verify'), 6 * 3600),
 )
 JOB_NAMES = tuple(job.name for job in JOBS)
+
+# The jobs share one lock (jobs.lock), so a job may wait for the others. While one job waits, each
+# other job holds the lock at most once (systemd runs one instance of a unit at a time, and a job
+# that just succeeded is not overdue) and for at most its own budget, plus a little for starting
+# and stamping. The wait is bounded by exactly that; a job whose wait runs out fails before it
+# starts (no success stamp: it runs at its next timer or the next unlock), and its own budget
+# (Job.timeout) counts from the moment it holds the lock. TimeoutStartSec of
+# deploy/systemd/hookrelay-job@.service is at least the largest bound plus budget plus a margin
+# (scripts/test_host_state.py checks it), so systemd never stops a job inside its own budget.
+LOCK_POLL = 5
+LOCK_WAIT_MARGIN = 15 * 60
+
+
+def lock_wait_bound(job):
+    """Seconds a job waits for jobs.lock at most: every other job's budget once, plus a margin."""
+    return sum(other.timeout for other in JOBS if other.name != job.name) + LOCK_WAIT_MARGIN
 
 
 def job_named(name):
@@ -220,7 +237,8 @@ class Host:
     injectable for scripts/test_host_state.py."""
 
     def __init__(self, state_dir=STATE_DIR, stamp_dir=STAMP_DIR, checkout=CHECKOUT, now=time.time,
-                 boot_id=read_boot_id, boot_time=read_boot_time, start_unit=systemctl_start, env_file=None):
+                 boot_id=read_boot_id, boot_time=read_boot_time, start_unit=systemctl_start, env_file=None,
+                 monotonic=time.monotonic, sleep=time.sleep):
         self.state_dir = Path(state_dir)
         self.stamp_dir = Path(stamp_dir)
         self.checkout = Path(checkout)
@@ -230,15 +248,30 @@ class Host:
         self.boot_id = boot_id
         self.boot_time = boot_time
         self.start_unit = start_unit
+        self.monotonic = monotonic
+        self.sleep = sleep
 
     # ==================== STATE ====================
 
-    def _lock(self, name):
+    def _lock(self, name, wait=None):
+        """The open, exclusively locked file; with wait (seconds) None once that much time passed
+        without the lock (polled every LOCK_POLL seconds: flock(2) has no timeout)."""
         self.state_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
         handle = open(self.state_dir / name, 'a', encoding='ascii')
         os.chmod(self.state_dir / name, 0o600)
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        return handle
+        if wait is None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            return handle
+        deadline = self.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return handle
+            except BlockingIOError:
+                if self.monotonic() >= deadline:
+                    handle.close()
+                    return None
+                self.sleep(LOCK_POLL)
 
     def _load(self):
         """The state of this boot; a missing, unreadable or earlier boot's state is a locked one."""
@@ -375,7 +408,13 @@ class Host:
 
     def run(self, name, only_if_overdue=False):
         job = job_named(name)
-        with self._lock('jobs.lock'):
+        bound = lock_wait_bound(job)
+        lock = self._lock('jobs.lock', wait=bound)
+        if lock is None:
+            log(f'{name} failed: the job lock stayed held for {bound} s (another job runs longer than its '
+                'budget, or a run outside the schedule); it did not start and runs at its next timer or unlock')
+            return 1
+        with lock:
             if not self.unlocked(self._load()):
                 return self.refuse(name)
             if only_if_overdue and not self.overdue(job):

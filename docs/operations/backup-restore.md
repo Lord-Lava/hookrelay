@@ -159,6 +159,14 @@ lock: a start that waited for another run of the same job (its timer's) and find
 does nothing, and a timer's start at the scheduled time is always overdue. Each overdue job runs
 once; a second unlock the same day runs nothing.
 
+**Job lock and deadlines.** The jobs share one lock, so on a Sunday the verification can wait for the
+full backup, the dump and the export. A job's own budget (6 hours for a full backup or verify, 3 for
+a differential backup or the dump, 15 minutes for the export) counts from the moment it holds the
+lock. Its wait is bounded by the budgets of all the other jobs plus 15 minutes; a job whose wait runs
+out fails without starting (no success record: it runs at its next timer or unlock). The unit's
+`TimeoutStartSec=19h` covers the longest bound plus budget (18 h 30 min), so systemd never stops a
+job inside its own budget.
+
 **Auto-shutdown and the RPO (PROPOSED default, maintainer decision pending).** Keep the daily 19:00
 UTC auto-shutdown of the beta VM ([deploy/azure/README.md](../../deploy/azure/README.md#7-auto-shutdown-and-budget)
 step 7), and let each day's first unlock run that day's backups. With it:
