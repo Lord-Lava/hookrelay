@@ -1,7 +1,7 @@
 # Secrets: inventory, store, injection and rotation
 
-Remediation step R8.4 (audit findings M-21 and L-19, plan decision D-13, rulings X-10 and X-19,
-[ADR-025](architecture.md#adr-025-secrets-handling--file-secrets-rotation-procedure-kms-deferred)).
+Remediation steps R8.4 and R8.4b (audit findings M-21 and L-19, plan decision D-13, rulings X-10 and
+X-19, [ADR-025](architecture.md#adr-025-secrets-handling--file-secrets-rotation-procedure-kms-deferred)).
 This document names every secret HookRelay needs in production, where each one lives per
 environment, how it reaches the application, how it is rotated and what a leak exposes. The
 procedures are the runbooks
@@ -21,6 +21,10 @@ Rules that hold everywhere (AGENTS.md sections 7.4, 7.5 and 13):
   `deploy/compose.prod.yml`, and its `--live` smoke refuses both in the running backend.
 - One script turns the secret store into files: `deploy/bin/render-secrets.sh`. It is the only
   extension point for another store (a vendor secret manager at paid production).
+- On the beta host the rendered files and the host's age identity live in memory only: the files in
+  the tmpfs directory `/run/hookrelay/secrets`, the identity on no disk of the VM. After every boot
+  the operator unlocks the host with `deploy/bin/unlock.sh`
+  ([Where the files live](#where-the-files-live-tmpfs-and-the-unlock), step R8.4b).
 
 ## Inventory
 
@@ -41,7 +45,7 @@ Rules that hold everywhere (AGENTS.md sections 7.4, 7.5 and 13):
 | Keycloak SMTP password `keycloak-smtp-password` (optional; SMTP deferred, question Q-A03) | the store when SMTP is enabled; rendered file applied by `configure-realm.sh` | operator | on a trigger and with the provider's policy | sending email as the configured sender | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) (SMTP settings) |
 | Keycloak temporary administrator (master realm) | none at rest outside Keycloak's database: created for one procedure with `bootstrap-admin user` and deleted at its end | operator | every procedure | full control of Keycloak while it exists (reachable only through the SSH tunnel) | [keycloak-operations.md](runbooks/keycloak-operations.md#bootstrap-administrator) |
 | Caddy ACME account key and certificate keys | the `caddy_data` volume on the host (`/data/caddy`) | operator | Caddy renews certificates by itself; account key only on exposure | revocation of the API's certificates (an outage), never issuance for a name the attacker cannot validate | compromise case 7 |
-| Host age identity `/etc/hookrelay/age.key` (root, 0400) | generated on the beta host, never copied off it | operator | on exposure, operator departure, host rebuild | with the encrypted store: every secret in it | compromise case 5 |
+| Host age identity (an `AGE-SECRET-KEY-1...` identity file) | on no disk of the VM (ADR-025): created off the host and kept by the operator (password manager, or a file on an encrypted workstation disk); at each unlock it travels over SSH on standard input into a private 0600 tmpfs file, which `unlock.sh` deletes after the render | operator | on exposure, operator departure, and whenever it was found on a disk of the host | with the encrypted store (on the host and in the operations repository, history included): every secret in it | compromise case 5; loss: [host-unlock.md](runbooks/host-unlock.md) Action 4 |
 | Maintainer age identity | the maintainer's password manager | maintainer | as the host identity | the live and the escrow store | compromise case 5 |
 | CI: `NVD_API_KEY` | GitHub Actions secret | maintainer | on exposure (regenerate at nvd.nist.gov) | NVD API quota only | GitHub settings |
 | CI: `GITHUB_TOKEN`; cosign keyless signing | issued per job by GitHub Actions, scoped by each workflow's `permissions` | GitHub | per job, nothing to rotate | the job's own permissions for the job's lifetime | not applicable |
@@ -58,18 +62,20 @@ those builds are treated as exposed; the checklist is in
 |---|---|---|---|---|
 | Local | the developer's `.env` (git-ignored) | environment variables of `docker-compose.yml`; a retired key as `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>` in an override file, or `SPRING_APPLICATION_JSON` | whenever | none |
 | Internal test | generated per run and discarded: the synthetic key of `application-test.yml`, random values in `verify-compose.py`; `verify-compose-prod.py --live` renders its random secrets with `render-secrets.sh --provider file` | Testcontainers properties, environment variables, or files as on the beta host | every run | none |
-| Private beta | SOPS file encrypted with age, in the private operations repository (never this one) | `render-secrets.sh --provider sops` on the host, files in `HOOKRELAY_SECRETS_DIR`, Compose file secrets, `/run/secrets/<property>`, the `prod` profile's configuration tree | master key before the first paying customer and on every trigger; passwords on a trigger; backup SAS within 90 days; the rotation drill again in R9.2 | the master key is a file (ADR-025: KMS deferred, risk accepted) |
+| Private beta | SOPS file encrypted with age, in the private operations repository (never this one) | after every boot `unlock.sh` (identity on standard input, `render-secrets.sh --provider sops`) renders the files into the tmpfs `HOOKRELAY_SECRETS_DIR`; Compose file secrets, `/run/secrets/<property>`, the `prod` profile's configuration tree | master key before the first paying customer and on every trigger; passwords on a trigger; backup SAS within 90 days; the rotation drill again in R9.2 | the master key is a file (ADR-025: KMS deferred, risk accepted) |
 | Paid production | a vendor secret manager (on Azure: Key Vault), through a new `render-secrets.sh` provider using the vendor CLI | as the beta | database and broker passwords every 90 days, master or wrapping key yearly and on every incident | KMS envelope encryption of the endpoint secrets (ADR-025 target design) |
 | Business-critical | as paid production | as paid production | as paid production, plus a quarterly rotation drill | HSM-backed KMS keys (Key Vault Managed HSM), two-person control of the KMS administrator role, audited key access |
 
 ## Injection contract (private beta)
 
 ```text
-operations repository                       beta host                                     backend container
-hookrelay.prod.enc.yaml  --copy-->  /etc/hookrelay/hookrelay.prod.enc.yaml
-(SOPS, age recipients)              render-secrets.sh --provider sops (host identity /etc/hookrelay/age.key)
-                                    /etc/hookrelay/secrets/ (HOOKRELAY_SECRETS_DIR, 0700)  --Compose secrets-->  /run/secrets/<name>
-                                                                                          prod profile: optional:configtree:/run/secrets/
+operations repository                       beta host (after every boot)                  backend container
+hookrelay.prod.enc.yaml  --copy-->  /etc/hookrelay/hookrelay.prod.enc.yaml (ciphertext, OS disk)
+(SOPS, age recipients)              unlock.sh, host identity on standard input over SSH
+                                      -> /run/hookrelay/.unlock.XXXXXXXX/age.key (tmpfs, 0600, deleted after the render)
+                                    render-secrets.sh --provider sops --age-key <that file>
+                                    /run/hookrelay/secrets/ (HOOKRELAY_SECRETS_DIR, tmpfs, 0700)  --Compose secrets-->  /run/secrets/<name>
+                                    deploy.sh (checks, then up)                           prod profile: optional:configtree:/run/secrets/
 ```
 
 The files of `HOOKRELAY_SECRETS_DIR` are exactly the `secrets:` block of `deploy/compose.prod.yml`
@@ -135,9 +141,10 @@ remain proven by the same class.
   retired key as `hookrelay.signing.decryption-keys.<version>`); SOPS encrypts every value and
   leaves the names readable. `rabbitmq-application-password.conf` and `keycloak.conf` are not in
   the store: `render-secrets.sh` derives them (and refuses them in the store).
-- **Recipients.** The live store is encrypted to two age recipients: the host identity (generated
-  on the beta host, `/etc/hookrelay/age.key`, root, 0400, never copied) and the maintainer identity
-  (in the maintainer's password manager, used on the maintainer's machine to edit the store). The
+- **Recipients.** The live store is encrypted to two age recipients: the host identity (created off
+  the host with `age-keygen -o hr-beta-host.agekey`, kept by the operator, supplied only at an unlock;
+  never stored on a disk of the VM) and the maintainer identity (in the maintainer's password manager,
+  used on the maintainer's machine to edit the store). The
   escrow store is encrypted to the maintainer identity only, so a host compromise never exposes a
   retired key. Each is a separate key, so one can be revoked without the other
   (compromise case 5). A `.sops.yaml` in the operations repository fixes the recipients:
@@ -160,9 +167,10 @@ remain proven by the same class.
   and the recipients that could read those revisions are retired (rotation runbook step 7).
 - **Tools on the host** (none is needed to build HookRelay):
   - `age` from Ubuntu 24.04 (`apt-get install age`, 1.1.1-1ubuntu0.24.04.3 from noble-security
-    on 2026-12-04), for `age-keygen` only. Generate the host identity with
-    `(umask 077 && age-keygen -o /etc/hookrelay/age.key) && chmod 0400 /etc/hookrelay/age.key`; its
-    public key, the recipient, is `age-keygen -y /etc/hookrelay/age.key`.
+    on 2026-12-04), for the encrypted logical dump (`scripts/backup/pg-dump.sh`) and restore drills.
+    SOPS decrypts age by itself. The host identity is never generated on the host: create it on the
+    workstation that will keep it, `(umask 077 && age-keygen -o hr-beta-host.agekey)`, and give the
+    maintainer its recipient, `age-keygen -y hr-beta-host.agekey`.
   - SOPS 3.13.3 (2026-07-23), the static release binary, verified before installing:
 
     ```bash
@@ -178,23 +186,29 @@ remain proven by the same class.
     `https://token.actions.githubusercontent.com`) on 2026-12-04. The admission record, including
     the MPL-2.0 licence flag, is in
     [dependency-review.md](dependency-review.md#secret-store-tooling--2026-12-04-remediation-step-r84).
-- **Rendering** (as root, after every change of the store):
+- **Rendering** always goes through `deploy/bin/unlock.sh`, the only path by which the host identity
+  reaches the host: after every boot, and after every change of the store (run from the workstation
+  that holds the identity; `hr-beta` is the beta host's SSH alias):
 
   ```bash
-  /opt/hookrelay/deploy/bin/render-secrets.sh --provider sops \
-    --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
+  # After a boot: render, deploy.sh, then every overdue scheduled job (docs/runbooks/host-unlock.md).
+  ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
   # After changing backend secrets (signing key, spring.datasource.password, spring.rabbitmq.password):
-  /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend
-  # A new spring.rabbitmq.password also needs rabbitmqctl change_password in the broker first
-  # (runbooks/secret-compromise.md): RabbitMQ reads default_pass only for a new volume.
+  ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --recreate-backend' < hr-beta-host.agekey
   # After changing PostgreSQL or backup secrets (pgbackrest-repo1-azure-key, pgbackrest-repo1-cipher-pass):
-  /opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres
+  ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --recreate-postgres' < hr-beta-host.agekey
   # After changing keycloak-db-password (step A.1; updates role keycloak's password, then recreates Keycloak):
-  /opt/hookrelay/deploy/bin/deploy.sh --recreate-keycloak
-  # After changing a Keycloak client secret or the SMTP password: configure-realm.sh with a temporary
-  # administrator (docs/runbooks/keycloak-operations.md), then redeploy the client that uses it.
-  # Or run deploy.sh without flags first when deploy/.env.prod changed too, then recreate any service whose secret file changed.
+  ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --recreate-keycloak' < hr-beta-host.agekey
+  # When a runbook step must run between the render and the recreate (a new spring.rabbitmq.password
+  # needs rabbitmqctl change_password first, runbooks/secret-compromise.md; RabbitMQ reads default_pass
+  # only for a new volume): render only, then the runbook's steps and its deploy.sh --recreate-... on the host.
+  ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey
+  # After changing a Keycloak client secret or the SMTP password: render, then configure-realm.sh with a
+  # temporary administrator (docs/runbooks/keycloak-operations.md), then redeploy the client that uses it.
   ```
+
+  `unlock.sh` hands the identity file to `render-secrets.sh --provider sops`, which has no default
+  identity: `--age-key` is required.
 
   The script checks everything before it writes: required names present, keys standard base64 of
   32 bytes, passwords of at least 32 letters or digits and the database passwords (application,
@@ -208,18 +222,158 @@ remain proven by the same class.
   visible to it (advisory GHSA-jgf3-f6rg-8x3h). The target is then updated in place, each file
   replaced atomically, and the directories keep their identity, which Docker's bind mounts need.
   It prints names only. `deploy.sh` checks the rendered files again before any container changes.
-- **Where the files live.** Decided by the maintainer on 2026-12-05 (ADR-025): in memory only.
-  `HOOKRELAY_SECRETS_DIR` is the tmpfs directory `/run/hookrelay/secrets`, and the host's age
-  identity is not stored on any disk of the VM: the operator supplies it at each unlock, after
-  every boot, and the stack stays down until then. The procedures below still describe the R8.4
-  variant (`/etc/hookrelay/secrets` and `/etc/hookrelay/age.key` on the OS disk); remediation
-  step R8.4b replaces them with the unlock procedure. Until R8.4b is merged, the beta takes no
-  customer data, and the snapshots and images of a VM set up with the R8.4 procedure are secret
-  material. The files never go into a backup that outlives the retired-key escrow (ADR-010).
+- **Where the files live**: in memory only (next section). The files never go into a backup that
+  outlives the retired-key escrow (ADR-010); tmpfs is in no backup.
 - **The `file` provider** reads a plain directory with one file per store name (owned by the caller,
   no group or other permission bits). It serves the tests (`scripts/test_render_secrets.py`, the
   `--live` smoke) and is the hand-off point for a vendor CLI that writes such a directory into a
   private tmpfs.
+
+## Where the files live: tmpfs and the unlock
+
+Decided by the maintainer on 2026-12-05 (ADR-025) and implemented by remediation step R8.4b: the
+rendered secrets live in memory only, and the host's age identity on no disk of the VM. The encrypted
+store stays on the OS disk; it is ciphertext, also encrypted to the maintainer's identity.
+
+### The rules and their checks
+
+`deploy/bin/check-secret-storage.py` enforces them twice: `unlock.sh` runs it before it reads the
+identity (nothing is read or written when it refuses), and `deploy.sh` before any container changes
+(`deploy.sh --check` included). It names each reason and never a value.
+
+| Rule | How it is checked |
+|---|---|
+| `HOOKRELAY_SECRETS_DIR` is on tmpfs (the beta uses `/run/hookrelay/secrets`, on systemd's tmpfs `/run`; a boot empties it) | the path is resolved, symbolic links followed (a dangling one to where it points); the mount that holds it is the entry of `/proc/self/mountinfo` with the longest mount point containing it, the last one when several share that point; a directory not created yet is judged by its nearest existing parent. Its filesystem type must be `tmpfs` |
+| no unencrypted swap is active (tmpfs pages can be swapped out, which would put secrets and the identity on a disk) | every area of `/proc/swaps` must be zram (compressed RAM), or a swap partition or swap file whose block device is dm-crypt: the device-mapper UUID in `/sys/dev/block/<major>:<minor>/dm/uuid` starts with `CRYPT-` (cryptsetup's LUKS and plain modes), directly or below LVM, where every lower device must be encrypted. A swap file is judged by the device of the filesystem that holds it. Anything else, and a device that cannot be resolved, is refused. Azure's Ubuntu 24.04 image configures no swap, and `deploy/azure/cloud-init.yaml` cannot add one (`scripts/check-azure-host.py` admits only the reviewed top-level keys, neither `swap` nor `mounts`) |
+| no age identity on a disk of the host | refused: a file at a path that earlier procedures documented or SOPS uses by default, `/etc/hookrelay/age.key` (R8.4), `/root/hookrelay-backup.age.key` (the dump-restore example of `keycloak-outage.md` before R8.4b) and SOPS's default `~/.config/sops/age/keys.txt` of root and of the operator account `deploy`; and any regular file under `/etc/hookrelay` that holds an age secret key (`AGE-SECRET-KEY-1`) |
+| `render-secrets.sh --provider sops` has no default identity | `--age-key` is required; rule `secret-storage` of `scripts/verify-compose-prod.py` refuses a default, a secrets directory outside `/run/` in `deploy/.env.prod.example`, and the R8.4 disk paths anywhere under `deploy/` |
+
+Rules for the operator that no script can check: never hibernate the VM (Azure's hibernation writes
+the memory, and with it tmpfs, to the OS disk); keep kernel crash dumps off (`kdump-tools` is not
+installed by `cloud-init.yaml`; do not install it); never copy the identity to the host by another
+way than `unlock.sh` (no `scp`, no paste into a file); keep the workstation copy on an encrypted disk
+or in the password manager.
+
+### The unlock
+
+After every boot, from the workstation that holds the identity ([host-unlock.md](runbooks/host-unlock.md)):
+
+```bash
+ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
+```
+
+`deploy/bin/unlock.sh` refuses a terminal on standard input (a typed identity would be echoed),
+requires the caller to own `deploy/.env.prod` (root), runs the storage check on
+`HOOKRELAY_SECRETS_DIR` before it creates or reads anything, creates a private directory (0700) next
+to it and checks that one too, copies standard input (at most 16 KiB) into a 0600 file there and checks that it holds an age identity without printing it, renders with
+`render-secrets.sh --provider sops --age-key <that file>`, deletes the file, runs `deploy.sh`, which
+records the unlock (`deploy/bin/host-state.py mark-unlocked`), and finally runs every scheduled job
+that is overdue ([backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)). A
+trap deletes the identity on every exit, failures, interrupts and a closed SSH session (SIGHUP)
+included; only SIGKILL or a power loss during the render leaves it, in tmpfs, until the next boot.
+The identity is never in a shell variable, an argument list, an environment or the output (it goes
+from standard input to the file with `head`; sops gets only its path), tracing is off and core dumps
+are disabled for the unlock and its children. Running it again on an unlocked host renders in place
+and redeploys. `--recreate-backend`, `--recreate-postgres` and `--recreate-keycloak` pass through to
+`deploy.sh`; `--render-only` stops after the render for runbook steps that run before a recreate.
+
+### After every boot the host is locked
+
+Observed in step R8.4b on Docker Engine 29.10.1 with Compose 5.8.0 (Docker-in-Docker), with the
+beta topology (`compose.prod.yml` with the smoke edge) started from secrets that `unlock.sh` had
+rendered with the real SOPS 3.13.3 into a tmpfs, then "rebooted" by stopping Docker, dropping the
+tmpfs and starting Docker again, once with the directory missing and once with it present but empty:
+
+| Component | While the host is locked | Second layer: started without its files, outside Compose |
+|---|---|---|
+| Docker | Compose file secrets are bind mounts (`HostConfig.Mounts`, type `bind`). At daemon start the restart policy tries each container once; a container whose bind source is missing fails with `no such file or directory` and stays `Exited` (restart count 0, no retry within 90 s). Docker creates nothing under `/run/hookrelay`. `docker compose up` refuses at once: `bind source path does not exist` | not applicable |
+| backend | not started | the production configuration guard refuses to start: `CFG-02 hookrelay.signing.encryption-key must be set; CFG-08 spring.datasource.password must be set; CFG-08 spring.rabbitmq.password must be set` |
+| PostgreSQL | not started | archiving on (the beta's setting): `render-pgbackrest: missing secret file pgbackrest-repo1-cipher-pass`, exit before the server starts; archiving off: the official entrypoint fails reading `POSTGRES_PASSWORD_FILE` |
+| RabbitMQ | not started | no check of its own: on a new volume it creates user `hookrelay` with RabbitMQ's default password `guest` (verified with 4.4.1). The file secret is therefore its guard, and rule `secret-files` of `scripts/verify-compose-prod.py` now requires the mount at `conf.d/30-hookrelay-application-password.conf`; on an existing volume the user already has its password |
+| Keycloak | not started | `File specified via '--config-file' or '-cf' option does not exist` |
+| Caddy | mounts no secret: starts, keeps its certificates, answers 503 without a body for the API (no ready backend) and 502 for the sign-in host; neither response carries the HSTS header | not applicable |
+| scheduled jobs | refused by the precondition of `hookrelay-job@.service`: failed unit, a journal line naming the reason, `hookrelay_host_task_refusals_total` | not applicable |
+
+No service starts with an empty or a default secret. The host counts as unlocked once a
+`deploy.sh` of this boot succeeded with the files rendered; `host-state.py` keeps that state in
+`/run/hookrelay/state` (gone at the next boot) and publishes it as `hookrelay_host_unlocked`
+([observability.md](observability.md#host-lock-state); alert `HookRelayHostLocked`).
+
+### Residual risks and alternatives
+
+- While the host is unlocked, whoever controls it (root, the `docker` group, a container escape)
+  reads the secrets in memory: ADR-025's residual risk is unchanged. What the decision removes is
+  the copy in every snapshot and image of the OS disk.
+- A memory image (hibernation, a crash dump, a hypervisor-level capture) holds the rendered
+  secrets, and during a render the identity; the rules above keep the first two off.
+- An interrupted render leaves at most the identity file and the decrypted work directory of
+  `render-secrets.sh` in tmpfs until the next boot (SIGKILL, power loss); with bash 5.2 (Ubuntu
+  24.04) both are removed on SIGHUP, SIGINT and SIGTERM (`scripts/test_unlock.py`).
+- Every boot is an outage until the unlock, and with the PROPOSED daily auto-shutdown every evening
+  is one ([backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)).
+- Alternatives considered (step R8.4b E): systemd-creds or a secret sealed to the VM's vTPM (the VM
+  is created with Trusted Launch) would unlock without the operator, which ADR-025 rejected: it
+  protects against a copied disk, not against whoever can boot the VM. The identity in Azure Key
+  Vault, read at boot through the VM's managed identity, needs Azure resources this step does not
+  create and is ADR-025's paid-production target.
+
+## Migrating a host deployed with the R8.4 procedure
+
+A host set up with the R8.4 procedure has `/etc/hookrelay/secrets` and `/etc/hookrelay/age.key` on
+its OS disk, so every snapshot or image of that disk taken since is secret material (ADR-025). The
+migration is a maintainer procedure; step R8.4b documented it and did not run it (the beta VM was not
+touched). It moves the storage first and rotates afterwards, so that each rotation follows its own
+runbook with the new unlock path.
+
+1. **Off the host** (maintainer's machine): create the new host identity where it will be kept,
+   `(umask 077 && age-keygen -o hr-beta-host.agekey)`; in the operations repository replace the old
+   host recipient in `.sops.yaml` with `age-keygen -y hr-beta-host.agekey`; run
+   `sops updatekeys --yes hookrelay.prod.enc.yaml` and `sops rotate --in-place hookrelay.prod.enc.yaml`
+   (a new data key: the old identity can still unwrap the data key of earlier revisions); commit.
+2. **On the host**: stop the stack, put the new release in place and remove the old files:
+
+   ```bash
+   sudo docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop
+   sudo git -C /opt/hookrelay fetch --tags && sudo git -C /opt/hookrelay checkout vX.Y.Z   # a release with R8.4b
+   sudo rm -rf /etc/hookrelay/secrets
+   sudo shred --remove /etc/hookrelay/age.key
+   ```
+
+   Set `HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets` and `HOOKRELAY_DUMP_RECIPIENT` in
+   `deploy/.env.prod`, copy the re-encrypted store to `/etc/hookrelay/hookrelay.prod.enc.yaml`
+   (`install -m 0600`), and install the units of `deploy/systemd`
+   ([deploy/README.md](../deploy/README.md#provisioning-order), step 9). Deleting or shredding a file
+   on a cloud disk does not remove it from snapshots or images taken before, and on a journaling
+   filesystem over SSD-backed storage `shred` cannot guarantee that the blocks are overwritten: the
+   earlier snapshots remain the exposure.
+3. **Snapshots and images**: list those of the OS disk taken since the R8.4 deployment
+   (`az snapshot list`, `az image list`, `az restore-point collection list`) and delete them, or tag
+   them as secret material and restrict who may read them.
+4. **Unlock and verify**: `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey`;
+   then `findmnt -n -o FSTYPE --target /run/hookrelay/secrets` prints `tmpfs`, `sudo
+   /opt/hookrelay/deploy/bin/host-state.py status` prints `host: unlocked`, and a `sudo reboot`
+   followed by `curl -sk -o /dev/null -w '%{http_code}\n' https://<api host>/v1/endpoints` (503) and
+   another unlock proves the locked boot on the real host.
+5. **Rotate** what sat on the disk, each with its runbook and `unlock.sh --render-only` or
+   `--recreate-...` where the runbook renders. The decision per secret is the maintainer's; the
+   PROPOSED default is to rotate everything now, while the beta holds no customer data and each
+   rotation is cheap:
+
+| Secret | PROPOSED | Procedure | Risk if it is not rotated |
+|---|---|---|---|
+| `hookrelay.signing.encryption-key` | rotate | [signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md) (new version, re-encryption job) | with a snapshot of the OS disk and a copy of the database (a data-disk snapshot, or a backup with its passphrase, which sat on the same disk), every endpoint signing secret of that era; after a rotation the old key still opens copies taken before it, so endpoints that existed then rotate their secrets too (compromise case 2) |
+| `spring.datasource.password`, `postgres-superuser-password` | rotate | [secret-compromise.md](runbooks/secret-compromise.md) case 3 | the database for anyone who also reaches the data network (5432 is never published) |
+| `spring.rabbitmq.password` | rotate | secret-compromise.md case 4 | publish and consume on `hookrelay.*` from the data network |
+| `keycloak-db-password` | rotate | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) | database `keycloak` (accounts, credential hashes, the realm's signing keys) from the data network |
+| `hookrelay.console.keycloak-admin.client-secret` | rotate | keycloak-operations.md | a client-credentials token of `hookrelay-backend-admin` (`manage-users`) from the sign-in host's public token endpoint: create, change or delete the realm's accounts |
+| `keycloak-dashboard-client-secret` | rotate | keycloak-operations.md | with a user's authorization code, that user's tokens (PKCE S256 and the exact redirect URI still apply) |
+| `pgbackrest-repo1-azure-key` (SAS) | rotate: new stored access policy, then delete the old one, which revokes the old token | [deploy/azure/README.md](../deploy/azure/README.md#10-storage-for-off-host-backups-beta) step 10, Rotation | read, overwrite and delete the backups until the policy expires (at most 90 days), from the VM's subnet or the admin address only (storage firewall) |
+| `pgbackrest-repo1-cipher-pass` | rotate, which means a new repository: a new `repo1-path`, a full backup into it, and the old repository kept until the new one is verified (or deleted at once while it holds no customer data) | [backup-restore.md](operations/backup-restore.md#retention-and-encryption-rules) | with the SAS (same disk, same snapshot) every backup of the old repository, so the database and, with the old master key, the endpoint secrets |
+| `keycloak-smtp-password` | only if SMTP is enabled (it is off) | keycloak-operations.md | sending mail as the configured sender |
+| the old host identity | retired by step 1 (recipient removed, new data key) | this section | earlier revisions of the store in the operations repository stay readable with it, which is why the values themselves rotate |
+
+The Caddy ACME account key is not affected (the `caddy_data` volume lies on the data disk and was
+never a rendered secret).
 
 ## Handling rules
 
@@ -242,3 +396,12 @@ remain proven by the same class.
 | `render-secrets.sh --provider sops` with the real SOPS 3.13.3 binary and Ubuntu's age 1.1.1, as root in `ubuntu:24.04` | rendered root-owned 0700/0555/0444 files equal to the store; refused an identity that is not a recipient and an identity readable by others; no value printed |
 | `scripts/verify-compose-prod.py --live` (secrets rendered by `render-secrets.sh`, one retired key in the key ring) | passed |
 | Rotation drill of [the runbook](runbooks/signing-master-key-rotation.md), once on the local Compose stack and once on the `deploy/compose.prod.yml` topology, each with the R2.3 job, a canary delivery whose signature was verified, and the rollback tried once | passed (record in the runbook's Verification section) |
+
+Step R8.4b (2026-12-07), all local; the beta VM was not touched:
+
+| Check | Result |
+|---|---|
+| `scripts/test_check_secret_storage.py`, `scripts/test_unlock.py`, `scripts/test_host_state.py` (fake sops, fake Docker helpers, injected mount and swap tables, fake sysfs; also run on Ubuntu 24.04's bash 5.2 and Python 3.12 as an unprivileged user) | passed |
+| `check-secret-storage.py` against a real Linux kernel (Docker Desktop's VM): tmpfs accepted, the container root (shiftfs) refused, a link from disk into tmpfs accepted, a link from tmpfs onto disk refused, an identity at `/etc/hookrelay/age.key` refused; the kernel has no swap, so the swap refusals are proven by the unit tests only | as described |
+| `unlock.sh --render-only` with the real SOPS 3.13.3 (checksum of R8.4's verified checksum file) and age 1.3.2 (Alpine, inside the disposable Docker-in-Docker host), identity piped on standard input, store encrypted to two recipients | rendered 11 files (0444) into a 0700 tmpfs directory equal to the store; no identity or value printed; no identity left anywhere under `/run`, `/etc/hookrelay` or `/opt/hookrelay`; an identity that is not a recipient refused with nothing left behind |
+| The beta topology from those files, rebooted twice (directory missing, directory empty) | see [After every boot the host is locked](#after-every-boot-the-host-is-locked); after a new unlock every service healthy again, the API 401 with HSTS |

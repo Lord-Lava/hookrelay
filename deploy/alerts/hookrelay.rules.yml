@@ -312,3 +312,20 @@ groups:
           summary: "More than half of the console requests fail authentication"
           description: "For 15 minutes more than half of the console requests of each 5-minute window, with at least 50 requests in it, were answered 401. The BFF sends expired or foreign tokens, the backend cannot fetch Keycloak's keys, or someone is replaying or forging tokens."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/auth-failure-spike.md#diagnosis
+      # Host lock state (remediation step R8.4b, ADR-025): the beta host's secrets live in tmpfs, so
+      # after every boot it stays locked (API, database and scheduled backups down) until the operator
+      # runs deploy/bin/unlock.sh. The series come from deploy/bin/host-state.py's textfile
+      # (/run/hookrelay/state/hookrelay-host.prom) through a node-exporter textfile collector, which the
+      # beta does not run yet: docs/observability.md "Host lock state" says what pages today. The
+      # 15 minutes are PROPOSED (an unlock takes one or two; longer means nobody is unlocking).
+      - alert: HookRelayHostLocked
+        expr: |-
+          hookrelay_host_unlocked == 0
+          and on (job, instance)
+          (time() - hookrelay_host_boot_time_seconds > 900)
+        labels:
+          severity: critical
+        annotations:
+          summary: "The beta host has been locked for more than 15 minutes since it booted"
+          description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis

@@ -3551,8 +3551,8 @@ After a master-key compromise, every endpoint signing secret whose ciphertext wa
 beta's single host, every endpoint) must therefore be rotated as well
 ([runbooks/secret-compromise.md](runbooks/secret-compromise.md)).
 
-**ACCEPT RISK (private beta).** The master key is a plaintext file on the beta host. This is
-accepted because:
+**ACCEPT RISK (private beta).** The master key is a plaintext file on the beta host (in tmpfs
+only since R8.4b). This is accepted because:
 
 - the host is single-tenant and runs nothing but HookRelay; the key file is readable only by root
   on the host (0444 inside a root-owned 0700 directory) and mounted only into the backend
@@ -3593,17 +3593,40 @@ missing; they must not start with empty or default values. Auto-shutdown of the 
 turns every evening into an outage until the next unlock. Restore drills, rotations and the
 compromise runbooks use the same unlock path.
 
-**Implementation pending: remediation step R8.4b** (queued after Phase A of
-[AUTH_PLAN.md](AUTH_PLAN.md), whose step A.1 changes the same deployment files): an unlock script
-that reads the identity from standard input into tmpfs, renders, removes the identity and deploys;
-`deploy.sh` refusing a `HOOKRELAY_SECRETS_DIR` that is not on tmpfs, an age identity on disk and
-active unencrypted swap; a fail-closed start while locked; the locked-state alert; and updates to
-[secrets.md](secrets.md), deploy/README.md, deploy/azure/README.md and the runbooks, with tests.
-Until R8.4b is merged, the beta takes no customer data, and the snapshots and images of any VM
-deployed with the R8.4 procedure are secret material. The
-file modes (0444 files in a root-owned 0700 directory, instead of D.2's `chown 10001` and 0400)
-follow from how Compose mounts file secrets; [secrets.md](secrets.md#injection-contract-private-beta)
-explains them.
+**Implemented by remediation step R8.4b** (2026-12-07, after Phase A of [AUTH_PLAN.md](AUTH_PLAN.md),
+whose step A.1 changed the same deployment files; [secrets.md](secrets.md#where-the-files-live-tmpfs-and-the-unlock)):
+
+- `deploy/bin/unlock.sh` reads the identity from standard input into a private 0600 file in tmpfs,
+  renders with `render-secrets.sh` (which no longer has a default identity), deletes the file on
+  every exit path, runs `deploy.sh` and then every overdue scheduled job
+  ([runbooks/host-unlock.md](runbooks/host-unlock.md));
+- `deploy/bin/check-secret-storage.py`, run by `unlock.sh` before it reads the identity and by
+  `deploy.sh` before any container changes, refuses a `HOOKRELAY_SECRETS_DIR` that is not on tmpfs,
+  active swap that is not dm-crypt or zram, and an age identity on disk;
+- fail-closed start, observed per service: Docker refuses every container whose secret file is
+  missing (its bind source), and the second layers of the backend (production configuration guard),
+  PostgreSQL and Keycloak refuse as well; RabbitMQ has none, so the static rules now pin its
+  password-file mount;
+- the backup and export schedule is code (`deploy/systemd`): every job refuses to run while the host
+  is locked, and the unlock runs the overdue ones, because `Persistent=true` loses a catch-up that is
+  refused at boot ([operations/backup-restore.md](operations/backup-restore.md#schedules-private-beta-host));
+- the locked state is published by `deploy/bin/host-state.py` (`hookrelay_host_unlocked`) and alerted
+  by `HookRelayHostLocked`, 15 minutes after a boot (PROPOSED); the beta runs no Prometheus yet, so
+  nothing pages today ([observability.md](observability.md#host-lock-state)).
+
+A VM deployed with the R8.4 procedure, the beta VM included, takes no customer data until it is
+migrated ([secrets.md, Migrating a host](secrets.md#migrating-a-host-deployed-with-the-r84-procedure));
+the snapshots and images of its OS disk taken before stay secret material. Two defaults await the
+maintainer's decision: keeping the daily auto-shutdown of the beta VM (PROPOSED, with the RPO stated
+in backup-restore.md) and rotating every secret that sat on that disk (PROPOSED). Residual risks of
+the decision: while the host is unlocked, whoever controls it reads the secrets in memory, as below;
+a memory image (hibernation, a crash dump) would contain them, so hibernation and crash dumps stay
+off; SIGKILL or a power loss during an unlock leaves the identity in tmpfs until the next boot; every
+boot is an outage until the unlock. A vTPM-sealed identity (the VM has Trusted Launch) or one in Key
+Vault would remove the manual unlock, and with it the protection against whoever can boot the VM;
+both remain rejected for the beta. The file modes (0444 files in a root-owned 0700 directory,
+instead of D.2's `chown 10001` and 0400) follow from how Compose mounts file secrets;
+[secrets.md](secrets.md#injection-contract-private-beta) explains them.
 
 **Residual risk.** Whoever controls the host (root, the `docker` group, a container escape)
 obtains the master key and the database together, can decrypt every endpoint signing secret and
@@ -3653,7 +3676,11 @@ retention, and destroyed only afterwards.
 **Evidence.** `SigningPropertiesBindingTest` (24 invocations), `scripts/test_render_secrets.py`, the
 real SOPS 3.13.3 and age 1.1.1 render as root in `ubuntu:24.04`, `scripts/verify-compose-prod.py
 --live` with files rendered by the script and one retired key, and the rotation drill recorded in
-the rotation runbook's Verification section.
+the rotation runbook's Verification section. R8.4b: `scripts/test_unlock.py`,
+`scripts/test_check_secret_storage.py`, `scripts/test_host_state.py`, the promtool tests of
+`HookRelayHostLocked`, and the local runs recorded in [secrets.md](secrets.md#verification-record-2026-12-04)
+(the unlock with the real SOPS 3.13.3 into a tmpfs, the beta topology rebooted with its secrets gone,
+the units under systemd 255).
 
 ## ADR-026: Outbound webhook transport — connection-time SSRF checks, pinned connections, original-hostname TLS
 

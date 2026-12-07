@@ -130,15 +130,17 @@ nft list counter inet hookrelay_egress data_denied
      dc exec -T postgres psql -U postgres -d postgres -c 'ALTER DATABASE keycloak RENAME TO keycloak_damaged_20261205'
      deploy/postgres/bin/ensure-keycloak-database.sh
      (cd /var/backups/hookrelay && sha256sum -c --ignore-missing hookrelay-20261205T021500Z.sha256)
-     age -d -i /root/hookrelay-backup.age.key /var/backups/hookrelay/keycloak-20261205T021500Z.dump.age |
+     age -d -i /run/hookrelay/restore/backup.agekey /var/backups/hookrelay/keycloak-20261205T021500Z.dump.age |
        dc exec -T postgres pg_restore --no-owner --no-acl --role=keycloak --exit-on-error -U postgres -d keycloak
      dc exec -T postgres psql -U postgres -d keycloak -Atc "SELECT count(*) FROM realm WHERE name = 'hookrelay'"
      dc start keycloak
      ```
 
-     The file names and the identity path are examples: use the newest dump, its checksum file,
-     and the backup age identity of [backup-restore.md](../operations/backup-restore.md) (never
-     stored on the host in normal operation). The count must be 1. Changes since the dump (new
+     The file names are examples: use the newest dump and its checksum file. The backup age
+     identity of [backup-restore.md](../operations/backup-restore.md) is never stored on a disk of
+     the host (ADR-025, step R8.4b): copy it into tmpfs for the restore only, from the workstation,
+     `ssh hr-beta 'sudo install -d -m 0700 /run/hookrelay/restore && sudo sh -c "umask 077; cat > /run/hookrelay/restore/backup.agekey"' < hookrelay-backup.agekey`,
+     and delete it afterwards with `sudo rm -rf /run/hookrelay/restore`. The count must be 1. Changes since the dump (new
      accounts, password changes) are lost, and accounts deleted since the dump come back in
      Keycloak; sessions end, so users sign in again. Run the
      [identity reconciliation](../operations/backup-restore.md#identity-reconciliation-after-a-logical-restore)

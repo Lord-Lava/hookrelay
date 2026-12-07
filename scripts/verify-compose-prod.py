@@ -25,7 +25,8 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         signing group is set by those files and the SIGNING_* placeholders only
   secret-files          the backend's secrets are mounted under /run/secrets/ named after their
                         property: three files and the key-ring directory of retired signing keys;
-                        PostgreSQL reads its passwords from mounted secret files
+                        PostgreSQL reads its passwords from mounted secret files; RabbitMQ mounts its
+                        password file into conf.d (without it the broker would use its default password)
   backend-hardening     read-only root filesystem, every capability dropped and none added,
                         no-new-privileges, a /tmp tmpfs, a memory limit, stop_grace_period >= 30 s,
                         SPRING_PROFILES_ACTIVE=prod, the operator switches (fan-out, dispatcher,
@@ -54,6 +55,11 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
   staging-receiver      deploy/staging-receiver/compose.yml: hardened services, only its Caddy
                         publishes 80/443, the receiver runs --plain-http, no production network
   deploy-scripts        every shell script under deploy/ is executable and parses (bash -n)
+  secret-storage        ADR-025's tmpfs decision (step R8.4b): deploy/.env.prod.example puts
+                        HOOKRELAY_SECRETS_DIR under /run/ (tmpfs), render-secrets.sh has no default
+                        age identity, and no file under deploy/ names the R8.4 disk locations
+                        /etc/hookrelay/secrets or /etc/hookrelay/age.key, except
+                        bin/check-secret-storage.py, which refuses them
 --live --image REF additionally starts the topology with deploy/compose.smoke.yml (Caddy on an
 ephemeral loopback 443 with its internal CA, HOOKRELAY_PUBLIC_HOST=localhost, generated secrets)
 as a uniquely named project, asserts the runtime properties below, and always removes the project
@@ -96,7 +102,10 @@ with its volumes:
   live-no-secrets-in-logs     no generated secret or the API key appears in any container log
 Each assertion prints [PASS]/[FAIL]; the first failure stops the run and the rest are listed as NOT
 VERIFIED. Secret values are generated per run, kept in mode-0444 files of a 0700 temporary directory
-and never printed.
+and never printed. That directory is not tmpfs on macOS or on CI runners, which is acceptable here:
+the smoke starts Compose itself and never runs deploy/bin/deploy.sh or unlock.sh, whose storage
+check (deploy/bin/check-secret-storage.py, step R8.4b) is never disabled and is proven by
+scripts/test_check_secret_storage.py and on a real kernel (docs/secrets.md, verification record).
 """
 import argparse
 import base64
@@ -149,7 +158,7 @@ RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-ne
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
          'image-digest', 'postgres-logging', 'postgres-readiness', 'keycloak-service', 'smtp-overlay', 'caddy-edge',
          'caddy-auth-site', 'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
-         'render-secrets', 'staging-receiver', 'deploy-scripts')
+         'render-secrets', 'staging-receiver', 'deploy-scripts', 'secret-storage')
 
 # The topology the host policy keys on (deploy/compose.prod.yml header).
 NETWORKS = {
@@ -228,7 +237,12 @@ SECRET_CONSUMERS = {'keycloak.conf': ('keycloak', '/run/secrets/keycloak.conf'),
                     'keycloak-db-password': ('postgres', '/run/secrets/keycloak-db-password'),
                     # Step A.7: only the backend holds the Keycloak admin client's secret.
                     'hookrelay.console.keycloak-admin.client-secret':
-                        ('backend', '/run/secrets/hookrelay.console.keycloak-admin.client-secret')}
+                        ('backend', '/run/secrets/hookrelay.console.keycloak-admin.client-secret'),
+                    # Step R8.4b: RabbitMQ has no check of its own; without this file it would create
+                    # its application user with the default password guest on a new volume. The file
+                    # secret is its guard: Docker refuses to start it while the file is missing.
+                    'rabbitmq-application-password.conf':
+                        ('rabbitmq', '/etc/rabbitmq/conf.d/30-hookrelay-application-password.conf')}
 KEYCLOAK_COMMAND = ['--config-file=/run/secrets/keycloak.conf', 'start', '--optimized', '--import-realm']
 KEYCLOAK_TMPFS = ('/tmp', '/opt/keycloak/data/tmp', '/opt/keycloak/data/transaction-logs')
 KEYCLOAK_ENVIRONMENT = {'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak', 'KC_DB_USERNAME': 'keycloak',
@@ -1268,6 +1282,48 @@ def check_render_secrets(text):
     return found
 
 
+# ADR-025's decision of 2026-12-05 (step R8.4b): rendered secrets in tmpfs, no host identity at rest.
+SECRETS_DIR_ROOT = '/run/'
+DISK_SECRET_LOCATIONS = ('/etc/hookrelay/secrets', '/etc/hookrelay/age.key')
+# The one file that names them: it refuses them on the host.
+DISK_LOCATION_REFUSER = 'bin/check-secret-storage.py'
+AGE_KEY_DEFAULT = re.compile(r'^\s*age_key=\S', re.MULTILINE)
+
+
+def check_secret_storage(env_example, deploy_files):
+    """env_example is deploy/.env.prod.example, deploy_files maps a path relative to deploy/ to its
+    text: the beta's secrets directory is under /run/ (tmpfs), render-secrets.sh gives the SOPS
+    provider no default identity file, and no other deploy file names a disk location of R8.4."""
+    found = []
+    values = re.findall(r'^HOOKRELAY_SECRETS_DIR=(.*)$', env_example, re.MULTILINE)
+    if len(values) != 1 or not values[0].startswith(SECRETS_DIR_ROOT):
+        found.append(Violation('secret-storage', f'.env.prod.example sets HOOKRELAY_SECRETS_DIR to {values}, '
+                                                 f'expected one directory under {SECRETS_DIR_ROOT} (tmpfs, ADR-025)'))
+    if AGE_KEY_DEFAULT.search(deploy_files.get('bin/render-secrets.sh', '')):
+        found.append(Violation('secret-storage', 'render-secrets.sh gives --age-key a default; the identity '
+                                                 'is never stored on a disk (unlock.sh supplies it on tmpfs)'))
+    for name, text in sorted(deploy_files.items()):
+        if name == DISK_LOCATION_REFUSER:
+            continue
+        for location in DISK_SECRET_LOCATIONS:
+            if location in text:
+                found.append(Violation('secret-storage', f'deploy/{name} names {location}, a disk location of '
+                                                         'the R8.4 procedure (secrets live in tmpfs, ADR-025)'))
+    return found
+
+
+def deploy_text_files():
+    """Every text file under deploy/ (relative path -> text)."""
+    files = {}
+    for path in sorted(DEPLOY.rglob('*')):
+        if path.is_file() and path.suffix not in ('.pyc', '.png', '.svg') and '__pycache__' not in path.parts:
+            try:
+                files[str(path.relative_to(DEPLOY))] = path.read_text(encoding='utf-8')
+            except UnicodeDecodeError:
+                continue
+    return files
+
+
 def caddy_validate(image, caddy_dir):
     """`caddy validate` of both Caddyfiles in the pinned Caddy image, with deploy/caddy mounted at
     /etc/caddy and placeholder host names: proves the snippet structure and every import to Caddy."""
@@ -1517,6 +1573,7 @@ def run_static():
                      + check_render_secrets(RENDER_SECRETS.read_text(encoding='utf-8'))),
         'staging': check_staging_receiver(staging),
         'scripts': check_scripts([ROOT / path for path in scripts], bash_syntax_ok),
+        'secret-storage': check_secret_storage(ENV_EXAMPLE.read_text(encoding='utf-8'), deploy_text_files()),
     }
     violations = [violation for group in groups.values() for violation in group]
     failing = {violation.rule for violation in violations}

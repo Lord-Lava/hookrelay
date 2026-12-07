@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Renders the secret files of deploy/compose.prod.yml from the secret store into
-# HOOKRELAY_SECRETS_DIR (remediation step R8.4, ADR-025; procedure in docs/secrets.md). Run as root
-# on the host; the files are then owned by root, which deploy/bin/deploy.sh requires.
+# HOOKRELAY_SECRETS_DIR (remediation steps R8.4 and R8.4b, ADR-025; procedure in docs/secrets.md). Run
+# as root on the host; the files are then owned by root, which deploy/bin/deploy.sh requires. On the
+# beta host deploy/bin/unlock.sh runs it, with the age identity it read from standard input into a
+# private tmpfs file, and the target is the tmpfs directory /run/hookrelay/secrets.
 #
-#   render-secrets.sh --provider sops --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
-#   render-secrets.sh --provider file --source DIRECTORY --target /etc/hookrelay/secrets
+#   render-secrets.sh --provider sops --source /etc/hookrelay/hookrelay.prod.enc.yaml \
+#     --target /run/hookrelay/secrets --age-key /run/hookrelay/.unlock.XXXXXXXX/age.key
+#   render-secrets.sh --provider file --source DIRECTORY --target /run/hookrelay/secrets
 #
 #   --provider sops   decrypts a SOPS file (YAML or JSON, one flat map of the names below) with
-#                     the host's age identity, --age-key FILE (default /etc/hookrelay/age.key)
+#                     the host's age identity, --age-key FILE (required: there is no default, because
+#                     the identity is never stored on a disk of the host, ADR-025)
 #   --provider file   reads a plain directory holding one file per name below; for tests and as
 #                     the hand-off point of a vendor secret-manager CLI
 #   --source must be owned by the caller and closed to group and others (a SOPS file: not writable
@@ -73,10 +77,11 @@ repository=$(dirname "$deploy_dir")
 provider=
 source_path=
 target=
-age_key=/etc/hookrelay/age.key
+age_key=
 
 usage() {
-	echo "usage: render-secrets.sh --provider sops|file --source PATH --target DIRECTORY [--age-key FILE]" >&2
+	echo "usage: render-secrets.sh --provider sops --source FILE --target DIRECTORY --age-key FILE" >&2
+	echo "       render-secrets.sh --provider file --source DIRECTORY --target DIRECTORY" >&2
 	exit 2
 }
 
@@ -109,6 +114,7 @@ sops | file) ;;
 *) usage ;;
 esac
 if [ -z "$source_path" ] || [ -z "$target" ]; then usage; fi
+if [ "$provider" = sops ] && [ -z "$age_key" ]; then usage; fi
 [[ $target == /* ]] || fail "--target must be an absolute path"
 target=${target%/}
 [ -n "$target" ] || fail "--target must not be /"

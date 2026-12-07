@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Lock state of the beta host and its scheduled jobs (remediation step R8.4b, ADR-025).
+
+The rendered secrets live in tmpfs (/run/hookrelay/secrets), so after every boot the host is LOCKED:
+nothing that needs a secret can run until the operator unlocks it (deploy/bin/unlock.sh renders the
+secrets from the identity it reads on standard input and runs deploy/bin/deploy.sh, which records
+the unlock here). While the host is locked every scheduled job refuses to run, and each refusal is
+logged and counted; after a successful unlock every job that is overdue by its own success record
+runs once (docs/operations/backup-restore.md, "Schedules").
+
+  host-state.py boot                  locked for this boot (hookrelay-host-state.service); a second
+                                      call in the same boot changes nothing
+  host-state.py mark-unlocked         a deployment of this boot succeeded (deploy/bin/deploy.sh)
+  host-state.py lock                  locked again without a reboot (docs/runbooks/host-unlock.md, Rollback)
+  host-state.py require-unlocked JOB  exit 0 when the host is unlocked; otherwise log, count and exit 75
+                                      (ExecStartPre of deploy/systemd/hookrelay-job@.service)
+  host-state.py run JOB               run JOB when the host is unlocked and record its success
+  host-state.py run-overdue           run once, in the order of JOBS, every job whose last success is
+                                      older than its most recent scheduled time (deploy/bin/unlock.sh)
+  host-state.py status                the lock state and, per job, last success, last scheduled time
+                                      and whether it is overdue
+
+Options (before the command): --state-dir (default /run/hookrelay/state, tmpfs: the lock state and
+the refusal counts end with the boot), --stamp-dir (default /var/lib/hookrelay/jobs, on disk: one
+<job>.last-success file per job), --checkout (default: the repository holding this script; its
+deploy/.env.prod and scripts/backup/ are used).
+
+Unlocked means both: the state file of this boot (boot id /proc/sys/kernel/random/boot_id) records a
+successful deployment, and HOOKRELAY_SECRETS_DIR of deploy/.env.prod is a directory that holds files.
+"Overdue" never uses systemd's timer stamp: Persistent=true records a timer's trigger, not the job's
+result, so a catch-up run that is refused at boot is lost to systemd (verified with systemd 255).
+A differential backup is also satisfied by a later full backup.
+
+Machine-readable state, rewritten on every change: <state-dir>/hookrelay-host.prom in Prometheus's
+text format, for a node-exporter textfile collector once the beta runs Prometheus (docs/observability.md,
+"Host lock state"): hookrelay_host_unlocked (0 or 1), hookrelay_host_boot_time_seconds,
+hookrelay_host_last_unlock_timestamp_seconds (0 while locked),
+hookrelay_host_task_refusals_total{task} (since the boot) and
+hookrelay_host_task_last_success_timestamp_seconds{task} (0 when none is recorded). The label is
+"task", not "job", which Prometheus reserves for the scrape job.
+
+Exit status: 0 success, 1 a job failed, 2 usage error, 75 refused because the host is locked.
+Linux only (boot id and /proc/stat). Standard library only; prints no secret.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+CHECKOUT = Path(__file__).resolve().parents[2]
+STATE_DIR = Path('/run/hookrelay/state')
+STAMP_DIR = Path('/var/lib/hookrelay/jobs')
+BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
+PROC_STAT = Path('/proc/stat')
+METRICS_FILE = 'hookrelay-host.prom'
+STATE_FILE = 'state.json'
+REFUSED = 75
+DAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+SETTING = re.compile(r'^([A-Z][A-Z0-9_]*)=(.*)$')
+PLACEHOLDER = re.compile(r'^\{([A-Z][A-Z0-9_]*)\}$')
+DUMPS = '/var/backups/hookrelay'
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    days: tuple
+    at: str
+    command: tuple
+    timeout: int
+    satisfied_by: tuple = ()
+
+
+# The schedule of docs/operations/backup-restore.md (UTC). The timers of deploy/systemd carry the same
+# OnCalendar (scripts/test_host_state.py compares them); run-overdue runs the jobs in this order.
+JOBS = (
+    Job('backup-full', ('Sun',), '01:30', ('scripts/backup/pgbackrest.sh', 'backup', 'full'), 6 * 3600),
+    Job('backup-diff', DAYS[:6], '01:30', ('scripts/backup/pgbackrest.sh', 'backup', 'diff'), 3 * 3600,
+        satisfied_by=('backup-full',)),
+    Job('logical-dump', DAYS, '02:15', ('scripts/backup/pg-dump.sh', '--recipient', '{HOOKRELAY_DUMP_RECIPIENT}',
+                                        '--upload', '--out-dir', DUMPS), 3 * 3600),
+    Job('rabbitmq-export', DAYS, '02:45', ('scripts/backup/rabbitmq-export-definitions.sh', '--out-dir', DUMPS),
+        15 * 60),
+    Job('backup-verify', ('Sun',), '03:30', ('scripts/backup/pgbackrest.sh', 'verify'), 6 * 3600),
+)
+JOB_NAMES = tuple(job.name for job in JOBS)
+
+
+def job_named(name):
+    return next(job for job in JOBS if job.name == name)
+
+
+def on_calendar(job):
+    """The systemd OnCalendar expression of a job's schedule."""
+    if job.days == DAYS:
+        days = ''
+    else:
+        first, last = DAYS.index(job.days[0]), DAYS.index(job.days[-1])
+        contiguous = job.days == DAYS[first:last + 1]
+        days = (f'{job.days[0]}..{job.days[-1]} ' if contiguous and len(job.days) > 2
+                else ','.join(job.days) + ' ')
+    return f'{days}*-*-* {job.at}:00 UTC'
+
+
+def previous_run(job, now):
+    """The most recent scheduled time of a job at or before now (an aware UTC datetime)."""
+    hour, minute = (int(part) for part in job.at.split(':'))
+    for back in range(8):
+        day = (now - timedelta(days=back)).date()
+        if DAYS[day.weekday()] in job.days:
+            scheduled = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+            if scheduled <= now:
+                return scheduled
+    raise ValueError(f'{job.name} has no scheduled day')
+
+
+def read_settings(path):
+    """KEY=VALUE lines of deploy/.env.prod (the format deploy.sh enforces)."""
+    settings = {}
+    try:
+        text = Path(path).read_text(encoding='utf-8')
+    except OSError:
+        return settings
+    for line in text.splitlines():
+        match = SETTING.match(line)
+        if match:
+            settings[match.group(1)] = match.group(2)
+    return settings
+
+
+def read_boot_id():
+    try:
+        return BOOT_ID.read_text(encoding='ascii').strip()
+    except OSError:
+        raise SystemExit(f'host-state: cannot read {BOOT_ID}; this tool runs on the Linux host only') from None
+
+
+def read_boot_time():
+    try:
+        for line in PROC_STAT.read_text(encoding='ascii').splitlines():
+            if line.startswith('btime '):
+                return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return int(time.time())
+
+
+def write_atomic(path, text, mode=0o644):
+    temporary = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    with open(temporary, 'w', encoding='utf-8') as file:
+        file.write(text)
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+
+
+def log(message):
+    print(f'host-state: {message}', flush=True)
+
+
+class Host:
+    """The lock state and the jobs of one host; the clock, the boot identity and every path are
+    injectable for scripts/test_host_state.py."""
+
+    def __init__(self, state_dir=STATE_DIR, stamp_dir=STAMP_DIR, checkout=CHECKOUT, now=time.time,
+                 boot_id=read_boot_id, boot_time=read_boot_time):
+        self.state_dir = Path(state_dir)
+        self.stamp_dir = Path(stamp_dir)
+        self.checkout = Path(checkout)
+        self.env_file = self.checkout / 'deploy' / '.env.prod'
+        self.now = now
+        self.boot_id = boot_id
+        self.boot_time = boot_time
+
+    # ==================== STATE ====================
+
+    def _lock(self, name):
+        self.state_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        handle = open(self.state_dir / name, 'a', encoding='ascii')
+        os.chmod(self.state_dir / name, 0o600)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        return handle
+
+    def _load(self):
+        """The state of this boot; a missing, unreadable or earlier boot's state is a locked one."""
+        boot_id = self.boot_id()
+        try:
+            state = json.loads((self.state_dir / STATE_FILE).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            state = None
+        if not isinstance(state, dict) or state.get('boot_id') != boot_id:
+            state = {'boot_id': boot_id, 'boot_time': self.boot_time(), 'unlocked_at': None, 'refusals': {}}
+        return state
+
+    def _save(self, state):
+        write_atomic(self.state_dir / STATE_FILE, json.dumps(state, sort_keys=True) + '\n')
+        write_atomic(self.state_dir / METRICS_FILE, self.metrics(state))
+
+    def _update(self, change):
+        with self._lock('state.lock'):
+            state = self._load()
+            change(state)
+            self._save(state)
+            return state
+
+    def secrets_dir(self):
+        return read_settings(self.env_file).get('HOOKRELAY_SECRETS_DIR', '')
+
+    def secrets_rendered(self):
+        directory = self.secrets_dir()
+        try:
+            return bool(directory) and Path(directory).is_dir() and any(Path(directory).iterdir())
+        except OSError:
+            return False
+
+    def unlocked(self, state):
+        return state.get('unlocked_at') is not None and self.secrets_rendered()
+
+    def boot(self):
+        state = self._update(lambda state: None)
+        log(f'boot {state["boot_id"]}: the host is {"unlocked" if self.unlocked(state) else "locked"}')
+        return 0
+
+    def mark_unlocked(self):
+        stamp = int(self.now())
+        state = self._update(lambda state: state.update(unlocked_at=stamp))
+        if not self.unlocked(state):
+            log(f'a deployment was recorded, but HOOKRELAY_SECRETS_DIR ({self.secrets_dir() or "unset"}) holds '
+                'no rendered secrets: the host stays locked')
+            return 1
+        log(f'unlocked at {iso(stamp)}')
+        return 0
+
+    def lock(self):
+        self._update(lambda state: state.update(unlocked_at=None))
+        log('locked: the scheduled jobs refuse to run until the next successful deployment')
+        return 0
+
+    def refuse(self, name):
+        def count(state):
+            state['refusals'][name] = state['refusals'].get(name, 0) + 1
+        state = self._update(count)
+        reason = ('no successful deploy/bin/deploy.sh since the boot at ' + iso(state['boot_time'])
+                  if state.get('unlocked_at') is None else
+                  f'HOOKRELAY_SECRETS_DIR ({self.secrets_dir() or "unset"}) holds no rendered secrets')
+        log(f'refusing {name}: the host is locked ({reason}); deploy/bin/unlock.sh runs it once the host '
+            f'is unlocked if it is overdue (refusal {state["refusals"][name]} since the boot)')
+        return REFUSED
+
+    def require_unlocked(self, name):
+        if self.unlocked(self._load()):
+            return 0
+        return self.refuse(name)
+
+    # ==================== JOBS ====================
+
+    def last_success(self, name):
+        try:
+            return int((self.stamp_dir / f'{name}.last-success').read_text(encoding='ascii').split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def satisfied_at(self, job):
+        stamps = [stamp for stamp in (self.last_success(name) for name in (job.name,) + job.satisfied_by)
+                  if stamp is not None]
+        return max(stamps) if stamps else None
+
+    def overdue(self, job):
+        due = previous_run(job, datetime.fromtimestamp(self.now(), tz=timezone.utc))
+        satisfied = self.satisfied_at(job)
+        return satisfied is None or satisfied < due.timestamp()
+
+    def command(self, job):
+        settings = read_settings(self.env_file)
+        command = []
+        for part in job.command:
+            placeholder = PLACEHOLDER.match(part)
+            if placeholder:
+                value = settings.get(placeholder.group(1), '')
+                if not value:
+                    raise LookupError(f'{job.name} needs {placeholder.group(1)} in {self.env_file}')
+                command.append(value)
+            else:
+                command.append(part)
+        command[0] = str(self.checkout / command[0])
+        environment = {'PATH': os.environ.get('PATH', '/usr/sbin:/usr/bin:/sbin:/bin'),
+                       'HOME': os.environ.get('HOME', '/root'), 'LANG': 'C.UTF-8'}
+        for name in ('HOOKRELAY_SECRETS_DIR', 'HOOKRELAY_BACKUP_AZURE_ACCOUNT'):
+            if settings.get(name):
+                environment[name] = settings[name]
+        return command, environment
+
+    def run(self, name):
+        job = job_named(name)
+        with self._lock('jobs.lock'):
+            if not self.unlocked(self._load()):
+                return self.refuse(name)
+            try:
+                command, environment = self.command(job)
+            except LookupError as error:
+                log(f'{name} failed: {error}')
+                return 1
+            started = self.now()
+            log(f'{name} started')
+            try:
+                result = subprocess.run(command, env=environment, cwd=self.checkout, timeout=job.timeout,
+                                        check=False)
+                status = result.returncode
+            except subprocess.TimeoutExpired:
+                log(f'{name} failed: no result after {job.timeout} s')
+                return 1
+            except OSError as error:
+                log(f'{name} failed: {error.strerror}')
+                return 1
+            if status != 0:
+                log(f'{name} failed with exit status {status}')
+                return 1
+            stamp = int(self.now())
+            self.stamp_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+            write_atomic(self.stamp_dir / f'{name}.last-success', f'{stamp} {iso(stamp)}\n')
+            log(f'{name} succeeded in {round(self.now() - started)} s')
+        self._update(lambda state: None)
+        return 0
+
+    def run_overdue(self):
+        failed, refused, ran = [], [], []
+        for job in JOBS:
+            if not self.overdue(job):
+                continue
+            status = self.run(job.name)
+            (ran if status == 0 else refused if status == REFUSED else failed).append(job.name)
+        log('overdue jobs: ' + (', '.join(ran) + ' succeeded' if ran else 'none ran')
+            + (f'; failed: {", ".join(failed)}' if failed else '')
+            + (f'; refused (locked): {", ".join(refused)}' if refused else ''))
+        if failed:
+            return 1
+        return REFUSED if refused else 0
+
+    def status(self):
+        state = self._load()
+        unlocked = self.unlocked(state)
+        print(f'host: {"unlocked at " + iso(state["unlocked_at"]) if unlocked else "LOCKED"}; booted '
+              f'{iso(state["boot_time"])}; secrets directory {self.secrets_dir() or "unset"} '
+              f'{"rendered" if self.secrets_rendered() else "empty or missing"}')
+        now = datetime.fromtimestamp(self.now(), tz=timezone.utc)
+        for job in JOBS:
+            satisfied = self.satisfied_at(job)
+            print(f'{job.name:<16} {on_calendar(job):<28} last due {previous_run(job, now):%Y-%m-%dT%H:%MZ}  '
+                  f'last success {iso(satisfied) if satisfied else "none"}  '
+                  f'{"OVERDUE" if self.overdue(job) else "ok"}  '
+                  f'refused since boot {state["refusals"].get(job.name, 0)}')
+        return 0
+
+    # ==================== METRICS ====================
+
+    def metrics(self, state):
+        unlocked = self.unlocked(state)
+        lines = [
+            '# HELP hookrelay_host_unlocked 1 once deploy/bin/deploy.sh succeeded in this boot with rendered secrets, 0 while the host is locked.',
+            '# TYPE hookrelay_host_unlocked gauge',
+            f'hookrelay_host_unlocked {1 if unlocked else 0}',
+            '# HELP hookrelay_host_boot_time_seconds Unix time of the last boot of the host.',
+            '# TYPE hookrelay_host_boot_time_seconds gauge',
+            f'hookrelay_host_boot_time_seconds {state["boot_time"]}',
+            '# HELP hookrelay_host_last_unlock_timestamp_seconds Unix time of the last unlock in this boot, 0 while the host is locked.',
+            '# TYPE hookrelay_host_last_unlock_timestamp_seconds gauge',
+            f'hookrelay_host_last_unlock_timestamp_seconds {state["unlocked_at"] if unlocked else 0}',
+            '# HELP hookrelay_host_task_refusals_total Scheduled jobs refused because the host was locked, since the last boot.',
+            '# TYPE hookrelay_host_task_refusals_total counter',
+        ]
+        lines += [f'hookrelay_host_task_refusals_total{{task="{name}"}} {state["refusals"].get(name, 0)}'
+                  for name in JOB_NAMES]
+        lines += ['# HELP hookrelay_host_task_last_success_timestamp_seconds Unix time of the last success of a scheduled job, 0 when none is recorded.',
+                  '# TYPE hookrelay_host_task_last_success_timestamp_seconds gauge']
+        lines += [f'hookrelay_host_task_last_success_timestamp_seconds{{task="{name}"}} {self.last_success(name) or 0}'
+                  for name in JOB_NAMES]
+        return '\n'.join(lines) + '\n'
+
+
+def iso(stamp):
+    return datetime.fromtimestamp(stamp, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def main(argv=None, host=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
+    parser.add_argument('--state-dir', default=str(STATE_DIR))
+    parser.add_argument('--stamp-dir', default=str(STAMP_DIR))
+    parser.add_argument('--checkout', default=str(CHECKOUT))
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('boot', 'mark-unlocked', 'lock', 'run-overdue', 'status'):
+        commands.add_parser(name)
+    for name in ('require-unlocked', 'run'):
+        commands.add_parser(name).add_argument('job', choices=JOB_NAMES)
+    arguments = parser.parse_args(argv)
+    host = host or Host(arguments.state_dir, arguments.stamp_dir, arguments.checkout)
+    if arguments.command == 'boot':
+        return host.boot()
+    if arguments.command == 'mark-unlocked':
+        return host.mark_unlocked()
+    if arguments.command == 'lock':
+        return host.lock()
+    if arguments.command == 'require-unlocked':
+        return host.require_unlocked(arguments.job)
+    if arguments.command == 'run':
+        return host.run(arguments.job)
+    if arguments.command == 'run-overdue':
+        return host.run_overdue()
+    return host.status()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

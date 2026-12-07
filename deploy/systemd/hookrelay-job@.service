@@ -1,0 +1,18 @@
+# One scheduled job of the beta host (remediation step R8.4b): %i is a job of
+# deploy/bin/host-state.py (backup-full, backup-diff, logical-dump, rabbitmq-export, backup-verify),
+# started by the timer of the same name. While the host is locked (after every boot, until
+# deploy/bin/unlock.sh) the precondition refuses the job: the unit fails, the journal says why, and
+# hookrelay_host_task_refusals_total counts it. Persistent=true of the timers records the trigger,
+# not the result, so a run refused at boot is lost to systemd; unlock.sh runs every job that is
+# overdue by its own success record (/var/lib/hookrelay/jobs) instead.
+[Unit]
+Description=HookRelay scheduled job %i (refused while the host is locked)
+Documentation=https://github.com/Lord-Lava/hookrelay/blob/main/docs/operations/backup-restore.md
+After=docker.service hookrelay-host-state.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/opt/hookrelay/deploy/bin/host-state.py require-unlocked %i
+ExecStart=/opt/hookrelay/deploy/bin/host-state.py run %i
+# The longest job (a full backup or verify) is bounded by host-state.py at 6 hours.
+TimeoutStartSec=7h

@@ -56,7 +56,7 @@ what the running backend mounted:
 
 ```shell
 grep -E '^SIGNING_(KEY_VERSION|REENCRYPT_ON_STARTUP|VERIFY_ON_STARTUP)=' /opt/hookrelay/deploy/.env.prod
-ls /etc/hookrelay/secrets/hookrelay.signing.decryption-keys
+ls /run/hookrelay/secrets/hookrelay.signing.decryption-keys
 docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T backend ls /run/secrets/hookrelay.signing.decryption-keys
 docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml logs --no-log-prefix backend | grep -E 'Signing secret (re-encryption|verification)'
 ```
@@ -71,8 +71,9 @@ sum by (reason) (increase(hookrelay_delivery_preflight_failures_total[15m]))
 
 Preconditions: every instance runs a build of remediation step R2.3 or later (every beta release
 does); a verified backup taken within the last 24 hours (step R8.5), because step 3 rewrites
-ciphertexts; the maintainer's machine has `sops` and the maintainer identity, the host has
-`sops` and its identity ([docs/secrets.md](../secrets.md#the-secret-store-sops-with-age-private-beta)).
+ciphertexts; the maintainer's machine has `sops` and the maintainer identity, the host has `sops`,
+and the operator's workstation holds the host identity for the unlock path of step R8.4b
+([docs/secrets.md](../secrets.md#the-secret-store-sops-with-age-private-beta)).
 No maintenance window is needed. Keep the operations project's canary endpoint (an endpoint of the
 operator's own project, subscribed to a test event type, on the staging receiver of
 `deploy/staging-receiver/`) from before the rotation: it proves step 4.
@@ -83,18 +84,17 @@ operator's own project, subscribed to a test event type, on the staging receiver
    `hookrelay.signing.encryption-key` whose value is the output of `openssl rand -base64 32`,
    generated inside the editor. Commit the encrypted file to the operations repository and copy it
    to the host: `install -m 0600 hookrelay.prod.enc.yaml /etc/hookrelay/hookrelay.prod.enc.yaml`.
-2. **Render, relabel and redeploy** (host):
+2. **Relabel, render and redeploy** (from the workstation that holds the host identity; `hr-beta`
+   is the host's SSH alias):
 
    ```bash
-   /opt/hookrelay/deploy/bin/render-secrets.sh --provider sops \
-     --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
-   sed -i 's/^SIGNING_KEY_VERSION=v1$/SIGNING_KEY_VERSION=v2/' /opt/hookrelay/deploy/.env.prod
-   /opt/hookrelay/deploy/bin/deploy.sh
+   ssh hr-beta "sudo sed -i 's/^SIGNING_KEY_VERSION=v1\$/SIGNING_KEY_VERSION=v2/' /opt/hookrelay/deploy/.env.prod"
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
    ```
 
-   Run the three commands back to back. `render-secrets.sh` updates the mounted files in place,
-   while the running backend keeps `SIGNING_KEY_VERSION=v1` in its environment until `deploy.sh`
-   recreates it. If the backend restarts in that window (a crash, a Docker daemon restart, a
+   Run the two commands back to back. The running backend keeps `SIGNING_KEY_VERSION=v1` in its
+   environment until `deploy.sh` recreates it; `unlock.sh` renders the mounted files in place and
+   runs `deploy.sh` right after. If the backend restarts in that window (a crash, a Docker daemon restart, a
    reboot), it finds the new key labelled `v1` next to the retired `v1` and refuses to start with
    `Invalid or duplicate signing key version`; Docker's restart policy then keeps restarting it.
    This is fail-safe: nothing was written with the wrong label. Resolve it by finishing this step
@@ -140,13 +140,11 @@ operator's own project, subscribed to a test event type, on the staging receiver
    [backup-restore.md](../operations/backup-restore.md#retention-and-encryption-rules) plus a 10-day margin). Set a calendar reminder
    for that date (step 7).
 6. **Remove the old key from the host.** In `sops edit hookrelay.prod.enc.yaml` delete
-   `hookrelay.signing.decryption-keys.v1`, commit, copy to the host, then:
+   `hookrelay.signing.decryption-keys.v1`, commit, copy to the host, then from the workstation:
 
    ```bash
-   /opt/hookrelay/deploy/bin/render-secrets.sh --provider sops \
-     --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
-   sed -i 's/^SIGNING_VERIFY_ON_STARTUP=false$/SIGNING_VERIFY_ON_STARTUP=true/' /opt/hookrelay/deploy/.env.prod
-   /opt/hookrelay/deploy/bin/deploy.sh
+   ssh hr-beta "sudo sed -i 's/^SIGNING_VERIFY_ON_STARTUP=false\$/SIGNING_VERIFY_ON_STARTUP=true/' /opt/hookrelay/deploy/.env.prod"
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
    ```
 
    The key ring is now empty; the verification report must say `undecryptable=0`, the first

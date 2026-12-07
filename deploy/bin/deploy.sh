@@ -51,6 +51,12 @@
 # Every check runs before the first container changes; a failure exits non-zero and prints what to
 # fix, never a secret value. The script never edits the environment file or the secrets.
 #
+# Secrets in memory only (step R8.4b, ADR-025): HOOKRELAY_SECRETS_DIR must be on tmpfs, no unencrypted
+# swap may be active and no age identity may be on a disk of the host (deploy/bin/check-secret-storage.py).
+# After every boot the directory is empty and the host is locked: deploy/bin/unlock.sh renders it from
+# the identity on standard input and then runs this script, which records the unlock on success
+# (deploy/bin/host-state.py mark-unlocked; the scheduled jobs refuse to run until then).
+#
 # Keycloak (step A.1 of docs/AUTH_PLAN.md, ADR-028): before `up` the script renders the realm import
 # file (deploy/keycloak/bin/render-realm.py, into HOOKRELAY_RUNTIME_DIR), starts PostgreSQL and runs
 # deploy/postgres/bin/ensure-keycloak-database.sh (role and database keycloak; a rotated password takes
@@ -211,6 +217,9 @@ check_environment_file() {
 	account=$(setting HOOKRELAY_BACKUP_AZURE_ACCOUNT)
 	[[ $account =~ ^[a-z0-9]{3,24}$ ]] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is not a storage account name"
 	[ "$account" != examplebackups ] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is still the placeholder"
+	# The recipient of the logical dump job (step R8.4b); empty until the dump identity exists off the host.
+	[[ $(setting HOOKRELAY_DUMP_RECIPIENT) =~ ^(age1[02-9ac-hj-np-z]{58})?$ ]] ||
+		fail "HOOKRELAY_DUMP_RECIPIENT must be empty or an age recipient (age1 and 58 bech32 characters)"
 	check_keycloak_settings
 }
 
@@ -267,6 +276,8 @@ check_secrets() {
 	[ -d "$directory" ] && [ ! -L "$directory" ] || fail "HOOKRELAY_SECRETS_DIR $directory is not a directory"
 	[ "$(owner_of "$directory")" = 0 ] || fail "$directory must be owned by root"
 	[ "$(mode_of "$directory")" = 700 ] || fail "$directory must have mode 0700 (it is $(mode_of "$directory"))"
+	python3 "$deploy_dir/bin/check-secret-storage.py" --path "$directory" >/dev/null ||
+		fail "refusing to deploy: the secrets must live in memory only (above; docs/secrets.md, ADR-025)"
 	for name in "${secret_files[@]}"; do
 		path=$directory/$name
 		[ -f "$path" ] && [ ! -L "$path" ] || fail "secret file $name is missing (deploy/README.md, Secrets)"
@@ -460,6 +471,13 @@ rollback_hint() {
 	fi
 }
 
+# The host is unlocked once a deployment of this boot succeeded (step R8.4b): the scheduled jobs of
+# deploy/systemd run from then on, and hookrelay_host_unlocked becomes 1.
+record_unlocked() {
+	python3 "$deploy_dir/bin/host-state.py" mark-unlocked ||
+		fail "deployed, but the unlock could not be recorded (deploy/bin/host-state.py, above); the scheduled jobs refuse to run until it is"
+}
+
 smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuator
 	local host deadline status headers
 	host=$(setting HOOKRELAY_PUBLIC_HOST)
@@ -572,6 +590,7 @@ note "broker policies hookrelay-events and hookrelay-dlq applied"
 smoke
 if $recreate_postgres || $recreate_keycloak; then
 	note "recreated $($recreate_postgres && echo postgres || echo keycloak); backend release records unchanged"
+	record_unlocked
 	exit 0
 fi
 
@@ -588,3 +607,4 @@ note "with $(setting KEYCLOAK_IMAGE) (image $(docker inspect --format '{{.Image}
 if [ -s "$last_good.previous" ]; then
 	note "to roll this deployment back: $deploy_dir/bin/deploy.sh --rollback (redeploys $(cat "$last_good.previous"))"
 fi
+record_unlocked

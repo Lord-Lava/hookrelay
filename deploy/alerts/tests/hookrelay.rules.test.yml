@@ -429,6 +429,64 @@ tests:
       - eval_time: 25m
         alertname: HookRelayConsoleAuthFailureSpike
         exp_alerts: []
+  - name: givenHostLockedSinceBoot_whenFifteenMinutesPass_thenHookRelayHostLockedFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: HookRelayHostLocked
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "critical"
+            exp_annotations:
+              summary: "The beta host has been locked for more than 15 minutes since it booted"
+              description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
+  - name: givenHostUnlockedFiveMinutesAfterBoot_whenEvaluated_thenHookRelayHostLockedDoesNotFire
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '0x20 1x100'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+  - name: givenUnlockedHostRebootsAndStaysLocked_whenEvaluated_thenHookRelayHostLockedFiresFifteenMinutesAfterTheNewBoot
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '1x40 0x120'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x40 600x120'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: HookRelayHostLocked
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "critical"
+            exp_annotations:
+              summary: "The beta host has been locked for more than 15 minutes since it booted"
+              description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
   - name: givenHealthySeries_whenEvaluated_thenNoAlertFires
     interval: 15s
     input_series:
@@ -514,6 +572,10 @@ tests:
         values: '0+20x120'
       - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="unauthenticated"}'
         values: '0+1x120'
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '1x120'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
     alert_rule_test:
       - eval_time: 25m
         alertname: HookRelayTargetDown
@@ -607,4 +669,7 @@ tests:
         exp_alerts: []
       - eval_time: 25m
         alertname: HookRelayConsoleAuthFailureSpike
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayHostLocked
         exp_alerts: []

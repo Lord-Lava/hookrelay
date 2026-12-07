@@ -1,0 +1,14 @@
+# pgBackRest repository verification, Sunday 03:30 (remediation step R8.4b; schedule of docs/operations/backup-restore.md, UTC).
+# Persistent=true: a run missed while the VM was off is triggered at the next boot, where the locked
+# host refuses it (logged and counted); deploy/bin/unlock.sh then runs it if it is overdue.
+[Unit]
+Description=HookRelay pgBackRest repository verification, Sunday 03:30
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00 UTC
+Persistent=true
+AccuracySec=1min
+Unit=hookrelay-job@backup-verify.service
+
+[Install]
+WantedBy=timers.target

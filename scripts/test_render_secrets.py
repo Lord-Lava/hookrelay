@@ -579,6 +579,22 @@ class RenderSecretsSopsProviderTest(unittest.TestCase):
                 self.assertFalse(self.target.exists())
                 self.assertFalse((self.work / 'escape').exists())
 
+    def test_givenSopsProviderWithoutAgeKey_whenRendered_thenUsageErrorWithoutADiskDefault(self):
+        # Given a SOPS store and no --age-key (R8.4 fell back to /etc/hookrelay/age.key on the OS disk)
+        self.stub_sops('{' + ', '.join(f'"{name}": "{value}"' for name, value in store_values().items()) + '}')
+        environment = dict(os.environ, PATH=f'{self.bin}{os.pathsep}{os.environ["PATH"]}')
+
+        # When
+        result = render(['--provider', 'sops', '--source', str(self.sops_file), '--target', str(self.target)],
+                        environment)
+
+        # Then it stops with a usage error naming --age-key, before sops runs or anything is written
+        self.assertEqual(2, result.returncode, result.stderr)
+        self.assertIn('--age-key', result.stderr)
+        self.assertFalse(self.calls.exists(), 'sops ran without an identity')
+        self.assertFalse(self.target.exists())
+        self.assertNotIn('/etc/hookrelay/age.key', SCRIPT.read_text(encoding='utf-8'))
+
     def test_givenLoosePermissions_whenRendered_thenFails(self):
         for label, path, loose in (('age identity readable by group', 'age_key', 0o440),
                                    ('age identity readable by others', 'age_key', 0o404),

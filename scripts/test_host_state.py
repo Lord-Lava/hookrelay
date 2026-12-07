@@ -1,0 +1,565 @@
+"""Unit tests for deploy/bin/host-state.py and the units of deploy/systemd (remediation step R8.4b).
+
+host-state.py runs in-process against a temporary state directory, stamp directory and checkout
+whose scripts/backup/ holds fake job scripts that record how they were started; the clock and the
+boot identity are injected. The systemd units are parsed statically and compared with the job table.
+No Docker, no systemd, no root."""
+import importlib.util
+import io
+import os
+import re
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+SCRIPT = REPOSITORY / 'deploy' / 'bin' / 'host-state.py'
+UNITS = REPOSITORY / 'deploy' / 'systemd'
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location('host_state', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+tool = load_tool()
+
+FAKE_JOB = '''#!/bin/sh
+printf '%s|%s|%s|%s\\n' "$(basename "$0")" "$*" "${HOOKRELAY_SECRETS_DIR:-}" "${HOOKRELAY_BACKUP_AZURE_ACCOUNT:-}" >> "$(dirname "$0")/calls.log"
+env | cut -d= -f1 | sort | tr '\\n' ' ' >> "$(dirname "$0")/environment.log"
+echo >> "$(dirname "$0")/environment.log"
+status_file="$(dirname "$0")/$(basename "$0").status"
+[ -f "$status_file" ] && exit "$(cat "$status_file")"
+exit 0
+'''
+RECIPIENT = 'age1' + 'q' * 58
+
+
+def utc(text):
+    return datetime.strptime(text, '%Y-%m-%dT%H:%M').replace(tzinfo=timezone.utc).timestamp()
+
+
+def parse_unit(text):
+    """{section: [(key, value)]} of a systemd unit file (comments and blank lines skipped)."""
+    sections, current = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(('#', ';')):
+            continue
+        if line.startswith('[') and line.endswith(']'):
+            current = sections.setdefault(line[1:-1], [])
+        else:
+            key, value = line.split('=', 1)
+            current.append((key.strip(), value.strip()))
+    return sections
+
+
+def values(unit, section, key):
+    return [value for name, value in unit.get(section, []) if name == key]
+
+
+class Clock:
+
+    def __init__(self, text):
+        self.stamp = utc(text)
+
+    def __call__(self):
+        return self.stamp
+
+    def set(self, text):
+        self.stamp = utc(text)
+
+
+class HostFixture(unittest.TestCase):
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        root = Path(self.temporary.name).resolve()
+        self.checkout = root / 'checkout'
+        self.backup = self.checkout / 'scripts' / 'backup'
+        self.backup.mkdir(parents=True)
+        for name in ('pgbackrest.sh', 'pg-dump.sh', 'rabbitmq-export-definitions.sh'):
+            (self.backup / name).write_text(FAKE_JOB)
+            (self.backup / name).chmod(0o755)
+        (self.checkout / 'deploy').mkdir()
+        self.secrets = root / 'run' / 'secrets'
+        self.secrets.mkdir(parents=True)
+        self.write_env(recipient=RECIPIENT)
+        self.state_dir = root / 'run' / 'state'
+        self.stamp_dir = root / 'var' / 'jobs'
+        self.boot_id = 'boot-1'
+        self.clock = Clock('2026-12-08T08:00')  # a Tuesday
+        self.host = tool.Host(self.state_dir, self.stamp_dir, self.checkout, now=self.clock,
+                              boot_id=lambda: self.boot_id, boot_time=lambda: int(utc('2026-12-08T07:58')))
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def write_env(self, recipient=''):
+        (self.checkout / 'deploy' / '.env.prod').write_text(
+            f'# deployment\nHOOKRELAY_SECRETS_DIR={self.secrets}\nHOOKRELAY_BACKUP_AZURE_ACCOUNT=hookrelaybeta\n'
+            f'HOOKRELAY_DUMP_RECIPIENT={recipient}\nHOOKRELAY_IMAGE=ghcr.io/lord-lava/hookrelay@sha256:{"a" * 64}\n')
+
+    def render_secrets(self):
+        (self.secrets / 'spring.datasource.password').write_text('synthetic')
+
+    def unlock(self):
+        self.render_secrets()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, self.host.mark_unlocked())
+
+    def calls(self):
+        log = self.backup / 'calls.log'
+        return log.read_text().splitlines() if log.exists() else []
+
+    def call(self, *arguments):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            status = tool.main(list(arguments), host=self.host)
+        return status, output.getvalue()
+
+    def stamp(self, job, text):
+        self.stamp_dir.mkdir(parents=True, exist_ok=True)
+        (self.stamp_dir / f'{job}.last-success').write_text(f'{int(utc(text))}\n')
+
+    def metric(self, name):
+        text = (self.state_dir / 'hookrelay-host.prom').read_text()
+        match = re.search(rf'^{re.escape(name)} (\S+)$', text, re.MULTILINE)
+        return float(match.group(1)) if match else None
+
+
+class ScheduleTest(unittest.TestCase):
+
+    # ==================== SCHEDULE ====================
+
+    def test_givenEachJob_whenRendered_thenOnCalendarIsTheDocumentedSchedule(self):
+        # Given the schedule of docs/operations/backup-restore.md
+        expected = {'backup-full': 'Sun *-*-* 01:30:00 UTC', 'backup-diff': 'Mon..Sat *-*-* 01:30:00 UTC',
+                    'logical-dump': '*-*-* 02:15:00 UTC', 'rabbitmq-export': '*-*-* 02:45:00 UTC',
+                    'backup-verify': 'Sun *-*-* 03:30:00 UTC'}
+
+        # When
+        rendered = {job.name: tool.on_calendar(job) for job in tool.JOBS}
+
+        # Then
+        self.assertEqual(expected, rendered)
+
+    def test_givenTimes_whenPreviousRunComputed_thenTheLastScheduledTimeAtOrBeforeIt(self):
+        cases = (('backup-diff', '2026-12-08T08:00', '2026-12-08T01:30'),   # Tuesday after the run
+                 ('backup-diff', '2026-12-08T01:29', '2026-12-07T01:30'),   # Tuesday before the run
+                 ('backup-diff', '2026-12-07T00:10', '2026-12-05T01:30'),   # Monday night: Saturday's
+                 ('backup-full', '2026-12-08T08:00', '2026-12-06T01:30'),   # the last Sunday
+                 ('backup-full', '2026-12-06T01:30', '2026-12-06T01:30'),   # exactly at the run
+                 ('backup-verify', '2026-12-06T03:00', '2026-11-29T03:30'),
+                 ('logical-dump', '2026-12-08T02:00', '2026-12-07T02:15'))
+        for name, now, expected in cases:
+            with self.subTest(job=name, now=now):
+                # Given
+                job = tool.job_named(name)
+
+                # When
+                previous = tool.previous_run(job, datetime.fromtimestamp(utc(now), tz=timezone.utc))
+
+                # Then
+                self.assertEqual(utc(expected), previous.timestamp())
+
+
+class SystemdUnitsTest(unittest.TestCase):
+
+    # ==================== SYSTEMD UNITS ====================
+
+    def test_givenTimers_whenParsed_thenOneTimerPerJobWithItsScheduleAndPersistent(self):
+        # Given
+        timers = {path.name: parse_unit(path.read_text()) for path in sorted(UNITS.glob('*.timer'))}
+
+        # When
+        names = set(timers)
+
+        # Then
+        self.assertEqual({f'hookrelay-{name}.timer' for name in tool.JOB_NAMES}, names)
+        for job in tool.JOBS:
+            with self.subTest(job=job.name):
+                timer = timers[f'hookrelay-{job.name}.timer']
+                self.assertEqual([tool.on_calendar(job)], values(timer, 'Timer', 'OnCalendar'))
+                self.assertEqual(['true'], values(timer, 'Timer', 'Persistent'))
+                self.assertEqual([f'hookrelay-job@{job.name}.service'], values(timer, 'Timer', 'Unit'))
+                self.assertEqual(['timers.target'], values(timer, 'Install', 'WantedBy'))
+
+    def test_givenJobService_whenParsed_thenTheLockedStatePreconditionRunsFirst(self):
+        # Given the one service every timer starts
+        unit = parse_unit((UNITS / 'hookrelay-job@.service').read_text())
+
+        # When
+        pre = values(unit, 'Service', 'ExecStartPre')
+        start = values(unit, 'Service', 'ExecStart')
+
+        # Then
+        self.assertEqual(['/opt/hookrelay/deploy/bin/host-state.py require-unlocked %i'], pre)
+        self.assertEqual(['/opt/hookrelay/deploy/bin/host-state.py run %i'], start)
+        self.assertEqual(['oneshot'], values(unit, 'Service', 'Type'))
+        self.assertEqual([], values(unit, 'Service', 'Restart'))
+        self.assertTrue(values(unit, 'Service', 'TimeoutStartSec'))
+
+    def test_givenBootUnit_whenParsed_thenItWritesTheLockedStateAtEveryBoot(self):
+        # Given
+        unit = parse_unit((UNITS / 'hookrelay-host-state.service').read_text())
+
+        # When
+        start = values(unit, 'Service', 'ExecStart')
+
+        # Then
+        self.assertEqual(['/opt/hookrelay/deploy/bin/host-state.py boot'], start)
+        self.assertEqual(['oneshot'], values(unit, 'Service', 'Type'))
+        self.assertEqual(['multi-user.target'], values(unit, 'Install', 'WantedBy'))
+        self.assertEqual(['docker.service'], values(unit, 'Unit', 'Before'))
+
+    def test_givenUnitDirectory_whenListed_thenOnlyTheUnitsOfThisStep(self):
+        # Given
+        # When
+        files = {path.name for path in UNITS.iterdir()}
+
+        # Then
+        self.assertEqual({'hookrelay-host-state.service', 'hookrelay-job@.service'}
+                         | {f'hookrelay-{name}.timer' for name in tool.JOB_NAMES}, files)
+
+
+class LockStateTest(HostFixture):
+
+    # ==================== LOCK STATE ====================
+
+    def test_givenFreshBoot_whenBootRecorded_thenLockedInStateAndMetrics(self):
+        # Given a host that has just booted
+        # When
+        status, _ = self.call('boot')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual(0, self.metric('hookrelay_host_unlocked'))
+        self.assertEqual(utc('2026-12-08T07:58'), self.metric('hookrelay_host_boot_time_seconds'))
+        self.assertEqual(0, self.metric('hookrelay_host_last_unlock_timestamp_seconds'))
+        self.assertEqual(0o644, (self.state_dir / 'hookrelay-host.prom').stat().st_mode & 0o777)
+
+    def test_givenLockedHost_whenJobRequiresUnlock_thenRefusedLoggedAndCounted(self):
+        # Given a booted host whose secrets are not rendered
+        self.call('boot')
+
+        # When
+        first, output = self.call('require-unlocked', 'backup-diff')
+        second, _ = self.call('require-unlocked', 'backup-diff')
+
+        # Then
+        self.assertEqual((75, 75), (first, second))
+        self.assertIn('refusing backup-diff: the host is locked', output)
+        self.assertIn('deploy/bin/unlock.sh runs it', output)
+        self.assertEqual(2, self.metric('hookrelay_host_task_refusals_total{task="backup-diff"}'))
+        self.assertEqual(0, self.metric('hookrelay_host_task_refusals_total{task="logical-dump"}'))
+
+    def test_givenSuccessfulDeployment_whenMarkedUnlocked_thenJobsAllowedAndUnlockTimeRecorded(self):
+        # Given
+        self.call('boot')
+        self.render_secrets()
+
+        # When
+        status, output = self.call('mark-unlocked')
+        allowed, _ = self.call('require-unlocked', 'backup-diff')
+
+        # Then
+        self.assertEqual((0, 0), (status, allowed))
+        self.assertIn('unlocked at 2026-12-08T08:00:00Z', output)
+        self.assertEqual(1, self.metric('hookrelay_host_unlocked'))
+        self.assertEqual(utc('2026-12-08T08:00'), self.metric('hookrelay_host_last_unlock_timestamp_seconds'))
+
+    def test_givenDeploymentRecordedWithoutRenderedSecrets_whenMarkedUnlocked_thenStaysLocked(self):
+        # Given an empty secrets directory
+        self.call('boot')
+
+        # When
+        status, output = self.call('mark-unlocked')
+        allowed, _ = self.call('require-unlocked', 'backup-full')
+
+        # Then
+        self.assertEqual((1, 75), (status, allowed))
+        self.assertIn('the host stays locked', output)
+        self.assertEqual(0, self.metric('hookrelay_host_unlocked'))
+
+    def test_givenUnlockedHost_whenItRebootsWithTheStateLeftOver_thenLockedAgainAndCountersReset(self):
+        # Given an unlocked host with one refusal recorded before the unlock
+        self.call('boot')
+        self.call('require-unlocked', 'backup-diff')
+        self.unlock()
+
+        # When the boot identity changes (a reboot that kept the state directory)
+        self.boot_id = 'boot-2'
+        self.call('boot')
+        allowed, _ = self.call('require-unlocked', 'backup-diff')
+
+        # Then
+        self.assertEqual(75, allowed)
+        self.assertEqual(0, self.metric('hookrelay_host_unlocked'))
+        self.assertEqual(1, self.metric('hookrelay_host_task_refusals_total{task="backup-diff"}'))
+
+    def test_givenUnlockedHost_whenBootUnitStartedAgainInTheSameBoot_thenStaysUnlocked(self):
+        # Given (systemctl enable --now on an unlocked host)
+        self.call('boot')
+        self.unlock()
+
+        # When
+        self.call('boot')
+
+        # Then
+        self.assertEqual(1, self.metric('hookrelay_host_unlocked'))
+
+    def test_givenUnlockedHost_whenLockedByTheOperator_thenJobsRefusedUntilTheNextDeployment(self):
+        # Given
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, output = self.call('lock')
+        refused, _ = self.call('require-unlocked', 'logical-dump')
+
+        # Then
+        self.assertEqual((0, 75), (status, refused))
+        self.assertIn('locked: the scheduled jobs refuse to run', output)
+        self.assertEqual(0, self.metric('hookrelay_host_unlocked'))
+        self.assertEqual(0, self.metric('hookrelay_host_last_unlock_timestamp_seconds'))
+
+    def test_givenMissingStateFile_whenJobRequiresUnlock_thenRefused(self):
+        # Given no boot unit ran (no state at all) although the secrets are rendered
+        self.render_secrets()
+
+        # When
+        status, _ = self.call('require-unlocked', 'backup-full')
+
+        # Then
+        self.assertEqual(75, status)
+
+
+class JobRunTest(HostFixture):
+
+    # ==================== RUNNING A JOB ====================
+
+    def test_givenLockedHost_whenJobRun_thenRefusedAndNotStarted(self):
+        # Given
+        self.call('boot')
+
+        # When
+        status, output = self.call('run', 'backup-full')
+
+        # Then
+        self.assertEqual(75, status)
+        self.assertIn('refusing backup-full', output)
+        self.assertEqual([], self.calls())
+        self.assertFalse((self.stamp_dir / 'backup-full.last-success').exists())
+
+    def test_givenUnlockedHost_whenEachJobRun_thenItsCommandRunsAndSuccessIsStamped(self):
+        expected = {'backup-full': 'pgbackrest.sh|backup full', 'backup-diff': 'pgbackrest.sh|backup diff',
+                    'backup-verify': 'pgbackrest.sh|verify',
+                    'logical-dump': f'pg-dump.sh|--recipient {RECIPIENT} --upload --out-dir /var/backups/hookrelay',
+                    'rabbitmq-export': 'rabbitmq-export-definitions.sh|--out-dir /var/backups/hookrelay'}
+        self.call('boot')
+        self.unlock()
+        for name, command in expected.items():
+            with self.subTest(job=name):
+                # Given
+                before = len(self.calls())
+
+                # When
+                status, output = self.call('run', name)
+
+                # Then
+                self.assertEqual(0, status, output)
+                self.assertEqual(f'{command}|{self.secrets}|hookrelaybeta', self.calls()[before])
+                stamp = (self.stamp_dir / f'{name}.last-success').read_text().split()
+                self.assertEqual([str(int(utc('2026-12-08T08:00'))), '2026-12-08T08:00:00Z'], stamp)
+                self.assertEqual(utc('2026-12-08T08:00'),
+                                 self.metric(f'hookrelay_host_task_last_success_timestamp_seconds{{task="{name}"}}'))
+
+    def test_givenJobEnvironment_whenRun_thenOnlyPathHomeLangAndTheTwoBackupSettings(self):
+        # Given an operator shell with unrelated and secret-looking variables
+        self.call('boot')
+        self.unlock()
+        os.environ['HOOKRELAY_TEST_SECRET'] = 'synthetic-value-never-passed-on'
+        self.addCleanup(os.environ.pop, 'HOOKRELAY_TEST_SECRET')
+
+        # When
+        self.call('run', 'backup-diff')
+
+        # Then
+        names = set((self.backup / 'environment.log').read_text().split())
+        self.assertLessEqual(names, {'PATH', 'HOME', 'LANG', 'HOOKRELAY_SECRETS_DIR',
+                                     'HOOKRELAY_BACKUP_AZURE_ACCOUNT', 'PWD', 'SHLVL', '_', 'OLDPWD'})
+
+    def test_givenFailingJob_whenRun_thenFailureLoggedAndNoStamp(self):
+        # Given
+        self.call('boot')
+        self.unlock()
+        (self.backup / 'pgbackrest.sh.status').write_text('3\n')
+
+        # When
+        status, output = self.call('run', 'backup-diff')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('backup-diff failed with exit status 3', output)
+        self.assertFalse((self.stamp_dir / 'backup-diff.last-success').exists())
+
+    def test_givenNoDumpRecipient_whenLogicalDumpRun_thenFailsWithoutStartingIt(self):
+        # Given
+        self.write_env(recipient='')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, output = self.call('run', 'logical-dump')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('logical-dump needs HOOKRELAY_DUMP_RECIPIENT', output)
+        self.assertEqual([], self.calls())
+
+
+class OverdueTest(HostFixture):
+
+    # ==================== OVERDUE JOBS AFTER AN UNLOCK ====================
+
+    def test_givenStampsOfYesterday_whenUnlockedToday_thenOverdueJobsRunOnceAndNotTwice(self):
+        # Given Tuesday 08:00: yesterday's first unlock ran every daily job, the last Sunday's ran the weekly ones
+        for name in ('backup-diff', 'logical-dump', 'rabbitmq-export'):
+            self.stamp(name, '2026-12-07T08:05')
+        for name in ('backup-full', 'backup-verify'):
+            self.stamp(name, '2026-12-06T09:00')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        first, output = self.call('run-overdue')
+        second, _ = self.call('run-overdue')
+
+        # Then the three daily jobs ran once each; the weekly ones were not due
+        self.assertEqual((0, 0), (first, second))
+        self.assertEqual(['pgbackrest.sh|backup diff', f'pg-dump.sh|--recipient {RECIPIENT} --upload --out-dir '
+                          '/var/backups/hookrelay', 'rabbitmq-export-definitions.sh|--out-dir /var/backups/hookrelay'],
+                         [line.rsplit('|', 2)[0] for line in self.calls()])
+        self.assertIn('overdue jobs: backup-diff, logical-dump, rabbitmq-export succeeded', output)
+
+    def test_givenSuccessAfterTheLastScheduledTime_whenUnlocked_thenNothingRuns(self):
+        # Given every job succeeded after its last scheduled time
+        for name in tool.JOB_NAMES:
+            self.stamp(name, '2026-12-08T07:00')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, output = self.call('run-overdue')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual([], self.calls())
+        self.assertIn('overdue jobs: none ran', output)
+
+    def test_givenHostOffOverSunday_whenUnlockedOnMonday_thenTheFullBackupAlsoSatisfiesTheDifferential(self):
+        # Given Monday 08:00, last backups on Saturday
+        self.clock.set('2026-12-07T08:00')
+        for name in tool.JOB_NAMES:
+            self.stamp(name, '2026-12-05T08:00')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, _ = self.call('run-overdue')
+
+        # Then: full, dump, export and verify; no differential right after the full backup
+        self.assertEqual(0, status)
+        self.assertEqual(['pgbackrest.sh|backup full', 'pg-dump.sh', 'rabbitmq-export-definitions.sh',
+                          'pgbackrest.sh|verify'],
+                         [line.split('|')[0] + ('|' + line.split('|')[1] if line.startswith('pgbackrest') else '')
+                          for line in self.calls()])
+
+    def test_givenNoStampAtAll_whenUnlocked_thenEveryJobIsOverdue(self):
+        # Given a host whose jobs never succeeded
+        self.call('boot')
+        self.unlock()
+
+        # When
+        self.call('run-overdue')
+
+        # Then backup-diff is satisfied by the full backup that ran first
+        self.assertEqual(4, len(self.calls()))
+
+    def test_givenLockedHost_whenRunOverdue_thenEveryOverdueJobIsRefusedAndNoneStarts(self):
+        # Given
+        self.call('boot')
+
+        # When
+        status, output = self.call('run-overdue')
+
+        # Then
+        self.assertEqual(75, status)
+        self.assertEqual([], self.calls())
+        self.assertIn('refused (locked): backup-full', output)
+
+    def test_givenOneOverdueJobFails_whenRunOverdue_thenTheOthersStillRunAndTheResultIsAFailure(self):
+        # Given
+        self.call('boot')
+        self.unlock()
+        (self.backup / 'pg-dump.sh.status').write_text('1\n')
+
+        # When
+        status, output = self.call('run-overdue')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('failed: logical-dump', output)
+        self.assertIn('rabbitmq-export-definitions.sh|--out-dir /var/backups/hookrelay|' + str(self.secrets)
+                      + '|hookrelaybeta', self.calls())
+
+    def test_givenStatus_whenPrinted_thenOverdueJobsAreMarked(self):
+        # Given
+        self.stamp('backup-diff', '2026-12-07T08:05')
+        self.stamp('backup-full', '2026-12-08T07:00')
+        self.call('boot')
+
+        # When
+        status, output = self.call('status')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertIn('host: LOCKED', output)
+        diff = next(line for line in output.splitlines() if line.startswith('backup-diff'))
+        self.assertIn('ok', diff.split())
+        dump = next(line for line in output.splitlines() if line.startswith('logical-dump'))
+        self.assertIn('OVERDUE', dump)
+
+
+class MetricsFormatTest(HostFixture):
+
+    # ==================== METRICS FILE ====================
+
+    def test_givenState_whenMetricsWritten_thenEverySampleHasHelpTypeAndATaskLabelNeverJob(self):
+        # Given
+        self.call('boot')
+
+        # When
+        text = (self.state_dir / 'hookrelay-host.prom').read_text()
+
+        # Then
+        samples = [line for line in text.splitlines() if not line.startswith('#')]
+        families = {re.match(r'^([a-z_]+)', line).group(1) for line in samples}
+        self.assertEqual({'hookrelay_host_unlocked', 'hookrelay_host_boot_time_seconds',
+                          'hookrelay_host_last_unlock_timestamp_seconds', 'hookrelay_host_task_refusals_total',
+                          'hookrelay_host_task_last_success_timestamp_seconds'}, families)
+        for family in families:
+            self.assertIn(f'# HELP {family} ', text)
+            self.assertIn(f'# TYPE {family} ', text)
+        self.assertNotIn('job=', text)
+        self.assertEqual(3 + 2 * len(tool.JOB_NAMES), len(samples))
+        self.assertTrue(text.endswith('\n'))
+
+
+if __name__ == '__main__':
+    unittest.main()

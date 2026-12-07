@@ -1,0 +1,477 @@
+"""Unit tests for deploy/bin/unlock.sh (remediation step R8.4b, ADR-025).
+
+Each test copies the real unlock.sh and render-secrets.sh into a temporary checkout, next to fakes of
+check-secret-storage.py, deploy.sh and host-state.py that record how they were called, and puts a
+fake `sops` first on PATH. The fake sops records its arguments, its whole environment and the mode,
+directory mode and SHA-256 of the identity file it was given, then prints a synthetic store. The
+identity is synthetic and asserted never to appear in an argument list, an environment, a trace or
+the output, and its file to be gone after every exit path. No Docker, no root, no real sops or age.
+"""
+import base64
+import hashlib
+import json
+import os
+import pty
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+BIN = REPOSITORY / 'deploy' / 'bin'
+BECH32 = 'QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L'
+BASH_MAJOR = int(subprocess.run(['bash', '-c', 'echo "${BASH_VERSINFO[0]}"'], capture_output=True, text=True,
+                                check=True).stdout.strip())
+
+# render-secrets.sh runs sops with a clean environment, so the log directory is written into the script.
+FAKE_SOPS = '''#!/bin/sh
+FAKE_LOG_DIR='@LOG_DIR@'
+log="$FAKE_LOG_DIR/sops.json"
+python3 - "$log" "$SOPS_AGE_KEY_FILE" "$@" <<'PY'
+import hashlib, json, os, stat, sys
+log, key, arguments = sys.argv[1], sys.argv[2], sys.argv[3:]
+record = {'arguments': arguments, 'environment': dict(os.environ), 'key_file': key}
+try:
+    record['key_mode'] = oct(stat.S_IMODE(os.lstat(key).st_mode))
+    record['key_dir_mode'] = oct(stat.S_IMODE(os.lstat(os.path.dirname(key)).st_mode))
+    record['key_sha256'] = hashlib.sha256(open(key, 'rb').read()).hexdigest()
+except OSError as error:
+    record['key_error'] = str(error)
+with open(log, 'w') as file:
+    json.dump(record, file)
+PY
+[ -e "$FAKE_LOG_DIR/sops.sleep" ] && { touch "$FAKE_LOG_DIR/sops.started"; sleep 30; }
+[ -e "$FAKE_LOG_DIR/sops.fail" ] && exit 128
+cat "$FAKE_LOG_DIR/store.json"
+'''
+# A recording fake of a Python helper (called as python3 <path> ...): its name, arguments, the
+# environment, and whether an unlock identity directory exists at that moment.
+FAKE_PYTHON_HELPER = '''import glob, json, os, sys
+name = os.path.basename(sys.argv[0])
+log_dir = os.environ['FAKE_LOG_DIR']
+parent = os.environ['FAKE_SECRETS_PARENT']
+with open(os.path.join(log_dir, 'calls.jsonl'), 'a') as file:
+    file.write(json.dumps({'name': name, 'arguments': sys.argv[1:], 'environment': dict(os.environ),
+                           'identity_dirs': glob.glob(os.path.join(parent, '.unlock.*')),
+                           'identity_files': glob.glob(os.path.join(parent, '.unlock.*', '*'))}) + '\\n')
+status_file = os.path.join(log_dir, name + '.status')
+sys.exit(int(open(status_file).read()) if os.path.exists(status_file) else 0)
+'''
+FAKE_DEPLOY = '''#!/bin/sh
+python3 "$FAKE_LOG_DIR/record.py" deploy.sh "$@"
+'''
+RECORD = '''import glob, json, os, sys
+log_dir = os.environ['FAKE_LOG_DIR']
+parent = os.environ['FAKE_SECRETS_PARENT']
+name = sys.argv[1]
+with open(os.path.join(log_dir, 'calls.jsonl'), 'a') as file:
+    file.write(json.dumps({'name': name, 'arguments': sys.argv[2:], 'environment': dict(os.environ),
+                           'identity_dirs': glob.glob(os.path.join(parent, '.unlock.*'))}) + '\\n')
+status_file = os.path.join(log_dir, name + '.status')
+sys.exit(int(open(status_file).read()) if os.path.exists(status_file) else 0)
+'''
+
+
+def identity_text():
+    key = 'AGE-SECRET-KEY-1' + ''.join(secrets.choice(BECH32) for _ in range(58))
+    return key, f'# created: 2026-12-07T08:00:00Z\n# public key: age1{"q" * 58}\n{key}\n'
+
+
+def store_values():
+    def alphanumeric(length=40):
+        return ''.join(secrets.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789')
+                       for _ in range(length))
+    return {
+        'hookrelay.signing.encryption-key': base64.b64encode(secrets.token_bytes(32)).decode(),
+        'spring.datasource.password': secrets.token_hex(32),
+        'spring.rabbitmq.password': secrets.token_hex(32),
+        'postgres-superuser-password': secrets.token_hex(32),
+        'pgbackrest-repo1-azure-key': 'si=hookrelay-backups-2026q4&sv=2025-11-05&sr=c&sig=c3ludGhldGlj%3D',
+        'pgbackrest-repo1-cipher-pass': secrets.token_urlsafe(48),
+        'keycloak-db-password': alphanumeric(),
+        'keycloak-dashboard-client-secret': secrets.token_urlsafe(32),
+        'hookrelay.console.keycloak-admin.client-secret': secrets.token_urlsafe(32),
+    }
+
+
+def mode(path):
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+class UnlockFixture(unittest.TestCase):
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix='unlock-test-')).resolve()
+        self.work.chmod(0o700)
+        self.repo = self.work / 'repo'
+        bin_dir = self.repo / 'deploy' / 'bin'
+        bin_dir.mkdir(parents=True)
+        for name in ('unlock.sh', 'render-secrets.sh'):
+            shutil.copy2(BIN / name, bin_dir / name)
+        self.logs = self.work / 'logs'
+        self.logs.mkdir()
+        (self.logs / 'record.py').write_text(RECORD)
+        for name in ('check-secret-storage.py', 'host-state.py'):
+            (bin_dir / name).write_text(FAKE_PYTHON_HELPER)
+        (bin_dir / 'deploy.sh').write_text(FAKE_DEPLOY)
+        (bin_dir / 'deploy.sh').chmod(0o755)
+        self.run_dir = self.work / 'run'
+        self.run_dir.mkdir(mode=0o755)
+        self.parent = self.run_dir / 'hookrelay'
+        self.secrets = self.parent / 'secrets'
+        self.env_file = self.repo / 'deploy' / '.env.prod'
+        self.env_file.write_text(f'HOOKRELAY_SECRETS_DIR={self.secrets}\nSIGNING_KEY_VERSION=v1\n')
+        self.env_file.chmod(0o600)
+        self.fake_bin = self.work / 'bin'
+        self.fake_bin.mkdir()
+        (self.fake_bin / 'sops').write_text(FAKE_SOPS.replace('@LOG_DIR@', str(self.logs)))
+        (self.fake_bin / 'sops').chmod(0o755)
+        self.store = self.work / 'hookrelay.prod.enc.yaml'
+        self.store.write_text('stub: encrypted\n')
+        self.store.chmod(0o600)
+        self.values = store_values()
+        (self.logs / 'store.json').write_text(json.dumps(self.values))
+        self.key, self.identity = identity_text()
+
+    def tearDown(self):
+        for path in [self.work, *self.work.rglob('*')]:
+            if path.is_dir() and not path.is_symlink():
+                path.chmod(0o700)
+        shutil.rmtree(self.work)
+
+    def environment(self):
+        return dict(os.environ, PATH=f'{self.fake_bin}{os.pathsep}{os.environ["PATH"]}',
+                    FAKE_LOG_DIR=str(self.logs), FAKE_SECRETS_PARENT=str(self.parent))
+
+    def unlock(self, *arguments, stdin=None, trace=False):
+        command = ['bash'] + (['-x'] if trace else []) + [str(self.repo / 'deploy' / 'bin' / 'unlock.sh'),
+                                                         '--store', str(self.store), *arguments]
+        return subprocess.run(command, input=self.identity if stdin is None else stdin, text=True,
+                              capture_output=True, timeout=120, check=False, env=self.environment())
+
+    def calls(self, name=None):
+        log = self.logs / 'calls.jsonl'
+        records = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return [record for record in records if name is None or record['name'] == name]
+
+    def sops(self):
+        log = self.logs / 'sops.json'
+        return json.loads(log.read_text()) if log.exists() else None
+
+    def fail_with(self, name, status):
+        (self.logs / f'{name}.status').write_text(f'{status}\n')
+
+    def assertIdentityGone(self):
+        self.assertEqual([], sorted(str(path) for path in self.parent.glob('.unlock.*')),
+                         'an identity directory is left on tmpfs')
+        record = self.sops()
+        if record:
+            self.assertFalse(os.path.lexists(record['key_file']), 'the identity file is left')
+
+    def assertIdentityNeverExposed(self, *outputs):
+        texts = list(outputs)
+        record = self.sops()
+        if record:
+            texts += record['arguments'] + [f'{name}={value}' for name, value in record['environment'].items()]
+        for call in self.calls():
+            texts += call['arguments'] + [f'{name}={value}' for name, value in call['environment'].items()]
+        for text in texts:
+            self.assertNotIn(self.key, text)
+            self.assertNotIn(self.key[len('AGE-SECRET-KEY-1'):], text)
+
+
+class UnlockSuccessTest(UnlockFixture):
+
+    # ==================== SUCCESSFUL UNLOCK ====================
+
+    def test_givenIdentityOnStdin_whenUnlocked_thenRenderedThroughAPrivateTmpfsFileThatIsDeleted(self):
+        # Given a booted host: no secrets directory yet
+        # When
+        result = self.unlock()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        record = self.sops()
+        self.assertEqual(['--decrypt', '--output-type', 'json', str(self.store)], record['arguments'])
+        key_file = Path(record['key_file'])
+        self.assertEqual(self.parent, key_file.parent.parent)
+        self.assertTrue(key_file.parent.name.startswith('.unlock.'))
+        self.assertEqual('0o600', record['key_mode'])
+        self.assertEqual('0o700', record['key_dir_mode'])
+        self.assertEqual(hashlib.sha256(self.identity.encode()).hexdigest(), record['key_sha256'])
+        self.assertIdentityGone()
+        self.assertEqual(self.values['spring.datasource.password'],
+                         (self.secrets / 'spring.datasource.password').read_text())
+        self.assertEqual(0o700, mode(self.secrets))
+
+    def test_givenUnlock_whenItRuns_thenStorageCheckedBeforeTheIdentityIsReadAndDeployFollowsTheDeletion(self):
+        # Given
+        # When
+        result = self.unlock()
+
+        # Then: storage check on both directories, deploy without the identity present, then the overdue jobs
+        self.assertEqual(0, result.returncode, result.stderr)
+        names = [call['name'] for call in self.calls()]
+        self.assertEqual(['check-secret-storage.py', 'check-secret-storage.py', 'deploy.sh', 'host-state.py'], names)
+        target_check, identity_check = self.calls('check-secret-storage.py')
+        identity_dir = str(Path(self.sops()['key_file']).parent)
+        self.assertEqual(['--path', str(self.secrets)], target_check['arguments'])
+        self.assertEqual([], target_check['identity_dirs'], 'a directory was created before the storage check')
+        self.assertEqual(['--path', identity_dir], identity_check['arguments'])
+        self.assertEqual([identity_dir], identity_check['identity_dirs'])
+        self.assertEqual([], identity_check['identity_files'], 'the identity was read before the storage check')
+        self.assertEqual([], self.calls('deploy.sh')[0]['arguments'])
+        self.assertEqual([], self.calls('deploy.sh')[0]['identity_dirs'])
+        self.assertEqual(['run-overdue'], self.calls('host-state.py')[0]['arguments'])
+        self.assertIn('unlock: unlocked', result.stdout)
+
+    def test_givenIdentity_whenUnlocked_thenNeverInArgumentsEnvironmentsOrOutput(self):
+        # Given
+        # When
+        result = self.unlock()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIdentityNeverExposed(result.stdout, result.stderr)
+        for value in self.values.values():
+            self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_givenTracingShell_whenUnlocked_thenTheIdentityIsNotInTheTrace(self):
+        # Given bash -x around the script (the script switches tracing off itself)
+        # When
+        result = self.unlock(trace=True)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIdentityNeverExposed(result.stdout, result.stderr)
+
+    def test_givenUnlockedHost_whenUnlockedAgain_thenRenderedInPlaceAndRedeployed(self):
+        # Given
+        first = self.unlock()
+        inode = self.secrets.stat().st_ino
+
+        # When
+        second = self.unlock()
+
+        # Then
+        self.assertEqual((0, 0), (first.returncode, second.returncode), second.stderr)
+        self.assertEqual(inode, self.secrets.stat().st_ino)
+        self.assertEqual(2, len(self.calls('deploy.sh')))
+        self.assertIdentityGone()
+
+    def test_givenRecreateOption_whenUnlocked_thenPassedToDeploy(self):
+        for option in ('--recreate-backend', '--recreate-postgres', '--recreate-keycloak'):
+            with self.subTest(option=option):
+                # Given
+                (self.logs / 'calls.jsonl').unlink(missing_ok=True)
+
+                # When
+                result = self.unlock(option)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([option], self.calls('deploy.sh')[0]['arguments'])
+
+    def test_givenRenderOnly_whenUnlocked_thenRenderedWithoutDeployAndTheNextCommandsArePrinted(self):
+        # Given
+        # When
+        result = self.unlock('--render-only')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], self.calls('deploy.sh'))
+        self.assertEqual([], self.calls('host-state.py'))
+        self.assertIn('deploy.sh [--recreate-backend', result.stdout)
+        self.assertTrue((self.secrets / 'spring.datasource.password').exists())
+        self.assertIdentityGone()
+
+
+class UnlockFailureTest(UnlockFixture):
+
+    # ==================== FAILURE PATHS ====================
+
+    def test_givenSopsFailure_whenUnlocked_thenIdentityDeletedAndNothingDeployed(self):
+        # Given
+        (self.logs / 'sops.fail').touch()
+
+        # When
+        result = self.unlock()
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('render-secrets.sh refused or failed', result.stderr)
+        self.assertIsNotNone(self.sops(), 'sops did not run')
+        self.assertIdentityGone()
+        self.assertEqual([], self.calls('deploy.sh'))
+        self.assertFalse(self.secrets.exists())
+        self.assertIdentityNeverExposed(result.stdout, result.stderr)
+
+    def test_givenDeployFailure_whenUnlocked_thenIdentityAlreadyDeletedAndNoJobsRun(self):
+        # Given
+        self.fail_with('deploy.sh', 1)
+
+        # When
+        result = self.unlock()
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('deploy.sh failed', result.stderr)
+        self.assertIdentityGone()
+        self.assertEqual([], self.calls('host-state.py'))
+
+    def test_givenOverdueJobFailure_whenUnlocked_thenExitThreeAndTheHostIsReportedUnlocked(self):
+        # Given
+        self.fail_with('host-state.py', 1)
+
+        # When
+        result = self.unlock()
+
+        # Then
+        self.assertEqual(3, result.returncode)
+        self.assertIn('the host is unlocked and deployed, but an overdue job did not succeed', result.stderr)
+        self.assertIdentityGone()
+
+    def test_givenStorageRefusal_whenUnlocked_thenNothingIsReadOrRendered(self):
+        # Given a secrets directory that is not on tmpfs, unencrypted swap or an identity on disk
+        self.fail_with('check-secret-storage.py', 1)
+
+        # When
+        result = self.unlock()
+
+        # Then nothing was created either: the target is checked before the private directory exists
+        self.assertEqual(1, result.returncode)
+        self.assertIsNone(self.sops())
+        self.assertFalse(self.parent.exists())
+        self.assertEqual(1, len(self.calls('check-secret-storage.py')))
+        self.assertEqual([], self.calls('deploy.sh'))
+
+    def test_givenNoIdentityOnStdin_whenUnlocked_thenRefusedWithoutEchoingTheInput(self):
+        for label, text in (('empty', ''), ('a recipient instead of an identity', f'age1{"q" * 58}\n'),
+                            ('a password', 'synthetic-not-an-identity-0123456789\n'),
+                            ('a truncated identity', 'AGE-SECRET-KEY-1QPZRY9X8GF\n')):
+            with self.subTest(label):
+                # Given
+                # When
+                result = self.unlock(stdin=text)
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn('standard input holds no age identity', result.stderr)
+                if text.strip():
+                    self.assertNotIn(text.strip(), result.stdout + result.stderr)
+                self.assertIsNone(self.sops())
+                self.assertIdentityGone()
+
+    def test_givenOversizedInput_whenUnlocked_thenRefused(self):
+        # Given an identity followed by more than 16 KiB
+        # When
+        result = self.unlock(stdin=self.identity + '#' * 20000 + '\n')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('longer than an age identity file', result.stderr)
+        self.assertIdentityGone()
+
+    def test_givenTerminalOnStdin_whenUnlocked_thenRefusedBeforeReading(self):
+        # Given a pseudo-terminal as standard input
+        controller, terminal = pty.openpty()
+        self.addCleanup(os.close, controller)
+
+        # When
+        try:
+            result = subprocess.run(['bash', str(self.repo / 'deploy' / 'bin' / 'unlock.sh'), '--store',
+                                     str(self.store)], stdin=terminal, capture_output=True, text=True,
+                                    timeout=60, check=False, env=self.environment())
+        finally:
+            os.close(terminal)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('refusing to read it from a terminal', result.stderr)
+        self.assertFalse(self.parent.exists())
+
+    def test_givenEnvironmentFileWritableByOthers_whenUnlocked_thenRefused(self):
+        # Given
+        self.env_file.chmod(0o666)
+
+        # When
+        result = self.unlock()
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('writable by group or others', result.stderr)
+        self.assertIsNone(self.sops())
+
+    def test_givenSessionHangsUpDuringTheRender_whenUnlockEnds_thenNoIdentityOrDecryptedStoreIsLeft(self):
+        for name, number in (('SIGHUP', signal.SIGHUP), ('SIGTERM', signal.SIGTERM), ('SIGINT', signal.SIGINT)):
+            with self.subTest(signal=name):
+                # Given sops blocked in the middle of the render
+                (self.logs / 'sops.sleep').touch()
+                (self.logs / 'sops.started').unlink(missing_ok=True)
+                process = subprocess.Popen(['bash', str(self.repo / 'deploy' / 'bin' / 'unlock.sh'), '--store',
+                                            str(self.store)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.PIPE, text=True, env=self.environment(),
+                                           start_new_session=True)
+                process.stdin.write(self.identity)
+                process.stdin.close()
+                deadline = time.monotonic() + 30
+                while not (self.logs / 'sops.started').exists() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                self.assertTrue((self.logs / 'sops.started').exists(), 'sops never started')
+
+                # When the SSH session ends (the whole process group gets the signal)
+                os.killpg(process.pid, number)
+                process.wait(timeout=60)
+                process.stdout.close()
+                process.stderr.close()
+
+                # Then
+                self.assertNotEqual(0, process.returncode)
+                self.assertIdentityGone()
+                self.assertEqual([], self.calls('deploy.sh'))
+                if BASH_MAJOR >= 4:
+                    # render-secrets.sh's own EXIT trap removes its decrypted work directory. Bash 4 and
+                    # later (the host's 5.2) run it when a signal ends the shell; macOS's bash 3.2 does
+                    # not reliably, which is not a platform the script runs on.
+                    self.assertEqual([], sorted(str(path) for path in self.parent.glob('.render-secrets.*')))
+
+
+class UnlockUsageTest(UnlockFixture):
+
+    # ==================== USAGE ====================
+
+    def test_givenConflictingOrUnknownOptions_whenUnlocked_thenUsageErrorBeforeReading(self):
+        for arguments in (['--render-only', '--recreate-backend'], ['--recreate-backend', '--recreate-postgres'],
+                          ['--recreate-backend', '--render-only'], ['--deploy'], ['--store']):
+            with self.subTest(arguments=arguments):
+                # Given
+                # When
+                result = subprocess.run(['bash', str(self.repo / 'deploy' / 'bin' / 'unlock.sh'), *arguments],
+                                        input=self.identity, text=True, capture_output=True, timeout=60,
+                                        check=False, env=self.environment())
+
+                # Then
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertIn('usage: unlock.sh', result.stderr)
+                self.assertFalse(self.parent.exists())
+
+    def test_givenScript_whenRead_thenStrictModeNoTracingAndNoCoreDumps(self):
+        # Given
+        text = (BIN / 'unlock.sh').read_text(encoding='utf-8')
+
+        # When
+        lines = text.splitlines()
+
+        # Then
+        for line in ('set -euo pipefail', 'set +o xtrace', 'umask 077', 'ulimit -c 0', 'trap cleanup EXIT'):
+            self.assertIn(line, lines)
+        self.assertTrue(os.access(BIN / 'unlock.sh', os.X_OK), 'unlock.sh is not executable')
+
+
+if __name__ == '__main__':
+    unittest.main()

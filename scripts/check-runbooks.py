@@ -26,8 +26,8 @@ FENCE = re.compile(r'^[ \t]*```')
 HEADING = re.compile(r'^(#{1,6})[ \t]+(.+?)[ \t]*$')
 FORBIDDEN_WRITE = re.compile(r'\b(UPDATE|DELETE\s+FROM|INSERT\s+INTO)\s+(deliveries|delivery_attempts)\b', re.I)
 # The canonical set of docs/runbooks/README.md: 21 (R6.3, completed by R8.6) + 2 (R8.4) + 2 (step A.1,
-# Keycloak).
-CANONICAL_COUNT = 25
+# Keycloak) + 1 (R8.4b, the unlock after a boot).
+CANONICAL_COUNT = 26
 
 
 def headings(text):

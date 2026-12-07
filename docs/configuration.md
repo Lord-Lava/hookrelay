@@ -388,7 +388,8 @@ placeholders and unpinned images. None is secret: passwords and keys are files.
 | `HOOKRELAY_IMAGE` | backend image | release reference by digest (`image-digest.txt`), checked with `scripts/check-image-pins.py --reference` | yes |
 | `HOOKRELAY_PUBLIC_HOST` | Caddy site address, ACME certificate | the API's public DNS name | yes |
 | `ACME_EMAIL` | Caddy ACME account | operations contact address | yes |
-| `HOOKRELAY_SECRETS_DIR` | every Compose secret | root-owned 0700 directory of the secret files below | yes |
+| `HOOKRELAY_SECRETS_DIR` | every Compose secret | root-owned 0700 directory of the secret files below, on tmpfs: `/run/hookrelay/secrets` (step R8.4b, ADR-025); `deploy.sh` and `unlock.sh` refuse a directory that is not on tmpfs | yes |
+| `HOOKRELAY_DUMP_RECIPIENT` | the `logical-dump` job of `deploy/systemd` (`scripts/backup/pg-dump.sh --recipient`) | the age recipient (`age1...`) of the encrypted logical dumps, whose identity lives off the host; empty: the job fails and says so | no |
 | `SIGNING_KEY_VERSION`, `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`, `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED`, `RETENTION_ENABLED`, `HOOKRELAY_ENVIRONMENT`, `DB_POOL_MAX_SIZE` | backend | as in the key tables above; the switches must be `true` or `false` | yes, except `FANOUT_ROLLOUT_REVIEWED` and `FANOUT_ACCEPT_EVENTS_FROM` (needed when fan-out is on) and `DB_POOL_MAX_SIZE` (default 24) |
 | `SIGNING_REENCRYPT_ON_STARTUP`, `SIGNING_VERIFY_ON_STARTUP` | backend | `true` or `false`, `false` outside a master-key rotation ([runbook](runbooks/signing-master-key-rotation.md)); `deploy.sh` refuses other values | no (default `false`) |
 | `HOOKRELAY_INSTANCE_ID` | backend `hookrelay.delivery.dispatcher.instance-id` | stable lease-owner name, default `beta-1` | no |
@@ -401,7 +402,8 @@ placeholders and unpinned images. None is secret: passwords and keys are files.
 | `KEYCLOAK_SMTP_HOST`, `KEYCLOAK_SMTP_PORT`, `KEYCLOAK_SMTP_FROM`, `KEYCLOAK_SMTP_USER` | `configure-realm.sh` (the realm's SMTP server) | provider host, `465` (implicit TLS) or `587` (STARTTLS), sender address, user name | only when `KEYCLOAK_SMTP_ENABLED=true` |
 
 Secret files in `HOOKRELAY_SECRETS_DIR` (each root-owned, mode 0444; rendered from the secret
-store by `deploy/bin/render-secrets.sh`, [secrets.md](secrets.md)):
+store by `deploy/bin/render-secrets.sh`, which `deploy/bin/unlock.sh` runs after every boot,
+[secrets.md](secrets.md#where-the-files-live-tmpfs-and-the-unlock)):
 
 | File | Read by | Content |
 |---|---|---|

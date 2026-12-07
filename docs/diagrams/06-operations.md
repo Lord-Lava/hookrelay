@@ -2,7 +2,8 @@
 
 How the private beta runs: one hardened host with Docker Compose
 ([ADR-024](../architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred)),
-releases built and signed by GitHub Actions, secrets rendered to files, PostgreSQL backed up to
+releases built and signed by GitHub Actions, secrets rendered to files in memory at an unlock
+after every boot, PostgreSQL backed up to
 Azure Blob Storage, and an observability stack that is ready as a Compose profile but not yet part
 of the beta host. The procedures themselves are in [`deploy/README.md`](../../deploy/README.md),
 [`docs/release-process.md`](../release-process.md), [`docs/secrets.md`](../secrets.md),
@@ -113,12 +114,12 @@ labelled `no-rollback`
 
 ```mermaid
 flowchart TD
-    run["sudo deploy/bin/deploy.sh<br/>optionally --check, --rollback,<br/>--recreate-backend, --recreate-postgres"] --> guard["root, no DOCKER_HOST or DOCKER_CONTEXT,<br/>flock /run/lock/hookrelay-deploy.lock"]
+    run["sudo deploy/bin/deploy.sh, run by unlock.sh after a boot<br/>optionally --check, --rollback,<br/>--recreate-backend, --recreate-postgres"] --> guard["root, no DOCKER_HOST or DOCKER_CONTEXT,<br/>flock /run/lock/hookrelay-deploy.lock"]
     guard --> rb{"--rollback?"}
     rb -->|"yes"| prev["HOOKRELAY_IMAGE = deploy/.last-good.previous,<br/>refused when none is recorded"]
     rb -->|"no"| envcheck
     prev --> envcheck["check deploy/.env.prod: plain KEY=VALUE, known keys,<br/>images pinned by digest, postgres digest matches the release asset"]
-    envcheck --> secrets["check the secret files: root-owned 0444 in a 0700 directory,<br/>no default passwords, valid retired-key directory"]
+    envcheck --> secrets["check the secret files: on tmpfs, no unencrypted swap, no age identity on disk,<br/>root-owned 0444 in a 0700 directory, no default passwords, valid retired-key directory"]
     secrets --> fw["host firewall loaded"]
     fw --> cfg["docker compose config, Compose environment equals the checked values"]
     cfg --> checkonly{"--check?"}
@@ -129,6 +130,7 @@ flowchart TD
     up --> defs["rabbitmqctl import_definitions,<br/>policies hookrelay-events and hookrelay-dlq present"]
     defs --> smoke["smoke: https://host/v1/endpoints answers 401 with HSTS,<br/>/actuator/health answers 404"]
     smoke --> record["write deploy/.last-good, move the old value to .last-good.previous"]
+    record --> unlocked["host-state.py mark-unlocked:<br/>the scheduled jobs may run"]
     up -->|"failure"| hint["print the command that redeploys the last good release"]
     defs -->|"failure"| hint
     smoke -->|"failure"| hint
@@ -139,40 +141,61 @@ because the backend release does not change.
 
 ## 6.4 Secrets flow
 
-Secrets never pass through environment variables or images. An operator-maintained SOPS file,
-encrypted for the host's age identity, is rendered by `render-secrets.sh` into
-`HOOKRELAY_SECRETS_DIR`; Compose bind-mounts each file read-only, and the backend reads them as
+Secrets never pass through environment variables or images, and since remediation step R8.4b never
+reach a disk of the host. An operator-maintained SOPS file, encrypted for the host's age identity
+and the maintainer's, lies on the host as ciphertext; after every boot the operator pipes the host
+identity over SSH into `unlock.sh`, which keeps it in a private tmpfs file only while
+`render-secrets.sh` renders into the tmpfs `HOOKRELAY_SECRETS_DIR` (`/run/hookrelay/secrets`), then
+deletes it and deploys; Compose bind-mounts each file read-only, and the backend reads them as
 Spring properties through the `prod` profile's `configtree` import. A running container keeps the
 values it read at start; a change needs `deploy.sh --recreate-backend` or `--recreate-postgres`.
 RabbitMQ reads `rabbitmq-application-password.conf` only when it initialises a new volume, so a new
 `spring.rabbitmq.password` also needs `rabbitmqctl change_password hookrelay` (password on standard
 input) with the backend recreation, as in
 [secret-compromise.md](../runbooks/secret-compromise.md); keep the derived file equal to
-`default_pass = <spring.rabbitmq.password>`, which `deploy.sh` checks.
-The dashed part is decided but not built: ADR-025's decision of 2026-12-05 moves the rendered files
-to tmpfs (`/run/hookrelay/secrets`) with the age identity supplied over SSH at an unlock after every
-boot; its implementation is pending remediation step R8.4b
-([ADR-025](../architecture.md#adr-025-secrets-handling--file-secrets-rotation-procedure-kms-deferred)).
+`default_pass = <spring.rabbitmq.password>`, which `deploy.sh` checks
+([ADR-025](../architecture.md#adr-025-secrets-handling--file-secrets-rotation-procedure-kms-deferred),
+[runbooks/host-unlock.md](../runbooks/host-unlock.md)).
 
 ```mermaid
 flowchart LR
-    sops["SOPS file, age-encrypted<br/>/etc/hookrelay/hookrelay.prod.enc.yaml"] --> render
-    agekey["age identity<br/>/etc/hookrelay/age.key"] --> render
-    render["deploy/bin/render-secrets.sh --provider sops<br/>clean environment, decrypt and check in a private directory,<br/>then rename each file into place"] --> dir["HOOKRELAY_SECRETS_DIR, root 0700<br/>files 0444, retired-key directory 0555"]
+    workstation["operator workstation or password manager:<br/>the host age identity, never on the VM's disks"]:::person -->|"ssh host 'sudo unlock.sh' < identity"| unlock
+    unlock["deploy/bin/unlock.sh: check-secret-storage.py (tmpfs, no unencrypted swap,<br/>no identity on disk), identity into /run/hookrelay/.unlock.*/age.key (0600)"] --> render
+    sops["SOPS file, age-encrypted (ciphertext on the OS disk)<br/>/etc/hookrelay/hookrelay.prod.enc.yaml"] --> render
+    render["deploy/bin/render-secrets.sh --provider sops --age-key that file<br/>clean environment, decrypt and check in a private directory,<br/>then rename each file into place; the identity file is deleted"] --> dir["HOOKRELAY_SECRETS_DIR /run/hookrelay/secrets, tmpfs<br/>root 0700, files 0444, retired-key directory 0555"]
+    dir --> deploy["deploy.sh, then host-state.py run-overdue"]
     dir -->|"Compose file secrets, read-only bind mounts"| runsecrets["/run/secrets in the containers"]
     runsecrets --> backend["backend: spring.config.import<br/>optional:configtree:/run/secrets/<br/>hookrelay.signing.encryption-key,<br/>hookrelay.signing.decryption-keys.version,<br/>spring.datasource.password, spring.rabbitmq.password"]
     runsecrets --> pg["postgres: superuser and application passwords,<br/>pgBackRest SAS and cipher pass rendered into tmpfs /run/pgbackrest"]
     runsecrets --> mq["rabbitmq: conf.d default_pass"]
-    unlock["planned, R8.4b: unlock after every boot,<br/>identity over SSH into tmpfs, render to /run/hookrelay/secrets"]:::planned -.-> render
 
-    classDef planned fill:#ffffff,stroke:#999999,color:#666666,stroke-dasharray:5 5
+    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
 ```
 
-Sources: [`render-secrets.sh`](../../deploy/bin/render-secrets.sh),
+The host's lock state (`deploy/bin/host-state.py`, published as `hookrelay_host_unlocked`, alert
+`HookRelayHostLocked`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> Locked: boot, hookrelay-host-state.service
+    Locked --> Locked: a scheduled job is refused, logged and counted
+    Locked --> Unlocking: ssh host 'sudo unlock.sh' < identity
+    Unlocking --> Locked: storage check, identity, render or deploy.sh fails; the identity file is deleted
+    Unlocking --> Unlocked: deploy.sh succeeds, host-state.py mark-unlocked
+    Unlocked --> Unlocked: overdue jobs run once, timers run, unlock.sh again re-renders and redeploys
+    Unlocked --> Locked: reboot, VM stop and start, or host-state.py lock
+```
+
+While locked, Docker starts Caddy (no secret), which answers 503 for the API and 502 for the
+sign-in host, and refuses every container whose secret file is missing
+([docs/secrets.md](../secrets.md#after-every-boot-the-host-is-locked)).
+
+Sources: [`unlock.sh`](../../deploy/bin/unlock.sh), [`check-secret-storage.py`](../../deploy/bin/check-secret-storage.py),
+[`host-state.py`](../../deploy/bin/host-state.py), [`render-secrets.sh`](../../deploy/bin/render-secrets.sh),
 [`application-prod.yml`](../../backend/src/main/resources/application-prod.yml),
 [`render-pgbackrest.sh`](../../deploy/postgres/render-pgbackrest.sh),
 [`docs/secrets.md`](../secrets.md). Runbooks: [secret compromise](../runbooks/secret-compromise.md),
-[signing master key rotation](../runbooks/signing-master-key-rotation.md).
+[signing master key rotation](../runbooks/signing-master-key-rotation.md), [unlock](../runbooks/host-unlock.md).
 
 ## 6.5 Backups and the restore drill
 
@@ -187,6 +210,9 @@ in the database: a restore is useless without the keys of its era (escrow in
 ```mermaid
 flowchart LR
     pg[("postgres")] -->|"archive_command, continuous,<br/>archive_timeout 60s"| repo
+    timers["deploy/systemd timers, hookrelay-job@:<br/>refused while the host is locked;<br/>unlock.sh runs the overdue ones once"] --> full
+    timers --> dump
+    timers --> mqdefs
     full["pgbackrest.sh backup full, Sunday 01:30 UTC<br/>backup diff, other days 01:30<br/>verify, Sunday 03:30"] --> repo
     repo[("pgBackRest repo1, Azure Blob<br/>hookrelay-backups, aes-256-cbc")]
     dump["pg-dump.sh nightly 02:15: pg_dump -Fc,<br/>age-encrypted, upload under logical/"] --> blobdump[("hookrelay-backups/logical")]

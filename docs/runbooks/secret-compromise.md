@@ -10,11 +10,12 @@ for `env -i PATH="$PATH" HOME=/root docker compose --env-file /opt/hookrelay/dep
 /opt/hookrelay/deploy/compose.prod.yml` (the scrubbed environment of `deploy.sh`). Store edits
 happen on the maintainer's machine with `sops edit` and reach the host as described in
 [docs/secrets.md](../secrets.md#the-secret-store-sops-with-age-private-beta); every value is
-generated inside the editor and never printed. "Render" means:
+generated inside the editor and never printed. "Render" means the unlock path of step R8.4b
+(ADR-025), from the workstation that holds the host identity, which renders into the tmpfs
+directory `/run/hookrelay/secrets` and changes no container:
 
 ```bash
-/opt/hookrelay/deploy/bin/render-secrets.sh --provider sops \
-  --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
+ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey
 ```
 
 ## Trigger
@@ -38,12 +39,14 @@ leaked together (then case 2). Case 9 is planned hygiene.
 
 ## Diagnosis
 
-Who reached the host, which identities and stores are present, and their modes:
+Who reached the host, which stores are present, their modes, and that no identity lies on a disk
+(the host identity never does, ADR-025; the check names any it finds):
 
 ```shell
 last -n 20
 journalctl -u ssh --since -7d --no-pager | grep -E 'Accepted|Failed' | tail -n 20
-stat -c '%U %a %y %n' /etc/hookrelay/age.key /etc/hookrelay/hookrelay.prod.enc.yaml /etc/hookrelay/secrets /etc/hookrelay/secrets/hookrelay.signing.decryption-keys
+stat -c '%U %a %y %n' /etc/hookrelay/hookrelay.prod.enc.yaml /run/hookrelay/secrets /run/hookrelay/secrets/hookrelay.signing.decryption-keys
+/opt/hookrelay/deploy/bin/check-secret-storage.py --path /run/hookrelay/secrets
 docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml exec -T rabbitmq rabbitmqctl list_connections user peer_host connected_at
 ```
 
@@ -119,7 +122,7 @@ every request. Preserve evidence before restarting anything
       statement, so the value appears in no argument list and no server log:
 
       ```bash
-      { printf '\\set new_password '; cat /etc/hookrelay/secrets/spring.datasource.password; printf '\n'
+      { printf '\\set new_password '; cat /run/hookrelay/secrets/spring.datasource.password; printf '\n'
         printf "SET log_statement = 'none';\nSET log_min_error_statement = 'panic';\nALTER ROLE hookrelay PASSWORD :'new_password';\n"
       } | compose exec -T postgres psql -U postgres -d hookrelay -v ON_ERROR_STOP=1
       ```
@@ -143,7 +146,7 @@ every request. Preserve evidence before restarting anything
    2. Change it in the broker, the value on standard input:
 
       ```bash
-      { cat /etc/hookrelay/secrets/spring.rabbitmq.password; echo; } | compose exec -T rabbitmq rabbitmqctl change_password hookrelay
+      { cat /run/hookrelay/secrets/spring.rabbitmq.password; echo; } | compose exec -T rabbitmq rabbitmqctl change_password hookrelay
       /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend
       compose exec -T rabbitmq rabbitmqctl close_all_user_connections hookrelay 'credentials rotated'
       ```
@@ -154,9 +157,12 @@ every request. Preserve evidence before restarting anything
       without a fan-out ([broker-dlq-growth.md](broker-dlq-growth.md)).
 5. **An age identity.** With the host identity and the encrypted store (on the host and in the
    operations repository, history included), every secret of the live store is known; with the
-   maintainer identity, the escrow store's retired keys as well.
-   1. Generate a new identity (on the host for the host identity, after the host is clean or
-      rebuilt; in the password manager for the maintainer's).
+   maintainer identity, the escrow store's retired keys as well. The host identity lives off the
+   host (the operator's password manager or workstation) and on the host only in tmpfs during an
+   unlock; an identity found on a disk of the host (`check-secret-storage.py` and `unlock.sh` refuse
+   one) is exposed, together with every snapshot of that disk.
+   1. Generate a new identity off the host: on the workstation that will keep the host identity
+      (`age-keygen -o hr-beta-host.agekey`), in the password manager for the maintainer's.
    2. On the maintainer's machine, replace the old recipient in `.sops.yaml`, then give each store
       the new recipients and a new data key: `sops updatekeys --yes hookrelay.prod.enc.yaml` and
       `sops rotate --in-place hookrelay.prod.enc.yaml` (the same for `hookrelay.escrow.enc.yaml`
@@ -164,9 +170,11 @@ every request. Preserve evidence before restarting anything
       old identity can still unwrap from an old revision.
    3. Rotate every value in the store: cases 1 (case 2 if the database or a backup with its
       passphrase also leaked), 3, 4 and 8. Old revisions stay readable with the old identity.
-   4. Remove the old identity: `shred -u /etc/hookrelay/age.key` before installing the new one
-      (`shred` cannot guarantee erasure on a journaling file system; a rebuilt host is the clean
-      answer).
+   4. Remove the old identity wherever it was kept. If it was on a disk of the host, delete the file
+      (`shred` cannot guarantee erasure on a journaling file system or SSD-backed cloud storage),
+      and delete or protect that disk's snapshots and images
+      ([docs/secrets.md, Migrating a host](../secrets.md#migrating-a-host-deployed-with-the-r84-procedure));
+      a rebuilt host is the clean answer. Then unlock with the new identity.
 6. **An API key.** Revoke exactly that key; the next request with it is answered 401, because
    `ApiKeyAuthService` checks `revoked_at IS NULL` on every request. With the id and project from
    the Diagnosis:
@@ -236,8 +244,8 @@ every request. Preserve evidence before restarting anything
   `hookrelay`, and a login with the old value fails.
 - Case 4: `rabbitmqctl list_connections user peer_host` lists only the backend's address, and
   events fan out again (`hookrelay_fanout_messages_total` increases).
-- Case 5: `sops decrypt` with the old identity fails on the current stores; `render-secrets.sh`
-  works with the new host identity.
+- Case 5: `sops decrypt` with the old identity fails on the current stores; `unlock.sh` works with
+  the new host identity; `check-secret-storage.py` finds no identity on the host's disks.
 - Case 6: a request with the revoked key answers 401 and `revoked_at` is set.
 - Case 7: `https://<host>/v1/endpoints` answers 401 with a new certificate (new serial).
 - Case 8: `pgbackrest check` (R8.5) succeeds with the new credential; the old token is refused.

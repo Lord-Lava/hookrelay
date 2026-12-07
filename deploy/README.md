@@ -33,6 +33,9 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `egress/verify-egress.sh` | proves the firewall at runtime on the host |
 | `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release; `--recreate-backend`, `--recreate-postgres` or `--recreate-keycloak` after a secrets-only change |
 | `bin/render-secrets.sh` | renders `HOOKRELAY_SECRETS_DIR` from the SOPS store (or a plain directory) after checking every value and permission (remediation step R8.4, [docs/secrets.md](../docs/secrets.md)) |
+| `bin/unlock.sh` | the unlock after every boot (step R8.4b, ADR-025): the host identity on standard input into a private tmpfs file, render, delete, `deploy.sh`, overdue scheduled jobs ([host-unlock.md](../docs/runbooks/host-unlock.md)) |
+| `bin/check-secret-storage.py` | refuses a secrets directory that is not on tmpfs, unencrypted swap and an age identity on disk; run by `unlock.sh` and `deploy.sh` |
+| `bin/host-state.py`, `systemd/` | the host's lock state and its scheduled jobs: the boot unit, the job template that refuses to run while the host is locked, the five backup and export timers, and the textfile for the locked-state alert ([backup-restore.md](../docs/operations/backup-restore.md#schedules-private-beta-host)) |
 | `trivyignore.yaml` | the approved, version-scoped and expiring Trivy exceptions for the deployed third-party images ([Image scan findings](#image-scan-findings)) |
 | `compose.smoke.yml`, `caddy/Caddyfile.smoke` | CI only: loopback port and Caddy's internal CA instead of ACME |
 | `staging-receiver/` | the publicly trusted HTTPS webhook receiver for staging and the R9.2 game day ([README](staging-receiver/README.md)) |
@@ -58,7 +61,9 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   ADR-024 for sign-off), and inside the backend container the image's health check uses it.
   PostgreSQL 5432 and RabbitMQ 5672/15672 are on `data` only.
 - Every container runs with a read-only root filesystem, no Linux capability, `no-new-privileges`,
-  a memory and process limit, bounded `json-file` logs and a restart policy, as a non-root user:
+  a memory and process limit, bounded `json-file` logs and a restart policy (which restarts a
+  container after a crash, but not after a boot: the secrets are gone until the unlock, see
+  [Unlock after every boot](#unlock-after-every-boot)), as a non-root user:
   backend `10001` (the image), Caddy `10002` (binding 80/443 through the namespaced sysctl
   `net.ipv4.ip_unprivileged_port_start`), PostgreSQL `70`, RabbitMQ `999` and Keycloak `1000` (the
   images' own users, so their entrypoints need no capability).
@@ -173,8 +178,9 @@ address's Azure DNS label is the public name (an A record only).
 
 ## Provisioning order
 
-Run everything as root. Firewall first, then the age identity and the rendered secrets, deploy,
-verify the firewall, backups.
+Run everything as root. Firewall first, then the secret store, the first unlock (which renders the
+secrets into tmpfs and deploys), verify the firewall, backups. The host's age identity never lands
+on the host's disks: it stays on the operator's workstation or in the password manager.
 
 1. **Release checkout.** Check out the release tag in `/opt/hookrelay` (root-owned) and verify it:
    `git -C /opt/hookrelay fetch --tags && git -C /opt/hookrelay checkout vX.Y.Z`.
@@ -194,14 +200,16 @@ verify the firewall, backups.
 
    Keep an open SSH session while loading it the first time: the input chain admits new SSH
    connections only from the allowlist.
-3. **Secrets: age identity, store, render** (remediation step R8.4, [docs/secrets.md](../docs/secrets.md)).
-   Install the tools: `age` from Ubuntu, and SOPS 3.13.3 by its verified checksum
-   ([docs/secrets.md, the secret store](../docs/secrets.md#the-secret-store-sops-with-age-private-beta)).
-   Generate the host's age identity; it never leaves the host:
+3. **Secrets: identity off the host, store** (remediation steps R8.4 and R8.4b,
+   [docs/secrets.md](../docs/secrets.md#where-the-files-live-tmpfs-and-the-unlock)). Install the
+   tools on the host: SOPS 3.13.3 by its verified checksum, and `age` from Ubuntu for the encrypted
+   dumps ([docs/secrets.md, the secret store](../docs/secrets.md#the-secret-store-sops-with-age-private-beta)).
+   Create the host's age identity on the workstation that will keep it (or in the password
+   manager), never on the host:
 
    ```bash
-   (umask 077 && age-keygen -o /etc/hookrelay/age.key) && chmod 0400 /etc/hookrelay/age.key
-   age-keygen -y /etc/hookrelay/age.key        # the recipient: add it to .sops.yaml of the operations repository
+   (umask 077 && age-keygen -o hr-beta-host.agekey)   # on the workstation, on an encrypted disk
+   age-keygen -y hr-beta-host.agekey                  # the recipient: add it to .sops.yaml of the operations repository
    ```
 
    On the maintainer's machine, create or re-encrypt the store `hookrelay.prod.enc.yaml` for this
@@ -211,15 +219,13 @@ verify the firewall, backups.
    for Keycloak (step A.1) `keycloak-db-password` (`openssl rand -hex 32`),
    `keycloak-dashboard-client-secret` and `hookrelay.console.keycloak-admin.client-secret`
    (`openssl rand -base64 48 | tr '+/' '-_' | tr -d '='` each), generated inside `sops edit`. Copy the encrypted file to
-   `/etc/hookrelay/hookrelay.prod.enc.yaml` (`install -m 0600`), then render:
+   `/etc/hookrelay/hookrelay.prod.enc.yaml` (`install -m 0600`). The first render is the first
+   unlock of step 5: `deploy/bin/unlock.sh` reads the identity from standard input and runs
+   `deploy/bin/render-secrets.sh --provider sops` with it.
 
-   ```bash
-   /opt/hookrelay/deploy/bin/render-secrets.sh --provider sops \
-     --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets
-   ```
-
-   It refuses a missing or malformed secret, an unknown name and loose permissions before it
-   writes anything, prints names only, and writes `HOOKRELAY_SECRETS_DIR` (root, 0700) with one
+   `render-secrets.sh` refuses a missing or malformed secret, an unknown name and loose permissions
+   before it writes anything, prints names only, and writes `HOOKRELAY_SECRETS_DIR` (the tmpfs
+   directory `/run/hookrelay/secrets`, root, 0700) with one
    file per Compose secret (root, 0444), the derived `rabbitmq-application-password.conf`, and the
    key-ring directory `hookrelay.signing.decryption-keys/` (0555, empty outside a master-key
    rotation). The files are bind-mounted read-only into containers that run as different non-root
@@ -229,30 +235,38 @@ verify the firewall, backups.
    RabbitMQ read their passwords only when they initialise an empty volume; to change one later,
    follow [secret-compromise.md](../docs/runbooks/secret-compromise.md) cases 3 and 4, and for
    the signing key [signing-master-key-rotation.md](../docs/runbooks/signing-master-key-rotation.md).
-   After any later store change: render again, then run `deploy.sh --recreate-backend` (backend secrets)
-   or `deploy.sh --recreate-postgres` (PostgreSQL backup secrets — a container reads its secret files
-   when it starts). Keep the files out of backups that outlive the signing-key escrow (ADR-010).
+   After any later store change: unlock with `--recreate-backend` (backend secrets) or
+   `--recreate-postgres` (PostgreSQL backup secrets — a container reads its secret files when it
+   starts), [docs/secrets.md, Rendering](../docs/secrets.md#the-secret-store-sops-with-age-private-beta).
+   tmpfs is in no backup, which keeps the files out of backups that outlive the signing-key escrow (ADR-010).
 4. **Environment.** `install -m 0600 /opt/hookrelay/deploy/.env.prod.example /opt/hookrelay/deploy/.env.prod`,
    then set every value: `HOOKRELAY_IMAGE` from the release's `image-digest.txt`,
    `HOOKRELAY_POSTGRES_IMAGE` from its `postgres-image-digest.txt`, `KEYCLOAK_IMAGE` from its
    `keycloak-image-digest.txt` (installed like the PostgreSQL asset, as
    `/opt/hookrelay/deploy/keycloak-image-digest.txt`), the three host names (`HOOKRELAY_PUBLIC_HOST`,
    `HOOKRELAY_AUTH_HOST`, `HOOKRELAY_DASHBOARD_HOST`: `api.`, `auth.` and `app.` of one domain, each
-   with an A record), `HOOKRELAY_RUNTIME_DIR`, `KEYCLOAK_SMTP_ENABLED=false`, the ACME
+   with an A record), `HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets` (as the example; `deploy.sh`
+   refuses a directory that is not on tmpfs), `HOOKRELAY_DUMP_RECIPIENT` (the age recipient of the
+   logical dumps, whose identity lives off the host), `HOOKRELAY_RUNTIME_DIR`, `KEYCLOAK_SMTP_ENABLED=false`, the ACME
    contact, the operator switches (`FANOUT_ENABLED`, `DELIVERY_DISPATCHER_ENABLED`) and
    `RETENTION_ENABLED=false` until backups exist. Download `postgres-image-digest.txt` from the
    GitHub Release for the database image and install the asset on the host:
    `sudo install -o root -g root -m 0644 postgres-image-digest.txt /opt/hookrelay/deploy/postgres-image-digest.txt`.
    Keep the reference in `.env.prod` and this file in sync when changing the PostgreSQL image.
    Keep the environment file's format: comments and plain `KEY=VALUE` lines only (see Operating).
-5. **Deploy.** `/opt/hookrelay/deploy/bin/deploy.sh` checks the environment file, the secrets (modes,
+5. **Unlock and deploy.** From the workstation:
+   `ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey`
+   ([Unlock after every boot](#unlock-after-every-boot)). It renders the secrets and runs
+   `/opt/hookrelay/deploy/bin/deploy.sh`, which checks the environment file, the secrets (on tmpfs,
+   no unencrypted swap, no age identity on disk, modes,
    key length, password strength, the broker file matching its password, the key ring) and the firewall, refuses
    placeholders and unpinned images, refuses a PostgreSQL reference that differs from the installed
    `postgres-image-digest.txt`, verifies the signature when `HOOKRELAY_REQUIRE_SIGNATURE=true`,
    pulls by digest, starts with `up --wait`, imports the broker policies
    (`rabbitmqctl import_definitions`), checks `https://<host>/v1/endpoints` for 401 with HSTS under
    the publicly trusted certificate and `/actuator/health` for 404, and records the release in
-   `deploy/.last-good`. `deploy.sh --check` runs the checks only.
+   `deploy/.last-good`, then records the unlock (`deploy/bin/host-state.py mark-unlocked`).
+   `deploy.sh --check` runs the checks only (while the host is unlocked: they need the rendered files).
 
    **First deployment (empty volumes).** PostgreSQL initialises the data directory (initdb, the
    application role, then a restart into the permanent server) before its health check can pass,
@@ -276,10 +290,41 @@ verify the firewall, backups.
 8. **Verify the firewall.** `/opt/hookrelay/deploy/egress/verify-egress.sh` (expected output below).
 9. **Backups** (remediation step R8.5) before `RETENTION_ENABLED=true` and before customer data: the
    database runs the `hookrelay-postgres` image (`HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_BACKUP_AZURE_ACCOUNT` in
-   `deploy/.env.prod`; the two backup secrets rendered by `bin/render-secrets.sh`); then `stanza-create`,
+   `deploy/.env.prod`; the two backup secrets rendered by the unlock); then `stanza-create`,
    `check`, the first full backup, the schedules and the first drill of
-   [docs/operations/backup-restore.md](../docs/operations/backup-restore.md). A data directory made by the
+   [docs/operations/backup-restore.md](../docs/operations/backup-restore.md). The schedules are the
+   units of `systemd/` (step R8.4b):
+
+   ```bash
+   install -m 0644 /opt/hookrelay/deploy/systemd/hookrelay-* /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now hookrelay-host-state.service
+   systemctl enable --now hookrelay-backup-full.timer hookrelay-backup-diff.timer hookrelay-backup-verify.timer \
+     hookrelay-logical-dump.timer hookrelay-rabbitmq-export.timer
+   ```
+
+   Enabling the boot unit on an unlocked host keeps it unlocked. A data directory made by the
    earlier Alpine image must never be reused (dump and restore only).
+
+## Unlock after every boot
+
+Remediation step R8.4b ([ADR-025](../docs/architecture.md#adr-025-secrets-handling--file-secrets-rotation-procedure-kms-deferred)):
+the rendered secrets live in the tmpfs `/run/hookrelay/secrets` and the host's age identity on no
+disk of the VM, so the stack does not come back by itself after a boot (a VM start, a reboot, Azure
+maintenance, a host failure). Docker starts Caddy, which answers 503 for the API and 502 for the
+sign-in host, and refuses every container that mounts a secret (its bind source is missing); every
+scheduled job refuses to run. After every boot, from the workstation that holds the identity:
+
+```bash
+ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
+```
+
+`unlock.sh` checks the storage rules, renders through a private tmpfs file that it deletes on every
+exit, runs `deploy.sh` and then every scheduled job that is overdue by its own success record. The
+procedure, its refusals and how to lock the host again: [host-unlock.md](../docs/runbooks/host-unlock.md);
+the rules, the observed behaviour of each service while locked, and the migration of a host set up
+with the R8.4 procedure: [docs/secrets.md](../docs/secrets.md#where-the-files-live-tmpfs-and-the-unlock).
+Never hibernate the VM: Azure's hibernation writes the memory, and with it the tmpfs, to the OS disk.
 
 ## Keycloak (dashboard identity, step A.1)
 
@@ -413,10 +458,13 @@ finding again after its expiry.
 
 | Check | Where | Result (2026-12-04) |
 |---|---|---|
-| `python3 scripts/verify-compose-prod.py` (22 static rules, with and without `compose.smtp.yml`, `caddy validate` of both Caddyfiles; `postgres-readiness` added in v0.1.1) | CI step and locally | passed (2026-12-06) |
-| `python3 scripts/verify-compose-prod.py --live --image <image> --keycloak-image <image>` (24 runtime assertions, 9 of them for Keycloak and one for the console path on the API host; since the PR #48 review also the backend's by-name path to Keycloak on `edge`, forged forwarded headers from the backend ignored, and client registration 404 at the sign-in host; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring; v0.1.1 adds the held-initialisation readiness probe and the fresh-start assertion: no restart, no connection failure in the backend log, backend started after the TCP listener) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed (2026-12-07, all 24) |
+| `python3 scripts/verify-compose-prod.py` (23 static rules, with and without `compose.smtp.yml`, `caddy validate` of both Caddyfiles; `postgres-readiness` added in v0.1.1, `secret-storage` and RabbitMQ's password-file mount in `secret-files` by R8.4b) | CI step and locally | passed (2026-12-07) |
+| `bin/deploy.sh --check` with the storage rules (secrets on tmpfs accepted; the same files on disk, an identity at R8.4's former path and a renamed copy under `/etc/hookrelay` refused) | locally, Docker-in-Docker (Engine 29.10.1) with the host firewall loaded | as expected (2026-12-07) |
+| `python3 scripts/verify-compose-prod.py --live --image <image> --keycloak-image <image>` (24 runtime assertions, 9 of them for Keycloak and one for the console path on the API host; since the PR #48 review also the backend's by-name path to Keycloak on `edge`, forged forwarded headers from the backend ignored, and client registration 404 at the sign-in host; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring; v0.1.1 adds the held-initialisation readiness probe and the fresh-start assertion: no restart, no connection failure in the backend log, backend started after the TCP listener) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed (2026-12-07, all 24, with R8.4b's storage rules) |
 | `python3 scripts/verify-postgres-image.py --image <hookrelay-postgres> --live-tls <account>.blob.core.windows.net` (CA bundle as uid 999, offline Azure Blob Storage chain, pgBackRest CA settings and refusal of an untrusted server, live TLS) | CI step and locally | passed on v0.1.1; 9 of 10 checks fail on the v0.1.0 image definition (2026-12-06) |
 | `bin/render-secrets.sh` (`scripts/test_render_secrets.py`; the SOPS provider with the real SOPS 3.13.3 and age 1.1.1 as root in `ubuntu:24.04`) | CI step (unit tests) and locally | passed |
+| `bin/unlock.sh`, `bin/check-secret-storage.py`, `bin/host-state.py` (`scripts/test_unlock.py`, `scripts/test_check_secret_storage.py`, `scripts/test_host_state.py`; the unlock with the real SOPS 3.13.3 into a tmpfs; the beta topology rebooted with the secrets gone) | CI step (unit tests) and locally (Docker-in-Docker, Engine 29.10.1) | passed (2026-12-07); [docs/secrets.md](../docs/secrets.md#after-every-boot-the-host-is-locked) records what each service did |
+| `systemd/` units (`systemd-analyze verify`, the calendars, a refused catch-up at boot, the overdue run after the unlock) | locally, systemd 255 of Ubuntu 24.04 in a container | passed (2026-12-07); not yet on a beta host |
 | Master-key rotation drill with the re-encryption job, a verified canary delivery and the rollback ([runbook](../docs/runbooks/signing-master-key-rotation.md#verification)) | locally, on this topology with the smoke override and on the local Compose stack | passed; not yet on a beta host (R9.2) |
 | `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed; on 2026-12-07 the loader's batch was also loaded in a container's own namespace, and `load-egress-policy.sh --verify-loaded` accepted it, refused the raw file (placeholder marker) and refused a changed checkout |
 | `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running, edge admission on and off | every expectation met before step A.1; the Keycloak expectations of step A.1 not yet run (no beta host, R8.3a) |

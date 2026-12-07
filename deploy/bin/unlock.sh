@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Unlocks the beta host after a boot (remediation step R8.4b, ADR-025; docs/runbooks/host-unlock.md).
+# The rendered secrets live in tmpfs and the host's age identity on no disk of the VM, so after every
+# boot the stack stays down until the operator runs, from the workstation that holds the identity:
+#
+#   ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hookrelay-host.agekey
+#   <password manager CLI printing the identity> | ssh <host> 'sudo /opt/hookrelay/deploy/bin/unlock.sh'
+#
+#   unlock.sh                       render, deploy (deploy/bin/deploy.sh), then run every overdue job
+#   unlock.sh --recreate-backend    the same with deploy.sh --recreate-backend (likewise
+#   unlock.sh --recreate-postgres   --recreate-postgres and --recreate-keycloak): after a store change
+#   unlock.sh --recreate-keycloak   (docs/secrets.md, "Rendering")
+#   unlock.sh --render-only         render only and print the next commands; for runbook steps that must
+#                                   run between the render and the recreate (docs/runbooks/secret-compromise.md)
+#   --store FILE                    the SOPS store (default /etc/hookrelay/hookrelay.prod.enc.yaml)
+#
+# What it does, in this order:
+#   1. refuses a terminal on standard input (the identity is piped, never typed: a terminal echoes it);
+#   2. requires the caller to own deploy/.env.prod (HOOKRELAY_ENV_FILE; root on the host) and reads
+#      HOOKRELAY_SECRETS_DIR from it;
+#   3. runs deploy/bin/check-secret-storage.py on HOOKRELAY_SECRETS_DIR (tmpfs only, no unencrypted
+#      swap, no age identity on disk): nothing is read or created before it passes. Then it creates a
+#      private directory (0700) next to it and checks that one as well;
+#   4. copies standard input (at most 16 KiB) into a 0600 file in that directory and checks that it
+#      holds an age identity (AGE-SECRET-KEY-1...), printing nothing of it;
+#   5. runs deploy/bin/render-secrets.sh --provider sops with that file, then deletes the file and the
+#      directory; a trap deletes them on every other exit as well, including a failure, an interrupt
+#      and a closed SSH session (SIGHUP). Only SIGKILL or a power loss leaves it, in memory, until the
+#      next boot;
+#   6. runs deploy/bin/deploy.sh, which records the unlock (deploy/bin/host-state.py mark-unlocked);
+#   7. runs deploy/bin/host-state.py run-overdue: every scheduled job that is overdue by its own
+#      success record runs once (docs/operations/backup-restore.md, "Schedules").
+# Running it on an unlocked host renders again (in place) and redeploys: safe to repeat.
+#
+# The identity never appears in a shell variable, on a command line, in an environment or on the
+# terminal: it goes from standard input to the file with head, and render-secrets.sh hands sops only
+# its path. Tracing is off and core dumps are disabled for this process and its children.
+# Exit status: 0 unlocked; 1 refused or failed (nothing deployed unless the message says so);
+# 2 usage error; 3 unlocked and deployed, but an overdue job failed (host-state.py status).
+set -euo pipefail
+set +o xtrace
+umask 077
+ulimit -c 0
+
+deploy_dir=$(cd "$(dirname "$0")/.." && pwd -P)
+env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
+store=/etc/hookrelay/hookrelay.prod.enc.yaml
+deploy_option=
+render_only=false
+identity_limit=16384
+
+usage() {
+	echo "usage: unlock.sh [--store FILE] [--render-only | --recreate-backend | --recreate-postgres | --recreate-keycloak] < identity" >&2
+	exit 2
+}
+
+fail() {
+	echo "unlock: $*" >&2
+	exit 1
+}
+
+note() {
+	echo "unlock: $*"
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--store)
+		if [ $# -lt 2 ] || [ -z "$2" ]; then usage; fi
+		store=$2
+		shift 2
+		;;
+	--render-only)
+		[ -z "$deploy_option" ] || usage
+		render_only=true
+		shift
+		;;
+	--recreate-backend | --recreate-postgres | --recreate-keycloak)
+		{ [ -z "$deploy_option" ] && ! $render_only; } || usage
+		deploy_option=$1
+		shift
+		;;
+	*) usage ;;
+	esac
+done
+
+[ ! -t 0 ] || fail "pipe the age identity on standard input (ssh <host> 'sudo .../unlock.sh' < identity); refusing to read it from a terminal, which would echo it"
+
+# "<owner uid> <octal mode>" of a path itself (GNU or BSD stat).
+if stat -c '%u' / >/dev/null 2>&1; then
+	owner_mode() { stat -c '%u %a' "$1"; }
+else
+	owner_mode() { stat -f '%u %Lp' "$1"; }
+fi
+
+if [ ! -f "$env_file" ] || [ -L "$env_file" ]; then
+	fail "$env_file is missing (deploy/README.md, Provisioning order)"
+fi
+read -r owner mode < <(owner_mode "$env_file")
+[ "$owner" = "$(id -u)" ] || fail "run as the owner of $env_file (root on the host: sudo)"
+[ $((8#$mode & 8#022)) -eq 0 ] || fail "$env_file is writable by group or others"
+secrets_dir=$(sed -n -E 's/^HOOKRELAY_SECRETS_DIR=(.*)$/\1/p' "$env_file" | tail -n 1)
+[[ $secrets_dir == /?* ]] || fail "HOOKRELAY_SECRETS_DIR in $env_file is not an absolute directory"
+secrets_dir=${secrets_dir%/}
+parent=$(dirname "$secrets_dir")
+
+identity_dir=
+cleanup() {
+	if [ -n "$identity_dir" ]; then
+		rm -rf "$identity_dir"
+	fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" ||
+	fail "refusing to read the identity or render secrets (above); nothing was read or written"
+[ -d "$parent" ] || install -d -m 0755 "$parent"
+identity_dir=$(mktemp -d "$parent/.unlock.XXXXXXXX")
+python3 "$deploy_dir/bin/check-secret-storage.py" --path "$identity_dir" >/dev/null ||
+	fail "refusing to read the identity: its private directory is not on tmpfs (above)"
+
+identity=$identity_dir/age.key
+head -c $((identity_limit + 1)) >"$identity"
+[ "$(wc -c <"$identity" | tr -d ' ')" -le "$identity_limit" ] || fail "standard input is longer than an age identity file"
+LC_ALL=C grep -Eq '^AGE-SECRET-KEY-1[0-9A-Z]{58}$' "$identity" ||
+	fail "standard input holds no age identity (a line AGE-SECRET-KEY-1...); nothing was rendered"
+note "age identity read into a private tmpfs file; rendering $secrets_dir"
+
+"$deploy_dir/bin/render-secrets.sh" --provider sops --source "$store" --target "$secrets_dir" --age-key "$identity" ||
+	fail "render-secrets.sh refused or failed (above); $secrets_dir is unchanged"
+rm -rf "$identity_dir"
+identity_dir=
+note "the identity file is deleted"
+
+if $render_only; then
+	note "rendered only. The containers keep the values they read at start; continue with the runbook step"
+	note "that follows the render, then $deploy_dir/bin/deploy.sh [--recreate-backend | --recreate-postgres |"
+	note "--recreate-keycloak] and, if the host was locked, $deploy_dir/bin/host-state.py run-overdue"
+	exit 0
+fi
+
+"$deploy_dir/bin/deploy.sh" ${deploy_option:+"$deploy_option"} ||
+	fail "deploy.sh failed (above); the secrets are rendered, the identity is deleted; fix the cause and run unlock.sh again"
+note "deployed; running every overdue scheduled job"
+if ! python3 "$deploy_dir/bin/host-state.py" run-overdue; then
+	echo "unlock: the host is unlocked and deployed, but an overdue job did not succeed (above):" \
+		"$deploy_dir/bin/host-state.py status, docs/runbooks/host-unlock.md" >&2
+	exit 3
+fi
+note "unlocked"
