@@ -241,7 +241,7 @@ code flow as in `ConsoleKeycloakE2ETest`).
 
 | # | Criterion | Status on `86b20fb` |
 |---|---|---|
-| M.1 | All ten E2E tests pass in CI's `e2eTest` task | met: CI run [47678878411](https://github.com/Lord-Lava/hookrelay/actions/runs/47678878411) (pull request #48), `test-shard-3`'s `e2eTest` 43 tests, 0 failed, 0 skipped, `ConsoleKeycloakE2ETest` 13 of 13 |
+| M.1 | The ten E2E tests named in AUTH_PLAN A.9 J pass in CI's `e2eTest` task (`ConsoleKeycloakE2ETest` holds them and three more) | met: CI run [47678878411](https://github.com/Lord-Lava/hookrelay/actions/runs/47678878411) (pull request #48), `test-shard-3`'s `e2eTest` 43 tests, 0 failed, 0 skipped, `ConsoleKeycloakE2ETest` 13 of 13 |
 | M.2 | Every threat-checklist item maps to a passing test or an accepted risk with owner and date | met except T5's BFF half, which is criterion M.8's (section 5) |
 | M.3 | The role matrix covers every console route of Section 6.3, all four roles | met (section 4) |
 | M.4 | Cross-tenant tests cover every console route | met (section 4) |

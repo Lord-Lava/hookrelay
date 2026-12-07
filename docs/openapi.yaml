@@ -3,7 +3,7 @@ info:
   title: HookRelay API
   version: 0.2.0
   description: |
-    Project-scoped event ingestion and webhook endpoint management. All /v1 requests
+    Project-scoped event ingestion and webhook endpoint management. All machine /v1 requests
     require X-Api-Key. The default body cap is 270336 bytes (264 KiB), enforced while
     reading even without Content-Length; event data is separately limited to 262144
     serialized UTF-8 bytes; exceeding either limit returns 413. The delivered webhook body built
@@ -1122,7 +1122,8 @@ paths:
         written monotonically by the token's issue time (an older token never restores an earlier
         email or verified flag). memberships lists the caller's memberships of active organizations
         with the caller's role, by organization name, at most 100. Allowed before the email is
-        verified; every other console route requires a verified email. BFF only.
+        verified; every console route except this one and DELETE /v1/console/me requires a
+        verified email. BFF only.
       tags: [console]
       security:
         - consoleBearer: []
@@ -4169,7 +4170,7 @@ components:
     EmailNotVerified:
       description: >-
         Console routes only: the user's stored email is not verified, and the route requires a
-        verified one (every console route except GET /v1/console/me).
+        verified one (every console route except GET and DELETE /v1/console/me).
       headers:
         Cache-Control:
           required: true

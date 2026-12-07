@@ -2461,7 +2461,8 @@ python3 scripts/check-docs-placeholders.py
 Evidence: CI run URL with the e2e results; promtool output; the completed evidence document.
 
 #### M. Acceptance criteria (Phase A gate)
-1. All ten E2E tests pass in CI's `e2eTest` task.
+1. The ten E2E tests named in J pass in CI's `e2eTest` task (`ConsoleKeycloakE2ETest` holds them and
+   three more, O; all thirteen must pass).
 2. Every threat-checklist item maps to a named, passing test or to an explicitly accepted risk with owner and review date.
 3. The role matrix test covers every console route of Section 6.3 that exists after A.8, for all four roles.
 4. Cross-tenant tests cover every console route.

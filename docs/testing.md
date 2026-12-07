@@ -388,6 +388,12 @@ PostgreSQL schema and the receiver; `docs/PHASE_3_DELIVERY_ENGINE.md` section 10
   it.
 - `MutableClock` is a thread-safe `Clock` that tests move with `advance(Duration)` and
   `set(Instant)`.
+- Documented exception to the no-wall-clock rule: `ConsoleJwksOutageHttpIntegrationTest` waits on
+  `Instant.now()` (through `Poll`, never a sleep) for about 60 to 90 seconds, past the 2-second
+  JWKS cache and the 1-minute outage tolerance. Nimbus's JWKS cache and outage-tolerant source
+  read the system time (`JWKSetBasedJWKSource` passes `System.currentTimeMillis()`, nimbus-jose-jwt
+  10.9.1), so no injected `Clock` can move them; the test configures the shortest durations the
+  binding accepts instead. Any other wall-clock wait needs its own entry here, with its reason.
 
 ## Tags
 
