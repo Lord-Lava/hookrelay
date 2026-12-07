@@ -10,6 +10,7 @@ import com.hookrelay.security.SigningSecretService.SecretBinding;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -168,17 +169,34 @@ public class EndpointService {
    * Updates an endpoint's URL, description or enabled flag; a null argument keeps the current
    * value. DNS validation of a new URL runs before the transaction (ADR-008).
    *
+   * <p>A patch that changes nothing (no field, or the current values again) returns the endpoint as
+   * read, without a transaction: no lock, no write and no mutation-listener call (so no console
+   * audit row). Otherwise the change runs in the update transaction, which compares again under the
+   * endpoint's row lock.
+   *
    * <p>A URL that differs from the current one in canonical form retargets the endpoint's
    * non-terminal deliveries ({@code PENDING}, {@code RETRY_SCHEDULED}, {@code IN_PROGRESS}) in the
    * same transaction; attempts already made keep their history (ADR-019).
    */
   public WebhookEndpoint updateEndpoint(
       UUID id, UUID projectId, String url, String description, Boolean enabled) {
-    getEndpoint(id, projectId);
+    WebhookEndpoint current = getEndpoint(id, projectId);
     if (url != null) ssrfUrlValidator.validate(url);
-    return transactions.execute(status ->
-        updateValidatedEndpoint(
-            id, projectId, url == null ? null : EndpointUrls.canonical(url), description, enabled));
+    String canonicalUrl = url == null ? null : EndpointUrls.canonical(url);
+    if (!changes(current, canonicalUrl, description, enabled)) {
+      if (Boolean.TRUE.equals(enabled)) requireSecret(current);
+      return current;
+    }
+    return transactions.execute(
+        status -> updateValidatedEndpoint(id, projectId, canonicalUrl, description, enabled));
+  }
+
+  /** Whether a patch of {@code endpoint} with these values (null: keep) changes a field. */
+  private static boolean changes(
+      WebhookEndpoint endpoint, String canonicalUrl, String description, Boolean enabled) {
+    return (canonicalUrl != null && !canonicalUrl.equals(endpoint.url()))
+        || (description != null && !description.equals(endpoint.description()))
+        || (enabled != null && enabled != endpoint.enabled());
   }
 
   /**
@@ -186,6 +204,12 @@ public class EndpointService {
    * deliveries, so it first takes the endpoint's dispatch control row, then the {@code endpoints}
    * row, and retargets delivery rows last; a description- or enabled-only update locks the {@code
    * endpoints} row alone.
+   *
+   * <p>The mutation listener hears what changed under the lock: {@link
+   * EndpointMutationListener#onEndpointUpdated} for the URL or description, {@link
+   * EndpointMutationListener#onEndpointEnabled} or {@link
+   * EndpointMutationListener#onEndpointDisabled} when the flag flipped (both for a patch that does
+   * both), and nothing when a concurrent change already made the patch a no-op.
    */
   private WebhookEndpoint updateValidatedEndpoint(
       UUID id, UUID projectId, String url, String description, Boolean enabled) {
@@ -196,7 +220,15 @@ public class EndpointService {
     if (Boolean.TRUE.equals(enabled)) requireSecret(existing);
     String resolvedUrl = url != null ? url : existing.url();
     String resolvedDescription = description != null ? description : existing.description();
+    boolean resolvedEnabled = enabled != null ? enabled : existing.enabled();
     requireNoNullBytes(resolvedDescription);
+    boolean fieldsChanged =
+        !resolvedUrl.equals(existing.url())
+            || !Objects.equals(resolvedDescription, existing.description());
+    boolean flagChanged = resolvedEnabled != existing.enabled();
+    if (!fieldsChanged && !flagChanged) {
+      return existing;
+    }
     WebhookEndpoint updated =
         WebhookEndpoint.builder()
             .id(existing.id())
@@ -207,7 +239,7 @@ public class EndpointService {
             .nonce(existing.nonce())
             .keyVersion(existing.keyVersion())
             .signingSecretFormat(existing.signingSecretFormat())
-            .enabled(enabled != null ? enabled : existing.enabled())
+            .enabled(resolvedEnabled)
             .createdAt(existing.createdAt())
             .updatedAt(null)
             .deletedAt(existing.deletedAt())
@@ -221,7 +253,14 @@ public class EndpointService {
     }
     if (!resolvedUrl.equals(existing.url()))
       deliveryHooks.retargetNonTerminalDeliveries(projectId, id, resolvedUrl);
-    mutationListener.onEndpointUpdated(projectId, id);
+    if (fieldsChanged) mutationListener.onEndpointUpdated(projectId, id);
+    if (flagChanged) {
+      if (resolvedEnabled) {
+        mutationListener.onEndpointEnabled(projectId, id);
+      } else {
+        mutationListener.onEndpointDisabled(projectId, id);
+      }
+    }
     return saved;
   }
 

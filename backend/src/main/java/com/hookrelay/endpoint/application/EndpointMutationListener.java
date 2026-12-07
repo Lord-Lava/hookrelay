@@ -13,9 +13,10 @@ import java.util.UUID;
  * around the DNS resolution that runs before the transaction (ADR-008), and the matching {@code
  * on...} method after the row change in the same transaction, only when a row changed: an
  * idempotent no-op (enabling an enabled endpoint, disabling a disabled one, subscribing an existing
- * subscription) calls none. Every method joins the caller's transaction, so what an implementation
- * locks or writes commits or rolls back with the mutation. An implementation acts only for a
- * console request; a machine request (an API key) changes nothing beyond what it did before.
+ * subscription) calls none, and a patch that changes nothing runs no transaction at all. Every
+ * method joins the caller's transaction, so what an implementation locks or writes commits or rolls
+ * back with the mutation. An implementation acts only for a console request; a machine request (an
+ * API key) changes nothing beyond what it did before.
  */
 public interface EndpointMutationListener {
 
@@ -41,7 +42,10 @@ public interface EndpointMutationListener {
   /** The endpoint was created. */
   void onEndpointCreated(UUID projectId, UUID endpointId);
 
-  /** The endpoint's URL, description or enabled flag was updated. */
+  /**
+   * The endpoint's URL or description was updated; a patch that flips the enabled flag calls {@link
+   * #onEndpointEnabled} or {@link #onEndpointDisabled} for it as well.
+   */
   void onEndpointUpdated(UUID projectId, UUID endpointId);
 
   /** A disabled endpoint was enabled. */

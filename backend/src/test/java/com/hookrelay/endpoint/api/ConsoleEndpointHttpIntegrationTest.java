@@ -35,6 +35,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -607,6 +609,86 @@ class ConsoleEndpointHttpIntegrationTest extends AbstractHookRelayIntegrationTes
   }
 
   @Test
+  void givenNoOpPatches_whenSentThroughConsole_then200WithoutAuditRowOrOrganizationLock()
+      throws Exception {
+    // Given: an endpoint with a description, and another transaction holding the organization
+    // row, which every console mutation locks first
+    Team team = team();
+    String token = fixtures.token(team.developer());
+    UUID endpoint = createEndpoint(team, token, "Order events");
+    String path = consolePath(team.project(), "/endpoints/" + endpoint);
+    String before =
+        jdbc.queryForObject(
+            "SELECT updated_at::text FROM endpoints WHERE id = ?", String.class, endpoint);
+    int auditRows = fixtures.auditRows(team.organization()).size();
+
+    // The holder closes first (resources close in reverse order), so its rollback releases the
+    // lock before the executor waits for a request that might still be blocked on it
+    try (ExecutorService requests = Executors.newSingleThreadExecutor();
+        Connection holder = jdbc.getDataSource().getConnection()) {
+      holder.setAutoCommit(false);
+      try (PreparedStatement lock =
+          holder.prepareStatement("SELECT 1 FROM organizations WHERE id = ? FOR UPDATE")) {
+        lock.setObject(1, team.organization());
+        lock.executeQuery().close();
+      }
+
+      // When: patches that change nothing: no field, and the current values again
+      List<HttpResponse<String>> responses = new ArrayList<>();
+      for (String body : List.of("{}", "{\"description\": \"Order events\", \"enabled\": true}")) {
+        Future<HttpResponse<String>> patch =
+            requests.submit(() -> http.send("PATCH", path, token, body));
+        responses.add(patch.get(10, TimeUnit.SECONDS));
+      }
+      holder.rollback();
+
+      // Then: answered while the organization row is held, so no mutation lock was taken; the
+      // endpoint is returned unchanged, with no write and no audit row
+      for (HttpResponse<String> response : responses) {
+        OpenApiContract.expect(response, 200);
+        assertThat(mapper.readTree(response.body()).path("description").asString())
+            .isEqualTo("Order events");
+      }
+    }
+    assertThat(fixtures.auditRows(team.organization())).hasSize(auditRows);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT updated_at::text FROM endpoints WHERE id = ?", String.class, endpoint))
+        .isEqualTo(before);
+  }
+
+  @Test
+  void givenEnabledFlagPatches_whenSentThroughConsole_thenAuditedAsDisabledAndEnabled()
+      throws Exception {
+    // Given
+    Team team = team();
+    String token = fixtures.token(team.developer());
+    UUID endpoint = createEndpoint(team, token, null);
+    String path = consolePath(team.project(), "/endpoints/" + endpoint);
+
+    // When: PATCH flips the flag twice, then changes the description and disables together
+    HttpResponse<String> disabled = http.send("PATCH", path, token, "{\"enabled\": false}");
+    HttpResponse<String> enabled = http.send("PATCH", path, token, "{\"enabled\": true}");
+    HttpResponse<String> both =
+        http.send("PATCH", path, token, "{\"description\": \"Paused\", \"enabled\": false}");
+
+    // Then: the same actions as POST .../disable and .../enable, and an update row for the
+    // description only
+    OpenApiContract.expect(disabled, 200);
+    OpenApiContract.expect(enabled, 200);
+    OpenApiContract.expect(both, 200);
+    assertThat(mapper.readTree(both.body()).path("enabled").asBoolean()).isFalse();
+    List<Object> actions =
+        fixtures.auditRows(team.organization()).stream().map(row -> row.get("action")).toList();
+    assertThat(actions).hasSize(5);
+    assertThat(actions.subList(0, 3))
+        .containsExactly("ENDPOINT_CREATED", "ENDPOINT_DISABLED", "ENDPOINT_ENABLED");
+    // the last patch's two rows share its transaction's timestamp, so their order is not defined
+    assertThat(actions.subList(3, 5))
+        .containsExactlyInAnyOrder("ENDPOINT_UPDATED", "ENDPOINT_DISABLED");
+  }
+
+  @Test
   void givenMachineRequest_whenEndpointCreated_thenNoOrganizationAuditRow() throws Exception {
     // Given: the console is enabled and the project belongs to an organization with members
     Team team = team();
@@ -833,6 +915,23 @@ class ConsoleEndpointHttpIntegrationTest extends AbstractHookRelayIntegrationTes
   }
 
   // ==================== HELPERS ====================
+
+  /** Creates an endpoint through the console and returns its ID. */
+  private UUID createEndpoint(Team team, String token, String description) throws Exception {
+    ObjectNode body = mapper.createObjectNode();
+    body.put("url", ProjectResourceFixtures.newUrl());
+    if (description != null) {
+      body.put("description", description);
+    }
+    HttpResponse<String> created =
+        http.send(
+            "POST",
+            consolePath(team.project(), "/endpoints"),
+            token,
+            mapper.writeValueAsString(body));
+    OpenApiContract.expect(created, 201);
+    return UUID.fromString(mapper.readTree(created.body()).path("id").asString());
+  }
 
   private static String consolePath(UUID project, String suffix) {
     return "/v1/console/projects/" + project + suffix;

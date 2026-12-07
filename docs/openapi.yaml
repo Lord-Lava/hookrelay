@@ -502,7 +502,9 @@ paths:
         an attempt records its result), or beyond the first 10,000, is retargeted by background
         reconciliation within seconds. Every accepted URL (at most 2048 UTF-8 bytes in canonical
         form) is applied to the queued deliveries. Setting `enabled` has the effect of the enable
-        and disable operations.
+        and disable operations. A patch that changes nothing (no field, or the current values
+        again, a URL compared in canonical form) answers 200 with the endpoint unchanged and writes
+        nothing; updatedAt does not move.
       security:
         - ProjectApiKey: []
       parameters:
@@ -2624,8 +2626,10 @@ paths:
         Omitted or null fields keep their values; a new URL retargets the endpoint's non-terminal
         deliveries, as on the machine API. Requires ENDPOINT_WRITE (owner, admin, developer),
         checked again inside the change's transaction under the organization's row lock; the change
-        writes one row of the organization's audit log (ENDPOINT_UPDATED). Requires a verified
-        email. BFF only.
+        writes the organization's audit log: ENDPOINT_UPDATED for a new URL or description, and
+        ENDPOINT_ENABLED or ENDPOINT_DISABLED when enabled flips (both rows for a patch that does
+        both). A patch that changes nothing answers 200 without a transaction, a lock or an audit
+        row. Requires a verified email. BFF only.
       tags: [console]
       security:
         - consoleBearer: []

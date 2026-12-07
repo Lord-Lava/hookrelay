@@ -2134,6 +2134,18 @@ implementation notes for A.6 and `docs/openapi.yaml` are authoritative for the d
   every-route 401 test counts 38 console operations.
 - Diagrams: `docs/diagrams/07-identity-and-console.md` 7.14 (an endpoint change through a mirror)
   and 7.15 (a console replay); `01-system-overview.md` view 1.3.
+- Review fix (2026-12-07, PR #48 review, comment 6): `EndpointService.updateEndpoint` always
+  saved and always reported `onEndpointUpdated`, so `PATCH {}` or a repeat of the current values
+  took the organization lock and wrote `ENDPOINT_UPDATED`, and `PATCH {"enabled": false}` was
+  audited as an update. A patch that changes nothing (the URL compared in canonical form) now
+  returns the endpoint before any transaction: no lock, no write (`updated_at` stays, on the
+  machine API too) and no audit row. Under the row lock the change is compared again;
+  `onEndpointUpdated` is reported for a URL or description change, `onEndpointEnabled` or
+  `onEndpointDisabled` when the flag flips (two rows for a patch that does both). Tests:
+  `ConsoleEndpointHttpIntegrationTest.givenNoOpPatches_whenSentThroughConsole_then200WithoutAuditRowOrOrganizationLock`
+  (answered while another transaction holds the organization row) and
+  `givenEnabledFlagPatches_whenSentThroughConsole_thenAuditedAsDisabledAndEnabled`, both red
+  before the fix; `EndpointLifecycleIntegrationTest`'s same-URL case now asserts no write.
 
 ---
 
