@@ -67,9 +67,9 @@ COMPLIANT_CONFIG = {
                 'RETENTION_ENABLED': 'false',
                 'HOOKRELAY_CONSOLE_ENABLED': 'false',
                 'HOOKRELAY_OIDC_ISSUER': 'https://auth.example.com/realms/hookrelay',
-                'HOOKRELAY_OIDC_JWKS_URI': 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs',
+                'HOOKRELAY_OIDC_JWKS_URI': 'http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs',
                 'HOOKRELAY_DASHBOARD_BASE_URL': 'https://app.example.com',
-                'HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL': 'http://keycloak:8080',
+                'HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL': 'http://keycloak-edge:8080',
                 'DB_POOL_MAX_SIZE': '24',
             },
             'secrets': [{'source': name, 'target': f'/run/secrets/{name}'}
@@ -132,7 +132,8 @@ COMPLIANT_CONFIG = {
                 'KC_DB_POOL_INITIAL_SIZE': '2', 'KC_DB_POOL_MIN_SIZE': '2', 'KC_DB_POOL_MAX_SIZE': '10',
                 'KC_HOSTNAME': 'https://auth.example.com', 'KC_HOSTNAME_ADMIN': 'http://localhost:8081',
                 'KC_HOSTNAME_STRICT': 'true', 'KC_HOSTNAME_BACKCHANNEL_DYNAMIC': 'true', 'KC_HTTP_ENABLED': 'true',
-                'KC_HTTP_PORT': '8080', 'KC_PROXY_HEADERS': 'xforwarded', 'KC_LOG_CONSOLE_OUTPUT': 'json'},
+                'KC_HTTP_PORT': '8080', 'KC_PROXY_HEADERS': 'xforwarded', 'KC_PROXY_TRUSTED_ADDRESSES': '172.30.0.10/32',
+                'KC_LOG_CONSOLE_OUTPUT': 'json'},
             'secrets': [{'source': 'keycloak.conf', 'target': '/run/secrets/keycloak.conf'}],
             'volumes': [{'type': 'bind', 'source': '/etc/hookrelay/runtime/keycloak-import',
                          'target': '/opt/keycloak/data/import', 'read_only': True}],
@@ -141,7 +142,8 @@ COMPLIANT_CONFIG = {
             'deploy': {'resources': {'limits': {'memory': '1073741824', 'pids': 512}}},
             'stop_grace_period': '30s',
             'depends_on': {'postgres': {'condition': 'service_healthy', 'required': True}},
-            'networks': {'edge': {'ipv4_address': '172.30.0.30'}, 'data': {'ipv4_address': '172.29.0.12'}},
+            'networks': {'edge': {'ipv4_address': '172.30.0.30', 'aliases': ['keycloak-edge']},
+                         'data': {'ipv4_address': '172.29.0.12'}},
         },
     },
     'networks': {
@@ -1205,6 +1207,11 @@ class KeycloakPolicyTest(unittest.TestCase):
             'hostname not strict': lambda keycloak: keycloak['environment'].update(KC_HOSTNAME_STRICT='false'),
             'plain-HTTP public hostname': lambda keycloak: keycloak['environment'].update(KC_HOSTNAME='http://auth.example.com'),
             'forwarded headers ignored': lambda keycloak: keycloak['environment'].pop('KC_PROXY_HEADERS'),
+            # PR #48 review, comment 11: forwarded headers only from Caddy, not from every edge peer.
+            'forwarded headers trusted from every edge peer': lambda keycloak: keycloak['environment'].pop(
+                'KC_PROXY_TRUSTED_ADDRESSES'),
+            'forwarded headers trusted from the backend': lambda keycloak: keycloak['environment'].update(
+                KC_PROXY_TRUSTED_ADDRESSES='172.30.0.0/24'),
             'admin console on the public host': lambda keycloak: keycloak['environment'].pop('KC_HOSTNAME_ADMIN'),
             'pool above the role limit': lambda keycloak: keycloak['environment'].update(KC_DB_POOL_MAX_SIZE='50'),
             'writable realm import': lambda keycloak: keycloak['volumes'][0].update(read_only=False),
@@ -1222,6 +1229,41 @@ class KeycloakPolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertIn('keycloak-service', rules(violations))
+
+    def test_givenBackendAddressesKeycloakOffTheEdgeAlias_whenChecked_thenViolation(self):
+        # PR #48 review, comment 1: the service name keycloak resolves to Keycloak's data address for
+        # the backend, which the host policy drops; only the edge-only alias keycloak-edge is allowed.
+        def set_backend(name, value):
+            return lambda config: config['services']['backend']['environment'].__setitem__(name, value)
+
+        def keycloak_networks(config):
+            return config['services']['keycloak']['networks']
+
+        mutations = {
+            'jwks by service name': set_backend(
+                'HOOKRELAY_OIDC_JWKS_URI', 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs'),
+            'admin by service name': set_backend('HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL', 'http://keycloak:8080'),
+            'jwks by data address': set_backend(
+                'HOOKRELAY_OIDC_JWKS_URI', 'http://172.29.0.12:8080/realms/hookrelay/protocol/openid-connect/certs'),
+            'alias removed': lambda config: keycloak_networks(config)['edge'].pop('aliases'),
+            'alias on data as well': lambda config: keycloak_networks(config)['data'].__setitem__(
+                'aliases', ['keycloak-edge']),
+            'alias moved to data': lambda config: keycloak_networks(config)['data'].__setitem__(
+                'aliases', keycloak_networks(config)['edge'].pop('aliases')),
+            'alias on another service': lambda config: config['services']['caddy']['networks']['edge'].__setitem__(
+                'aliases', ['keycloak-edge']),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(mutation=label):
+                # Given
+                config = compliant()
+                mutate(config)
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertTrue(rules(violations) & {'keycloak-service', 'backend-hardening'}, label)
 
     def test_givenCaddyDependsOnKeycloak_whenChecked_thenViolation(self):
         for service in ('caddy', 'backend'):
@@ -1779,6 +1821,39 @@ class LiveHelpersTest(unittest.TestCase):
 
         # Then
         self.assertEqual([('api key', 'caddy logs')], leaks)
+
+    def test_givenRawHttpResponse_whenParsed_thenStatusHeadersAndBodyReturned(self):
+        # Given
+        raw = 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-A: 1\r\nX-A: 2\r\n\r\n{"keys": []}'
+
+        # When
+        status, headers, body = verify.parse_http_response(raw)
+
+        # Then
+        self.assertEqual(200, status)
+        self.assertEqual({'content-type': 'application/json', 'x-a': '1, 2'}, headers)
+        self.assertEqual('{"keys": []}', body)
+
+    def test_givenNoStatusLine_whenParsed_thenStatusIsNone(self):
+        for raw in ('', 'bash: connect: Connection refused', 'HTTP/2 200\r\n\r\n'):
+            with self.subTest(raw=raw):
+                # When
+                status, _, _ = verify.parse_http_response(raw)
+
+                # Then
+                self.assertIsNone(status)
+
+    def test_givenGetentAhostsOutput_whenRead_thenDistinctAddressesSorted(self):
+        # Given
+        output = ('172.30.0.30     STREAM keycloak-edge\n172.30.0.30     DGRAM  \n'
+                  '172.30.0.30     RAW    \n')
+
+        # When
+        addresses = verify.ipv4_addresses(output)
+
+        # Then
+        self.assertEqual(['172.30.0.30'], addresses)
+        self.assertEqual([], verify.ipv4_addresses(''))
 
     def test_givenExportedDeploymentVars_whenIsolatedComposeEnvBuilt_thenDeploymentAndComposeOverridesRemoved(self):
         # Given: exported deployment variables alongside Docker connection settings

@@ -3259,13 +3259,40 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
    TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned), with new inbound
    connections to `hr-backup` dropped; special-purpose IPv4 ranges (including
    169.254.169.254), the Azure platform address and all IPv6 are dropped and counted. On `data` the
-   backend may open PostgreSQL and AMQP only; on `edge` Caddy may open 8080 and 9090 only; Caddy's
+   backend may open PostgreSQL and AMQP only; on `edge` Caddy may open the backend's 8080 and 9090,
+   and since step A.1 Caddy, the backend and the frontend may open Keycloak's 8080 (ADR-028); Caddy's
    own egress is TCP 80/443 to public addresses; host input admits SSH from an operator allowlist
    and 80/443 after the edge admission (item 8). SSRF is thereby enforced at two independent
-   layers (ADR-026's connection-time checks and the host), guarantee G13. Docker's embedded
+   layers (ADR-026's connection-time checks and the host), guarantee G13, for every destination
+   but one: the backend-to-Keycloak edge rule (below). Docker's embedded
    resolver queries the host's resolvers from the host's namespace, so no DNS is forwarded from the
    containers (verified with Docker Engine 29.10.1); a Docker `dns` override must be named in the
    loader configuration.
+
+   *G13 and the backend-to-Keycloak edge rule (step A.1; PR #48 review).* `from_edge` lets the
+   backend open `172.30.0.30:8080` for the console's JWKS fetch and the Admin REST API of account
+   deletion. The backend is also the process that sends webhooks, so for this one flow the host
+   cannot tell a console call from a delivery: only ADR-026's connection-time check stands between a
+   customer's endpoint URL and Keycloak's whole port 8080 (`/realms/master` and the Admin REST API
+   included). The check refuses it on two independent counts, verified in the code on 2026-12-07:
+   `PublicInternetAddressPolicy` rejects every site-local IPv4 address, and `172.30.0.0/24` lies in
+   `172.16.0.0/12` (`DefaultSsrfUrlValidatorTest` pins the range's ends `172.16.0.1` and
+   `172.31.255.255`; `PublicInternetAddressPolicyTest` pins `172.16.0.1`); and it permits port 443
+   only, while Keycloak listens on 8080. `SsrfSafeWebhookTransport` validates every DNS answer
+   before it connects to the pinned address, so a public name that resolves to an edge address,
+   or the alias `keycloak-edge`, is refused the same way. A webhook request is a POST of the event's
+   JSON with HookRelay's signature headers and carries no Keycloak credential. Accepted as the
+   beta's residual risk; a separate network for the console's Keycloak traffic is the alternative
+   if the backend's roles are ever split.
+
+   The backend addresses Keycloak as `keycloak-edge`, a network alias that exists on `edge` only.
+   For a container on `edge` and `data`, Docker's embedded DNS answers the service name `keycloak`
+   with Keycloak's `data` address `172.29.0.12` (observed with Docker Engine 29.9.3 on every query
+   and after a recreate), and `from_data` lets the backend open only PostgreSQL and AMQP there, so
+   calls by service name would time out on the host. `scripts/verify-compose-prod.py` requires the
+   alias and the backend URLs; its live smoke resolves both configured host names inside the backend
+   to `172.30.0.30` alone, and `deploy/egress/verify-egress.sh` probes them by name with the policy
+   loaded.
 4. *Least-privilege containers.* Every service: read-only root filesystem, no Linux capability,
    `no-new-privileges`, memory and process limits, bounded `json-file` logs, a non-root user (Caddy
    binds 80/443 through `net.ipv4.ip_unprivileged_port_start`; PostgreSQL and RabbitMQ start as their
@@ -3822,7 +3849,9 @@ Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
    connections) owns database `keycloak` only; PUBLIC's privileges on both databases are revoked,
    so neither role can connect to the other's database. The SQL turns statement, error-statement
    and slow-statement logging off for its session before the password literal.
-5. **Network and firewall.** Keycloak is `172.30.0.30` on `edge` and `172.29.0.12` on `data`.
+5. **Network and firewall.** Keycloak is `172.30.0.30` on `edge` and `172.29.0.12` on `data`; the
+   backend (and the frontend, F.3) call it `keycloak-edge`, an alias on `edge` only (the service
+   name resolves to the `data` address, which `from_data` drops for the backend; Deployment item 3).
    `from_edge` admits Caddy, the backend and the frontend address to port 8080 only (9000 stays
    closed); `from_data` admits Keycloak to PostgreSQL 5432 only. SMTP is deferred (question Q-A03):
    the overlay `deploy/compose.smtp.yml` adds network `kc-egress` (`172.32.0.0/24`, `hr-kc-egress`,
@@ -4439,7 +4468,7 @@ and [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md#stuck-offb
    `POST /v1/console/organizations/{organizationId}/deactivate` answers 200
    `{deactivatedAt, revokedApiKeys, revokedInvitations}`.
 8. **Deployment.** `deploy/compose.prod.yml` gives the backend `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL:
-   http://keycloak:8080` and mounts `hookrelay.console.keycloak-admin.client-secret` (which A.1
+   http://keycloak-edge:8080` (the edge-only alias, ADR-028 item 5) and mounts `hookrelay.console.keycloak-admin.client-secret` (which A.1
    already rendered for `configure-realm.sh`); `scripts/verify-compose-prod.py` requires both. The
    local Compose file leaves the admin client unconfigured (no secret is committed).
 

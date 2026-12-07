@@ -19,7 +19,8 @@
 #   - on the edge network a throwaway container at 172.30.0.99 must reach neither the backend's
 #     management port (9090) nor its API (8080): only Caddy (172.30.0.10) may;
 #   - Keycloak (step A.1): the backend and Caddy reach its HTTP listener 172.30.0.30:8080 (Caddy fetches
-#     the discovery document), nobody reaches its management port 9000 (not even Caddy, an allowlisted
+#     the discovery document), the backend also by the host names of its JWKS and Admin API URLs, which
+#     must resolve to 172.30.0.30 alone, nobody reaches its management port 9000 (not even Caddy, an allowlisted
 #     source), the throwaway edge container reaches neither port, Keycloak reaches PostgreSQL but not
 #     RabbitMQ on data, and without the SMTP overlay it has no route out (with it, only 465/587 from
 #     172.32.0.30);
@@ -245,6 +246,29 @@ if [ -n "$backend" ]; then
 	keycloak=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=keycloak)
 	if [ -n "$keycloak" ]; then
 		if [ "$(reach 172.30.0.30 8080)" = open ]; then pass "backend reaches Keycloak 172.30.0.30:8080"; else failed "backend cannot reach Keycloak 172.30.0.30:8080"; fi
+		# By name, as the backend's JWKS fetch and Admin API calls do (PR #48 review, comment 1): each
+		# configured host must resolve to Keycloak's edge address alone. The service name keycloak
+		# resolves to its data address 172.29.0.12 for the backend, which chain from_data drops.
+		backend_environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$backend")
+		for variable in HOOKRELAY_OIDC_JWKS_URI HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL; do
+			url=$(printf '%s\n' "$backend_environment" | sed -n "s/^$variable=//p" | head -n 1)
+			authority=$(printf '%s' "$url" | sed -n -E 's#^https?://([^/?#]+).*$#\1#p')
+			name=${authority%%:*}
+			port=${authority#"$name"}
+			port=${port#:}
+			[ -n "$port" ] || { [[ $url == https://* ]] && port=443 || port=80; }
+			if [ -z "$name" ]; then
+				failed "backend $variable is not an http(s) URL: '${url:-unset}'"
+				continue
+			fi
+			addresses=$(docker exec "$backend" getent ahostsv4 "$name" 2>/dev/null | awk '{print $1}' | sort -u | xargs)
+			if [ "$addresses" = 172.30.0.30 ]; then
+				pass "backend resolves $name ($variable) to Keycloak's edge address 172.30.0.30 only"
+			else
+				failed "backend resolves $name ($variable) to '${addresses:-nothing}', expected 172.30.0.30 only (the edge-only alias keycloak-edge)"
+			fi
+			if [ "$(reach "$name" "$port")" = open ]; then pass "backend reaches Keycloak by name at $name:$port"; else failed "backend cannot reach Keycloak by name at $name:$port ($variable)"; fi
+		done
 		if [ -n "$caddy" ] && docker exec "$caddy" wget -q -T 5 -O- http://172.30.0.30:8080/realms/hookrelay/.well-known/openid-configuration >/dev/null 2>&1; then
 			pass "Caddy fetches Keycloak's discovery document from 172.30.0.30:8080"
 		else

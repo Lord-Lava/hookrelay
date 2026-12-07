@@ -1076,7 +1076,7 @@ part) runs the code flow; the browser only ever talks to the sign-in host and th
 code is exchanged on Keycloak's internal address, yet every token carries the public issuer
 (`KC_HOSTNAME` fixed, `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`), which is the issuer the backend accepts.
 In the beta the sign-in host is `https://<auth host>` and the internal address
-`http://keycloak:8080`; in the test they are `http://localhost:18180` and `http://127.0.0.1:18180`.
+`http://keycloak-edge:8080` (Keycloak's alias on the `edge` network only); in the test they are `http://localhost:18180` and `http://127.0.0.1:18180`.
 
 ```mermaid
 sequenceDiagram

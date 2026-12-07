@@ -10,7 +10,9 @@
 # (deploy/egress/hookrelay-egress.nft) keys on them; change both together.
 #   ingress  bridge,   172.27.0.0/24, hr-ingress: Caddy (.10) only; published ports and ACME
 #   edge     internal, 172.30.0.0/24, hr-edge:    Caddy (.10) -> backend (.20) 8080, readiness 9090;
-#                                                 Caddy and backend -> keycloak (.30) 8080 (step A.1)
+#                                                 Caddy and backend -> keycloak (.30) 8080 (step A.1);
+#                                                 the backend names Keycloak keycloak-edge, an alias
+#                                                 on edge only (the service name resolves to .12 on data)
 #   data     internal, 172.29.0.0/24, hr-data:    postgres (.10), rabbitmq (.11), backend (.20),
 #                                                 keycloak (.12, PostgreSQL only)
 #   egress   bridge,   172.28.0.0/24, hr-egress:  backend (.20) only; outbound webhooks, IPv6 off
@@ -128,17 +130,20 @@ services:
       # The console API for the dashboard's backend-for-frontend (step A.2 of docs/AUTH_PLAN.md,
       # ADR-029); rule CFG-10 gives it no default. Caddy answers 404 for /v1/console/* on the API
       # host either way. Tokens carry the public issuer; the signing keys are fetched from Keycloak
-      # on the internal edge network (plain HTTP, decision D-A18, beta only).
+      # on the internal edge network (plain HTTP, decision D-A18, beta only). keycloak-edge, never the
+      # service name: Docker's DNS answers "keycloak" with Keycloak's data address (172.29.0.12) for a
+      # container on edge and data, and the host policy lets the backend open only PostgreSQL and AMQP
+      # there; the alias exists on edge only (172.30.0.30, the address the policy admits).
       HOOKRELAY_CONSOLE_ENABLED: ${HOOKRELAY_CONSOLE_ENABLED:?set true or false}
       HOOKRELAY_OIDC_ISSUER: https://${HOOKRELAY_AUTH_HOST:?set the public DNS name of the sign-in host}/realms/hookrelay
-      HOOKRELAY_OIDC_JWKS_URI: http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs
+      HOOKRELAY_OIDC_JWKS_URI: http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs
       # The dashboard origin that invitation accept links point to (step A.4 of docs/AUTH_PLAN.md);
       # rule CFG-15 requires https:// when the console is enabled.
       HOOKRELAY_DASHBOARD_BASE_URL: https://${HOOKRELAY_DASHBOARD_HOST:?set the public DNS name of the dashboard host}
       # Keycloak's Admin REST API for account deletion (step A.7 of docs/AUTH_PLAN.md, ADR-032), on
-      # the internal edge network (plain HTTP, decision D-A18, beta only); rule CFG-16 requires it
-      # and the client secret below when the console is enabled.
-      HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL: http://keycloak:8080
+      # the internal edge network by the edge-only alias (plain HTTP, decision D-A18, beta only); rule
+      # CFG-16 requires it and the client secret below when the console is enabled.
+      HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL: http://keycloak-edge:8080
       HOOKRELAY_ENVIRONMENT: ${HOOKRELAY_ENVIRONMENT:?set the deployment name, for example beta}
       HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID: ${HOOKRELAY_INSTANCE_ID:-beta-1}
       DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE:-24}
@@ -337,7 +342,7 @@ services:
       KC_DB_POOL_MIN_SIZE: "2"
       KC_DB_POOL_MAX_SIZE: "10"
       # Every token's iss is https://<auth host>/realms/hookrelay, also for the backend's and the
-      # frontend's requests to http://keycloak:8080 on the edge network (backchannel-dynamic).
+      # frontend's requests to http://keycloak-edge:8080 on the edge network (backchannel-dynamic).
       KC_HOSTNAME: https://${HOOKRELAY_AUTH_HOST:?set the public DNS name of the sign-in host}
       # The admin console through the SSH tunnel of docs/runbooks/keycloak-operations.md only.
       KC_HOSTNAME_ADMIN: http://localhost:8081
@@ -347,6 +352,10 @@ services:
       KC_HTTP_ENABLED: "true"
       KC_HTTP_PORT: "8080"
       KC_PROXY_HEADERS: xforwarded
+      # Forwarded headers count only from Caddy's edge address (PR #48 review, comment 11): any other
+      # edge peer (the backend, the frontend of F.3) is ignored, so it cannot set the client address
+      # of Keycloak's events and sessions or, with backchannel-dynamic, the backchannel URLs.
+      KC_PROXY_TRUSTED_ADDRESSES: 172.30.0.10/32
       KC_LOG_CONSOLE_OUTPUT: json
     secrets:
       - keycloak.conf
@@ -374,6 +383,9 @@ services:
     networks:
       edge:
         ipv4_address: 172.30.0.30
+        # The name the backend (and the frontend, F.3) use for Keycloak: an alias on edge only, so it
+        # resolves to 172.30.0.30 alone (PR #48 review, comment 1; scripts/verify-compose-prod.py).
+        aliases: [keycloak-edge]
       data:
         ipv4_address: 172.29.0.12
 

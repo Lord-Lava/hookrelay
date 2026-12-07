@@ -203,9 +203,15 @@ OPERATOR_SWITCHES = ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY
 # the unescaped, cleaned path (path_regexp), and the backend's token issuer and key source.
 CONSOLE_PATH_REGEXP = '^/v1(;[^/]*)?/console(;[^/]*)?(/|$)'
 CONSOLE_ISSUER = re.compile(r'^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?/realms/hookrelay$')
-CONSOLE_JWKS_URI = 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs'
+# The backend addresses Keycloak by an alias that exists on edge only (PR #48 review, comment 1): for
+# a container on edge and data, Docker's embedded DNS answers the service name keycloak with
+# Keycloak's data address 172.29.0.12, to which the host policy lets the backend open nothing, so
+# JWKS and Admin API calls by service name would time out on the host. The alias has no dot, so the
+# production guard's internal-host rule (CFG-14, CFG-16) accepts it.
+KEYCLOAK_EDGE_ALIAS = 'keycloak-edge'
+CONSOLE_JWKS_URI = f'http://{KEYCLOAK_EDGE_ALIAS}:8080/realms/hookrelay/protocol/openid-connect/certs'
 # Keycloak's internal origin for the Admin REST API (step A.7, rule CFG-16; decision D-A18).
-KEYCLOAK_ADMIN_BASE_URL = 'http://keycloak:8080'
+KEYCLOAK_ADMIN_BASE_URL = f'http://{KEYCLOAK_EDGE_ALIAS}:8080'
 # The dashboard origin of the invitation accept links (step A.4 of docs/AUTH_PLAN.md, rule CFG-15):
 # https:// and a host name only. docs/FRONTEND_PLAN.md F.3 adds the comparison with the frontend.
 CONSOLE_DASHBOARD_BASE_URL = re.compile(r'^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$')
@@ -226,7 +232,12 @@ KEYCLOAK_TMPFS = ('/tmp', '/opt/keycloak/data/tmp', '/opt/keycloak/data/transact
 KEYCLOAK_ENVIRONMENT = {'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak', 'KC_DB_USERNAME': 'keycloak',
                         'KC_HOSTNAME_ADMIN': 'http://localhost:8081', 'KC_HOSTNAME_STRICT': 'true',
                         'KC_HOSTNAME_BACKCHANNEL_DYNAMIC': 'true', 'KC_HTTP_ENABLED': 'true',
-                        'KC_HTTP_PORT': '8080', 'KC_PROXY_HEADERS': 'xforwarded', 'KC_LOG_CONSOLE_OUTPUT': 'json'}
+                        'KC_HTTP_PORT': '8080', 'KC_PROXY_HEADERS': 'xforwarded',
+                        # Only Caddy's forwarded headers (PR #48 review, comment 11): every other edge
+                        # peer (the backend, the frontend) could otherwise set the client address and,
+                        # with backchannel-dynamic, the backchannel URLs.
+                        'KC_PROXY_TRUSTED_ADDRESSES': f'{ADDRESSES["caddy"]["edge"]}/32',
+                        'KC_LOG_CONSOLE_OUTPUT': 'json'}
 KEYCLOAK_IMPORT = '/opt/keycloak/data/import'
 PINNED_IMAGE = re.compile(r'^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$')
 APPLICATION_BODY_CAP = 270_336
@@ -598,6 +609,14 @@ def check_keycloak(config):
     for name, service in services.items():
         if 'keycloak' in (service.get('depends_on') or {}):
             problem(f'{name} depends on keycloak: the machine API must start and serve while Keycloak is down')
+    edge = ((keycloak.get('networks') or {}).get('edge')) or {}
+    if list(edge.get('aliases') or []) != [KEYCLOAK_EDGE_ALIAS]:
+        problem(f'keycloak has the edge aliases {edge.get("aliases")}, expected [{KEYCLOAK_EDGE_ALIAS!r}]: the '
+                'backend reaches Keycloak by that name on edge only')
+    for name, service in services.items():
+        for network, settings in (service.get('networks') or {}).items():
+            if (name, network) != ('keycloak', 'edge') and KEYCLOAK_EDGE_ALIAS in ((settings or {}).get('aliases') or []):
+                problem(f'{name} carries the alias {KEYCLOAK_EDGE_ALIAS} on {network}: it must name Keycloak on edge only')
     return found
 
 
@@ -1358,6 +1377,21 @@ def discovery_unchanged(plain, spoofed):
     return all(plain.get(key) and plain.get(key) == spoofed.get(key) for key in DISCOVERY_URL_KEYS)
 
 
+def parse_http_response(text):
+    """(status, lower-case headers, body) of a raw HTTP/1.x response; status None without a status line."""
+    parts = re.split(r'\r?\n\r?\n', text, maxsplit=1)
+    lines = parts[0].splitlines()
+    status = re.match(r'^HTTP/1\.[01] (\d{3})\b', lines[0]) if lines else None
+    headers = response_headers((name, value.strip()) for name, value in
+                               (line.split(':', 1) for line in lines[1:] if ':' in line))
+    return (int(status.group(1)) if status else None), headers, parts[1] if len(parts) > 1 else ''
+
+
+def ipv4_addresses(getent_output):
+    """The sorted distinct addresses of `getent ahostsv4 NAME` output."""
+    return sorted({line.split()[0] for line in getent_output.splitlines() if line.strip()})
+
+
 def find_leaks(texts, values):
     """[(secret label, text label)] for every secret value that occurs in a text."""
     return [(label, where) for label, value in values.items() if value
@@ -1496,7 +1530,8 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
                    'live-ingest-through-edge', 'live-broker-policies', 'live-auth-discovery',
                    'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
-                   'live-keycloak-database', 'live-configure-realm', 'live-api-without-keycloak',
+                   'live-keycloak-database', 'live-configure-realm', 'live-backend-keycloak-by-name',
+                   'live-keycloak-trusted-proxy', 'live-api-without-keycloak',
                    'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
@@ -1527,6 +1562,12 @@ done
 """
 # GET /v1/console/me on the backend's own API listener (bash /dev/tcp, no token); the response is
 # small, the read is bounded.
+# A GET from the backend container with bash /dev/tcp: $0 host, $1 port, $2 path, $3 extra header
+# lines (with \r\n escapes, printed with %b); an optional bearer token on standard input.
+BACKEND_HTTP = ("IFS= read -r token; exec 3<>\"/dev/tcp/$0/$1\" || exit 3; "
+                "{ printf 'GET %s HTTP/1.0\\r\\nHost: %s:%s\\r\\n' \"$2\" \"$0\" \"$1\"; "
+                "[ -z \"$token\" ] || printf 'Authorization: Bearer %s\\r\\n' \"$token\"; "
+                "printf '%b\\r\\n' \"$3\"; } >&3; timeout 20 cat <&3")
 CONSOLE_PROBE = ("exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /v1/console/me HTTP/1.0\\r\\n"
                  "Host: localhost\\r\\n\\r\\n' >&3 && head -c 8192 <&3")
 LIVENESS_PROBE = ("exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\n"
@@ -1646,6 +1687,15 @@ class Live:
         script = ('IFS= read -r token; exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET %s HTTP/1.0\\r\\nHost: '
                   'keycloak:8080\\r\\nAuthorization: Bearer %s\\r\\n\\r\\n" "$0" "$token" >&3 && head -n1 <&3')
         return self.exec('keycloak', 'bash', '-c', script, path, input=token + '\n', timeout=60).stdout.strip()
+
+    def backend_http(self, host, port, path, token='', headers=None):
+        """GET http://host:port/path from inside the backend container (bash /dev/tcp resolves host with
+        the container's resolver, as the JVM does), a bearer token read from standard input; returns
+        (status, headers, body) of parse_http_response."""
+        extra = ''.join(f'{name}: {value}\\r\\n' for name, value in (headers or {}).items())
+        result = self.exec('backend', 'bash', '-c', BACKEND_HTTP, host, str(port), path, extra,
+                           input=token + '\n', timeout=60)
+        return parse_http_response(result.stdout)
 
 
 def probe_init_readiness(helpers, postgres_image, health_test, name, scratch):
@@ -1861,6 +1911,44 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
                  f'Admin API users "{users}", clients "{clients}"; admin-cli password grant HTTP {password_grant[0]}'
                  + ''.join(f'; run {index}: {run.stderr.strip()[-200:]}' for index, run in enumerate(runs) if run.returncode)
                  + ('' if bootstrap.returncode == 0 else f'; bootstrap: {bootstrap.stderr.strip()[-200:]}'))
+
+    # PR #48 review, comment 1: the backend reaches Keycloak by the host names of its own configuration,
+    # and each must resolve to Keycloak's edge address alone, the only one the host policy lets the
+    # backend open (the service name keycloak resolves to the data address; shown for the record).
+    backend_environment = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env'] if '=' in item)
+    jwks = urllib.parse.urlsplit(backend_environment.get('HOOKRELAY_OIDC_JWKS_URI', ''))
+    admin = urllib.parse.urlsplit(backend_environment.get('HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL', ''))
+    names = sorted({jwks.hostname or '', admin.hostname or '', 'keycloak'} - {''})
+    resolved = {name: ipv4_addresses(live.exec('backend', 'getent', 'ahostsv4', name, timeout=30).stdout)
+                for name in names}
+    jwks_status, _, jwks_body = live.backend_http(jwks.hostname or '', jwks.port or 80, jwks.path)
+    users_status = live.backend_http(admin.hostname or '', admin.port or 80,
+                                     admin.path.rstrip('/') + '/admin/realms/hookrelay/users?max=1',
+                                     token=service_token)[0]
+    edge_only = all(resolved.get(url.hostname) == [ADDRESSES['keycloak']['edge']] for url in (jwks, admin))
+    report.check('live-backend-keycloak-by-name',
+                 edge_only and jwks_status == 200 and '"keys"' in jwks_body and users_status == 200,
+                 f'inside the backend: getent ahostsv4 {resolved}; GET {jwks.geturl()} HTTP {jwks_status}; GET '
+                 f'{admin.geturl().rstrip("/")}/admin/realms/hookrelay/users with the hookrelay-backend-admin token '
+                 f'HTTP {users_status} (the host policy admits the backend to {ADDRESSES["keycloak"]["edge"]}:8080 only)')
+
+    # PR #48 review, comment 11: only Caddy's forwarded headers count. The backend is an edge peer as
+    # well; with backchannel-dynamic, forged headers it sends would otherwise rewrite the backchannel
+    # URLs of the discovery document (and the client address of Keycloak's events and sessions).
+    _, _, plain_body = live.backend_http(jwks.hostname or '', jwks.port or 80, DISCOVERY)
+    forged_status, _, forged_body = live.backend_http(jwks.hostname or '', jwks.port or 80, DISCOVERY, headers={
+        'X-Forwarded-Host': 'evil.example', 'X-Forwarded-Proto': 'https', 'X-Forwarded-Port': '8443',
+        'X-Forwarded-For': '203.0.113.7'})
+    try:
+        plain_backchannel, forged_backchannel = json.loads(plain_body), json.loads(forged_body)
+    except ValueError:
+        plain_backchannel, forged_backchannel = {}, {}
+    report.check('live-keycloak-trusted-proxy',
+                 forged_status == 200 and 'evil.example' not in forged_body
+                 and discovery_unchanged(plain_backchannel, forged_backchannel),
+                 f'discovery from the backend (not a trusted proxy) with forged X-Forwarded-Host, -Proto, -Port and '
+                 f'-For: HTTP {forged_status}, URLs unchanged: {discovery_unchanged(plain_backchannel, forged_backchannel)} '
+                 f'(token_endpoint {forged_backchannel.get("token_endpoint")})')
 
     live.compose('stop', 'keycloak')
     status_401 = live.https('GET', '/v1/endpoints')[0]

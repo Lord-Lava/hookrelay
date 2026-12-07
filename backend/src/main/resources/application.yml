@@ -247,8 +247,9 @@ hookrelay:
     oidc:
       # The exact iss of accepted tokens, https://<auth host>/realms/hookrelay in production.
       issuer: ${HOOKRELAY_OIDC_ISSUER:}
-      # Where the realm's keys are fetched, on the internal network:
-      # http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs. Its sibling .../userinfo
+      # Where the realm's keys are fetched, on the internal network: in deploy/compose.prod.yml
+      # http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs (Keycloak's alias on
+      # the edge network only; the host firewall drops its data address). Its sibling .../userinfo
       # is asked only to break a rare same-second (equal iat) email claim conflict.
       jwks-uri: ${HOOKRELAY_OIDC_JWKS_URI:}
       # aud must contain this value; azp must equal authorized-party.
@@ -299,8 +300,8 @@ hookrelay:
     keycloak-admin:
       # The Keycloak Admin REST API of account deletion (step A.7, H.2; ADR-032): the service account
       # hookrelay-backend-admin of the realm, which holds only manage-users and view-users. The base
-      # URL is Keycloak's internal origin, http://keycloak:8080 in deploy/compose.prod.yml (plain HTTP
-      # on the internal network, decision D-A18). The client secret is a file secret only:
+      # URL is Keycloak's internal origin, http://keycloak-edge:8080 in deploy/compose.prod.yml (plain
+      # HTTP on the internal edge network, decision D-A18). The client secret is a file secret only:
       # /run/secrets/hookrelay.console.keycloak-admin.client-secret through the prod profile's
       # configuration tree; it is never set here or in an environment variable. Until both are set,
       # account deletions stay DELETION_PENDING (202) and the provisioning tie-break uses the OIDC
