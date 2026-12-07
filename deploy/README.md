@@ -164,7 +164,9 @@ old table stays in force until the new one replaces it. Checking out an older re
 
 On Azure, [azure/README.md](azure/README.md) provides all of this: its network security group is
 the cloud firewall, its cloud-init file installs and configures the packages, and the public
-address's Azure DNS label is the public name (an A record only).
+address's Azure DNS label is the SSH name; the API, sign-in and dashboard names are `api.`, `auth.`
+and `app.` of a registered domain with A records to that address (decision D-A14 of
+[docs/AUTH_PLAN.md](../docs/AUTH_PLAN.md)).
 
 - Ubuntu 24.04 LTS with unattended security upgrades, SSH key authentication only, and a cloud
   firewall that admits 22/tcp from the operator addresses only and 80/tcp, 443/tcp and 443/udp.

@@ -3457,7 +3457,10 @@ infrastructure-as-code tool.** Maintainer decisions of 2026-12-03; procedure in
   `<label>.<region>.cloudapp.azure.com`, is Caddy's site address, with a Let's Encrypt certificate
   and no purchased domain. `cloudapp.azure.com` is not on the Public Suffix List, so a first
   certificate shares Let's Encrypt's per-domain limit with every Azure customer (renewals are
-  exempt; Caddy falls back to ZeroSSL).
+  exempt; Caddy falls back to ZeroSSL). *Superseded on 2026-12-06 by decision D-A14 of
+  [AUTH_PLAN.md](AUTH_PLAN.md):* the site addresses are `api.`, `auth.` and `app.` of the registered
+  domain `hook-relay.dev`, with A records to this address; the Azure label remains the SSH name
+  ([deploy/azure/README.md](../deploy/azure/README.md#5-static-public-address-with-a-dns-name)).
 - *Host.* Trusted Launch, SSH keys only (`ssh_pwauth: false`, an sshd drop-in with password,
   keyboard-interactive and root login off), one operator user `deploy` in the `docker` group (root
   equivalent, documented), package upgrade at first boot and unattended security upgrades

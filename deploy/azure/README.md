@@ -57,6 +57,7 @@ Replace every placeholder in the commands before you run them. None of them belo
 | `<region>` | Azure region allowed by your subscription's policy (step 1), for example `westeurope` |
 | `<vm-name>` | name of the VM; also the prefix of its network, address and disk names |
 | `<dns-label>` | DNS label of the public address, unique in the region; the host name is `<dns-label>.<region>.cloudapp.azure.com` |
+| `<domain>` | the registered domain whose `api.`, `auth.` and `app.` names point at the public address (decision D-A14: `hook-relay.dev` for the beta) |
 | `<admin-ip>` | the public IPv4 address of your workstation as the Internet sees it (written `<admin-ip>/32` in rules) |
 | `<ssh-public-key-file>` | path of your SSH public key, for example `~/.ssh/id_ed25519.pub` (never the private key) |
 | `<image-version>` | exact version of the Ubuntu 24.04 image, found in step 6 |
@@ -214,16 +215,21 @@ az network public-ip create --resource-group <resource-group> --name <vm-name>-i
 ```
 
 Check: `az network public-ip show --resource-group <resource-group> --name <vm-name>-ip --query "{address:ipAddress, fqdn:dnsSettings.fqdn}" --output table`
-prints the address and `<dns-label>.<region>.cloudapp.azure.com`. That name is the site address
-of Caddy (`HOOKRELAY_PUBLIC_HOST`, hand-off step 4): Caddy obtains a Let's Encrypt certificate for
-it through the HTTP-01 challenge on port 80, so no domain has to be bought. It has an A record only,
-as the beta needs (Caddy publishes on IPv4 only). Two limits to know:
+prints the address and `<dns-label>.<region>.cloudapp.azure.com`. That name is the VM's SSH name
+(the hand-off below). The public names are `api.`, `auth.` and `app.` of a registered domain
+(decision D-A14 of [docs/AUTH_PLAN.md](../../docs/AUTH_PLAN.md); the beta uses `hook-relay.dev`),
+each with an A record to this address and no AAAA record (Caddy publishes on IPv4 only). They are
+Caddy's site addresses (`HOOKRELAY_PUBLIC_HOST`, `HOOKRELAY_AUTH_HOST`, `HOOKRELAY_DASHBOARD_HOST`,
+hand-off step 4), and Caddy obtains a Let's Encrypt certificate for each through the HTTP-01
+challenge on port 80. Keep the `caddy_data` volume, which lives on the data disk. Two limits to know:
 
-- `cloudapp.azure.com` is not on the Public Suffix List (checked 2026-12-04), so Let's Encrypt counts
-  every certificate under it against one registered domain shared with all Azure customers. A new
-  certificate can then be refused for a while; Caddy retries and falls back to ZeroSSL by default.
-  Renewals are exempt from that limit. Keep the `caddy_data` volume, which lives on the data disk.
-- A deallocated VM keeps this address and name. Deleting the address frees the label for anyone.
+- Using the Azure label itself as a site address is only the fallback of question Q-A02 (not
+  recommended): `cloudapp.azure.com` is not on the Public Suffix List (checked 2026-12-04), so Let's
+  Encrypt counts every certificate under it against one registered domain shared with all Azure
+  customers, and a new certificate can be refused for a while (renewals are exempt).
+- A deallocated VM keeps this address and name. Deleting the address frees the label for anyone,
+  and the domain's A records would then point at an address another customer may receive: delete
+  those records first.
 
 ### 6. Data disk and virtual machine
 
@@ -399,8 +405,12 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
    earlier R8.4 procedure (secrets and identity under `/etc/hookrelay` on the OS disk) is migrated
    with [docs/secrets.md, Migrating a host](../../docs/secrets.md#migrating-a-host-deployed-with-the-r84-procedure)
    before it takes customer data; until then its snapshots and images are secret material.
-4. **Environment.** In `deploy/.env.prod`: `HOOKRELAY_PUBLIC_HOST=<dns-label>.<region>.cloudapp.azure.com`,
-   `ACME_EMAIL=<alert-email>`, `HOOKRELAY_ENVIRONMENT` `staging` or `beta`, the rest as step 4 says.
+4. **Environment.** In `deploy/.env.prod`: `HOOKRELAY_PUBLIC_HOST=api.<domain>`,
+   `HOOKRELAY_AUTH_HOST=auth.<domain>` and `HOOKRELAY_DASHBOARD_HOST=app.<domain>` (the beta:
+   `api.hook-relay.dev`, `auth.hook-relay.dev`, `app.hook-relay.dev`, D-A14), each with its A record
+   to the address of step 5 before the first unlock, so that Caddy can obtain the certificates; the
+   Azure DNS label stays the SSH name only. Then `ACME_EMAIL=<alert-email>`, `HOOKRELAY_ENVIRONMENT`
+   `staging` or `beta`, the rest as step 4 says.
 5. **Unlock and deploy** from your workstation, the first time with `--defer-overdue` (no backup
    stanza and no job unit exist yet; step 7 runs the jobs),
    `ssh deploy@<dns-label>.<region>.cloudapp.azure.com 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < hr-beta-host.agekey`
