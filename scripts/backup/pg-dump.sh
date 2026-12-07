@@ -63,7 +63,11 @@ service=${HOOKRELAY_PG_SERVICE:-postgres}
 superuser=${HOOKRELAY_PG_SUPERUSER:-postgres}
 database=${HOOKRELAY_DB:-hookrelay}
 keycloak_database=${HOOKRELAY_KEYCLOAK_DB:-keycloak}
-psql_manifest() { "${compose[@]}" exec -T "$service" psql -U "$superuser" -d "$database" -At -v ON_ERROR_STOP=1 -f - <"$here/manifest.sql"; }
+# shellcheck source=scripts/backup/deadline.sh
+. "$here/deadline.sh"
+# Every in-container command stops at the job's deadline when deploy/bin/host-state.py set one.
+in_container() { set_deadline; "${compose[@]}" exec -T "$service" ${deadline[@]+"${deadline[@]}"} "$@"; }
+psql_manifest() { in_container psql -U "$superuser" -d "$database" -At -v ON_ERROR_STOP=1 -f - <"$here/manifest.sql"; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 mkdir -p "$out_dir"
@@ -79,7 +83,7 @@ trap 'rm -f "$base.dump.partial" "$base.dump.age.partial" "$keycloak_base.dump.p
 # fails after writing output would otherwise still be renamed, checksummed and uploaded. Every
 # failure therefore also exits explicitly, and the partial file is renamed only on success.
 dump_database() {
-	local command=("${compose[@]}" exec -T "$service" pg_dump -Fc --no-owner --no-acl -U "$superuser" -d "$1")
+	local command=(in_container pg_dump -Fc --no-owner --no-acl -U "$superuser" -d "$1")
 	local partial final
 	if [ -n "$recipient" ]; then
 		# The plaintext dump never touches the disk: pg_dump streams into age, and pipefail fails the
@@ -102,7 +106,8 @@ artefact=$dumped
 psql_manifest >"$base.manifest-after.json"
 artefacts=("$artefact" "$base.manifest.json" "$base.manifest-after.json")
 # Keycloak's database (step A.1), in the same container, with the same encryption, when it exists.
-has_keycloak=$("${compose[@]}" exec -T "$service" psql -U "$superuser" -d postgres -At -v ON_ERROR_STOP=1 \
+set_deadline # here, not inside the command substitution: an exit there would not stop the script
+has_keycloak=$("${compose[@]}" exec -T "$service" ${deadline[@]+"${deadline[@]}"} psql -U "$superuser" -d postgres -At -v ON_ERROR_STOP=1 \
 	-c "SELECT count(*) FROM pg_database WHERE datname = '$keycloak_database'")
 if [ "$has_keycloak" = 1 ]; then
 	dump_database "$keycloak_database" "$keycloak_base"

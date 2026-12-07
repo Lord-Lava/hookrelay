@@ -1,0 +1,29 @@
+# One scheduled job of the beta host (remediation step R8.4b): %i is a job of
+# deploy/bin/host-state.py (backup-full, backup-diff, logical-dump, rabbitmq-export, backup-verify),
+# started by the timer of the same name. While the host is locked (after every boot, until
+# deploy/bin/unlock.sh) the precondition refuses the job: the unit fails, the journal says why, and
+# hookrelay_host_task_refusals_total counts it. Persistent=true of the timers records the trigger,
+# not the result, so a run refused at boot is lost to systemd; unlock.sh starts this unit for every
+# job that is overdue by its own success record (/var/lib/hookrelay/jobs) instead
+# (host-state.py run-overdue: systemctl start, one job after another). --if-overdue: the job runs only
+# if it has not succeeded since its last scheduled time, decided under the job lock, so a start that
+# waited for another run of the same job does not repeat it; a timer's start at the scheduled time
+# is always overdue. An extra run regardless of the schedule: host-state.py run <job>.
+[Unit]
+Description=HookRelay scheduled job %i (refused while the host is locked)
+Documentation=https://github.com/Lord-Lava/hookrelay/blob/main/docs/operations/backup-restore.md
+After=docker.service hookrelay-host-state.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/opt/hookrelay/deploy/bin/host-state.py require-unlocked %i
+ExecStart=/opt/hookrelay/deploy/bin/host-state.py run --if-overdue %i
+# The start deadline covers the wait for the job lock as well (TimeoutStartSec counts ExecStartPre
+# and the whole ExecStart). Each job's budget (6 hours at most: a full backup or verify) counts from
+# the moment it holds the lock and ends at its deadline, which the in-container command obeys
+# (timeout inside the container, scripts/backup/deadline.sh); host-state.py's backstop then stops
+# the job's process group within 2 more minutes. host-state.py bounds the lock wait by those bounds
+# of all the other jobs plus 15 minutes; wait and run together take at most 18 h 40 min. 19h leaves
+# a margin, so systemd never stops a job inside its own budget (scripts/test_host_state.py checks
+# the arithmetic).
+TimeoutStartSec=19h

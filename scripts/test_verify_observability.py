@@ -164,6 +164,30 @@ class RepositoryRulesTest(unittest.TestCase):
                 self.assertEqual(list(observability.RUNBOOK_SECTIONS),
                                  observability.runbook_sections(text))
 
+    def test_given_unlock_runbook_when_parsed_then_has_the_seven_canonical_sections_in_order(self):
+        for name in observability.RUNBOOKS_ADDED_BY_R84B:
+            with self.subTest(runbook=name):
+                # Given
+                text = read(observability.RUNBOOK_DIR / name)
+
+                # When
+                problems = observability.runbook_problems(name, text)
+
+                # Then
+                self.assertEqual([], problems)
+                self.assertEqual(list(observability.RUNBOOK_SECTIONS),
+                                 observability.runbook_sections(text))
+
+    def test_given_index_without_r84b_marker_on_the_unlock_runbook_when_cross_checked_then_problem(self):
+        # Given
+        readme = read(observability.RUNBOOK_DIR / 'README.md').replace('| yes | written by R8.4b |', '| yes | complete |')
+
+        # When
+        problems = observability.index_problems(readme, repository_rules())
+
+        # Then
+        self.assertIn('README: host-unlock.md is not linked and marked "written by R8.4b"', problems)
+
     def test_given_index_without_a1_marker_on_a_keycloak_runbook_when_cross_checked_then_problem(self):
         # Given
         readme = read(observability.RUNBOOK_DIR / 'README.md').replace(
@@ -198,7 +222,7 @@ class RepositoryRulesTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], problems)
-        self.assertEqual(25, len(observability.CANONICAL_RUNBOOKS))
+        self.assertEqual(26, len(observability.CANONICAL_RUNBOOKS))
 
     def test_given_runbook_directory_when_listed_then_holds_exactly_the_stubs_and_index(self):
         # Given
@@ -208,7 +232,7 @@ class RepositoryRulesTest(unittest.TestCase):
         files = {path.name for path in directory.glob('*.md')}
 
         # Then: the 21 runbooks of R6.3, the two secrets runbooks of R8.4, the two Keycloak runbooks of
-        # step A.1 and the index
+        # step A.1, the unlock runbook of R8.4b and the index
         self.assertEqual(set(observability.CANONICAL_RUNBOOKS) | {'README.md'}, files)
 
     # ==================== DASHBOARD TESTS ====================
@@ -274,7 +298,7 @@ class RepositoryRulesTest(unittest.TestCase):
         self.assertNotIn('9090:9090', text)
         self.assertNotIn(':9090"', '\n'.join(observability.compose_service_block(text, 'backend')))
 
-    def test_given_alertmanager_config_when_parsed_then_routes_by_severity_with_three_inhibition_rules(self):
+    def test_given_alertmanager_config_when_parsed_then_routes_by_severity_with_four_inhibition_rules(self):
         # Given
         text = read(observability.ALERTMANAGER_CONFIG)
 
@@ -285,7 +309,17 @@ class RepositoryRulesTest(unittest.TestCase):
         # Then
         self.assertEqual(['page', 'ticket'], receivers)
         self.assertNotIn('placeholder', text.replace('placeholder receiver', ''))
-        self.assertEqual(['HookRelayTargetDown', 'HookRelayBrokerDisconnected', 'HookRelayDbPoolTimeouts'], sources)
+        self.assertEqual(['HookRelayHostLocked', 'HookRelayTargetDown', 'HookRelayBrokerDisconnected',
+                          'HookRelayDbPoolTimeouts'], sources)
+        # Step R8.4b: the locked host is the cause, so TargetDown must not silence it (mutual
+        # inhibition would silence both); asserted on the parsed rules, not the text (PR #51 review,
+        # CodeRabbit nitpick), so a commented-out rule does not count.
+        rules = {rule['source_matchers'][0]: rule['target_matchers']
+                 for rule in observability.parse_yaml(text)['inhibit_rules']}
+        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!="HookRelayHostLocked"'],
+                         rules['alertname="HookRelayHostLocked"'])
+        self.assertEqual(['alertname=~"HookRelay.+"', 'alertname!~"HookRelayTargetDown|HookRelayHostLocked"'],
+                         rules['alertname="HookRelayTargetDown"'])
         self.assertIn('matchers: [severity="critical"]', text)
         self.assertIn('matchers: [severity=~"warning|info"]', text)
         self.assertIn('group_by: [alertname]', text)

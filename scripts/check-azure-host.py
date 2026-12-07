@@ -93,7 +93,7 @@ DEPLOY_USER = 'deploy'
 PLACEHOLDERS = frozenset({
     'resource-group', 'region', 'vm-name', 'dns-label', 'admin-ip', 'ssh-public-key-file',
     'image-version', 'alert-email', 'storage-account', 'sas-policy', 'sas-expiry',
-    'drill-policy', 'drill-expiry'})
+    'drill-policy', 'drill-expiry', 'domain'})
 PRIVATE_PORTS = frozenset({8080, 9090, 5432, 5672, 15672})
 EXPECTED_ALLOWS = frozenset({
     ('Tcp', 22, '<admin-ip>/32'),

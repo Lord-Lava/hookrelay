@@ -51,6 +51,12 @@
 # Every check runs before the first container changes; a failure exits non-zero and prints what to
 # fix, never a secret value. The script never edits the environment file or the secrets.
 #
+# Secrets in memory only (step R8.4b, ADR-025): HOOKRELAY_SECRETS_DIR must be on tmpfs, no unencrypted
+# swap may be active and no age identity may be on a disk of the host (deploy/bin/check-secret-storage.py).
+# After every boot the directory is empty and the host is locked: deploy/bin/unlock.sh renders it from
+# the identity on standard input and then runs this script, which records the unlock on success
+# (deploy/bin/host-state.py mark-unlocked; the scheduled jobs refuse to run until then).
+#
 # Keycloak (step A.1 of docs/AUTH_PLAN.md, ADR-028): before `up` the script renders the realm import
 # file (deploy/keycloak/bin/render-realm.py, into HOOKRELAY_RUNTIME_DIR), starts PostgreSQL and runs
 # deploy/postgres/bin/ensure-keycloak-database.sh (role and database keycloak; a rotated password takes
@@ -75,6 +81,8 @@ compose_files=(-f "$compose_file")
 postgres_digest_file=$deploy_dir/postgres-image-digest.txt
 keycloak_digest_file=$deploy_dir/keycloak-image-digest.txt
 last_good=$deploy_dir/.last-good
+deploy_lock=/run/lock/hookrelay-deploy.lock
+systemd_unit_dir=/etc/systemd/system
 check_only=false
 recreate_backend=false
 recreate_postgres=false
@@ -211,6 +219,9 @@ check_environment_file() {
 	account=$(setting HOOKRELAY_BACKUP_AZURE_ACCOUNT)
 	[[ $account =~ ^[a-z0-9]{3,24}$ ]] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is not a storage account name"
 	[ "$account" != examplebackups ] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is still the placeholder"
+	# The recipient of the logical dump job (step R8.4b); empty until the dump identity exists off the host.
+	[[ $(setting HOOKRELAY_DUMP_RECIPIENT) =~ ^(age1[02-9ac-hj-np-z]{58})?$ ]] ||
+		fail "HOOKRELAY_DUMP_RECIPIENT must be empty or an age recipient (age1 and 58 bech32 characters)"
 	check_keycloak_settings
 }
 
@@ -261,12 +272,31 @@ check_smtp_premises() {
 		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress (\"Re-review before SMTP is enabled\"): re-review them first (docs/dependency-review.md, AGENTS.md section 4.5) and rewrite or remove them (docs/runbooks/keycloak-operations.md, SMTP settings)"
 }
 
+# The nightly logical dump (deploy/systemd, step R8.4b) needs its age recipient. Without it the job
+# fails every night and every unlock ends with exit status 3, which teaches operators to ignore that
+# status (PR #51 review, maintainer comment 9): refused once the dump's timer is installed. Before
+# that (the first deployment of a new host, deploy/README.md steps 5 and 9) it may stay empty. The
+# value is never printed: a pasted identity would be a secret.
+check_dump_recipient() {
+	local recipient
+	recipient=$(setting HOOKRELAY_DUMP_RECIPIENT)
+	if [ -z "$recipient" ]; then
+		[ ! -e "$systemd_unit_dir/hookrelay-logical-dump.timer" ] ||
+			fail "HOOKRELAY_DUMP_RECIPIENT is not set in $env_file, but the nightly dump is scheduled (hookrelay-logical-dump.timer): set the age recipient of the dumps (docs/operations/backup-restore.md, First setup)"
+		return 0
+	fi
+	[[ $recipient =~ ^age1[0-9a-z]{58,}$ ]] ||
+		fail "HOOKRELAY_DUMP_RECIPIENT in $env_file is not an age recipient (age1..., the public key; never the identity)"
+}
+
 check_secrets() {
 	local directory name path
 	directory=$(setting HOOKRELAY_SECRETS_DIR)
 	[ -d "$directory" ] && [ ! -L "$directory" ] || fail "HOOKRELAY_SECRETS_DIR $directory is not a directory"
 	[ "$(owner_of "$directory")" = 0 ] || fail "$directory must be owned by root"
 	[ "$(mode_of "$directory")" = 700 ] || fail "$directory must have mode 0700 (it is $(mode_of "$directory"))"
+	python3 "$deploy_dir/bin/check-secret-storage.py" --path "$directory" >/dev/null ||
+		fail "refusing to deploy: the secrets must live in memory only (above; docs/secrets.md, ADR-025)"
 	for name in "${secret_files[@]}"; do
 		path=$directory/$name
 		[ -f "$path" ] && [ ! -L "$path" ] || fail "secret file $name is missing (deploy/README.md, Secrets)"
@@ -460,6 +490,28 @@ rollback_hint() {
 	fi
 }
 
+# The host is unlocked once a deployment of this boot succeeded (step R8.4b): the scheduled jobs of
+# deploy/systemd run from then on, and hookrelay_host_unlocked becomes 1. host-state.py records this
+# deployment's environment file, so the scheduled jobs read the settings checked here.
+record_unlocked() {
+	python3 "$deploy_dir/bin/host-state.py" --env-file "$env_file" mark-unlocked ||
+		fail "deployed, but the unlock could not be recorded (deploy/bin/host-state.py, above); the scheduled jobs refuse to run until it is"
+}
+
+# One deployment at a time, and no secret render while one runs (PR #51 review, comment 3):
+# deploy/bin/unlock.sh takes this lock before it renders and runs this script with it open on file
+# descriptor 9, so a file descriptor 9 open on the lock file is taken over (flock on the same open
+# file description succeeds); otherwise the lock is opened and taken here. Refused while held.
+take_deploy_lock() {
+	if python3 -c 'import os, sys; sys.exit(0 if os.path.samestat(os.fstat(9), os.stat(sys.argv[1])) else 1)' \
+		"$deploy_lock" 2>/dev/null; then
+		flock -n 9 || fail "another deployment is running"
+		return 0
+	fi
+	exec 9>"$deploy_lock"
+	flock -n 9 || fail "another deployment is running"
+}
+
 smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuator
 	local host deadline status headers
 	host=$(setting HOOKRELAY_PUBLIC_HOST)
@@ -504,8 +556,7 @@ fi
 [ "$(id -u)" -eq 0 ] || fail "run as root: the secrets directory is readable by root only"
 [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
 	fail "unset DOCKER_HOST and DOCKER_CONTEXT: deploy.sh checks this host's secrets and firewall and deploys to this host's Docker"
-exec 9>/run/lock/hookrelay-deploy.lock
-flock -n 9 || fail "another deployment is running"
+take_deploy_lock
 
 if $rollback; then
 	# Remediation step R8.6: the previous release is the one recorded before the current one. Schema
@@ -522,6 +573,7 @@ image=$(setting HOOKRELAY_IMAGE)
 if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
 	compose_files+=(-f "$smtp_file")
 fi
+check_dump_recipient
 check_secrets
 check_host_policy
 compose config --quiet
@@ -572,6 +624,7 @@ note "broker policies hookrelay-events and hookrelay-dlq applied"
 smoke
 if $recreate_postgres || $recreate_keycloak; then
 	note "recreated $($recreate_postgres && echo postgres || echo keycloak); backend release records unchanged"
+	record_unlocked
 	exit 0
 fi
 
@@ -588,3 +641,4 @@ note "with $(setting KEYCLOAK_IMAGE) (image $(docker inspect --format '{{.Image}
 if [ -s "$last_good.previous" ]; then
 	note "to roll this deployment back: $deploy_dir/bin/deploy.sh --rollback (redeploys $(cat "$last_good.previous"))"
 fi
+record_unlocked

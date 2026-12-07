@@ -1,0 +1,21 @@
+# HookRelay host lock state (remediation step R8.4b, ADR-025): after every boot the host is locked
+# until deploy/bin/unlock.sh renders the secrets into tmpfs and deploy/bin/deploy.sh succeeds. This
+# unit writes the locked state and /run/hookrelay/state/hookrelay-host.prom (hookrelay_host_unlocked 0)
+# early in the boot. Install with the timers of this directory (docs/operations/backup-restore.md,
+# "Schedules"):
+#   install -m 0644 /opt/hookrelay/deploy/systemd/hookrelay-* /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now hookrelay-host-state.service
+# A second start within the same boot changes nothing, so enabling it on an unlocked host is safe.
+[Unit]
+Description=HookRelay host lock state: locked after every boot until deploy/bin/unlock.sh
+Documentation=https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md
+After=local-fs.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/hookrelay/deploy/bin/host-state.py boot
+
+[Install]
+WantedBy=multi-user.target

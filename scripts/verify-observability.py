@@ -57,8 +57,9 @@ RUNBOOK_URL_PREFIX = 'https://github.com/Lord-Lava/hookrelay/blob/main/docs/runb
 RUNBOOK_SECTIONS = ('Trigger', 'Severity', 'Diagnosis', 'Actions', 'Verification', 'Rollback',
                     'Escalation')
 # The canonical runbook set (ruling X-17): 21 files created by R6.3 plus the two secrets runbooks
-# written by R8.4 and the two Keycloak runbooks written by step A.1 of docs/AUTH_PLAN.md, which the
-# README index links and marks "written by R8.4" and "written by A.1".
+# written by R8.4, the two Keycloak runbooks written by step A.1 of docs/AUTH_PLAN.md and the unlock
+# runbook written by R8.4b, which the README index links and marks "written by R8.4", "written by
+# A.1" and "written by R8.4b".
 RUNBOOK_STUBS = (
     'backend-down.md', 'broker-outage.md', 'outbox-backlog.md', 'fanout-paused.md',
     'broker-dlq-growth.md', 'dispatcher-stalled.md', 'stuck-leases.md', 'worker-saturation.md',
@@ -69,7 +70,9 @@ RUNBOOK_STUBS = (
 )
 RUNBOOKS_ADDED_BY_R84 = ('signing-master-key-rotation.md', 'secret-compromise.md')
 RUNBOOKS_ADDED_BY_A1 = ('keycloak-operations.md', 'keycloak-outage.md')
-CANONICAL_RUNBOOKS = RUNBOOK_STUBS + RUNBOOKS_ADDED_BY_R84 + RUNBOOKS_ADDED_BY_A1
+# Remediation step R8.4b: the unlock of the beta host after every boot (ADR-025).
+RUNBOOKS_ADDED_BY_R84B = ('host-unlock.md',)
+CANONICAL_RUNBOOKS = RUNBOOK_STUBS + RUNBOOKS_ADDED_BY_R84 + RUNBOOKS_ADDED_BY_A1 + RUNBOOKS_ADDED_BY_R84B
 DIAGNOSIS_LANGUAGES = ('promql', 'sql', 'shell')
 # Dashboard variables, legends or alert labels must never be bound to tenant data (AGENTS.md 7.5).
 TENANT_WORDS = re.compile(r'tenant|project|organi[sz]ation|endpoint|event_?id|delivery_?id|'
@@ -83,6 +86,15 @@ LAZY_METRICS = frozenset({
     'hookrelay_delivery_retries_total',
     'hookrelay_delivery_preflight_failures_total',
     'hookrelay_delivery_lease_budget_exhausted_total',
+})
+# The beta host's lock state (remediation step R8.4b): written by deploy/bin/host-state.py into a
+# textfile on the host for a node-exporter textfile collector, never by the backend, so the local
+# profile has no such series (docs/observability.md, "Host lock state").
+HOST_STATE_METRICS = frozenset({
+    'hookrelay_host_unlocked',
+    'hookrelay_host_boot_time_seconds',
+    'hookrelay_host_secret_storage_ok',
+    'hookrelay_host_secret_storage_checked_timestamp_seconds',
 })
 # Grafana's built-in interval variables, replaced for a direct Prometheus query.
 GRAFANA_INTERVALS = {'$__rate_interval': '1m', '$__interval': '15s', '$__range': '5m'}
@@ -538,7 +550,8 @@ def index_problems(readme, rules):
     for name in CANONICAL_RUNBOOKS:
         if f'`{name}`' not in readme and f'({name})' not in readme:
             problems.append(f'README: canonical runbook {name} not listed')
-    for names, step in ((RUNBOOKS_ADDED_BY_R84, 'R8.4'), (RUNBOOKS_ADDED_BY_A1, 'A.1')):
+    for names, step in ((RUNBOOKS_ADDED_BY_R84, 'R8.4'), (RUNBOOKS_ADDED_BY_A1, 'A.1'),
+                        (RUNBOOKS_ADDED_BY_R84B, 'R8.4b')):
         for name in names:
             row = next((line for line in readme.splitlines() if name in line), '')
             if f']({name})' not in row or f'written by {step}' not in row:
@@ -867,7 +880,7 @@ def verify(rules, dashboards, api_key, grafana_auth, backend, prometheus, grafan
         # per-queue series appear once the backend has declared the queues and Prometheus has
         # scraped the broker again, so poll instead of reading the name list once.
         names = set(json.loads(http('GET', prometheus + '/api/v1/label/__name__/values')[1])['data'])
-        observed['absent'] = sorted(read - LAZY_METRICS - names)
+        observed['absent'] = sorted(read - LAZY_METRICS - HOST_STATE_METRICS - names)
         return not observed['absent']
     try:
         wait_for('every metric the alert rules read emitted', alert_inputs_emitted, 60)
@@ -877,9 +890,10 @@ def verify(rules, dashboards, api_key, grafana_auth, backend, prometheus, grafan
             raise
         raise AssertionError('metrics read by alert rules but not emitted: '
                              + ', '.join(observed['absent'])) from None
-    print(f'Alert inputs: {len(read - LAZY_METRICS)} of the {len(read)} metric names the rules read '
-          'are emitted; registered on first use and not checked here: '
-          + ', '.join(sorted(read & LAZY_METRICS)) + '.', flush=True)
+    print(f'Alert inputs: {len(read - LAZY_METRICS - HOST_STATE_METRICS)} of the {len(read)} metric names '
+          'the rules read are emitted; registered on first use and not checked here: '
+          + ', '.join(sorted(read & LAZY_METRICS)) + '; written on the beta host by deploy/bin/host-state.py, '
+          'not by the backend: ' + ', '.join(sorted(read & HOST_STATE_METRICS)) + '.', flush=True)
 
     wait_for('Alertmanager ready', lambda: http('GET', alertmanager + '/-/ready')[0] == 200, 60)
     receivers = [receiver['name'] for receiver in

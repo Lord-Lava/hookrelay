@@ -483,8 +483,10 @@ query or a green base step.
 
 ## Alerts and thresholds
 
-`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 31 alerting rules (28 from R6.3 and
-its follow-ups, three console rules from step A.9 of [AUTH_PLAN.md](AUTH_PLAN.md)). Every rule has the
+`deploy/alerts/hookrelay.rules.yml` (group `hookrelay`) holds 32 alerting rules (28 from R6.3 and
+its follow-ups, three console rules from step A.9 of [AUTH_PLAN.md](AUTH_PLAN.md), and the host-lock
+rule of remediation step R8.4b, which reads the host's textfile series of
+[Host lock state](#host-lock-state) instead of the backend). Every rule has the
 label `severity` (`critical`, `warning` or `info`; the policy is in
 [runbooks/README.md](runbooks/README.md)) and the annotations `summary`, `description` and
 `runbook_url`, which links a runbook of `docs/runbooks/` on `main`. Alert labels carry only
@@ -526,6 +528,7 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayConsoleJwksFetchFailing` | `increase(hookrelay_console_jwks_fetch_failures_total[10m]) > 0` | 10m | warning | a fetch fails only when a console request needs keys the cache cannot serve; failures in every window for 10 minutes mean Keycloak is unreachable from the backend, not a restart (a single failed fetch does not fire). The cached key set keeps console use alive for at most the 1-hour outage tolerance |
 | `HookRelayConsoleOffboardingStuck` | `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0` | none | warning | the plan's `hookrelay_console_offboarding_stuck > 0` reads a gauge; the meter is a counter (step A.7) that the job increments once a day per deletion still stuck, so the rule fires on the first report and the 25-hour window (a day plus the job's retry interval and margin) keeps it active between daily reports and across a restart; it resolves 25 hours after the last report |
 | `HookRelayConsoleAuthFailureSpike` | console `unauthenticated` / (`authenticated` + `unauthenticated` + `email_unverified` + `rate_limited`) over 5m `> 0.5`, and that denominator `>= 50` | 15m | warning | the BFF refreshes tokens before they expire, so sustained 401s are a broken BFF, missing keys or forged and replayed tokens; the 50-request floor keeps one user with an expired session from firing it. The denominator counts each console request once (`forbidden` and `not_found` are later decisions on an `authenticated` request and are left out), except a request refused by an action quota, which counts under both `authenticated` and `rate_limited` (a request-window 429 counts only under `rate_limited`); that can only lower the ratio |
+| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | PROPOSED 15 minutes: an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included, because the locked host causes them ([Host lock state](#host-lock-state)) |
 
 Notes on the rule set:
 
@@ -586,6 +589,62 @@ image under test), ingests one event and checks the scrape targets, the ingest s
 (loaded, evaluated, severity, existing runbook), Alertmanager (ready, only the placeholder receiver,
 active in Prometheus), the three provisioned dashboards, every panel expression and every PromQL
 line of the runbooks. It always tears the project down.
+
+## Host lock state
+
+Remediation step R8.4b ([ADR-025](architecture.md#adr-025-secrets-handling--file-secrets-rotation-procedure-kms-deferred)).
+The beta host's rendered secrets live in tmpfs, so after every boot it is locked until the operator
+runs `deploy/bin/unlock.sh` ([host-unlock.md](runbooks/host-unlock.md)). `deploy/bin/host-state.py`
+keeps that state and writes it, on every change (the boot unit `hookrelay-host-state.service`, each
+successful `deploy.sh`, each refused or finished scheduled job), to
+`/run/hookrelay/state/hookrelay-host.prom` in Prometheus's text format (mode 0644, checked with
+`promtool check metrics`). The backend does not emit these series; `scripts/verify-observability.py`
+therefore leaves the host-state series that the alerts read out of its emitted-metrics check.
+
+| Series | Type | Meaning |
+|---|---|---|
+| `hookrelay_host_unlocked` | gauge | 1 once `deploy.sh` succeeded in this boot and the secrets directory holds the rendered files; 0 while the host is locked |
+| `hookrelay_host_boot_time_seconds` | gauge | the boot time (`btime` of `/proc/stat`) |
+| `hookrelay_host_last_unlock_timestamp_seconds` | gauge | the time of the last unlock in this boot; 0 while locked |
+| `hookrelay_host_task_refusals_total{task}` | counter | scheduled jobs refused because the host was locked, since the boot (it restarts at 0 with every boot, which `increase` handles) |
+| `hookrelay_host_task_last_success_timestamp_seconds{task}` | gauge | the last success of each job, from its stamp in `/var/lib/hookrelay/jobs`; 0 when none is recorded |
+| `hookrelay_host_secret_storage_ok` | gauge | 1 when the last `check-secret-storage.py` run of `host-state.py check-storage` (every 15 minutes, `hookrelay-storage-check.timer`) accepted the storage, 0 when it refused; absent until the first check of the boot |
+| `hookrelay_host_secret_storage_checked_timestamp_seconds` | gauge | the time of that check; `HookRelayHostSecretStorageUnsafe` (warning) fires on a refusal or a check older than an hour |
+
+`task` has the five values of `deploy/systemd`: `backup-full`, `backup-diff`, `logical-dump`,
+`rabbitmq-export`, `backup-verify`. The label is not `job`, which Prometheus sets to the scrape job.
+
+**What pages today: nothing.** The beta topology runs no Prometheus, node exporter or Alertmanager
+yet ([deploy/README.md](../deploy/README.md), "Operating"), so `HookRelayHostLocked` is evaluated
+nowhere, and no external check is configured. Today the locked state is caught only by the operator:
+the planned boots are the operator's own VM starts, each followed by the unlock; an unplanned reboot
+(Azure maintenance, a host failure) leaves the API down (503 at the edge) until someone notices.
+
+**What pages once observability is deployed**: a node exporter on the host started with
+`--collector.textfile.directory=/run/hookrelay/state`, scraped by a Prometheus that loads
+`deploy/alerts/`, and the Alertmanager of `deploy/observability/alertmanager.yml`, which routes
+`HookRelayHostLocked` (critical) to the `page` receiver. `HookRelayTargetDown` excludes a locked
+host in its expression (`unless on () (hookrelay_host_unlocked == 0)`), so the minutes before
+`HookRelayHostLocked` fires page nothing: an Alertmanager inhibition could not cover them, because
+its source alert exists only from the 15th minute and a sent page is not recalled.
+`HookRelayHostStateMissing` (critical, 15 minutes) fires when the host's node exporter (`job="node"`)
+is scraped but exports no `hookrelay_host_unlocked`: the boot unit failed or is not enabled, and
+without it `HookRelayHostLocked` could never fire. A deliberate lock (`host-state.py lock`) pages at
+once; [host-unlock.md](runbooks/host-unlock.md#rollback) says to silence it first. Two conditions
+follow from the lock itself:
+
+- the path that pages must not need the locked secrets. An Alertmanager on the beta host whose
+  receiver URL files are rendered secrets cannot send while the host is locked, and a host that is
+  off sends nothing at all. The alert therefore needs an evaluation and notification path that does
+  not depend on the host's secrets: Prometheus and Alertmanager off the host, or URL files kept
+  outside the locked store;
+- a stopped VM (the auto-shutdown) produces no series at all: an off-host Prometheus sees its target
+  down instead, which is expected every evening under the PROPOSED auto-shutdown and must not page.
+
+PROPOSED for the maintainer (no provider is chosen, [incident-response.md](runbooks/incident-response.md#alert-routing-and-paging)):
+until the observability stack runs, an external HTTPS check of `https://<api host>/v1/endpoints`
+from outside Azure, expecting 401 during the hours the beta is meant to be up. It needs no secret
+on the host and detects a locked host (503) as well as a stopped one (no answer).
 
 ## Verification
 

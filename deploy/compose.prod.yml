@@ -30,7 +30,10 @@
 # backend binds /run/secrets/<property name> through the prod profile's configtree import
 # (application-prod.yml). HOOKRELAY_SECRETS_DIR is a root-owned 0700 directory holding the files
 # listed under secrets: below, each root-owned, mode 0444, rendered from the secret store by
-# deploy/bin/render-secrets.sh (remediation step R8.4, docs/secrets.md). The retired signing keys of a
+# deploy/bin/render-secrets.sh (remediation step R8.4, docs/secrets.md). On the beta host it is the
+# tmpfs /run/hookrelay/secrets, rendered by deploy/bin/unlock.sh after every boot (step R8.4b,
+# ADR-025): until then Docker refuses to start every service below except Caddy, because the
+# secret files (bind mounts) are missing. The retired signing keys of a
 # master-key rotation are the files of one directory, hookrelay.signing.decryption-keys/<version>
 # (mode 0555, usually empty), which the backend binds as hookrelay.signing.decryption-keys.<version>.
 # A Compose file secret is a bind mount, so its uid, gid and mode attributes are ignored: the host

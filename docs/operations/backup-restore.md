@@ -123,24 +123,80 @@ Alpine and is unaffected.
 | What | When (UTC) | Command (from the repository on the host, `HOOKRELAY_COMPOSE` as default) |
 |---|---|---|
 | WAL archiving | continuous; `archive_timeout=60s` bounds an idle gap | `archive_command` of the image |
-| Full backup | weekly, Sunday 01:30 | `scripts/backup/pgbackrest.sh backup full` |
-| Differential backup | daily except Sunday, 01:30 | `scripts/backup/pgbackrest.sh backup diff` |
-| Repository verification | weekly, Sunday 03:30 | `scripts/backup/pgbackrest.sh verify` (also `check` after every deployment) |
-| Encrypted logical dump | nightly 02:15 | `scripts/backup/pg-dump.sh --recipient <age public key> --upload --out-dir /var/backups/hookrelay` |
-| RabbitMQ definitions (informational) | nightly 02:45 | `scripts/backup/rabbitmq-export-definitions.sh --out-dir /var/backups/hookrelay` |
+| Full backup (`backup-full`) | weekly, Sunday 01:30 | `scripts/backup/pgbackrest.sh backup full` |
+| Differential backup (`backup-diff`) | daily except Sunday, 01:30 | `scripts/backup/pgbackrest.sh backup diff` |
+| Repository verification (`backup-verify`) | weekly, Sunday 03:30 | `scripts/backup/pgbackrest.sh verify` (also `check` after every deployment) |
+| Encrypted logical dump (`logical-dump`) | nightly 02:15 | `scripts/backup/pg-dump.sh --recipient $HOOKRELAY_DUMP_RECIPIENT --upload --out-dir /var/backups/hookrelay` |
+| RabbitMQ definitions, informational (`rabbitmq-export`) | nightly 02:45 | `scripts/backup/rabbitmq-export-definitions.sh --out-dir /var/backups/hookrelay` |
 | Restore drill on the host | monthly (first run: step R9.2) | `scripts/backup/restore-drill.sh --pitr ...` below |
 | Restore drill in CI | nightly (`.github/workflows/nightly.yml`, job `restore-drill`) | `scripts/backup/drill-ci.sh` |
 
-Use systemd timers with `Persistent=true` on the host (the scripts resolve the compose files from
-their own checkout, so a unit needs no working directory; `rabbitmq-export-definitions.sh` and
-`pg-dump.sh` both delete their files after `--keep-days`, default 7); export
-`HOOKRELAY_BACKUP_AZURE_ACCOUNT`, `HOOKRELAY_SECRETS_DIR` and the compose variables of
-`deploy/.env.prod` for the dump upload. **Keep daily auto-shutdown disabled on an active beta VM**
-(`az vm auto-shutdown ... --off`, [deploy/azure/README.md](../../deploy/azure/README.md#7-auto-shutdown-and-budget)
-step 7): the 19:00 UTC auto-shutdown intended for `staging` stops backups scheduled at 01:30–03:30 UTC
-from running, and `pgbackrest` uploads require `postgres` to reach Azure Blob Storage over the
-isolated `backup` network (`hr-backup`, TCP 443; optionally pinned via `HOOKRELAY_BACKUP_EGRESS_V4`
-in `/etc/hookrelay/egress.conf`). A failing job must page the operator (alerting is step R6.x); a
+The schedule is code (remediation step R8.4b): `deploy/systemd` holds one timer per job (the
+names in brackets above, `OnCalendar` in UTC, `Persistent=true`) and one service template,
+`hookrelay-job@.service`, which first refuses while the host is locked (`ExecStartPre=
+deploy/bin/host-state.py require-unlocked %i`) and then runs `deploy/bin/host-state.py run
+--if-overdue %i`: the job runs only if it is still overdue once it holds the job lock, which is what
+stops a second run of the same job (an extra run by hand: `host-state.py run <job>`). `host-state.py` holds the
+same table, and `scripts/test_host_state.py` compares the two. The job runs the script of the table
+from the release checkout with only `PATH`, `HOME`, `LANG`, `HOOKRELAY_SECRETS_DIR`,
+`HOOKRELAY_BACKUP_AZURE_ACCOUNT` (the dump upload) and `HOOKRELAY_JOB_DEADLINE` in its environment, and records its success in
+`/var/lib/hookrelay/jobs/<job>.last-success`. Its settings come from the environment file of this
+boot's deployment: `deploy.sh` passes its file (`HOOKRELAY_ENV_FILE`, default `deploy/.env.prod`)
+to `host-state.py mark-unlocked`, which records it in `/run/hookrelay/state`; a job reads that file
+(it must be root-owned and not writable by group or others), and `lock` or a reboot forgets it. `rabbitmq-export-definitions.sh` and `pg-dump.sh`
+delete their files after `--keep-days`, default 7. Installation: [deploy/README.md](../../deploy/README.md#provisioning-order), step 9.
+
+**Locked host.** The secrets live in tmpfs (ADR-025), so after every boot the host is locked until
+the operator unlocks it ([host-unlock.md](../runbooks/host-unlock.md)). While it is locked the
+precondition of `hookrelay-job@.service` (`host-state.py require-unlocked <job>`) refuses every job:
+the unit fails, the journal names the reason, and `hookrelay_host_task_refusals_total` counts it.
+`Persistent=true` triggers a run that was missed while the VM was off at the next boot, but it
+records the trigger, not the result: the catch-up is refused (the host is locked at boot) and is then
+lost to systemd (verified with systemd 255). The unlock therefore runs, after a successful
+`deploy.sh`, every job that is **overdue**: its last success (a differential backup also counts a
+later full backup) is older than its most recent scheduled time. It starts each through its unit,
+one after another and waiting for each (`host-state.py run-overdue`: `systemctl start
+hookrelay-job@<job>.service`), so the jobs are journaled and a dropped SSH session does not stop the
+one in progress. The unit runs `host-state.py run --if-overdue <job>`, which decides under the job
+lock: a start that waited for another run of the same job (its timer's) and finds it succeeded
+does nothing, and a timer's start at the scheduled time is always overdue. Each overdue job runs
+once; a second unlock the same day runs nothing.
+
+**Job lock and deadlines.** The jobs share one lock, so on a Sunday the verification can wait for the
+full backup, the dump and the export. A job's own budget (6 hours for a full backup or verify, 3 for
+a differential backup or the dump, 15 minutes for the export) counts from the moment it holds the
+lock and ends at its deadline (`HOOKRELAY_JOB_DEADLINE`). The job scripts run their command inside
+the container under `timeout -k 60` to that deadline (`scripts/backup/deadline.sh`), because killing
+the `docker compose exec` client on the host leaves the process in the container running (a
+pgBackRest backup would keep its stanza lock); 90 seconds after the deadline `host-state.py` stops
+the job's whole process group (TERM, KILL 30 seconds later). The wait for the lock is bounded by
+those limits of all the other jobs plus 15 minutes; a job whose wait runs out fails without starting
+(no success record: it runs at its next timer or unlock). The unit's `TimeoutStartSec=19h` covers
+the longest wait plus run (18 h 40 min), so systemd never stops a job inside its own budget.
+
+**Auto-shutdown and the RPO (PROPOSED default, maintainer decision pending).** Keep the daily 19:00
+UTC auto-shutdown of the beta VM ([deploy/azure/README.md](../../deploy/azure/README.md#7-auto-shutdown-and-budget)
+step 7), and let each day's first unlock run that day's backups. With it:
+
+- WAL archiving is continuous while the host runs (`archive_timeout=60s`), so a point-in-time or
+  latest restore from pgBackRest loses at most the archive delay, as before: RPO <= 15 minutes for
+  what the host accepted. Nothing is accepted while the host is off or locked, so nothing is at risk
+  then; the last minute before a shutdown is archived after the next start.
+- The base backup (differential, Sunday's full), the logical dump and the RabbitMQ export run at the
+  first unlock of each day instead of 01:30–02:45 UTC, while traffic flows (pgBackRest backs up
+  online); verification at the first unlock on or after Sunday 03:30. A day on which the host is not
+  started has no backups, and no data to back up either.
+- A restore from the logical dump alone (the independent second copy) loses everything since the
+  last unlock that ran it: up to one day of the host's running time.
+- Every evening is an outage until the next unlock, and `HookRelayHostLocked` would page every
+  morning start that is not unlocked within 15 minutes.
+
+The alternative is `az vm auto-shutdown ... --off`: the timers run at their scheduled times (outside
+traffic hours), only unplanned reboots lock the host, and the jobs they miss run at that unlock.
+`pgbackrest` uploads require `postgres` to reach Azure Blob Storage over the isolated `backup`
+network (`hr-backup`, TCP 443; optionally pinned via `HOOKRELAY_BACKUP_EGRESS_V4` in
+`/etc/hookrelay/egress.conf`). A failing job must page the operator once alerting runs on the host
+([observability.md, Host lock state](../observability.md#host-lock-state): nothing pages today); a
 failed nightly drill is a release blocker for the beta host until explained, because it means
 restores cannot be trusted.
 
@@ -148,18 +204,30 @@ restores cannot be trusted.
 
 1. Storage and credentials: [deploy/azure/README.md](../../deploy/azure/README.md) step 10 (container,
    stored access policy, service SAS). Put `pgbackrest-repo1-azure-key` and a new
-   `pgbackrest-repo1-cipher-pass` (`openssl rand -base64 48`) into the secret store and render
-   (`deploy/bin/render-secrets.sh`; both files are required since compose mounts them).
+   `pgbackrest-repo1-cipher-pass` (`openssl rand -base64 48`) into the secret store (both files are
+   required since compose mounts them).
 2. `deploy/.env.prod`: `HOOKRELAY_POSTGRES_IMAGE` (release asset `postgres-image-digest.txt`),
-   `HOOKRELAY_BACKUP_AZURE_ACCOUNT`. Deploy (`deploy/bin/deploy.sh`).
+   `HOOKRELAY_BACKUP_AZURE_ACCOUNT` and `HOOKRELAY_DUMP_RECIPIENT`. Then unlock, which renders and
+   deploys ([secrets.md, Rendering](../secrets.md#the-secret-store-sops-with-age-private-beta)):
+   - a new host, before the stanza and the job units exist: `unlock.sh --defer-overdue` (starts no
+     job; a plain unlock would start every job, none having a success record, and end with exit 3);
+   - a locked host (after a boot, the stack stopped): the plain `unlock.sh`, which starts every
+     container with the new files. `--recreate-postgres` starts only PostgreSQL (`--no-deps`) and then
+     needs RabbitMQ and the backend, so it fails on a stopped stack;
+   - a running, unlocked host whose backup secrets changed: `unlock.sh --recreate-postgres`.
 3. Once, after the first start of a new data directory: `scripts/backup/pgbackrest.sh stanza-create`,
-   then `check`, then the first `backup full`. WAL archiving fails (and is retried) until the stanza
-   exists; do not run customer traffic before `check` succeeds. A certificate error (`[20] unable to
-   get local issuer certificate`) is [the CA bundle](#tls-to-azure-blob-storage-the-ca-bundle-v011).
-4. Install the schedules. Keep `RETENTION_ENABLED=false` until the first full backup and the first
-   host drill have succeeded.
-5. Store the age **private** key off the host (escrow, separate from the signing master key and from
-   the pgBackRest passphrase: a backup and the means to open it must not sit in one place).
+   then `check`. WAL archiving fails (and is retried) until the stanza exists; do not run customer
+   traffic before `check` succeeds. A certificate error (`[20] unable to get local issuer
+   certificate`) is [the CA bundle](#tls-to-azure-blob-storage-the-ca-bundle-v011).
+4. Install the schedules (`deploy/systemd`, [deploy/README.md](../../deploy/README.md#provisioning-order)
+   step 9), then run the jobs the first unlock deferred, through their units, so that each success is
+   recorded: `deploy/bin/host-state.py run-overdue` (the first full backup, the dump, the export and
+   the verification; exit 0 when all succeeded). Later unlocks run the overdue jobs themselves. Keep
+   `RETENTION_ENABLED=false` until the first full backup and the first host drill have succeeded.
+5. Store the age **private** key of the dumps off the host (escrow, separate from the signing master
+   key, from the pgBackRest passphrase and from the host's unlock identity: a backup and the means to
+   open it must not sit in one place). For a restore on the host it goes into tmpfs only
+   (`/run/hookrelay/restore`, [keycloak-outage.md](../runbooks/keycloak-outage.md#actions)).
 
 ### After a period of failed archiving (for example v0.1.0 on Azure)
 
@@ -197,7 +265,7 @@ files in `pg_wal` by hand.
 |---|---|---|---|---|
 | Local development | nothing required (`pg-dump.sh --plaintext-local-only` works against `docker-compose.yml`) | none | none | none |
 | Internal test (CI) | JUnit dump/restore on every PR (`BackupRestoreDrillIntegrationTest`) plus the nightly `drill-ci.sh` with a posix repository | n/a | CI limit 600 s, measured in `drill-report.json` | every PR; nightly |
-| Private beta (one Azure VM) | pgBackRest to Azure Blob (weekly full, daily differential, continuous WAL, weekly `verify`) plus the nightly encrypted dump | <= 15 min (the archive delay bound, `archive_timeout` 60 s, plus the upload time of a segment) | <= 2 h | monthly on the host (first: R9.2) |
+| Private beta (one Azure VM) | pgBackRest to Azure Blob (weekly full, daily differential, continuous WAL, weekly `verify`) plus the nightly encrypted dump; with the PROPOSED daily auto-shutdown the base backups and dumps run at each day's first unlock ([Schedules](#schedules-private-beta-host)) | <= 15 min (the archive delay bound, `archive_timeout` 60 s, plus the upload time of a segment), for what the host accepted while it ran | <= 2 h, plus the unlock | monthly on the host (first: R9.2) |
 | Paid production | managed PostgreSQL automated backups with PITR, plus logical dumps to a second account or provider | <= 5 min | <= 1 h | quarterly, from a provider snapshot, `restore-drill.sh --app-check` |
 | Business-critical | cross-region streaming replica, object-lock (immutable) backups | <= 1 min | <= 15 min | semi-annual full DR exercise |
 
@@ -221,6 +289,36 @@ on a small data set; the host drill measures the real number including the downl
   `event-retention` below 28 days requires lowering them too. Residual: an event purged from the
   database at day 30 can still sit in a backup for up to 35 more days; the public statement of the
   retention promise must say that backups expire within 35 days after the data is purged.
+- **While the backup jobs run.** The 35 days hold while the weekly full backup runs. pgBackRest
+  expires only after a successful backup (`expire-auto`), and with time-based retention it removes
+  a full backup only once a newer one is at least 21 days old (pgBackRest configuration reference,
+  `repo-retention-full-type`). A full backup therefore lives for the days until the next full plus
+  21, plus 7 days of soft delete: 35 with weekly fulls, and one more for every day a locked or
+  switched-off host postpones the next full (the unlock runs it as overdue). A switched-off VM had
+  the same gap before the tmpfs secrets. While locked or off the host accepts nothing and the
+  retention job does not run either, so the database too keeps rows past `event-retention` until the
+  unlock, and the residual above grows by that time. The logical dumps in the container are
+  unaffected (the lifecycle rule runs without the host); the host's own dumps wait for the next
+  dump job.
+- **After a host was locked or off for more than about 3 weeks** (with the PROPOSED daily
+  shutdown, a host not started for that long), restore the bound manually once it is unlocked and
+  the overdue full backup has succeeded (`host-state.py status`): list the backups, then expire each
+  backup set whose full backup is older than 28 days by its label, as root on the host:
+
+  ```shell
+  compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml "$@"; }
+  /opt/hookrelay/scripts/backup/pgbackrest.sh info
+  # DANGEROUS: deletes backups; the label is an example (the oldest full of `info`)
+  compose exec -T postgres pgbackrest --stanza=hookrelay expire --set=20261101-013000F
+  ```
+
+  pgBackRest removes that set with its differentials and the WAL no remaining backup needs, and
+  always keeps at least one full backup; a point-in-time restore to before the oldest remaining full
+  is no longer possible. Record it in the deployment log. There is no expiry while the host stays
+  locked: pgBackRest would keep the newest full backup anyway, its configuration (the cipher
+  passphrase, the read-write SAS) exists only on an unlocked host, and an Azure lifecycle rule on
+  pgBackRest's prefixes would delete files by age behind its manifests (`backup.info`,
+  `archive.info`), the newest full backup and the WAL a restore needs included, so none is set.
 - **Encryption:** repository AES-256-CBC (pgBackRest) with the passphrase `pgbackrest-repo1-cipher-pass`;
   dumps age-encrypted to a recipient public key; Azure encrypts at rest and the SAS is HTTPS-only.
   Neither the passphrase nor the age key is in the repository or the image. Drill reports hold counts
@@ -229,7 +327,8 @@ on a small data set; the host drill measures the real number including the downl
   needs delete to expire its backups), bound to a stored access policy that expires within 90 days.
   Restore drills must not use it: give `--secrets-dir` a drill-only directory with a second token from
   a stored access policy that allows read and list only and expires within a day (Azure guide step 10,
-  "Restore drills use their own, read-only credential").
+  "Restore drills use their own, read-only credential"). On the host that directory lives in tmpfs
+  like every rendered secret (`/run/hookrelay/drill-secrets`, ADR-025) and is deleted after the drill.
   Rotation and compromise: [secrets.md](../secrets.md), compromise case 8. A new cipher passphrase
   starts a new repository (a full backup into a new `repo1-path`); keep the old repository until the
   new one is verified and the old backups have aged out.

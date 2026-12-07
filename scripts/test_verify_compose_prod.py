@@ -7,10 +7,13 @@ exercised against real containers by `verify-compose-prod.py --live` in CI.
 import ast
 import copy
 import importlib.util
+import os
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     'verify_compose_prod', Path(__file__).with_name('verify-compose-prod.py'))
@@ -164,7 +167,7 @@ COMPLIANT_CONFIG = {
                    'driver_opts': {'com.docker.network.bridge.name': 'hr-backup'},
                    'ipam': {'config': [{'subnet': '172.31.0.0/24'}]}},
     },
-    'secrets': {name: {'file': f'/etc/hookrelay/secrets/{name}'} for name in (
+    'secrets': {name: {'file': f'/run/hookrelay/secrets/{name}'} for name in (
         'hookrelay.signing.encryption-key', 'hookrelay.signing.decryption-keys',
         'spring.datasource.password', 'spring.rabbitmq.password', 'postgres-superuser-password',
         'rabbitmq-application-password.conf', 'keycloak.conf', 'keycloak-db-password',
@@ -614,6 +617,29 @@ class ComposePolicyTest(unittest.TestCase):
                 # Then
                 self.assertIn(verify.Violation('secret-files', f'backend does not mount /run/secrets/{name}'),
                               violations)
+
+    def test_givenRabbitmqWithoutItsPasswordFile_whenChecked_thenViolation(self):
+        # Step R8.4b: RabbitMQ has no check of its own; started without this file on a new volume it
+        # creates its application user with the default password guest (verified with 4.4.1). The
+        # file secret is its only guard: Docker refuses to start it while the file is missing.
+        mutations = {
+            'no password file': lambda config: config['services']['rabbitmq'].pop('secrets'),
+            'password file at another path': lambda config: config['services']['rabbitmq']['secrets'][0].update(
+                target='/etc/rabbitmq/conf.d/99-other.conf'),
+            'password file in the backend as well': lambda config: config['services']['backend']['secrets'].append(
+                {'source': 'rabbitmq-application-password.conf', 'target': '/run/secrets/rabbitmq.conf'}),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = copy.deepcopy(COMPLIANT_CONFIG)
+                mutate(config)
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('secret-files', rules(violations))
 
     # ==================== BACKEND AND CONTAINER HARDENING (criterion 4) ====================
 
@@ -1669,6 +1695,153 @@ class KeycloakPolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertIn('render-secrets', rules(violations))
+
+    # ==================== SECRET STORAGE (step R8.4b, ADR-025) ====================
+
+    def test_givenRepositoryDeployFiles_whenChecked_thenNoSecretStorageViolation(self):
+        # Given the committed deploy/ files
+        env_example = verify.ENV_EXAMPLE.read_text(encoding='utf-8')
+        files = verify.deploy_text_files()
+
+        # When
+        violations = verify.check_secret_storage(env_example, files)
+
+        # Then
+        self.assertEqual([], [violation.detail for violation in violations])
+        self.assertIn('bin/render-secrets.sh', files)
+        self.assertIn('bin/check-secret-storage.py', files)
+
+    def test_givenDiskSecretLocations_whenChecked_thenViolation(self):
+        env_example = 'HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets\n'
+        files = {'bin/render-secrets.sh': 'age_key=\n', 'README.md': 'Unlock with bin/unlock.sh.\n'}
+        mutations = {
+            'secrets directory on the OS disk': (env_example.replace('/run/hookrelay', '/etc/hookrelay'), files),
+            'secrets directory on the data disk': (env_example.replace('/run/hookrelay', '/srv/hookrelay-data'), files),
+            'no secrets directory': ('', files),
+            # maintainer comment 8: the prefix must hold after normalisation, and .. is refused
+            'parent step out of /run': (env_example.replace('/run/hookrelay', '/run/../etc/hookrelay'), files),
+            'parent step inside /run': (env_example.replace('/run/hookrelay', '/run/hookrelay/../hookrelay'), files),
+            'relative directory': (env_example.replace('/run/hookrelay', 'run/hookrelay'), files),
+            '/run itself': ('HOOKRELAY_SECRETS_DIR=/run/\n', files),
+            'secrets directory set twice': (env_example * 2, files),
+            'default identity in render-secrets.sh': (env_example, dict(files, **{
+                'bin/render-secrets.sh': 'age_key=/etc/hookrelay/age.key\n'})),
+            'default identity elsewhere on disk': (env_example, dict(files, **{
+                'bin/render-secrets.sh': 'age_key=/root/age.key\n'})),
+            'README renders to the old directory': (env_example, dict(files, **{
+                'README.md': '--target /etc/hookrelay/secrets\n'})),
+            'README generates the identity on disk': (env_example, dict(files, **{
+                'azure/README.md': 'age-keygen -o /etc/hookrelay/age.key\n'})),
+        }
+        for label, (example, deploy_files) in mutations.items():
+            with self.subTest(label):
+                # Given
+                # When
+                violations = verify.check_secret_storage(example, deploy_files)
+
+                # Then
+                self.assertIn('secret-storage', rules(violations))
+
+    def test_givenRefuserNamesTheOldLocations_whenChecked_thenNoViolation(self):
+        # Given check-secret-storage.py, which lists the old locations in order to refuse them
+        files = {'bin/render-secrets.sh': 'age_key=\n',
+                 'bin/check-secret-storage.py': "IDENTITY_PATHS = (Path('/etc/hookrelay/age.key'),)\n"}
+
+        # When
+        violations = verify.check_secret_storage('HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets\n', files)
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenRepositoryDeployAndUnlockScripts_whenWiringChecked_thenNoViolation(self):
+        # Given the committed scripts
+        files = verify.deploy_text_files()
+
+        # When
+        violations = verify.check_storage_wiring(files['bin/deploy.sh'], files['bin/unlock.sh'])
+
+        # Then
+        self.assertEqual([], [violation.detail for violation in violations])
+
+    def test_givenStorageCheckRemovedOrMovedOrIgnored_whenWiringChecked_thenViolation(self):
+        deploy_sh = (verify.DEPLOY / 'bin' / 'deploy.sh').read_text(encoding='utf-8')
+        unlock_sh = (verify.DEPLOY / 'bin' / 'unlock.sh').read_text(encoding='utf-8')
+        deploy_call = '\tpython3 "$deploy_dir/bin/check-secret-storage.py" --path "$directory" >/dev/null ||\n'
+        deploy_refusal = ('\t\tfail "refusing to deploy: the secrets must live in memory only (above; '
+                          'docs/secrets.md, ADR-025)"\n')
+        target_call = 'python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" --unlock ||\n'
+        identity_call = 'python3 "$deploy_dir/bin/check-secret-storage.py" --path "$identity_dir" >/dev/null ||\n'
+        loop = '\tfor name in "${secret_files[@]}"; do\n'
+        read = 'head -c $((identity_limit + 1)) >"$identity"\n'
+        self.assertIn(deploy_call + deploy_refusal, deploy_sh)
+        for text, needle in ((deploy_sh, loop), (unlock_sh, target_call), (unlock_sh, identity_call), (unlock_sh, read)):
+            self.assertEqual(1, text.count(needle), needle)
+        mutations = {
+            'deploy.sh: check removed': (deploy_sh.replace(deploy_call + deploy_refusal, ''), unlock_sh),
+            'deploy.sh: check commented out': (deploy_sh.replace(deploy_call, '\t# ' + deploy_call.lstrip('\t')), unlock_sh),
+            'deploy.sh: refusal ignored': (deploy_sh.replace(deploy_call + deploy_refusal, deploy_call + '\t\ttrue\n'), unlock_sh),
+            'deploy.sh: check after the secret-file loop': (
+                deploy_sh.replace(deploy_call + deploy_refusal, '').replace(loop, loop + deploy_call + deploy_refusal), unlock_sh),
+            'deploy.sh: check_secrets no longer called': (deploy_sh.replace('\ncheck_secrets\n', '\n'), unlock_sh),
+            'unlock.sh: target check removed': (deploy_sh, unlock_sh.replace(target_call, 'true ||\n')),
+            'unlock.sh: identity directory check removed': (deploy_sh, unlock_sh.replace(identity_call, 'true ||\n')),
+            'unlock.sh: identity read before the checks': (
+                deploy_sh, unlock_sh.replace(read, '').replace(target_call, read + target_call)),
+        }
+        for label, (mutated_deploy, mutated_unlock) in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertTrue(mutated_deploy != deploy_sh or mutated_unlock != unlock_sh, 'mutation did not apply')
+
+                # When
+                violations = verify.check_storage_wiring(mutated_deploy, mutated_unlock)
+
+                # Then
+                self.assertIn('secret-storage', rules(violations))
+
+    def test_givenIgnoredLocalFilesUnderDeploy_whenListed_thenOnlyFilesGitWouldCommitAreRead(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            # Given a checkout with a real deploy/.env.prod and alert secrets (git-ignored), a tracked
+            # README and a new, not yet added file
+            root = Path(temporary).resolve()
+            deploy = root / 'deploy'
+            (deploy / 'observability' / 'alert-secrets').mkdir(parents=True)
+            (root / '.gitignore').write_text('deploy/.env.prod\n')
+            (deploy / 'observability' / 'alert-secrets' / '.gitignore').write_text('*\n!.gitignore\n')
+            (deploy / '.env.prod').write_text('HOOKRELAY_SECRETS_DIR=/etc/hookrelay/secrets\n')
+            (deploy / 'observability' / 'alert-secrets' / 'smtp-password').write_text('/etc/hookrelay/age.key\n')
+            (deploy / 'README.md').write_text('Unlock with bin/unlock.sh.\n')
+            (deploy / 'NEW.md').write_text('a new file\n')
+            git = ['git', '-C', str(root), '-c', 'core.hooksPath=/dev/null']
+            subprocess.run(git + ['init', '-q'], check=True)
+            subprocess.run(git + ['add', '.gitignore', 'deploy/README.md',
+                                  'deploy/observability/alert-secrets/.gitignore'], check=True)
+
+            # When
+            with mock.patch.object(verify, 'ROOT', root), mock.patch.object(verify, 'DEPLOY', deploy):
+                files = verify.deploy_text_files()
+
+            # Then
+            self.assertEqual(['NEW.md', 'README.md', 'observability/alert-secrets/.gitignore'], sorted(files))
+            self.assertEqual([], verify.check_secret_storage('HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets\n',
+                                                             dict(files, **{'bin/render-secrets.sh': 'age_key=\n'})))
+
+    def test_givenNoGitCheckout_whenListed_thenEveryFileUnderDeployIsRead(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            # Given an unpacked release archive: no .git
+            root = Path(temporary).resolve()
+            (root / 'deploy' / 'bin').mkdir(parents=True)
+            (root / 'deploy' / 'README.md').write_text('readme\n')
+            (root / 'deploy' / 'bin' / 'unlock.sh').write_text('#!/bin/sh\n')
+            environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent))
+
+            # When
+            with mock.patch.object(verify, 'ROOT', root), mock.patch.object(verify, 'DEPLOY', root / 'deploy'), \
+                    mock.patch.dict(os.environ, environment, clear=True):
+                files = verify.deploy_text_files()
+
+            # Then
+            self.assertEqual(['README.md', 'bin/unlock.sh'], sorted(files))
 
     # ==================== LIVE HELPERS ====================
 

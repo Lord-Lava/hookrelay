@@ -30,9 +30,16 @@ route:
       repeat_interval: 24h
 
 inhibit_rules:
+  # The beta host is locked after a boot (step R8.4b, ADR-025): the backend, the database and every
+  # backup are down because of it, so it is the one page. HookRelayTargetDown excludes a locked host
+  # in its expression (an inhibition cannot cover the 15 minutes before this source fires); this rule
+  # silences whatever else fires once it does. One direction only: if HookRelayTargetDown also
+  # inhibited it, both would be silenced while both fire.
+  - source_matchers: [alertname="HookRelayHostLocked"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!="HookRelayHostLocked"]
   # The backend is not scraped: every other HookRelay alert is noise until it is back.
   - source_matchers: [alertname="HookRelayTargetDown"]
-    target_matchers: [alertname=~"HookRelay.+", alertname!="HookRelayTargetDown"]
+    target_matchers: [alertname=~"HookRelay.+", alertname!~"HookRelayTargetDown|HookRelayHostLocked"]
   # No broker connection explains the publish and fan-out symptoms.
   - source_matchers: [alertname="HookRelayBrokerDisconnected"]
     target_matchers:

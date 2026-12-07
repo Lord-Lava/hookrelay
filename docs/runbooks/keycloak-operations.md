@@ -172,7 +172,8 @@ secret fail from the moment Keycloak has the new one until the client is redeplo
    `keycloak-dashboard-client-secret` and/or `hookrelay.console.keycloak-admin.client-secret` with
    `openssl rand -base64 48 | tr '+/' '-_' | tr -d '='` (64 base64url characters; render-secrets
    requires 43 or more). Copy the store to the host.
-2. Render: `deploy/bin/render-secrets.sh --provider sops --source /etc/hookrelay/hookrelay.prod.enc.yaml --target /etc/hookrelay/secrets`.
+2. Render, from the workstation that holds the host identity (step R8.4b, [docs/secrets.md](../secrets.md#the-secret-store-sops-with-age-private-beta)):
+   `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey`.
 3. Create a temporary administrator, run `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin`,
    and immediately redeploy the clients that use the secret: the dashboard BFF for
    `keycloak-dashboard-client-secret` and the backend (`deploy/bin/deploy.sh --recreate-backend`) for

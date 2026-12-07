@@ -8,8 +8,15 @@
 groups:
   - name: hookrelay
     rules:
+      # Not while the beta host is locked (step R8.4b): the backend is down because of the lock, which
+      # HookRelayHostLocked pages once, 15 minutes after the boot. Inhibition cannot cover those 15
+      # minutes (Alertmanager does not recall a sent page), so the expression excludes them. Without
+      # the host-state series (no node exporter, the local profile) the alert behaves as before.
       - alert: HookRelayTargetDown
-        expr: up{job="hookrelay-backend"} == 0
+        expr: |-
+          up{job="hookrelay-backend"} == 0
+          unless on ()
+          (hookrelay_host_unlocked == 0)
         for: 2m
         labels:
           severity: critical
@@ -312,3 +319,52 @@ groups:
           summary: "More than half of the console requests fail authentication"
           description: "For 15 minutes more than half of the console requests of each 5-minute window, with at least 50 requests in it, were answered 401. The BFF sends expired or foreign tokens, the backend cannot fetch Keycloak's keys, or someone is replaying or forging tokens."
           runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/auth-failure-spike.md#diagnosis
+      # Host lock state (remediation step R8.4b, ADR-025): the beta host's secrets live in tmpfs, so
+      # after every boot it stays locked (API, database and scheduled backups down) until the operator
+      # runs deploy/bin/unlock.sh. The series come from deploy/bin/host-state.py's textfile
+      # (/run/hookrelay/state/hookrelay-host.prom) through a node-exporter textfile collector, which the
+      # beta does not run yet: docs/observability.md "Host lock state" says what pages today. The
+      # 15 minutes are PROPOSED (an unlock takes one or two; longer means nobody is unlocking).
+      - alert: HookRelayHostLocked
+        expr: |-
+          hookrelay_host_unlocked == 0
+          and on (job, instance)
+          (time() - hookrelay_host_boot_time_seconds > 900)
+        labels:
+          severity: critical
+        annotations:
+          summary: "The beta host has been locked for more than 15 minutes since it booted"
+          description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis
+      # The storage rules of deploy/bin/check-secret-storage.py, re-checked every 15 minutes by
+      # hookrelay-storage-check.timer (PR #51 review, maintainer comment 15): swap turned on after the
+      # unlock, or an identity copied to disk, would otherwise go unnoticed until the next deployment.
+      # A check older than an hour means the timer stopped. Warning: nothing is lost yet, but tmpfs
+      # pages may reach a disk.
+      - alert: HookRelayHostSecretStorageUnsafe
+        expr: |-
+          hookrelay_host_secret_storage_ok == 0
+          or
+          (time() - hookrelay_host_secret_storage_checked_timestamp_seconds > 3600)
+        labels:
+          severity: warning
+        annotations:
+          summary: "The beta host's secret storage check refused, or has not run for an hour"
+          description: "deploy/bin/check-secret-storage.py, run every 15 minutes by hookrelay-storage-check.timer, refused the storage of the rendered secrets (unencrypted swap active, the secrets directory not on tmpfs, or an age identity on disk), or its last run is more than an hour old. The tmpfs secrets may reach a disk: the journal of hookrelay-storage-check.service names the reason."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis
+      # The host state above comes only from a textfile: if hookrelay-host-state.service failed or is
+      # not enabled, there is no series and HookRelayHostLocked can never fire. A node exporter that
+      # is scraped (the host runs) but exports no hookrelay_host_unlocked is that case; a stopped VM
+      # has its node target down and does not fire this.
+      - alert: HookRelayHostStateMissing
+        expr: |-
+          absent(hookrelay_host_unlocked)
+          and on ()
+          (up{job="node"} == 1)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The beta host publishes no lock state"
+          description: "The beta host's node exporter has been scraped for 15 minutes without hookrelay_host_unlocked: hookrelay-host-state.service failed or is not enabled (or the textfile collector does not read /run/hookrelay/state), so HookRelayHostLocked cannot fire. Treat the host as locked until host-state.py status says otherwise."
+          runbook_url: https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis

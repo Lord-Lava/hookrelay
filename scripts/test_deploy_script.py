@@ -6,6 +6,7 @@ listing, `systemctl` reports the unit active, and `docker` plays `docker compose
 running Keycloak from files next to it (compose() scrubs the environment, so the fake cannot read
 variables). No test needs root, Docker or a kernel firewall.
 """
+import fcntl
 import hashlib
 import os
 import secrets
@@ -41,6 +42,15 @@ case " $* " in
   cat "$state/mounted-keycloak.conf" ;;
 *) echo "fake docker: unexpected $*" >&2; exit 99 ;;
 esac
+"""
+# flock(1) of util-linux, `flock -n FD`, emulated with Python (macOS has no flock command).
+FAKE_FLOCK = """#!/usr/bin/env python3
+import fcntl, sys
+assert sys.argv[1] == '-n', sys.argv
+try:
+    fcntl.flock(int(sys.argv[2]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
 """
 LISTING = 'table inet hookrelay_egress {{\n{comment}\tchain forward {{\n\t}}\n}}\n'
 
@@ -232,6 +242,144 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn('could not be read', result.stderr)
 
+
+    # ==================== DUMP RECIPIENT (PR #51 review, maintainer comment 9) ====================
+
+    def check_dump_recipient(self, recipient, timer_installed):
+        units = self.work / 'systemd-system'
+        units.mkdir(exist_ok=True)
+        timer = units / 'hookrelay-logical-dump.timer'
+        if timer_installed:
+            timer.write_text('[Timer]\n')
+        else:
+            timer.unlink(missing_ok=True)
+        self.settings(HOOKRELAY_DUMP_RECIPIENT=recipient)
+        return self.run_function('check_dump_recipient', f'systemd_unit_dir={units}')
+
+    def test_givenNoRecipientAndTheDumpTimerInstalled_whenChecked_thenDeployRefused(self):
+        # Given / When: every night's dump would fail, and every unlock end with exit status 3
+        result = self.check_dump_recipient('', timer_installed=True)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('HOOKRELAY_DUMP_RECIPIENT is not set', result.stderr)
+
+    def test_givenNoRecipientBeforeTheTimersAreInstalled_whenChecked_thenAccepted(self):
+        # Given the first deployment of a new host (deploy/README.md, steps 5 and 9) / When
+        result = self.check_dump_recipient('', timer_installed=False)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenRecipient_whenChecked_thenOnlyAnAgeRecipientIsAccepted(self):
+        for recipient, accepted in (('age1' + 'q' * 58, True), ('age1yubikey1' + 'q' * 60, True),
+                                    ('AGE-SECRET-KEY-1' + 'Q' * 58, False), ('ssh-ed25519 AAAA', False),
+                                    ('age1' + 'q' * 10, False)):
+            with self.subTest(recipient=recipient[:20]):
+                # Given / When
+                result = self.check_dump_recipient(recipient, timer_installed=True)
+
+                # Then
+                self.assertEqual(0 if accepted else 1, result.returncode, result.stderr)
+                if not accepted:
+                    self.assertIn('is not an age recipient', result.stderr)
+                    self.assertNotIn(recipient, result.stderr)
+
+    # ==================== UNLOCK RECORD (PR #51 review, comment 1) ====================
+
+    def test_givenSelectedEnvironmentFile_whenTheUnlockIsRecorded_thenHostStateGetsThatFile(self):
+        # Given a fake python3 that records its arguments
+        log = self.work / 'python3.log'
+        (self.bin / 'python3').write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{log}"\n')
+        (self.bin / 'python3').chmod(0o755)
+
+        # When
+        result = self.run_function('record_unlocked')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([str(DEPLOY_SCRIPT.parent / 'host-state.py'), '--env-file', str(self.env_file),
+                          'mark-unlocked'], log.read_text().splitlines())
+
+    # ==================== DEPLOYMENT LOCK (PR #51 review, comment 3) ====================
+
+    def take_deploy_lock(self, inherit=None):
+        """Runs take_deploy_lock, then reports whether another process could take the lock meanwhile;
+        with inherit, an open file description of the lock that the caller already locked is fd 9."""
+        (self.bin / 'flock').write_text(FAKE_FLOCK)
+        (self.bin / 'flock').chmod(0o755)
+        probe = ("python3 -c 'import fcntl, sys; f = open(sys.argv[1], \"a\"); "
+                 "fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)' \"$deploy_lock\" 2>/dev/null "
+                 "&& echo free || echo held")
+        script = ('set -euo pipefail; deploy=$1; lock=$2; set --; source "$deploy"; deploy_lock=$lock; '
+                  'take_deploy_lock; echo taken; ' + probe)
+        environment = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}')
+        options = {}
+        if inherit is not None:
+            options = {'pass_fds': (9,)}
+        return subprocess.run(['bash', '-c', script, 'test', str(DEPLOY_SCRIPT), str(self.lock_path)],
+                              capture_output=True, text=True, timeout=60, env=environment, check=False, **options)
+
+    def test_givenFreeLock_whenTaken_thenHeldUntilTheDeploymentEnds(self):
+        # Given
+        self.lock_path = self.work / 'hookrelay-deploy.lock'
+
+        # When
+        result = self.take_deploy_lock()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['taken', 'held'], result.stdout.split())
+
+    def test_givenLockHeldByAnotherDeployment_whenTaken_thenRefused(self):
+        # Given
+        self.lock_path = self.work / 'hookrelay-deploy.lock'
+        lock = open(self.lock_path, 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+        # When
+        result = self.take_deploy_lock()
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('another deployment is running', result.stderr)
+
+    def test_givenUnlockHandsItsLockOnFd9_whenTaken_thenAcceptedAndStillHeld(self):
+        # Given unlock.sh's lock, taken before its render and inherited on file descriptor 9
+        self.lock_path = self.work / 'hookrelay-deploy.lock'
+        lock = open(self.lock_path, 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if lock.fileno() != 9:
+            os.dup2(lock.fileno(), 9)
+            self.addCleanup(os.close, 9)
+
+        # When
+        result = self.take_deploy_lock(inherit=True)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['taken', 'held'], result.stdout.split())
+
+    def test_givenFd9OnAnotherFile_whenTaken_thenTheLockFileIsStillRequired(self):
+        # Given a file descriptor 9 that is not the deployment lock, and the lock held elsewhere
+        self.lock_path = self.work / 'hookrelay-deploy.lock'
+        other = open(self.work / 'other.lock', 'a')
+        self.addCleanup(other.close)
+        fcntl.flock(other, fcntl.LOCK_EX)
+        os.dup2(other.fileno(), 9)
+        self.addCleanup(os.close, 9)
+        lock = open(self.lock_path, 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+        # When
+        result = self.take_deploy_lock(inherit=True)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('another deployment is running', result.stderr)
 
 if __name__ == '__main__':
     unittest.main()

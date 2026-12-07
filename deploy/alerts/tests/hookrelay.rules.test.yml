@@ -429,6 +429,64 @@ tests:
       - eval_time: 25m
         alertname: HookRelayConsoleAuthFailureSpike
         exp_alerts: []
+  - name: givenHostLockedSinceBoot_whenFifteenMinutesPass_thenHookRelayHostLockedFires
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: HookRelayHostLocked
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "critical"
+            exp_annotations:
+              summary: "The beta host has been locked for more than 15 minutes since it booted"
+              description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
+  - name: givenHostUnlockedFiveMinutesAfterBoot_whenEvaluated_thenHookRelayHostLockedDoesNotFire
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '0x20 1x100'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+  - name: givenUnlockedHostRebootsAndStaysLocked_whenEvaluated_thenHookRelayHostLockedFiresFifteenMinutesAfterTheNewBoot
+    interval: 15s
+    input_series:
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '1x40 0x120'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x40 600x120'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: HookRelayHostLocked
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "critical"
+            exp_annotations:
+              summary: "The beta host has been locked for more than 15 minutes since it booted"
+              description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
   - name: givenHealthySeries_whenEvaluated_thenNoAlertFires
     interval: 15s
     input_series:
@@ -514,7 +572,23 @@ tests:
         values: '0+20x120'
       - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="unauthenticated"}'
         values: '0+1x120'
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '1x120'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+      - series: 'up{instance="hr-beta:9100", job="node"}'
+        values: '1x120'
+      - series: 'hookrelay_host_secret_storage_ok{instance="hr-beta:9100", job="node"}'
+        values: '1x120'
+      - series: 'hookrelay_host_secret_storage_checked_timestamp_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0+15x120'
     alert_rule_test:
+      - eval_time: 25m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayHostStateMissing
+        exp_alerts: []
       - eval_time: 25m
         alertname: HookRelayTargetDown
         exp_alerts: []
@@ -608,3 +682,138 @@ tests:
       - eval_time: 25m
         alertname: HookRelayConsoleAuthFailureSpike
         exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayHostLocked
+        exp_alerts: []
+  # PR #51 review (maintainer), comment 1: a locked host must not page HookRelayTargetDown in the
+  # minutes before HookRelayHostLocked exists to inhibit it.
+  - name: givenHostLockedFiveMinutesAfterBoot_whenBackendTargetIsDown_thenHookRelayTargetDownDoesNotFire
+    interval: 15s
+    input_series:
+      - series: 'up{instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x120'
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+      - series: 'hookrelay_host_boot_time_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HookRelayTargetDown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HookRelayTargetDown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HookRelayHostLocked
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "critical"
+            exp_annotations:
+              summary: "The beta host has been locked for more than 15 minutes since it booted"
+              description: "The host booted more than 15 minutes ago and has not been unlocked: its secrets are not rendered, so the API, the database, Keycloak and every scheduled backup are down or refused until deploy/bin/unlock.sh runs. The host never unlocks itself."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
+  - name: givenUnlockedHost_whenBackendTargetIsDown_thenHookRelayTargetDownFires
+    interval: 15s
+    input_series:
+      - series: 'up{instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x20'
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HookRelayTargetDown
+        exp_alerts:
+          - exp_labels:
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              severity: "critical"
+            exp_annotations:
+              summary: "HookRelay backend scrape target is down"
+              description: "Prometheus has not scraped the backend management port (backend:9090) for 2 minutes. The instance is down or restarting, or its management listener is unreachable."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/backend-down.md#diagnosis"
+  # Comment 4: without the host-state textfile HookRelayHostLocked cannot fire.
+  - name: givenNodeExporterUpWithoutHostState_whenFifteenMinutesPass_thenHookRelayHostStateMissingFires
+    interval: 15s
+    input_series:
+      - series: 'up{instance="hr-beta:9100", job="node"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HookRelayHostStateMissing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: HookRelayHostStateMissing
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "The beta host publishes no lock state"
+              description: "The beta host's node exporter has been scraped for 15 minutes without hookrelay_host_unlocked: hookrelay-host-state.service failed or is not enabled (or the textfile collector does not read /run/hookrelay/state), so HookRelayHostLocked cannot fire. Treat the host as locked until host-state.py status says otherwise."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
+  - name: givenHostStatePresent_whenEvaluated_thenHookRelayHostStateMissingDoesNotFire
+    interval: 15s
+    input_series:
+      - series: 'up{instance="hr-beta:9100", job="node"}'
+        values: '1x120'
+      - series: 'hookrelay_host_unlocked{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HookRelayHostStateMissing
+        exp_alerts: []
+  - name: givenStoppedVmWithoutHostState_whenEvaluated_thenHookRelayHostStateMissingDoesNotFire
+    interval: 15s
+    input_series:
+      - series: 'up{instance="hr-beta:9100", job="node"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HookRelayHostStateMissing
+        exp_alerts: []
+  # Comment 15: the periodic storage re-check.
+  - name: givenStorageCheckRefuses_whenEvaluated_thenHookRelayHostSecretStorageUnsafeFires
+    interval: 1m
+    input_series:
+      - series: 'hookrelay_host_secret_storage_ok{instance="hr-beta:9100", job="node"}'
+        values: '1x14 0x15'
+      - series: 'hookrelay_host_secret_storage_checked_timestamp_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "warning"
+            exp_annotations:
+              summary: "The beta host's secret storage check refused, or has not run for an hour"
+              description: "deploy/bin/check-secret-storage.py, run every 15 minutes by hookrelay-storage-check.timer, refused the storage of the rendered secrets (unencrypted swap active, the secrets directory not on tmpfs, or an age identity on disk), or its last run is more than an hour old. The tmpfs secrets may reach a disk: the journal of hookrelay-storage-check.service names the reason."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
+  - name: givenStorageCheckStopped_whenAnHourPasses_thenHookRelayHostSecretStorageUnsafeFires
+    interval: 1m
+    input_series:
+      - series: 'hookrelay_host_secret_storage_ok{instance="hr-beta:9100", job="node"}'
+        values: '1x90'
+      - series: 'hookrelay_host_secret_storage_checked_timestamp_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "warning"
+            exp_annotations:
+              summary: "The beta host's secret storage check refused, or has not run for an hour"
+              description: "deploy/bin/check-secret-storage.py, run every 15 minutes by hookrelay-storage-check.timer, refused the storage of the rendered secrets (unencrypted swap active, the secrets directory not on tmpfs, or an age identity on disk), or its last run is more than an hour old. The tmpfs secrets may reach a disk: the journal of hookrelay-storage-check.service names the reason."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"

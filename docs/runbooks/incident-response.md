@@ -128,14 +128,17 @@ Alertmanager (Compose profile `observability`, `deploy/observability/alertmanage
 `critical` alerts to the `page` receiver (repeat every 4 hours) and `warning` and `info` alerts to
 the `ticket` receiver (repeat every 24 hours). Both are webhook receivers whose URL is read from a
 git-ignored file, `deploy/observability/alert-secrets/page-webhook-url` and
-`ticket-webhook-url`; the provider behind each URL is a maintainer decision. Three inhibition rules
-silence symptoms: `HookRelayTargetDown` silences every other HookRelay alert,
+`ticket-webhook-url`; the provider behind each URL is a maintainer decision. Four inhibition rules
+silence symptoms: `HookRelayHostLocked` (the beta host locked after a boot, step R8.4b) silences
+every other HookRelay alert, `HookRelayTargetDown` every other one except `HookRelayHostLocked`,
 `HookRelayBrokerDisconnected` silences the outbox-age, publish-failure and fan-out-paused alerts,
 and `HookRelayDbPoolTimeouts` silences the dispatch-lag, scheduler, lease-expiry and sampler
 alerts. Known gaps: the beta host does not run Prometheus or Alertmanager yet
 ([deploy/README.md](../../deploy/README.md)), so on the host nothing pages until the observability
-profile or an external scraper is deployed there; and without the two URL files notifications fail
-(logged by Alertmanager) while alerts stay visible in its UI.
+profile or an external scraper is deployed there; a locked host cannot page about itself through an
+Alertmanager on the same host whose URL files come from the locked secret store
+([observability.md, Host lock state](../observability.md#host-lock-state)); and without the two URL
+files notifications fail (logged by Alertmanager) while alerts stay visible in its UI.
 
 ### Post-incident review
 

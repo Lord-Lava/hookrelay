@@ -36,7 +36,7 @@ One set per environment, in its own resource group:
 | Public IPv4 address | `<vm-name>-ip` | Standard SKU, static, DNS name `<dns-label>.<region>.cloudapp.azure.com` |
 | Managed data disk | `<vm-name>-data` | 64 GiB Standard SSD at LUN 0: Docker's data root, so every named volume (PostgreSQL, RabbitMQ, Caddy) |
 | Virtual machine | `<vm-name>` | Ubuntu 24.04 LTS, Trusted Launch, SSH keys only, user `deploy`, custom data `cloud-init.yaml` |
-| Auto-shutdown schedule | (on the VM) | daily for staging, the receiver and idle test VMs (`--off` on an active beta VM so nightly backups run), with mail to `<alert-email>` |
+| Auto-shutdown schedule | (on the VM) | daily at 19:00 UTC, with mail to `<alert-email>`; on the beta VM too under the PROPOSED default of step 7 (every start then needs an unlock, which runs the day's overdue backups) |
 | Storage account and container | `<storage-account>`, `hookrelay-backups` | beta only: off-host backups of step R8.5 |
 
 Per subscription: one monthly budget with alerts.
@@ -57,6 +57,7 @@ Replace every placeholder in the commands before you run them. None of them belo
 | `<region>` | Azure region allowed by your subscription's policy (step 1), for example `westeurope` |
 | `<vm-name>` | name of the VM; also the prefix of its network, address and disk names |
 | `<dns-label>` | DNS label of the public address, unique in the region; the host name is `<dns-label>.<region>.cloudapp.azure.com` |
+| `<domain>` | the registered domain whose `api.`, `auth.` and `app.` names point at the public address (decision D-A14: `hook-relay.dev` for the beta) |
 | `<admin-ip>` | the public IPv4 address of your workstation as the Internet sees it (written `<admin-ip>/32` in rules) |
 | `<ssh-public-key-file>` | path of your SSH public key, for example `~/.ssh/id_ed25519.pub` (never the private key) |
 | `<image-version>` | exact version of the Ubuntu 24.04 image, found in step 6 |
@@ -214,16 +215,21 @@ az network public-ip create --resource-group <resource-group> --name <vm-name>-i
 ```
 
 Check: `az network public-ip show --resource-group <resource-group> --name <vm-name>-ip --query "{address:ipAddress, fqdn:dnsSettings.fqdn}" --output table`
-prints the address and `<dns-label>.<region>.cloudapp.azure.com`. That name is the site address
-of Caddy (`HOOKRELAY_PUBLIC_HOST`, hand-off step 4): Caddy obtains a Let's Encrypt certificate for
-it through the HTTP-01 challenge on port 80, so no domain has to be bought. It has an A record only,
-as the beta needs (Caddy publishes on IPv4 only). Two limits to know:
+prints the address and `<dns-label>.<region>.cloudapp.azure.com`. That name is the VM's SSH name
+(the hand-off below). The public names are `api.`, `auth.` and `app.` of a registered domain
+(decision D-A14 of [docs/AUTH_PLAN.md](../../docs/AUTH_PLAN.md); the beta uses `hook-relay.dev`),
+each with an A record to this address and no AAAA record (Caddy publishes on IPv4 only). They are
+Caddy's site addresses (`HOOKRELAY_PUBLIC_HOST`, `HOOKRELAY_AUTH_HOST`, `HOOKRELAY_DASHBOARD_HOST`,
+hand-off step 4), and Caddy obtains a Let's Encrypt certificate for each through the HTTP-01
+challenge on port 80. Keep the `caddy_data` volume, which lives on the data disk. Two limits to know:
 
-- `cloudapp.azure.com` is not on the Public Suffix List (checked 2026-12-04), so Let's Encrypt counts
-  every certificate under it against one registered domain shared with all Azure customers. A new
-  certificate can then be refused for a while; Caddy retries and falls back to ZeroSSL by default.
-  Renewals are exempt from that limit. Keep the `caddy_data` volume, which lives on the data disk.
-- A deallocated VM keeps this address and name. Deleting the address frees the label for anyone.
+- Using the Azure label itself as a site address is only the fallback of question Q-A02 (not
+  recommended): `cloudapp.azure.com` is not on the Public Suffix List (checked 2026-12-04), so Let's
+  Encrypt counts every certificate under it against one registered domain shared with all Azure
+  customers, and a new certificate can be refused for a while (renewals are exempt).
+- A deallocated VM keeps this address and name. Deleting the address frees the label for anyone,
+  and the domain's A records would then point at an address another customer may receive: delete
+  those records first.
 
 ### 6. Data disk and virtual machine
 
@@ -270,7 +276,7 @@ are only detached, so a VM can be rebuilt on the same data ([Operating](#operati
 ### 7. Auto-shutdown and budget
 
 Portal: **Virtual machine > Operations > Auto-shutdown** (time in UTC, notification to
-`<alert-email>`, for `staging` and the staging receiver VM — see the beta backup note below);
+`<alert-email>`; for the beta VM see the auto-shutdown policy below);
 **Cost Management > Budgets > Add** (scope: the subscription, monthly, amount
 50, alert conditions "Actual" at 20, 50 and 100 percent, recipient `<alert-email>`).
 
@@ -304,14 +310,19 @@ Check: `az consumption budget list --output table` lists `hookrelay-monthly`; on
 shutdown time `az vm get-instance-view --resource-group <resource-group> --name <vm-name> --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" --output tsv`
 prints `VM deallocated` (if it prints `VM stopped`, the VM is still billed: run `az vm deallocate`).
 
-- **Beta VM backup window:** [docs/operations/backup-restore.md](../../docs/operations/backup-restore.md#schedules-private-beta-host)
-  schedules pgBackRest backups at 01:30 UTC, encrypted logical dumps at 02:15 UTC, RabbitMQ definition
-  exports at 02:45 UTC and repository verification at 03:30 UTC. A VM shut down at 19:00 UTC misses
-  every one of those jobs. Keep auto-shutdown disabled on an active `beta` VM
-  (`az vm auto-shutdown --resource-group <resource-group> --name <vm-name> --off`) once step 10 and
-  the backup schedules are active; use `--time 1900` only for `staging`, the staging receiver VM, and
-  idle setups before beta data exists (and if an intermittently used VM must be deallocated at night,
-  schedule with systemd `Persistent=true` timers and run a backup and dump before deallocating).
+- **Auto-shutdown of the beta VM** (remediation step R8.4b; **PROPOSED default, maintainer
+  decision pending**): keep the daily 19:00 UTC auto-shutdown on the beta VM as well, for the
+  credit of the subscription. The secrets live in memory only (ADR-025), so every start (`az vm
+  start`) needs an unlock ([host-unlock.md](../../docs/runbooks/host-unlock.md)); the unlock runs
+  every backup job that is overdue, so each day's first unlock produces that day's backups instead of
+  the 01:30–03:30 UTC schedule of
+  [docs/operations/backup-restore.md](../../docs/operations/backup-restore.md#schedules-private-beta-host),
+  which states the resulting RPO and cadence. Every evening is an outage until the next unlock. The
+  alternative is `az vm auto-shutdown --resource-group <resource-group> --name <vm-name> --off` on
+  the beta VM: the timers then run at their times, and only unplanned reboots need an unlock. Use
+  `--time 1900` for `staging`, the staging receiver VM and idle setups in any case. Never deallocate
+  with `--hibernate true`: hibernation writes the memory, and with it the rendered secrets, to the OS
+  disk.
 - The budget is created once per subscription (the auto-shutdown once per VM). The thresholds are
   percentages of the amount, so 20, 50 and 100 percent of 50 are 10, 25 and 50 in the billing
   currency. The subscription identifier stays in a shell variable and is never printed or saved.
@@ -363,7 +374,10 @@ settings; `"1"`; `masked`; `docker` among the groups of `deploy`. Reboot when th
 asks for it (unattended upgrades never reboot by themselves; a VM deallocated every evening also
 starts on its newest kernel). Membership of the `docker` group is equivalent to root, and Azure
 gives the admin user passwordless `sudo`: `deploy` is the operator account, never an application
-account.
+account. The unlock after every boot depends on that: `ssh ... 'sudo .../unlock.sh' < identity` has
+no terminal for a password prompt, and `unlock.sh` refuses a terminal on standard input. A sudoers
+hardening must keep a `NOPASSWD` rule for `/opt/hookrelay/deploy/bin/unlock.sh` at least
+([host-unlock.md](../../docs/runbooks/host-unlock.md#actions), Action 1).
 
 A port check from your workstation confirms the NSG (every line must say `closed`):
 
@@ -385,21 +399,26 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
    In `/etc/hookrelay/egress.conf` set `HOOKRELAY_SSH_ALLOW_V4=<admin-ip>/32`, the same address as
    NSG rule `allow-ssh-admin`. Leave `HOOKRELAY_DNS_RESOLVERS_V4` empty: the host resolves through
    Azure's resolver and `daemon.json` sets no `dns`.
-3. **Secrets.** Step 3 unchanged: generate the host's age identity, install SOPS, and render the
-   store with `deploy/bin/render-secrets.sh` into `HOOKRELAY_SECRETS_DIR` (`/etc/hookrelay/secrets`,
-   on the OS disk, so the stack restarts unattended after a reboot or on VMs with auto-shutdown;
-   [docs/secrets.md](../../docs/secrets.md) explains the tmpfs alternative). **Superseded for the
-   beta (ADR-025, maintainer decision of 2026-12-05):** secrets and the age identity are held in
-   memory only and the host is unlocked after every boot; remediation step R8.4b replaces this
-   step. Until it is merged, put no customer data on the VM. It writes the files of
-   `deploy/compose.prod.yml`: `hookrelay.signing.encryption-key`, the key-ring directory
-   `hookrelay.signing.decryption-keys/`, `spring.datasource.password`, `spring.rabbitmq.password`,
-   `postgres-superuser-password` and `rabbitmq-application-password.conf`, and the backup
-   credential of step 10 when the store holds it.
-4. **Environment.** In `deploy/.env.prod`: `HOOKRELAY_PUBLIC_HOST=<dns-label>.<region>.cloudapp.azure.com`,
-   `ACME_EMAIL=<alert-email>`, `HOOKRELAY_ENVIRONMENT` `staging` or `beta`, the rest as step 4 says.
-5. **Deploy** with `deploy/bin/deploy.sh`, then check that the volumes are on the data disk: the
-   command below prints a path under `/srv/hookrelay-data/docker/volumes/`.
+3. **Secrets.** Step 3 as written there (ADR-025, remediation step R8.4b): the host's age identity
+   is created on your workstation (`age-keygen -o hr-beta-host.agekey`) and never copied to the VM;
+   install SOPS and `age` on the VM and copy the encrypted store to
+   `/etc/hookrelay/hookrelay.prod.enc.yaml`. Nothing is rendered yet: the first unlock (hand-off
+   step 5) renders the files of `deploy/compose.prod.yml` into the tmpfs `HOOKRELAY_SECRETS_DIR`
+   (`/run/hookrelay/secrets`), including the backup credential of step 10. A VM set up with the
+   earlier R8.4 procedure (secrets and identity under `/etc/hookrelay` on the OS disk) is migrated
+   with [docs/secrets.md, Migrating a host](../../docs/secrets.md#migrating-a-host-deployed-with-the-r84-procedure)
+   before it takes customer data; until then its snapshots and images are secret material.
+4. **Environment.** In `deploy/.env.prod`: `HOOKRELAY_PUBLIC_HOST=api.<domain>`,
+   `HOOKRELAY_AUTH_HOST=auth.<domain>` and `HOOKRELAY_DASHBOARD_HOST=app.<domain>` (the beta:
+   `api.hook-relay.dev`, `auth.hook-relay.dev`, `app.hook-relay.dev`, D-A14), each with its A record
+   to the address of step 5 before the first unlock, so that Caddy can obtain the certificates; the
+   Azure DNS label stays the SSH name only. Then `ACME_EMAIL=<alert-email>`, `HOOKRELAY_ENVIRONMENT`
+   `staging` or `beta`, the rest as step 4 says.
+5. **Unlock and deploy** from your workstation, the first time with `--defer-overdue` (no backup
+   stanza and no job unit exist yet; step 7 runs the jobs),
+   `ssh deploy@<dns-label>.<region>.cloudapp.azure.com 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue' < hr-beta-host.agekey`
+   (it renders the secrets and runs `deploy/bin/deploy.sh`), then check that the volumes are on the
+   data disk: the command below prints a path under `/srv/hookrelay-data/docker/volumes/`.
 
    ```bash
    docker volume inspect hookrelay-prod_postgres_data --format '{{.Mountpoint}}'
@@ -407,7 +426,9 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
 
 6. **Verify the firewall** with `deploy/egress/verify-egress.sh` (step 7), and again after every
    firewall or NSG change. The R9.2 game day runs on the staging environment.
-7. **Backups** (step R8.5) before customer data, with the storage of step 10.
+7. **Backups** (step R8.5) before customer data, with the storage of step 10, and the timers of
+   `deploy/systemd` (deploy/README.md, step 9), ending with `host-state.py run-overdue` for the jobs
+   the first unlock deferred.
 
 ### 10. Storage for off-host backups (beta)
 
@@ -474,8 +495,9 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   commit, an issue or a log.
 - **Rotation** (before `<sas-expiry>`, and at once on suspicion): create a new policy with a new
   name, generate its token as above, replace `pgbackrest-repo1-azure-key` in the secret store (then
-  delete the local `.sas` file), render (`deploy/bin/render-secrets.sh`) and recreate `postgres` with
-  `/opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres` (never `--recreate-backend` alone:
+  delete the local `.sas` file), render and recreate `postgres` on the running host with
+  `ssh deploy@<dns-label>.<region>.cloudapp.azure.com 'sudo /opt/hookrelay/deploy/bin/unlock.sh --recreate-postgres' < hr-beta-host.agekey`
+  (a locked host gets the plain unlock instead; never `--recreate-backend` alone:
   PostgreSQL renders `/run/pgbackrest/pgbackrest.conf` once at container start, so recreating only
   the backend leaves pgBackRest on the old SAS). Run `scripts/backup/pgbackrest.sh check`, then
   delete the old policy, which revokes its token within 30 seconds:
@@ -498,10 +520,12 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
     --name <drill-policy> --permissions rl --expiry <drill-expiry> --auth-mode key
   (umask 077 && az storage container generate-sas --account-name <storage-account> --name hookrelay-backups \
     --policy-name <drill-policy> --https-only --auth-mode key --output tsv >hookrelay-drill.sas)
-  # install -d -m 0700 a drill secrets directory, install the token as pgbackrest-repo1-azure-key and
-  # the passphrase as pgbackrest-repo1-cipher-pass in it (mode 0400); nothing else, also for
-  # --app-check (the drill gives the restored application role a throwaway password). Run the drill
-  # (--latest on an idle host, docs/operations/backup-restore.md "Which repository drill"), then:
+  # On the host, in tmpfs like every rendered secret (ADR-025): install -d -m 0700 /run/hookrelay/drill-secrets,
+  # install the token as pgbackrest-repo1-azure-key and a copy of the passphrase (from
+  # /run/hookrelay/secrets, so the host must be unlocked) as pgbackrest-repo1-cipher-pass in it (mode
+  # 0400); nothing else, also for --app-check (the drill gives the restored application role a
+  # throwaway password). Run the drill (--latest on an idle host, docs/operations/backup-restore.md
+  # "Which repository drill"), rm -rf /run/hookrelay/drill-secrets, then:
   az storage container policy delete --account-name <storage-account> --container-name hookrelay-backups \
     --name <drill-policy> --auth-mode key
   ```
@@ -549,9 +573,10 @@ Check the costs of the past days in **Cost Management > Cost analysis**.
 ## Operating
 
 - **Start and stop.** `az vm start --resource-group <resource-group> --name <vm-name>` and
-  `az vm deallocate --resource-group <resource-group> --name <vm-name>`. The services come back by
-  themselves (`restart: unless-stopped`); re-run `deploy/bin/deploy.sh --check` and
-  `verify-egress.sh` after a start.
+  `az vm deallocate --resource-group <resource-group> --name <vm-name>`. After a start the host is
+  locked: Caddy answers 503 until you unlock it from your workstation
+  ([host-unlock.md](../../docs/runbooks/host-unlock.md)); the unlock runs `deploy.sh` (with its
+  checks) and the overdue backups. Run `verify-egress.sh` after the unlock.
 - **Measurement windows** (R5.4, R9.2): `az vm deallocate`, then
   `az vm resize --resource-group <resource-group> --name <vm-name> --size Standard_B4s_v2`, then
   `az vm start`; afterwards back to the default size the same way. For a run past the shutdown time,
@@ -582,7 +607,8 @@ Check the costs of the past days in **Cost Management > Cost analysis**.
 - **Rebuild the VM on the same data.** `az vm delete --resource-group <resource-group> --name <vm-name>`
   removes the VM, its OS disk and its network interface; the data disk and the address stay. Run
   step 6's `az vm create` again: cloud-init finds the ext4 filesystem on LUN 0 and keeps it. Then
-  follow the hand-off again; the volumes, and with them the database, are the old ones.
+  follow the hand-off again (the store is copied again; the identity stays on your workstation);
+  the volumes, and with them the database, are the old ones.
 
 ## Variant: the staging webhook receiver host
 

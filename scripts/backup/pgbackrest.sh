@@ -9,12 +9,19 @@
 # Environment: HOOKRELAY_COMPOSE (default "docker compose --env-file deploy/.env.prod -f
 # deploy/compose.prod.yml", resolved from this script's checkout), HOOKRELAY_PG_SERVICE (postgres). The repository settings and the
 # passphrase are rendered inside the container from its secret files (deploy/postgres/render-pgbackrest.sh).
+# HOOKRELAY_JOB_DEADLINE (set by deploy/bin/host-state.py): pgBackRest runs under timeout in the
+# container and stops at the job's deadline (scripts/backup/deadline.sh).
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=scripts/backup/deadline.sh
+. "$repo/scripts/backup/deadline.sh"
 read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $repo/deploy/.env.prod -f $repo/deploy/compose.prod.yml}"
 service=${HOOKRELAY_PG_SERVICE:-postgres}
 stanza=hookrelay
-run() { "${compose[@]}" exec -T "$service" pgbackrest --stanza="$stanza" "$@"; }
+run() {
+	set_deadline
+	"${compose[@]}" exec -T "$service" ${deadline[@]+"${deadline[@]}"} pgbackrest --stanza="$stanza" "$@"
+}
 case ${1:-} in
 stanza-create) run stanza-create ;;
 backup)

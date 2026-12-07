@@ -8,6 +8,9 @@ First-response runbook for a backend instance that Prometheus cannot scrape (rem
   the private management port (`backend:9090`) of an instance.
 - Symptoms: the public API (port 8080) refuses connections or times out; Grafana panels of the
   instance go blank.
+- On the beta host after a boot (a VM start, a reboot) the backend is down because the host is
+  locked: `HookRelayHostLocked` inhibits this alert then, and [host-unlock.md](host-unlock.md) is the
+  runbook (Docker refuses to start the backend while its secret files are missing).
 
 ## Severity
 
