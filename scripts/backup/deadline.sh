@@ -8,6 +8,7 @@
 #
 #   set_deadline   sets the array `deadline` (empty without HOOKRELAY_JOB_DEADLINE); exits 1 when the
 #                  deadline has passed and 2 when the variable is not a Unix time
+# shellcheck disable=SC2034 # deadline is read by the scripts that source this file
 set_deadline() {
 	deadline=()
 	[ -n "${HOOKRELAY_JOB_DEADLINE:-}" ] || return 0
