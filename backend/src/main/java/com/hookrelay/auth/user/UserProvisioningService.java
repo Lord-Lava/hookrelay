@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Resolves the {@code users} row of a console request's token (step A.2 of {@code
@@ -29,6 +30,11 @@ import java.util.UUID;
  *       token settles it.
  * </ul>
  *
+ * <p>The caller's per-request charge ({@code chargeRequest}, the console's request window) runs
+ * exactly once per resolution: before the live lookup when there is one, so the window bounds how
+ * often a user's requests can make the identity provider be asked (each lookup can hold the request
+ * thread for seconds), and otherwise once the user is known. An inactive user is refused before it.
+ *
  * <p>Concurrent first requests of one subject create exactly one row (unique constraint and {@code
  * ON CONFLICT}). The request's own work runs after this method returned.
  */
@@ -47,10 +53,13 @@ public class UserProvisioningService {
    * @param principal the validated token's principal
    * @param accessToken the request's access token, passed to the live lookup only; never stored or
    *     logged
+   * @param chargeRequest charges the request to the user's ID; called exactly once, before the live
+   *     lookup if there is one, and its exception (a 429) ends the resolution
    * @return the active user, with its authoritative stored claims
    * @throws ConsoleUserInactiveException when the subject's user is not active
    */
-  public User resolve(ConsolePrincipal principal, String accessToken) {
+  public User resolve(
+      ConsolePrincipal principal, String accessToken, Consumer<UUID> chargeRequest) {
     Optional<StoredUser> stored = users.findBySubject(principal.subject());
     if (stored.isPresent()) {
       User row = stored.get().user();
@@ -58,6 +67,7 @@ public class UserProvisioningService {
         throw new ConsoleUserInactiveException();
       }
       if (unchanged(row, principal) && stored.get().seenRecently()) {
+        chargeRequest.accept(row.id());
         return row;
       }
     }
@@ -65,21 +75,29 @@ public class UserProvisioningService {
         new AuthoritativeClaims(
             principal.email(), principal.emailVerified(), principal.displayName());
     boolean authoritativeResolved = false;
+    boolean charged = false;
     if (stored.isPresent() && equalIatConflict(stored.get().user(), principal)) {
+      chargeRequest.accept(stored.get().user().id());
+      charged = true;
       Optional<AuthoritativeClaims> live = authoritativeClaims.lookup(principal, accessToken);
       if (live.isPresent()) {
         claims = live.get();
         authoritativeResolved = true;
       }
     }
-    return users
-        .upsertFromToken(
-            UUID.randomUUID(),
-            principal.subject(),
-            claims,
-            principal.issuedAt(),
-            authoritativeResolved)
-        .orElseThrow(ConsoleUserInactiveException::new);
+    User user =
+        users
+            .upsertFromToken(
+                UUID.randomUUID(),
+                principal.subject(),
+                claims,
+                principal.issuedAt(),
+                authoritativeResolved)
+            .orElseThrow(ConsoleUserInactiveException::new);
+    if (!charged) {
+      chargeRequest.accept(user.id());
+    }
+    return user;
   }
 
   /** The active user with this ID, as {@link #resolve} last stored it. */

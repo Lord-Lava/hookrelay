@@ -2438,6 +2438,18 @@ authoritative for the details.
 - Request window placement: after the user is resolved (an inactive user stays 401) and before
   the verified-email rule, so an unverified user's requests count too; `hookrelay.console.requests`
   gains the outcome `rate_limited` (also counted for an action quota's 429).
+- Review fix (2026-12-07, PR #48 review, comment 10): an equal-`iat` claim conflict asked the
+  identity provider for live claims (Admin API or `userinfo`, seconds each) during the user's
+  resolution, before the window was charged, so the window did not bound those lookups. The
+  window is now charged inside `UserProvisioningService.resolve` (the interceptor passes
+  `rateLimiter::acquire`), exactly once per request: before the live lookup when there is one,
+  with the stored row's ID, and otherwise once the user is known, as before. An inactive user is
+  still refused before any charge and an unverified user is still charged before the email rule,
+  so the contract of unauthenticated and unverified requests is unchanged; a used window now
+  answers 429 without a lookup. A per-subject cache was not needed: the window (600 per minute by
+  default) is the bound. Tests:
+  `ConsoleRateLimitHttpIntegrationTest.givenEqualIatClaimConflict_whenWindowUsed_then429BeforeTheLiveClaimLookup`
+  (red before the fix) and `UserProvisioningServiceTest`.
 - Tests: J's list is split over two Spring contexts, because the request-window cases need a
   request limit of three and the action cases twenty or more requests of one user:
   `auth/console/ConsoleRateLimitHttpIntegrationTest` (limit 3 per 3,600 s: the red-first case, two

@@ -25,10 +25,12 @@ import org.springframework.web.servlet.HandlerInterceptor;
  *   <li>The user of the validated token is resolved or provisioned ({@link
  *       UserProvisioningService}); a user who is not active is refused with the console's 401.
  *   <li>The request is charged once to the user's request window ({@link ConsoleRateLimiter}, step
- *       A.8); beyond it, 429 {@code console-rate-limited} with {@code Retry-After}. The check runs
- *       before the verified-email rule and the permission interceptor, so every request of the user
- *       counts, and before any context is set, so a 429 leaves nothing on the thread. A database
- *       failure of the limiter is a 503, never an admission.
+ *       A.8), during the resolution: before an equal-{@code iat} claim conflict asks the identity
+ *       provider for live claims, so the window also bounds those lookups, otherwise once the user
+ *       is known. Beyond it, 429 {@code console-rate-limited} with {@code Retry-After}. The check
+ *       runs before the verified-email rule and the permission interceptor, so every request of the
+ *       user counts, and before any context is set, so a 429 leaves nothing on the thread. A
+ *       database failure of the limiter is a 503, never an admission.
  *   <li>Unless the handler is annotated {@link AllowUnverifiedEmail}, the user's stored,
  *       authoritative verification flag must be true (a token's cached {@code email_verified} claim
  *       cannot pass on its own); otherwise 403 {@code email-not-verified}. This applies to any
@@ -74,13 +76,10 @@ public class ConsoleUserInterceptor implements HandlerInterceptor {
     }
     User user;
     try {
-      user = users.resolve(console.getPrincipal(), console.tokenValue());
+      user = users.resolve(console.getPrincipal(), console.tokenValue(), rateLimiter::acquire);
     } catch (ConsoleUserInactiveException inactive) {
       metrics.unauthenticated();
       throw inactive;
-    }
-    try {
-      rateLimiter.acquire(user.id());
     } catch (ConsoleRateLimitedException limited) {
       metrics.rateLimited();
       throw limited;

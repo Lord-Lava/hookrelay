@@ -22,6 +22,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -85,6 +87,7 @@ class ConsoleRateLimitHttpIntegrationTest extends AbstractHookRelayIntegrationTe
   @AfterEach
   void cleanUp() {
     http.close();
+    OIDC.userInfoFailing(false);
     jdbc.execute("DROP TRIGGER IF EXISTS a8_limiter_fault ON console_request_limits");
     jdbc.execute("DROP FUNCTION IF EXISTS a8_limiter_fault()");
     fixtures.truncate();
@@ -115,6 +118,29 @@ class ConsoleRateLimitHttpIntegrationTest extends AbstractHookRelayIntegrationTe
     // Then: the refused request was not counted, and the decision was
     assertThat(requests(user)).isEqualTo(LIMIT);
     assertThat(rateLimited()).isEqualTo(rateLimitedBefore + 1);
+  }
+
+  @Test
+  void givenEqualIatClaimConflict_whenWindowUsed_then429BeforeTheLiveClaimLookup()
+      throws Exception {
+    // Given: claims A stored at iat t, an identity provider that cannot answer, and a token with
+    // claims B at the same iat, which asks it for the live claims on every request
+    String subject = UUID.randomUUID().toString();
+    Instant t = Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(60);
+    OpenApiContract.expect(http.get(ME, claims(subject, t, "a@example.com")), 200);
+    OIDC.userInfoFailing(true);
+    String conflicting = claims(subject, t, "b@example.com");
+    int lookupsBefore = OIDC.userInfoRequests();
+
+    // When: the window's two remaining requests, then one more
+    for (int request = 1; request < LIMIT; request++) {
+      OpenApiContract.expect(http.get(ME, conflicting), 200);
+    }
+    HttpResponse<String> limited = http.get(ME, conflicting);
+
+    // Then: the request window is charged before the lookup, so the refused request asks nothing
+    OpenApiContract.expect(limited, 429);
+    assertThat(OIDC.userInfoRequests() - lookupsBefore).isEqualTo(LIMIT - 1);
   }
 
   @Test
@@ -295,6 +321,16 @@ class ConsoleRateLimitHttpIntegrationTest extends AbstractHookRelayIntegrationTe
   private int requests(ConsoleUser user) {
     return jdbc.queryForObject(
         "SELECT requests FROM console_request_limits WHERE user_id = ?", Integer.class, user.id());
+  }
+
+  private static String claims(String subject, Instant issuedAt, String email) {
+    return OIDC.token()
+        .subject(subject)
+        .issuedAt(issuedAt)
+        .email(email)
+        .emailVerified(true)
+        .name("Conflict")
+        .sign();
   }
 
   private double rateLimited() {
