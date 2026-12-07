@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.apache.commons.logging.Log;
 import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.SpringApplication;
@@ -60,6 +61,14 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
   private static final int DEFAULT_SERVER_PORT = 8080;
 
   private static final String CONSOLE_ENABLED = "hookrelay.console.enabled";
+
+  /**
+   * One DNS label that starts with a letter: an internal service name ({@link
+   * #isInternalServiceName}).
+   */
+  private static final Pattern INTERNAL_SERVICE_NAME =
+      Pattern.compile("[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?");
+
   private static final String OIDC = "hookrelay.console.oidc.";
   private static final String DASHBOARD_BASE_URL = "hookrelay.console.dashboard-base-url";
   private static final String KEYCLOAK_ADMIN = "hookrelay.console.keycloak-admin.";
@@ -269,9 +278,10 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
   /**
    * Rule CFG-AUTH-OIDC (step A.2 of {@code docs/AUTH_PLAN.md}, Section 8), assigned CFG-14: with
    * the console enabled, the token issuer is an {@code https://} URI, the JWKS URI is set and is
-   * {@code https://} or {@code http://} to a host name without a dot (the internal {@code keycloak}
-   * service), and the JWKS cache and refetch settings keep their production minimums. The record's
-   * own binding rules (ranges, refetch interval below the cache TTL) apply in every profile.
+   * {@code https://} or {@code http://} to an internal service name ({@link
+   * #isInternalServiceName}: the Compose alias of Keycloak, such as {@code keycloak-edge}), and the
+   * JWKS cache and refetch settings keep their production minimums. The record's own binding rules
+   * (ranges, refetch interval below the cache TTL) apply in every profile.
    */
   private static void checkConsoleOidc(Settings settings, List<String> violations) {
     if (!settings.isTrue(CONSOLE_ENABLED)) {
@@ -294,8 +304,8 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
       violations.add(
           "CFG-14 "
               + jwksUri
-              + " must be set, https:// or http:// to a host name without a dot, when the console"
-              + " is enabled");
+              + " must be set, https:// or http:// to an internal service name (no dot, not"
+              + " localhost or an IP literal), when the console is enabled");
     }
     for (String name : List.of(OIDC + "audience", OIDC + "authorized-party")) {
       if (settings.present(name) && settings.text(name).isEmpty()) {
@@ -332,8 +342,8 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
    * CFG-16: with the console enabled, account deletion reaches the Keycloak Admin REST API, so its
    * client secret (a file secret, {@code
    * /run/secrets/hookrelay.console.keycloak-admin.client-secret}) is set and its base URL is {@code
-   * https://}, or {@code http://} to a host name without a dot (the internal {@code keycloak}
-   * service, decision D-A18). Without them a deletion would stay {@code DELETION_PENDING} for ever.
+   * https://}, or {@code http://} to an internal service name ({@link #isInternalServiceName},
+   * decision D-A18). Without them a deletion would stay {@code DELETION_PENDING} for ever.
    */
   private static void checkKeycloakAdmin(Settings settings, List<String> violations) {
     if (!settings.isTrue(CONSOLE_ENABLED)) {
@@ -352,8 +362,8 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
       violations.add(
           "CFG-16 "
               + baseUrl
-              + " must be set, https:// or http:// to a host name without a dot, when the console"
-              + " is enabled");
+              + " must be set, https:// or http:// to an internal service name (no dot, not"
+              + " localhost or an IP literal), when the console is enabled");
     }
   }
 
@@ -375,7 +385,20 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     if (host == null) {
       return false;
     }
-    return "https".equals(scheme) || ("http".equals(scheme) && host.indexOf('.') < 0);
+    return "https".equals(scheme) || ("http".equals(scheme) && isInternalServiceName(host));
+  }
+
+  /**
+   * Whether {@code host} is a plain internal service name, the only target plain {@code http://}
+   * may reach (decision D-A18): one DNS label of letters, digits and hyphens that starts with a
+   * letter and does not end with a hyphen, so no dot (no public name), no IP literal (IPv4, an
+   * all-digit or {@code 0x} integer form, or a bracketed IPv6 address), and not {@code localhost},
+   * which inside the container is the backend itself. Any service or alias name is accepted, for
+   * example {@code keycloak-edge} or {@code keycloak}.
+   */
+  static boolean isInternalServiceName(String host) {
+    return INTERNAL_SERVICE_NAME.matcher(host).matches()
+        && !"localhost".equals(host.toLowerCase(Locale.ROOT));
   }
 
   private static Optional<URI> uri(String value) {

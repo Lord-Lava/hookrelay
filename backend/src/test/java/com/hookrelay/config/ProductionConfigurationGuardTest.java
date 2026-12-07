@@ -196,11 +196,20 @@ class ProductionConfigurationGuardTest {
         "",
         "${HOOKRELAY_OIDC_JWKS_URI}",
         "http://keycloak.example.com/realms/hookrelay/protocol/openid-connect/certs",
-        "file:///etc/jwks.json"
+        "file:///etc/jwks.json",
+        "http://localhost:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://LOCALHOST/realms/hookrelay/protocol/openid-connect/certs",
+        "http://[fd00::1]:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://[::1]/realms/hookrelay/protocol/openid-connect/certs",
+        "http://172.30.0.30:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://2130706433:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://0x7f000001:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://keycloak-:8080/realms/hookrelay/protocol/openid-connect/certs"
       })
   void givenConsoleEnabledWithoutJwksUri_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc(
       String jwksUri) {
-    // Given: no JWKS URI, or one that is neither https:// nor http:// to a dotless internal host
+    // Given: no JWKS URI, or one that is neither https:// nor http:// to an internal service name
+    // (a dotted name, localhost, an IPv4 or IPv6 literal, an integer IPv4 form, a malformed label)
     consoleEnabled(properties);
     if ("<removed>".equals(jwksUri)) {
       properties.remove("hookrelay.console.oidc.jwks-uri");
@@ -213,8 +222,9 @@ class ProductionConfigurationGuardTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(
             ProductionConfigurationGuard.FAILURE_PREFIX
-                + "CFG-14 hookrelay.console.oidc.jwks-uri must be set, https:// or http:// to a"
-                + " host name without a dot, when the console is enabled");
+                + "CFG-14 hookrelay.console.oidc.jwks-uri must be set, https:// or http:// to an"
+                + " internal service name (no dot, not localhost or an IP literal), when the"
+                + " console is enabled");
   }
 
   @ParameterizedTest
@@ -278,7 +288,9 @@ class ProductionConfigurationGuardTest {
   @ValueSource(
       strings = {
         "http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs",
-        "https://auth.example.com/realms/hookrelay/protocol/openid-connect/certs"
+        "http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "https://auth.example.com/realms/hookrelay/protocol/openid-connect/certs",
+        "https://[fd00::1]/realms/hookrelay/protocol/openid-connect/certs"
       })
   void givenConsoleEnabledWithValidOidc_whenPostProcessEnvironment_thenPasses(String jwksUri) {
     // Given
@@ -394,12 +406,17 @@ class ProductionConfigurationGuardTest {
         "http://keycloak.internal.example:8080",
         "ftp://keycloak:8080",
         "${HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL}",
-        "keycloak:8080"
+        "keycloak:8080",
+        "http://localhost:8080",
+        "http://[fd00::1]:8080",
+        "http://172.30.0.30:8080",
+        "http://2130706433"
       })
   void
       givenConsoleEnabledWithInvalidAdminBaseUrl_whenPostProcessEnvironment_thenFailsWithCfgAuthKeycloakAdmin(
           String baseUrl) {
-    // Given: the admin base URL is missing, plain http to a dotted host, another scheme or no URI
+    // Given: the admin base URL is missing, plain http to a dotted host, localhost or an IP
+    // literal, another scheme or no URI
     consoleEnabled(properties);
     if ("<removed>".equals(baseUrl)) {
       properties.remove("hookrelay.console.keycloak-admin.base-url");
@@ -413,11 +430,13 @@ class ProductionConfigurationGuardTest {
         .hasMessage(
             ProductionConfigurationGuard.FAILURE_PREFIX
                 + "CFG-16 hookrelay.console.keycloak-admin.base-url must be set, https:// or"
-                + " http:// to a host name without a dot, when the console is enabled");
+                + " http:// to an internal service name (no dot, not localhost or an IP literal),"
+                + " when the console is enabled");
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"http://keycloak:8080", "https://auth.example.com"})
+  @ValueSource(
+      strings = {"http://keycloak:8080", "http://keycloak-edge:8080", "https://auth.example.com"})
   void givenConsoleEnabledWithAdminClient_whenPostProcessEnvironment_thenPassesWithoutTheSecret(
       String baseUrl) {
     // Given

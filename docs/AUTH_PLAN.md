@@ -437,7 +437,7 @@ Rule labels in the `prod` column are symbolic (Section 0, "Configuration-guard r
 |---|---|---|---|---|---|---|---|
 | `hookrelay.console.enabled` | boolean | `false` | — | `HOOKRELAY_CONSOLE_ENABLED` | no | must be set explicitly to `true` or `false` (no default in `application-prod.yml`; added to the existing CFG-10 list of booleans that must be set) | A.2 |
 | `hookrelay.console.oidc.issuer` | URI | empty | — | `HOOKRELAY_OIDC_ISSUER` | no | rule *CFG-AUTH-OIDC*: when console enabled, non-blank and `https://` | A.2 |
-| `hookrelay.console.oidc.jwks-uri` | URI | empty | — | `HOOKRELAY_OIDC_JWKS_URI` | no | rule *CFG-AUTH-OIDC*: when console enabled, non-blank; `http://` allowed only for a host name without a dot (`keycloak`) | A.2 |
+| `hookrelay.console.oidc.jwks-uri` | URI | empty | — | `HOOKRELAY_OIDC_JWKS_URI` | no | rule *CFG-AUTH-OIDC*: when console enabled, non-blank; `http://` allowed only for an internal service name (one label starting with a letter, such as `keycloak-edge`; never `localhost` or an IP literal) | A.2 |
 | `hookrelay.console.oidc.audience` | string | `hookrelay-api` | — | `HOOKRELAY_OIDC_AUDIENCE` | no | non-blank | A.2 |
 | `hookrelay.console.oidc.authorized-party` | string | `hookrelay-dashboard` | — | `HOOKRELAY_OIDC_AUTHORIZED_PARTY` | no | non-blank | A.2 |
 | `hookrelay.console.oidc.clock-skew` | duration | `30s` | seconds | — | no | 0 to 120 s | A.2 |
@@ -1212,6 +1212,14 @@ details.
   sends `text/plain` to each of the 12 console operations with a body as an owner;
   `ConsoleAuthenticationHttpIntegrationTest`'s control-character case covers the new 400.
 
+- Review fix (2026-12-07, PR #48 review, comment 21): CFG-14 and CFG-16 accepted plain `http://`
+  to any host without a dot, which included `localhost` and bracketed IPv6 literals such as
+  `http://[fd00::1]:8080`. Plain `http://` now needs an internal service name
+  (`ProductionConfigurationGuard.isInternalServiceName`): one DNS label of letters, digits and
+  hyphens that starts with a letter and does not end with a hyphen, and is not `localhost`. Any
+  service or alias name passes, so the deployment's edge-only alias `keycloak-edge` is accepted
+  (tested) as `keycloak` was; IPv4, integer (`2130706433`, `0x7f000001`) and IPv6 literals and
+  `localhost` are refused. `https://` URLs are unchanged.
 ---
 
 ### Step A.3 — Organizations, memberships, roles and permissions; last-owner invariant; organization audit log; organization and member console API
@@ -2256,7 +2264,8 @@ authoritative for the details.
   `hookrelay.console` binds with unknown fields refused and the leaf package `console` holds the
   console's configuration; the keys are those of Section 8. CFG-AUTH-KEYCLOAK-ADMIN is CFG-16 and
   also requires an `https://` base URL or `http://` to a dotless internal host, like CFG-14's JWKS
-  URI. Without the secret (local and most tests) the client logs one WARN and fails closed.
+  URI (since the PR #48 review, comment 21: an internal service name, never `localhost` or an IP
+  literal). Without the secret (local and most tests) the client logs one WARN and fails closed.
 - Transport: `HttpComponentsClientHttpRequestFactory` of Spring Framework 7 has no connect-timeout
   setter (verified with `javap`); the 2 s connect timeout is the pooling connection manager's
   `ConnectionConfig`, the 5 s response timeout the request config's and the factory's read timeout.
