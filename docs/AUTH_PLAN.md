@@ -1560,6 +1560,15 @@ and the implementation notes of ADR-030 and ADR-031 are authoritative for the de
   1,000: `GET /v1/console/me` and `GET /v1/console/organizations` are not paged and list at most
   100 memberships, so a larger limit would have left memberships out without a signal.
   `ConsolePropertiesTest` binds 100 and refuses 101 at start-up.
+- Review fix (2026-12-07, PR #48 review, comment 19): names shown to other members (display names,
+  organization, project and API-key names) refused or removed only control characters (Cc), so
+  bidirectional overrides (U+202E), isolates (U+2066 to U+2069) and zero-width characters (Cf)
+  could spoof a name in member lists, the audit view and invitation responses.
+  `common.DisplayText` now also refuses format (Cf), private-use (Co), unassigned (Cn) and unpaired
+  surrogate (Cs) code points: the display name drops them, the three request names answer the
+  same 400 with the same fixed detail. A consequence: ZWJ and ZWNJ (U+200D, U+200C), which some
+  scripts and emoji sequences use, are refused in names too. Tests: `DisplayTextTest`, the
+  converter's and `OrganizationConsoleHttpIntegrationTest`'s invalid-name cases.
 ---
 
 ### Step A.4 — Invitations: email-bound, single-use, expiring links; create, list, revoke, accept

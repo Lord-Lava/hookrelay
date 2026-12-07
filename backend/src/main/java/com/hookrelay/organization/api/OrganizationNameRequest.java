@@ -1,5 +1,6 @@
 package com.hookrelay.organization.api;
 
+import com.hookrelay.common.DisplayText;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.organization.domain.Organization;
 
@@ -24,7 +25,8 @@ public record OrganizationNameRequest(String name) {
    * The name trimmed of surrounding white space.
    *
    * @throws InvalidRequestException when it is missing, blank, longer than 120 characters (code
-   *     points) or holds a control character
+   *     points) or holds a character a displayed name may not hold ({@link DisplayText}: control,
+   *     format, private-use or unassigned)
    */
   String validatedName() {
     if (name == null) {
@@ -32,9 +34,7 @@ public record OrganizationNameRequest(String name) {
     }
     String trimmed = name.strip();
     int length = trimmed.codePointCount(0, trimmed.length());
-    if (length < 1
-        || length > Organization.MAX_NAME_LENGTH
-        || trimmed.codePoints().anyMatch(Character::isISOControl)) {
+    if (length < 1 || length > Organization.MAX_NAME_LENGTH || !DisplayText.displayable(trimmed)) {
       throw new InvalidRequestException(NAME_DETAIL);
     }
     return trimmed;

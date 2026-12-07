@@ -1,6 +1,7 @@
 package com.hookrelay.auth.apikey.api;
 
 import com.hookrelay.auth.apikey.ApiKey;
+import com.hookrelay.common.DisplayText;
 import com.hookrelay.common.InvalidRequestException;
 
 /**
@@ -20,7 +21,8 @@ public record ApiKeyRequest(String name) {
    * The name trimmed of surrounding white space.
    *
    * @throws InvalidRequestException when it is missing, blank, longer than 80 characters (code
-   *     points) or holds a control character; the detail never echoes it
+   *     points) or holds a character a displayed name may not hold ({@link DisplayText}); the
+   *     detail never echoes it
    */
   String validatedName() {
     if (name == null) {
@@ -28,9 +30,7 @@ public record ApiKeyRequest(String name) {
     }
     String trimmed = name.strip();
     int length = trimmed.codePointCount(0, trimmed.length());
-    if (length < 1
-        || length > ApiKey.MAX_NAME_LENGTH
-        || trimmed.codePoints().anyMatch(Character::isISOControl)) {
+    if (length < 1 || length > ApiKey.MAX_NAME_LENGTH || !DisplayText.displayable(trimmed)) {
       throw new InvalidRequestException(NAME_DETAIL);
     }
     return trimmed;

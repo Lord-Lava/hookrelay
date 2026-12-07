@@ -111,7 +111,12 @@ class ConsolePrincipalConverterTest {
     return Stream.of(
         Arguments.of("Dev\u0000 Exa\u001Bmple\n", "Dev Example"),
         Arguments.of("\tDev\u007F Example\u0085", "Dev Example"),
-        Arguments.of("\r\n Dév  Ëxample \u0000", "Dév  Ëxample"));
+        Arguments.of("\r\n Dév  Ëxample \u0000", "Dév  Ëxample"),
+        // format, private-use and unassigned code points (PR #48 review, comment 19)
+        Arguments.of("Dev \u202Eelpmaxe\u202C", "Dev elpmaxe"),
+        Arguments.of("\u2066Dev\u2069 Ex\u200Bample\uFEFF", "Dev Example"),
+        Arguments.of("Dev\uE000 Example\u0378", "Dev Example"),
+        Arguments.of("Dev 😀 Example", "Dev 😀 Example"));
   }
 
   @ParameterizedTest

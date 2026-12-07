@@ -221,6 +221,13 @@ class OrganizationConsoleHttpIntegrationTest extends AbstractHookRelayIntegratio
         Arguments.of("{\"name\": \"" + "x".repeat(121) + "\"}"),
         Arguments.of("{\"name\": \"line\\nbreak\"}"),
         Arguments.of("{\"name\": \"tab\\tname\"}"),
+        // display spoofing (PR #48 review, comment 19): a bidi override, an isolate, a zero-width
+        // space, a private-use and an unassigned code point
+        Arguments.of("{\"name\": \"Acme\\u202Egnp.exe\"}"),
+        Arguments.of("{\"name\": \"\\u2066Acme\\u2069\"}"),
+        Arguments.of("{\"name\": \"Ac\\u200Bme\"}"),
+        Arguments.of("{\"name\": \"Acme \\uE000\"}"),
+        Arguments.of("{\"name\": \"Acme \\u0378\"}"),
         Arguments.of("not json"));
   }
 
