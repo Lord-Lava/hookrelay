@@ -155,14 +155,16 @@ class UnlockFixture(unittest.TestCase):
         shutil.rmtree(self.work)
 
     def environment(self):
-        return dict(os.environ, PATH=f'{self.fake_bin}{os.pathsep}{os.environ["PATH"]}',
+        inherited = {name: value for name, value in os.environ.items() if name != 'HOOKRELAY_ENV_FILE'}
+        return dict(inherited, PATH=f'{self.fake_bin}{os.pathsep}{os.environ["PATH"]}',
                     FAKE_LOG_DIR=str(self.logs), FAKE_SECRETS_PARENT=str(self.parent))
 
-    def unlock(self, *arguments, stdin=None, trace=False):
+    def unlock(self, *arguments, stdin=None, trace=False, environment=None):
         command = ['bash'] + (['-x'] if trace else []) + [str(self.repo / 'deploy' / 'bin' / 'unlock.sh'),
                                                          '--store', str(self.store), *arguments]
         return subprocess.run(command, input=self.identity if stdin is None else stdin, text=True,
-                              capture_output=True, timeout=120, check=False, env=self.environment())
+                              capture_output=True, timeout=120, check=False,
+                              env=dict(self.environment(), **(environment or {})))
 
     def calls(self, name=None):
         log = self.logs / 'calls.jsonl'
@@ -286,6 +288,23 @@ class UnlockSuccessTest(UnlockFixture):
                 # Then
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual([option], self.calls('deploy.sh')[0]['arguments'])
+
+    def test_givenSelectedEnvironmentFile_whenUnlocked_thenDeployAndTheOverdueJobsGetTheSameFile(self):
+        for label, selected in (('HOOKRELAY_ENV_FILE', True), ('the default file', False)):
+            with self.subTest(label):
+                # Given
+                (self.logs / 'calls.jsonl').unlink(missing_ok=True)
+                env_file = self.work / 'selected.env' if selected else self.env_file
+                if selected:
+                    shutil.copy2(self.env_file, env_file)
+
+                # When
+                result = self.unlock(environment={'HOOKRELAY_ENV_FILE': str(env_file)} if selected else {})
+
+                # Then: deploy.sh records it (host-state.py mark-unlocked) and run-overdue reads it
+                self.assertEqual(0, result.returncode, result.stderr)
+                for name in ('deploy.sh', 'host-state.py'):
+                    self.assertEqual(str(env_file), self.calls(name)[0]['environment'].get('HOOKRELAY_ENV_FILE'))
 
     def test_givenRenderOnly_whenUnlocked_thenRenderedWithoutDeployAndTheNextCommandsArePrinted(self):
         # Given

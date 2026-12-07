@@ -137,7 +137,10 @@ names in brackets above, `OnCalendar` in UTC, `Persistent=true`) and one service
 same table, and `scripts/test_host_state.py` compares the two. The job runs the script of the table
 from the release checkout with only `PATH`, `HOME`, `LANG`, `HOOKRELAY_SECRETS_DIR` and
 `HOOKRELAY_BACKUP_AZURE_ACCOUNT` (the dump upload) in its environment, and records its success in
-`/var/lib/hookrelay/jobs/<job>.last-success`. `rabbitmq-export-definitions.sh` and `pg-dump.sh`
+`/var/lib/hookrelay/jobs/<job>.last-success`. Its settings come from the environment file of this
+boot's deployment: `deploy.sh` passes its file (`HOOKRELAY_ENV_FILE`, default `deploy/.env.prod`)
+to `host-state.py mark-unlocked`, which records it in `/run/hookrelay/state`; a job reads that file
+(it must be root-owned and not writable by group or others), and `lock` or a reboot forgets it. `rabbitmq-export-definitions.sh` and `pg-dump.sh`
 delete their files after `--keep-days`, default 7. Installation: [deploy/README.md](../../deploy/README.md#provisioning-order), step 9.
 
 **Locked host.** The secrets live in tmpfs (ADR-025), so after every boot the host is locked until

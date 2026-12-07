@@ -17,7 +17,8 @@
 # What it does, in this order:
 #   1. refuses a terminal on standard input (the identity is piped, never typed: a terminal echoes it);
 #   2. requires the caller to own deploy/.env.prod (HOOKRELAY_ENV_FILE; root on the host) and reads
-#      HOOKRELAY_SECRETS_DIR from it;
+#      HOOKRELAY_SECRETS_DIR from it; deploy.sh and host-state.py get the same file (exported
+#      HOOKRELAY_ENV_FILE), and deploy.sh records it for the scheduled jobs;
 #   3. runs deploy/bin/check-secret-storage.py on HOOKRELAY_SECRETS_DIR (tmpfs only, no unencrypted
 #      swap, no age identity on disk): nothing is read or created before it passes. Then it takes the
 #      unlock lock (one unlock at a time), removes the identity and render directories that an unlock
@@ -104,6 +105,8 @@ fi
 read -r owner mode < <(owner_mode "$env_file")
 [ "$owner" = "$(id -u)" ] || fail "run as the owner of $env_file (root on the host: sudo)"
 [ $((8#$mode & 8#022)) -eq 0 ] || fail "$env_file is writable by group or others"
+# deploy.sh and host-state.py run-overdue use the same file (deploy.sh records it for the jobs).
+export HOOKRELAY_ENV_FILE=$env_file
 secrets_dir=$(sed -n -E 's/^HOOKRELAY_SECRETS_DIR=(.*)$/\1/p' "$env_file" | tail -n 1)
 [[ $secrets_dir == /?* ]] || fail "HOOKRELAY_SECRETS_DIR in $env_file is not an absolute directory"
 secrets_dir=${secrets_dir%/}

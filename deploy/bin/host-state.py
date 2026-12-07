@@ -10,7 +10,8 @@ runs once (docs/operations/backup-restore.md, "Schedules").
 
   host-state.py boot                  locked for this boot (hookrelay-host-state.service); a second
                                       call in the same boot changes nothing
-  host-state.py mark-unlocked         a deployment of this boot succeeded (deploy/bin/deploy.sh)
+  host-state.py mark-unlocked         a deployment of this boot succeeded (deploy/bin/deploy.sh, which
+                                      passes its environment file: --env-file); records that file too
   host-state.py lock                  locked again without a reboot (docs/runbooks/host-unlock.md, Rollback)
   host-state.py require-unlocked JOB  exit 0 when the host is unlocked; otherwise log, count and exit 75
                                       (ExecStartPre of deploy/systemd/hookrelay-job@.service)
@@ -32,10 +33,18 @@ runs once (docs/operations/backup-restore.md, "Schedules").
 Options (before the command): --state-dir (default /run/hookrelay/state, tmpfs: the lock state and
 the refusal counts end with the boot), --stamp-dir (default /var/lib/hookrelay/jobs, on disk: one
 <job>.last-success file per job), --checkout (default: the repository holding this script; its
-deploy/.env.prod and scripts/backup/ are used).
+scripts/backup/ are used), --env-file (default HOOKRELAY_ENV_FILE, as for deploy.sh and unlock.sh).
+
+The environment file. mark-unlocked records the file the deployment used (--env-file, else
+HOOKRELAY_ENV_FILE, else <checkout>/deploy/.env.prod) in the state of this boot. Every other command
+reads --env-file or HOOKRELAY_ENV_FILE when one is given, else the recorded file, else
+<checkout>/deploy/.env.prod: a scheduled job, which systemd starts without either, reads the settings
+the deployment of this boot was checked with. The file must be a regular file owned by the caller
+(root on the host) and not writable by group or others, as deploy.sh requires; otherwise its settings
+are not used and the host counts as locked. `lock` and a reboot forget the recorded file.
 
 Unlocked means both: the state file of this boot (boot id /proc/sys/kernel/random/boot_id) records a
-successful deployment, and HOOKRELAY_SECRETS_DIR of deploy/.env.prod is a directory that holds files.
+successful deployment, and HOOKRELAY_SECRETS_DIR of the environment file is a directory that holds files.
 "Overdue" never uses systemd's timer stamp: Persistent=true records a timer's trigger, not the job's
 result, so a catch-up run that is refused at boot is lost to systemd (verified with systemd 255).
 A differential backup is also satisfied by a later full backup.
@@ -56,6 +65,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -131,8 +141,24 @@ def previous_run(job, now):
     raise ValueError(f'{job.name} has no scheduled day')
 
 
+def env_file_problem(path):
+    """Why the environment file must not be used, or None: it must be a regular file (not a
+    symbolic link) owned by the caller and not writable by group or others (deploy.sh's rule)."""
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return f'{path} is missing'
+    if not stat.S_ISREG(status.st_mode):
+        return f'{path} is not a regular file'
+    if status.st_uid != os.geteuid():
+        return f'{path} is not owned by uid {os.geteuid()}'
+    if status.st_mode & 0o022:
+        return f'{path} is writable by group or others'
+    return None
+
+
 def read_settings(path):
-    """KEY=VALUE lines of deploy/.env.prod (the format deploy.sh enforces)."""
+    """KEY=VALUE lines of the environment file (the format deploy.sh enforces)."""
     settings = {}
     try:
         text = Path(path).read_text(encoding='utf-8')
@@ -194,11 +220,12 @@ class Host:
     injectable for scripts/test_host_state.py."""
 
     def __init__(self, state_dir=STATE_DIR, stamp_dir=STAMP_DIR, checkout=CHECKOUT, now=time.time,
-                 boot_id=read_boot_id, boot_time=read_boot_time, start_unit=systemctl_start):
+                 boot_id=read_boot_id, boot_time=read_boot_time, start_unit=systemctl_start, env_file=None):
         self.state_dir = Path(state_dir)
         self.stamp_dir = Path(stamp_dir)
         self.checkout = Path(checkout)
-        self.env_file = self.checkout / 'deploy' / '.env.prod'
+        self.default_env_file = self.checkout / 'deploy' / '.env.prod'
+        self.selected_env_file = Path(env_file).absolute() if env_file else None
         self.now = now
         self.boot_id = boot_id
         self.boot_time = boot_time
@@ -235,8 +262,21 @@ class Host:
             self._save(state)
             return state
 
+    def env_file(self):
+        """The selected file, else the one the deployment of this boot recorded, else the default."""
+        if self.selected_env_file:
+            return self.selected_env_file
+        recorded = self._load().get('env_file')
+        return Path(recorded) if isinstance(recorded, str) and recorded.startswith('/') else self.default_env_file
+
+    def settings(self):
+        """(settings, problem): the trusted environment file's settings, or {} and why not."""
+        path = self.env_file()
+        problem = env_file_problem(path)
+        return ({}, problem) if problem else (read_settings(path), None)
+
     def secrets_dir(self):
-        return read_settings(self.env_file).get('HOOKRELAY_SECRETS_DIR', '')
+        return self.settings()[0].get('HOOKRELAY_SECRETS_DIR', '')
 
     def secrets_rendered(self):
         directory = self.secrets_dir()
@@ -255,16 +295,23 @@ class Host:
 
     def mark_unlocked(self):
         stamp = int(self.now())
-        state = self._update(lambda state: state.update(unlocked_at=stamp))
+        env_file = str(self.selected_env_file or self.default_env_file)
+        state = self._update(lambda state: state.update(unlocked_at=stamp, env_file=env_file))
         if not self.unlocked(state):
-            log(f'a deployment was recorded, but HOOKRELAY_SECRETS_DIR ({self.secrets_dir() or "unset"}) holds '
-                'no rendered secrets: the host stays locked')
+            problem = self.settings()[1]
+            log(f'a deployment was recorded, but '
+                + (f'its environment file is not used: {problem}' if problem else
+                   f'HOOKRELAY_SECRETS_DIR ({self.secrets_dir() or "unset"}) of {env_file} holds no rendered secrets')
+                + ': the host stays locked')
             return 1
-        log(f'unlocked at {iso(stamp)}')
+        log(f'unlocked at {iso(stamp)} (environment file {env_file})')
         return 0
 
     def lock(self):
-        self._update(lambda state: state.update(unlocked_at=None))
+        def forget(state):
+            state.update(unlocked_at=None)
+            state.pop('env_file', None)
+        self._update(forget)
         log('locked: the scheduled jobs refuse to run until the next successful deployment')
         return 0
 
@@ -272,8 +319,10 @@ class Host:
         def count(state):
             state['refusals'][name] = state['refusals'].get(name, 0) + 1
         state = self._update(count)
+        problem = self.settings()[1]
         reason = ('no successful deploy/bin/deploy.sh since the boot at ' + iso(state['boot_time'])
                   if state.get('unlocked_at') is None else
+                  f'its environment file is not used: {problem}' if problem else
                   f'HOOKRELAY_SECRETS_DIR ({self.secrets_dir() or "unset"}) holds no rendered secrets')
         log(f'refusing {name}: the host is locked ({reason}); deploy/bin/unlock.sh runs it once the host '
             f'is unlocked if it is overdue (refusal {state["refusals"][name]} since the boot)')
@@ -303,14 +352,16 @@ class Host:
         return satisfied is None or satisfied < due.timestamp()
 
     def command(self, job):
-        settings = read_settings(self.env_file)
+        settings, problem = self.settings()
+        if problem:
+            raise LookupError(f'{job.name} cannot read its settings: {problem}')
         command = []
         for part in job.command:
             placeholder = PLACEHOLDER.match(part)
             if placeholder:
                 value = settings.get(placeholder.group(1), '')
                 if not value:
-                    raise LookupError(f'{job.name} needs {placeholder.group(1)} in {self.env_file}')
+                    raise LookupError(f'{job.name} needs {placeholder.group(1)} in {self.env_file()}')
                 command.append(value)
             else:
                 command.append(part)
@@ -384,7 +435,8 @@ class Host:
         unlocked = self.unlocked(state)
         print(f'host: {"unlocked at " + iso(state["unlocked_at"]) if unlocked else "LOCKED"}; booted '
               f'{iso(state["boot_time"])}; secrets directory {self.secrets_dir() or "unset"} '
-              f'{"rendered" if self.secrets_rendered() else "empty or missing"}')
+              f'{"rendered" if self.secrets_rendered() else "empty or missing"}; environment file '
+              f'{self.env_file()}' + (f' NOT USED ({self.settings()[1]})' if self.settings()[1] else ''))
         now = datetime.fromtimestamp(self.now(), tz=timezone.utc)
         for job in JOBS:
             satisfied = self.satisfied_at(job)
@@ -429,6 +481,7 @@ def main(argv=None, host=None):
     parser.add_argument('--state-dir', default=str(STATE_DIR))
     parser.add_argument('--stamp-dir', default=str(STAMP_DIR))
     parser.add_argument('--checkout', default=str(CHECKOUT))
+    parser.add_argument('--env-file', default=os.environ.get('HOOKRELAY_ENV_FILE') or None)
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('boot', 'mark-unlocked', 'lock', 'run-overdue', 'status'):
         commands.add_parser(name)
@@ -437,7 +490,10 @@ def main(argv=None, host=None):
     run.add_argument('--if-overdue', action='store_true')
     run.add_argument('job', choices=JOB_NAMES)
     arguments = parser.parse_args(argv)
-    host = host or Host(arguments.state_dir, arguments.stamp_dir, arguments.checkout)
+    if host is None:
+        host = Host(arguments.state_dir, arguments.stamp_dir, arguments.checkout, env_file=arguments.env_file)
+    else:  # an injected host (scripts/test_host_state.py): this call's selection only
+        host.selected_env_file = Path(arguments.env_file).absolute() if arguments.env_file else None
     if arguments.command == 'boot':
         return host.boot()
     if arguments.command == 'mark-unlocked':

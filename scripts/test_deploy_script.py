@@ -233,5 +233,21 @@ class DeployScriptTest(unittest.TestCase):
         self.assertIn('could not be read', result.stderr)
 
 
+    # ==================== UNLOCK RECORD (PR #51 review, comment 1) ====================
+
+    def test_givenSelectedEnvironmentFile_whenTheUnlockIsRecorded_thenHostStateGetsThatFile(self):
+        # Given a fake python3 that records its arguments
+        log = self.work / 'python3.log'
+        (self.bin / 'python3').write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{log}"\n')
+        (self.bin / 'python3').chmod(0o755)
+
+        # When
+        result = self.run_function('record_unlocked')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([str(DEPLOY_SCRIPT.parent / 'host-state.py'), '--env-file', str(self.env_file),
+                          'mark-unlocked'], log.read_text().splitlines())
+
 if __name__ == '__main__':
     unittest.main()

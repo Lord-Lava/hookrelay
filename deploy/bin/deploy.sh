@@ -472,9 +472,10 @@ rollback_hint() {
 }
 
 # The host is unlocked once a deployment of this boot succeeded (step R8.4b): the scheduled jobs of
-# deploy/systemd run from then on, and hookrelay_host_unlocked becomes 1.
+# deploy/systemd run from then on, and hookrelay_host_unlocked becomes 1. host-state.py records this
+# deployment's environment file, so the scheduled jobs read the settings checked here.
 record_unlocked() {
-	python3 "$deploy_dir/bin/host-state.py" mark-unlocked ||
+	python3 "$deploy_dir/bin/host-state.py" --env-file "$env_file" mark-unlocked ||
 		fail "deployed, but the unlock could not be recorded (deploy/bin/host-state.py, above); the scheduled jobs refuse to run until it is"
 }
 

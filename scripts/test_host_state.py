@@ -363,6 +363,110 @@ class LockStateTest(HostFixture):
         self.assertEqual(75, status)
 
 
+class EnvironmentFileTest(HostFixture):
+
+    # ==================== THE SELECTED ENVIRONMENT FILE (PR #51 review, comment 1) ====================
+
+    def write_selected(self, secrets_dir, recipient):
+        selected = self.checkout.parent / 'etc' / 'hookrelay.env'
+        selected.parent.mkdir(exist_ok=True)
+        selected.write_text(f'HOOKRELAY_SECRETS_DIR={secrets_dir}\nHOOKRELAY_BACKUP_AZURE_ACCOUNT=selectedaccount\n'
+                            f'HOOKRELAY_DUMP_RECIPIENT={recipient}\n')
+        selected.chmod(0o600)
+        return selected
+
+    def test_givenDeploymentWithASelectedFileAndNoDefault_whenMarkedUnlocked_thenUnlockedAndJobsUseThatFile(self):
+        # Given deploy.sh ran with HOOKRELAY_ENV_FILE; deploy/.env.prod does not exist
+        (self.checkout / 'deploy' / '.env.prod').unlink()
+        selected = self.write_selected(self.secrets, RECIPIENT)
+        self.render_secrets()
+        self.call('boot')
+
+        # When
+        marked, output = self.call('--env-file', str(selected), 'mark-unlocked')
+        allowed, _ = self.call('require-unlocked', 'logical-dump')
+        ran, _ = self.call('run', 'logical-dump')
+
+        # Then: the scheduled job (no selection of its own) reads the file of the deployment
+        self.assertEqual((0, 0, 0), (marked, allowed, ran), output)
+        self.assertEqual([f'pg-dump.sh|--recipient {RECIPIENT} --upload --out-dir /var/backups/hookrelay|'
+                          f'{self.secrets}|selectedaccount'], self.calls())
+
+    def test_givenDefaultFileWithOtherSettings_whenDeployedWithASelectedFile_thenJobsUseTheSelectedOne(self):
+        # Given a default file whose recipient and secrets directory differ from the deployment's
+        other_recipient = 'age1' + 'p' * 58
+        selected = self.write_selected(self.secrets, other_recipient)
+        self.write_env(recipient=RECIPIENT)
+        self.render_secrets()
+        self.call('boot')
+        self.call('--env-file', str(selected), 'mark-unlocked')
+
+        # When
+        status, _ = self.call('run', 'logical-dump')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertIn(f'--recipient {other_recipient} ', self.calls()[0])
+        self.assertTrue(self.calls()[0].endswith('|selectedaccount'))
+
+    def test_givenHookrelayEnvFileInTheEnvironment_whenMarkedUnlocked_thenThatFileIsRecorded(self):
+        # Given (deploy.sh's caller exported HOOKRELAY_ENV_FILE)
+        (self.checkout / 'deploy' / '.env.prod').unlink()
+        selected = self.write_selected(self.secrets, RECIPIENT)
+        self.render_secrets()
+        self.call('boot')
+
+        # When
+        with mock.patch.dict(os.environ, {'HOOKRELAY_ENV_FILE': str(selected)}):
+            marked, output = self.call('mark-unlocked')
+        allowed, _ = self.call('require-unlocked', 'backup-diff')
+
+        # Then
+        self.assertEqual((0, 0), (marked, allowed), output)
+
+    def test_givenNoSelection_whenMarkedUnlocked_thenTheDefaultFileIsUsedAsBefore(self):
+        # Given the default workflow
+        self.render_secrets()
+        self.call('boot')
+
+        # When
+        marked, _ = self.call('mark-unlocked')
+        ran, _ = self.call('run', 'backup-diff')
+
+        # Then
+        self.assertEqual((0, 0), (marked, ran))
+        self.assertEqual([f'pgbackrest.sh|backup diff|{self.secrets}|hookrelaybeta'], self.calls())
+
+    def test_givenRecordedFileWritableByOthers_whenAJobRuns_thenRefusedAndItsSettingsAreNotUsed(self):
+        # Given the recorded file became writable by others after the unlock
+        selected = self.write_selected(self.secrets, RECIPIENT)
+        self.render_secrets()
+        self.call('boot')
+        self.call('--env-file', str(selected), 'mark-unlocked')
+        selected.chmod(0o666)
+
+        # When
+        status, output = self.call('run', 'logical-dump')
+
+        # Then
+        self.assertEqual(75, status)
+        self.assertIn('writable by group or others', output)
+        self.assertEqual([], self.calls())
+
+    def test_givenLockedAgain_whenTheNextBootStarts_thenTheRecordedFileIsForgotten(self):
+        # Given
+        selected = self.write_selected(self.secrets, RECIPIENT)
+        self.render_secrets()
+        self.call('boot')
+        self.call('--env-file', str(selected), 'mark-unlocked')
+
+        # When
+        self.call('lock')
+
+        # Then
+        self.assertNotIn('env_file', (self.state_dir / 'state.json').read_text())
+
+
 class JobRunTest(HostFixture):
 
     # ==================== RUNNING A JOB ====================
