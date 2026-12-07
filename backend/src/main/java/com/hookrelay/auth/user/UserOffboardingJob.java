@@ -35,7 +35,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * <p>A deletion still pending seven days after its request (database clock) whose retry fails again
  * is logged at ERROR, at most once per day per user, and counted in {@value
  * HookRelayMeters#CONSOLE_OFFBOARDING_STUCK} ({@code docs/runbooks/keycloak-operations.md}, "Stuck
- * offboarding"). Logs carry user IDs only, never an email or a token.
+ * offboarding"). When a Keycloak outage ends a run, the batch's remaining stuck deletions, which
+ * that outage keeps from being retried, are reported the same way, so during a long outage every
+ * stuck deletion within a batch of the cursor keeps being reported daily instead of only the one
+ * row each run reaches (PR #48 review, comment 28). Logs carry user IDs only, never an email or a
+ * token.
  */
 public class UserOffboardingJob {
 
@@ -104,7 +108,8 @@ public class UserOffboardingJob {
     cursor = batch.size() < BATCH_SIZE ? null : batch.getLast();
     int finalized = 0;
     int failed = 0;
-    for (PendingDeletion pending : batch) {
+    for (int index = 0; index < batch.size(); index++) {
+      PendingDeletion pending = batch.get(index);
       try {
         if (offboarding.retry(pending)) {
           finalized++;
@@ -113,6 +118,7 @@ public class UserOffboardingJob {
       } catch (KeycloakAdminUnavailableException unavailable) {
         failed++;
         reportIfStuck(pending);
+        batch.subList(index + 1, batch.size()).forEach(this::reportIfStuck);
         cursor = pending;
         LOG.warn(
             "Offboarding run stopped: Keycloak unavailable; the next run continues after this"

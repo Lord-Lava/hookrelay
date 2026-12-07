@@ -188,6 +188,28 @@ class UserOffboardingJobTest {
   }
 
   @Test
+  void givenKeycloakOutage_whenRunStops_thenRemainingStuckDeletionsOfTheBatchReported(
+      CapturedOutput output) {
+    // Given: three stuck deletions; Keycloak is down at the first
+    List<PendingDeletion> batch = pending(3, true);
+    when(users.pendingDeletions(null, UserOffboardingJob.BATCH_SIZE)).thenReturn(batch);
+    when(offboarding.retry(batch.getFirst()))
+        .thenThrow(new KeycloakAdminUnavailableException("status 503"));
+
+    // When
+    Run run = job.runOnce();
+
+    // Then: one attempt, and every stuck deletion of the batch reported once
+    assertThat(run).isEqualTo(new Run(3, 0, 1));
+    verify(offboarding).retry(batch.getFirst());
+    verify(offboarding, never()).retry(batch.get(1));
+    assertThat(registry.get(STUCK).counter().count()).isEqualTo(3);
+    for (PendingDeletion pending : batch) {
+      assertThat(output.getAll()).contains("Account deletion of user " + pending.id());
+    }
+  }
+
+  @Test
   void givenStuckDeletionThatSucceeds_whenRunOnce_thenNotReported() {
     // Given
     PendingDeletion stuck = pending(1, true).getFirst();

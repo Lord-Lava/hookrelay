@@ -2358,6 +2358,12 @@ authoritative for the details.
   and `ApiKeyCompromiseRunbookIntegrationTest` (the runbook's statement as written, active and
   deactivated organization), both red before the fix. The key lookup itself is unchanged (no
   extra read per machine request).
+- Review fix (2026-12-07, PR #48 review, comment 28): during a full Keycloak outage each run of
+  `UserOffboardingJob` attempted one deletion, and a deletion was reported stuck only when
+  attempted, so with a few hundred pending deletions `HookRelayConsoleOffboardingStuck` could
+  resolve and fire again. When an outage ends a run, the batch's remaining stuck deletions are now
+  reported too (still at most once a day each), so every stuck deletion within a batch of the
+  cursor keeps the alert's 25-hour window filled. `UserOffboardingJobTest` covers it.
 ---
 
 ### Step A.8 — Console rate limits and per-action quotas
