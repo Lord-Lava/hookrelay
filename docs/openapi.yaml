@@ -1123,7 +1123,8 @@ paths:
         console request. email, emailVerified and displayName are the stored, authoritative values,
         written monotonically by the token's issue time (an older token never restores an earlier
         email or verified flag). memberships lists the caller's memberships of active organizations
-        with the caller's role, by organization name, at most 100. Allowed before the email is
+        with the caller's role, by organization name: all of them, at most 100, because
+        hookrelay.console.memberships.max-per-user cannot exceed 100. Allowed before the email is
         verified; every console route except this one and DELETE /v1/console/me requires a
         verified email. BFF only.
       tags: [console]
@@ -1244,8 +1245,10 @@ paths:
     get:
       summary: The caller's organizations (console)
       description: >-
-        The active organizations the caller is a member of, with the caller's role, ordered by name,
-        at most 100 (the membership limit per user). A deactivated organization is not listed.
+        The active organizations the caller is a member of, with the caller's role, ordered by name.
+        The list is not paged and is complete: hookrelay.console.memberships.max-per-user (100 by
+        default) can be set no higher than 100, the most this list holds. A deactivated
+        organization is not listed.
         Requires a verified email. BFF only.
       tags: [console]
       security:

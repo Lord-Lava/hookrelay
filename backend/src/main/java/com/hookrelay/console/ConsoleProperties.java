@@ -362,13 +362,17 @@ public record ConsoleProperties(
    * docs/AUTH_PLAN.md}, Section 8; value approved 2026-12-05).
    *
    * @param maxPerUser how many memberships of active organizations one user may hold (default 100),
-   *     1 to 1,000; joining one more is a 409 {@code organization-limit-reached} with the detail
-   *     "Membership limit reached"
+   *     1 to {@value #MAX_PER_USER}; joining one more is a 409 {@code organization-limit-reached}
+   *     with the detail "Membership limit reached"
    */
   public record Memberships(Integer maxPerUser) {
 
-    /** Largest {@code max-per-user}. */
-    public static final int MAX_PER_USER = 1000;
+    /**
+     * Largest {@code max-per-user}: {@link ConsoleMembershipQuery#MAX_LISTED}, because the caller's
+     * organization lists ({@code GET /v1/console/me} and {@code /v1/console/organizations}) are not
+     * paged, so a larger limit would let a user hold memberships those lists silently leave out.
+     */
+    public static final int MAX_PER_USER = ConsoleMembershipQuery.MAX_LISTED;
 
     public Memberships {
       maxPerUser = maxPerUser == null ? 100 : maxPerUser;

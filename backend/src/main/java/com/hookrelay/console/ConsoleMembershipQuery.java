@@ -11,7 +11,10 @@ import java.util.UUID;
  */
 public interface ConsoleMembershipQuery {
 
-  /** The most memberships listed; the membership cap per user is not larger. */
+  /**
+   * The most memberships listed. The membership limit per user cannot be larger ({@link
+   * ConsoleProperties.Memberships#MAX_PER_USER} is this value), so the list is always complete.
+   */
   int MAX_LISTED = 100;
 
   /**

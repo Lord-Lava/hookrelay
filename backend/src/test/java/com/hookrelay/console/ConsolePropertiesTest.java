@@ -229,9 +229,9 @@ class ConsolePropertiesTest {
         + " be from 1 to 100",
     "organizations.max-owned-per-user=101, hookrelay.console.organizations.max-owned-per-user must"
         + " be from 1 to 100",
-    "memberships.max-per-user=0, hookrelay.console.memberships.max-per-user must be from 1 to 1000",
-    "memberships.max-per-user=1001, hookrelay.console.memberships.max-per-user must be from 1 to"
-        + " 1000"
+    "memberships.max-per-user=0, hookrelay.console.memberships.max-per-user must be from 1 to 100",
+    "memberships.max-per-user=101, hookrelay.console.memberships.max-per-user must be from 1 to"
+        + " 100"
   })
   void givenLimitOutOfRange_whenBound_thenStartupFailsNamingTheProperty(
       String property, String message) {
@@ -246,7 +246,7 @@ class ConsolePropertiesTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"1, 1", "100, 1000"})
+  @CsvSource({"1, 1", "100, 100"})
   void givenLimitsAtTheirBounds_whenBound_thenAccepted(int owned, int memberships) {
     // When
     consoleContext

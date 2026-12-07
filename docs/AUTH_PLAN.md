@@ -451,7 +451,7 @@ Rule labels in the `prod` column are symbolic (Section 0, "Configuration-guard r
 | `hookrelay.console.dashboard-base-url` | URI | `http://localhost:3001` (the local dashboard port; Grafana holds 127.0.0.1:3000 locally) | — | `HOOKRELAY_DASHBOARD_BASE_URL` | no | rule *CFG-AUTH-DASHBOARD-URL*: `https://` when console enabled | A.4 |
 | `hookrelay.console.api-keys.max-active-per-project` | int | `20` (**APPROVED 2026-12-05**) | count | — | no | 1 to 1,000 | A.5 |
 | `hookrelay.console.projects.max-per-organization` | int | `20` (**APPROVED 2026-12-05**; replaced by plan limits in B.1) | count | — | no | 1 to 1,000 | A.5 |
-| `hookrelay.console.memberships.max-per-user` | int | `100` (**APPROVED 2026-12-05**) | count | — | no | 1 to 1,000 | A.3 |
+| `hookrelay.console.memberships.max-per-user` | int | `100` (**APPROVED 2026-12-05**) | count | — | no | 1 to 100 (the unpaged organization lists' length; PR #48 review, comment 8) | A.3 |
 | `hookrelay.console.keycloak-admin.base-url` | URI | empty | — | `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL` | no | when console enabled, non-blank | A.7 |
 | `hookrelay.console.keycloak-admin.realm` | string | `hookrelay` | — | — | no | non-blank | A.7 |
 | `hookrelay.console.keycloak-admin.client-id` | string | `hookrelay-backend-admin` | — | — | no | non-blank | A.7 |
@@ -1536,6 +1536,11 @@ and the implementation notes of ADR-030 and ADR-031 are authoritative for the de
   and the audit log) and `docs/diagrams/05-data-model.md` section 5.5 (V26 to V28); 1.3, 5.4 and
   6.7 are updated. Rendered with `minlag/mermaid-cli` 12.0.1 (pinned digest) without errors.
 
+- Review fix (2026-12-07, PR #48 review, comment 8): `memberships.max-per-user` binds from 1 to
+  100 (`ConsoleProperties.Memberships.MAX_PER_USER` is `ConsoleMembershipQuery.MAX_LISTED`), not
+  1,000: `GET /v1/console/me` and `GET /v1/console/organizations` are not paged and list at most
+  100 memberships, so a larger limit would have left memberships out without a signal.
+  `ConsolePropertiesTest` binds 100 and refuses 101 at start-up.
 ---
 
 ### Step A.4 — Invitations: email-bound, single-use, expiring links; create, list, revoke, accept
