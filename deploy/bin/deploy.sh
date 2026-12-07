@@ -82,6 +82,7 @@ postgres_digest_file=$deploy_dir/postgres-image-digest.txt
 keycloak_digest_file=$deploy_dir/keycloak-image-digest.txt
 last_good=$deploy_dir/.last-good
 deploy_lock=/run/lock/hookrelay-deploy.lock
+systemd_unit_dir=/etc/systemd/system
 check_only=false
 recreate_backend=false
 recreate_postgres=false
@@ -269,6 +270,23 @@ check_smtp_premises() {
 		/Re-review before SMTP is enabled/ && id != "" { print id }' "$ignore_file" | sort -u | xargs)
 	[ -z "$entries" ] ||
 		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress (\"Re-review before SMTP is enabled\"): re-review them first (docs/dependency-review.md, AGENTS.md section 4.5) and rewrite or remove them (docs/runbooks/keycloak-operations.md, SMTP settings)"
+}
+
+# The nightly logical dump (deploy/systemd, step R8.4b) needs its age recipient. Without it the job
+# fails every night and every unlock ends with exit status 3, which teaches operators to ignore that
+# status (PR #51 review, maintainer comment 9): refused once the dump's timer is installed. Before
+# that (the first deployment of a new host, deploy/README.md steps 5 and 9) it may stay empty. The
+# value is never printed: a pasted identity would be a secret.
+check_dump_recipient() {
+	local recipient
+	recipient=$(setting HOOKRELAY_DUMP_RECIPIENT)
+	if [ -z "$recipient" ]; then
+		[ ! -e "$systemd_unit_dir/hookrelay-logical-dump.timer" ] ||
+			fail "HOOKRELAY_DUMP_RECIPIENT is not set in $env_file, but the nightly dump is scheduled (hookrelay-logical-dump.timer): set the age recipient of the dumps (docs/operations/backup-restore.md, First setup)"
+		return 0
+	fi
+	[[ $recipient =~ ^age1[0-9a-z]{58,}$ ]] ||
+		fail "HOOKRELAY_DUMP_RECIPIENT in $env_file is not an age recipient (age1..., the public key; never the identity)"
 }
 
 check_secrets() {
@@ -555,6 +573,7 @@ image=$(setting HOOKRELAY_IMAGE)
 if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
 	compose_files+=(-f "$smtp_file")
 fi
+check_dump_recipient
 check_secrets
 check_host_policy
 compose config --quiet

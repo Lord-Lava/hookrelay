@@ -243,6 +243,48 @@ class DeployScriptTest(unittest.TestCase):
         self.assertIn('could not be read', result.stderr)
 
 
+    # ==================== DUMP RECIPIENT (PR #51 review, maintainer comment 9) ====================
+
+    def check_dump_recipient(self, recipient, timer_installed):
+        units = self.work / 'systemd-system'
+        units.mkdir(exist_ok=True)
+        timer = units / 'hookrelay-logical-dump.timer'
+        if timer_installed:
+            timer.write_text('[Timer]\n')
+        else:
+            timer.unlink(missing_ok=True)
+        self.settings(HOOKRELAY_DUMP_RECIPIENT=recipient)
+        return self.run_function('check_dump_recipient', f'systemd_unit_dir={units}')
+
+    def test_givenNoRecipientAndTheDumpTimerInstalled_whenChecked_thenDeployRefused(self):
+        # Given / When: every night's dump would fail, and every unlock end with exit status 3
+        result = self.check_dump_recipient('', timer_installed=True)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('HOOKRELAY_DUMP_RECIPIENT is not set', result.stderr)
+
+    def test_givenNoRecipientBeforeTheTimersAreInstalled_whenChecked_thenAccepted(self):
+        # Given the first deployment of a new host (deploy/README.md, steps 5 and 9) / When
+        result = self.check_dump_recipient('', timer_installed=False)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenRecipient_whenChecked_thenOnlyAnAgeRecipientIsAccepted(self):
+        for recipient, accepted in (('age1' + 'q' * 58, True), ('age1yubikey1' + 'q' * 60, True),
+                                    ('AGE-SECRET-KEY-1' + 'Q' * 58, False), ('ssh-ed25519 AAAA', False),
+                                    ('age1' + 'q' * 10, False)):
+            with self.subTest(recipient=recipient[:20]):
+                # Given / When
+                result = self.check_dump_recipient(recipient, timer_installed=True)
+
+                # Then
+                self.assertEqual(0 if accepted else 1, result.returncode, result.stderr)
+                if not accepted:
+                    self.assertIn('is not an age recipient', result.stderr)
+                    self.assertNotIn(recipient, result.stderr)
+
     # ==================== UNLOCK RECORD (PR #51 review, comment 1) ====================
 
     def test_givenSelectedEnvironmentFile_whenTheUnlockIsRecorded_thenHostStateGetsThatFile(self):
