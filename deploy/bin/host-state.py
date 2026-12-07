@@ -30,6 +30,10 @@ runs once (docs/operations/backup-restore.md, "Schedules").
                                       of the operator does not stop the one in progress
   host-state.py status                the lock state and, per job, last success, last scheduled time
                                       and whether it is overdue
+  host-state.py check-storage         deploy/bin/check-secret-storage.py on HOOKRELAY_SECRETS_DIR, locked
+                                      or not (deploy/systemd/hookrelay-storage-check.timer, every 15
+                                      minutes): swap turned on, or an identity copied to disk, after the
+                                      unlock is caught between deployments; exit 1 when it refuses
 
 Options (before the command): --state-dir (default /run/hookrelay/state, tmpfs: the lock state and
 the refusal counts end with the boot), --stamp-dir (default /var/lib/hookrelay/jobs, on disk: one
@@ -55,8 +59,10 @@ text format, for a node-exporter textfile collector once the beta runs Prometheu
 "Host lock state"): hookrelay_host_unlocked (0 or 1), hookrelay_host_boot_time_seconds,
 hookrelay_host_last_unlock_timestamp_seconds (0 while locked),
 hookrelay_host_task_refusals_total{task} (since the boot) and
-hookrelay_host_task_last_success_timestamp_seconds{task} (0 when none is recorded). The label is
-"task", not "job", which Prometheus reserves for the scrape job.
+hookrelay_host_task_last_success_timestamp_seconds{task} (0 when none is recorded), and once
+check-storage ran in this boot hookrelay_host_secret_storage_ok (0 or 1) and
+hookrelay_host_secret_storage_checked_timestamp_seconds. The label is "task", not "job", which
+Prometheus reserves for the scrape job.
 
 Exit status: 0 success, 1 a job failed, 2 usage error, 75 refused because the host is locked.
 Linux only (boot id and /proc/stat). Standard library only; prints no secret.
@@ -88,6 +94,7 @@ DAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 SETTING = re.compile(r'^([A-Z][A-Z0-9_]*)=(.*)$')
 PLACEHOLDER = re.compile(r'^\{([A-Z][A-Z0-9_]*)\}$')
 DUMPS = '/var/backups/hookrelay'
+DEFAULT_SECRETS_DIR = '/run/hookrelay/secrets'
 
 
 @dataclass(frozen=True)
@@ -513,6 +520,27 @@ class Host:
             return 1
         return REFUSED if refused else 0
 
+    def check_storage(self):
+        """The storage rules of check-secret-storage.py, again after the unlock: tmpfs pages can be
+        swapped out the moment someone turns on swap. Checks HOOKRELAY_SECRETS_DIR (the default
+        directory when the environment file cannot be used); its findings go to the journal."""
+        directory = self.secrets_dir() or DEFAULT_SECRETS_DIR
+        checker = self.checkout / 'deploy' / 'bin' / 'check-secret-storage.py'
+        try:
+            safe = subprocess.run([sys.executable, str(checker), '--path', directory], check=False,
+                                  timeout=120).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as error:
+            log(f'cannot run {checker}: {error}')
+            safe = False
+        stamp = int(self.now())
+        self._update(lambda state: state.update(storage_ok=safe, storage_checked_at=stamp))
+        if not safe:
+            log(f'the secret storage check refused {directory} (above): rendered secrets may reach a disk; '
+                'docs/runbooks/host-unlock.md, Actions')
+            return 1
+        log(f'secret storage of {directory} checked')
+        return 0
+
     def status(self):
         state = self._load()
         unlocked = self.unlocked(state)
@@ -552,6 +580,13 @@ class Host:
                   '# TYPE hookrelay_host_task_last_success_timestamp_seconds gauge']
         lines += [f'hookrelay_host_task_last_success_timestamp_seconds{{task="{name}"}} {self.last_success(name) or 0}'
                   for name in JOB_NAMES]
+        if state.get('storage_checked_at') is not None:
+            lines += ['# HELP hookrelay_host_secret_storage_ok 1 when the last check-secret-storage.py run of this boot accepted the storage, 0 when it refused.',
+                      '# TYPE hookrelay_host_secret_storage_ok gauge',
+                      f'hookrelay_host_secret_storage_ok {1 if state.get("storage_ok") else 0}',
+                      '# HELP hookrelay_host_secret_storage_checked_timestamp_seconds Unix time of the last storage check of this boot.',
+                      '# TYPE hookrelay_host_secret_storage_checked_timestamp_seconds gauge',
+                      f'hookrelay_host_secret_storage_checked_timestamp_seconds {state["storage_checked_at"]}']
         return '\n'.join(lines) + '\n'
 
 
@@ -566,7 +601,7 @@ def main(argv=None, host=None):
     parser.add_argument('--checkout', default=str(CHECKOUT))
     parser.add_argument('--env-file', default=os.environ.get('HOOKRELAY_ENV_FILE') or None)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('boot', 'mark-unlocked', 'lock', 'run-overdue', 'status'):
+    for name in ('boot', 'mark-unlocked', 'lock', 'run-overdue', 'status', 'check-storage'):
         commands.add_parser(name)
     commands.add_parser('require-unlocked').add_argument('job', choices=JOB_NAMES)
     run = commands.add_parser('run')
@@ -589,6 +624,8 @@ def main(argv=None, host=None):
         return host.run(arguments.job, only_if_overdue=arguments.if_overdue)
     if arguments.command == 'run-overdue':
         return host.run_overdue()
+    if arguments.command == 'check-storage':
+        return host.check_storage()
     return host.status()
 
 

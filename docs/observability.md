@@ -599,7 +599,7 @@ keeps that state and writes it, on every change (the boot unit `hookrelay-host-s
 successful `deploy.sh`, each refused or finished scheduled job), to
 `/run/hookrelay/state/hookrelay-host.prom` in Prometheus's text format (mode 0644, checked with
 `promtool check metrics`). The backend does not emit these series; `scripts/verify-observability.py`
-therefore leaves the two that `HookRelayHostLocked` reads out of its emitted-metrics check.
+therefore leaves the host-state series that the alerts read out of its emitted-metrics check.
 
 | Series | Type | Meaning |
 |---|---|---|
@@ -608,6 +608,8 @@ therefore leaves the two that `HookRelayHostLocked` reads out of its emitted-met
 | `hookrelay_host_last_unlock_timestamp_seconds` | gauge | the time of the last unlock in this boot; 0 while locked |
 | `hookrelay_host_task_refusals_total{task}` | counter | scheduled jobs refused because the host was locked, since the boot (it restarts at 0 with every boot, which `increase` handles) |
 | `hookrelay_host_task_last_success_timestamp_seconds{task}` | gauge | the last success of each job, from its stamp in `/var/lib/hookrelay/jobs`; 0 when none is recorded |
+| `hookrelay_host_secret_storage_ok` | gauge | 1 when the last `check-secret-storage.py` run of `host-state.py check-storage` (every 15 minutes, `hookrelay-storage-check.timer`) accepted the storage, 0 when it refused; absent until the first check of the boot |
+| `hookrelay_host_secret_storage_checked_timestamp_seconds` | gauge | the time of that check; `HookRelayHostSecretStorageUnsafe` (warning) fires on a refusal or a check older than an hour |
 
 `task` has the five values of `deploy/systemd`: `backup-full`, `backup-diff`, `logical-dump`,
 `rabbitmq-export`, `backup-verify`. The label is not `job`, which Prometheus sets to the scrape job.

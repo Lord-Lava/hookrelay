@@ -1,0 +1,13 @@
+# The secret-storage check every 15 minutes, from 5 minutes after the boot (PR #51 review, maintainer
+# comment 15). It runs whether the host is locked or not: the rules hold for the empty tmpfs as well.
+[Unit]
+Description=HookRelay secret-storage check every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Unit=hookrelay-storage-check.service
+
+[Install]
+WantedBy=timers.target

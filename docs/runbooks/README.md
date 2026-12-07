@@ -129,6 +129,7 @@ provider decision and the support levels (no 24/7 coverage in the beta).
 | `HookRelayConsoleAuthFailureSpike` | warning | 15m | [auth-failure-spike.md](auth-failure-spike.md) |
 | `HookRelayHostLocked` | critical | immediate (15 minutes after the boot) | [host-unlock.md](host-unlock.md) |
 | `HookRelayHostStateMissing` | critical | immediate (15 minutes without the host state) | [host-unlock.md](host-unlock.md) |
+| `HookRelayHostSecretStorageUnsafe` | warning | next business day; at once when swap is the cause | [host-unlock.md](host-unlock.md) |
 
 "Immediate" rules have no `for` clause: they fire on the first evaluation whose expression holds.
 A readiness probe answering 503 has no alert of its own and is covered by

@@ -22,6 +22,14 @@ checkout in `/opt/hookrelay`.
   lock state, so `HookRelayHostLocked` cannot fire. `hookrelay-host-state.service` failed or is not
   enabled (`systemctl status hookrelay-host-state.service`; deploy/README.md, Provisioning order,
   step 9): treat the host as locked until `host-state.py status` says otherwise, and enable the unit.
+- Alert `HookRelayHostSecretStorageUnsafe` (warning): the 15-minute storage check
+  (`hookrelay-storage-check.timer`, `host-state.py check-storage`) refused, or has not run for an
+  hour. `sudo journalctl --unit hookrelay-storage-check.service --since -1h` names the reason; the
+  fixes are those of Action 2 (unencrypted swap: `sudo swapoff --all` at once, then remove it; an
+  identity on disk: secret-compromise.md case 5). Swap that was active while the host was unlocked
+  may have received rendered secrets: tell the maintainer, who decides on rotation
+  ([secret-compromise.md](secret-compromise.md)). A stale check: `systemctl status
+  hookrelay-storage-check.timer`.
 - While the host is locked `HookRelayTargetDown` does not fire (its expression excludes a locked
   host), so the first 15 minutes after a boot page nothing and the lock pages once.
 - After you start the VM (`az vm start`, for example after the 19:00 UTC auto-shutdown): every start

@@ -93,6 +93,8 @@ LAZY_METRICS = frozenset({
 HOST_STATE_METRICS = frozenset({
     'hookrelay_host_unlocked',
     'hookrelay_host_boot_time_seconds',
+    'hookrelay_host_secret_storage_ok',
+    'hookrelay_host_secret_storage_checked_timestamp_seconds',
 })
 # Grafana's built-in interval variables, replaced for a direct Prometheus query.
 GRAFANA_INTERVALS = {'$__rate_interval': '1m', '$__interval': '15s', '$__range': '5m'}

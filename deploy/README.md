@@ -306,7 +306,7 @@ on the host's disks: it stays on the operator's workstation or in the password m
    systemctl daemon-reload
    systemctl enable --now hookrelay-host-state.service
    systemctl enable --now hookrelay-backup-full.timer hookrelay-backup-diff.timer hookrelay-backup-verify.timer \
-     hookrelay-logical-dump.timer hookrelay-rabbitmq-export.timer
+     hookrelay-logical-dump.timer hookrelay-rabbitmq-export.timer hookrelay-storage-check.timer
    ```
 
    Enabling the boot unit on an unlocked host keeps it unlocked. Then run the jobs that the first

@@ -578,7 +578,14 @@ tests:
         values: '0x120'
       - series: 'up{instance="hr-beta:9100", job="node"}'
         values: '1x120'
+      - series: 'hookrelay_host_secret_storage_ok{instance="hr-beta:9100", job="node"}'
+        values: '1x120'
+      - series: 'hookrelay_host_secret_storage_checked_timestamp_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0+15x120'
     alert_rule_test:
+      - eval_time: 25m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts: []
       - eval_time: 25m
         alertname: HookRelayHostStateMissing
         exp_alerts: []
@@ -765,3 +772,48 @@ tests:
       - eval_time: 20m
         alertname: HookRelayHostStateMissing
         exp_alerts: []
+  # Comment 15: the periodic storage re-check.
+  - name: givenStorageCheckRefuses_whenEvaluated_thenHookRelayHostSecretStorageUnsafeFires
+    interval: 1m
+    input_series:
+      - series: 'hookrelay_host_secret_storage_ok{instance="hr-beta:9100", job="node"}'
+        values: '1x14 0x15'
+      - series: 'hookrelay_host_secret_storage_checked_timestamp_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "warning"
+            exp_annotations:
+              summary: "The beta host's secret storage check refused, or has not run for an hour"
+              description: "deploy/bin/check-secret-storage.py, run every 15 minutes by hookrelay-storage-check.timer, refused the storage of the rendered secrets (unencrypted swap active, the secrets directory not on tmpfs, or an age identity on disk), or its last run is more than an hour old. The tmpfs secrets may reach a disk: the journal of hookrelay-storage-check.service names the reason."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"
+  - name: givenStorageCheckStopped_whenAnHourPasses_thenHookRelayHostSecretStorageUnsafeFires
+    interval: 1m
+    input_series:
+      - series: 'hookrelay_host_secret_storage_ok{instance="hr-beta:9100", job="node"}'
+        values: '1x90'
+      - series: 'hookrelay_host_secret_storage_checked_timestamp_seconds{instance="hr-beta:9100", job="node"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: HookRelayHostSecretStorageUnsafe
+        exp_alerts:
+          - exp_labels:
+              instance: "hr-beta:9100"
+              job: "node"
+              severity: "warning"
+            exp_annotations:
+              summary: "The beta host's secret storage check refused, or has not run for an hour"
+              description: "deploy/bin/check-secret-storage.py, run every 15 minutes by hookrelay-storage-check.timer, refused the storage of the rendered secrets (unencrypted swap active, the secrets directory not on tmpfs, or an age identity on disk), or its last run is more than an hour old. The tmpfs secrets may reach a disk: the journal of hookrelay-storage-check.service names the reason."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md#diagnosis"

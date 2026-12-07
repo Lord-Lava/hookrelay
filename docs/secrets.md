@@ -245,7 +245,11 @@ store stays on the OS disk; it is ciphertext, also encrypted to the maintainer's
 
 `deploy/bin/check-secret-storage.py` enforces them twice: `unlock.sh` runs it before it reads the
 identity (nothing is read or written when it refuses), and `deploy.sh` before any container changes
-(`deploy.sh --check` included). It names each reason and never a value.
+(`deploy.sh --check` included). It names each reason and never a value. Between deployments
+`hookrelay-storage-check.timer` runs it every 15 minutes (`host-state.py check-storage`), so swap
+turned on after the unlock is reported as `hookrelay_host_secret_storage_ok 0` and alert
+`HookRelayHostSecretStorageUnsafe` (warning), not only at the next deployment; it reports, it does
+not stop the stack. Pages swapped out before the check noticed stay a residual risk.
 
 | Rule | How it is checked |
 |---|---|

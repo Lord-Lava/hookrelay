@@ -1,0 +1,14 @@
+# HookRelay secret-storage check (PR #51 review, maintainer comment 15): deploy/bin/check-secret-storage.py
+# runs at every unlock and deployment, but swap turned on afterwards (swapon, or an agent enabling
+# resource-disk swap) would let the tmpfs secrets reach a disk unnoticed until the next deployment.
+# Started by hookrelay-storage-check.timer; the result is hookrelay_host_secret_storage_ok in
+# /run/hookrelay/state/hookrelay-host.prom (alert HookRelayHostSecretStorageUnsafe) and the journal.
+[Unit]
+Description=HookRelay secret-storage check (tmpfs, no unencrypted swap, no identity on disk)
+Documentation=https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/host-unlock.md
+After=local-fs.target hookrelay-host-state.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/hookrelay/deploy/bin/host-state.py check-storage
+TimeoutStartSec=5min

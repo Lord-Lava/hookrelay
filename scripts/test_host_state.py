@@ -224,7 +224,8 @@ class SystemdUnitsTest(unittest.TestCase):
 
     def test_givenTimers_whenParsed_thenOneTimerPerJobWithItsScheduleAndPersistent(self):
         # Given
-        timers = {path.name: parse_unit(path.read_text()) for path in sorted(UNITS.glob('*.timer'))}
+        timers = {path.name: parse_unit(path.read_text()) for path in sorted(UNITS.glob('*.timer'))
+                  if path.name != 'hookrelay-storage-check.timer'}
 
         # When
         names = set(timers)
@@ -300,7 +301,8 @@ class SystemdUnitsTest(unittest.TestCase):
         files = {path.name for path in UNITS.iterdir()}
 
         # Then
-        self.assertEqual({'hookrelay-host-state.service', 'hookrelay-job@.service'}
+        self.assertEqual({'hookrelay-host-state.service', 'hookrelay-job@.service',
+                          'hookrelay-storage-check.service', 'hookrelay-storage-check.timer'}
                          | {f'hookrelay-{name}.timer' for name in tool.JOB_NAMES}, files)
 
 
@@ -1002,6 +1004,84 @@ class OverdueTest(HostFixture):
         self.assertIn('OVERDUE', dump)
 
 
+class StorageCheckTest(HostFixture):
+
+    # ==================== PERIODIC STORAGE CHECK (maintainer comment 15) ====================
+
+    FAKE_CHECKER = """import os, sys
+directory = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(directory, 'checker.log'), 'a') as log:
+    log.write(' '.join(sys.argv[1:]) + '\\n')
+status_file = os.path.join(directory, 'checker.status')
+if os.path.exists(status_file):
+    print('check-secret-storage: swap file /mnt/swapfile is active and not encrypted', file=sys.stderr)
+    sys.exit(int(open(status_file).read()))
+print('check-secret-storage: ok')
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = self.checkout / 'deploy' / 'bin'
+        self.bin.mkdir(parents=True)
+        (self.bin / 'check-secret-storage.py').write_text(self.FAKE_CHECKER)
+
+    def test_givenSafeStorage_whenChecked_thenMetricOneWithTheTime(self):
+        # Given
+        self.call('boot')
+
+        # When
+        status, output = self.call('check-storage')
+
+        # Then: the configured directory is checked, whether the host is locked or not
+        self.assertEqual(0, status, output)
+        self.assertEqual([f'--path {self.secrets}'], (self.bin / 'checker.log').read_text().splitlines())
+        self.assertEqual(1, self.metric('hookrelay_host_secret_storage_ok'))
+        self.assertEqual(utc('2026-12-08T08:00'), self.metric('hookrelay_host_secret_storage_checked_timestamp_seconds'))
+
+    def test_givenSwapTurnedOnAfterTheUnlock_whenChecked_thenMetricZeroAndTheReasonLogged(self):
+        # Given an unlocked host on which someone ran swapon afterwards
+        self.call('boot')
+        self.unlock()
+        (self.bin / 'checker.status').write_text('1\n')
+
+        # When
+        status, output = self.call('check-storage')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertIn('the secret storage check refused', output)
+        self.assertEqual(0, self.metric('hookrelay_host_secret_storage_ok'))
+        self.assertEqual(1, self.metric('hookrelay_host_unlocked'))
+
+    def test_givenUnusableEnvironmentFile_whenChecked_thenTheDefaultDirectoryIsCheckedAndReported(self):
+        # Given an environment file writable by others: its HOOKRELAY_SECRETS_DIR is not used
+        (self.checkout / 'deploy' / '.env.prod').chmod(0o666)
+        self.call('boot')
+
+        # When
+        status, _ = self.call('check-storage')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual(['--path /run/hookrelay/secrets'], (self.bin / 'checker.log').read_text().splitlines())
+
+    def test_givenCheckUnits_whenParsed_thenEveryFifteenMinutesFromFiveMinutesAfterTheBoot(self):
+        # Given
+        timer = parse_unit((UNITS / 'hookrelay-storage-check.timer').read_text())
+        service = parse_unit((UNITS / 'hookrelay-storage-check.service').read_text())
+
+        # When
+        start = values(service, 'Service', 'ExecStart')
+
+        # Then
+        self.assertEqual(['/opt/hookrelay/deploy/bin/host-state.py check-storage'], start)
+        self.assertEqual(['oneshot'], values(service, 'Service', 'Type'))
+        self.assertEqual(['5min'], values(timer, 'Timer', 'OnBootSec'))
+        self.assertEqual(['15min'], values(timer, 'Timer', 'OnUnitActiveSec'))
+        self.assertEqual(['hookrelay-storage-check.service'], values(timer, 'Timer', 'Unit'))
+        self.assertEqual(['timers.target'], values(timer, 'Install', 'WantedBy'))
+
+
 class MetricsFormatTest(HostFixture):
 
     # ==================== METRICS FILE ====================
@@ -1023,7 +1103,7 @@ class MetricsFormatTest(HostFixture):
             self.assertIn(f'# HELP {family} ', text)
             self.assertIn(f'# TYPE {family} ', text)
         self.assertNotIn('job=', text)
-        self.assertEqual(3 + 2 * len(tool.JOB_NAMES), len(samples))
+        self.assertEqual(3 + 2 * len(tool.JOB_NAMES), len(samples))  # no storage check ran yet
         self.assertTrue(text.endswith('\n'))
 
 
