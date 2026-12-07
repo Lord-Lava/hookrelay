@@ -3602,13 +3602,14 @@ whose step A.1 changed the same deployment files; [secrets.md](secrets.md#where-
   ([runbooks/host-unlock.md](runbooks/host-unlock.md));
 - `deploy/bin/check-secret-storage.py`, run by `unlock.sh` before it reads the identity and by
   `deploy.sh` before any container changes, refuses a `HOOKRELAY_SECRETS_DIR` that is not on tmpfs,
-  active swap that is not dm-crypt or zram, and an age identity on disk;
+  active swap that is not dm-crypt (an encrypting mode) or zram without a writeback device, and an
+  age identity on disk;
 - fail-closed start, observed per service: Docker refuses every container whose secret file is
   missing (its bind source), and the second layers of the backend (production configuration guard),
   PostgreSQL and Keycloak refuse as well; RabbitMQ has none, so the static rules now pin its
   password-file mount;
 - the backup and export schedule is code (`deploy/systemd`): every job refuses to run while the host
-  is locked, and the unlock runs the overdue ones, because `Persistent=true` loses a catch-up that is
+  is locked, and the unlock starts the overdue ones through their units, because `Persistent=true` loses a catch-up that is
   refused at boot ([operations/backup-restore.md](operations/backup-restore.md#schedules-private-beta-host));
 - the locked state is published by `deploy/bin/host-state.py` (`hookrelay_host_unlocked`) and alerted
   by `HookRelayHostLocked`, 15 minutes after a boot (PROPOSED); the beta runs no Prometheus yet, so

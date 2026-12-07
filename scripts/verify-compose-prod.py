@@ -59,7 +59,14 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         HOOKRELAY_SECRETS_DIR under /run/ (tmpfs), render-secrets.sh has no default
                         age identity, and no file under deploy/ names the R8.4 disk locations
                         /etc/hookrelay/secrets or /etc/hookrelay/age.key, except
-                        bin/check-secret-storage.py, which refuses them
+                        bin/check-secret-storage.py, which refuses them. The files are those Git
+                        would commit (git ls-files: tracked, or new and not ignored), never an
+                        ignored local file such as a real deploy/.env.prod; outside a Git checkout
+                        every file under deploy/. And the refusal is wired: bin/deploy.sh calls
+                        check_secrets, whose check-secret-storage.py --path "$directory" (failing
+                        the deployment) precedes the secret-file loop, and bin/unlock.sh runs it,
+                        failing, on "$secrets_dir" before it creates anything and on
+                        "$identity_dir" before it reads the identity (head -c)
 --live --image REF additionally starts the topology with deploy/compose.smoke.yml (Caddy on an
 ephemeral loopback 443 with its internal CA, HOOKRELAY_PUBLIC_HOST=localhost, generated secrets)
 as a uniquely named project, asserts the runtime properties below, and always removes the project
@@ -1312,13 +1319,89 @@ def check_secret_storage(env_example, deploy_files):
     return found
 
 
+STORAGE_CHECK = r'python3 "\$deploy_dir/bin/check-secret-storage\.py" --path "\${name}"(?: >/dev/null)?'
+
+
+def guarded_call(lines, name):
+    """The index of the first line that runs check-secret-storage.py --path "$<name>" and fails when it
+    refuses (`|| fail ...` on the line or `||` and then a line starting with fail), else None."""
+    call = re.compile(r'^\s*' + STORAGE_CHECK.replace('{name}', re.escape(name)) + r' \|\|\s*(.*)$')
+    for index, line in enumerate(lines):
+        match = call.match(line)
+        if not match:
+            continue
+        rest = match.group(1) or (lines[index + 1].strip() if index + 1 < len(lines) else '')
+        if re.match(r'^fail\b', rest):
+            return index
+    return None
+
+
+def first_line(lines, pattern):
+    return next((index for index, line in enumerate(lines) if re.search(pattern, line)), None)
+
+
+def check_storage_wiring(deploy_sh, unlock_sh):
+    """The storage refusal of check-secret-storage.py is wired into both callers: bin/deploy.sh's
+    check_secrets runs it on the secrets directory, failing, before its secret-file loop, and the
+    main flow calls check_secrets; bin/unlock.sh runs it, failing, on the secrets directory before it
+    creates the private directory and on that directory before it reads the identity."""
+    found = []
+
+    def problem(detail):
+        found.append(Violation('secret-storage', detail))
+
+    function = re.search(r'^check_secrets\(\) \{\n(.*?)^\}', deploy_sh, re.DOTALL | re.MULTILINE)
+    body = function.group(1).splitlines() if function else []
+    check = guarded_call(body, 'directory')
+    loop = first_line(body, r'^\s*for name in "\$\{secret_files\[@\]\}"; do$')
+    if check is None:
+        problem('bin/deploy.sh: check_secrets does not run bin/check-secret-storage.py --path "$directory" '
+                'and fail when it refuses (secrets in memory only, ADR-025)')
+    elif loop is None or check > loop:
+        problem('bin/deploy.sh: check_secrets must run bin/check-secret-storage.py before its secret-file loop')
+    main = deploy_sh.splitlines()
+    called, starts = first_line(main, r'^check_secrets$'), first_line(main, r'^if \$check_only; then$')
+    if called is None or starts is None or called > starts:
+        problem('bin/deploy.sh does not call check_secrets before it can change a container')
+    lines = unlock_sh.splitlines()
+    read, create = first_line(lines, r'^head -c '), first_line(lines, r'mktemp -d ')
+    target, private = guarded_call(lines, 'secrets_dir'), guarded_call(lines, 'identity_dir')
+    if target is None or create is None or target > create:
+        problem('bin/unlock.sh does not run bin/check-secret-storage.py --path "$secrets_dir", failing, '
+                'before it creates its private directory')
+    if private is None or read is None or private > read:
+        problem('bin/unlock.sh does not run bin/check-secret-storage.py --path "$identity_dir", failing, '
+                'before it reads the identity (head -c)')
+    return found
+
+
+def deploy_files(root=None):
+    """The files under deploy/ that Git would commit: tracked ones and new ones that no .gitignore
+    excludes (git ls-files --cached --others --exclude-standard), so an ignored local file such as a
+    real deploy/.env.prod or deploy/observability/alert-secrets/* is never read. Outside a Git
+    checkout of this repository (an unpacked release archive), every file under deploy/."""
+    root = Path(root or ROOT)
+    deploy = root / 'deploy'
+    try:
+        top = subprocess.run(['git', '-C', str(root), 'rev-parse', '--show-toplevel'], check=True,
+                             capture_output=True, text=True).stdout.strip()
+        if Path(top).resolve() != root.resolve():
+            raise ValueError(top)
+        listed = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--others',
+                                 '--exclude-standard', '--', 'deploy'], check=True, capture_output=True).stdout
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return sorted(path for path in deploy.rglob('*') if path.is_file())
+    return sorted({root / name for name in listed.decode('utf-8').split('\0') if name} - {root})
+
+
 def deploy_text_files():
-    """Every text file under deploy/ (relative path -> text)."""
+    """Every text file of deploy_files() (path relative to deploy/ -> text)."""
     files = {}
-    for path in sorted(DEPLOY.rglob('*')):
-        if path.is_file() and path.suffix not in ('.pyc', '.png', '.svg') and '__pycache__' not in path.parts:
+    for path in deploy_files(ROOT):
+        relative = path.relative_to(ROOT / 'deploy')
+        if path.is_file() and path.suffix not in ('.pyc', '.png', '.svg') and '__pycache__' not in relative.parts:
             try:
-                files[str(path.relative_to(DEPLOY))] = path.read_text(encoding='utf-8')
+                files[str(relative)] = path.read_text(encoding='utf-8')
             except UnicodeDecodeError:
                 continue
     return files
@@ -1564,6 +1647,7 @@ def run_static():
     caddy_image = CADDY_IMAGE_LINE.search(COMPOSE_FILE.read_text(encoding='utf-8'))
     caddy += (caddy_validate(caddy_image.group(1), DEPLOY / 'caddy') if caddy_image
               else [Violation('caddy-validate', 'no pinned Caddy image in compose.prod.yml')])
+    deploy_sources = deploy_text_files()
     groups = {
         'compose': check_config(config),
         'smtp': check_smtp_overlay(smtp_config),
@@ -1573,7 +1657,9 @@ def run_static():
                      + check_render_secrets(RENDER_SECRETS.read_text(encoding='utf-8'))),
         'staging': check_staging_receiver(staging),
         'scripts': check_scripts([ROOT / path for path in scripts], bash_syntax_ok),
-        'secret-storage': check_secret_storage(ENV_EXAMPLE.read_text(encoding='utf-8'), deploy_text_files()),
+        'secret-storage': (check_secret_storage(ENV_EXAMPLE.read_text(encoding='utf-8'), deploy_sources)
+                           + check_storage_wiring(deploy_sources.get('bin/deploy.sh', ''),
+                                                  deploy_sources.get('bin/unlock.sh', ''))),
     }
     violations = [violation for group in groups.values() for violation in group]
     failing = {violation.rule for violation in violations}

@@ -2,15 +2,22 @@
 
 host-state.py runs in-process against a temporary state directory, stamp directory and checkout
 whose scripts/backup/ holds fake job scripts that record how they were started; the clock and the
-boot identity are injected. The systemd units are parsed statically and compared with the job table.
-No Docker, no systemd, no root."""
+boot identity are injected. `systemctl start hookrelay-job@<job>.service`, which run-overdue uses,
+is replaced by a fake systemd that records the unit and runs it as hookrelay-job@.service does (its
+ExecStartPre, then its ExecStart, in-process); the real starter is tested with a fake `systemctl` on
+PATH. The systemd units are parsed statically and compared with the job table. No Docker, no
+systemd, no root."""
+import fcntl
 import importlib.util
 import io
 import os
 import re
+import shlex
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -62,6 +69,9 @@ def values(unit, section, key):
     return [value for name, value in unit.get(section, []) if name == key]
 
 
+JOB_UNIT = parse_unit((UNITS / 'hookrelay-job@.service').read_text())
+
+
 class Clock:
 
     def __init__(self, text):
@@ -95,6 +105,20 @@ class HostFixture(unittest.TestCase):
         self.clock = Clock('2026-12-08T08:00')  # a Tuesday
         self.host = tool.Host(self.state_dir, self.stamp_dir, self.checkout, now=self.clock,
                               boot_id=lambda: self.boot_id, boot_time=lambda: int(utc('2026-12-08T07:58')))
+        self.units = []
+        self.host.start_unit = self.fake_systemd
+
+    def fake_systemd(self, unit):
+        """systemctl start <unit> of a oneshot hookrelay-job@<job>.service: ExecStartPre, then
+        ExecStart, as the unit file of deploy/systemd states them; 0 when both succeed, else 1."""
+        self.units.append(unit)
+        job = re.fullmatch(r'hookrelay-job@([a-z-]+)\.service', unit).group(1)
+        for key in ('ExecStartPre', 'ExecStart'):
+            for line in values(JOB_UNIT, 'Service', key):
+                arguments = [job if part == '%i' else part for part in shlex.split(line)[1:]]
+                if tool.main(arguments, host=self.host) != 0:
+                    return 1
+        return 0
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -199,7 +223,7 @@ class SystemdUnitsTest(unittest.TestCase):
 
         # Then
         self.assertEqual(['/opt/hookrelay/deploy/bin/host-state.py require-unlocked %i'], pre)
-        self.assertEqual(['/opt/hookrelay/deploy/bin/host-state.py run %i'], start)
+        self.assertEqual(['/opt/hookrelay/deploy/bin/host-state.py run --if-overdue %i'], start)
         self.assertEqual(['oneshot'], values(unit, 'Service', 'Type'))
         self.assertEqual([], values(unit, 'Service', 'Restart'))
         self.assertTrue(values(unit, 'Service', 'TimeoutStartSec'))
@@ -423,6 +447,99 @@ class JobRunTest(HostFixture):
         self.assertEqual([], self.calls())
 
 
+    def test_givenIfOverdue_whenTheJobAlreadySucceededSinceItsLastScheduledTime_thenSkippedWithoutStarting(self):
+        # Given (a start of the unit by its timer, or by run-overdue, after another run succeeded)
+        self.stamp('backup-diff', '2026-12-08T07:00')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, output = self.call('run', '--if-overdue', 'backup-diff')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual([], self.calls())
+        self.assertIn('backup-diff skipped', output)
+
+    def test_givenIfOverdue_whenTheJobIsOverdue_thenItRuns(self):
+        # Given the timer's start at the scheduled time: the last success is from before it
+        self.stamp('backup-diff', '2026-12-07T01:40')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, _ = self.call('run', '--if-overdue', 'backup-diff')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual(['pgbackrest.sh|backup diff'], [line.rsplit('|', 2)[0] for line in self.calls()])
+
+    def test_givenRunWithoutIfOverdue_whenTheJobIsNotOverdue_thenItRunsAnyway(self):
+        # Given (an extra run that the operator asks for)
+        self.stamp('backup-diff', '2026-12-08T07:00')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, _ = self.call('run', 'backup-diff')
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual(1, len(self.calls()))
+
+
+class SystemctlStartTest(unittest.TestCase):
+
+    # ==================== STARTING A UNIT ====================
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.bin = Path(self.temporary.name)
+        self.log = self.bin / 'systemctl.log'
+        (self.bin / 'systemctl').write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$@" >> {shlex.quote(str(self.log))}\n'
+                                            'exit "${FAKE_SYSTEMCTL_STATUS:-0}"\n')
+        (self.bin / 'systemctl').chmod(0o755)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_givenSystemctl_whenAUnitIsStarted_thenItWaitsForTheJobAndReturnsItsResult(self):
+        for status in (0, 1, 5):
+            with self.subTest(status=status):
+                # Given
+                environment = dict(os.environ, PATH=f'{self.bin}{os.pathsep}{os.environ["PATH"]}',
+                                   FAKE_SYSTEMCTL_STATUS=str(status))
+                self.log.unlink(missing_ok=True)
+
+                # When
+                with mock.patch.dict(os.environ, environment, clear=True), redirect_stdout(io.StringIO()):
+                    result = tool.systemctl_start('hookrelay-job@backup-diff.service')
+
+                # Then: `systemctl start` (no --no-block) of a oneshot unit returns when the job ended
+                self.assertEqual(status, result)
+                self.assertEqual(['start', 'hookrelay-job@backup-diff.service'], self.log.read_text().split())
+
+    def test_givenNoSystemctl_whenAUnitIsStarted_thenAFailureIsLogged(self):
+        # Given
+        output = io.StringIO()
+
+        # When
+        with mock.patch.object(tool, 'SYSTEMCTL', str(self.bin / 'missing')), redirect_stdout(output):
+            result = tool.systemctl_start('hookrelay-job@backup-diff.service')
+
+        # Then
+        self.assertEqual(1, result)
+        self.assertIn('cannot start hookrelay-job@backup-diff.service', output.getvalue())
+
+    def test_givenDefaultHost_whenCreated_thenItStartsUnitsWithSystemctl(self):
+        # Given / When
+        host = tool.Host()
+
+        # Then
+        self.assertIs(tool.systemctl_start, host.start_unit)
+        self.assertEqual('systemctl', tool.SYSTEMCTL)
+
+
 class OverdueTest(HostFixture):
 
     # ==================== OVERDUE JOBS AFTER AN UNLOCK ====================
@@ -446,6 +563,84 @@ class OverdueTest(HostFixture):
                           '/var/backups/hookrelay', 'rabbitmq-export-definitions.sh|--out-dir /var/backups/hookrelay'],
                          [line.rsplit('|', 2)[0] for line in self.calls()])
         self.assertIn('overdue jobs: backup-diff, logical-dump, rabbitmq-export succeeded', output)
+
+    def test_givenOverdueJobs_whenRunOverdue_thenEachStartsThroughItsUnitInTheOrderOfTheTable(self):
+        # Given Tuesday 08:00 with yesterday's daily stamps and this week's weekly ones
+        for name in ('backup-diff', 'logical-dump', 'rabbitmq-export'):
+            self.stamp(name, '2026-12-07T08:05')
+        for name in ('backup-full', 'backup-verify'):
+            self.stamp(name, '2026-12-06T09:00')
+        self.call('boot')
+        self.unlock()
+
+        # When
+        status, _ = self.call('run-overdue')
+
+        # Then: through systemd (journaled, independent of the operator's SSH session), one after another
+        self.assertEqual(0, status)
+        self.assertEqual(['hookrelay-job@backup-diff.service', 'hookrelay-job@logical-dump.service',
+                          'hookrelay-job@rabbitmq-export.service'], self.units)
+
+    def test_givenTimerRunOfTheSameJobHoldsTheJobLock_whenRunOverdue_thenItWaitsAndDoesNotRunTheJobAgain(self):
+        # Given only the logical dump overdue, and a timer-started run of it holding jobs.lock
+        for name in tool.JOB_NAMES:
+            self.stamp(name, '2026-12-08T07:00')
+        self.stamp('logical-dump', '2026-12-07T08:05')
+        self.call('boot')
+        self.unlock()
+        held = open(self.state_dir / 'jobs.lock', 'a', encoding='ascii')
+        self.addCleanup(held.close)
+        real_flock = fcntl.flock
+        real_flock(held, fcntl.LOCK_EX)
+        waited = []
+
+        def flock(handle, operation):
+            if (operation == fcntl.LOCK_EX and getattr(handle, 'name', '').endswith('jobs.lock')
+                    and handle is not held):
+                # the lock is really held: a non-blocking attempt fails
+                with self.assertRaises(BlockingIOError):
+                    real_flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                waited.append(handle.name)
+                # while run-overdue waits, the timer's run succeeds and releases the lock
+                self.stamp('logical-dump', '2026-12-08T08:00')
+                real_flock(held, fcntl.LOCK_UN)
+            return real_flock(handle, operation)
+
+        # When
+        with mock.patch.object(tool.fcntl, 'flock', flock):
+            status, output = self.call('run-overdue')
+
+        # Then the job is not started a second time
+        self.assertEqual(0, status, output)
+        self.assertEqual(1, len(waited), 'run-overdue never waited for the job lock')
+        self.assertEqual([], self.calls())
+        self.assertIn('logical-dump skipped: it succeeded at 2026-12-08T08:00:00Z', output)
+
+    def test_givenUnitFailsOrIsRefused_whenRunOverdue_thenReportedAsFailedOrRefused(self):
+        for label, outcome, expected_status, expected_text in (
+                ('failed', 'fail', 1, 'failed: logical-dump'),
+                ('locked again meanwhile', 'lock', 75, 'refused (locked): logical-dump')):
+            with self.subTest(label):
+                # Given only the logical dump overdue
+                for name in tool.JOB_NAMES:
+                    self.stamp(name, '2026-12-08T07:00')
+                self.stamp('logical-dump', '2026-12-07T08:05')
+                self.call('boot')
+                self.unlock()
+
+                def start_unit(unit, outcome=outcome):
+                    if outcome == 'lock':
+                        self.host.lock()
+                    return 1
+
+                self.host.start_unit = start_unit
+
+                # When
+                status, output = self.call('run-overdue')
+
+                # Then
+                self.assertEqual(expected_status, status)
+                self.assertIn(expected_text, output)
 
     def test_givenSuccessAfterTheLastScheduledTime_whenUnlocked_thenNothingRuns(self):
         # Given every job succeeded after its last scheduled time

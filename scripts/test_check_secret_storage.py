@@ -1,8 +1,8 @@
 """Unit tests for deploy/bin/check-secret-storage.py (remediation step R8.4b, ADR-025).
 
-The checks run against injected mount and swap tables, a temporary directory standing in for
-/sys/dev/block, and real symbolic links in a temporary directory, so they need no Linux host and no
-root. The command line itself reads the real tables, which only a Linux host has (the review ran it
+The checks run against injected mount and swap tables, injected st_dev devices of paths, temporary
+directories standing in for /sys/dev/block and /sys/block, and real symbolic links in a temporary
+directory, so they need no Linux host and no root. The command line itself reads the real tables, which only a Linux host has (the review ran it
 there; docs/secrets.md records the result)."""
 import importlib.util
 import tempfile
@@ -43,6 +43,22 @@ def identity_resolver(path):
     return Path(path)
 
 
+def devices(table):
+    """An injected st_dev lookup: the major:minor of the filesystem that holds each path of the table,
+    as the kernel reports it (os.stat); a path not in the table does not exist."""
+    def device_of_path(path):
+        if str(path) not in table:
+            raise FileNotFoundError(path)
+        return table[str(path)]
+    return device_of_path
+
+
+# The devices the kernel reports for paths of UBUNTU_MOUNTS (no overmounts).
+UBUNTU_DEVICES = devices({'/run/hookrelay/secrets': '0:25', '/run/hookrelay': '0:25', '/run/lock/hookrelay': '0:27',
+                          '/etc/hookrelay/secrets': '8:1', '/srv/hookrelay-data/secrets': '8:32',
+                          '/var/lib/docker/rootfs/overlayfs/abc/run/secrets': '0:60', '/runner/secrets': '8:1'})
+
+
 class SysBlock:
     """A temporary /sys/dev/block: devices with a device-mapper UUID and lower devices."""
 
@@ -75,7 +91,8 @@ class TmpfsCheckTest(unittest.TestCase):
                 mounts = storage.parse_mountinfo(mountinfo(*UBUNTU_MOUNTS))
 
                 # When
-                problems = storage.tmpfs_problems([path], mounts, resolve=identity_resolver)
+                problems = storage.tmpfs_problems([path], mounts, resolve=identity_resolver,
+                                                  device_of_path=UBUNTU_DEVICES)
 
                 # Then
                 self.assertEqual([], problems)
@@ -89,7 +106,8 @@ class TmpfsCheckTest(unittest.TestCase):
                 mounts = storage.parse_mountinfo(mountinfo(*UBUNTU_MOUNTS))
 
                 # When
-                problems = storage.tmpfs_problems([path], mounts, resolve=identity_resolver)
+                problems = storage.tmpfs_problems([path], mounts, resolve=identity_resolver,
+                                                  device_of_path=UBUNTU_DEVICES)
 
                 # Then
                 self.assertEqual(1, len(problems), problems)
@@ -102,12 +120,55 @@ class TmpfsCheckTest(unittest.TestCase):
                                                    ('/run', 'tmpfs', 'tmpfs', '0:25'),
                                                    ('/run', 'ext4', '/dev/sdb1', '8:17')))
 
-        # When
-        problems = storage.tmpfs_problems(['/run/hookrelay/secrets'], mounts, resolve=identity_resolver)
+        # When the kernel reports the device of the later mount for the path
+        problems = storage.tmpfs_problems(['/run/hookrelay/secrets'], mounts, resolve=identity_resolver,
+                                          device_of_path=devices({'/run/hookrelay/secrets': '8:17'}))
 
         # Then
         self.assertEqual(1, len(problems))
         self.assertIn('is on ext4 mounted at /run', problems[0])
+
+    def test_givenParentOvermountedAfterATmpfsBelowIt_whenChecked_thenTheDeviceOfThePathDecides(self):
+        # Given a tmpfs on /run/hookrelay, then a disk filesystem mounted over /run, which hides it:
+        # the longest mount point (/run/hookrelay) is no longer what holds the path
+        mounts = storage.parse_mountinfo(mountinfo(('/', 'ext4', '/dev/sda1', '8:1'),
+                                                   ('/run/hookrelay', 'tmpfs', 'tmpfs', '0:30'),
+                                                   ('/run', 'ext4', '/dev/sdb1', '8:17')))
+
+        # When st_dev of the path is the disk's
+        problems = storage.tmpfs_problems(['/run/hookrelay/secrets'], mounts, resolve=identity_resolver,
+                                          device_of_path=devices({'/run/hookrelay/secrets': '8:17'}))
+
+        # Then
+        self.assertEqual(1, len(problems), problems)
+        self.assertIn('is on ext4 mounted at /run,', problems[0])
+
+    def test_givenTmpfsMountedOverADiskParent_whenChecked_thenAccepted(self):
+        # Given a disk directory /run/hookrelay over which a tmpfs is mounted later
+        mounts = storage.parse_mountinfo(mountinfo(('/', 'ext4', '/dev/sda1', '8:1'),
+                                                   ('/run', 'ext4', '/dev/sdb1', '8:17'),
+                                                   ('/run', 'tmpfs', 'tmpfs', '0:31')))
+
+        # When
+        problems = storage.tmpfs_problems(['/run/hookrelay/secrets'], mounts, resolve=identity_resolver,
+                                          device_of_path=devices({'/run/hookrelay/secrets': '0:31'}))
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenDeviceTheMountTableDoesNotList_whenChecked_thenRefused(self):
+        for label, table in (('unknown device', {'/run/hookrelay/secrets': '0:99'}), ('no such path', {})):
+            with self.subTest(label):
+                # Given
+                mounts = storage.parse_mountinfo(mountinfo(*UBUNTU_MOUNTS))
+
+                # When
+                problems = storage.tmpfs_problems(['/run/hookrelay/secrets'], mounts, resolve=identity_resolver,
+                                                  device_of_path=devices(table))
+
+                # Then
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn('no mount of the mount table holds /run/hookrelay/secrets', problems[0])
 
     def test_givenEscapedMountPoint_whenParsed_thenSpacesAreRestored(self):
         # Given a mount point with a space, which the kernel writes as \040
@@ -132,9 +193,11 @@ class TmpfsCheckTest(unittest.TestCase):
                                                        (str(disk), 'ext4', '/dev/sda1', '8:1'),
                                                        (str(memory), 'tmpfs', 'tmpfs', '0:25')))
 
+            kernel = devices({str(memory / 'real'): '0:25', str(disk / 'real'): '8:1'})
+
             # When
-            into_memory = storage.tmpfs_problems([str(disk / 'into-memory')], mounts)
-            onto_disk = storage.tmpfs_problems([str(memory / 'onto-disk')], mounts)
+            into_memory = storage.tmpfs_problems([str(disk / 'into-memory')], mounts, device_of_path=kernel)
+            onto_disk = storage.tmpfs_problems([str(memory / 'onto-disk')], mounts, device_of_path=kernel)
 
             # Then a link on disk into tmpfs is accepted, a link on tmpfs onto a disk refused
             self.assertEqual([], into_memory)
@@ -153,8 +216,9 @@ class TmpfsCheckTest(unittest.TestCase):
                                                        (str(disk), 'ext4', '/dev/sda1', '8:1'),
                                                        (str(memory), 'tmpfs', 'tmpfs', '0:25')))
 
-            # When
-            problems = storage.tmpfs_problems([str(memory / 'secrets')], mounts)
+            # When (the nearest existing parent of the dangling target is the disk directory)
+            problems = storage.tmpfs_problems([str(memory / 'secrets')], mounts,
+                                              device_of_path=devices({str(disk): '8:1'}))
 
             # Then
             self.assertEqual(1, len(problems))
@@ -169,7 +233,8 @@ class TmpfsCheckTest(unittest.TestCase):
                                                        (str(memory), 'tmpfs', 'tmpfs', '0:25')))
 
             # When
-            problems = storage.tmpfs_problems([str(memory / 'hookrelay' / 'secrets')], mounts)
+            problems = storage.tmpfs_problems([str(memory / 'hookrelay' / 'secrets')], mounts,
+                                              device_of_path=devices({str(memory): '0:25'}))
 
             # Then
             self.assertEqual([], problems)
@@ -189,11 +254,14 @@ class SwapCheckTest(unittest.TestCase):
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
-        self.sys = SysBlock(self.temporary.name)
+        self.sys = SysBlock(Path(self.temporary.name) / 'dev-block')
+        self.sys_block = Path(self.temporary.name) / 'block'
+        self.sys_block.mkdir()
         self.mounts = storage.parse_mountinfo(mountinfo(
             ('/', 'ext4', '/dev/sda1', '8:1'), ('/run', 'tmpfs', 'tmpfs', '0:25'),
             ('/secure', 'ext4', '/dev/mapper/secure', '253:2'), ('/mnt', 'ext4', '/dev/sdb1', '8:17')))
         self.devices = {'/dev/sda2': '8:2', '/dev/mapper/cryptswap': '253:0', '/dev/dm-1': '253:1'}
+        self.file_devices = devices({'/mnt/swapfile': '8:17', '/swap.img': '8:1', '/secure/swapfile': '253:2'})
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -205,7 +273,13 @@ class SwapCheckTest(unittest.TestCase):
 
     def problems(self, swaps_text):
         return storage.swap_problems(storage.parse_swaps(swaps_text), self.mounts, self.sys.root,
-                                     self.device_of, resolve=lambda path: path)
+                                     self.device_of, resolve=lambda path: path, sys_block=self.sys_block,
+                                     device_of_path=self.file_devices)
+
+    def zram(self, name, backing_dev=None):
+        (self.sys_block / name).mkdir()
+        if backing_dev is not None:
+            (self.sys_block / name / 'backing_dev').write_text(backing_dev + '\n')
 
     # ==================== SWAP ====================
 
@@ -235,6 +309,35 @@ class SwapCheckTest(unittest.TestCase):
                 self.assertIn('is active and not encrypted', problems[0])
                 self.assertIn(line.split()[0], problems[0])
 
+    def test_givenEachEncryptingDmCryptMode_whenChecked_thenAccepted(self):
+        for uuid in ('CRYPT-LUKS1-0123456789abcdef0123456789abcdef-cryptswap',
+                     'CRYPT-LUKS2-0123456789abcdef0123456789abcdef-cryptswap', 'CRYPT-PLAIN-cryptswap',
+                     'CRYPT-TCRYPT-cryptswap', 'CRYPT-BITLK-0123456789abcdef0123456789abcdef-cryptswap'):
+            with self.subTest(uuid=uuid):
+                # Given a swap partition on dm-crypt in that mode
+                self.sys = SysBlock(Path(self.temporary.name) / uuid).device('253:0', uuid=uuid)
+
+                # When
+                problems = self.problems(SWAP_HEADER + '/dev/mapper/cryptswap partition 2097148 0 -2\n')
+
+                # Then
+                self.assertEqual([], problems)
+
+    def test_givenDeviceMapperTargetThatDoesNotEncrypt_whenChecked_thenRefused(self):
+        for uuid in ('CRYPT-SUBDEV-0123456789abcdef0123456789abcdef-cryptswap_dif',
+                     'CRYPT-VERITY-0123456789abcdef0123456789abcdef-root',
+                     'CRYPT-INTEGRITY-cryptswap', 'CRYPT-', 'CRYPTO-LUKS2-x', 'LVM-abcdef'):
+            with self.subTest(uuid=uuid):
+                # Given a swap partition on a device-mapper device that only authenticates or maps
+                self.sys = SysBlock(Path(self.temporary.name) / uuid.replace('/', '_')).device('253:0', uuid=uuid)
+
+                # When
+                problems = self.problems(SWAP_HEADER + '/dev/mapper/cryptswap partition 2097148 0 -2\n')
+
+                # Then
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn('is active and not encrypted', problems[0])
+
     def test_givenDmCryptSwap_whenChecked_thenAccepted(self):
         # Given a LUKS swap partition, a plain dm-crypt one below LVM, and a swap file on an encrypted filesystem
         self.sys.device('253:0', uuid='CRYPT-PLAIN-cryptswap')
@@ -261,13 +364,44 @@ class SwapCheckTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(problems))
 
-    def test_givenZramSwap_whenChecked_thenAccepted(self):
-        # Given compressed swap in RAM, which never reaches a disk
+    def test_givenZramSwapWithoutAWritebackDevice_whenChecked_thenAccepted(self):
+        for label, backing_dev in (('backing_dev none', 'none'), ('no writeback support (no attribute)', None)):
+            with self.subTest(label):
+                # Given compressed swap in RAM that writes nothing to a disk
+                name = f'zram{0 if backing_dev else 1}'
+                self.zram(name, backing_dev)
+
+                # When
+                problems = self.problems(SWAP_HEADER + f'/dev/{name} partition 4038652 0 100\n')
+
+                # Then
+                self.assertEqual([], problems)
+
+    def test_givenZramSwapWithAWritebackDevice_whenChecked_thenRefused(self):
+        # Given zram whose idle or incompressible pages are written back to a disk partition
+        self.zram('zram0', '/dev/sdb2')
+
         # When
         problems = self.problems(SWAP_HEADER + '/dev/zram0 partition 4038652 0 100\n')
 
         # Then
-        self.assertEqual([], problems)
+        self.assertEqual(1, len(problems), problems)
+        self.assertIn('zram swap /dev/zram0 has the writeback device /dev/sdb2', problems[0])
+
+    def test_givenSwapFileWhoseFilesystemDeviceIsNotTheLongestMountPoint_whenChecked_thenItsStDevDecides(self):
+        # Given /secure/data on dm-crypt, then a plain disk filesystem mounted over its parent /secure,
+        # which hides it: the longest mount point (/secure/data) no longer holds the swap file
+        self.sys.device('253:3', uuid='CRYPT-LUKS2-fedcba9876543210-data').device('8:33')
+        self.mounts = self.mounts + storage.parse_mountinfo(mountinfo(
+            ('/secure/data', 'ext4', '/dev/mapper/data', '253:3'), ('/secure', 'ext4', '/dev/sdc1', '8:33')))
+        self.file_devices = devices({'/secure/data/swapfile': '8:33'})
+
+        # When
+        problems = self.problems(SWAP_HEADER + '/secure/data/swapfile file 1048572 0 -4\n')
+
+        # Then
+        self.assertEqual(1, len(problems), problems)
+        self.assertIn('swap file /secure/data/swapfile (on /secure, ext4) is active and not encrypted', problems[0])
 
 
 class IdentityCheckTest(unittest.TestCase):
@@ -338,6 +472,62 @@ class IdentityCheckTest(unittest.TestCase):
         self.assertIn('age.key exists', problems[0])
 
 
+class SudoIoLogTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.sudoers = self.root / 'sudoers'
+        self.sudoers.write_text('Defaults env_reset\nDefaults use_pty\n%sudo ALL=(ALL:ALL) ALL\n')
+        self.included = self.root / 'sudoers.d'
+        self.included.mkdir()
+        (self.included / 'README').write_text('# Defaults log_input is off by default\n')
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    # ==================== SUDO I/O LOGGING ====================
+
+    def test_givenUbuntuDefaults_whenChecked_thenNoWarning(self):
+        # Given Ubuntu's sudoers, which logs no input
+        # When
+        warnings = storage.sudo_io_log_warnings((self.sudoers, self.included))
+
+        # Then
+        self.assertEqual([], warnings)
+
+    def test_givenLogInputTurnedOn_whenChecked_thenWarnedWithTheFile(self):
+        for line in ('Defaults log_input', 'Defaults log_input, log_output', 'Defaults:deploy log_output,log_input',
+                     'Defaults\tlog_input'):
+            with self.subTest(line=line):
+                # Given
+                (self.included / 'io-logging').write_text(line + '\n')
+
+                # When
+                warnings = storage.sudo_io_log_warnings((self.sudoers, self.included))
+
+                # Then
+                self.assertEqual(1, len(warnings), warnings)
+                self.assertIn(str(self.included / 'io-logging'), warnings[0])
+                self.assertIn('/var/log/sudo-io', warnings[0])
+
+    def test_givenLogInputTurnedOffOrIgnoredBySudo_whenChecked_thenNoWarning(self):
+        for name, line in (('off', 'Defaults !log_input'), ('output only', 'Defaults log_output'),
+                           ('commented', '# Defaults log_input'), ('a dotted name sudo skips', 'Defaults log_input')):
+            with self.subTest(name):
+                # Given
+                (self.included / ('io.conf' if name.startswith('a dotted') else 'io')).write_text(line + '\n')
+
+                # When
+                warnings = storage.sudo_io_log_warnings((self.sudoers, self.included))
+
+                # Then
+                for path in self.included.iterdir():
+                    if path.name != 'README':
+                        path.unlink()
+                self.assertEqual([], warnings)
+
+
 class CommandLineTest(unittest.TestCase):
 
     def test_givenScript_whenRead_thenExecutableAndDefaultsAreTheHostPaths(self):
@@ -353,6 +543,10 @@ class CommandLineTest(unittest.TestCase):
                           Path('/root/.config/sops/age/keys.txt'), Path('/home/deploy/.config/sops/age/keys.txt')),
                          storage.IDENTITY_PATHS)
         self.assertIn(Path('/etc/hookrelay'), storage.IDENTITY_SCAN)
+        self.assertEqual(Path('/sys/block'), storage.SYS_BLOCK)
+        self.assertEqual((Path('/etc/sudoers'), Path('/etc/sudoers.d')), storage.SUDOERS)
+        self.assertEqual(('CRYPT-LUKS1-', 'CRYPT-LUKS2-', 'CRYPT-PLAIN-', 'CRYPT-TCRYPT-', 'CRYPT-BITLK-'),
+                         storage.DM_CRYPT_PREFIXES)
 
 
 if __name__ == '__main__':

@@ -14,9 +14,18 @@ runs once (docs/operations/backup-restore.md, "Schedules").
   host-state.py lock                  locked again without a reboot (docs/runbooks/host-unlock.md, Rollback)
   host-state.py require-unlocked JOB  exit 0 when the host is unlocked; otherwise log, count and exit 75
                                       (ExecStartPre of deploy/systemd/hookrelay-job@.service)
-  host-state.py run JOB               run JOB when the host is unlocked and record its success
-  host-state.py run-overdue           run once, in the order of JOBS, every job whose last success is
-                                      older than its most recent scheduled time (deploy/bin/unlock.sh)
+  host-state.py run [--if-overdue] JOB
+                                      run JOB when the host is unlocked and record its success; with
+                                      --if-overdue (ExecStart of hookrelay-job@.service) only if it is
+                                      still overdue once the job lock is held, so a run that waited for
+                                      another run of the same job does not repeat it. Without it the
+                                      job runs regardless (an extra run the operator asks for)
+  host-state.py run-overdue           for every job whose last success is older than its most recent
+                                      scheduled time, in the order of JOBS and one after another:
+                                      `systemctl start hookrelay-job@<job>.service`, which waits until
+                                      the job ended and fails when it failed (deploy/bin/unlock.sh).
+                                      The jobs run under systemd: journaled, and a closed SSH session
+                                      of the operator does not stop the one in progress
   host-state.py status                the lock state and, per job, last success, last scheduled time
                                       and whether it is overdue
 
@@ -62,6 +71,7 @@ PROC_STAT = Path('/proc/stat')
 METRICS_FILE = 'hookrelay-host.prom'
 STATE_FILE = 'state.json'
 REFUSED = 75
+SYSTEMCTL = 'systemctl'
 DAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 SETTING = re.compile(r'^([A-Z][A-Z0-9_]*)=(.*)$')
 PLACEHOLDER = re.compile(r'^\{([A-Z][A-Z0-9_]*)\}$')
@@ -164,12 +174,27 @@ def log(message):
     print(f'host-state: {message}', flush=True)
 
 
+def unit_of(name):
+    return f'hookrelay-job@{name}.service'
+
+
+def systemctl_start(unit):
+    """`systemctl start UNIT`: for a oneshot unit it returns once the job ended, non-zero when it
+    failed (a refused precondition included). If the caller is stopped meanwhile, systemd finishes
+    the job; a start while the unit already runs (its timer) joins that run instead of a second."""
+    try:
+        return subprocess.run([SYSTEMCTL, 'start', unit], check=False).returncode
+    except OSError as error:
+        log(f'cannot start {unit}: {error.strerror}')
+        return 1
+
+
 class Host:
     """The lock state and the jobs of one host; the clock, the boot identity and every path are
     injectable for scripts/test_host_state.py."""
 
     def __init__(self, state_dir=STATE_DIR, stamp_dir=STAMP_DIR, checkout=CHECKOUT, now=time.time,
-                 boot_id=read_boot_id, boot_time=read_boot_time):
+                 boot_id=read_boot_id, boot_time=read_boot_time, start_unit=systemctl_start):
         self.state_dir = Path(state_dir)
         self.stamp_dir = Path(stamp_dir)
         self.checkout = Path(checkout)
@@ -177,6 +202,7 @@ class Host:
         self.now = now
         self.boot_id = boot_id
         self.boot_time = boot_time
+        self.start_unit = start_unit
 
     # ==================== STATE ====================
 
@@ -296,11 +322,17 @@ class Host:
                 environment[name] = settings[name]
         return command, environment
 
-    def run(self, name):
+    def run(self, name, only_if_overdue=False):
         job = job_named(name)
         with self._lock('jobs.lock'):
             if not self.unlocked(self._load()):
                 return self.refuse(name)
+            if only_if_overdue and not self.overdue(job):
+                # Decided under the lock: another run of the job (its timer's, or run-overdue's)
+                # succeeded while this one waited for the lock.
+                log(f'{name} skipped: it succeeded at {iso(self.satisfied_at(job))}, after its last '
+                    'scheduled time')
+                return 0
             try:
                 command, environment = self.command(job)
             except LookupError as error:
@@ -333,8 +365,13 @@ class Host:
         for job in JOBS:
             if not self.overdue(job):
                 continue
-            status = self.run(job.name)
-            (ran if status == 0 else refused if status == REFUSED else failed).append(job.name)
+            log(f'{job.name} is overdue: starting {unit_of(job.name)} (journalctl --unit {unit_of(job.name)})')
+            if self.start_unit(unit_of(job.name)) == 0:
+                ran.append(job.name)
+            elif not self.unlocked(self._load()):
+                refused.append(job.name)
+            else:
+                failed.append(job.name)
         log('overdue jobs: ' + (', '.join(ran) + ' succeeded' if ran else 'none ran')
             + (f'; failed: {", ".join(failed)}' if failed else '')
             + (f'; refused (locked): {", ".join(refused)}' if refused else ''))
@@ -395,8 +432,10 @@ def main(argv=None, host=None):
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('boot', 'mark-unlocked', 'lock', 'run-overdue', 'status'):
         commands.add_parser(name)
-    for name in ('require-unlocked', 'run'):
-        commands.add_parser(name).add_argument('job', choices=JOB_NAMES)
+    commands.add_parser('require-unlocked').add_argument('job', choices=JOB_NAMES)
+    run = commands.add_parser('run')
+    run.add_argument('--if-overdue', action='store_true')
+    run.add_argument('job', choices=JOB_NAMES)
     arguments = parser.parse_args(argv)
     host = host or Host(arguments.state_dir, arguments.stamp_dir, arguments.checkout)
     if arguments.command == 'boot':
@@ -408,7 +447,7 @@ def main(argv=None, host=None):
     if arguments.command == 'require-unlocked':
         return host.require_unlocked(arguments.job)
     if arguments.command == 'run':
-        return host.run(arguments.job)
+        return host.run(arguments.job, only_if_overdue=arguments.if_overdue)
     if arguments.command == 'run-overdue':
         return host.run_overdue()
     return host.status()

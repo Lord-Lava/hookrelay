@@ -7,10 +7,13 @@ exercised against real containers by `verify-compose-prod.py --live` in CI.
 import ast
 import copy
 import importlib.util
+import os
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     'verify_compose_prod', Path(__file__).with_name('verify-compose-prod.py'))
@@ -1744,6 +1747,96 @@ class KeycloakPolicyTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], violations)
+
+    def test_givenRepositoryDeployAndUnlockScripts_whenWiringChecked_thenNoViolation(self):
+        # Given the committed scripts
+        files = verify.deploy_text_files()
+
+        # When
+        violations = verify.check_storage_wiring(files['bin/deploy.sh'], files['bin/unlock.sh'])
+
+        # Then
+        self.assertEqual([], [violation.detail for violation in violations])
+
+    def test_givenStorageCheckRemovedOrMovedOrIgnored_whenWiringChecked_thenViolation(self):
+        deploy_sh = (verify.DEPLOY / 'bin' / 'deploy.sh').read_text(encoding='utf-8')
+        unlock_sh = (verify.DEPLOY / 'bin' / 'unlock.sh').read_text(encoding='utf-8')
+        deploy_call = '\tpython3 "$deploy_dir/bin/check-secret-storage.py" --path "$directory" >/dev/null ||\n'
+        deploy_refusal = ('\t\tfail "refusing to deploy: the secrets must live in memory only (above; '
+                          'docs/secrets.md, ADR-025)"\n')
+        target_call = 'python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" ||\n'
+        identity_call = 'python3 "$deploy_dir/bin/check-secret-storage.py" --path "$identity_dir" >/dev/null ||\n'
+        loop = '\tfor name in "${secret_files[@]}"; do\n'
+        read = 'head -c $((identity_limit + 1)) >"$identity"\n'
+        self.assertIn(deploy_call + deploy_refusal, deploy_sh)
+        for text, needle in ((deploy_sh, loop), (unlock_sh, target_call), (unlock_sh, identity_call), (unlock_sh, read)):
+            self.assertEqual(1, text.count(needle), needle)
+        mutations = {
+            'deploy.sh: check removed': (deploy_sh.replace(deploy_call + deploy_refusal, ''), unlock_sh),
+            'deploy.sh: check commented out': (deploy_sh.replace(deploy_call, '\t# ' + deploy_call.lstrip('\t')), unlock_sh),
+            'deploy.sh: refusal ignored': (deploy_sh.replace(deploy_call + deploy_refusal, deploy_call + '\t\ttrue\n'), unlock_sh),
+            'deploy.sh: check after the secret-file loop': (
+                deploy_sh.replace(deploy_call + deploy_refusal, '').replace(loop, loop + deploy_call + deploy_refusal), unlock_sh),
+            'deploy.sh: check_secrets no longer called': (deploy_sh.replace('\ncheck_secrets\n', '\n'), unlock_sh),
+            'unlock.sh: target check removed': (deploy_sh, unlock_sh.replace(target_call, 'true ||\n')),
+            'unlock.sh: identity directory check removed': (deploy_sh, unlock_sh.replace(identity_call, 'true ||\n')),
+            'unlock.sh: identity read before the checks': (
+                deploy_sh, unlock_sh.replace(read, '').replace(target_call, read + target_call)),
+        }
+        for label, (mutated_deploy, mutated_unlock) in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertTrue(mutated_deploy != deploy_sh or mutated_unlock != unlock_sh, 'mutation did not apply')
+
+                # When
+                violations = verify.check_storage_wiring(mutated_deploy, mutated_unlock)
+
+                # Then
+                self.assertIn('secret-storage', rules(violations))
+
+    def test_givenIgnoredLocalFilesUnderDeploy_whenListed_thenOnlyFilesGitWouldCommitAreRead(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            # Given a checkout with a real deploy/.env.prod and alert secrets (git-ignored), a tracked
+            # README and a new, not yet added file
+            root = Path(temporary).resolve()
+            deploy = root / 'deploy'
+            (deploy / 'observability' / 'alert-secrets').mkdir(parents=True)
+            (root / '.gitignore').write_text('deploy/.env.prod\n')
+            (deploy / 'observability' / 'alert-secrets' / '.gitignore').write_text('*\n!.gitignore\n')
+            (deploy / '.env.prod').write_text('HOOKRELAY_SECRETS_DIR=/etc/hookrelay/secrets\n')
+            (deploy / 'observability' / 'alert-secrets' / 'smtp-password').write_text('/etc/hookrelay/age.key\n')
+            (deploy / 'README.md').write_text('Unlock with bin/unlock.sh.\n')
+            (deploy / 'NEW.md').write_text('a new file\n')
+            git = ['git', '-C', str(root), '-c', 'core.hooksPath=/dev/null']
+            subprocess.run(git + ['init', '-q'], check=True)
+            subprocess.run(git + ['add', '.gitignore', 'deploy/README.md',
+                                  'deploy/observability/alert-secrets/.gitignore'], check=True)
+
+            # When
+            with mock.patch.object(verify, 'ROOT', root), mock.patch.object(verify, 'DEPLOY', deploy):
+                files = verify.deploy_text_files()
+
+            # Then
+            self.assertEqual(['NEW.md', 'README.md', 'observability/alert-secrets/.gitignore'], sorted(files))
+            self.assertEqual([], verify.check_secret_storage('HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets\n',
+                                                             dict(files, **{'bin/render-secrets.sh': 'age_key=\n'})))
+
+    def test_givenNoGitCheckout_whenListed_thenEveryFileUnderDeployIsRead(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            # Given an unpacked release archive: no .git
+            root = Path(temporary).resolve()
+            (root / 'deploy' / 'bin').mkdir(parents=True)
+            (root / 'deploy' / 'README.md').write_text('readme\n')
+            (root / 'deploy' / 'bin' / 'unlock.sh').write_text('#!/bin/sh\n')
+            environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent))
+
+            # When
+            with mock.patch.object(verify, 'ROOT', root), mock.patch.object(verify, 'DEPLOY', root / 'deploy'), \
+                    mock.patch.dict(os.environ, environment, clear=True):
+                files = verify.deploy_text_files()
+
+            # Then
+            self.assertEqual(['README.md', 'bin/unlock.sh'], sorted(files))
 
     # ==================== LIVE HELPERS ====================
 

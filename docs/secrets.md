@@ -243,16 +243,20 @@ identity (nothing is read or written when it refuses), and `deploy.sh` before an
 
 | Rule | How it is checked |
 |---|---|
-| `HOOKRELAY_SECRETS_DIR` is on tmpfs (the beta uses `/run/hookrelay/secrets`, on systemd's tmpfs `/run`; a boot empties it) | the path is resolved, symbolic links followed (a dangling one to where it points); the mount that holds it is the entry of `/proc/self/mountinfo` with the longest mount point containing it, the last one when several share that point; a directory not created yet is judged by its nearest existing parent. Its filesystem type must be `tmpfs` |
-| no unencrypted swap is active (tmpfs pages can be swapped out, which would put secrets and the identity on a disk) | every area of `/proc/swaps` must be zram (compressed RAM), or a swap partition or swap file whose block device is dm-crypt: the device-mapper UUID in `/sys/dev/block/<major>:<minor>/dm/uuid` starts with `CRYPT-` (cryptsetup's LUKS and plain modes), directly or below LVM, where every lower device must be encrypted. A swap file is judged by the device of the filesystem that holds it. Anything else, and a device that cannot be resolved, is refused. Azure's Ubuntu 24.04 image configures no swap, and `deploy/azure/cloud-init.yaml` cannot add one (`scripts/check-azure-host.py` admits only the reviewed top-level keys, neither `swap` nor `mounts`) |
+| `HOOKRELAY_SECRETS_DIR` is on tmpfs (the beta uses `/run/hookrelay/secrets`, on systemd's tmpfs `/run`; a boot empties it) | the path is resolved, symbolic links followed (a dangling one to where it points); a directory not created yet is judged by its nearest existing parent. Its mount is found as `findmnt --target` finds it: the device of the filesystem that holds the path (`st_dev` of `os.stat`) against the `major:minor` field of `/proc/self/mountinfo`, so a later mount over a parent directory, which hides a mount below it, is the one that counts; a device the table does not list is refused. Its filesystem type must be `tmpfs` |
+| no unencrypted swap is active (tmpfs pages can be swapped out, which would put secrets and the identity on a disk) | every area of `/proc/swaps` must be zram (compressed RAM) without a writeback device (`/sys/block/zramN/backing_dev` absent or `none`; a backing device receives idle and incompressible pages), or a swap partition or swap file whose block device is dm-crypt in an encrypting mode: the device-mapper UUID in `/sys/dev/block/<major>:<minor>/dm/uuid` starts with `CRYPT-LUKS1-`, `CRYPT-LUKS2-`, `CRYPT-PLAIN-`, `CRYPT-TCRYPT-` or `CRYPT-BITLK-` (cryptsetup's names), directly or below LVM, where every lower device must be encrypted. Not accepted: `CRYPT-SUBDEV-` (the dm-integrity device below a LUKS2 device with integrity, which authenticates and does not encrypt), `CRYPT-VERITY-` and `CRYPT-INTEGRITY-`. A swap file is judged by the device of its filesystem (`st_dev`). Anything else, and a device that cannot be resolved, is refused. Azure's Ubuntu 24.04 image configures no swap, and `deploy/azure/cloud-init.yaml` cannot add one (`scripts/check-azure-host.py` admits only the reviewed top-level keys, neither `swap` nor `mounts`) |
 | no age identity on a disk of the host | refused: a file at a path that earlier procedures documented or SOPS uses by default, `/etc/hookrelay/age.key` (R8.4), `/root/hookrelay-backup.age.key` (the dump-restore example of `keycloak-outage.md` before R8.4b) and SOPS's default `~/.config/sops/age/keys.txt` of root and of the operator account `deploy`; and any regular file under `/etc/hookrelay` that holds an age secret key (`AGE-SECRET-KEY-1`) |
 | `render-secrets.sh --provider sops` has no default identity | `--age-key` is required; rule `secret-storage` of `scripts/verify-compose-prod.py` refuses a default, a secrets directory outside `/run/` in `deploy/.env.prod.example`, and the R8.4 disk paths anywhere under `deploy/` |
 
 Rules for the operator that no script can check: never hibernate the VM (Azure's hibernation writes
 the memory, and with it tmpfs, to the OS disk); keep kernel crash dumps off (`kdump-tools` is not
-installed by `cloud-init.yaml`; do not install it); never copy the identity to the host by another
-way than `unlock.sh` (no `scp`, no paste into a file); keep the workstation copy on an encrypted disk
-or in the password manager.
+installed by `cloud-init.yaml`; do not install it); keep sudo's I/O logging off (`log_input`, and
+session recording through `log_output` or a `sudo_logsrvd` server): with `log_input` sudo records
+the standard input of `sudo unlock.sh`, the identity, under `/var/log/sudo-io` on the OS disk.
+Ubuntu's sudoers enables neither, and `check-secret-storage.py` warns, without refusing, when a
+`Defaults` line of `/etc/sudoers` or `/etc/sudoers.d` turns `log_input` on (a heuristic, not a
+sudoers parser). Never copy the identity to the host by another way than `unlock.sh` (no `scp`, no
+paste into a file); keep the workstation copy on an encrypted disk or in the password manager.
 
 ### The unlock
 
@@ -264,13 +268,20 @@ ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
 
 `deploy/bin/unlock.sh` refuses a terminal on standard input (a typed identity would be echoed),
 requires the caller to own `deploy/.env.prod` (root), runs the storage check on
-`HOOKRELAY_SECRETS_DIR` before it creates or reads anything, creates a private directory (0700) next
-to it and checks that one too, copies standard input (at most 16 KiB) into a 0600 file there and checks that it holds an age identity without printing it, renders with
-`render-secrets.sh --provider sops --age-key <that file>`, deletes the file, runs `deploy.sh`, which
-records the unlock (`deploy/bin/host-state.py mark-unlocked`), and finally runs every scheduled job
-that is overdue ([backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)). A
-trap deletes the identity on every exit, failures, interrupts and a closed SSH session (SIGHUP)
-included; only SIGKILL or a power loss during the render leaves it, in tmpfs, until the next boot.
+`HOOKRELAY_SECRETS_DIR` before it creates or reads anything, takes the unlock lock
+(`/run/hookrelay/unlock.lock`: one unlock at a time; a second one is refused until the first has
+rendered), removes the identity and render directories that an unlock killed by SIGKILL or the OOM
+killer left next to it (`.unlock.*`, `.render-secrets.*`), creates a private directory (0700) there
+and checks that one too, copies standard input (at most 16 KiB) into a 0600 file there and checks
+that it holds an age identity without printing it, renders with
+`render-secrets.sh --provider sops --age-key <that file>`, deletes the file, releases the lock, runs
+`deploy.sh`, which records the unlock (`deploy/bin/host-state.py mark-unlocked`), and finally starts
+every scheduled job that is overdue through its unit, one after another, waiting for each
+(`systemctl start hookrelay-job@<job>.service`;
+[backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)): the jobs are in the
+journal, and a closed SSH session does not stop the one in progress. A trap deletes the identity on
+every exit, failures, interrupts and a closed SSH session (SIGHUP) included; only SIGKILL or a power
+loss during the render leaves it, in tmpfs, until the next unlock removes it or the next boot.
 The identity is never in a shell variable, an argument list, an environment or the output (it goes
 from standard input to the file with `head`; sops gets only its path), tracing is off and core dumps
 are disabled for the unlock and its children. Running it again on an unlocked host renders in place
@@ -306,9 +317,10 @@ No service starts with an empty or a default secret. The host counts as unlocked
   the copy in every snapshot and image of the OS disk.
 - A memory image (hibernation, a crash dump, a hypervisor-level capture) holds the rendered
   secrets, and during a render the identity; the rules above keep the first two off.
-- An interrupted render leaves at most the identity file and the decrypted work directory of
-  `render-secrets.sh` in tmpfs until the next boot (SIGKILL, power loss); with bash 5.2 (Ubuntu
-  24.04) both are removed on SIGHUP, SIGINT and SIGTERM (`scripts/test_unlock.py`).
+- An unlock killed during the render (SIGKILL, the OOM killer) leaves at most the identity file and
+  the decrypted work directory of `render-secrets.sh` in tmpfs, until the next unlock removes them
+  under its lock or the next boot (or the Rollback of [host-unlock.md](runbooks/host-unlock.md#rollback));
+  with bash 5.2 (Ubuntu 24.04) both are removed on SIGHUP, SIGINT and SIGTERM (`scripts/test_unlock.py`).
 - Every boot is an outage until the unlock, and with the PROPOSED daily auto-shutdown every evening
   is one ([backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)).
 - Alternatives considered (step R8.4b E): systemd-creds or a secret sealed to the VM's vTPM (the VM
@@ -337,12 +349,23 @@ runbook with the new unlock path.
    sudo git -C /opt/hookrelay fetch --tags && sudo git -C /opt/hookrelay checkout vX.Y.Z   # a release with R8.4b
    sudo rm -rf /etc/hookrelay/secrets
    sudo shred --remove /etc/hookrelay/age.key
+   # the dump identity of keycloak-outage.md's restore example before R8.4b, if it was created
+   [ ! -e /root/hookrelay-backup.age.key ] || sudo shred --remove /root/hookrelay-backup.age.key
+   # copies of secrets that the pre-R8.4b drill procedure put in a drill secrets directory on a disk
+   # (deploy/azure/README.md step 10: the read-and-list SAS, the cipher passphrase, the application
+   # password), and a SAS file created on the host; list them, then delete each drill directory found
+   sudo find / /srv/hookrelay-data -xdev -path /srv/hookrelay-data/docker -prune -o -type f \
+     \( -name 'pgbackrest-repo1-*' -o -name spring.datasource.password -o -name 'hookrelay-drill.sas' \) -print
+   sudo rm -rf <each drill secrets directory and SAS file listed>
    ```
 
    Set `HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets` and `HOOKRELAY_DUMP_RECIPIENT` in
    `deploy/.env.prod`, copy the re-encrypted store to `/etc/hookrelay/hookrelay.prod.enc.yaml`
    (`install -m 0600`), and install the units of `deploy/systemd`
-   ([deploy/README.md](../deploy/README.md#provisioning-order), step 9). Deleting or shredding a file
+   ([deploy/README.md](../deploy/README.md#provisioning-order), step 9). `check-secret-storage.py`
+   refuses the unlock while `/etc/hookrelay/age.key` or `/root/hookrelay-backup.age.key` exists; it
+   does not search for drill directories elsewhere, which is why `find` lists them. A restore drill
+   from now on keeps its directory in tmpfs (`/run/hookrelay/drill-secrets`). Deleting or shredding a file
    on a cloud disk does not remove it from snapshots or images taken before, and on a journaling
    filesystem over SSD-backed storage `shred` cannot guarantee that the blocks are overwritten: the
    earlier snapshots remain the exposure.

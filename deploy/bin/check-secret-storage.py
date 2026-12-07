@@ -8,23 +8,34 @@ container changes. It refuses, naming each reason and never a value:
 
   tmpfs      a --path (or, while it does not exist yet, its nearest existing parent) whose mount is
              not tmpfs. The path is resolved first (a symbolic link counts where it points), then
-             the mount is the last entry of the mount table with the longest mount point that
-             contains it (a later mount on the same point hides an earlier one).
+             its mount is found as `findmnt --target` does: by the device of the filesystem that
+             holds it (os.stat st_dev) compared with the major:minor of the mount table's entries,
+             so a later mount over a parent directory, which hides an earlier mount below it, is
+             the one that counts. A device the mount table does not list is refused.
   swap       an active swap area that is not encrypted: tmpfs pages can be swapped out, so any swap
-             would put rendered secrets and the identity on a disk. Accepted: zram (compressed RAM),
-             and a swap partition or a swap file on a filesystem whose block device is dm-crypt
-             (device-mapper UUID CRYPT-..., as cryptsetup creates for LUKS and plain mode), directly
-             or below LVM (every lower device of a device-mapper device must then be encrypted).
-             Everything else, and a device that cannot be resolved, is refused.
+             would put rendered secrets and the identity on a disk. Accepted: zram (compressed RAM)
+             without a writeback device (/sys/block/zramN/backing_dev absent or "none"), and a swap
+             partition or a swap file on a filesystem whose block device is dm-crypt in an
+             encrypting mode (device-mapper UUID CRYPT-LUKS1-, CRYPT-LUKS2-, CRYPT-PLAIN-,
+             CRYPT-TCRYPT- or CRYPT-BITLK-, as cryptsetup names them; not CRYPT-SUBDEV-, the
+             dm-integrity device below LUKS2 with integrity, nor CRYPT-VERITY-), directly or below
+             LVM (every lower device of a device-mapper device must then be encrypted). A swap file
+             is judged by the device of its filesystem (st_dev). Everything else, and a device that
+             cannot be resolved, is refused.
   identity   an age identity on a disk: a file at one of the paths that earlier procedures or SOPS's
              defaults use (IDENTITY_PATHS below), or any regular file under /etc/hookrelay that holds
              an age secret key (AGE-SECRET-KEY-1...). The host identity lives only in the private
              tmpfs file of an unlock.
 
+It also warns, without refusing, when a sudoers file enables sudo's I/O logging of input
+(log_input): sudo would record the identity piped to `sudo unlock.sh` under /var/log/sudo-io on the
+OS disk (docs/secrets.md, "The rules and their checks").
+
 Linux only: the mount table is /proc/self/mountinfo, the swap table /proc/swaps and the devices
-/sys/dev/block/<major>:<minor>. The functions take the table texts and a device resolver, so
-scripts/test_check_secret_storage.py exercises them without a Linux host; the command line always
-reads the real tables. Standard library only. Exit status 1 on any refusal, 2 on a usage error.
+/sys/dev/block/<major>:<minor> and /sys/block/zramN. The functions take the table texts, the sysfs
+roots and the device resolvers, so scripts/test_check_secret_storage.py exercises them without a
+Linux host; the command line always reads the real tables. Standard library only. Exit status 1 on
+any refusal, 2 on a usage error.
 """
 import argparse
 import os
@@ -36,6 +47,8 @@ from pathlib import Path
 MOUNTINFO = Path('/proc/self/mountinfo')
 SWAPS = Path('/proc/swaps')
 SYS_DEV_BLOCK = Path('/sys/dev/block')
+SYS_BLOCK = Path('/sys/block')
+SUDOERS = (Path('/etc/sudoers'), Path('/etc/sudoers.d'))
 # Where an age identity was documented to live before R8.4b (the host identity of R8.4's
 # deploy/README.md step 3 and docs/secrets.md; the dump identity of the restore example in
 # docs/runbooks/keycloak-outage.md) and where SOPS looks for one by default
@@ -46,7 +59,12 @@ IDENTITY_SCAN = (Path('/etc/hookrelay'),)
 IDENTITY_MARKER = b'AGE-SECRET-KEY-1'
 SCAN_LIMIT = 1024 * 1024
 TMPFS = 'tmpfs'
-ZRAM = re.compile(r'^/dev/zram[0-9]+$')
+ZRAM = re.compile(r'^/dev/(zram[0-9]+)$')
+# The device-mapper UUID prefixes of cryptsetup's encrypting dm-crypt devices. Not accepted:
+# CRYPT-SUBDEV- (the dm-integrity device below a LUKS2 device with integrity: it authenticates, the
+# LUKS2 device above it encrypts), CRYPT-VERITY- and CRYPT-INTEGRITY- (no encryption).
+DM_CRYPT_PREFIXES = ('CRYPT-LUKS1-', 'CRYPT-LUKS2-', 'CRYPT-PLAIN-', 'CRYPT-TCRYPT-', 'CRYPT-BITLK-')
+SUDO_LOG_INPUT = re.compile(r'^\s*Defaults\S*\s.*(?<![!\w])log_input\b')
 
 
 def unescape(field):
@@ -73,14 +91,24 @@ def contains(mount_point, path):
     return mount_point == '/' or path == mount_point or path.startswith(mount_point.rstrip('/') + '/')
 
 
-def mount_of(path, mounts):
-    """The mount that holds an absolute, resolved path: the longest mount point containing it, the
-    last such entry when several share that point."""
+def path_device(path):
+    """major:minor of the filesystem that holds an existing path (its st_dev)."""
+    status = os.stat(path)
+    return f'{os.major(status.st_dev)}:{os.minor(status.st_dev)}'
+
+
+def mount_of(path, device, mounts):
+    """The mount that holds an absolute, resolved path whose filesystem is device (major:minor of
+    st_dev), as findmnt --target finds it: only entries of that device count, so a later mount over a
+    parent directory wins over a mount below it. Of several entries of the device (bind mounts), the
+    one with the longest mount point containing the path, the last such entry; None when the mount
+    table lists no entry of the device."""
+    candidates = [mount for mount in mounts if mount[3] == device]
     best = None
-    for mount in mounts:
+    for mount in candidates:
         if contains(mount[0], path) and (best is None or len(mount[0]) >= len(best[0])):
             best = mount
-    return best
+    return best or (candidates[-1] if candidates else None)
 
 
 def existing_ancestor(path):
@@ -92,16 +120,21 @@ def existing_ancestor(path):
     return resolved
 
 
-def tmpfs_problems(paths, mounts, resolve=existing_ancestor):
+def tmpfs_problems(paths, mounts, resolve=existing_ancestor, device_of_path=path_device):
     problems = []
     for path in paths:
         if not os.path.isabs(path):
             problems.append(f'{path}: give an absolute path')
             continue
         resolved = str(resolve(path))
-        mount = mount_of(resolved, mounts)
+        try:
+            device = device_of_path(resolved)
+        except OSError:
+            device = None
+        mount = mount_of(resolved, device, mounts) if device else None
         if mount is None:
-            problems.append(f'{path}: no mount of the mount table holds {resolved}')
+            problems.append(f'{path}: no mount of the mount table holds {resolved}'
+                            + (f' (device {device})' if device else ''))
         elif mount[1] != TMPFS:
             where = '' if resolved == path else f' ({resolved})'
             problems.append(f'{path}{where} is on {mount[1]} mounted at {mount[0]}, not on tmpfs: '
@@ -130,7 +163,7 @@ def encrypted(device, sys_dev_block, seen=()):
         uuid = uuid_file.read_text(encoding='ascii').strip()
     except OSError:
         return False
-    if uuid.startswith('CRYPT-'):
+    if uuid.startswith(DM_CRYPT_PREFIXES):
         return True
     lower = []
     try:
@@ -150,11 +183,28 @@ def device_number(path):
     return f'{os.major(mode.st_rdev)}:{os.minor(mode.st_rdev)}'
 
 
+def zram_backing_device(name, sys_block):
+    """The writeback device of a zram device ('none' without one; also 'none' when the kernel has no
+    writeback support and so no backing_dev attribute); None when it cannot be read."""
+    try:
+        return (Path(sys_block) / name / 'backing_dev').read_text(encoding='utf-8').strip()
+    except FileNotFoundError:
+        return 'none'
+    except OSError:
+        return None
+
+
 def swap_problems(swaps, mounts, sys_dev_block=SYS_DEV_BLOCK, device_of=device_number,
-                  resolve=os.path.realpath):
+                  resolve=os.path.realpath, sys_block=SYS_BLOCK, device_of_path=path_device):
     problems = []
     for name, kind in swaps:
-        if ZRAM.match(name):
+        zram = ZRAM.match(name)
+        if zram:
+            backing = zram_backing_device(zram.group(1), sys_block)
+            if backing != 'none':
+                problems.append(f'zram swap {name} has the writeback device {backing or "(unreadable)"}: '
+                                'idle or incompressible pages are written to it; reset the zram device '
+                                'without backing_dev (docs/secrets.md, "Where the files live")')
             continue
         if kind == 'partition':
             try:
@@ -163,8 +213,12 @@ def swap_problems(swaps, mounts, sys_dev_block=SYS_DEV_BLOCK, device_of=device_n
                 device = None
             where = f'swap partition {name}'
         else:
-            mount = mount_of(resolve(name), mounts) if os.path.isabs(name) else None
-            device = mount[3] if mount else None
+            path = resolve(name) if os.path.isabs(name) else None
+            try:
+                device = device_of_path(path) if path else None
+            except OSError:
+                device = None
+            mount = mount_of(path, device, mounts) if device else None
             where = f'swap file {name}' + (f' (on {mount[0]}, {mount[1]})' if mount else '')
         if device is None or not encrypted(device, sys_dev_block):
             problems.append(f'{where} is active and not encrypted: tmpfs pages could be written to '
@@ -200,6 +254,32 @@ def identity_problems(paths=IDENTITY_PATHS, scan=IDENTITY_SCAN):
     return problems
 
 
+def sudo_io_log_warnings(sources=SUDOERS):
+    """sudoers files (a file, or every file of a directory) with a Defaults line that turns on
+    log_input: sudo would record what is piped to `sudo unlock.sh`, the identity, on the OS disk.
+    A heuristic, not a sudoers parser, so it warns and does not refuse; unreadable files (a check
+    run without root) are skipped."""
+    warnings = []
+    for source in sources:
+        source = Path(source)
+        try:
+            # #includedir skips names that end in ~ or contain a dot (sudoers(5)).
+            files = (sorted(path for path in source.iterdir() if '.' not in path.name
+                            and not path.name.endswith('~')) if source.is_dir() else [source])
+        except OSError:
+            continue
+        for path in files:
+            try:
+                lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+            except OSError:
+                continue
+            if any(SUDO_LOG_INPUT.search(line) for line in lines if not line.lstrip().startswith('#')):
+                warnings.append(f'{path} turns on sudo\'s log_input: the identity piped to sudo unlock.sh '
+                                'would be recorded under /var/log/sudo-io on the OS disk; turn it off '
+                                '(docs/secrets.md, "The rules and their checks")')
+    return warnings
+
+
 def read_table(path):
     try:
         return Path(path).read_text(encoding='utf-8', errors='replace')
@@ -217,6 +297,8 @@ def main(argv=None):
     problems = (tmpfs_problems(arguments.path, mounts)
                 + swap_problems(parse_swaps(read_table(SWAPS)), mounts)
                 + identity_problems())
+    for warning in sudo_io_log_warnings():
+        print(f'check-secret-storage: warning: {warning}', file=sys.stderr)
     for problem in problems:
         print(f'check-secret-storage: {problem}', file=sys.stderr)
     if problems:

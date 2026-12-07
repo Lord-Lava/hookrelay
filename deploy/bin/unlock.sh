@@ -19,17 +19,22 @@
 #   2. requires the caller to own deploy/.env.prod (HOOKRELAY_ENV_FILE; root on the host) and reads
 #      HOOKRELAY_SECRETS_DIR from it;
 #   3. runs deploy/bin/check-secret-storage.py on HOOKRELAY_SECRETS_DIR (tmpfs only, no unencrypted
-#      swap, no age identity on disk): nothing is read or created before it passes. Then it creates a
-#      private directory (0700) next to it and checks that one as well;
+#      swap, no age identity on disk): nothing is read or created before it passes. Then it takes the
+#      unlock lock (one unlock at a time), removes the identity and render directories that an unlock
+#      killed by SIGKILL or the OOM killer left next to it (.unlock.*, .render-secrets.*), creates a
+#      private directory (0700) there and checks that one as well;
 #   4. copies standard input (at most 16 KiB) into a 0600 file in that directory and checks that it
 #      holds an age identity (AGE-SECRET-KEY-1...), printing nothing of it;
 #   5. runs deploy/bin/render-secrets.sh --provider sops with that file, then deletes the file and the
-#      directory; a trap deletes them on every other exit as well, including a failure, an interrupt
-#      and a closed SSH session (SIGHUP). Only SIGKILL or a power loss leaves it, in memory, until the
-#      next boot;
+#      directory and releases the lock; a trap deletes them on every other exit as well, including a
+#      failure, an interrupt and a closed SSH session (SIGHUP). Only SIGKILL or a power loss leaves
+#      it, in memory, until the next unlock (step 3) or boot;
 #   6. runs deploy/bin/deploy.sh, which records the unlock (deploy/bin/host-state.py mark-unlocked);
 #   7. runs deploy/bin/host-state.py run-overdue: every scheduled job that is overdue by its own
-#      success record runs once (docs/operations/backup-restore.md, "Schedules").
+#      success record runs once, through its unit (systemctl start hookrelay-job@<job>.service, one
+#      after another, each waited for): journaled, and a closed SSH session does not stop the job in
+#      progress; a job it did not reach yet runs at its next timer or the next unlock
+#      (docs/operations/backup-restore.md, "Schedules").
 # Running it on an unlocked host renders again (in place) and redeploys: safe to repeat.
 #
 # The identity never appears in a shell variable, on a command line, in an environment or on the
@@ -106,6 +111,9 @@ parent=$(dirname "$secrets_dir")
 
 identity_dir=
 cleanup() {
+	# A signal that arrives while this runs must not end the shell before the deletion: its trap's
+	# exit would stop the EXIT trap here (seen with bash 3.2, after a failing render's fail).
+	trap '' HUP INT TERM
 	if [ -n "$identity_dir" ]; then
 		rm -rf "$identity_dir"
 	fi
@@ -118,6 +126,16 @@ trap 'exit 143' TERM
 python3 "$deploy_dir/bin/check-secret-storage.py" --path "$secrets_dir" ||
 	fail "refusing to read the identity or render secrets (above); nothing was read or written"
 [ -d "$parent" ] || install -d -m 0755 "$parent"
+# One unlock at a time until the render ended. The lock is flock(2) on file descriptor 8, which this
+# shell keeps open (python3 takes it, the shell holds it). Under it, remove what an unlock or a render
+# killed by SIGKILL or the OOM killer left in tmpfs (its EXIT trap never ran): identity directories
+# (.unlock.*) and render-secrets.sh's decrypted work directories (.render-secrets.*). No other
+# unlock can be using them, and render-secrets.sh runs on the host only through this script.
+exec 8>>"$parent/unlock.lock"
+python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null ||
+	fail "another unlock.sh is running on this host; wait until it ends, then run it again"
+find "$parent" -mindepth 1 -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \) -exec rm -rf -- {} + ||
+	fail "cannot remove what an interrupted unlock left in $parent"
 identity_dir=$(mktemp -d "$parent/.unlock.XXXXXXXX")
 python3 "$deploy_dir/bin/check-secret-storage.py" --path "$identity_dir" >/dev/null ||
 	fail "refusing to read the identity: its private directory is not on tmpfs (above)"
@@ -133,12 +151,13 @@ note "age identity read into a private tmpfs file; rendering $secrets_dir"
 	fail "render-secrets.sh refused or failed (above); $secrets_dir is unchanged"
 rm -rf "$identity_dir"
 identity_dir=
+exec 8>&-
 note "the identity file is deleted"
 
 if $render_only; then
 	note "rendered only. The containers keep the values they read at start; continue with the runbook step"
 	note "that follows the render, then $deploy_dir/bin/deploy.sh [--recreate-backend | --recreate-postgres |"
-	note "--recreate-keycloak] and, if the host was locked, $deploy_dir/bin/host-state.py run-overdue"
+	note "--recreate-keycloak] and, if the host was locked, $deploy_dir/bin/host-state.py run-overdue (it starts the overdue jobs' units)"
 	exit 0
 fi
 

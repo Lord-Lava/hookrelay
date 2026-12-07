@@ -80,10 +80,19 @@ time() - hookrelay_host_task_last_success_timestamp_seconds
    ```
 
    `unlock.sh` refuses a terminal on standard input, checks that the secrets directory is on tmpfs,
-   that no unencrypted swap is active and that no age identity is on a disk, copies the identity
-   into a private 0600 file in tmpfs, renders the secrets, deletes the file, runs
-   `deploy/bin/deploy.sh` (which records the unlock) and then every scheduled job that is overdue.
-   It ends with `unlock: unlocked`. Running it again is safe.
+   that no unencrypted swap is active and that no age identity is on a disk, removes what an earlier
+   unlock killed by SIGKILL left in `/run/hookrelay`, copies the identity into a private 0600 file in
+   tmpfs, renders the secrets, deletes the file, runs `deploy/bin/deploy.sh` (which records the
+   unlock) and then starts every scheduled job that is overdue through its unit, one after another
+   (`systemctl start hookrelay-job@<job>.service`, waiting for each). It ends with
+   `unlock: unlocked`. Running it again is safe; while one unlock renders, a second is refused
+   (`another unlock.sh is running on this host`).
+
+   The overdue jobs run under systemd: their output is in the journal (Diagnosis), and if the SSH
+   session drops during a long one (Sunday's full backup), that job still completes. A job that
+   `unlock.sh` had not started yet runs at its next timer, or now with
+   `sudo /opt/hookrelay/deploy/bin/host-state.py run-overdue`. A job its timer had already started
+   is not run a second time: the unit re-checks under the job lock that it is still overdue.
 2. **It refuses before reading the identity** (`check-secret-storage: ...`):
    - not on tmpfs: `HOOKRELAY_SECRETS_DIR` in `deploy/.env.prod` must be `/run/hookrelay/secrets`;
    - unencrypted swap: `sudo swapoff --all` and remove the swap entry from `/etc/fstab` (and any swap
@@ -103,9 +112,10 @@ time() - hookrelay_host_task_last_success_timestamp_seconds
    follow the message, [backend-down.md](backend-down.md) or
    [deploy-rollback-rollforward.md](deploy-rollback-rollforward.md), then run `unlock.sh` again.
 6. **An overdue job fails** (exit status 3, `the host is unlocked and deployed, but an overdue job
-   did not succeed`): the stack serves. Read the job's journal and run it again on the host with
-   `sudo /opt/hookrelay/deploy/bin/host-state.py run backup-diff` (or the job named); backup failures
-   are in [backup-restore.md](../operations/backup-restore.md).
+   did not succeed`): the stack serves. Read the job's journal
+   (`sudo journalctl --unit hookrelay-job@backup-diff.service --since -1h`, or the job named) and run
+   it again on the host through its unit with `sudo systemctl start hookrelay-job@backup-diff.service`;
+   backup failures are in [backup-restore.md](../operations/backup-restore.md).
 
 ## Verification
 
@@ -114,7 +124,9 @@ time() - hookrelay_host_task_last_success_timestamp_seconds
 - On the host, `sudo /opt/hookrelay/deploy/bin/host-state.py status` prints `host: unlocked at ...`
   and no `OVERDUE`; `sudo systemctl list-units --failed 'hookrelay-job@*'` lists nothing after
   `sudo systemctl reset-failed 'hookrelay-job@*'`.
-- No identity is left: `sudo find /run/hookrelay -name '.unlock.*'` prints nothing.
+- No identity or decrypted render directory is left:
+  `sudo find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \)` prints
+  nothing.
 - `HookRelayHostLocked` resolves once Prometheus scrapes `hookrelay_host_unlocked 1`.
 
 ## Rollback
@@ -125,11 +137,14 @@ on the host:
 ```shell
 sudo docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop
 sudo rm -rf /run/hookrelay/secrets
+sudo find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \) -exec rm -rf -- {} +
 sudo /opt/hookrelay/deploy/bin/host-state.py lock
 ```
 
-The containers stop, the rendered secrets leave memory, the scheduled jobs refuse again and
-`hookrelay_host_unlocked` returns to 0. A reboot does the same. Unlock again with Action 1.
+The containers stop, the rendered secrets leave memory (the `find` removes an identity directory or
+a decrypted render directory that an unlock killed by SIGKILL left behind), the scheduled jobs
+refuse again and `hookrelay_host_unlocked` returns to 0. Run it when no unlock is in progress. A
+reboot does the same. Unlock again with Action 1.
 
 ## Escalation
 

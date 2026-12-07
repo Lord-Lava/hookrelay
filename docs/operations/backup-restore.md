@@ -148,8 +148,13 @@ the unit fails, the journal names the reason, and `hookrelay_host_task_refusals_
 records the trigger, not the result: the catch-up is refused (the host is locked at boot) and is then
 lost to systemd (verified with systemd 255). The unlock therefore runs, after a successful
 `deploy.sh`, every job that is **overdue**: its last success (a differential backup also counts a
-later full backup) is older than its most recent scheduled time. Each overdue job runs once; a second
-unlock the same day runs nothing.
+later full backup) is older than its most recent scheduled time. It starts each through its unit,
+one after another and waiting for each (`host-state.py run-overdue`: `systemctl start
+hookrelay-job@<job>.service`), so the jobs are journaled and a dropped SSH session does not stop the
+one in progress. The unit runs `host-state.py run --if-overdue <job>`, which decides under the job
+lock: a start that waited for another run of the same job (its timer's) and finds it succeeded
+does nothing, and a timer's start at the scheduled time is always overdue. Each overdue job runs
+once; a second unlock the same day runs nothing.
 
 **Auto-shutdown and the RPO (PROPOSED default, maintainer decision pending).** Keep the daily 19:00
 UTC auto-shutdown of the beta VM ([deploy/azure/README.md](../../deploy/azure/README.md#7-auto-shutdown-and-budget)

@@ -8,6 +8,7 @@ identity is synthetic and asserted never to appear in an argument list, an envir
 the output, and its file to be gone after every exit path. No Docker, no root, no real sops or age.
 """
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -65,13 +66,22 @@ sys.exit(int(open(status_file).read()) if os.path.exists(status_file) else 0)
 FAKE_DEPLOY = '''#!/bin/sh
 python3 "$FAKE_LOG_DIR/record.py" deploy.sh "$@"
 '''
-RECORD = '''import glob, json, os, sys
+RECORD = '''import fcntl, glob, json, os, sys
 log_dir = os.environ['FAKE_LOG_DIR']
 parent = os.environ['FAKE_SECRETS_PARENT']
 name = sys.argv[1]
+lock_free = None
+if os.path.exists(os.path.join(parent, 'unlock.lock')):
+    with open(os.path.join(parent, 'unlock.lock'), 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_free = True
+        except BlockingIOError:
+            lock_free = False
 with open(os.path.join(log_dir, 'calls.jsonl'), 'a') as file:
     file.write(json.dumps({'name': name, 'arguments': sys.argv[2:], 'environment': dict(os.environ),
-                           'identity_dirs': glob.glob(os.path.join(parent, '.unlock.*'))}) + '\\n')
+                           'identity_dirs': glob.glob(os.path.join(parent, '.unlock.*')),
+                           'unlock_lock_free': lock_free}) + '\\n')
 status_file = os.path.join(log_dir, name + '.status')
 sys.exit(int(open(status_file).read()) if os.path.exists(status_file) else 0)
 '''
@@ -291,6 +301,70 @@ class UnlockSuccessTest(UnlockFixture):
         self.assertIdentityGone()
 
 
+class UnlockLeftoverTest(UnlockFixture):
+
+    # ==================== LEFTOVERS OF A KILLED UNLOCK AND THE UNLOCK LOCK ====================
+
+    def leftovers(self):
+        """What an unlock and a render killed by SIGKILL leave, and what else lives next to them."""
+        stale_identity = self.parent / '.unlock.Ab12Cd34'
+        stale_render = self.parent / '.render-secrets.Ef56Gh78'
+        for directory in (stale_identity, stale_render, self.parent / 'state', self.parent / 'drill-secrets'):
+            directory.mkdir(parents=True, mode=0o700)
+        (stale_identity / 'age.key').write_text(identity_text()[1])
+        (stale_render / 'spring.datasource.password').write_text(secrets.token_hex(32))
+        (self.parent / 'state' / 'state.json').write_text('{}\n')
+        (self.parent / 'drill-secrets' / 'pgbackrest-repo1-cipher-pass').write_text('synthetic\n')
+        return stale_identity, stale_render
+
+    def test_givenLeftoversOfAKilledUnlock_whenUnlocked_thenRemovedBeforeTheIdentityIsRead(self):
+        # Given an identity directory and a decrypted render directory left in tmpfs by SIGKILL
+        stale_identity, stale_render = self.leftovers()
+
+        # When
+        result = self.unlock()
+
+        # Then both are gone, and were gone before the new private directory was checked
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(stale_identity.exists())
+        self.assertFalse(stale_render.exists())
+        self.assertEqual([], sorted(str(path) for path in self.parent.glob('.render-secrets.*')))
+        identity_check = self.calls('check-secret-storage.py')[1]
+        self.assertEqual([str(Path(self.sops()['key_file']).parent)], identity_check['identity_dirs'])
+        self.assertIdentityGone()
+        # and nothing else next to them is touched
+        self.assertTrue((self.parent / 'state' / 'state.json').exists())
+        self.assertTrue((self.parent / 'drill-secrets' / 'pgbackrest-repo1-cipher-pass').exists())
+
+    def test_givenAnotherUnlockHoldsTheLock_whenUnlocked_thenRefusedBeforeReadingAndItsFilesAreKept(self):
+        # Given an unlock in progress: its lock held and its identity directory present
+        live_identity, _ = self.leftovers()
+        lock = open(self.parent / 'unlock.lock', 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+        # When
+        result = self.unlock()
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('another unlock.sh is running on this host', result.stderr)
+        self.assertTrue((live_identity / 'age.key').exists(), 'the running unlock lost its identity file')
+        self.assertIsNone(self.sops())
+        self.assertEqual(1, len(self.calls('check-secret-storage.py')))
+        self.assertEqual([], self.calls('deploy.sh'))
+
+    def test_givenUnlock_whenDeployRuns_thenTheUnlockLockIsAlreadyReleased(self):
+        # Given
+        # When
+        result = self.unlock()
+
+        # Then: a second unlock, for example after a dropped session, is not refused during a long deploy
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIs(True, self.calls('deploy.sh')[0]['unlock_lock_free'])
+        self.assertEqual(0o600, mode(self.parent / 'unlock.lock'))
+
+
 class UnlockFailureTest(UnlockFixture):
 
     # ==================== FAILURE PATHS ====================
@@ -470,6 +544,10 @@ class UnlockUsageTest(UnlockFixture):
         # Then
         for line in ('set -euo pipefail', 'set +o xtrace', 'umask 077', 'ulimit -c 0', 'trap cleanup EXIT'):
             self.assertIn(line, lines)
+        # the cleanup ignores further signals before it deletes: a signal trap's exit would end it first
+        cleanup = text[text.index('cleanup() {'):text.index('\n}\n', text.index('cleanup() {'))].splitlines()
+        commands = [line.strip() for line in cleanup[1:] if line.strip() and not line.strip().startswith('#')]
+        self.assertEqual("trap '' HUP INT TERM", commands[0])
         self.assertTrue(os.access(BIN / 'unlock.sh', os.X_OK), 'unlock.sh is not executable')
 
 
