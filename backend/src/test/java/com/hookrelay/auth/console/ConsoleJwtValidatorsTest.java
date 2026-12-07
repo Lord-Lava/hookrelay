@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
@@ -96,7 +97,47 @@ class ConsoleJwtValidatorsTest {
     assertThat(error.getDescription()).contains(expectedDescription);
   }
 
+  @ParameterizedTest(name = "typ header {0}")
+  @ValueSource(strings = {"logout+jwt", "at+jwt", "JWS", "jwt+refresh"})
+  void givenTokenWithOtherTypeHeader_whenValidated_thenRejected(String type) {
+    // Given: a token whose typ header is not JWT (PR #48 review, comment 20)
+    Jwt jwt = jwt(keycloakClaims(), Map.of("typ", type));
+
+    // When
+    OAuth2TokenValidatorResult result = validator.validate(jwt);
+
+    // Then
+    assertThat(result.getErrors())
+        .extracting(OAuth2Error::getErrorCode)
+        .contains(OAuth2ErrorCodes.INVALID_TOKEN);
+  }
+
+  @Test
+  void givenCertificateBoundToken_whenValidatedWithoutClientCertificate_thenRejected() {
+    // Given: a cnf claim binding the token to a client certificate this request does not carry
+    Map<String, Object> claims = keycloakClaims();
+    claims.put("cnf", Map.of("x5t#S256", "bwcK0esc3ACC3DB2Y5_lESsXE8o9ltc05O89jdN-dg2"));
+
+    // When
+    OAuth2TokenValidatorResult result = validator.validate(jwt(claims));
+
+    // Then
+    assertThat(result.hasErrors()).isTrue();
+  }
+
   // ==================== ACCEPTANCE TESTS ====================
+
+  @Test
+  void givenTokenWithoutTypeHeader_whenValidated_thenAccepted() {
+    // Given: typ is optional in the JOSE header
+    Jwt jwt = jwt(keycloakClaims(), Map.of());
+
+    // When
+    OAuth2TokenValidatorResult result = validator.validate(jwt);
+
+    // Then
+    assertThat(result.getErrors()).isEmpty();
+  }
 
   @Test
   void givenValidKeycloakShapedToken_whenValidated_thenAccepted() {
@@ -190,10 +231,16 @@ class ConsoleJwtValidatorsTest {
     return claims;
   }
 
+  /** A Keycloak-shaped token: its JOSE header carries {@code typ: JWT}, as Keycloak's does. */
   private static Jwt jwt(Map<String, Object> claims) {
+    return jwt(claims, Map.of("typ", "JWT"));
+  }
+
+  private static Jwt jwt(Map<String, Object> claims, Map<String, Object> extraHeaders) {
     return Jwt.withTokenValue("token")
         .header("alg", "RS256")
         .header("kid", "signing-key")
+        .headers(headers -> headers.putAll(extraHeaders))
         .claims(values -> values.putAll(claims))
         .build();
   }

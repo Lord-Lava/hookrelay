@@ -16,10 +16,10 @@ import java.net.Proxy;
 import java.net.URL;
 import java.time.Clock;
 import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -28,6 +28,8 @@ import org.springframework.security.oauth2.jwt.JwtClaimValidator;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
+import org.springframework.security.oauth2.jwt.JwtTypeValidator;
+import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 
 /**
@@ -95,6 +97,13 @@ public class ConsoleJwtDecoderFactory {
    * invalid_token} error whose description names the claim, never its value. The predicates take
    * the raw claim value, so a claim of an unexpected JSON type ({@code azp} as an array, a numeric
    * {@code sub}) is a rejection, never a {@code ClassCastException}.
+   *
+   * <p>Built with {@link JwtValidators#createDefaultWithValidators}, so Spring Security's defaults
+   * that the console's own checks do not replace stay in place (PR #48 review, comment 20): the
+   * {@code typ} header check ({@link JwtTypeValidator#jwt()}: {@code JWT} or absent, as Keycloak's
+   * access tokens carry) and the X.509 certificate binding of a {@code cnf} claim, which refuses a
+   * certificate-bound token without its client certificate. The console's lifetime check, with its
+   * configured skew and a required {@code exp}, replaces the default one.
    */
   public static OAuth2TokenValidator<Jwt> validator(Oidc oidc, Clock clock) {
     JwtTimestampValidator lifetime = new JwtTimestampValidator(oidc.clockSkew());
@@ -102,21 +111,23 @@ public class ConsoleJwtDecoderFactory {
     lifetime.setClock(clock);
     String audience = oidc.audience();
     String authorizedParty = oidc.authorizedParty();
-    return new DelegatingOAuth2TokenValidator<>(
-        lifetime,
-        new JwtIssuerValidator(Objects.requireNonNull(oidc.issuer(), "issuer")),
-        new JwtClaimValidator<Object>(
-            JwtClaimNames.AUD,
-            values -> values instanceof Collection<?> collection && collection.contains(audience)),
-        new JwtClaimValidator<Object>("azp", authorizedParty::equals),
-        new JwtClaimValidator<Object>("typ", "Bearer"::equals),
-        new JwtClaimValidator<Object>(JwtClaimNames.IAT, Objects::nonNull),
-        new JwtClaimValidator<Object>(
-            JwtClaimNames.SUB,
-            subject ->
-                subject instanceof String text
-                    && !text.isBlank()
-                    && text.length() <= MAX_SUBJECT_LENGTH));
+    return JwtValidators.createDefaultWithValidators(
+        List.<OAuth2TokenValidator<Jwt>>of(
+            lifetime,
+            new JwtIssuerValidator(Objects.requireNonNull(oidc.issuer(), "issuer")),
+            new JwtClaimValidator<Object>(
+                JwtClaimNames.AUD,
+                values ->
+                    values instanceof Collection<?> collection && collection.contains(audience)),
+            new JwtClaimValidator<Object>("azp", authorizedParty::equals),
+            new JwtClaimValidator<Object>("typ", "Bearer"::equals),
+            new JwtClaimValidator<Object>(JwtClaimNames.IAT, Objects::nonNull),
+            new JwtClaimValidator<Object>(
+                JwtClaimNames.SUB,
+                subject ->
+                    subject instanceof String text
+                        && !text.isBlank()
+                        && text.length() <= MAX_SUBJECT_LENGTH)));
   }
 
   /**

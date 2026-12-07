@@ -1220,6 +1220,15 @@ details.
   service or alias name passes, so the deployment's edge-only alias `keycloak-edge` is accepted
   (tested) as `keycloak` was; IPv4, integer (`2130706433`, `0x7f000001`) and IPv6 literals and
   `localhost` are refused. `https://` URLs are unchanged.
+- Review fix (2026-12-07, PR #48 review, comment 20): `setJwtValidator` replaced Spring Security
+  7.1's `JwtValidators.createDefault()`, which also holds the `typ` header check
+  (`JwtTypeValidator`, present in the resolved spring-security-oauth2-jose 7.1.2) and the X.509
+  `cnf` binding check. `ConsoleJwtDecoderFactory.validator` is now built with
+  `JwtValidators.createDefaultWithValidators`, so both defaults apply again (`typ` header `JWT` or
+  absent, as Keycloak signs; a certificate-bound token without its client certificate is refused),
+  while the console's own lifetime check keeps its skew and required `exp`. The claim-level
+  `typ == "Bearer"` check stays. Tests: `ConsoleJwtValidatorsTest` (other `typ` headers, no `typ`
+  header, a `cnf` claim), red against the previous validator.
 ---
 
 ### Step A.3 — Organizations, memberships, roles and permissions; last-owner invariant; organization audit log; organization and member console API
