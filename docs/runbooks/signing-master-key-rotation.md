@@ -84,21 +84,29 @@ operator's own project, subscribed to a test event type, on the staging receiver
    `hookrelay.signing.encryption-key` whose value is the output of `openssl rand -base64 32`,
    generated inside the editor. Commit the encrypted file to the operations repository and copy it
    to the host: `install -m 0600 hookrelay.prod.enc.yaml /etc/hookrelay/hookrelay.prod.enc.yaml`.
-2. **Relabel, render and redeploy** (from the workstation that holds the host identity; `hr-beta`
-   is the host's SSH alias):
+2. **Render, relabel and redeploy** (from the workstation that holds the host identity; `hr-beta`
+   is the host's SSH alias), on the running, unlocked host:
 
    ```bash
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey
    ssh hr-beta "sudo sed -i 's/^SIGNING_KEY_VERSION=v1\$/SIGNING_KEY_VERSION=v2/' /opt/hookrelay/deploy/.env.prod"
-   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh'
    ```
 
-   Run the two commands back to back. The running backend keeps `SIGNING_KEY_VERSION=v1` in its
-   environment until `deploy.sh` recreates it; `unlock.sh` renders the mounted files in place and
-   runs `deploy.sh` right after. If the backend restarts in that window (a crash, a Docker daemon restart, a
-   reboot), it finds the new key labelled `v1` next to the retired `v1` and refuses to start with
-   `Invalid or duplicate signing key version`; Docker's restart policy then keeps restarting it.
-   This is fail-safe: nothing was written with the wrong label. Resolve it by finishing this step
-   (the `sed` line if it has not run yet, then `deploy.sh`), not by the Rollback section.
+   Run the three commands back to back, in this order. Never relabel before the render: a
+   deployment between the two (another operator's unlock, say) would start the backend with
+   `SIGNING_KEY_VERSION=v2` while the mounted key is still the old one, and `deploy.sh` would not
+   refuse it (`v2` is not a retired version yet): endpoint secrets written then would be encrypted
+   with the old key under the label `v2`, and after the render, where `v2` is the new key and the
+   old one is `decryption-keys/v1`, they could not be decrypted. With the render first,
+   `render-secrets.sh` updates the mounted files in place, while the running backend keeps
+   `SIGNING_KEY_VERSION=v1` in its environment until `deploy.sh` recreates it. If the backend
+   restarts in that window (a crash, a Docker daemon restart, a reboot), it finds the new key
+   labelled `v1` next to the retired `v1` and refuses to start with `Invalid or duplicate signing
+   key version`; Docker's restart policy then keeps restarting it. This is fail-safe: nothing was
+   written with the wrong label. Resolve it by finishing this step (the `sed` line if it has not run
+   yet, then `deploy.sh`), not by the Rollback section. After a reboot in that window the host is
+   locked: unlock it (`unlock.sh`, which renders the same store), then the `sed` line and `deploy.sh`.
 
    The script prints `rendered hookrelay.signing.decryption-keys/v1 (retired signing key v1)`;
    `deploy.sh` refuses a label that is also a retired version and recreates the backend, because
@@ -143,9 +151,12 @@ operator's own project, subscribed to a test event type, on the staging receiver
    `hookrelay.signing.decryption-keys.v1`, commit, copy to the host, then from the workstation:
 
    ```bash
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey
    ssh hr-beta "sudo sed -i 's/^SIGNING_VERIFY_ON_STARTUP=false\$/SIGNING_VERIFY_ON_STARTUP=true/' /opt/hookrelay/deploy/.env.prod"
-   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh'
    ```
+
+   The same order as step 2: render, then the switch, then the deployment that applies both.
 
    The key ring is now empty; the verification report must say `undecryptable=0`, the first
    Diagnosis query shows `v1` only for soft-deleted rows, and a canary delivery verifies as in
