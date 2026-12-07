@@ -14,6 +14,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ListableBeanFactory;
@@ -103,6 +105,26 @@ class ConsolePermissionCoverageValidatorTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining(
             "#organizationRoute needs the path variable {organizationId} for its scope");
+  }
+
+  @ParameterizedTest(name = "{1} at {0}")
+  @CsvSource({
+    "/v1/console/organizations/{organizationId}/projects/{projectId}, organizationRoute, projectId",
+    "/v1/console/projects/{projectId}/organizations/{organizationId}, projectRoute, organizationId"
+  })
+  void givenScopedHandlerWithTheOtherScopesSelector_whenValidated_thenStartupFails(
+      String path, String handlerName, String variable) {
+    // Given: a scoped route that also binds the selector the interceptor does not authorize for
+    // its scope (PR #48 review, comment 22)
+    Map<RequestMappingInfo, HandlerMethod> handlers = validHandlers();
+    handlers.put(info(path, RequestMethod.GET), handler(handlerName));
+    ConsolePermissionCoverageValidator validator = validatorFor(handlers);
+
+    // When / Then
+    assertThatThrownBy(validator::afterSingletonsInstantiated)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(
+            "#" + handlerName + " must not have the path variable {" + variable + "}");
   }
 
   @Test

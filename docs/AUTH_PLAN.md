@@ -1578,6 +1578,11 @@ and the implementation notes of ADR-030 and ADR-031 are authoritative for the de
   same 400 with the same fixed detail. A consequence: ZWJ and ZWNJ (U+200D, U+200C), which some
   scripts and emoji sequences use, are refused in names too. Tests: `DisplayTextTest`, the
   converter's and `OrganizationConsoleHttpIntegrationTest`'s invalid-name cases.
+- Review fix (2026-12-07, PR #48 review, comment 22): `ConsolePermissionCoverageValidator` also
+  refuses, at start-up, an `ORGANIZATION`-scoped route with a `{projectId}` variable and a
+  `PROJECT`-scoped one with `{organizationId}`: the interceptor authorizes only its scope's
+  selector, so a handler binding the other one would use it unchecked. No current route does.
+  `ConsolePermissionCoverageValidatorTest` covers both.
 ---
 
 ### Step A.4 — Invitations: email-bound, single-use, expiring links; create, list, revoke, accept

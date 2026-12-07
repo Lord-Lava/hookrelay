@@ -23,7 +23,9 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  *
  * <ul>
  *   <li>an {@code ORGANIZATION}-scoped handler's every console pattern has the path variable {@code
- *       organizationId}, a {@code PROJECT}-scoped one {@code projectId} (the interceptor reads it);
+ *       organizationId}, a {@code PROJECT}-scoped one {@code projectId} (the interceptor reads it),
+ *       and neither has the other scope's selector, which the interceptor would not authorize and a
+ *       handler binding it would use unchecked;
  *   <li>an {@code AUTHENTICATED} handler has neither, because a selector must never be honoured
  *       without the membership lookup;
  *   <li>{@link AllowUnverifiedEmail} appears only on {@code GET} and {@code DELETE /v1/console/me}
@@ -92,10 +94,14 @@ public class ConsolePermissionCoverageValidator implements SmartInitializingSing
       return;
     }
     switch (permission.scope()) {
-      case ORGANIZATION ->
-          requireVariable(name, patterns, ConsolePermissionInterceptor.ORGANIZATION_ID, found);
-      case PROJECT ->
-          requireVariable(name, patterns, ConsolePermissionInterceptor.PROJECT_ID, found);
+      case ORGANIZATION -> {
+        requireVariable(name, patterns, ConsolePermissionInterceptor.ORGANIZATION_ID, found);
+        forbidVariable(name, patterns, ConsolePermissionInterceptor.PROJECT_ID, found);
+      }
+      case PROJECT -> {
+        requireVariable(name, patterns, ConsolePermissionInterceptor.PROJECT_ID, found);
+        forbidVariable(name, patterns, ConsolePermissionInterceptor.ORGANIZATION_ID, found);
+      }
       case AUTHENTICATED -> {
         if (patterns.stream()
             .anyMatch(pattern ->
@@ -112,6 +118,14 @@ public class ConsolePermissionCoverageValidator implements SmartInitializingSing
       String name, List<String> patterns, String variable, List<String> found) {
     if (!patterns.stream().allMatch(pattern -> hasVariable(pattern, variable))) {
       found.add(name + " needs the path variable {" + variable + "} for its scope");
+    }
+  }
+
+  private static void forbidVariable(
+      String name, List<String> patterns, String variable, List<String> found) {
+    if (patterns.stream().anyMatch(pattern -> hasVariable(pattern, variable))) {
+      found.add(
+          name + " must not have the path variable {" + variable + "}, another scope's selector");
     }
   }
 
