@@ -231,6 +231,7 @@ class NewmanIgnoreFileTest(unittest.TestCase):
 SCAN_SCRIPT = REPOSITORY / 'scripts' / 'scan-containers.sh'
 DEPLOY_IGNORE_FILE = REPOSITORY / 'deploy' / 'trivyignore.yaml'
 POSTGRES_IGNORE_FILE = REPOSITORY / 'deploy' / 'postgres' / 'trivyignore.yaml'
+KEYCLOAK_IGNORE_FILE = REPOSITORY / 'deploy' / 'keycloak' / 'trivyignore.yaml'
 DOCKER_STUB_EXIT = 97
 
 
@@ -265,17 +266,19 @@ class ScanIgnoreFileTest(unittest.TestCase):
                 self.assertEqual(2, result.returncode, result.stderr)
                 self.assertIn('never scanned with an ignore file', result.stderr)
 
-    def test_givenPostgresImage_whenScannedWithItsIgnoreFile_thenNotRefused(self):
-        for image in ('hookrelay-postgres:local', 'ghcr.io/lord-lava/hookrelay-postgres:v0.1.0',
-                      'ghcr.io/lord-lava/hookrelay-postgres@sha256:' + 'a' * 64):
-            with self.subTest(image=image):
-                # Given the database image and its tracked, reviewed ignore file
-                # When the scan starts
-                result = run_scan(image, 'deploy/postgres/trivyignore.yaml')
+    def test_givenRepackagedOfficialImage_whenScannedWithItsIgnoreFile_thenNotRefused(self):
+        for repository, ignore_file in (('hookrelay-postgres', 'deploy/postgres/trivyignore.yaml'),
+                                        ('hookrelay-keycloak', 'deploy/keycloak/trivyignore.yaml')):
+            for image in (f'{repository}:local', f'ghcr.io/lord-lava/{repository}:v0.1.0',
+                          f'ghcr.io/lord-lava/{repository}@sha256:' + 'a' * 64):
+                with self.subTest(image=image):
+                    # Given the database or sign-in image and its tracked, reviewed ignore file
+                    # When the scan starts
+                    result = run_scan(image, ignore_file)
 
-                # Then it is not refused (the stub docker then fails the scan itself)
-                self.assertNotIn('never scanned with an ignore file', result.stderr)
-                self.assertNotEqual(2, result.returncode, result.stderr)
+                    # Then it is not refused (the stub docker then fails the scan itself)
+                    self.assertNotIn('never scanned with an ignore file', result.stderr)
+                    self.assertNotEqual(2, result.returncode, result.stderr)
 
     # ==================== IGNORE FILE PROVENANCE ====================
 
@@ -291,7 +294,7 @@ class ScanIgnoreFileTest(unittest.TestCase):
     # ==================== DEPLOY IGNORE FILE SHAPE ====================
 
     def test_givenDeployIgnoreFile_whenRead_thenEveryEntryIsVersionScopedAndExpires(self):
-        for ignore_file in (DEPLOY_IGNORE_FILE, POSTGRES_IGNORE_FILE):
+        for ignore_file in (DEPLOY_IGNORE_FILE, POSTGRES_IGNORE_FILE, KEYCLOAK_IGNORE_FILE):
             with self.subTest(ignore_file=ignore_file.name, directory=ignore_file.parent.name):
                 self.assertVersionScopedAndExpiring(ignore_file)
 

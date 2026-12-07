@@ -23,6 +23,7 @@ org.springframework.amqp:spring-rabbit:4.1.2=compileClasspath
 tools.jackson.core:jackson-databind:3.1.7=compileClasspath
 org.flywaydb:flyway-core:12.4.0=compileClasspath
 io.micrometer:micrometer-core:1.17.2=compileClasspath
+org.springframework.security:spring-security-core:7.1.2=compileClasspath
 org.postgresql:postgresql:42.7.14=runtimeClasspath
 org.testcontainers:testcontainers:2.0.5=testRuntimeClasspath
 com.rabbitmq:amqp-client:5.34.0=compileClasspath
@@ -66,6 +67,7 @@ STACK_ROWS = {
     'Flyway': '12.4.0 line',
     'Jackson': '3.1.7 line',
     'Micrometer': '1.17.2 line',
+    'Spring Security': '7.1.2',
     'Next.js (planned)': '16.4.6',
     'Node.js (planned)': '26.13.0 LTS',
     'Gradle DSL': 'Kotlin DSL',
@@ -85,6 +87,7 @@ STACK_ROWS = {
     'Docker Engine': '29.10.1',
     'containerd': '2.4.2',
     'Docker Compose plugin': '5.8.1',
+    'Keycloak': '26.8.2',
 }
 DIGEST = 'sha256:' + '0' * 64
 
@@ -132,6 +135,9 @@ class CheckStackVersionsTest(unittest.TestCase):
                                        f'  postgres:\n    image: postgres:18.7-alpine@{DIGEST}\n'
                                        f'  rabbitmq:\n    image: rabbitmq:4.4.0-management@{DIGEST}\n',
             'deploy/postgres/Dockerfile': f'FROM postgres:18.7@{DIGEST}\nUSER postgres\n',
+            'deploy/keycloak/Dockerfile': f'FROM quay.io/keycloak/keycloak:26.8.2@{DIGEST} AS builder\n'
+                                          'RUN /opt/keycloak/bin/kc.sh build\n'
+                                          f'FROM quay.io/keycloak/keycloak:26.8.2@{DIGEST}\n',
             'deploy/staging-receiver/compose.yml': f'services:\n  receiver:\n    image: python:3.13.18-alpine@{DIGEST}\n'
                                                    f'  caddy:\n    image: caddy:2.11.9-alpine@{DIGEST}\n',
             'deploy/egress/verify-egress.sh': f"probe_image='python:3.13.18-alpine@{DIGEST}'\n",
@@ -216,6 +222,26 @@ class CheckStackVersionsTest(unittest.TestCase):
 
         # Then
         self.assertEqual(['AGENTS.md:8: CycloneDX documented 3.5.1, build uses 3.6.1'], failures)
+
+    def test_given_keycloak_build_stage_unpinned_or_drifted_when_compared_then_fails(self):
+        cases = {
+            'runtime stage without digest': (
+                f'FROM quay.io/keycloak/keycloak:26.8.2@{DIGEST}\n', 'FROM quay.io/keycloak/keycloak:26.8.2\n',
+                'deploy/keycloak/Dockerfile: no Keycloak version found'),
+            'stages disagree': (
+                f'FROM quay.io/keycloak/keycloak:26.8.2@{DIGEST}\n', f'FROM quay.io/keycloak/keycloak:26.8.1@{DIGEST}\n',
+                'Keycloak: machine sources disagree'),
+        }
+        for label, (old, new, expected) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.write({'deploy/keycloak/Dockerfile': (old, new)})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertTrue(any(expected in failure for failure in failures), failures)
 
     def test_given_image_tag_disagreement_between_files_when_compared_then_fails(self):
         # Given

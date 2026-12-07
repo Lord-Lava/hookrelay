@@ -11,8 +11,15 @@
 #     platform address, TCP 443 to public addresses, nothing else, and no IPv6 at all. SSRF is therefore enforced twice: by the application's connection-time
 #     checks (ADR-026) and here, independently of the JVM (guarantee G13).
 #   - data (hr-data): the backend (172.29.0.20) may open PostgreSQL (172.29.0.10:5432) and AMQP
-#     (172.29.0.11:5672) only; PostgreSQL and RabbitMQ open nothing.
-#   - edge (hr-edge): Caddy (172.30.0.10) may open the backend's API (8080) and readiness (9090) only.
+#     (172.29.0.11:5672) only; Keycloak (172.29.0.12, step A.1) may open PostgreSQL only; PostgreSQL
+#     and RabbitMQ open nothing.
+#   - edge (hr-edge): Caddy (172.30.0.10) may open the backend's API (8080) and readiness (9090);
+#     Caddy, the backend (172.30.0.20) and the frontend (172.30.0.40, FRONTEND_PLAN F.3) may open
+#     Keycloak's HTTP listener (172.30.0.30:8080, step A.1). Keycloak's management port 9000 (health,
+#     metrics) is open to no container: its own health check uses 127.0.0.1.
+#   - kc-egress (hr-kc-egress, 172.32.0.0/24, step A.1): only when the SMTP overlay compose.smtp.yml
+#     runs; Keycloak (172.32.0.30) may open TCP 465 and 587 to public addresses (its SMTP relay),
+#     nothing else, no IPv6, and no new connection enters the bridge.
 #   - ingress (hr-ingress, Caddy's outbound network): TCP 80 and 443 to public addresses (ACME,
 #     certificate status), nothing else.
 #   - edge admission (decision D-07): every new connection to Caddy passes chain edge_admission, on
@@ -24,6 +31,16 @@
 #   - host input: loopback, replies, essential ICMP, DHCP, SSH from the operator allowlist only, and
 #     80/443 after the edge admission. The application, management, database and broker ports are
 #     never published anyway.
+#   - any other bridge named hr-* (a network added to the stack without its chain here): nothing
+#     leaves it (counter unknown_bridge_denied). The smoke override and the SMTP overlay use only
+#     the bridge names above; the staging receiver's network is Docker's default br-* name.
+#
+# Version. The table's comment is "hookrelay-egress-policy sha256:<SHA-256 of this file>": the
+# loader replaces the placeholder below with the file's digest, and deploy/bin/deploy.sh refuses to
+# deploy while the loaded table's digest differs from the checkout's file (load-egress-policy.sh
+# --verify-loaded): new rules apply only after `systemctl reload hookrelay-egress` (PR #48 review,
+# comment 4; deploy/README.md, Upgrades). Loading this file directly with `nft -f` leaves the
+# placeholder, which deploy.sh refuses as well.
 #
 # The forward chain runs at priority -10, before Docker's own filter chains (priority 0). Its accept
 # verdicts are not final, so Docker's rules still apply; its drop verdicts are final. Rules for
@@ -46,6 +63,9 @@ table inet hookrelay_egress
 delete table inet hookrelay_egress
 
 table inet hookrelay_egress {
+	# Replaced by the loader with the digest of this file (see Version above); keep it exactly once.
+	comment "hookrelay-egress-policy sha256:@POLICY_SHA256@"
+
 	# IPv4 special-purpose ranges (RFC 6890 and the IANA registry): this host, private, shared
 	# (carrier-grade NAT), loopback, link-local (including the 169.254.169.254 metadata service),
 	# IETF protocol assignments, documentation, 6to4 relay anycast, benchmarking, multicast, reserved
@@ -130,6 +150,9 @@ table inet hookrelay_egress {
 	counter backup_denied {
 	}
 
+	counter kc_egress_denied {
+	}
+
 	counter edge_denied {
 	}
 
@@ -142,16 +165,24 @@ table inet hookrelay_egress {
 	counter input_denied {
 	}
 
+	counter unknown_bridge_denied {
+	}
+
 	chain forward {
 		type filter hook forward priority -10; policy accept;
 		iifname "hr-egress" jump from_egress
 		iifname "hr-data" jump from_data
 		iifname "hr-backup" jump from_backup
 		oifname "hr-backup" ct state new counter name "backup_denied" drop
+		iifname "hr-kc-egress" jump from_kc_egress
+		oifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop
 		iifname "hr-edge" jump from_edge
 		iifname "hr-ingress" jump from_ingress
 		# New connections to Caddy that Docker's DNAT forwards (IPv4 clients of the published ports).
 		oifname "hr-ingress" ct state new jump edge_admission
+		# Last: every chain above ends in a verdict, so only a bridge without a chain gets here.
+		iifname "hr-*" limit rate 10/second burst 20 packets log prefix "hookrelay-unknown-bridge-deny: " level warn
+		iifname "hr-*" counter name "unknown_bridge_denied" drop
 	}
 
 	# The backend's outbound webhooks (172.28.0.20) and nothing else.
@@ -170,13 +201,16 @@ table inet hookrelay_egress {
 		counter name "egress_denied_port" drop
 	}
 
-	# PostgreSQL and RabbitMQ are reachable from the backend only, and open nothing themselves on data.
+	# PostgreSQL and RabbitMQ are reachable from the backend, PostgreSQL also from Keycloak; they open
+	# nothing themselves on data.
 	chain from_data {
 		meta nfproto ipv6 counter name "data_denied" drop
 		ct state established,related accept
 		ct state invalid drop
 		ip saddr 172.29.0.20 ip daddr 172.29.0.10 tcp dport 5432 accept
 		ip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
+		# A.1: Keycloak's own database (database keycloak, role keycloak) and nothing else.
+		ip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-data-deny: " level warn
 		counter name "data_denied" drop
 	}
@@ -217,8 +251,25 @@ table inet hookrelay_egress {
 		ct state established,related accept
 		ct state invalid drop
 		ip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport { 8080, 9090 } accept
+		# A.1: Caddy (.10), backend (.20) and frontend (.40, from F.3) reach Keycloak's HTTP listener only.
+		ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30 tcp dport 8080 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-edge-deny: " level warn
 		counter name "edge_denied" drop
+	}
+
+	# Keycloak's SMTP egress (step A.1, network kc-egress of compose.smtp.yml): Keycloak (172.32.0.30)
+	# to an SMTP relay on a public address, TCP 465 (implicit TLS) or 587 (STARTTLS), and nothing else.
+	chain from_kc_egress {
+		meta nfproto ipv6 counter name "kc_egress_denied" drop
+		ip saddr != 172.32.0.30 counter name "kc_egress_denied" drop
+		ct state established,related accept
+		ct state invalid drop
+		ip daddr @dns_resolvers_v4 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @bogons_v4 counter name "kc_egress_denied" drop
+		ip daddr @platform_v4 counter name "kc_egress_denied" drop
+		tcp dport { 465, 587 } accept
+		limit rate 10/second burst 20 packets log prefix "hookrelay-kc-egress-deny: " level warn
+		counter name "kc_egress_denied" drop
 	}
 
 	# Caddy's own outbound traffic: ACME and certificate status over HTTP(S), and DNS.

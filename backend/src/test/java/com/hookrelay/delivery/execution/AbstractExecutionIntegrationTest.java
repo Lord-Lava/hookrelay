@@ -1,11 +1,13 @@
 package com.hookrelay.delivery.execution;
 
 import com.hookrelay.delivery.application.DeliveryStoreEndpointDeliveryHooks;
+import com.hookrelay.delivery.application.NoOpDeliveryMutationListener;
 import com.hookrelay.delivery.application.RetryPolicyProperties;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.delivery.repository.DeliveryStore;
 import com.hookrelay.delivery.repository.FanoutStore;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.endpoint.application.NoOpEndpointMutationListener;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.AesGcmSigningSecretService;
 import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
@@ -125,7 +127,11 @@ abstract class AbstractExecutionIntegrationTest {
             transactions,
             new DeliveryStoreEndpointDeliveryHooks(
                 new DeliveryStore(
-                    jdbc, transactions, new RetryScheduler(RetryPolicyProperties.defaults()))));
+                    jdbc,
+                    transactions,
+                    new RetryScheduler(RetryPolicyProperties.defaults()),
+                    new NoOpDeliveryMutationListener())),
+            new NoOpEndpointMutationListener());
     scenario =
         new ExecutionScenario(jdbc, endpoints, new FanoutStore(jdbc, transactions), receiver);
   }

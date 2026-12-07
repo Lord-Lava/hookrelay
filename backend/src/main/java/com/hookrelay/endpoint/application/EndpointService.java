@@ -1,6 +1,7 @@
 package com.hookrelay.endpoint.application;
 
 import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.endpoint.application.EndpointMutationListener.EndpointMutation;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.SigningSecretService;
@@ -9,6 +10,7 @@ import com.hookrelay.security.SigningSecretService.SecretBinding;
 import com.hookrelay.security.SigningUnavailableException;
 import com.hookrelay.security.ssrf.SsrfUrlValidator;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -41,7 +43,14 @@ public class EndpointService {
   private final SsrfUrlValidator ssrfUrlValidator;
   private final TransactionTemplate transactions;
   private final EndpointDeliveryHooks deliveryHooks;
+  private final EndpointMutationListener mutationListener;
 
+  /**
+   * The service with its mutation listener: {@code organization}'s console audit when the console
+   * is enabled, otherwise {@link NoOpEndpointMutationListener} (step A.6 of {@code
+   * docs/AUTH_PLAN.md}). The only constructor, so no caller can drop the listener by accident;
+   * tests and harnesses pass the no-op listener explicitly.
+   */
   public EndpointService(
       WebhookEndpointRepository endpointRepository,
       SigningSecretService signingSecretService,
@@ -49,7 +58,8 @@ public class EndpointService {
       ObjectMapper objectMapper,
       SsrfUrlValidator ssrfUrlValidator,
       TransactionTemplate transactions,
-      EndpointDeliveryHooks deliveryHooks) {
+      EndpointDeliveryHooks deliveryHooks,
+      EndpointMutationListener mutationListener) {
     this.endpointRepository = endpointRepository;
     this.signingSecretService = signingSecretService;
     this.jdbcTemplate = jdbcTemplate;
@@ -57,11 +67,14 @@ public class EndpointService {
     this.ssrfUrlValidator = ssrfUrlValidator;
     this.transactions = transactions;
     this.deliveryHooks = deliveryHooks;
+    this.mutationListener = mutationListener;
   }
 
   /**
    * Creates an endpoint and generates a new signing secret. The plaintext secret is returned once
-   * alongside the persisted endpoint; it is never stored in plaintext.
+   * alongside the persisted endpoint; it is never stored in plaintext. The URL's DNS resolution
+   * runs before the transaction (ADR-008); the mutation listener's {@link
+   * EndpointMutationListener#beforeMutation} is the transaction's first statement.
    */
   public CreatedEndpointResult createEndpoint(UUID projectId, String url, String description) {
     ssrfUrlValidator.validate(url);
@@ -71,7 +84,7 @@ public class EndpointService {
 
   private CreatedEndpointResult createValidatedEndpoint(
       UUID projectId, String url, String description) {
-
+    mutationListener.beforeMutation(projectId, EndpointMutation.CREATE);
     if (!signingSecretService.isConfigured()) throw new SigningUnavailableException();
 
     jdbcTemplate.queryForObject(
@@ -100,13 +113,15 @@ public class EndpointService {
             .deletedAt(null)
             .build();
     requireNoNullBytes(description);
+    WebhookEndpoint saved;
     try {
-      WebhookEndpoint saved = endpointRepository.insert(endpoint);
-      return new CreatedEndpointResult(saved, plaintextSecret);
+      saved = endpointRepository.insert(endpoint);
     } catch (DataIntegrityViolationException exception) {
       throw new EndpointAlreadyExistsException(
           "Endpoint URL already exists for this project", exception);
     }
+    mutationListener.onEndpointCreated(projectId, saved.id());
+    return new CreatedEndpointResult(saved, plaintextSecret);
   }
 
   public int countEndpoints(UUID projectId) {
@@ -129,17 +144,34 @@ public class EndpointService {
    * Updates an endpoint's URL, description or enabled flag; a null argument keeps the current
    * value. DNS validation of a new URL runs before the transaction (ADR-008).
    *
+   * <p>A patch that changes nothing (no field, or the current values again) returns the endpoint as
+   * read, without a transaction: no lock, no write and no mutation-listener call (so no console
+   * audit row). Otherwise the change runs in the update transaction, which compares again under the
+   * endpoint's row lock.
+   *
    * <p>A URL that differs from the current one in canonical form retargets the endpoint's
    * non-terminal deliveries ({@code PENDING}, {@code RETRY_SCHEDULED}, {@code IN_PROGRESS}) in the
    * same transaction; attempts already made keep their history (ADR-019).
    */
   public WebhookEndpoint updateEndpoint(
       UUID id, UUID projectId, String url, String description, Boolean enabled) {
-    getEndpoint(id, projectId);
+    WebhookEndpoint current = getEndpoint(id, projectId);
     if (url != null) ssrfUrlValidator.validate(url);
-    return transactions.execute(status ->
-        updateValidatedEndpoint(
-            id, projectId, url == null ? null : EndpointUrls.canonical(url), description, enabled));
+    String canonicalUrl = url == null ? null : EndpointUrls.canonical(url);
+    if (!changes(current, canonicalUrl, description, enabled)) {
+      if (Boolean.TRUE.equals(enabled)) requireSecret(current);
+      return current;
+    }
+    return transactions.execute(
+        status -> updateValidatedEndpoint(id, projectId, canonicalUrl, description, enabled));
+  }
+
+  /** Whether a patch of {@code endpoint} with these values (null: keep) changes a field. */
+  private static boolean changes(
+      WebhookEndpoint endpoint, String canonicalUrl, String description, Boolean enabled) {
+    return (canonicalUrl != null && !canonicalUrl.equals(endpoint.url()))
+        || (description != null && !description.equals(endpoint.description()))
+        || (enabled != null && enabled != endpoint.enabled());
   }
 
   /**
@@ -147,16 +179,31 @@ public class EndpointService {
    * deliveries, so it first takes the endpoint's dispatch control row, then the {@code endpoints}
    * row, and retargets delivery rows last; a description- or enabled-only update locks the {@code
    * endpoints} row alone.
+   *
+   * <p>The mutation listener hears what changed under the lock: {@link
+   * EndpointMutationListener#onEndpointUpdated} for the URL or description, {@link
+   * EndpointMutationListener#onEndpointEnabled} or {@link
+   * EndpointMutationListener#onEndpointDisabled} when the flag flipped (both for a patch that does
+   * both), and nothing when a concurrent change already made the patch a no-op.
    */
   private WebhookEndpoint updateValidatedEndpoint(
       UUID id, UUID projectId, String url, String description, Boolean enabled) {
+    mutationListener.beforeMutation(projectId, EndpointMutation.UPDATE);
     if (url != null) deliveryHooks.lockDispatchControl(projectId, id);
     WebhookEndpoint existing = lockEndpoint(id, projectId);
 
     if (Boolean.TRUE.equals(enabled)) requireSecret(existing);
     String resolvedUrl = url != null ? url : existing.url();
     String resolvedDescription = description != null ? description : existing.description();
+    boolean resolvedEnabled = enabled != null ? enabled : existing.enabled();
     requireNoNullBytes(resolvedDescription);
+    boolean fieldsChanged =
+        !resolvedUrl.equals(existing.url())
+            || !Objects.equals(resolvedDescription, existing.description());
+    boolean flagChanged = resolvedEnabled != existing.enabled();
+    if (!fieldsChanged && !flagChanged) {
+      return existing;
+    }
     WebhookEndpoint updated =
         WebhookEndpoint.builder()
             .id(existing.id())
@@ -167,7 +214,7 @@ public class EndpointService {
             .nonce(existing.nonce())
             .keyVersion(existing.keyVersion())
             .signingSecretFormat(existing.signingSecretFormat())
-            .enabled(enabled != null ? enabled : existing.enabled())
+            .enabled(resolvedEnabled)
             .createdAt(existing.createdAt())
             .updatedAt(null)
             .deletedAt(existing.deletedAt())
@@ -181,6 +228,14 @@ public class EndpointService {
     }
     if (!resolvedUrl.equals(existing.url()))
       deliveryHooks.retargetNonTerminalDeliveries(projectId, id, resolvedUrl);
+    if (fieldsChanged) mutationListener.onEndpointUpdated(projectId, id);
+    if (flagChanged) {
+      if (resolvedEnabled) {
+        mutationListener.onEndpointEnabled(projectId, id);
+      } else {
+        mutationListener.onEndpointDisabled(projectId, id);
+      }
+    }
     return saved;
   }
 
@@ -197,6 +252,7 @@ public class EndpointService {
    */
   @Transactional
   public void enableEndpoint(UUID id, UUID projectId) {
+    mutationListener.beforeMutation(projectId, EndpointMutation.ENABLE);
     WebhookEndpoint existing = lockEndpoint(id, projectId);
     requireSecret(existing);
     if (existing.enabled()) {
@@ -218,6 +274,7 @@ public class EndpointService {
             .deletedAt(existing.deletedAt())
             .build();
     endpointRepository.save(updated);
+    mutationListener.onEndpointEnabled(projectId, id);
   }
 
   /**
@@ -228,6 +285,7 @@ public class EndpointService {
    */
   @Transactional
   public void disableEndpoint(UUID id, UUID projectId) {
+    mutationListener.beforeMutation(projectId, EndpointMutation.DISABLE);
     WebhookEndpoint existing = lockEndpoint(id, projectId);
     if (!existing.enabled()) {
       return;
@@ -248,6 +306,7 @@ public class EndpointService {
             .deletedAt(existing.deletedAt())
             .build();
     endpointRepository.save(updated);
+    mutationListener.onEndpointDisabled(projectId, id);
   }
 
   /**
@@ -264,7 +323,9 @@ public class EndpointService {
    * lock only their delivery row, and a replay locks the {@code endpoints} row before its delivery
    * row. Waiting for a lock is bounded by {@value #DELETE_LOCK_TIMEOUT}, which surfaces as {@code
    * CannotAcquireLockException} (a 503 with {@code Retry-After}); every statement is bounded by
-   * {@value #DELETE_STATEMENT_TIMEOUT}.
+   * {@value #DELETE_STATEMENT_TIMEOUT}. The mutation listener's {@link
+   * EndpointMutationListener#beforeMutation} takes the deletion's first lock, right after the two
+   * timeouts are set, so they bound its wait too.
    *
    * @throws EndpointNotFoundException when the endpoint does not exist in {@code projectId} or is
    *     already deleted
@@ -282,6 +343,7 @@ public class EndpointService {
     transactions.executeWithoutResult(status -> {
       jdbcTemplate.execute("SET LOCAL lock_timeout = '" + DELETE_LOCK_TIMEOUT + "'");
       jdbcTemplate.execute("SET LOCAL statement_timeout = '" + DELETE_STATEMENT_TIMEOUT + "'");
+      mutationListener.beforeMutation(projectId, EndpointMutation.DELETE);
       deliveryHooks.lockDispatchControl(projectId, id);
       endpointRepository
           .findForUpdateAndProject(id, projectId)
@@ -290,6 +352,7 @@ public class EndpointService {
       if (endpointRepository.softDelete(id, projectId) != 1)
         throw new IllegalStateException("Locked endpoint was not soft-deleted");
       deliveryHooks.cancelQueuedDeliveries(projectId, id);
+      mutationListener.onEndpointDeleted(projectId, id);
     });
   }
 
@@ -327,6 +390,7 @@ public class EndpointService {
    */
   @Transactional
   public RotateSecretResult rotateSigningSecret(UUID id, UUID projectId) {
+    mutationListener.beforeMutation(projectId, EndpointMutation.ROTATE_SECRET);
     if (!signingSecretService.isConfigured()) {
       throw new SigningUnavailableException();
     }
@@ -348,6 +412,7 @@ public class EndpointService {
 
     // Record audit event without storing any secret material.
     recordSecretRotationAudit(projectId, id);
+    mutationListener.onSecretRotated(projectId, id);
 
     return new RotateSecretResult(updated, plaintextSecret);
   }

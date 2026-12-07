@@ -11,11 +11,12 @@ spring:
       # events/s); R5.4b's adaptive outbox round and completion-triggered claims still hold at most
       # one connection per scheduler thread, so the budget is unchanged.
       #   component           threads                                   connections reserved
-      #   scheduler loops     spring.task.scheduling.pool.size (5)      5, one each
+      #   scheduler loops     spring.task.scheduling.pool.size (6)      6, one each
       #   fan-out listeners   hookrelay.fanout.concurrency (2)          2 (0 when fan-out is off)
       #   delivery workers    dispatcher.max-concurrent-claims (16)     min(workers, 8) (0 when off)
       #   HTTP requests       server.tomcat.threads.max (48)            web floor 4, then the rest
-      # maximum-pool-size >= 5 + 2 + 8 + 4 = 19 with every component on; 24 leaves 5 more for HTTP.
+      # maximum-pool-size >= 6 + 2 + 8 + 4 = 20 with every component on; 24 leaves 4 more for HTTP.
+      # Step A.7 of docs/AUTH_PLAN.md added the sixth scheduler thread (the offboarding loop).
       maximum-pool-size: ${DB_POOL_MAX_SIZE:24}
       minimum-idle: ${DB_POOL_MIN_IDLE:2}
       # Longest wait for a pooled connection, in milliseconds (Hikari minimum 250). When it expires
@@ -57,7 +58,7 @@ spring:
   task:
     scheduling:
       pool:
-        # One thread per scheduled loop, so a slow loop never delays another. The five loops:
+        # One thread per scheduled loop, so a slow loop never delays another. The six loops:
         #   1. outbox            OutboxPublisher.scheduledPublish
         #   2. dispatch          DeliveryDispatcher.dispatchRound (a claim, then a wait of at
         #                        most one polling interval for a finished attempt)
@@ -65,9 +66,11 @@ spring:
         #                        and the deleted-endpoint sweep run inside this loop)
         #   4. horizon expiry    DeliveryDispatcher.expireHorizon
         #   5. retention         RetentionJob.scheduledRun
+        #   6. offboarding       UserOffboardingJob.scheduledRun (step A.7 of docs/AUTH_PLAN.md)
         # Startup fails when the pool is below the loops this instance runs: 4 with the
-        # dispatcher enabled, plus 1 with hookrelay.retention.enabled=true.
-        size: 5
+        # dispatcher enabled, plus 1 with hookrelay.retention.enabled=true, plus 1 with
+        # hookrelay.console.enabled=true.
+        size: 6
       thread-name-prefix: hookrelay-sched-
       shutdown:
         # Let a loop finish its current statement at shutdown instead of interrupting it.
@@ -220,6 +223,11 @@ hookrelay:
     # fanout_rejections rows (durable records of notifications fan-out rejected to the broker DLQ,
     # remediation step R5.5) older than this are deleted. Positive.
     fanout-rejection-age: 30d
+    # organization_audit_events rows (the console's append-only audit log, step A.3 of
+    # docs/AUTH_PLAN.md, ADR-031) older than this are deleted, in batches whose transaction sets
+    # hookrelay.audit_purge = 'on', the only way past the table's append-only trigger. At least 90d;
+    # 400d approved 2026-12-05.
+    organization-audit-age: 400d
   auth:
     # ApiKeyAuthService (remediation step R5.3, audit M-13); 60 is also the in-code default
     # (approved after the R5.4 benchmark). api_keys.last_used_at is rewritten only when it is unset or
@@ -227,6 +235,133 @@ hookrelay:
     # row gets at most one new version per window. Revocation is still checked on every request.
     # 1 to 3600; another value fails startup. Set 1 to approximate the old per-request write.
     last-used-sampling-seconds: 60
+  console:
+    # Console API for the dashboard's backend-for-frontend (step A.2 of docs/AUTH_PLAN.md, ADR-029;
+    # ConsoleProperties, the values are its defaults). /v1/console/** accepts only Keycloak access
+    # tokens (RS256, issuer, audience, authorized party, typ Bearer, lifetime) and never X-Api-Key;
+    # every other path keeps API-key admission. When false (the default) no console bean exists and
+    # a console path is an ordinary path that needs an API key. Production must set it explicitly
+    # (CFG-10) and the issuer and JWKS rules of CFG-14 apply. An invalid value or an unknown key under
+    # hookrelay.console fails startup.
+    enabled: ${HOOKRELAY_CONSOLE_ENABLED:false}
+    oidc:
+      # The exact iss of accepted tokens, https://<auth host>/realms/hookrelay in production.
+      issuer: ${HOOKRELAY_OIDC_ISSUER:}
+      # Where the realm's keys are fetched, on the internal network: in deploy/compose.prod.yml
+      # http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs (Keycloak's alias on
+      # the edge network only; the host firewall drops its data address). Its sibling .../userinfo
+      # is asked only to break a rare same-second (equal iat) email claim conflict.
+      jwks-uri: ${HOOKRELAY_OIDC_JWKS_URI:}
+      # aud must contain this value; azp must equal authorized-party.
+      audience: ${HOOKRELAY_OIDC_AUDIENCE:hookrelay-api}
+      authorized-party: ${HOOKRELAY_OIDC_AUTHORIZED_PARTY:hookrelay-dashboard}
+      # Tolerance of the exp and nbf checks, 0 to 120 s.
+      clock-skew: 30s
+      # Connect and read timeouts of a JWKS or userinfo request, 100 ms to 10 s each.
+      jwks-connect-timeout: 2s
+      jwks-read-timeout: 2s
+      # Fetched keys are reused for this long (1 s to 1 h; production at least 1 min) and must
+      # outlive the refetch interval below, which allows at most two JWKS fetches per interval
+      # (500 ms to 5 min; production at least 5 s): an unknown-kid flood costs two fetches per 30 s.
+      jwks-cache-ttl: 5m
+      jwks-min-refetch-interval: 30s
+      # The last good key set keeps validating tokens for this long while the JWKS endpoint fails
+      # (1 min to 6 h). Beyond it, and for a key it never held, a console request fails closed (401).
+      jwks-outage-tolerance: 1h
+    organizations:
+      # Active organizations one user may own (1 to 100; step A.3, approved 2026-12-05). Creating
+      # one more is a 409 organization-limit-reached.
+      max-owned-per-user: 5
+    memberships:
+      # Memberships of active organizations one user may hold (1 to 1000; step A.3, approved
+      # 2026-12-05). One more is a 409 organization-limit-reached ("Membership limit reached").
+      max-per-user: 100
+    invitations:
+      # How long an invitation link can be accepted, by the database clock (1h to 30d; step A.4,
+      # approved 2026-12-05).
+      ttl: 7d
+      # Pending (open, unexpired) invitations one organization may hold (1 to 1000; step A.4,
+      # approved 2026-12-05). One more is a 409 "Too many pending invitations".
+      max-pending-per-organization: 50
+    projects:
+      # Projects one organization may hold (1 to 1000; step A.5, approved 2026-12-05; Phase B
+      # replaces it with the plan's limit). One more is a 409 "Project limit reached"; the console
+      # lists at most this many.
+      max-per-organization: 20
+    api-keys:
+      # Unrevoked API keys one project may hold for creation through the console (1 to 1000; step
+      # A.5, approved 2026-12-05). One more is a 409 api-key-limit-reached.
+      max-active-per-project: 20
+    # The dashboard origin that invitation links point to: <base>/invitations/accept#token=...
+    # (step A.4). The default is the local dashboard port (Grafana holds 127.0.0.1:3000). Production
+    # requires https:// when the console is enabled (CFG-15); deploy/compose.prod.yml sets
+    # https://<HOOKRELAY_DASHBOARD_HOST>.
+    dashboard-base-url: ${HOOKRELAY_DASHBOARD_BASE_URL:http://localhost:3001}
+    keycloak-admin:
+      # The Keycloak Admin REST API of account deletion (step A.7, H.2; ADR-032): the service account
+      # hookrelay-backend-admin of the realm, which holds only manage-users and view-users. The base
+      # URL is Keycloak's internal origin, http://keycloak-edge:8080 in deploy/compose.prod.yml (plain
+      # HTTP on the internal edge network, decision D-A18). The client secret is a file secret only:
+      # /run/secrets/hookrelay.console.keycloak-admin.client-secret through the prod profile's
+      # configuration tree; it is never set here or in an environment variable. Until both are set,
+      # account deletions stay DELETION_PENDING (202) and the provisioning tie-break uses the OIDC
+      # userinfo endpoint; production requires both when the console is enabled (CFG-16).
+      base-url: ${HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL:}
+      realm: hookrelay
+      client-id: hookrelay-backend-admin
+    offboarding:
+      # Pause between two runs of UserOffboardingJob, which retries the Keycloak deletion of accounts
+      # left DELETION_PENDING (1m to 1h; step A.7). The first run is one interval after start-up.
+      retry-interval: 5m
+    rate-limit:
+      # Console rate limits (step A.8 of docs/AUTH_PLAN.md, ADR-030 amendment; ConsoleRateLimitProperties,
+      # the values are its defaults, approved 2026-12-05). Counted in PostgreSQL across instances, per
+      # authenticated subject, in fixed windows; beyond a limit the console answers 429
+      # console-rate-limited with Retry-After. A database failure of a limiter is a 503, never an
+      # admission. Console requests are never charged by the machine API's hookrelay.rate-limit below,
+      # and machine requests never by these. Rows whose window ended more than a day ago are deleted by
+      # retention rule R10.
+      # Console requests one user may make per window (1 to 100000), in each fixed window of
+      # window-seconds (1 to 3600); charged once per request after the user is resolved.
+      requests: ${CONSOLE_REQUESTS_PER_WINDOW:600}
+      window-seconds: ${CONSOLE_REQUEST_WINDOW_SECONDS:60}
+      # Per-action quotas: limit (1 to 1000000) per window (whole seconds, 1s to 31d) and subject. An
+      # unknown action key fails startup. invitation-accept and checkout-start (billing step B.5) are
+      # charged on attempt, before the operation's transaction, so failed attempts count; every other
+      # action is charged inside the operation's transaction and only when it commits.
+      actions:
+        # Per user.
+        organization-create:
+          limit: 5
+          window: 24h
+        # Per organization.
+        invitation-create:
+          limit: 30
+          window: 1h
+        # Per user, charged on attempt.
+        invitation-accept:
+          limit: 20
+          window: 1h
+        # Per project.
+        api-key-create:
+          limit: 30
+          window: 1h
+        # Per project, console rotations only.
+        endpoint-secret-rotate:
+          limit: 30
+          window: 1h
+        # Per user.
+        account-delete:
+          limit: 3
+          window: 24h
+        # Per organization.
+        organization-deactivate:
+          limit: 3
+          window: 24h
+        # Per organization, charged on attempt (billing step B.5).
+        checkout-start:
+          limit: 10
+          window: 1h
   rate-limit:
     requests: ${PROJECT_REQUESTS_PER_WINDOW:1000}
     window-seconds: ${PROJECT_REQUEST_WINDOW_SECONDS:60}

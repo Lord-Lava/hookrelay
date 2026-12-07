@@ -219,6 +219,35 @@ class OpenApiContractHarnessTest {
         .hasMessageContaining("not a canonical request-target");
   }
 
+  /**
+   * Targets that only Spring Security's {@code StrictHttpFirewall} rejects (decision D-A16, step
+   * A.2 of {@code docs/AUTH_PLAN.md}): a path parameter on any segment, an encoded percent sign,
+   * period or semicolon, and an encoded line or paragraph separator. They are unmatched requests.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "/v1;x/events",
+        "/v1/endpoints;x",
+        "/v1/endpoints/%25",
+        "/v1/endpoints/a%2eb",
+        "/v1/endpoints/a%3Bb",
+        "/v1/endpoints/%E2%80%A8",
+        "/v1/endpoints/%E2%80%A9"
+      })
+  void givenFirewallRejectedTarget_whenClassified_thenMatchesNoOperation(String path) {
+    // Given
+    HttpResponse<String> response = pathRejected("http://localhost" + path);
+
+    // When / Then
+    assertThat(OpenApiContract.canonical(path)).isFalse();
+    assertThatCode(() -> OpenApiContract.expectUnmatched(response, "GET", path, 400))
+        .doesNotThrowAnyException();
+    assertThatThrownBy(() -> OpenApiContract.expect(response, 400))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("not a canonical request-target");
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"/v1/endpoints/%zz", "/v1/endpoints/%2", "v1/endpoints", ""})
   void givenMalformedEscapeOrRelativePath_whenClassified_thenNotCanonical(String path) {
@@ -227,7 +256,8 @@ class OpenApiContractHarnessTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"/", "/v1/endpoints", "/v1/endpoints/", "/v1/endpoints/not-a-uuid"})
+  @ValueSource(
+      strings = {"/", "/v1/endpoints", "/v1/endpoints/", "/v1/endpoints/not-a-uuid", "/v1/%41b"})
   void givenCanonicalTarget_whenClassified_thenCanonical(String path) {
     // When / Then
     assertThat(OpenApiContract.canonical(path)).isTrue();

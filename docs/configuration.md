@@ -77,10 +77,13 @@ rule rejects a legitimate production configuration, change the rule and its test
 | CFG-07 | `logging.level.root`, `logging.level.org.springframework.jdbc.core` and its child loggers | not `DEBUG` or `TRACE` (SQL parameter logging would print payloads and ciphertexts) |
 | CFG-08 | `spring.datasource.password`, `spring.rabbitmq.password` | set, and not `local_only_change_me`, `guest`, `postgres` or `hookrelay` (any case) |
 | CFG-09 | `hookrelay.local.dev-api-key` | unset or empty |
-| CFG-10 | `hookrelay.fanout.enabled`, `hookrelay.delivery.dispatcher.enabled` | `true` or `false`; `false` is legal (an API-only node) and logged as a warning |
+| CFG-10 | `hookrelay.fanout.enabled`, `hookrelay.delivery.dispatcher.enabled`, `hookrelay.console.enabled` | `true` or `false`; `false` is legal (for the first two: an API-only node, logged as a warning; for the console: no console API, not logged) |
 | CFG-11 | `management.endpoint.health.show-details`, `management.endpoint.health.group.<name>.show-details` | unset, `never` or `when_authorized` |
 | CFG-12 | `hookrelay.http.tomcat.*`, `server.tomcat.max-swallow-size` | `reject`, `false`, `false`; the swallow size set and at least `hookrelay.http.max-request-bytes` |
 | CFG-13 | `logging.structured.format.console` | set (structured ECS logs; an empty value prints plain text) |
+| CFG-14 | `hookrelay.console.oidc.*`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-OIDC, step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md)) | `issuer` an `https://` URI; `jwks-uri` set, `https://`, or `http://` only to an internal service name: one label of letters, digits and hyphens starting with a letter (such as the edge-network alias `keycloak-edge`), never `localhost` or an IP literal (IPv4, an integer form or bracketed IPv6); `audience` and `authorized-party` not blank; `jwks-cache-ttl` at least `1m`; `jwks-min-refetch-interval` at least `5s` |
+| CFG-15 | `hookrelay.console.dashboard-base-url`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-DASHBOARD-URL, step A.4 of [AUTH_PLAN.md](AUTH_PLAN.md)) | an `https://` URI with a host (the base default `http://localhost:3001` is refused, so production sets `HOOKRELAY_DASHBOARD_BASE_URL`) |
+| CFG-16 | `hookrelay.console.keycloak-admin.client-secret` and `hookrelay.console.keycloak-admin.base-url`, only when `hookrelay.console.enabled=true` (the plan's symbolic rule CFG-AUTH-KEYCLOAK-ADMIN, step A.7 of [AUTH_PLAN.md](AUTH_PLAN.md)) | the secret set and not blank (the file secret `/run/secrets/hookrelay.console.keycloak-admin.client-secret`); the base URL `https://`, or `http://` only to an internal service name as for CFG-14 (decision D-A18), never `localhost` or an IP literal |
 
 A value that still contains an unresolved `${...}` placeholder counts as not set. The guard reads
 values through Spring Boot's relaxed binding, so a key set as a YAML key, an environment variable
@@ -138,6 +141,7 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 | `hookrelay.signing.key-version` | `SIGNING_KEY_VERSION` | `v1` | = | = | version label of the current key in `deploy/.env.prod`, never a file (a `hookrelay.signing.key-version` file would override it); a new label on every rotation | = ([rotation runbook](runbooks/signing-master-key-rotation.md)) | = (rotation runbook) | internal | R2.3, R8.4 |
 | `hookrelay.signing.decryption-keys.<version>` | `HOOKRELAY_SIGNING_DECRYPTIONKEYS_<VERSION>` (relaxed; versions of lower-case letters and digits only), `SPRING_APPLICATION_JSON` or a YAML map | none | unset; an override file during a local rotation | set by key-ring tests only | retired keys during a rotation only: files of `/run/secrets/hookrelay.signing.decryption-keys/` (runbook steps 1 to 5; ADR-010, rulings X-10, X-19) | as beta | as beta | secret (file) | R2.3, R8.4 |
 | `hookrelay.local.dev-api-key` | `HOOKRELAY_DEV_API_KEY` (read by `application-local.yml` only) | none (not set in `application.yml`) | required by the `local` seed | unset | must be unset (CFG-09) | must be unset (CFG-09) | must be unset (CFG-09) | secret | pre-remediation; R8.1 (guard) |
+| `hookrelay.console.keycloak-admin.client-secret` | none: a file secret only (never a variable or a YAML value) | none; without it the Keycloak admin client is not configured (one WARN at start-up; account deletions stay `DELETION_PENDING`) | unset (the local stack does not configure the admin client) | the test stub's synthetic secret (`KeycloakAdminStub`) | required when the console is enabled (CFG-16); file secret `/run/secrets/hookrelay.console.keycloak-admin.client-secret`, the secret of the Keycloak client `hookrelay-backend-admin` ([secrets.md](secrets.md)) | as beta | as beta | secret (file) | A.1 (secret), A.7 (use) |
 
 ### Connections and pools
 
@@ -145,7 +149,7 @@ with `sslmode=verify-full` for PostgreSQL and AMQPS for RabbitMQ.
 |---|---|---|---|---|---|---|---|---|---|
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/hookrelay` | Compose service `postgres` | per-test database (Testcontainers) | container on the internal network, plaintext (accepted risk below) | managed PostgreSQL with `sslmode=verify-full` | as paid production | internal | pre-remediation; R8.3 |
 | `spring.datasource.username` | `SPRING_DATASOURCE_USERNAME` | `hookrelay` | = | Testcontainers user | `hookrelay`, a non-superuser role that owns the database and runs the migrations (`deploy/postgres/initdb/10-application-role.sh`) | as beta, managed database role | as beta | internal | pre-remediation; R8.3 |
-| `spring.datasource.hikari.maximum-pool-size` | `DB_POOL_MAX_SIZE` | `24` | = | `19` (`application-test.yml`) | = (startup fails below the connection budget) | =, re-measured with the R5.4 bench | =, re-measured | internal | R3.4 |
+| `spring.datasource.hikari.maximum-pool-size` | `DB_POOL_MAX_SIZE` | `24` | = | `20` (`application-test.yml`) | = (startup fails below the connection budget) | =, re-measured with the R5.4 bench | =, re-measured | internal | R3.4 |
 | `spring.datasource.hikari.minimum-idle` | `DB_POOL_MIN_IDLE` | `2` | = | `1` | = | = | = | internal | R3.4 |
 | `spring.datasource.hikari.connection-timeout` | `DB_CONNECTION_TIMEOUT_MS` | `2000` (ms) | = | = | = | = | = | internal | R3.4 |
 | `spring.datasource.hikari.validation-timeout` | none (`application.yml`) | `3000` (ms) | = | = | = | = | = | internal | pre-remediation; documented in v0.1.1 |
@@ -238,6 +242,62 @@ v0.1.1 decision needs a new look.
 | `hookrelay.signing.reencrypt-on-startup` | `SIGNING_REENCRYPT_ON_STARTUP` | `false` | = | per test class | `true` in `deploy/.env.prod` for one deployment after a key rotation, then `false` (runbook step 3; ADR-010) | as beta, on one instance | as paid production | internal | R2.3, R8.4 (Compose pass-through) |
 | `hookrelay.signing.verify-on-startup` | `SIGNING_VERIFY_ON_STARTUP` | `false` | = | per test class | `true` in `deploy/.env.prod` for a one-shot verification after a rotation or restore | = (runbooks) | = (runbooks) | internal | PR #26, R8.4 (Compose pass-through) |
 
+### Console API
+
+The console API (`/v1/console/**`) is the dashboard backend-for-frontend's interface to HookRelay:
+Spring Security's OAuth 2.0 resource server validates Keycloak access tokens there (step A.2 of
+[AUTH_PLAN.md](AUTH_PLAN.md), ADR-029). It is internal: Caddy answers 404 for `/v1/console/*` on the
+public API host. With `hookrelay.console.enabled=false` no console bean exists and console paths
+behave like any unknown path. The binding refuses unknown keys under `hookrelay.console`, and an
+invalid value stops start-up with a message that names the property. Durations use Spring Boot's
+syntax (`500ms`, `30s`, `5m`, `1h`).
+
+| Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
+|---|---|---|---|---|---|---|---|---|---|
+| `hookrelay.console.enabled` | `HOOKRELAY_CONSOLE_ENABLED` | `false`; no default under `prod` | `true` (Compose default) | per test class | required, `true` or `false` (CFG-10); `false` until the dashboard is deployed | required (CFG-10) | required (CFG-10) | internal | A.2 |
+| `hookrelay.console.oidc.issuer` | `HOOKRELAY_OIDC_ISSUER` | empty; required when the console is enabled | `http://localhost:8180/realms/hookrelay` (Compose) | the test provider's issuer | `https://<HOOKRELAY_AUTH_HOST>/realms/hookrelay`, set by `deploy/compose.prod.yml` (CFG-14) | = (CFG-14) | = (CFG-14) | internal | A.2 |
+| `hookrelay.console.oidc.jwks-uri` | `HOOKRELAY_OIDC_JWKS_URI` | empty; required when the console is enabled | `http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs` (Compose) | the test provider's `/jwks` | `http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs`, set by `deploy/compose.prod.yml` (CFG-14; plain HTTP on the internal network, decision D-A18; `keycloak-edge` is Keycloak's alias on `edge` only, because the service name resolves to its `data` address, which the host firewall drops for the backend) | `https://` or a dotless internal host (CFG-14) | = | internal | A.2 |
+| `hookrelay.console.oidc.audience` | `HOOKRELAY_OIDC_AUDIENCE` | `hookrelay-api` | = | = | = (CFG-14: not blank) | = | = | internal | A.2 |
+| `hookrelay.console.oidc.authorized-party` | `HOOKRELAY_OIDC_AUTHORIZED_PARTY` | `hookrelay-dashboard` | = | = | = (CFG-14: not blank) | = | = | internal | A.2 |
+| `hookrelay.console.oidc.clock-skew` | `HOOKRELAY_CONSOLE_OIDC_CLOCKSKEW` (relaxed) | `30s`; `0s` to `2m` | = | = | = | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-connect-timeout` | `HOOKRELAY_CONSOLE_OIDC_JWKSCONNECTTIMEOUT` (relaxed) | `2s`; `100ms` to `10s`; also the userinfo tie-break request's | = | = | = | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-read-timeout` | `HOOKRELAY_CONSOLE_OIDC_JWKSREADTIMEOUT` (relaxed) | `2s`; `100ms` to `10s`; also the userinfo tie-break request's | = | = | = | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-cache-ttl` | `HOOKRELAY_CONSOLE_OIDC_JWKSCACHETTL` (relaxed) | `5m` (PROPOSED); `1s` to `1h`, greater than `jwks-min-refetch-interval` | = | `2s` in the outage test | at least `1m` (CFG-14) | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-min-refetch-interval` | `HOOKRELAY_CONSOLE_OIDC_JWKSMINREFETCHINTERVAL` (relaxed) | `30s` (PROPOSED); `500ms` to `5m`; at most two JWKS fetches per interval | = | `1s` in the outage test | at least `5s` (CFG-14) | = | = | internal | A.2 |
+| `hookrelay.console.oidc.jwks-outage-tolerance` | `HOOKRELAY_CONSOLE_OIDC_JWKSOUTAGETOLERANCE` (relaxed) | `1h` (PROPOSED); `1m` to `6h`; always on | = | `1m` in the outage test | = | = | = | internal | A.2 |
+| `hookrelay.console.organizations.max-owned-per-user` | `HOOKRELAY_CONSOLE_ORGANIZATIONS_MAXOWNEDPERUSER` (relaxed) | `5` (APPROVED 2026-12-05); `1` to `100`; active organizations a user may own; one more `POST /v1/console/organizations` answers 409 `organization-limit-reached` | = | = | = | = | = | internal | A.3 |
+| `hookrelay.console.memberships.max-per-user` | `HOOKRELAY_CONSOLE_MEMBERSHIPS_MAXPERUSER` (relaxed) | `100` (APPROVED 2026-12-05); `1` to `100` (the length of the unpaged organization lists, `ConsoleMembershipQuery.MAX_LISTED`, so they always hold every membership); memberships of active organizations a user may hold; creating one more organization answers 409 `organization-limit-reached` with the detail `Membership limit reached` (A.4 applies it to accepted invitations); `GET /v1/console/me` and `GET /v1/console/organizations` list them all by organization name | = | `6` in `OrganizationConsoleHttpIntegrationTest`, `3` in `InvitationConsoleHttpIntegrationTest` | = | = | = | internal | A.3 |
+| `hookrelay.console.invitations.ttl` | `HOOKRELAY_CONSOLE_INVITATIONS_TTL` (relaxed) | `7d` (APPROVED 2026-12-05); `1h` to `30d`; how long an invitation link can be accepted after its creation, by the database clock | = | = | = | = | = | internal | A.4 |
+| `hookrelay.console.invitations.max-pending-per-organization` | `HOOKRELAY_CONSOLE_INVITATIONS_MAXPENDINGPERORGANIZATION` (relaxed) | `50` (APPROVED 2026-12-05); `1` to `1000`; pending (open, unexpired) invitations one organization may hold; one more answers 409 `about:blank` "Too many pending invitations" (an authorized replacement of an open invitation of the same address does not count twice) | = | = | = | = | = | internal | A.4 |
+| `hookrelay.console.projects.max-per-organization` | `HOOKRELAY_CONSOLE_PROJECTS_MAXPERORGANIZATION` (relaxed) | `20` (APPROVED 2026-12-05); `1` to `1000`; projects one organization may hold; one more `POST /v1/console/organizations/{organizationId}/projects` answers 409 `about:blank` "Project limit reached"; the console lists at most this many projects of an organization; Phase B replaces it with the plan's limit | = | `3` in `ProjectConsoleHttpIntegrationTest` | = | = | = | internal | A.5 |
+| `hookrelay.console.api-keys.max-active-per-project` | `HOOKRELAY_CONSOLE_APIKEYS_MAXACTIVEPERPROJECT` (relaxed) | `20` (APPROVED 2026-12-05); `1` to `1000`; unrevoked API keys one project may hold when a key is created through the console (keys inserted with SQL count too); one more `POST /v1/console/projects/{projectId}/api-keys` answers 409 `urn:hookrelay:problem:api-key-limit-reached` | = | = | = | = | = | internal | A.5 |
+| `hookrelay.console.keycloak-admin.base-url` | `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL` | empty: the admin client is not configured; an absolute `http://` or `https://` URI, stored without a trailing slash | unset | the test stub's loopback URI | `http://keycloak-edge:8080`, set by `deploy/compose.prod.yml` (CFG-16; plain HTTP on the internal `edge` network by the edge-only alias, decision D-A18) | `https://` or a dotless internal host (CFG-16) | = | internal | A.7 |
+| `hookrelay.console.keycloak-admin.realm` | `HOOKRELAY_CONSOLE_KEYCLOAKADMIN_REALM` (relaxed) | `hookrelay`; letters, digits, `.`, `_`, `-` | = | = | = | = | = | internal | A.7 |
+| `hookrelay.console.keycloak-admin.client-id` | `HOOKRELAY_CONSOLE_KEYCLOAKADMIN_CLIENTID` (relaxed) | `hookrelay-backend-admin` (the service account with only `manage-users` and `view-users`, step A.1); letters, digits, `.`, `_`, `-` | = | = | = | = | = | internal | A.7 |
+| `hookrelay.console.offboarding.retry-interval` | `HOOKRELAY_CONSOLE_OFFBOARDING_RETRYINTERVAL` (relaxed) | `5m`; `1m` to `1h`; the delay between two runs of `UserOffboardingJob` (the first run one interval after start-up), which completes account deletions left `DELETION_PENDING` | = | `1h` (`application-test.yml`: tests run the job directly) | = | = | = | internal | A.7 |
+| `hookrelay.console.rate-limit.requests` | `CONSOLE_REQUESTS_PER_WINDOW` | `600` (APPROVED 2026-12-05); `1` to `100000`; console requests one user may make per window, each charged once after the token is validated and the user resolved, before the permission check; one more answers 429 `urn:hookrelay:problem:console-rate-limited` with `Retry-After`; counted in `console_request_limits` across instances; console requests are never charged by `hookrelay.rate-limit.*` | = | `3` in `ConsoleRateLimitHttpIntegrationTest`, `2` in `ConsoleContextLeakHttpIntegrationTest` | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.window-seconds` | `CONSOLE_REQUEST_WINDOW_SECONDS` | `60` (APPROVED 2026-12-05); `1` to `3600`; the length of a user's fixed request window, by the database clock | = | `3600` in `ConsoleRateLimitHttpIntegrationTest` | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.actions.organization-create.limit` / `hookrelay.console.rate-limit.actions.organization-create.window` | none (see below) | `5` per `24h` (APPROVED 2026-12-05); per user; `POST /v1/console/organizations`; beyond it, 429 `console-rate-limited` with `Retry-After` | = | = | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.actions.invitation-create.limit` / `hookrelay.console.rate-limit.actions.invitation-create.window` | none (see below) | `30` per `1h` (APPROVED 2026-12-05); per organization; `POST .../invitations`; beyond it, 429 `console-rate-limited` with `Retry-After` | = | = | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.actions.invitation-accept.limit` / `hookrelay.console.rate-limit.actions.invitation-accept.window` | none (see below) | `20` per `1h` (APPROVED 2026-12-05); per user; `POST /v1/console/invitations/accept`, charged on every attempt before it runs, also one with an invalid token; beyond it, 429 `console-rate-limited` with `Retry-After` | = | = | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.actions.api-key-create.limit` / `hookrelay.console.rate-limit.actions.api-key-create.window` | none (see below) | `30` per `1h` (APPROVED 2026-12-05); per project; `POST .../api-keys`; beyond it, 429 `console-rate-limited` with `Retry-After` | = | = | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.actions.endpoint-secret-rotate.limit` / `hookrelay.console.rate-limit.actions.endpoint-secret-rotate.window` | none (see below) | `30` per `1h` (APPROVED 2026-12-05); per project; console rotations only (`POST .../endpoints/{endpointId}/rotate-secret` under `/v1/console`), machine rotations are not charged; beyond it, 429 `console-rate-limited` with `Retry-After` | = | = | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.actions.account-delete.limit` / `hookrelay.console.rate-limit.actions.account-delete.window` | none (see below) | `3` per `24h` (APPROVED 2026-12-05); per user; `DELETE /v1/console/me`, charged on every attempt before Keycloak is asked, also one refused with 409 (sole owner); beyond it, 429 `console-rate-limited` with `Retry-After` | = | = | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.actions.organization-deactivate.limit` / `hookrelay.console.rate-limit.actions.organization-deactivate.window` | none (see below) | `3` per `24h` (APPROVED 2026-12-05); per organization; `POST .../deactivate`; beyond it, 429 `console-rate-limited` with `Retry-After` | = | = | = | = | = | internal | A.8 |
+| `hookrelay.console.rate-limit.actions.checkout-start.limit` / `hookrelay.console.rate-limit.actions.checkout-start.window` | none (see below) | `10` per `1h` (APPROVED 2026-12-05); per organization; charged on attempt by billing step B.5 (`docs/BILLING_PLAN.md`); no Phase A route charges it; beyond it, 429 `console-rate-limited` with `Retry-After` | = | = | = | = | = | internal | A.8 |
+| `hookrelay.console.dashboard-base-url` | `HOOKRELAY_DASHBOARD_BASE_URL` | `http://localhost:3001` (the local dashboard port; Grafana holds `127.0.0.1:3000`); an absolute `http://` or `https://` URI without user information, query or fragment, stored without a trailing slash; invitation links are `<base>/invitations/accept#token=…` | = | `https://app.example.com` in `InvitationConsoleHttpIntegrationTest` | `https://<HOOKRELAY_DASHBOARD_HOST>`, set by `deploy/compose.prod.yml` (CFG-15) | = (CFG-15) | = (CFG-15) | internal | A.4 |
+
+Console action quotas (step A.8 of [AUTH_PLAN.md](AUTH_PLAN.md), ADR-030 amendment): `limit` is `1`
+to `1000000`, `window` whole seconds from `1s` to `31d`, and an unset value takes the action's
+default. A quota is counted per authenticated subject in `console_action_limits`, across
+instances. `invitation-accept`, `account-delete` and `checkout-start` are charged on attempt, in
+their own statement before the operation's transaction (for `account-delete`, also before the
+Keycloak lookup); every other action is charged inside the operation's
+transaction and counts only when it commits. An unknown action key, an unknown setting under an
+action, or a non-positive or out-of-range value fails start-up. The keys have no environment
+variable, because an environment variable cannot carry the dash of a map key; override them in an
+`application-<profile>.yml` or through `SPRING_APPLICATION_JSON`.
+
 ### Tuning: fan-out, outbox and broker
 
 | Key | Environment variable | Default | Local | Internal test | Private beta | Paid production | Business-critical | Sensitivity | Owner |
@@ -301,6 +361,7 @@ v0.1.1 decision needs a new look.
 | `hookrelay.retention.deleted-row-age` | `HOOKRELAY_RETENTION_DELETEDROWAGE` (relaxed) | `30d` | = | = | = | = | = | internal | R5.2 |
 | `hookrelay.retention.audit-age` | `HOOKRELAY_RETENTION_AUDITAGE` (relaxed) | `90d` | = | = | = | = | = | internal | R5.2 |
 | `hookrelay.retention.fanout-rejection-age` | `HOOKRELAY_RETENTION_FANOUTREJECTIONAGE` (relaxed) | `30d` | = | = | = | = | = | internal | R5.5 |
+| `hookrelay.retention.organization-audit-age` | `HOOKRELAY_RETENTION_ORGANIZATIONAUDITAGE` (relaxed) | `400d` (APPROVED 2026-12-05); at least `90d`; rule R8 purges `organization_audit_events` rows older than this | = | = | = | = | = | internal | A.3 |
 
 ### Local Compose and tooling variables
 
@@ -313,6 +374,7 @@ local-only (see [`.env.example`](../.env.example)).
 | `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS` | `hookrelay`, `local_only_change_me` | the `rabbitmq` container, the definitions import and the backend | password secret |
 | `HOOKRELAY_DEV_API_KEY` | `hr_live_localdev_development_only_change_me` | the `local` profile seed | secret |
 | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | `admin`, `local_only_change_me` | the observability profile's Grafana | password secret |
+| `KEYCLOAK_LOCAL_DB_PASSWORD` | `local_only_change_me` | the local `keycloak` container (`KC_DB_PASSWORD`) and `config/postgres/initdb-local/20-keycloak.sh` (role `keycloak`, step A.1) | password secret |
 
 ## Beta deployment variables
 
@@ -330,6 +392,13 @@ placeholders and unpinned images. None is secret: passwords and keys are files.
 | `SIGNING_KEY_VERSION`, `FANOUT_ENABLED`, `FANOUT_ROLLOUT_REVIEWED`, `FANOUT_ACCEPT_EVENTS_FROM`, `DELIVERY_DISPATCHER_ENABLED`, `RETENTION_ENABLED`, `HOOKRELAY_ENVIRONMENT`, `DB_POOL_MAX_SIZE` | backend | as in the key tables above; the switches must be `true` or `false` | yes, except `FANOUT_ROLLOUT_REVIEWED` and `FANOUT_ACCEPT_EVENTS_FROM` (needed when fan-out is on) and `DB_POOL_MAX_SIZE` (default 24) |
 | `SIGNING_REENCRYPT_ON_STARTUP`, `SIGNING_VERIFY_ON_STARTUP` | backend | `true` or `false`, `false` outside a master-key rotation ([runbook](runbooks/signing-master-key-rotation.md)); `deploy.sh` refuses other values | no (default `false`) |
 | `HOOKRELAY_INSTANCE_ID` | backend `hookrelay.delivery.dispatcher.instance-id` | stable lease-owner name, default `beta-1` | no |
+| `HOOKRELAY_CONSOLE_ENABLED` | backend `hookrelay.console.enabled` (step A.2); `compose.prod.yml` also derives `HOOKRELAY_OIDC_ISSUER` from `HOOKRELAY_AUTH_HOST` and sets the internal `HOOKRELAY_OIDC_JWKS_URI` | `true` or `false`; `false` until the dashboard is deployed | yes |
+| `HOOKRELAY_AUTH_HOST` | Caddy's sign-in site and ACME certificate; Keycloak's `KC_HOSTNAME` (`https://<host>`, the issuer's origin); the realm's `@HOOKRELAY_AUTH_ORIGIN@` (step A.1) | the sign-in host's public DNS name, `auth.` of the API's domain; distinct from the other two hosts | yes |
+| `HOOKRELAY_DASHBOARD_HOST` | the realm's `@HOOKRELAY_DASHBOARD_ORIGIN@`: the dashboard client's only redirect URI `https://<host>/auth/callback` and post-logout URI `https://<host>/signed-out`; the backend's `HOOKRELAY_DASHBOARD_BASE_URL` (`https://<host>`, the origin of invitation links, step A.4) | the dashboard's public DNS name, `app.` of the same domain (its Caddy site is step F.3) | yes |
+| `HOOKRELAY_RUNTIME_DIR` | `deploy/keycloak/bin/render-realm.py` writes `keycloak-import/hookrelay-realm.json` there; mounted read-only into Keycloak | absolute, root-owned directory, default `/etc/hookrelay/runtime`; holds no secret | yes |
+| `KEYCLOAK_IMAGE` | keycloak image | release reference by digest (`keycloak-image-digest.txt`), equal to `deploy/keycloak-image-digest.txt` | yes |
+| `KEYCLOAK_SMTP_ENABLED` | `deploy.sh` (adds `deploy/compose.smtp.yml`), `configure-realm.sh` | `false` (SMTP deferred, question Q-A03); `true` only with the four settings below and the secret `keycloak-smtp-password` | yes |
+| `KEYCLOAK_SMTP_HOST`, `KEYCLOAK_SMTP_PORT`, `KEYCLOAK_SMTP_FROM`, `KEYCLOAK_SMTP_USER` | `configure-realm.sh` (the realm's SMTP server) | provider host, `465` (implicit TLS) or `587` (STARTTLS), sender address, user name | only when `KEYCLOAK_SMTP_ENABLED=true` |
 
 Secret files in `HOOKRELAY_SECRETS_DIR` (each root-owned, mode 0444; rendered from the secret
 store by `deploy/bin/render-secrets.sh`, [secrets.md](secrets.md)):
@@ -343,6 +412,11 @@ store by `deploy/bin/render-secrets.sh`, [secrets.md](secrets.md)):
 | `rabbitmq-application-password.conf` | RabbitMQ `conf.d` | the line `default_pass = <spring.rabbitmq.password>` (derived by the script) |
 | `hookrelay.signing.decryption-keys/` (directory, mode 0555) | backend, each file `<version>` as `hookrelay.signing.decryption-keys.<version>` | one file per retired key during a master-key rotation; empty otherwise |
 | `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass` | pgBackRest (mounted by remediation step R8.5) | the container-scoped backup SAS and the repository passphrase; optional |
+| `keycloak-db-password` | PostgreSQL's init script and `deploy/postgres/bin/ensure-keycloak-database.sh` for role `keycloak` (step A.1) | at least 32 letters or digits, different from every other password |
+| `keycloak.conf` | Keycloak (`--config-file`) | the line `db-password=<keycloak-db-password>` (derived by the script; never in the store) |
+| `keycloak-dashboard-client-secret` | `configure-realm.sh` (client `hookrelay-dashboard`); the dashboard BFF from step F.3 | at least 43 base64url characters |
+| `hookrelay.console.keycloak-admin.client-secret` | `configure-realm.sh` (client `hookrelay-backend-admin`); the backend from step A.7 (offboarding) | at least 43 base64url characters |
+| `keycloak-smtp-password` | `configure-realm.sh` when `KEYCLOAK_SMTP_ENABLED=true` | the SMTP provider's password; optional |
 
 ## Metric names in `application.yml`
 

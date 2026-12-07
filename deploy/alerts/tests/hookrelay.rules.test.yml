@@ -258,6 +258,177 @@ tests:
       - eval_time: 10m
         alertname: HookRelayApi5xxRatio
         exp_alerts: []
+  # Console alerts (step A.9 of docs/AUTH_PLAN.md).
+  - name: givenJwksFetchFailingForFifteenMinutes_whenEvaluated_thenHookRelayConsoleJwksFetchFailingFires
+    interval: 15s
+    input_series:
+      # A failed JWKS request every 15 s: Keycloak unreachable while console requests keep coming.
+      - series: 'hookrelay_console_jwks_fetch_failures_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0+1x80'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: HookRelayConsoleJwksFetchFailing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: HookRelayConsoleJwksFetchFailing
+        exp_alerts:
+          - exp_labels:
+              application: "hookrelay-api"
+              instance: "backend:9090"
+              job: "hookrelay-backend"
+              severity: "warning"
+            exp_annotations:
+              summary: "The backend cannot fetch Keycloak's signing keys"
+              description: "For 10 minutes every 10-minute window has held a failed JWKS request from the backend to Keycloak. Console requests still validate against the last good key set for at most the outage tolerance (1 hour); a token signed with a key the backend has not seen is refused. Machine API ingestion and delivery do not depend on Keycloak."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-outage.md#diagnosis"
+  - name: givenSingleJwksFetchFailure_whenEvaluated_thenHookRelayConsoleJwksFetchFailingDoesNotFire
+    interval: 15s
+    input_series:
+      # One failed fetch (a Keycloak restart), then none: the window empties before the for clause.
+      - series: 'hookrelay_console_jwks_fetch_failures_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0 1x80'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HookRelayConsoleJwksFetchFailing
+        exp_alerts: []
+      - eval_time: 10m30s
+        alertname: HookRelayConsoleJwksFetchFailing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: HookRelayConsoleJwksFetchFailing
+        exp_alerts: []
+  - name: givenStuckDeletionReported_whenEvaluated_thenHookRelayConsoleOffboardingStuckFiresUntilTwentyFiveHoursLater
+    interval: 10m
+    input_series:
+      # The job reports one stuck deletion after 100 minutes and never again (it was resolved).
+      - series: 'hookrelay_console_offboarding_stuck_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x10 1x200'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "An account deletion has been pending for seven days or more"
+              description: "In the last 25 hours the offboarding job reported an account deletion still DELETION_PENDING seven days after its request whose retry failed again; it reports each such deletion once a day while it stays stuck. The user has no console access, but Keycloak still holds the user."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-operations.md#stuck-offboarding"
+      - eval_time: 26h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "An account deletion has been pending for seven days or more"
+              description: "In the last 25 hours the offboarding job reported an account deletion still DELETION_PENDING seven days after its request whose retry failed again; it reports each such deletion once a day while it stays stuck. The user has no console access, but Keycloak still holds the user."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-operations.md#stuck-offboarding"
+      - eval_time: 28h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts: []
+  - name: givenDailyStuckReportsAcrossARestart_whenEvaluated_thenHookRelayConsoleOffboardingStuckKeepsFiring
+    interval: 1h
+    input_series:
+      # Reported once a day while the deletion stays stuck: after 1 h and 25 h; the instance
+      # restarts after 30 h (the counter starts again at 0) and reports again after 49 h; then the
+      # deletion is resolved and no report follows.
+      - series: 'hookrelay_console_offboarding_stuck_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0 1x23 2x5 0x17 1x31'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "An account deletion has been pending for seven days or more"
+              description: "In the last 25 hours the offboarding job reported an account deletion still DELETION_PENDING seven days after its request whose retry failed again; it reports each such deletion once a day while it stays stuck. The user has no console access, but Keycloak still holds the user."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-operations.md#stuck-offboarding"
+      - eval_time: 25h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "An account deletion has been pending for seven days or more"
+              description: "In the last 25 hours the offboarding job reported an account deletion still DELETION_PENDING seven days after its request whose retry failed again; it reports each such deletion once a day while it stays stuck. The user has no console access, but Keycloak still holds the user."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-operations.md#stuck-offboarding"
+      - eval_time: 48h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "An account deletion has been pending for seven days or more"
+              description: "In the last 25 hours the offboarding job reported an account deletion still DELETION_PENDING seven days after its request whose retry failed again; it reports each such deletion once a day while it stays stuck. The user has no console access, but Keycloak still holds the user."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-operations.md#stuck-offboarding"
+      - eval_time: 50h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "An account deletion has been pending for seven days or more"
+              description: "In the last 25 hours the offboarding job reported an account deletion still DELETION_PENDING seven days after its request whose retry failed again; it reports each such deletion once a day while it stays stuck. The user has no console access, but Keycloak still holds the user."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/keycloak-operations.md#stuck-offboarding"
+      - eval_time: 80h
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts: []
+  - name: givenMostConsoleRequestsUnauthenticatedForFifteenMinutes_whenEvaluated_thenHookRelayConsoleAuthFailureSpikeFires
+    interval: 15s
+    input_series:
+      # 200 rejected and 40 authenticated requests per 5 minutes (83 % rejected), plus refusals of
+      # the permission check, which are not requests of their own.
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="unauthenticated"}'
+        values: '0+10x120'
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="authenticated"}'
+        values: '0+2x120'
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="forbidden"}'
+        values: '0+2x120'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HookRelayConsoleAuthFailureSpike
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HookRelayConsoleAuthFailureSpike
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "More than half of the console requests fail authentication"
+              description: "For 15 minutes more than half of the console requests of each 5-minute window, with at least 50 requests in it, were answered 401. The BFF sends expired or foreign tokens, the backend cannot fetch Keycloak's keys, or someone is replaying or forging tokens."
+              runbook_url: "https://github.com/Lord-Lava/hookrelay/blob/main/docs/runbooks/auth-failure-spike.md#diagnosis"
+  - name: givenFewConsoleRequestsAllUnauthenticated_whenEvaluated_thenHookRelayConsoleAuthFailureSpikeDoesNotFire
+    interval: 15s
+    input_series:
+      # Every request rejected, but only 20 per 5 minutes: below the 50-request floor.
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="unauthenticated"}'
+        values: '0+1x120'
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="authenticated"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: HookRelayConsoleAuthFailureSpike
+        exp_alerts: []
+  - name: givenHalfOrFewerConsoleRequestsUnauthenticated_whenEvaluated_thenHookRelayConsoleAuthFailureSpikeDoesNotFire
+    interval: 15s
+    input_series:
+      # 100 rejected of 200 requests per 5 minutes (exactly half), with rate-limited and
+      # email-unverified requests in the denominator.
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="unauthenticated"}'
+        values: '0+5x120'
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="authenticated"}'
+        values: '0+3x120'
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="rate_limited"}'
+        values: '0+1x120'
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="email_unverified"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: HookRelayConsoleAuthFailureSpike
+        exp_alerts: []
   - name: givenHealthySeries_whenEvaluated_thenNoAlertFires
     interval: 15s
     input_series:
@@ -335,6 +506,14 @@ tests:
         values: '1000000000x120'
       - series: 'jvm_memory_max_bytes{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", area="heap", id="G1 Eden Space"}'
         values: '-1x120'
+      - series: 'hookrelay_console_jwks_fetch_failures_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x120'
+      - series: 'hookrelay_console_offboarding_stuck_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend"}'
+        values: '0x120'
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="authenticated"}'
+        values: '0+20x120'
+      - series: 'hookrelay_console_requests_total{application="hookrelay-api", instance="backend:9090", job="hookrelay-backend", outcome="unauthenticated"}'
+        values: '0+1x120'
     alert_rule_test:
       - eval_time: 25m
         alertname: HookRelayTargetDown
@@ -419,4 +598,13 @@ tests:
         exp_alerts: []
       - eval_time: 25m
         alertname: HookRelayJvmHeapHigh
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayConsoleJwksFetchFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayConsoleOffboardingStuck
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HookRelayConsoleAuthFailureSpike
         exp_alerts: []

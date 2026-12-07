@@ -45,6 +45,10 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-amqp")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
+    // Console API authentication (step A.2 of docs/AUTH_PLAN.md, ADR-029): Keycloak access tokens on
+    // /v1/console/** only. BOM-managed (Spring Security 7.1.2, nimbus-jose-jwt); admission record in
+    // docs/dependency-review.md. Every other path keeps the X-Api-Key admission filter of ADR-016.
+    implementation("org.springframework.boot:spring-boot-starter-security-oauth2-resource-server")
     implementation("io.micrometer:micrometer-registry-prometheus")
 
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
@@ -137,10 +141,17 @@ tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("../docs/openapi.yaml"))
     inputs.file(rootProject.file("../docs/receiving-webhooks.md"))
     inputs.file(rootProject.file("../docs/observability.md"))
+    // OrganizationDeactivationHttpIntegrationTest runs the operator SQL of the reactivation and
+    // owner-assignment procedures (step A.7 of docs/AUTH_PLAN.md).
+    inputs.file(rootProject.file("../docs/identity-operations.md"))
     // OpenApiContractTest reads the Postman collections (remediation step R7.3).
     inputs.dir(rootProject.file("../postman"))
     // RunbookQueriesIntegrationTest EXPLAINs every SQL block of the runbooks (remediation step R8.6).
     inputs.dir(rootProject.file("../docs/runbooks"))
+    // KeycloakRealmImportE2ETest builds deploy/keycloak/Dockerfile and imports the local realm file
+    // (step A.1 of docs/AUTH_PLAN.md).
+    inputs.dir(rootProject.file("../deploy/keycloak"))
+    inputs.dir(rootProject.file("../config/keycloak"))
     testLogging {
         events("failed", "skipped")
     }
@@ -226,9 +237,11 @@ tasks.test {
 }
 
 val e2eTest = tasks.register<Test>("e2eTest") {
-    description = "Runs the e2e-tagged tests that need the loopback TLS receiver and Docker."
+    description = "Runs the e2e-tagged tests that need the loopback TLS receiver, a real Keycloak and Docker."
     group = "verification"
-    extra["minimumTestCount"] = 22
+    // 22 before step A.1, plus its seven KeycloakRealmImportE2ETest tests and the Keycloak restore drill
+    // (30), plus the thirteen ConsoleKeycloakE2ETest tests of step A.9 (43).
+    extra["minimumTestCount"] = 43
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform {
@@ -324,7 +337,8 @@ tasks.register<Test>("bench") {
 
 val verifyImportHygiene = tasks.register("verifyImportHygiene") {
     group = "verification"
-    description = "Reject retired Java EE and Jackson 2 core/databind imports and inline project FQCNs."
+    description = "Reject retired Java EE and Jackson 2 core/databind imports, inline project FQCNs, " +
+        "feature-package imports in common and imports against the console package map."
 
     val javaSources = fileTree("src") {
         include("**/*.java")
@@ -407,6 +421,79 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
             }
         }
 
+        // AGENTS.md section 6 (ruling X-09): common must not depend on feature packages. A production
+        // file under src/main/java/com/hookrelay/common/ may import only com.hookrelay.common types
+        // from the project; any other com.hookrelay import, the root package included, is a
+        // violation. Inline qualified names in code are rejected above; an allow-marked line is the
+        // only exception and is reserved for same-named classes, not for bypassing this rule. Tests
+        // are not checked: they are not part of the runtime dependency graph, and some deliberately
+        // cross the boundary (HookRelayMetersTest pins the metric vocabulary against delivery and
+        // security constants, ruling X-04; testsupport fixtures).
+        val commonSourcePath = "/src/main/java/com/hookrelay/common/"
+        val nonCommonProjectImport = Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?!common\.)""")
+        val directionViolations = javaSources.files.sortedBy { it.path }
+            .filter { it.invariantSeparatorsPath.contains(commonSourcePath) }
+            .flatMap { file ->
+                file.readLines().mapIndexedNotNull { index, line ->
+                    if (nonCommonProjectImport.containsMatchIn(line)) {
+                        "${file.relativeTo(projectDir)}:${index + 1}: $line"
+                    } else {
+                        null
+                    }
+                }
+            }
+
+        // docs/AUTH_PLAN.md Section 5.11 (step A.3): the console's package map. Each row is the
+        // "must not depend on" column for production sources: the leaf package console may import
+        // only common and console from the project; auth may not import organization, endpoint or
+        // delivery; project, endpoint, delivery and event may not import organization (they reach
+        // it only through the console leaf interfaces, for example ConsoleMutationGuard). Step A.6
+        // adds the "listener interfaces only" edges of organization: from endpoint and delivery it
+        // may import EndpointMutationListener and DeliveryMutationListener (with their nested
+        // types) and nothing else.
+        data class PackageRule(val source: String, val forbidden: Regex, val rule: String)
+        val packageRules = listOf(
+            PackageRule(
+                "/src/main/java/com/hookrelay/console/",
+                Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?!(?:common|console)\.)"""),
+                "com.hookrelay.console is a leaf: it may import only com.hookrelay.common and com.hookrelay.console"
+            ),
+            PackageRule(
+                "/src/main/java/com/hookrelay/auth/",
+                Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.(?:organization|endpoint|delivery)\."""),
+                "com.hookrelay.auth must not import organization, endpoint or delivery"
+            ),
+            PackageRule(
+                "/src/main/java/com/hookrelay/organization/",
+                Regex(
+                    """^\s*import\s+(?:static\s+)?com\.hookrelay\.""" +
+                        """(?:endpoint\.(?!application\.EndpointMutationListener\b)""" +
+                        """|delivery\.(?!application\.DeliveryMutationListener\b))"""
+                ),
+                "com.hookrelay.organization may import only the mutation listener interfaces of " +
+                    "endpoint and delivery"
+            )
+        ) + listOf("project", "endpoint", "delivery", "event").map { feature ->
+            PackageRule(
+                "/src/main/java/com/hookrelay/$feature/",
+                Regex("""^\s*import\s+(?:static\s+)?com\.hookrelay\.organization\."""),
+                "com.hookrelay.$feature must not import organization"
+            )
+        }
+        val packageMapViolations = packageRules.flatMap { rule ->
+            javaSources.files.sortedBy { it.path }
+                .filter { it.invariantSeparatorsPath.contains(rule.source) }
+                .flatMap { file ->
+                    file.readLines().mapIndexedNotNull { index, line ->
+                        if (rule.forbidden.containsMatchIn(line)) {
+                            "${rule.rule}: ${file.relativeTo(projectDir)}:${index + 1}: $line"
+                        } else {
+                            null
+                        }
+                    }
+                }
+        }
+
         val messages = buildList {
             if (importViolations.isNotEmpty()) {
                 add(
@@ -418,6 +505,19 @@ val verifyImportHygiene = tasks.register("verifyImportHygiene") {
                 add(
                     "Inline fully-qualified project class names detected. Import the class and use its simple name " +
                         "(AGENTS.md section 3.4):\n" + fqcnViolations.joinToString("\n")
+                )
+            }
+            if (directionViolations.isNotEmpty()) {
+                add(
+                    "Package-direction violation: com.hookrelay.common must not import feature packages " +
+                        "(AGENTS.md section 6, ruling X-09). Move the dependent class out of common, for " +
+                        "example to com.hookrelay.api:\n" + directionViolations.joinToString("\n")
+                )
+            }
+            if (packageMapViolations.isNotEmpty()) {
+                add(
+                    "Package-direction violation of the console package map (docs/AUTH_PLAN.md section " +
+                        "5.11):\n" + packageMapViolations.joinToString("\n")
                 )
             }
         }

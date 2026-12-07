@@ -41,7 +41,7 @@ class CheckRunbooksTest(unittest.TestCase):
         (self.root / 'docs' / 'runbooks').mkdir(parents=True)
         (self.root / 'deploy' / 'alerts').mkdir(parents=True)
         (self.root / 'deploy' / 'observability').mkdir(parents=True)
-        self.names = [f'rb{number:02d}.md' for number in range(23)]
+        self.names = [f'rb{number:02d}.md' for number in range(checker.CANONICAL_COUNT)]
         self.write_index(self.names)
         for name in self.names:
             self.write_runbook(name, runbook())

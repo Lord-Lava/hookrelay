@@ -244,7 +244,7 @@ All variables are read by `loadConfig()` in `src/server/config.ts` (zod-validate
 | `HOOKRELAY_DASHBOARD_ORIGIN` | `https://app.example.in` (local `http://localhost:3001`) | no | exact origin, no path; localhost rule; equals the backend's `hookrelay.console.dashboard-base-url` (`docs/AUTH_PLAN.md` A.4) | F.2 |
 | `HOOKRELAY_BACKEND_INTERNAL_URL` | `http://backend:8080` | no | host without a dot, or `localhost` (internal only; maintainer-accepted beta cleartext risk D-A18 in `docs/AUTH_PLAN.md`) | F.2 |
 | `HOOKRELAY_OIDC_ISSUER` | `https://auth.example.in/realms/hookrelay` | no | localhost rule; path exactly `/realms/hookrelay`; must equal the backend's `hookrelay.console.oidc.issuer` | F.2 |
-| `HOOKRELAY_OIDC_INTERNAL_BASE_URL` | `http://keycloak:8080` | no | internal host (no dot) or localhost; maintainer-accepted beta cleartext risk D-A18 in `docs/AUTH_PLAN.md` | F.2 |
+| `HOOKRELAY_OIDC_INTERNAL_BASE_URL` | `http://keycloak-edge:8080` (Keycloak's alias on `edge` only, as the backend uses since the PR #48 review) | no | internal host (no dot) or localhost; maintainer-accepted beta cleartext risk D-A18 in `docs/AUTH_PLAN.md` | F.2 |
 | `HOOKRELAY_OIDC_CLIENT_ID` | `hookrelay-dashboard` | no | — | F.2 |
 | `HOOKRELAY_OIDC_CLIENT_SECRET_FILE` | `/run/secrets/keycloak-dashboard-client-secret` | path to a secret | file readable, non-empty, ≤ 256 bytes | F.2 |
 | `HOOKRELAY_SESSION_IDLE_SECONDS` | `1800` | no | 300 to 7,200 (PROPOSED 1,800) | F.2 |
@@ -509,7 +509,7 @@ Section 8; Compose secret `keycloak-dashboard-client-secret` mounted at `/run/se
       HOOKRELAY_DASHBOARD_ORIGIN: https://${HOOKRELAY_DASHBOARD_HOST:?set the dashboard host}
       HOOKRELAY_BACKEND_INTERNAL_URL: http://backend:8080
       HOOKRELAY_OIDC_ISSUER: https://${HOOKRELAY_AUTH_HOST:?set the Keycloak public host}/realms/hookrelay
-      HOOKRELAY_OIDC_INTERNAL_BASE_URL: http://keycloak:8080
+      HOOKRELAY_OIDC_INTERNAL_BASE_URL: http://keycloak-edge:8080
       HOOKRELAY_OIDC_CLIENT_ID: hookrelay-dashboard
       HOOKRELAY_OIDC_CLIENT_SECRET_FILE: /run/secrets/keycloak-dashboard-client-secret
       HOOKRELAY_KEYCLOAK_ACCOUNT_URL: https://${HOOKRELAY_AUTH_HOST:?set the Keycloak public host}/realms/hookrelay/account

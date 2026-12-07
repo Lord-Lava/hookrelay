@@ -20,7 +20,9 @@ COMPOSE_FILE = REPOSITORY / 'deploy' / 'compose.prod.yml'
 KEYRING = 'hookrelay.signing.decryption-keys'
 REQUIRED = ('hookrelay.signing.encryption-key', 'spring.datasource.password',
             'spring.rabbitmq.password', 'postgres-superuser-password',
-            'pgbackrest-repo1-azure-key', 'pgbackrest-repo1-cipher-pass')
+            'pgbackrest-repo1-azure-key', 'pgbackrest-repo1-cipher-pass',
+            'keycloak-db-password', 'keycloak-dashboard-client-secret',
+            'hookrelay.console.keycloak-admin.client-secret')
 # The names the backend binds through the prod profile's configuration tree (application-prod.yml).
 SPRING_PROPERTIES = ('hookrelay.signing.encryption-key', 'spring.datasource.password',
                      'spring.rabbitmq.password')
@@ -30,6 +32,15 @@ SAS_TOKEN = ('si=hookrelay-backups-2026q4&sv=2025-11-05&sr=c&sig='
 
 def key():
     return base64.b64encode(secrets.token_bytes(32)).decode('ascii')
+
+
+def alphanumeric(length=40):
+    alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    return ''.join(secrets.choice(alphabet) for _ in range(length))
+
+
+def client_secret():
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b'=').decode('ascii')
 
 
 def store_values(**overrides):
@@ -42,6 +53,9 @@ def store_values(**overrides):
         'postgres-superuser-password': secrets.token_hex(32),
         'pgbackrest-repo1-azure-key': SAS_TOKEN,
         'pgbackrest-repo1-cipher-pass': secrets.token_urlsafe(48),
+        'keycloak-db-password': alphanumeric(),
+        'keycloak-dashboard-client-secret': client_secret(),
+        'hookrelay.console.keycloak-admin.client-secret': client_secret(),
     }
     values.update(overrides)
     return {name: value for name, value in values.items() if value is not None}
@@ -151,7 +165,9 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
                                              'postgres-superuser-password',
                                              'rabbitmq-application-password.conf',
                                              'pgbackrest-repo1-azure-key',
-                                             'pgbackrest-repo1-cipher-pass'}
+                                             'pgbackrest-repo1-cipher-pass', 'keycloak.conf',
+                                             'keycloak-db-password', 'keycloak-dashboard-client-secret',
+                                             'hookrelay.console.keycloak-admin.client-secret'}
         self.assertEqual(expected, properties)
         # and the top level is exactly the secrets block of the beta Compose file
         self.assertEqual(compose_secret_names(), sorted(path.name for path in self.target.iterdir()))
@@ -195,6 +211,61 @@ class RenderSecretsFileProviderTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(f'default_pass = {values["spring.rabbitmq.password"]}\n',
                          (self.target / 'rabbitmq-application-password.conf').read_text())
+
+    def test_givenKeycloakDbPassword_whenRendered_thenKeycloakConfIsDerived(self):
+        # Given
+        values = store_values()
+
+        # When
+        result = self.render_file_provider(values)
+
+        # Then: Keycloak's --config-file holds exactly one option; PostgreSQL reads the bare value
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(f'db-password={values["keycloak-db-password"]}\n', (self.target / 'keycloak.conf').read_text())
+        self.assertEqual(values['keycloak-db-password'], (self.target / 'keycloak-db-password').read_text())
+        self.assertNoValuePrinted(result, values)
+
+    def test_givenKeycloakSecretsOfTheWrongShape_whenRendered_thenRefused(self):
+        cases = (
+            ('SmallRye expression', {'keycloak-db-password': '${env:HOME}' + alphanumeric(32)}, 'letters or digits'),
+            ('backslash', {'keycloak-db-password': alphanumeric(32) + '\\n'}, 'letters or digits'),
+            ('base64 alphabet', {'keycloak-db-password': alphanumeric(32) + '+/='}, 'letters or digits'),
+            ('short', {'keycloak-db-password': alphanumeric(31)}, 'letters or digits'),
+            ('same as the application password', {'keycloak-db-password': 'b' * 64, 'spring.datasource.password': 'b' * 64},
+             'must differ'),
+            ('client secret with padding', {'keycloak-dashboard-client-secret': client_secret() + '='}, 'base64url'),
+            ('short client secret', {'hookrelay.console.keycloak-admin.client-secret': client_secret()[:40]}, 'base64url'),
+            ('identical client secrets', {'keycloak-dashboard-client-secret': 'c' * 43,
+                                          'hookrelay.console.keycloak-admin.client-secret': 'c' * 43}, 'must differ'),
+            ('keycloak.conf in the store', {'keycloak.conf': 'db-password=x'}, 'is derived from keycloak-db-password'),
+        )
+        for label, overrides, message in cases:
+            with self.subTest(label):
+                # Given
+                values = store_values(**overrides)
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn(message, result.stderr)
+                self.assertNoValuePrinted(result, {name: value for name, value in values.items() if len(value) >= 8})
+                self.assertFalse(self.target.exists())
+
+    def test_givenOptionalSmtpPassword_whenRendered_thenRenderedOnlyWhenInTheStore(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                # Given
+                values = store_values(**({'keycloak-smtp-password': 'smtp-' + secrets.token_hex(16)} if present else {}))
+
+                # When
+                result = self.render_file_provider(values)
+
+                # Then: configure-realm.sh reads it with KEYCLOAK_SMTP_ENABLED=true; no service mounts it
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(present, (self.target / 'keycloak-smtp-password').exists())
+                self.assertNoValuePrinted(result, values)
 
     def test_givenNoRetiredKey_whenRendered_thenKeyringDirectoryIsEmpty(self):
         # Given

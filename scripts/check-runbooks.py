@@ -25,6 +25,9 @@ SQL_BLOCK = re.compile(r'^[ \t]*```sql[ \t]*\n(.*?)^[ \t]*```', re.S | re.M)
 FENCE = re.compile(r'^[ \t]*```')
 HEADING = re.compile(r'^(#{1,6})[ \t]+(.+?)[ \t]*$')
 FORBIDDEN_WRITE = re.compile(r'\b(UPDATE|DELETE\s+FROM|INSERT\s+INTO)\s+(deliveries|delivery_attempts)\b', re.I)
+# The canonical set of docs/runbooks/README.md: 21 (R6.3, completed by R8.6) + 2 (R8.4) + 2 (step A.1,
+# Keycloak).
+CANONICAL_COUNT = 25
 
 
 def headings(text):
@@ -126,8 +129,8 @@ def lint(root):
     names = canonical_runbooks(readme)
     problems = []
     runbooks = {}
-    if len(names) != 23:
-        problems.append(f'README.md: {len(names)} canonical runbooks listed, expected 23')
+    if len(names) != CANONICAL_COUNT:
+        problems.append(f'README.md: {len(names)} canonical runbooks listed, expected {CANONICAL_COUNT}')
     for name in names:
         path = runbook_dir / name
         if not path.is_file():

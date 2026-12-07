@@ -35,12 +35,17 @@ Rules that hold everywhere (AGENTS.md sections 7.4, 7.5 and 13):
 | RabbitMQ application password `spring.rabbitmq.password` (and the derived `rabbitmq-application-password.conf`) | the store; rendered files read by the backend and, for a new broker volume, by RabbitMQ | operator | as the database passwords | publish to and consume from `hookrelay.*` on the data network: a forged notification is rejected unless it names an existing outbox row, and fan-out deduplicates by event; a consumed one delays fan-out until the outbox row is published again; notifications carry identifiers only | compromise case 4 |
 | Backup credential `pgbackrest-repo1-azure-key` (step R8.5): a service SAS of the `hookrelay-backups` container, bound to a stored access policy | the store; rendered file, mounted into the `postgres` container as a Compose file secret (step R8.5; required) | operator | before the policy expires (at most 90 days), and at once on suspicion | read, overwrite and delete the backups (soft delete keeps deleted blobs 7 days); backups are encrypted with the cipher passphrase | [deploy/azure/README.md](../deploy/azure/README.md#10-storage-for-off-host-backups-beta) step 10; compromise case 8 |
 | Backup cipher passphrase `pgbackrest-repo1-cipher-pass` (step R8.5) | the store; rendered file, mounted into the `postgres` container as a Compose file secret (step R8.5; required) | operator | on exposure (a new passphrase needs a new pgBackRest repository, R8.5) | with the SAS: every backup, so the database contents and, with a master key, the endpoint secrets | compromise case 8 |
+| Keycloak database password `keycloak-db-password` (step A.1; 32 or more of `[A-Za-z0-9]`) and the derived `keycloak.conf` | the store; rendered file read by PostgreSQL's init script once and by `ensure-keycloak-database.sh` on every deployment (`ALTER ROLE keycloak ... PASSWORD`); `keycloak.conf` (`db-password=`, derived by `render-secrets.sh`, refused in the store) read by Keycloak at start | operator | on a trigger; paid production: every 90 days | read and write of database `keycloak` only (accounts, credential hashes, sessions, the realm's signing keys), from the data network only | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) (database password rotation); compromise case 3 |
+| Keycloak client secret `keycloak-dashboard-client-secret` (step A.1; 43 or more base64url characters) | the store; rendered file applied to client `hookrelay-dashboard` by `configure-realm.sh`; read by the dashboard BFF from step F.3 | operator | on a trigger; paid production: every 90 days | with a user's authorization code: that user's tokens (PKCE S256 and the exact redirect URI still apply); no access to other users | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) (client-secret rotation) |
+| Keycloak client secret `hookrelay.console.keycloak-admin.client-secret` (step A.1; 43 or more base64url characters) | the store; rendered file applied to client `hookrelay-backend-admin` by `configure-realm.sh`; mounted into the backend since step A.7 (`KeycloakAdminClient`: account deletion and the live claim lookup) | operator | on a trigger; paid production: every 90 days | Keycloak's Admin API for realm `hookrelay` users only (`manage-users`, `view-users`): create, change, disable or delete accounts and reset their credentials; no client, realm or master-realm access | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) (client-secret rotation); [keycloak-outage.md](runbooks/keycloak-outage.md) |
+| Keycloak SMTP password `keycloak-smtp-password` (optional; SMTP deferred, question Q-A03) | the store when SMTP is enabled; rendered file applied by `configure-realm.sh` | operator | on a trigger and with the provider's policy | sending email as the configured sender | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) (SMTP settings) |
+| Keycloak temporary administrator (master realm) | none at rest outside Keycloak's database: created for one procedure with `bootstrap-admin user` and deleted at its end | operator | every procedure | full control of Keycloak while it exists (reachable only through the SSH tunnel) | [keycloak-operations.md](runbooks/keycloak-operations.md#bootstrap-administrator) |
 | Caddy ACME account key and certificate keys | the `caddy_data` volume on the host (`/data/caddy`) | operator | Caddy renews certificates by itself; account key only on exposure | revocation of the API's certificates (an outage), never issuance for a name the attacker cannot validate | compromise case 7 |
 | Host age identity `/etc/hookrelay/age.key` (root, 0400) | generated on the beta host, never copied off it | operator | on exposure, operator departure, host rebuild | with the encrypted store: every secret in it | compromise case 5 |
 | Maintainer age identity | the maintainer's password manager | maintainer | as the host identity | the live and the escrow store | compromise case 5 |
 | CI: `NVD_API_KEY` | GitHub Actions secret | maintainer | on exposure (regenerate at nvd.nist.gov) | NVD API quota only | GitHub settings |
 | CI: `GITHUB_TOKEN`; cosign keyless signing | issued per job by GitHub Actions, scoped by each workflow's `permissions` | GitHub | per job, nothing to rotate | the job's own permissions for the job's lifetime | not applicable |
-| Local only: `.env` values (`SIGNING_ENCRYPTION_KEY`, `local_only_change_me` passwords, the development API key, the Grafana admin password) | the developer's git-ignored `.env` | developer | whenever; never reused anywhere else | a laptop's synthetic data | [README.md](../README.md) local setup |
+| Local only: `.env` values (`SIGNING_ENCRYPTION_KEY`, `local_only_change_me` passwords including `KEYCLOAK_LOCAL_DB_PASSWORD`, the development API key, the Grafana admin password) | the developer's git-ignored `.env` | developer | whenever; never reused anywhere else | a laptop's synthetic data | [README.md](../README.md) local setup |
 
 L-19 history: two intermediate commits of PR #16 (`aa3947e`, `30873a7`, reverted before merge)
 logged the raw `X-Api-Key` of failed authentications. API keys used in any environment that ran
@@ -79,10 +84,15 @@ The files of `HOOKRELAY_SECRETS_DIR` are exactly the `secrets:` block of `deploy
 | `postgres-superuser-password` | PostgreSQL (`POSTGRES_PASSWORD_FILE`), once | not a property | 0444 |
 | `rabbitmq-application-password.conf` | RabbitMQ `conf.d`, once (derived: `default_pass = <spring.rabbitmq.password>`) | not a property | 0444 |
 | `pgbackrest-repo1-azure-key`, `pgbackrest-repo1-cipher-pass` | pgBackRest in the `postgres` container (`deploy/postgres/render-pgbackrest.sh` writes its configuration to a tmpfs); `scripts/backup/pg-dump.sh --upload` reads the SAS | not properties | 0444 |
+| `keycloak-db-password` | PostgreSQL's init script (`HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE`), once; `ensure-keycloak-database.sh` through `psql` in the `postgres` container | not a property | 0444 |
+| `keycloak.conf` | Keycloak (`--config-file`; derived: `db-password=<keycloak-db-password>`) | not a property | 0444 |
+| `keycloak-dashboard-client-secret` | `configure-realm.sh` on the host (piped to `kcadm.sh` on standard input); not mounted into a container until step F.3 | not yet a property | 0444 |
+| `hookrelay.console.keycloak-admin.client-secret` | backend (step A.7); `configure-realm.sh` on the host (piped to `kcadm.sh` on standard input) | `hookrelay.console.keycloak-admin.client-secret` | 0444 |
+| `keycloak-smtp-password` (optional) | `configure-realm.sh` when `KEYCLOAK_SMTP_ENABLED=true` | not a property | 0444 |
 
 Every file is owned by root (render as root); `deploy/bin/deploy.sh` refuses anything else. The
 files are 0444 inside the root-owned 0700 directory because Compose bind-mounts each into a
-container that runs as its own non-root user (backend 10001, PostgreSQL 70, RabbitMQ 999) and
+container that runs as its own non-root user (backend 10001, PostgreSQL 70, RabbitMQ 999, Keycloak 1000) and
 ignores `uid`, `gid` and `mode` of file secrets; one file, `spring.datasource.password`, has two
 readers. The 0700 directory keeps every other host user out; inside a container only the files
 mounted into it exist.
@@ -123,8 +133,8 @@ remain proven by the same class.
   `hookrelay.escrow.enc.yaml` live in a private operations repository, never in this one. Both are
   one flat YAML map whose keys are the store names of the inventory (the file names above, a
   retired key as `hookrelay.signing.decryption-keys.<version>`); SOPS encrypts every value and
-  leaves the names readable. `rabbitmq-application-password.conf` is not in the store:
-  `render-secrets.sh` derives it.
+  leaves the names readable. `rabbitmq-application-password.conf` and `keycloak.conf` are not in
+  the store: `render-secrets.sh` derives them (and refuses them in the store).
 - **Recipients.** The live store is encrypted to two age recipients: the host identity (generated
   on the beta host, `/etc/hookrelay/age.key`, root, 0400, never copied) and the maintainer identity
   (in the maintainer's password manager, used on the maintainer's machine to edit the store). The
@@ -179,11 +189,17 @@ remain proven by the same class.
   # (runbooks/secret-compromise.md): RabbitMQ reads default_pass only for a new volume.
   # After changing PostgreSQL or backup secrets (pgbackrest-repo1-azure-key, pgbackrest-repo1-cipher-pass):
   /opt/hookrelay/deploy/bin/deploy.sh --recreate-postgres
+  # After changing keycloak-db-password (step A.1; updates role keycloak's password, then recreates Keycloak):
+  /opt/hookrelay/deploy/bin/deploy.sh --recreate-keycloak
+  # After changing a Keycloak client secret or the SMTP password: configure-realm.sh with a temporary
+  # administrator (docs/runbooks/keycloak-operations.md), then redeploy the client that uses it.
   # Or run deploy.sh without flags first when deploy/.env.prod changed too, then recreate any service whose secret file changed.
   ```
 
   The script checks everything before it writes: required names present, keys standard base64 of
-  32 bytes, passwords of at least 32 letters or digits and the two database passwords different,
+  32 bytes, passwords of at least 32 letters or digits and the database passwords (application,
+  superuser, Keycloak) different from each other, Keycloak client secrets of at least 43 base64url
+  characters and different from each other, an SMTP password of at least 8 printable characters,
   retired versions of 1 to 32 of `[A-Za-z0-9_-]` starting with a letter or digit and not equal to
   the current key, a backup SAS scoped to one container with an expiry or policy, no unknown name,
   the source owned by root and closed to others (the SOPS file not writable by others, the age

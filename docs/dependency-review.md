@@ -438,6 +438,80 @@ Admitted by remediation step R7.3 as a CI test-harness image (section above). Th
 now runs it on a public host as the R9.2 game-day destination, so it is scanned like the other
 deployed images (findings above); `deploy/egress/verify-egress.sh` uses it for its probe container.
 
+## Dashboard identity provider — 2026-12-05 (step A.1 of AUTH_PLAN.md)
+
+Step A.1 ([AUTH_PLAN.md](AUTH_PLAN.md), ADR-028) adds one deployed component: Keycloak, built as
+the HookRelay image `hookrelay-keycloak` from `deploy/keycloak/Dockerfile`. No Gradle dependency,
+lockfile entry or verification-metadata entry changed; the test helper uses the existing
+Testcontainers `GenericContainer` and `ImageFromDockerfile`.
+
+### Keycloak 26.8.2 (`quay.io/keycloak/keycloak`, new)
+
+- Identity: the Keycloak project's official container image `quay.io/keycloak/keycloak`
+  (https://www.keycloak.org/server/containers), source https://github.com/keycloak/keycloak, a CNCF
+  incubating project. Pinned in both stages of the Dockerfile by the multi-platform index digest
+  `sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` of tag `26.8.2`
+  (resolved with `docker buildx imagetools inspect quay.io/keycloak/keycloak:26.8.2`); the row is
+  in [stack-versions.md](stack-versions.md), and `scripts/check-image-pins.py` and
+  `scripts/check-stack-versions.py` enforce it. Dependabot watches `/deploy/keycloak`.
+- Maintenance: monthly patch releases on the 26.x line; 26.8.2 (2026-11-05) is the latest release
+  on 2026-12-05 (GitHub releases API). Security policy and advisories:
+  https://github.com/keycloak/keycloak/security.
+- Advisories (GitHub repository advisories, read on 2026-12-05): none lists 26.8.x in its vulnerable
+  range. The most recent, GHSA-6qm4-x97f-55fh (critical, 2026-11-19, account takeover through a
+  reset-credentials flow bypass), affects 26.0.0 to before 26.4.15, 26.5.0 to before 26.6.6 and
+  26.7.0 to before 26.7.2; GHSA-xpwp-2pcm-8xq3 (high, 2026-09-16) affects 26.7.0 to before 26.7.4.
+  OSV and NVD were not queried separately. Keycloak's own advisories are the primary source for a
+  bump; Dependabot proposes new digests, and a Keycloak advisory is handled by
+  [keycloak-operations.md](runbooks/keycloak-operations.md#upgrade).
+- Image scan: the image is Trivy-gated (HIGH/CRITICAL) in `Verify` and in `Release` before the
+  push ([release-process.md](release-process.md#scan-scope)). Trivy cannot download its
+  vulnerability database behind the development proxy, so the first result is CI run 47678878411
+  (Trivy 0.76.2, pull request #48, 2026-12-06): 5 HIGH findings, 0 CRITICAL, all in the official
+  image, none in HookRelay's build options. No newer image exists: 26.8.2 is the latest release, and
+  the pinned digest is its latest rebuild (`26.8.2-3`, 2026-11-19, read from the Quay tag API).
+  - `sqlite-libs` 3.34.1-11.el9_8 (UBI 9 base): CVE-2026-119373 (FTS5 heap overflow),
+    CVE-2026-119379 (crafted session changesets), CVE-2026-119586 (the `sqlite3` shell's `.recover`).
+    Red Hat ships 3.34.1-12.el9_9; Keycloak rebuilds its images when a base fix is available
+    (keycloak/keycloak#55644). Not reachable: Keycloak never loads libsqlite (PostgreSQL over JDBC;
+    no SQLite jar in `/opt/keycloak/lib/lib/main`), and the image has no `sqlite3` program (checked
+    on the locally built image).
+  - Guava 33.6.0-jre (`/opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar`):
+    CVE-2026-102554, memory exhaustion when Java deserialization reads crafted Guava collections;
+    fixed in 33.7.2. Upstream issue keycloak/keycloak#54855 is labelled `status/not-vulnerable` with
+    a 26.8 backport planned; HookRelay adds no Keycloak extension.
+  - `java-21-openjdk-headless` 21.0.13.1.2-1.2.el9: CVE-2026-91403, the JDK still trusts eMudhra
+    intermediate CA certificates that should be distrusted; Red Hat: will_not_fix. It concerns only
+    TLS connections Keycloak opens: the beta deployment gives Keycloak no Internet egress while SMTP
+    is off (`KEYCLOAK_SMTP_ENABLED=false`), and the realm has no identity provider or remote JWKS
+    URL. Re-review this entry before SMTP is enabled.
+
+  `deploy/keycloak/trivyignore.yaml` lists each advisory with the exact package version (and the jar
+  path for Guava) and its reason. Compensating controls: read-only root file system, no capability,
+  no published port, a 1,024 MiB memory limit, Caddy forwarding only `/realms/hookrelay/*` and
+  `/resources/*`. **Status: approved by the maintainer on 2026-12-06.** Owner: the maintainer.
+  Every entry expires on 2027-01-04: re-scan monthly, take Keycloak's newer digest, and drop or
+  re-review the rest. `scripts/scan-containers.sh` accepts an ignore file for `hookrelay-keycloak`
+  and `hookrelay-postgres` only; the backend image is still always gated without one.
+- Licence: Apache-2.0 (the server and the image's Keycloak distribution). The image's base is Red
+  Hat Universal Base Image 9 (RHEL 9.9 user space, Red Hat's UBI end-user licence agreement, which
+  permits redistribution of UBI-based images) with Red Hat's OpenJDK 21.0.13.1 LTS. HookRelay
+  publishes the derived image to GHCR, so the UBI terms apply to that distribution: **flagged for
+  the maintainer's review** (AGENTS.md section 4.1), not decided here.
+- Footprint: about 756 MB; the JVM is Keycloak's own (Java 21), separate from HookRelay's Java 25
+  toolchain. The optimized build fixes the database vendor (PostgreSQL), health and metrics on the
+  management port 9000 and the root path; features beyond the defaults are not enabled, and the
+  Organizations feature is not used (authorization stays in HookRelay, ADR-030).
+- Use: the dashboard sign-in host behind Caddy (`/realms/hookrelay/*` and `/resources/*` only),
+  read-only root file system, no capability, no published port, no Internet egress except SMTP
+  through the opt-in overlay. Memory: 1,024 MiB limit (PROPOSED, Q-A05); 1,000 scripted logins on
+  the local stack under that limit measured about 480 MiB before and 600 MiB after, without
+  failures.
+- Alternatives: a managed identity service (a vendor dependency and data-residency questions),
+  authentication built into the backend (password storage and recovery flows in a codebase whose
+  security effort is on delivery), another self-hosted IdP (Keycloak is the most widely deployed
+  Apache-2.0 option with OIDC, PKCE, brute-force protection and an Admin API).
+
 ## Release tooling — 2026-12-03 (remediation step R8.2)
 
 The release workflow (`.github/workflows/release.yml`, [release-process.md](release-process.md))
@@ -690,3 +764,26 @@ legal review before any sale, customer contract or public image publication:
 - Future admissions (AGENTS.md section 4.1 item 5) must check each licence against proprietary,
   hosted commercial use; dual-licensed or copyleft libraries (for example the mail libraries of
   BILLING_PLAN B.4) need the maintainer's review before they are added.
+
+## Console authentication - 2026-12-05 (step A.2 of AUTH_PLAN.md)
+
+Evidence of this review was produced on 2026-12-05 on branch `feature/phase-a-console-identity` (ADR-029; the plan's
+admission notes are [AUTH_PLAN.md](AUTH_PLAN.md) Section 12). Gradle commands ran through the Wrapper
+with `--no-daemon` (the local helper adds only a JDK path and a truststore).
+
+### Admission review - spring-boot-starter-security-oauth2-resource-server 4.1.2
+
+AGENTS.md 4.1 checklist for `org.springframework.boot:spring-boot-starter-security-oauth2-resource-server`
+(Spring Security 7.1.2) and its transitive `com.nimbusds:nimbus-jose-jwt:10.9.1`.
+
+| Item | Record |
+|---|---|
+| Identity | `org.springframework.boot:spring-boot-starter-security-oauth2-resource-server:4.1.2` (the Boot 4 name of the resource-server starter), Spring Boot and Spring Security (Broadcom), Maven Central, https://spring.io/projects/spring-security. `com.nimbusds:nimbus-jose-jwt:10.9.1`, Connect2id, Maven Central, https://connect2id.com/products/nimbus-jose-jwt (source https://bitbucket.org/connect2id/nimbus-jose-jwt). Used by `ConsoleConfiguration` and `ConsoleJwtDecoderFactory` only (the console chain), plus `StrictHttpFirewall` for every request. |
+| Maintainer health | Spring Security is an active Spring project with a published security policy (https://spring.io/security-policy) and regular advisories; 7.1.2 is the version the Boot 4.1.2 BOM manages. Nimbus JOSE+JWT is actively maintained (10.9.1 published 2026-05-31 per its jar entries) and is the JOSE library Spring Security builds on. |
+| Compatibility | Managed by the Boot 4.1.2 BOM (no explicit version in `build.gradle.kts`); compiled and tested on the Java 25 toolchain by this step's `clean check`. Every Spring Security and Nimbus API the step uses was read in the resolved 7.1.2 and 10.9.1 sources (ADR-029 implementation notes). |
+| Vulnerabilities | OSV `querybatch` of 2026-12-05 for all 12 new coordinates (below) and for the two libraries shaded into the Nimbus jar (`com.google.code.gson:gson:2.13.1`, `com.github.stephenc.jcip:jcip-annotations:1.0-1`): no vulnerabilities. `dependencyCheckAnalyze` was not run locally (no NVD API key): not verified; the CI `osv-lockfile` job scans the new lockfile. |
+| Licence | Apache-2.0 for every new artifact as declared in its POM (Spring Boot, Spring Security, Nimbus; Gson and jcip-annotations shaded into Nimbus are Apache-2.0 as published). Flagged for maintainer confirmation per AGENTS.md 4.1 item 5; this review does not decide licence compatibility. |
+| Transitive footprint | Twelve new locked coordinates, all on `compileClasspath`, `productionRuntimeClasspath`, `runtimeClasspath` and the test classpaths: `spring-boot-security`, `spring-boot-security-oauth2-resource-server`, `spring-boot-starter-security`, `spring-boot-starter-security-oauth2-resource-server` (4.1.2); `spring-security-config`, `-core`, `-crypto`, `-oauth2-core`, `-oauth2-jose`, `-oauth2-resource-server`, `-web` (7.1.2); `nimbus-jose-jwt` (10.9.1). No existing locked version changed and none was removed. Nimbus shades Gson 2.13.1 under `com.nimbusds.jose.shaded.gson` and the jcip annotations, so no second JSON library joins the classpath. |
+| BOM status | `nimbus-jose-jwt` is not managed by the Boot 4.1.2 BOM: `dependencyInsight --dependency com.nimbusds:nimbus-jose-jwt --configuration productionRuntimeClasspath` selects 10.9.1 "By ancestor" through `spring-security-oauth2-jose:7.1.2` (its Gradle module metadata requires 10.9.1) and "By constraint: Dependency version enforced by Dependency Locking". No override is added. |
+| Alternatives rejected | Hand-written JWT validation over Nimbus alone (security-critical code HookRelay would own); opaque-token introspection against Keycloak (a network call per request); `NimbusJwtDecoder.withJwkSetUri` with a Spring `Cache` (no refetch rate limit or outage tolerance). |
+| Provenance | `backend/gradle/verification-metadata.xml` gains 12 components with 35 sha256 entries (jar, POM and, for the Spring artifacts, Gradle module), generated with `--write-verification-metadata sha256` and reviewed as a diff: only these components were added, no existing entry changed. All 35 matched the published `.sha256` files of https://repo.maven.apache.org/maven2/ on 2026-12-05 (`scripts/verify-dependency-provenance.py`, whose `fetch` was routed through `curl` because Python's TLS store does not trust the local development proxy; 1,314 of 1,314 artifacts of the whole metadata verified). |

@@ -16,7 +16,11 @@ public enum RetentionTable {
   ENDPOINT_DISPATCH_CONTROLS("endpoint_dispatch_controls"),
   ENDPOINTS("endpoints"),
   ENDPOINT_AUDIT_EVENTS("endpoint_audit_events"),
-  FANOUT_REJECTIONS("fanout_rejections");
+  FANOUT_REJECTIONS("fanout_rejections"),
+  ORGANIZATION_AUDIT_EVENTS("organization_audit_events"),
+  ORGANIZATION_INVITATIONS("organization_invitations"),
+  CONSOLE_REQUEST_LIMITS("console_request_limits"),
+  CONSOLE_ACTION_LIMITS("console_action_limits");
 
   private final String tableName;
 

@@ -34,6 +34,30 @@ public final class HookRelayMeters {
   public static final String AUTH_LAST_USED_WRITE_FAILURES =
       "hookrelay.auth.last_used_write_failures";
 
+  // ==================== CONSOLE (docs/AUTH_PLAN.md step A.2) ====================
+
+  /**
+   * Counter, {@code outcome} = authenticated, unauthenticated, email_unverified, forbidden and
+   * not_found (step A.3; A.8 adds rate_limited).
+   */
+  public static final String CONSOLE_REQUESTS = "hookrelay.console.requests";
+
+  /** Counter, no tags: JWKS retrievals from the identity provider that failed. */
+  public static final String CONSOLE_JWKS_FETCH_FAILURES = "hookrelay.console.jwks_fetch_failures";
+
+  /**
+   * Counter, {@code outcome} = success, not_found, failure: Keycloak Admin REST API requests of
+   * account deletion (step A.7).
+   */
+  public static final String CONSOLE_KEYCLOAK_ADMIN_REQUESTS =
+      "hookrelay.console.keycloak_admin_requests";
+
+  /**
+   * Counter, no tags: an account deletion still pending after seven days whose retry failed again,
+   * at most once per day per user (step A.7; alert in A.9).
+   */
+  public static final String CONSOLE_OFFBOARDING_STUCK = "hookrelay.console.offboarding_stuck";
+
   // ==================== OUTBOX ====================
 
   /** Gauge, {@code status} = PENDING, IN_FLIGHT; saturating counts (R5.1a). */
@@ -162,6 +186,10 @@ public final class HookRelayMeters {
           EVENTS_INGESTED,
           AUTH_REQUESTS,
           AUTH_LAST_USED_WRITE_FAILURES,
+          CONSOLE_REQUESTS,
+          CONSOLE_JWKS_FETCH_FAILURES,
+          CONSOLE_KEYCLOAK_ADMIN_REQUESTS,
+          CONSOLE_OFFBOARDING_STUCK,
           OUTBOX_BACKLOG,
           OUTBOX_OLDEST_UNPUBLISHED_AGE,
           OUTBOX_PUBLISHED,

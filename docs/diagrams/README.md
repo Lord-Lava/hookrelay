@@ -1,14 +1,22 @@
 # HookRelay architecture diagrams
 
 Mermaid diagrams of the whole application and of every flow implemented on this branch
-(remediation phases 0 to 8). GitHub renders them in place; any Mermaid 11 or later renderer works
-too. They complement, and never replace, the decisions in [`docs/architecture.md`](../architecture.md)
-(ADR-001 to ADR-027) and the receiver contract in [`docs/receiving-webhooks.md`](../receiving-webhooks.md).
+(remediation phases 0 to 8, and Phase A: dashboard identity with Keycloak and the console API,
+steps A.1 to A.9 of [`docs/AUTH_PLAN.md`](../AUTH_PLAN.md)). GitHub renders them in place; any
+Mermaid 11 or later renderer works too. They complement, and never replace, the decisions in
+[`docs/architecture.md`](../architecture.md) (ADR-001 to ADR-032) and the receiver contract in
+[`docs/receiving-webhooks.md`](../receiving-webhooks.md).
 
 **Source state.** The diagrams reflect the code, migrations V1 to V25, configuration, Compose files
 and scripts of commit `2bb58f0` (`main` after the merge of remediation phase 8), read on
 2026-12-05 on the branch `docs/approve-trivy-exceptions` at `73cf2da`, whose three later commits
-change documentation, licence metadata and scan-exception records only. Where code and older prose
+change documentation, licence metadata and scan-exception records only. In Phase A (branch
+`feature/phase-a-console-identity`), step A.3 of [`docs/AUTH_PLAN.md`](../AUTH_PLAN.md) added
+[7](07-identity-and-console.md) and [5.5](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log)
+(migrations V26 to V28) and updated 1.3, 5.4 and 6.7; steps A.4 to A.8 added 7.7 to 7.20 and
+extended 5.5. Step A.9 added 7.21 to 7.23 (sign-in, tokens and signing keys, as its end-to-end
+tests prove them against a real Keycloak), drew Keycloak and the console in 1.1, 1.2, 6.1 and 6.6,
+and redrew the package view 1.4 with the identity phase's packages. Where code and older prose
 disagree, the diagrams follow the code. Update a diagram in the same change as the code it shows.
 
 ## Files and diagrams
@@ -16,9 +24,9 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
 | File | Diagram | Type |
 |---|---|---|
 | [01-system-overview.md](01-system-overview.md) | [1.1 System context](01-system-overview.md#11-system-context): actors, external systems, planned work | flowchart (C4 level 1) |
-| | [1.2 Containers](01-system-overview.md#12-containers): Caddy, backend roles, PostgreSQL, RabbitMQ, observability profile | flowchart (C4 level 2) |
+| | [1.2 Containers](01-system-overview.md#12-containers): Caddy, backend roles and the console, PostgreSQL, RabbitMQ, Keycloak, observability profile | flowchart (C4 level 2) |
 | | [1.3 Backend components](01-system-overview.md#13-backend-components): packages and their main classes | flowchart (C4 level 3) |
-| | [1.4 Package dependency direction](01-system-overview.md#14-package-dependency-direction): compile-time imports | flowchart |
+| | [1.4 Package dependency direction](01-system-overview.md#14-package-dependency-direction): compile-time imports, the console package map | flowchart |
 | [02-ingestion-and-outbox.md](02-ingestion-and-outbox.md) | [2.1 Edge and admission filters](02-ingestion-and-outbox.md#21-edge-and-admission-filters) | sequence |
 | | [2.2 Validation, idempotency and the event plus outbox transaction](02-ingestion-and-outbox.md#22-validation-idempotency-and-the-event-plus-outbox-transaction) | sequence |
 | | [2.3 Two concurrent requests with the same Idempotency-Key](02-ingestion-and-outbox.md#23-two-concurrent-requests-with-the-same-idempotency-key) | sequence |
@@ -43,13 +51,37 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
 | | [5.2 Endpoints, events, outbox and fan-out](05-data-model.md#52-endpoints-events-outbox-and-fan-out) | entity relationship |
 | | [5.3 Deliveries, cycles, attempts and replay audit](05-data-model.md#53-deliveries-cycles-attempts-and-replay-audit) | entity relationship |
 | | [5.4 Important constraints and indexes](05-data-model.md#54-important-constraints-and-indexes) | table |
-| [06-operations.md](06-operations.md) | [6.1 Deployment of the beta host](06-operations.md#61-deployment-of-the-beta-host): networks, subnets, ports, egress policy | flowchart |
+| | [5.5 Users, organizations, memberships and the organization audit log](05-data-model.md#55-users-organizations-memberships-and-the-organization-audit-log) | entity relationship |
+| [06-operations.md](06-operations.md) | [6.1 Deployment of the beta host](06-operations.md#61-deployment-of-the-beta-host): networks, subnets, ports, egress policy, Keycloak | flowchart |
 | | [6.2 Release pipeline](06-operations.md#62-release-pipeline) | flowchart |
 | | [6.3 Deploying and rolling back with deploy.sh](06-operations.md#63-deploying-and-rolling-back-with-deploysh) | flowchart |
 | | [6.4 Secrets flow](06-operations.md#64-secrets-flow), including the decided tmpfs unlock of ADR-025 | flowchart |
 | | [6.5 Backups and the restore drill](06-operations.md#65-backups-and-the-restore-drill) | flowchart |
 | | [6.6 Health, metrics and alert routing](06-operations.md#66-health-metrics-and-alert-routing) | flowchart |
 | | [6.7 Retention job](06-operations.md#67-retention-job) | flowchart |
+| [07-identity-and-console.md](07-identity-and-console.md) | [7.1 One console request: authentication, then authorization](07-identity-and-console.md#71-one-console-request-authentication-then-authorization) | sequence |
+| | [7.2 Creating and renaming an organization](07-identity-and-console.md#72-creating-and-renaming-an-organization) | sequence |
+| | [7.3 Changing a role, removing a member, leaving](07-identity-and-console.md#73-changing-a-role-removing-a-member-leaving) | sequence |
+| | [7.4 The last-owner invariant at commit](07-identity-and-console.md#74-the-last-owner-invariant-at-commit), with two concurrent demotions | sequence |
+| | [7.5 Membership lifecycle](07-identity-and-console.md#75-membership-lifecycle) | state |
+| | [7.6 The organization audit log](07-identity-and-console.md#76-the-organization-audit-log) | flowchart |
+| | [7.7 Inviting a person](07-identity-and-console.md#77-inviting-a-person) | sequence |
+| | [7.8 Accepting an invitation](07-identity-and-console.md#78-accepting-an-invitation) | sequence |
+| | [7.9 Address serialization with an account deletion](07-identity-and-console.md#79-address-serialization-with-an-account-deletion) | sequence |
+| | [7.10 Invitation lifecycle](07-identity-and-console.md#710-invitation-lifecycle) | state |
+| | [7.11 Creating and renaming a project](07-identity-and-console.md#711-creating-and-renaming-a-project), with the per-organization limit | sequence |
+| | [7.12 Creating and revoking an API key](07-identity-and-console.md#712-creating-and-revoking-an-api-key): the raw key is shown once | sequence |
+| | [7.13 API key lifecycle and the actor of a request](07-identity-and-console.md#713-api-key-lifecycle-and-the-actor-of-a-request) | state |
+| | [7.14 An endpoint change through a console mirror](07-identity-and-console.md#714-an-endpoint-change-through-a-console-mirror) | sequence |
+| | [7.15 A replay through the console](07-identity-and-console.md#715-a-replay-through-the-console) | sequence |
+| | [7.16 Deleting an account](07-identity-and-console.md#716-deleting-an-account) | sequence |
+| | [7.17 Deactivating an organization](07-identity-and-console.md#717-deactivating-an-organization) | sequence |
+| | [7.18 User lifecycle](07-identity-and-console.md#718-user-lifecycle) | state |
+| | [7.19 Console rate limits: the request window and the action quotas](07-identity-and-console.md#719-console-rate-limits-the-request-window-and-the-action-quotas) (step A.8) | sequence |
+| | [7.20 A fixed window](07-identity-and-console.md#720-a-fixed-window) | state |
+| | [7.21 Signing in: Authorization Code with PKCE, then the first console request](07-identity-and-console.md#721-signing-in-authorization-code-with-pkce-then-the-first-console-request) (step A.9) | sequence |
+| | [7.22 Refreshing and signing out](07-identity-and-console.md#722-refreshing-and-signing-out) | sequence |
+| | [7.23 Which key validates a console token](07-identity-and-console.md#723-which-key-validates-a-console-token): cache, rotation, outage tolerance | flowchart |
 
 ## How to read them
 

@@ -74,9 +74,17 @@ its own run.
 | Beta deployment (hardened Compose, Caddy TLS, egress policy) | Implemented on `remediation/phase8` (R8.3); verified locally, not yet on a beta host | `scripts/verify-compose-prod.py` (static and `--live`), `deploy/egress/verify-egress.sh`; [`deploy/README.md`](deploy/README.md), ADR-024 |
 | Secret store, file injection and rotation runbooks; KMS | Implemented on `remediation/phase8` (R8.4); rotation drilled locally, not yet on a beta host; KMS deferred (accepted beta risk) | `SigningPropertiesBindingTest`, `scripts/test_render_secrets.py`, `deploy/bin/render-secrets.sh`; [`docs/secrets.md`](docs/secrets.md), [rotation runbook](docs/runbooks/signing-master-key-rotation.md), ADR-025 |
 | Backups and restore drill | pgBackRest + nightly encrypted dump + drill scripts and CI drill implemented (step R8.5); host drill and first nightly run pending | [docs/operations/backup-restore.md](docs/operations/backup-restore.md) |
+| Dashboard identity provider (Keycloak 26.8.2: sign-in host, realm as code, own database, admin console by SSH tunnel only) | Implemented in Phase A (step A.1 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally, not yet on a beta host; the backend's console API uses it (steps A.2 to A.8), no dashboard yet (step F.2); SMTP deferred | `KeycloakRealmImportE2ETest` (`e2eTest`), `scripts/check-keycloak-realm.py`, `scripts/verify-compose-prod.py` (static and `--live`); [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), ADR-028 |
+| Console organizations, memberships, roles and organization audit log | Implemented in Phase A (step A.3 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet ([`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md)); projects and keys added in A.5 | `ConsolePermissionMatrixHttpIntegrationTest`, `MembershipRepositoryIntegrationTest`, `RoleTest`, `RoleChangePolicyTest`; [`docs/identity-operations.md`](docs/identity-operations.md), ADR-030, ADR-031 |
+| Console invitations (email-bound, single-use, expiring links; no email is sent) | Implemented in Phase A (step A.4 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; acceptance and creation rate-limited (A.8) | `InvitationConsoleHttpIntegrationTest`, `InvitationServiceTest`, `InvitationTokensTest`; [`docs/identity-operations.md`](docs/identity-operations.md#revoking-every-open-invitation-of-an-organization-incident), ADR-030 amendment |
+| Console projects and API keys (a raw key shown once, only its SHA-256 stored; explicit API-key or user actor in the tenant context) | Implemented in Phase A (step A.5 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; key creation rate-limited (A.8) | `ProjectConsoleHttpIntegrationTest`, `ApiKeyConsoleHttpIntegrationTest`, `ApiKeyGeneratorTest`, `ActorTest`, `SchemaUpgradeIntegrationTest` (V30 to V34); [Creating API keys](#creating-api-keys), [key compromise runbook](docs/runbooks/api-key-compromise.md), ADR-031 amendment |
+| Console mirrors of the machine project routes (endpoints, subscriptions, events, deliveries, attempts, cycles, replay; the machine API's bodies, a role check and one organization audit row per change) | Implemented in Phase A (step A.6 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; no dashboard uses it yet; console secret rotations rate-limited (A.8) | `ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`, `ConsoleEventHttpIntegrationTest`, `ConsoleAuditMutationListenersTest`, `ConsolePermissionMatrixHttpIntegrationTest`; [`docs/openapi.yaml`](docs/openapi.yaml) (operations `console...`), ADR-030 |
+| Console offboarding (account deletion with the Keycloak user, organization deactivation revoking every API key; operator reactivation) | Implemented in Phase A (step A.7 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally with a stub of Keycloak's Admin REST API and, since step A.9, against a real Keycloak (`ConsoleKeycloakE2ETest`); no dashboard uses it yet; rate-limited (A.8) | `AccountDeletionHttpIntegrationTest`, `OrganizationDeactivationHttpIntegrationTest`, `KeycloakAdminClientTest`, `UserOffboardingServiceTest`, `ConsoleKeycloakE2ETest`; [`docs/identity-operations.md`](docs/identity-operations.md#deleting-the-account-of-a-data-subject-who-cannot-sign-in), ADR-032 |
+| Console rate limits (a per-user request window and per-action quotas counted in PostgreSQL; 429 `console-rate-limited` with `Retry-After`) | Implemented in Phase A (step A.8 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); verified locally; values approved 2026-12-05 and configuration-only | `ConsoleRateLimitHttpIntegrationTest`, `ConsoleActionQuotaHttpIntegrationTest`, `ConsoleRateLimitPropertiesTest`, `ConsoleActionLimiterTest`; [configuration](docs/configuration.md), [auth failure runbook](docs/runbooks/auth-failure-spike.md), ADR-030 amendment |
+| Dashboard identity end to end (real Keycloak tokens from the Authorization Code flow with PKCE through the console API, offboarding through the real Admin REST API, three identity alerts; the Phase A gate) | Implemented in Phase A (step A.9 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)); end-to-end tests passed in CI run [47678878411](https://github.com/Lord-Lava/hookrelay/actions/runs/47678878411); independent review APPROVE (2026-12-06); gate CONDITIONAL PASS, with the dashboard's steps F.2 and F.3 still to pass before R9.2. Phase 9 must also run S-A1 to S-A5 and G-A1 to G-A4, see `docs/verification/phase-a-identity.md` (hand-off added 2026-12-06) | `ConsoleKeycloakE2ETest` (`e2eTest`), the console alerts' `promtool` scenarios, `ConsolePermissionMatrixHttpIntegrationTest`; [evidence and gate record](docs/verification/phase-a-identity.md) |
 | Complete runbooks and alert routing | Stubs and index exist (R6.3) | pending step R8.6; [`docs/runbooks/README.md`](docs/runbooks/README.md) |
 | Dependency governance (httpclient5 admission record, CODEOWNERS, update automation) | Not implemented | pending step R8.7 |
-| Batch replay, API-key management API, dashboard, user accounts, billing | Not implemented | not in the remediation plan |
+| Batch replay, dashboard (frontend), billing | Not implemented | not in the remediation plan; the dashboard and billing are planned in [`docs/FRONTEND_PLAN.md`](docs/FRONTEND_PLAN.md) and [`docs/BILLING_PLAN.md`](docs/BILLING_PLAN.md) |
 
 ## Quickstart
 
@@ -158,16 +166,38 @@ Services of the local stack:
 | PostgreSQL | `localhost:5432` |
 | RabbitMQ AMQP / management UI | `localhost:5672` / `http://localhost:15672` |
 | Prometheus, Grafana, Alertmanager (observability profile) | `http://localhost:9091`, `http://localhost:3000` (login `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`), `http://localhost:9093` |
+| Keycloak (dashboard sign-in, realm `hookrelay`) | `http://localhost:8180`, issuer `http://localhost:8180/realms/hookrelay`; the management port 9000 stays unpublished |
 
 The `local` Spring profile, which Compose uses, seeds a development organization and project and
 registers the API key from `HOOKRELAY_DEV_API_KEY`; the key is never logged.
+
+**Local Keycloak.** `docker compose up` also builds and starts Keycloak (step A.1 of
+[`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md), ADR-028) from `deploy/keycloak/Dockerfile` with the
+local realm file `config/keycloak/hookrelay-realm.local.json` (redirects to the local dashboard at
+`http://localhost:3001`, email verification off, local only). Nothing depends on it, and the
+first build pulls the pinned Keycloak image. Its database and role are created by
+`config/postgres/initdb-local/20-keycloak.sh` with the password `KEYCLOAK_LOCAL_DB_PASSWORD` of
+`.env`, but only when PostgreSQL initialises an empty volume. For a volume created before step
+A.1, either run the same script in the running container:
+
+```bash
+docker compose up -d --wait postgres
+config/postgres/bin/ensure-keycloak-local.sh
+docker compose up -d keycloak
+```
+
+or delete every local volume, including all local events and endpoints, with
+`docker compose down -v`. There is no administrator; create a temporary one when you need the
+admin console (`docker compose stop keycloak`, then
+`docker compose run --rm --no-deps keycloak bootstrap-admin user --optimized --username tmp-admin`,
+then `docker compose start keycloak`; the console is `http://localhost:8180/admin/`).
 
 **Profiles.** `local` is for laptops and the disposable Compose smoke stacks only; the Gradle
 tests use `test`; the private beta and every later environment run `prod`
 (`SPRING_PROFILES_ACTIVE=prod`, never together with `local`). Before any bean is created, `prod`
 refuses unsafe or incomplete configuration, such as a missing `SIGNING_ENCRYPTION_KEY`, a local or
 default password, the development API key, plain-text logs or test-only flags, and names every
-offending property without its value (rules CFG-01 to CFG-13). Every key, its default and its
+offending property without its value (rules CFG-01 to CFG-14). Every key, its default and its
 value per environment are in [`docs/configuration.md`](docs/configuration.md).
 
 ## API overview
@@ -175,8 +205,73 @@ value per environment are in [`docs/configuration.md`](docs/configuration.md).
 [`docs/openapi.yaml`](docs/openapi.yaml) (version 0.2.0) is the contract. Every documented
 status, header and problem example is proven by a named HTTP test (`OpenApiContractTest` maps
 each one; [`docs/testing.md`](docs/testing.md), "API contract"). Before general availability the
-version's minor number goes up with every path or schema change. Every route needs `X-Api-Key`;
-the project comes from the key, never from the request (ADR-005).
+version's minor number goes up with every path or schema change. Every route below needs
+`X-Api-Key`; the project comes from the key, never from the request (ADR-005).
+
+**Console API (internal).** `/v1/console/**` (step A.2 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md),
+ADR-029; tag `console` in the contract) serves the dashboard's backend-for-frontend only. It
+accepts a Keycloak access token of the dashboard client
+(`Authorization: Bearer`, audience `hookrelay-api`) and never an API key, and an API key never
+opens it. It is off unless `HOOKRELAY_CONSOLE_ENABLED=true`, and Caddy answers 404 for
+`/v1/console/*` on the public API host, so it is not part of the public machine API. Request paths
+must be canonical on every route: a path parameter (`;`), an encoded `%`, `.` or `;`, an encoded
+slash or backslash and a dot segment are refused with `400 Request path is not acceptable`, as
+is a method other than `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST` and `PUT` (decision D-A16).
+
+Since step A.3 (ADR-030, ADR-031) the console holds organizations, memberships and roles:
+`GET /v1/console/me` lists the caller's organizations, `/v1/console/organizations` lists, creates,
+reads and renames them, `.../{organizationId}/members` lists members, changes roles and removes
+members (or lets the caller leave), and `.../{organizationId}/audit-events` reads the organization's
+append-only audit log. Each route declares the permission it needs (owner, admin, developer and
+viewer map to the fixed permission sets of `docs/AUTH_PLAN.md` Section 6), a route without one
+stops start-up, and another organization's ID always answers 404. An organization keeps at least
+one owner, enforced in the service and by a deferred database trigger. Organizations created
+before A.3 have no members; [`docs/identity-operations.md`](docs/identity-operations.md) assigns an
+owner.
+
+Since step A.4 (ADR-030 amendment) owners and admins invite people:
+`.../{organizationId}/invitations` creates, lists and revokes invitations (an admin invites, replaces
+and revokes developer and viewer invitations only), and `POST /v1/console/invitations/accept` lets
+the signed-in user whose verified email is the invited address accept once within 7 days. The
+creating response alone carries the single-use link
+(`<HOOKRELAY_DASHBOARD_BASE_URL>/invitations/accept#token=hri_...`, the token in the URL fragment);
+HookRelay stores only its SHA-256 and sends no email. Every invalid token (unknown, expired,
+revoked, used, or of a deactivated organization) answers the same 404.
+
+Since step A.5 (ADR-031 amendment) the console manages projects and their API keys:
+`.../{organizationId}/projects` lists and creates projects (owners and admins create them, at most
+20 per organization by default), `/v1/console/projects/{projectId}` reads and renames one, and
+`/v1/console/projects/{projectId}/api-keys` lists, creates and (with `.../{apiKeyId}`) revokes the
+project's keys (owners, admins and developers; viewers read only). A project ID or key ID of
+another organization answers 404. See [Creating API keys](#creating-api-keys).
+
+Since step A.6 the console mirrors every machine route of a project's resources under
+`/v1/console/projects/{projectId}`: endpoints (`/endpoints`, list, create, read, update, delete,
+`enable`, `disable`, `rotate-secret`), subscriptions (`.../{endpointId}/subscriptions`), one event
+(`/events/{eventId}`, read only; the console has no ingestion route), the deliveries of an event
+(`/events/{eventId}/deliveries`), deliveries with their attempts and cycles (`/deliveries`), and
+replay (`/deliveries/{deliveryId}/replay`). A mirror takes the machine route's parameters and
+body and returns its body and status for the same project, signing secrets of creation and
+rotation included; every member reads, owners, admins and developers change and replay. Each
+change is checked again under the organization's row lock and writes one row of the organization's
+audit log (none for an idempotent no-op such as enabling an enabled endpoint or repeating a
+replay); a machine change writes none. A console replay records the user as its actor and is
+charged by the project's replay quota, shared with the machine client; console requests are not
+charged by the project's request quota. Console paths must be canonical, so a path value that
+needs percent-encoding answers `400 Request path is not acceptable` where the machine route
+validates it.
+
+Since step A.7 (ADR-032) users and owners offboard themselves: `DELETE /v1/console/me` with the
+header `X-Confirm-Delete: delete-my-account` deletes the caller's account (`204`; `202` with
+`{"status": "DELETION_PENDING"}` while Keycloak cannot be reached, completed by a retry job within
+minutes; `409 last-owner` listing the active organizations the caller is the only owner of). The
+caller's memberships are removed and its console access ends with the next request; the user row
+stays, anonymised, for the audit log. `POST /v1/console/organizations/{organizationId}/deactivate`
+with `{"confirmName": "<current name>"}` (owners only) deactivates an organization: every API key
+of its projects is revoked at once (the machine API answers `401` from the next request), open
+invitations are revoked, and every console route of the organization answers 404; deliveries of
+events accepted before keep running to their terminal states. Reactivation is an operator
+procedure ([`docs/identity-operations.md`](docs/identity-operations.md)).
 
 | Route | Purpose |
 |---|---|
@@ -270,6 +365,27 @@ not dead-lettered, a disabled endpoint or an event older than 30 days returns `4
 deleted endpoint's delivery `404`. A project may send 10 replay requests per 60 s (`429` beyond).
 Every replay writes an audit row.
 
+### Creating API keys
+
+Use the console first (step A.5 of [`docs/AUTH_PLAN.md`](docs/AUTH_PLAN.md)). An owner, admin or
+developer of the project's organization calls `POST /v1/console/projects/{projectId}/api-keys` with
+`{"name": "..."}` through the dashboard. The `201` response, sent with `Cache-Control: no-store`, is
+the only place the whole key appears: `hr_live_<12 letters or digits>_<43 base64url characters>`.
+HookRelay stores only its SHA-256, so a lost key cannot be shown again; revoke it and create a new
+one. The key list shows the name, the prefix, who created and revoked the key, and when it was last
+used, and never the key or its hash. A project holds at most 20 unrevoked keys by default
+(`hookrelay.console.api-keys.max-active-per-project`; one more is `409 api-key-limit-reached`).
+`DELETE /v1/console/projects/{projectId}/api-keys/{apiKeyId}` revokes a key; the next machine-API
+request with it answers `401`, and revoking it again answers `204` without a second audit row.
+Creations and revocations go into the organization's audit log with the key prefix, never the key.
+
+SQL is for break-glass only, when no member can use the console: the
+[API key compromise runbook](docs/runbooks/api-key-compromise.md) generates a key on the
+maintainer's workstation and inserts only its hash. A key created or revoked with SQL has no
+`created_by_user_id` or `revoked_by_user_id` and no audit row. A replay started through the
+machine API records the API key as its actor; one started through the console (step A.6)
+records the user.
+
 ## Receiving webhooks
 
 [`docs/receiving-webhooks.md`](docs/receiving-webhooks.md) is the receiver contract, with
@@ -348,6 +464,16 @@ Operator documentation:
 | Beta host deployment | [`deploy/README.md`](deploy/README.md) (R8.3); the Azure host: [`deploy/azure/README.md`](deploy/azure/README.md) (R8.3a) | available; the Azure setup (one Ubuntu 24.04 VM per environment, manual `az` steps and one cloud-init file, no infrastructure-as-code tool) is checked statically, no VM created yet |
 | Backups and restore | R8.5 | implemented on a branch (pgBackRest to Azure Blob, encrypted dumps, drill); the host drill is step R9.2 |
 | Capacity | [`docs/capacity/README.md`](docs/capacity/README.md) | available |
+| Dashboard identity (Keycloak) | [`deploy/README.md`](deploy/README.md#keycloak-dashboard-identity-step-a1), [`keycloak-operations.md`](docs/runbooks/keycloak-operations.md), [`keycloak-outage.md`](docs/runbooks/keycloak-outage.md), ADR-028 | step A.1; verified locally, not yet on a beta host |
+
+**Deployment.** The private beta runs on one hardened host with Docker Compose
+([`deploy/README.md`](deploy/README.md), ADR-024): Caddy terminates TLS for the API host and, since
+step A.1, for the sign-in host of Keycloak (`api.` and `auth.` of one domain; `app.` is reserved for
+the dashboard of step F.3). Keycloak runs in the same Compose project with its own database and
+role in the existing PostgreSQL cluster, has no published port and no Internet egress (SMTP is
+deferred), and the machine API runs whether it is up or not. The provisioning order, the secrets
+and the verification commands are in the deployment README; the operator procedures are the two
+Keycloak runbooks.
 
 ### Operator switches
 
@@ -669,25 +795,32 @@ hookrelay/
 │   ├── generate-wrapper.sh / .ps1
 │   └── src/
 │       ├── main/java/com/hookrelay/
-│       │   ├── auth/                 # API-key authentication, admission path, tenant context, rate limit
+│       │   ├── auth/                 # API-key authentication, admission path, tenant context and actor, rate limit
+│       │   │   ├── apikey/           # console API-key management: generator, store, service, controller
+│       │   │   ├── console/          # console bearer-token validation, user interceptor, GET and DELETE /v1/console/me
+│       │   │   ├── keycloak/         # Keycloak Admin REST API client (account deletion, live claim lookup)
+│       │   │   └── user/             # users provisioned from Keycloak tokens, account deletion and its retry job
+│       │   ├── console/              # console properties, roles, permissions, context and ports shared by the console features
 │       │   ├── common/               # problem responses, request IDs, body limits, metrics and logging support
 │       │   ├── config/               # framework wiring: RabbitMQ, outbox, fan-out, retention, filters, connection budget
 │       │   ├── delivery/
-│       │   │   ├── api/              # read API and replay controllers and DTOs
+│       │   │   ├── api/              # read API and replay controllers, their console mirrors, and DTOs
 │       │   │   ├── application/      # dispatcher, worker, retry policy, replay, fan-out service
 │       │   │   ├── domain/           # delivery states, attempts, cycles, error codes
 │       │   │   ├── messaging/        # RabbitMQ fan-out consumer and envelope parser
 │       │   │   ├── repository/       # DeliveryStore, FanoutStore, read queries
 │       │   │   ├── signing/          # HMAC-SHA256 webhook signer
 │       │   │   └── transport/        # SSRF-safe HTTPS transport
-│       │   ├── endpoint/             # endpoints, subscriptions, signing-secret lifecycle
-│       │   ├── event/                # event API and ingestion
+│       │   ├── endpoint/             # endpoints, subscriptions, signing-secret lifecycle, console mirrors
+│       │   ├── event/                # event API and ingestion, console mirror of the event read
 │       │   ├── outbox/               # outbox store and batch publisher
 │       │   ├── retention/            # retention job
 │       │   ├── security/             # signing-secret encryption
 │       │   │   └── ssrf/             # URL and address policy, DNS resolution
-│       │   └── billing/, dlq/, organization/, project/   # placeholders (package-info only)
-│       ├── main/resources/           # application.yml, application-local.yml, application-prod.yml, db/migration (V1 to V25)
+│       │   ├── organization/         # organizations, memberships, roles, invitations, organization audit log
+│       │   ├── project/              # console projects: service, store, controller
+│       │   └── billing/, dlq/        # placeholders (package-info only)
+│       ├── main/resources/           # application.yml, application-local.yml, application-prod.yml, db/migration (V1 to V34)
 │       └── test/                     # unit, store, Spring, HTTP, e2e and bench tests; testsupport harness
 ├── config/rabbitmq/                  # broker definitions (queue policies) and management config
 ├── deploy/

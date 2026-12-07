@@ -1,7 +1,9 @@
 package com.hookrelay.endpoint.application;
 
+import com.hookrelay.common.EventTypes;
 import com.hookrelay.common.InvalidRequestException;
 import com.hookrelay.endpoint.api.SubscriptionResponse;
+import com.hookrelay.endpoint.application.EndpointMutationListener.EndpointMutation;
 import com.hookrelay.endpoint.domain.EndpointSubscription;
 import com.hookrelay.endpoint.domain.WebhookEndpoint;
 import com.hookrelay.endpoint.repository.EndpointSubscriptionRepository;
@@ -14,20 +16,24 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class EndpointSubscriptionService {
 
-  private static final String EVENT_TYPE_PATTERN = "[a-z0-9]+([._-][a-z0-9]+)*";
-  private static final int MAX_EVENT_TYPE_LENGTH = 128;
-
   private final WebhookEndpointRepository endpointRepository;
   private final EndpointSubscriptionRepository subscriptionRepository;
   private final int maxSubscriptionsPerEndpoint;
+  private final EndpointMutationListener mutationListener;
 
+  /**
+   * @param mutationListener {@code organization}'s console audit when the console is enabled,
+   *     otherwise {@link NoOpEndpointMutationListener} (step A.6 of {@code docs/AUTH_PLAN.md})
+   */
   public EndpointSubscriptionService(
       WebhookEndpointRepository endpointRepository,
       EndpointSubscriptionRepository subscriptionRepository,
-      EndpointProperties properties) {
+      EndpointProperties properties,
+      EndpointMutationListener mutationListener) {
     this.endpointRepository = endpointRepository;
     this.subscriptionRepository = subscriptionRepository;
     this.maxSubscriptionsPerEndpoint = properties.maxSubscriptionsPerEndpoint();
+    this.mutationListener = mutationListener;
   }
 
   /**
@@ -40,12 +46,17 @@ public class EndpointSubscriptionService {
    * after the endpoint row is locked {@code FOR UPDATE}, which every subscription create and delete
    * of the endpoint takes first, so concurrent creates cannot both pass it.
    *
+   * <p>The mutation listener's {@link EndpointMutationListener#beforeMutation} is the transaction's
+   * first statement; {@link EndpointMutationListener#onSubscriptionAdded} follows a new
+   * subscription only, never the idempotent return of an existing one.
+   *
    * @return the subscription and a flag indicating whether it was newly created
    * @throws SubscriptionCapacityException when the endpoint is at its subscription limit
    */
   @Transactional
   public SubscriptionResult createOrUpdateSubscription(
       UUID projectId, UUID endpointId, String eventType) {
+    mutationListener.beforeMutation(projectId, EndpointMutation.SUBSCRIBE);
     validateEventType(eventType);
 
     // Verify the endpoint exists and belongs to the authenticated project (tenant scope).
@@ -72,11 +83,20 @@ public class EndpointSubscriptionService {
     EndpointSubscription subscription =
         new EndpointSubscription(null, endpointId, eventType, null, null);
     EndpointSubscription saved = subscriptionRepository.save(subscription, projectId);
+    mutationListener.onSubscriptionAdded(projectId, endpointId, eventType);
     return new SubscriptionResult(toResponse(saved), true);
   }
 
+  /**
+   * Removes the endpoint's subscription to {@code eventType}. The mutation listener's {@link
+   * EndpointMutationListener#beforeMutation} is the transaction's first statement, {@link
+   * EndpointMutationListener#onSubscriptionRemoved} follows the removal.
+   *
+   * @throws SubscriptionNotFoundException when no active subscription exists
+   */
   @Transactional
   public void deleteSubscription(UUID projectId, UUID endpointId, String eventType) {
+    mutationListener.beforeMutation(projectId, EndpointMutation.UNSUBSCRIBE);
     validateEventType(eventType);
 
     // Verify the endpoint exists and belongs to the authenticated project.
@@ -93,6 +113,7 @@ public class EndpointSubscriptionService {
       throw new SubscriptionNotFoundException(
           "Subscription not found for event type: " + eventType);
     }
+    mutationListener.onSubscriptionRemoved(projectId, endpointId, eventType);
   }
 
   public List<EndpointSubscription> listSubscriptions(
@@ -116,11 +137,11 @@ public class EndpointSubscriptionService {
     if (eventType == null || eventType.isBlank()) {
       throw new InvalidRequestException("eventType must not be blank");
     }
-    if (eventType.length() > MAX_EVENT_TYPE_LENGTH) {
+    if (eventType.length() > EventTypes.MAX_LENGTH) {
       throw new InvalidRequestException(
-          "eventType must not exceed " + MAX_EVENT_TYPE_LENGTH + " characters");
+          "eventType must not exceed " + EventTypes.MAX_LENGTH + " characters");
     }
-    if (!eventType.matches(EVENT_TYPE_PATTERN)) {
+    if (!eventType.matches(EventTypes.PATTERN)) {
       throw new InvalidRequestException(
           "eventType must be lowercase and contain only letters, numbers, dots, underscores or hyphens");
     }

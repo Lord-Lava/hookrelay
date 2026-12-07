@@ -15,7 +15,23 @@ public enum RetentionRule {
   /** R6: {@code delivery_replay_audit_events} older than {@code audit-age}. */
   REPLAY_AUDIT("replay_audit"),
   /** R7: {@code fanout_rejections} older than {@code fanout-rejection-age} (remediation R5.5). */
-  FANOUT_REJECTIONS("fanout_rejections");
+  FANOUT_REJECTIONS("fanout_rejections"),
+  /**
+   * R8: {@code organization_audit_events} older than {@code organization-audit-age} (step A.3 of
+   * {@code docs/AUTH_PLAN.md}, ADR-031).
+   */
+  ORGANIZATION_AUDIT("organization_audit"),
+  /**
+   * R9: {@code organization_invitations} accepted, revoked or expired more than {@link
+   * RetentionStore#CLOSED_INVITATION_AGE} ago (step A.4 of {@code docs/AUTH_PLAN.md}).
+   */
+  CLOSED_INVITATIONS("closed_invitations"),
+  /**
+   * R10: {@code console_request_limits} and {@code console_action_limits} rows whose window ended
+   * more than {@link RetentionStore#EXPIRED_CONSOLE_LIMIT_AGE} ago (step A.8 of {@code
+   * docs/AUTH_PLAN.md}).
+   */
+  EXPIRED_CONSOLE_LIMITS("expired_console_limits");
 
   private final String code;
 

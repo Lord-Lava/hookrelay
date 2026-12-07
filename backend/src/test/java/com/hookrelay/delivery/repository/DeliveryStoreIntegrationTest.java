@@ -13,6 +13,7 @@ import com.hookrelay.delivery.application.DeliveryDispatcher;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.delivery.application.DeliveryWorker;
 import com.hookrelay.delivery.application.DispatchControlService;
+import com.hookrelay.delivery.application.NoOpDeliveryMutationListener;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.AttemptStart;
 import com.hookrelay.delivery.domain.Delivery;
@@ -552,7 +553,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
             return super.queryForObject(sql, requiredType, args);
           }
         };
-    return new DeliveryStore(delayedJdbc, tx, retryScheduler);
+    return new DeliveryStore(delayedJdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
   }
 
   @Test
@@ -698,7 +699,7 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
               old.queryForObject(
                   "SELECT max(version::int) FROM flyway_schema_history WHERE success",
                   Integer.class))
-          .isEqualTo(existingHistory ? 7 : 25);
+          .isEqualTo(existingHistory ? 7 : 35);
     } finally {
       jdbc.execute("DROP SCHEMA " + legacy + " CASCADE");
     }
@@ -823,7 +824,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         "UPDATE deliveries SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE project_id=? AND id=?",
         project,
         d.id());
-    DeliveryStore restarted = new DeliveryStore(jdbc, tx, retryScheduler);
+    DeliveryStore restarted =
+        new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
     Delivery reclaimed =
         restarted.claim(project, d.id(), "restarted-worker", Duration.ofSeconds(60)).orElseThrow();
     assertThat(reclaimed.leaseToken()).isNotEqualTo(claimed.leaseToken());
@@ -1399,7 +1401,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
         "UPDATE deliveries SET next_attempt_at=next_attempt_at-interval '1 minute' WHERE project_id=? AND id=?",
         project,
         head);
-    DeliveryStore otherInstance = new DeliveryStore(jdbc, tx, retryScheduler);
+    DeliveryStore otherInstance =
+        new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
     AtomicReference<Optional<Delivery>> otherClaim = new AtomicReference<>();
 
     // When: after statement 1 chose the head, another instance claims the endpoint's second row
@@ -1447,8 +1450,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(due).hasSize(400);
     List<DeliveryStore> stores =
         List.of(
-            new DeliveryStore(jdbc, tx, retryScheduler),
-            new DeliveryStore(jdbc, tx, retryScheduler));
+            new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener()),
+            new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener()));
     AtomicInteger racer = new AtomicInteger();
     List<UUID> claimedIds = new ArrayList<>();
 
@@ -3820,7 +3823,8 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     List<UUID> endpoints = endpoints(project, 8);
     List<UUID> due = fanOut(project, endpoints);
     dueInListOrder(due);
-    DeliveryStore otherInstance = new DeliveryStore(jdbc, tx, retryScheduler);
+    DeliveryStore otherInstance =
+        new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
     AtomicReference<List<Delivery>> otherClaim = new AtomicReference<>();
 
     // When: after statement 1 ranked all eight, the other instance claims four on its own

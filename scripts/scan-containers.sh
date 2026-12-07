@@ -14,8 +14,10 @@
 # two application-image report names ([a-z0-9-]+), so several images can be scanned in one run
 # without overwriting each other (scripts/scan-deploy-images.sh, remediation step R8.3).
 # HOOKRELAY_TRIVY_IGNORE_FILE names a tracked, reviewed Trivy ignore file (path from the repository
-# root) for a third-party HOOKRELAY_IMAGE only: scan-deploy-images.sh passes deploy/trivyignore.yaml.
-# A HookRelay application image is always scanned with ignore files disabled. Suppressed findings
+# root) for a third-party HOOKRELAY_IMAGE only: scan-deploy-images.sh passes deploy/trivyignore.yaml,
+# and the workflows pass deploy/postgres/trivyignore.yaml and deploy/keycloak/trivyignore.yaml for the
+# re-packaged database and sign-in images. A HookRelay application image is always scanned with
+# ignore files disabled. Suppressed findings
 # stay in the JSON reports (--show-suppressed).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,14 +31,16 @@ if ! [[ $report_name =~ ^[a-z0-9-]+$ ]]; then
 fi
 image_ignore_file="${HOOKRELAY_TRIVY_IGNORE_FILE:-}"
 if [ -n "$image_ignore_file" ]; then
-  # A HookRelay image is never scanned with an ignore file, except hookrelay-postgres: the official
-  # Debian PostgreSQL base plus pgBackRest, whose unfixed base-package advisories are reviewed in
-  # deploy/postgres/trivyignore.yaml (remediation step R8.5).
+  # A HookRelay image is never scanned with an ignore file, except two re-packaged official images:
+  # hookrelay-postgres, the Debian PostgreSQL base plus pgBackRest, whose unfixed base-package
+  # advisories are reviewed in deploy/postgres/trivyignore.yaml (remediation step R8.5), and
+  # hookrelay-keycloak, the official Keycloak image after `kc.sh build`, whose advisories Keycloak
+  # has not fixed yet are reviewed in deploy/keycloak/trivyignore.yaml (step A.1).
   repository="${image##*/}"
   repository="${repository%%@*}"
   repository="${repository%%:*}"
   case "$repository" in
-  hookrelay-postgres) ;;
+  hookrelay-postgres | hookrelay-keycloak) ;;
   hookrelay*)
     echo "scan-containers: $image is a HookRelay image; it is never scanned with an ignore file" >&2
     exit 2

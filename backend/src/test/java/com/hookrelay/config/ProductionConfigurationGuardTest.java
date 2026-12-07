@@ -33,6 +33,9 @@ class ProductionConfigurationGuardTest {
 
   private static final String FAKE_PASSWORD = "pw-should-not-appear";
 
+  /** A synthetic Keycloak admin client secret (step A.7); it protects nothing. */
+  private static final String ADMIN_SECRET = "synthetic-admin-client-secret-for-guard-tests";
+
   @Mock private Log log;
 
   private ProductionConfigurationGuard guard;
@@ -167,6 +170,295 @@ class ProductionConfigurationGuardTest {
                 + " must not be DEBUG or TRACE");
   }
 
+  // ==================== CONSOLE OIDC TESTS (CFG-AUTH-OIDC, step A.2) ====================
+
+  @Test
+  void givenConsoleEnabledWithHttpIssuer_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc() {
+    // Given
+    consoleEnabled(properties);
+    properties.put("hookrelay.console.oidc.issuer", "http://auth.example.com/realms/hookrelay");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-14 hookrelay.console.oidc.issuer must be an https:// URI when the console is"
+                + " enabled")
+        .message()
+        .doesNotContain("auth.example.com");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "<removed>",
+        "",
+        "${HOOKRELAY_OIDC_JWKS_URI}",
+        "http://keycloak.example.com/realms/hookrelay/protocol/openid-connect/certs",
+        "file:///etc/jwks.json",
+        "http://localhost:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://LOCALHOST/realms/hookrelay/protocol/openid-connect/certs",
+        "http://[fd00::1]:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://[::1]/realms/hookrelay/protocol/openid-connect/certs",
+        "http://172.30.0.30:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://2130706433:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://0x7f000001:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://keycloak-:8080/realms/hookrelay/protocol/openid-connect/certs"
+      })
+  void givenConsoleEnabledWithoutJwksUri_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc(
+      String jwksUri) {
+    // Given: no JWKS URI, or one that is neither https:// nor http:// to an internal service name
+    // (a dotted name, localhost, an IPv4 or IPv6 literal, an integer IPv4 form, a malformed label)
+    consoleEnabled(properties);
+    if ("<removed>".equals(jwksUri)) {
+      properties.remove("hookrelay.console.oidc.jwks-uri");
+    } else {
+      properties.put("hookrelay.console.oidc.jwks-uri", jwksUri);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-14 hookrelay.console.oidc.jwks-uri must be set, https:// or http:// to an"
+                + " internal service name (no dot, not localhost or an IP literal), when the"
+                + " console is enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"<removed>", "${HOOKRELAY_CONSOLE_ENABLED}", "yes"})
+  void givenConsoleEnabledUnset_whenPostProcessEnvironment_thenFailsWithBooleanMustBeSetRule(
+      String value) {
+    // Given
+    if ("<removed>".equals(value)) {
+      properties.remove("hookrelay.console.enabled");
+    } else {
+      properties.put("hookrelay.console.enabled", value);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-10 hookrelay.console.enabled must be set to true or false");
+  }
+
+  @ParameterizedTest(name = "{0}={1}")
+  @CsvSource({
+    "hookrelay.console.oidc.jwks-cache-ttl, 59s, CFG-14 hookrelay.console.oidc.jwks-cache-ttl must be at least 1m when the console is enabled",
+    "hookrelay.console.oidc.jwks-cache-ttl, 2s, CFG-14 hookrelay.console.oidc.jwks-cache-ttl must be at least 1m when the console is enabled",
+    "hookrelay.console.oidc.jwks-min-refetch-interval, 4s, CFG-14 hookrelay.console.oidc.jwks-min-refetch-interval must be at least 5s when the console is enabled"
+  })
+  void givenJwksCacheTtlBelowOneMinute_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc(
+      String property, String value, String expectedViolation) {
+    // Given
+    consoleEnabled(properties);
+    properties.put(property, value);
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(ProductionConfigurationGuard.FAILURE_PREFIX + expectedViolation);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"hookrelay.console.oidc.audience", "hookrelay.console.oidc.authorized-party"})
+  void
+      givenConsoleEnabledWithBlankAudienceOrParty_whenPostProcessEnvironment_thenFailsWithCfgAuthOidc(
+          String property) {
+    // Given
+    consoleEnabled(properties);
+    properties.put(property, " ");
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-14 "
+                + property
+                + " must not be blank when the console is enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs",
+        "https://auth.example.com/realms/hookrelay/protocol/openid-connect/certs",
+        "https://[fd00::1]/realms/hookrelay/protocol/openid-connect/certs"
+      })
+  void givenConsoleEnabledWithValidOidc_whenPostProcessEnvironment_thenPasses(String jwksUri) {
+    // Given
+    consoleEnabled(properties);
+    properties.put("hookrelay.console.oidc.jwks-uri", jwksUri);
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+    verify(log, never()).warn(any());
+  }
+
+  @Test
+  void givenConsoleDisabled_whenPostProcessEnvironment_thenOidcSettingsNotRequired() {
+    // Given: the console is off and no OIDC setting exists
+    properties.put("hookrelay.console.enabled", "false");
+    properties.remove("hookrelay.console.oidc.issuer");
+    properties.remove("hookrelay.console.oidc.jwks-uri");
+
+    // When / Then: false needs no warning either (unlike the operator switches)
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+    verify(log, never()).warn(any());
+  }
+
+  // ==================== DASHBOARD URL TESTS (CFG-AUTH-DASHBOARD-URL, step A.4)
+  // ====================
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://app.example.com",
+        "http://localhost:3001",
+        "<removed>",
+        "",
+        "${HOOKRELAY_DASHBOARD_BASE_URL}",
+        "ftp://app.example.com",
+        "https:///invitations",
+        "app.example.com"
+      })
+  void
+      givenConsoleEnabledWithHttpDashboardBaseUrl_whenPostProcessEnvironment_thenFailsWithCfgAuthDashboardUrl(
+          String dashboardBaseUrl) {
+    // Given: the invitation links' base is missing, plain http, not https or without a host
+    consoleEnabled(properties);
+    if ("<removed>".equals(dashboardBaseUrl)) {
+      properties.remove("hookrelay.console.dashboard-base-url");
+    } else {
+      properties.put("hookrelay.console.dashboard-base-url", dashboardBaseUrl);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-15 hookrelay.console.dashboard-base-url must be an https:// URI when the"
+                + " console is enabled")
+        .message()
+        .doesNotContain("app.example.com");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"https://app.example.com", "https://app.example.com/dashboard/"})
+  void givenConsoleEnabledWithHttpsDashboardBaseUrl_whenPostProcessEnvironment_thenPasses(
+      String dashboardBaseUrl) {
+    // Given
+    consoleEnabled(properties);
+    properties.put("hookrelay.console.dashboard-base-url", dashboardBaseUrl);
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
+  @Test
+  void givenConsoleDisabledWithLocalDashboardBaseUrl_whenPostProcessEnvironment_thenPasses() {
+    // Given: no invitation link is made while the console is off
+    properties.put("hookrelay.console.enabled", "false");
+    properties.put("hookrelay.console.dashboard-base-url", "http://localhost:3001");
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
+  // ==================== KEYCLOAK ADMIN TESTS (CFG-AUTH-KEYCLOAK-ADMIN, step A.7)
+  // ====================
+
+  @ParameterizedTest
+  @ValueSource(strings = {"<removed>", "", "   ", "${KEYCLOAK_ADMIN_SECRET}"})
+  void
+      givenConsoleEnabledWithoutAdminSecret_whenPostProcessEnvironment_thenFailsWithCfgAuthKeycloakAdmin(
+          String secret) {
+    // Given: the console is enabled, the admin client's secret is missing, blank or unresolved
+    consoleEnabled(properties);
+    if ("<removed>".equals(secret)) {
+      properties.remove("hookrelay.console.keycloak-admin.client-secret");
+    } else {
+      properties.put("hookrelay.console.keycloak-admin.client-secret", secret);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-16 hookrelay.console.keycloak-admin.client-secret must be set when the"
+                + " console is enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "<removed>",
+        "",
+        "http://keycloak.internal.example:8080",
+        "ftp://keycloak:8080",
+        "${HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL}",
+        "keycloak:8080",
+        "http://localhost:8080",
+        "http://[fd00::1]:8080",
+        "http://172.30.0.30:8080",
+        "http://2130706433"
+      })
+  void
+      givenConsoleEnabledWithInvalidAdminBaseUrl_whenPostProcessEnvironment_thenFailsWithCfgAuthKeycloakAdmin(
+          String baseUrl) {
+    // Given: the admin base URL is missing, plain http to a dotted host, localhost or an IP
+    // literal, another scheme or no URI
+    consoleEnabled(properties);
+    if ("<removed>".equals(baseUrl)) {
+      properties.remove("hookrelay.console.keycloak-admin.base-url");
+    } else {
+      properties.put("hookrelay.console.keycloak-admin.base-url", baseUrl);
+    }
+
+    // When / Then
+    assertThatThrownBy(() -> run("prod"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            ProductionConfigurationGuard.FAILURE_PREFIX
+                + "CFG-16 hookrelay.console.keycloak-admin.base-url must be set, https:// or"
+                + " http:// to an internal service name (no dot, not localhost or an IP literal),"
+                + " when the console is enabled");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"http://keycloak:8080", "http://keycloak-edge:8080", "https://auth.example.com"})
+  void givenConsoleEnabledWithAdminClient_whenPostProcessEnvironment_thenPassesWithoutTheSecret(
+      String baseUrl) {
+    // Given
+    consoleEnabled(properties);
+    properties.put("hookrelay.console.keycloak-admin.base-url", baseUrl);
+
+    // When / Then: accepted, and no message could carry the secret
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+    verify(log, never()).warn(any());
+  }
+
+  @Test
+  void givenConsoleDisabled_whenPostProcessEnvironment_thenKeycloakAdminNotRequired() {
+    // Given: no account can be deleted while the console is off
+    properties.put("hookrelay.console.enabled", "false");
+    properties.remove("hookrelay.console.keycloak-admin.base-url");
+    properties.remove("hookrelay.console.keycloak-admin.client-secret");
+
+    // When / Then
+    assertThatCode(() -> run("prod")).doesNotThrowAnyException();
+  }
+
   // ==================== MESSAGE CONTENT TESTS ====================
 
   @Test
@@ -185,13 +477,18 @@ class ProductionConfigurationGuardTest {
     properties.put("management.endpoint.health.show-details", "always");
     properties.put("hookrelay.http.tomcat.encoded-solidus-handling", "decode");
     properties.put("logging.structured.format.console", "");
+    properties.put("hookrelay.console.enabled", "true");
+    properties.put("hookrelay.console.oidc.issuer", "http://" + FAKE_PASSWORD + ".example");
+    properties.put("hookrelay.console.dashboard-base-url", "http://" + FAKE_PASSWORD + ".example");
+    properties.put(
+        "hookrelay.console.keycloak-admin.base-url", "http://" + FAKE_PASSWORD + ".example");
 
     // When / Then
     assertThatThrownBy(() -> run("prod", "local"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContainingAll(
             "CFG-01", "CFG-02", "CFG-03", "CFG-04", "CFG-05", "CFG-06", "CFG-07", "CFG-08",
-            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13")
+            "CFG-09", "CFG-10", "CFG-11", "CFG-12", "CFG-13", "CFG-14", "CFG-15", "CFG-16")
         .message()
         .doesNotContain(FAKE_PASSWORD)
         .doesNotContain("guest")
@@ -307,6 +604,26 @@ class ProductionConfigurationGuardTest {
     map.put("hookrelay.http.tomcat.allow-trace", "false");
     map.put("server.tomcat.max-swallow-size", "1MB");
     map.put("logging.structured.format.console", "ecs");
+    map.put("hookrelay.console.enabled", "false");
+    return map;
+  }
+
+  /**
+   * The complete configuration with the console enabled, a valid OIDC configuration and an https
+   * dashboard base URL.
+   */
+  private static Map<String, Object> consoleEnabled(Map<String, Object> map) {
+    map.put("hookrelay.console.enabled", "true");
+    map.put("hookrelay.console.dashboard-base-url", "https://app.example.com");
+    map.put("hookrelay.console.oidc.issuer", "https://auth.example.com/realms/hookrelay");
+    map.put(
+        "hookrelay.console.oidc.jwks-uri",
+        "http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs");
+    map.put("hookrelay.console.oidc.jwks-cache-ttl", "5m");
+    map.put("hookrelay.console.oidc.jwks-min-refetch-interval", "30s");
+    // Step A.7 (CFG-16): the Keycloak admin client of account deletion.
+    map.put("hookrelay.console.keycloak-admin.base-url", "http://keycloak:8080");
+    map.put("hookrelay.console.keycloak-admin.client-secret", ADMIN_SECRET);
     return map;
   }
 }

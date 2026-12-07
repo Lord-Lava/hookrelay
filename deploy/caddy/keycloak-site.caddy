@@ -1,0 +1,57 @@
+# HookRelay sign-in host: Keycloak's realm hookrelay behind Caddy (step A.1 of docs/AUTH_PLAN.md,
+# ADR-028). Imported inside the {$HOOKRELAY_AUTH_HOST} site block of Caddyfile (ACME) and
+# Caddyfile.smoke (tls internal, CI); the snippets come from snippets/edge-hardening.caddy.
+#
+# Only the realm's OIDC endpoints, login pages and account console (/realms/hookrelay/*) and the
+# theme resources (/resources/*) reach Keycloak, the paths Keycloak's reverse-proxy guide lists as
+# exposed (https://www.keycloak.org/server/reverseproxy). Everything else answers 404 at the edge:
+# the admin console and Admin REST API (/admin/*, reachable only through the SSH tunnel of
+# docs/runbooks/keycloak-operations.md), the master realm (/realms/master/*), /metrics, /health* and /,
+# and inside the realm its client registration endpoints (/realms/hookrelay/clients-registrations/*).
+# The upstream is Keycloak's fixed edge address, its HTTP listener 8080; the management port 9000
+# (health, metrics) is never proxied, and the host policy refuses it to every other container.
+# No depends_on links Caddy to Keycloak: the API site serves while Keycloak is down.
+
+import edge-headers
+import edge-log
+
+encode zstd gzip
+
+# Login and token requests are small forms; the cap leaves room for the largest request Keycloak's
+# pages send without accepting bulk uploads.
+request_body {
+	max_size 64KB
+}
+
+# Per site, never in a snippet (docs/AUTH_PLAN.md Section 5.3): no referrer leaves the sign-in pages.
+# Deferred like the snippet's headers, so the value replaces any Referrer-Policy the upstream sends
+# instead of being added to it.
+header {
+	Referrer-Policy "no-referrer"
+	defer
+}
+
+@keycloak_public path /realms/hookrelay/* /resources/*
+handle @keycloak_public {
+	# Client registration (Keycloak's and OIDC dynamic registration) is never offered at the edge:
+	# its safety would rest on the imported realm's anonymous-registration policies, which nothing
+	# else checks (PR #48 review, comment 24); clients are created by realm changes only.
+	# path_regexp matches the unescaped, cleaned path, as on the API site, so path parameters
+	# (clients-registrations;x) and percent-encoded letters are covered; (?i) covers letter case,
+	# which the outer path matcher ignores. respond runs before reverse_proxy.
+	@client_registration path_regexp client_registration (?i)^/realms/hookrelay/clients-registrations(;[^/]*)?(/|$)
+	respond @client_registration 404
+
+	reverse_proxy 172.30.0.30:8080 {
+		import edge-proxy-headers
+
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 30s
+		}
+	}
+}
+
+handle {
+	respond 404
+}

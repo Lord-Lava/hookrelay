@@ -3,7 +3,9 @@ package com.hookrelay.delivery.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.auth.ApiKeyActor;
 import com.hookrelay.auth.ApiKeyAuthService;
+import com.hookrelay.auth.UserActor;
 import com.hookrelay.delivery.api.ReplayRequest;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
@@ -83,6 +85,11 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
   @AfterEach
   void removeTenants() {
     jdbc.execute("TRUNCATE organizations CASCADE");
+  }
+
+  @AfterEach
+  void removeUsers() {
+    jdbc.execute("TRUNCATE users CASCADE");
   }
 
   // ==================== NEW CYCLE TESTS ====================
@@ -287,7 +294,7 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
             deliveryStore.replay(
                 tenant.project(),
                 dead,
-                tenant.apiKey(),
+                new ApiKeyActor(tenant.apiKey()),
                 KEY,
                 "f".repeat(64),
                 DEFAULT_REASON,
@@ -585,9 +592,11 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
             "previous_cycle_number",
             "new_cycle_number",
             "actor_api_key_id",
+            "actor_user_id",
             "replay_fingerprint",
             "action",
             "created_at");
+    assertThat(audit.get("actor_user_id")).isNull();
     assertThat(audit.toString())
         .doesNotContain(created.signingSecret())
         .doesNotContain("whsec_")
@@ -656,6 +665,54 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertThat(auditRows(owner, dead)).hasSize(1);
   }
 
+  // ==================== ACTOR TESTS (STEP A.5 OF docs/AUTH_PLAN.md) ====================
+
+  @Test
+  void givenUserActor_whenReplayed_thenCycleAndAuditRowNameOnlyTheUser() {
+    // Given: a dead-lettered delivery and a console user (step A.6 replays through the console)
+    Tenant tenant = seedTenant();
+    UUID dead = deadLettered(tenant, createEndpoint(tenant, OLD_URL), 1);
+    UUID user = seedUser();
+
+    // When
+    ReplayResult result =
+        replayService.replay(tenant.project(), dead, new UserActor(user), KEY, DEFAULT_REASON);
+
+    // Then: exactly one actor column is set on the new cycle and on its single audit row
+    assertThat(result.replayed()).isTrue();
+    assertThat(cycleRow(tenant, dead, 1))
+        .containsEntry("actor_user_id", user)
+        .containsEntry("actor_api_key_id", null);
+    assertThat(auditRows(tenant, dead))
+        .singleElement()
+        .satisfies(audit ->
+            assertThat(audit)
+                .containsEntry("actor_user_id", user)
+                .containsEntry("actor_api_key_id", null));
+  }
+
+  @Test
+  void givenCycleOpenedByUser_whenRepeatedWithApiKey_thenOriginalCycleAndItsActorReturned() {
+    // Given: a user opened cycle 1 with an Idempotency-Key
+    Tenant tenant = seedTenant();
+    UUID dead = deadLettered(tenant, createEndpoint(tenant, OLD_URL), 1);
+    UUID user = seedUser();
+    ReplayResult first =
+        replayService.replay(tenant.project(), dead, new UserActor(user), KEY, DEFAULT_REASON);
+
+    // When: the project's API key repeats the same key and reason
+    ReplayResult repeat = replay(tenant, dead, KEY, DEFAULT_REASON);
+
+    // Then: an idempotent repeat (ADR-020): keys are scoped to the project and delivery whoever
+    // replays, so it returns the original cycle, whose actor stays the user; nothing is written
+    assertThat(repeat.replayed()).isFalse();
+    assertThat(repeat.cycleNumber()).isEqualTo(first.cycleNumber());
+    assertThat(repeat.replayedAt()).isEqualTo(first.replayedAt());
+    assertThat(cycleCount(tenant, dead)).isEqualTo(2);
+    assertThat(cycleRow(tenant, dead, 1)).containsEntry("actor_user_id", user);
+    assertThat(auditRows(tenant, dead)).hasSize(1);
+  }
+
   // ==================== QUOTA TESTS ====================
 
   @Test
@@ -703,6 +760,17 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
   // ==================== HELPERS ====================
 
   /** A project with one API key, the replay's actor. */
+  /** A console user (step A.5), removed again by {@link #removeUsers}. */
+  private UUID seedUser() {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO users (id, subject, email, email_normalized, email_verified)"
+            + " VALUES (?, ?, 'replayer@example.com', 'replayer@example.com', true)",
+        id,
+        id.toString());
+    return id;
+  }
+
   private record Tenant(UUID project, UUID apiKey) {}
 
   private Tenant seedTenant() {
@@ -729,14 +797,15 @@ class DeliveryReplayIntegrationTest extends AbstractHookRelayIntegrationTest {
   }
 
   private ReplayResult replay(Tenant tenant, UUID id, String key, String reason) {
-    return replayService.replay(tenant.project(), id, tenant.apiKey(), key, reason);
+    return replayService.replay(
+        tenant.project(), id, new ApiKeyActor(tenant.apiKey()), key, reason);
   }
 
   private ReplayResult storeReplay(Tenant tenant, UUID id, String key) {
     return deliveryStore.replay(
         tenant.project(),
         id,
-        tenant.apiKey(),
+        new ApiKeyActor(tenant.apiKey()),
         key,
         DeliveryReplayService.fingerprint(tenant.project(), id, DEFAULT_REASON),
         DEFAULT_REASON,

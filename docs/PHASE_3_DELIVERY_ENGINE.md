@@ -471,9 +471,11 @@ most 16 rows per tick, so 100,000 rows that expired together took about 28 hours
 
 ### Execution model (ADR-017)
 
-- **One scheduler thread per loop.** `spring.task.scheduling.pool.size=5` gives the outbox
-  publisher, the dispatcher poll, lease recovery, horizon expiry and the retention job (remediation
-  step R5.2, ADR-021 addendum; disabled by default) a thread each (`hookrelay-sched-1` to `-5`).
+- **One scheduler thread per loop.** `spring.task.scheduling.pool.size=6` gives the outbox
+  publisher, the dispatcher poll, lease recovery, horizon expiry, the retention job (remediation
+  step R5.2, ADR-021 addendum; disabled by default) and, with the console enabled, the
+  account-deletion retry job (step A.7 of AUTH_PLAN.md, ADR-032) a thread each
+  (`hookrelay-sched-1` to `-6`).
   Every loop uses `fixedDelay`, so a loop never overlaps itself, and a slow loop cannot delay
   another one.
 - **No HTTP on a scheduler thread.** `DeliveryDispatcher.dispatchRound` and `pollAndDispatch` only claim. Each claimed
@@ -722,7 +724,7 @@ Configuration lives in `DeliveryDispatcherProperties` (prefix `hookrelay.deliver
 | `hookrelay.delivery.transport.max-connections` | `16` | Connection pool size; connections are never reused |
 | `hookrelay.delivery.transport.max-connections-per-route` | `max-connections` | Per pinned `IP:port`; several endpoints can share one route |
 | `hookrelay.delivery.transport.ssl-bundle` | unset | Spring Boot SSL bundle that verifies receiver certificates |
-| `spring.task.scheduling.pool.size` | `5` | Scheduler threads, one per loop (`hookrelay-sched-*`): outbox, dispatch, lease recovery, horizon expiry, retention |
+| `spring.task.scheduling.pool.size` | `6` | Scheduler threads, one per loop (`hookrelay-sched-*`): outbox, dispatch, lease recovery, horizon expiry, retention, offboarding (console only) |
 | `spring.task.scheduling.shutdown.await-termination` | `true` | Let a loop finish its statement at shutdown |
 | `spring.task.scheduling.shutdown.await-termination-period` | `15s` | Upper bound of that wait |
 | `spring.lifecycle.timeout-per-shutdown-phase` | `20s` | Shutdown phase budget; the dispatcher drains for this minus 1 s |
@@ -780,11 +782,11 @@ delivery workers. Each component reserves connections as follows:
 | Component | Threads | Connection use | Connections reserved |
 |---|---|---|---|
 | HTTP requests (Tomcat) | `server.tomcat.threads.max`, `${HTTP_MAX_THREADS:48}` | Up to 3 short statements in the admission filter (key lookup, `last_used_at` write at most once per key per sampling window (R5.3), rate-limit UPSERT), then the handler's transaction | Web floor of 4, plus whatever the background components leave |
-| Scheduler loops | `spring.task.scheduling.pool.size` (5) | One connection at a time per loop (outbox claim and mark, dispatcher claim, housekeeping batches, retention batches) | 5 |
+| Scheduler loops | `spring.task.scheduling.pool.size` (6) | One connection at a time per loop (outbox claim and mark, dispatcher claim, housekeeping batches, retention batches, the offboarding job's short transactions, never during its Keycloak calls) | 6 |
 | Fan-out listeners | `hookrelay.fanout.concurrency` (2) | One transaction per listener | 2 (0 when `hookrelay.fanout.enabled=false`) |
 | Delivery workers | `hookrelay.delivery.dispatcher.max-concurrent-claims` (16) | Short transactions before and after the HTTP exchange, never during it | `min(max-concurrent-claims, 8)` (0 when the dispatcher is disabled); HTTP time dominates an attempt |
 | Delivery queue sampler (R6.1, ADR-022) | 1 daemon thread, `metrics-sampler`, with the dispatcher enabled | One read-only statement per `hookrelay.metrics.sampler.interval` (30 s), at most 2 s (statement timeout) | 0: not reserved; a pool timeout fails only that sample, which the next interval retries |
-| Pool | `spring.datasource.hikari.maximum-pool-size`, `${DB_POOL_MAX_SIZE:24}` | | `>= 5 + 2 + 8 + 4 = 19` with every component on |
+| Pool | `spring.datasource.hikari.maximum-pool-size`, `${DB_POOL_MAX_SIZE:24}` | | `>= 6 + 2 + 8 + 4 = 20` with every component on |
 
 | Key | Default | Environment variable | Meaning |
 |---|---|---|---|
@@ -797,7 +799,7 @@ Startup rule (fail fast). `ConnectionBudgetValidator` aborts startup with an
 `IllegalStateException` when `maximum-pool-size < spring.task.scheduling.pool.size +
 fan-out listeners + min(workers, 8) + 4`. The message names the keys and their values only. A
 component that is switched off reserves nothing, so a deployment with fan-out and the dispatcher
-disabled needs 5 + 4 = 9 connections (the scheduler pool counts whether or not each loop runs). When `server.tomcat.threads.max` is more than twice the pool,
+disabled needs 6 + 4 = 10 connections (the scheduler pool counts whether or not each loop runs). When `server.tomcat.threads.max` is more than twice the pool,
 startup logs a WARN but continues: those requests can only wait for a connection.
 
 Exhaustion behaviour. A request that gets no connection within `connection-timeout` is answered

@@ -24,11 +24,38 @@ public final class ContractRequests {
 
   /** Minimal valid bodies of the operations that declare one, keyed by method and template. */
   private static final Map<String, String> BODIES =
-      Map.of(
-          "post /v1/events", "{\"eventType\":\"" + EVENT_TYPE + "\",\"data\":{}}",
-          "post /v1/endpoints", "{\"url\":\"https://8.8.8.8/contract\"}",
-          "patch /v1/endpoints/{endpointId}", "{}",
-          "post /v1/deliveries/{deliveryId}/replay", "{}");
+      Map.ofEntries(
+          Map.entry("post /v1/events", "{\"eventType\":\"" + EVENT_TYPE + "\",\"data\":{}}"),
+          Map.entry("post /v1/endpoints", "{\"url\":\"https://8.8.8.8/contract\"}"),
+          Map.entry("patch /v1/endpoints/{endpointId}", "{}"),
+          Map.entry("post /v1/deliveries/{deliveryId}/replay", "{}"),
+          Map.entry("post /v1/console/organizations", "{\"name\":\"Contract organization\"}"),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId}",
+              "{\"name\":\"Contract organization\"}"),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/deactivate",
+              "{\"confirmName\":\"Contract organization\"}"),
+          Map.entry(
+              "patch /v1/console/organizations/{organizationId}/members/{userId}",
+              "{\"role\":\"viewer\"}"),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/invitations",
+              "{\"email\":\"contract@example.com\",\"role\":\"viewer\"}"),
+          Map.entry(
+              "post /v1/console/invitations/accept",
+              "{\"token\":\"hri_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"),
+          Map.entry(
+              "post /v1/console/organizations/{organizationId}/projects",
+              "{\"name\":\"Contract project\",\"environment\":\"staging\"}"),
+          Map.entry("patch /v1/console/projects/{projectId}", "{\"name\":\"Contract project\"}"),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/api-keys", "{\"name\":\"Contract key\"}"),
+          Map.entry(
+              "post /v1/console/projects/{projectId}/endpoints",
+              "{\"url\":\"https://8.8.8.8/contract\"}"),
+          Map.entry("patch /v1/console/projects/{projectId}/endpoints/{endpointId}", "{}"),
+          Map.entry("post /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay", "{}"));
 
   private ContractRequests() {}
 

@@ -5,9 +5,14 @@ import static com.hookrelay.delivery.repository.DeliveryRowMappers.cycle;
 import static com.hookrelay.delivery.repository.DeliveryRowMappers.delivery;
 import static com.hookrelay.delivery.repository.DeliveryRowMappers.instant;
 
+import com.hookrelay.auth.Actor;
+import com.hookrelay.auth.ApiKeyActor;
+import com.hookrelay.auth.UserActor;
+import com.hookrelay.delivery.application.DeliveryMutationListener;
 import com.hookrelay.delivery.application.DeliveryNotFoundException;
 import com.hookrelay.delivery.application.EndpointDisabledException;
 import com.hookrelay.delivery.application.InvalidDeliveryStateException;
+import com.hookrelay.delivery.application.NoOpDeliveryMutationListener;
 import com.hookrelay.delivery.application.ReplayKeyConflictException;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.delivery.domain.AttemptOutcome;
@@ -763,11 +768,16 @@ public class DeliveryStore {
       WHERE project_id = ? AND delivery_id = ? AND replay_key = ?
       """;
 
+  /**
+   * The new cycle of a replay. Exactly one of {@code actor_api_key_id} and {@code actor_user_id} is
+   * bound ({@link ActorColumns}), as {@code ck_cycle_replay_fields} requires (V32, step A.5).
+   */
   private static final String INSERT_REPLAY_CYCLE =
       """
       INSERT INTO delivery_cycles(project_id, delivery_id, cycle_number, started_at, deadline,
-          policy_version, max_attempts, replay_key, replay_fingerprint, actor_api_key_id, reason)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)
+          policy_version, max_attempts, replay_key, replay_fingerprint, actor_api_key_id,
+          actor_user_id, reason)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
       """;
 
   /**
@@ -784,11 +794,12 @@ public class DeliveryStore {
       WHERE project_id = ? AND id = ? AND status = 'DEAD_LETTERED' AND cycle_number = ?
       """;
 
+  /** The replay's audit row; one actor column, as {@code ck_replay_audit_one_actor} requires. */
   private static final String INSERT_REPLAY_AUDIT =
       """
       INSERT INTO delivery_replay_audit_events(id, project_id, delivery_id, previous_cycle_number,
-          new_cycle_number, actor_api_key_id, replay_fingerprint, action, created_at)
-      VALUES (?,?,?,?,?,?,?,'REPLAYED',?)
+          new_cycle_number, actor_api_key_id, actor_user_id, replay_fingerprint, action, created_at)
+      VALUES (?,?,?,?,?,?,?,?,'REPLAYED',?)
       """;
 
   /** The statuses a claim moves to {@code IN_PROGRESS}; checked against the domain rules. */
@@ -798,12 +809,23 @@ public class DeliveryStore {
   private final JdbcTemplate jdbc;
   private final TransactionTemplate transactions;
   private final RetryScheduler retryScheduler;
+  private final DeliveryMutationListener mutationListener;
 
+  /**
+   * The store with its mutation listener: {@code organization}'s console audit when the console is
+   * enabled, otherwise {@link NoOpDeliveryMutationListener} (step A.6 of {@code
+   * docs/AUTH_PLAN.md}). Only {@link #replay} calls it. The only constructor, so no caller can drop
+   * the listener by accident; tests and harnesses pass the no-op listener explicitly.
+   */
   public DeliveryStore(
-      JdbcTemplate jdbc, TransactionTemplate transactions, RetryScheduler retryScheduler) {
+      JdbcTemplate jdbc,
+      TransactionTemplate transactions,
+      RetryScheduler retryScheduler,
+      DeliveryMutationListener mutationListener) {
     this.jdbc = jdbc;
     this.transactions = transactions;
     this.retryScheduler = retryScheduler;
+    this.mutationListener = mutationListener;
   }
 
   public Optional<Delivery> find(UUID projectId, UUID id) {
@@ -1815,6 +1837,22 @@ public class DeliveryStore {
   /** The outcome of one {@link #cancelQueuedDeliveriesForEndpoint} call. */
   public record Cancelled(int rows, int batches) {}
 
+  /**
+   * The two actor columns of a replay's cycle and audit row: exactly one is set.
+   *
+   * @param apiKeyId {@code actor_api_key_id}, set for an {@link ApiKeyActor}
+   * @param userId {@code actor_user_id}, set for a {@link UserActor}
+   */
+  private record ActorColumns(UUID apiKeyId, UUID userId) {
+
+    static ActorColumns of(Actor actor) {
+      return switch (actor) {
+        case ApiKeyActor key -> new ActorColumns(key.apiKeyId(), null);
+        case UserActor user -> new ActorColumns(null, user.userId());
+      };
+    }
+  }
+
   // ==================== REPLAY ====================
 
   /**
@@ -1822,6 +1860,10 @@ public class DeliveryStore {
    * which joins the caller's when one is active. In order:
    *
    * <ol>
+   *   <li>the mutation listener's {@link DeliveryMutationListener#beforeReplay}, the first
+   *       statement: for a console request it locks the project's organization while it is active
+   *       and re-checks the caller (step A.6 of {@code docs/AUTH_PLAN.md}); a machine replay takes
+   *       no lock here;
    *   <li>lock the delivery's {@code endpoints} row {@code FOR SHARE}: a deleted endpoint is {@link
    *       DeliveryNotFoundException}, a disabled one {@link EndpointDisabledException}; the
    *       endpoint's current URL becomes the new cycle's destination;
@@ -1835,9 +1877,17 @@ public class DeliveryStore {
    *       {@code policy.horizon()}, capped at the event's {@code created_at} plus {@link
    *       #EVENT_RETENTION};
    *   <li>insert the cycle (policy version, attempt budget, key, fingerprint, actor, reason), move
-   *       the delivery to {@code PENDING} due at once with a zero cycle attempt count, and insert
-   *       exactly one audit row.
+   *       the delivery to {@code PENDING} due at once with a zero cycle attempt count, insert
+   *       exactly one audit row, and tell the listener ({@link
+   *       DeliveryMutationListener#onReplayed}), which records a console replay in the
+   *       organization's audit log. An idempotent repeat returns before both.
    * </ol>
+   *
+   * <p>The actor is bound to exactly one column of the cycle and of the audit row: an {@link
+   * ApiKeyActor} to {@code actor_api_key_id}, a {@link UserActor} to {@code actor_user_id} (step
+   * A.5 of {@code docs/AUTH_PLAN.md}, ADR-031 amendment). Replay keys stay scoped to the project
+   * and delivery whoever replays (ADR-020): an idempotent repeat returns the cycle the first
+   * request opened, whose actor is whoever opened it.
    *
    * <p>Earlier cycles and attempts are not touched. Every statement carries the project id. A
    * unique violation on the key cannot happen after the locked lookup; if one does, the transaction
@@ -1852,19 +1902,20 @@ public class DeliveryStore {
   public ReplayResult replay(
       UUID projectId,
       UUID id,
-      UUID actorApiKeyId,
+      Actor actor,
       String replayKey,
       String replayFingerprint,
       String reason,
       DeliveryPolicy policy) {
     Objects.requireNonNull(projectId, "projectId");
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(actorApiKeyId, "actorApiKeyId");
+    ActorColumns actorColumns = ActorColumns.of(Objects.requireNonNull(actor, "actor"));
     Objects.requireNonNull(replayKey, "replayKey");
     Objects.requireNonNull(replayFingerprint, "replayFingerprint");
     Objects.requireNonNull(reason, "reason");
     Objects.requireNonNull(policy, "policy");
     return transactions.execute(tx -> {
+      mutationListener.beforeReplay(projectId);
       ReplayTarget target =
           jdbc
               .query(LOCK_REPLAY_ENDPOINT, (rs, row) -> replayTarget(rs), projectId, projectId, id)
@@ -1894,7 +1945,8 @@ public class DeliveryStore {
           policy.maxAttempts(),
           replayKey,
           replayFingerprint,
-          actorApiKeyId,
+          actorColumns.apiKeyId(),
+          actorColumns.userId(),
           reason);
       int changed =
           jdbc.update(
@@ -1917,9 +1969,11 @@ public class DeliveryStore {
           id,
           d.cycleNumber(),
           cycle,
-          actorApiKeyId,
+          actorColumns.apiKeyId(),
+          actorColumns.userId(),
           replayFingerprint,
           Timestamp.from(now));
+      mutationListener.onReplayed(projectId, id, cycle);
       return new ReplayResult(id, cycle, true, now);
     });
   }

@@ -389,6 +389,77 @@ class HttpSecurityIntegrationTest extends AbstractHookRelayIntegrationTest {
     assertAdmissionProblem(response, 413, "/%76%31/events");
   }
 
+  // ==================== FIREWALL: NON-CANONICAL PATHS THE FILTERS ADMIT (D-A16)
+  // ====================
+
+  /**
+   * Decision D-A16 (step A.2 of {@code docs/AUTH_PLAN.md}, ADR-029): a request the admission
+   * filters accept (a valid key, an acceptable body) on a {@code ;}-parameter path now meets Spring
+   * Security's {@code StrictHttpFirewall}, which rejects it with the admission filter's own 400
+   * problem instead of serving {@code POST /v1/events}. No event is stored.
+   */
+  @Test
+  void givenPathParameterInPrefix_whenValidRequestWithKey_then400PathRejectedProblem()
+      throws Exception {
+    // Given
+    byte[] body = "{\"eventType\":\"test.event\",\"data\":{}}".getBytes(StandardCharsets.UTF_8);
+
+    // When
+    RawHttpResponse response = raw("POST", "/v1;x/events", KEY_A, body);
+
+    // Then
+    OpenApiContract.expectUnmatched(response, "POST", "/v1;x/events", 400);
+    assertPathRejected(response, "/v1;x/events");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM events WHERE project_id = ?", Integer.class, projectA))
+        .isZero();
+  }
+
+  /**
+   * The firewall's other URL rules (D-A16) on paths the admission filter resolves and admits: an
+   * encoded percent sign, an encoded period or semicolon, a path parameter on the last segment and
+   * an encoded line separator. Each answers the documented 400 problem.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "/v1/endpoints/%25",
+        "/v1/endpoints/a%2Eb",
+        "/v1/endpoints/a%3Bb",
+        "/v1/endpoints;x",
+        "/v1/endpoints/%E2%80%A8"
+      })
+  void givenEncodedPercentInPath_whenValidRequestWithKey_then400PathRejectedProblem(String path)
+      throws Exception {
+    // Given: a valid key and the path supplied by the source
+
+    // When
+    RawHttpResponse response = raw("GET", path, KEY_A, NO_BODY);
+
+    // Then
+    OpenApiContract.expectUnmatched(response, "GET", path, 400);
+    assertPathRejected(response, path);
+  }
+
+  /**
+   * The firewall's method rule (D-A16): a method outside {@code DELETE, GET, HEAD, OPTIONS, PATCH,
+   * POST, PUT} that the admission filter authenticates is refused with the same 400 problem.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"PROPFIND", "CONNECTX"})
+  void givenNonStandardMethod_whenValidRequestWithKey_then400PathRejectedProblem(String method)
+      throws Exception {
+    // Given: a valid key and a method outside the firewall's allowed set
+
+    // When
+    RawHttpResponse response = raw(method, "/v1/endpoints", KEY_A, NO_BODY);
+
+    // Then
+    OpenApiContract.expectUnmatched(response, method, "/v1/endpoints", 400);
+    assertPathRejected(response, method + " /v1/endpoints");
+  }
+
   // ==================== ADMISSION: NON-CANONICAL PATHS ARE REJECTED ====================
 
   @Test

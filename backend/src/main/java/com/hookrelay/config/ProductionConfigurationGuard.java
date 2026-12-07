@@ -1,11 +1,15 @@
 package com.hookrelay.config;
 
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.apache.commons.logging.Log;
 import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.SpringApplication;
@@ -56,6 +60,19 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
 
   private static final int DEFAULT_SERVER_PORT = 8080;
 
+  private static final String CONSOLE_ENABLED = "hookrelay.console.enabled";
+
+  /**
+   * One DNS label that starts with a letter: an internal service name ({@link
+   * #isInternalServiceName}).
+   */
+  private static final Pattern INTERNAL_SERVICE_NAME =
+      Pattern.compile("[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?");
+
+  private static final String OIDC = "hookrelay.console.oidc.";
+  private static final String DASHBOARD_BASE_URL = "hookrelay.console.dashboard-base-url";
+  private static final String KEYCLOAK_ADMIN = "hookrelay.console.keycloak-admin.";
+
   private final Log log;
 
   /**
@@ -95,6 +112,9 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     checkHealthDetails(settings, violations);
     checkTomcatHardening(settings, violations);
     checkStructuredLogs(settings, violations);
+    checkConsoleOidc(settings, violations);
+    checkDashboardBaseUrl(settings, violations);
+    checkKeycloakAdmin(settings, violations);
     if (!violations.isEmpty()) {
       throw new IllegalStateException(FAILURE_PREFIX + String.join("; ", violations));
     }
@@ -201,6 +221,11 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
                 + " (an API-only node is a legitimate topology)");
       }
     }
+    // Step A.2 of docs/AUTH_PLAN.md: whether this instance serves the console API is an explicit
+    // decision as well; false is the normal state until the operator enables it, so no warning.
+    if (settings.bool(CONSOLE_ENABLED).isEmpty()) {
+      violations.add("CFG-10 " + CONSOLE_ENABLED + " must be set to true or false");
+    }
   }
 
   private static void checkHealthDetails(Settings settings, List<String> violations) {
@@ -250,6 +275,144 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
     }
   }
 
+  /**
+   * Rule CFG-AUTH-OIDC (step A.2 of {@code docs/AUTH_PLAN.md}, Section 8), assigned CFG-14: with
+   * the console enabled, the token issuer is an {@code https://} URI, the JWKS URI is set and is
+   * {@code https://} or {@code http://} to an internal service name ({@link
+   * #isInternalServiceName}: the Compose alias of Keycloak, such as {@code keycloak-edge}), and the
+   * JWKS cache and refetch settings keep their production minimums. The record's own binding rules
+   * (ranges, refetch interval below the cache TTL) apply in every profile.
+   */
+  private static void checkConsoleOidc(Settings settings, List<String> violations) {
+    if (!settings.isTrue(CONSOLE_ENABLED)) {
+      return;
+    }
+    String issuer = OIDC + "issuer";
+    if (!settings
+        .text(issuer)
+        .flatMap(ProductionConfigurationGuard::uri)
+        .map(uri -> "https".equals(scheme(uri)))
+        .orElse(false)) {
+      violations.add("CFG-14 " + issuer + " must be an https:// URI when the console is enabled");
+    }
+    String jwksUri = OIDC + "jwks-uri";
+    if (!settings
+        .text(jwksUri)
+        .flatMap(ProductionConfigurationGuard::uri)
+        .map(ProductionConfigurationGuard::isAllowedJwksUri)
+        .orElse(false)) {
+      violations.add(
+          "CFG-14 "
+              + jwksUri
+              + " must be set, https:// or http:// to an internal service name (no dot, not"
+              + " localhost or an IP literal), when the console is enabled");
+    }
+    for (String name : List.of(OIDC + "audience", OIDC + "authorized-party")) {
+      if (settings.present(name) && settings.text(name).isEmpty()) {
+        violations.add("CFG-14 " + name + " must not be blank when the console is enabled");
+      }
+    }
+    requireAtLeast(settings, violations, OIDC + "jwks-cache-ttl", Duration.ofMinutes(1), "1m");
+    requireAtLeast(
+        settings, violations, OIDC + "jwks-min-refetch-interval", Duration.ofSeconds(5), "5s");
+  }
+
+  /**
+   * Rule CFG-AUTH-DASHBOARD-URL (step A.4 of {@code docs/AUTH_PLAN.md}, Section 8), assigned
+   * CFG-15: with the console enabled, the dashboard base URL that invitation links point to is an
+   * {@code https://} URI with a host. The base default ({@code http://localhost:3001}) is the local
+   * dashboard, so production must set it ({@code HOOKRELAY_DASHBOARD_BASE_URL}).
+   */
+  private static void checkDashboardBaseUrl(Settings settings, List<String> violations) {
+    if (!settings.isTrue(CONSOLE_ENABLED)) {
+      return;
+    }
+    if (!settings
+        .text(DASHBOARD_BASE_URL)
+        .flatMap(ProductionConfigurationGuard::uri)
+        .map(uri -> "https".equals(scheme(uri)) && uri.getHost() != null)
+        .orElse(false)) {
+      violations.add(
+          "CFG-15 " + DASHBOARD_BASE_URL + " must be an https:// URI when the console is enabled");
+    }
+  }
+
+  /**
+   * Rule CFG-AUTH-KEYCLOAK-ADMIN (step A.7 of {@code docs/AUTH_PLAN.md}, Section 8), assigned
+   * CFG-16: with the console enabled, account deletion reaches the Keycloak Admin REST API, so its
+   * client secret (a file secret, {@code
+   * /run/secrets/hookrelay.console.keycloak-admin.client-secret}) is set and its base URL is {@code
+   * https://}, or {@code http://} to an internal service name ({@link #isInternalServiceName},
+   * decision D-A18). Without them a deletion would stay {@code DELETION_PENDING} for ever.
+   */
+  private static void checkKeycloakAdmin(Settings settings, List<String> violations) {
+    if (!settings.isTrue(CONSOLE_ENABLED)) {
+      return;
+    }
+    String secret = KEYCLOAK_ADMIN + "client-secret";
+    if (settings.text(secret).isEmpty()) {
+      violations.add("CFG-16 " + secret + " must be set when the console is enabled");
+    }
+    String baseUrl = KEYCLOAK_ADMIN + "base-url";
+    if (!settings
+        .text(baseUrl)
+        .flatMap(ProductionConfigurationGuard::uri)
+        .map(ProductionConfigurationGuard::isAllowedJwksUri)
+        .orElse(false)) {
+      violations.add(
+          "CFG-16 "
+              + baseUrl
+              + " must be set, https:// or http:// to an internal service name (no dot, not"
+              + " localhost or an IP literal), when the console is enabled");
+    }
+  }
+
+  private static void requireAtLeast(
+      Settings settings, List<String> violations, String name, Duration minimum, String text) {
+    if (settings.text(name).isEmpty()) {
+      return;
+    }
+    Optional<Duration> value = settings.duration(name);
+    if (value.isEmpty() || value.get().compareTo(minimum) < 0) {
+      violations.add(
+          "CFG-14 " + name + " must be at least " + text + " when the console is enabled");
+    }
+  }
+
+  private static boolean isAllowedJwksUri(URI uri) {
+    String scheme = scheme(uri);
+    String host = uri.getHost();
+    if (host == null) {
+      return false;
+    }
+    return "https".equals(scheme) || ("http".equals(scheme) && isInternalServiceName(host));
+  }
+
+  /**
+   * Whether {@code host} is a plain internal service name, the only target plain {@code http://}
+   * may reach (decision D-A18): one DNS label of letters, digits and hyphens that starts with a
+   * letter and does not end with a hyphen, so no dot (no public name), no IP literal (IPv4, an
+   * all-digit or {@code 0x} integer form, or a bracketed IPv6 address), and not {@code localhost},
+   * which inside the container is the backend itself. Any service or alias name is accepted, for
+   * example {@code keycloak-edge} or {@code keycloak}.
+   */
+  static boolean isInternalServiceName(String host) {
+    return INTERNAL_SERVICE_NAME.matcher(host).matches()
+        && !"localhost".equals(host.toLowerCase(Locale.ROOT));
+  }
+
+  private static Optional<URI> uri(String value) {
+    try {
+      return Optional.of(new URI(value));
+    } catch (URISyntaxException invalid) {
+      return Optional.empty();
+    }
+  }
+
+  private static String scheme(URI uri) {
+    return uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+  }
+
   // ==================== HELPERS ====================
 
   private static boolean isSafeShowDetails(String value) {
@@ -289,6 +452,19 @@ public final class ProductionConfigurationGuard implements EnvironmentPostProces
       try {
         return text(name).map(Integer::valueOf);
       } catch (NumberFormatException exception) {
+        return Optional.empty();
+      }
+    }
+
+    /** Whether the key is bound at all, blank or with an unresolved placeholder included. */
+    boolean present(String name) {
+      return binder.bind(name, Bindable.of(String.class)).isBound();
+    }
+
+    Optional<Duration> duration(String name) {
+      try {
+        return Optional.ofNullable(binder.bind(name, Bindable.of(Duration.class)).orElse(null));
+      } catch (RuntimeException invalid) {
         return Optional.empty();
       }
     }

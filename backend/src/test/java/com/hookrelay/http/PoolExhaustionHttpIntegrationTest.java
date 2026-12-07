@@ -3,13 +3,14 @@ package com.hookrelay.http;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.hookrelay.api.ApiExceptionHandler;
 import com.hookrelay.auth.ApiKeyAuthService;
-import com.hookrelay.common.ApiExceptionHandler;
 import com.hookrelay.event.api.CreateEventRequest;
 import com.hookrelay.event.application.EventIngestionService;
 import com.hookrelay.testsupport.ContractRequests;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
+import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.URI;
@@ -46,7 +47,7 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>The test holds every connection of the Hikari pool, so the admission filter's API-key lookup
  * cannot obtain one. The pool has {@value #POOL_SIZE} connections, the smallest size the connection
- * budget accepts for this context (5 scheduler threads + 4 web floor; outbox, fan-out and
+ * budget accepts for this context (6 scheduler threads + 4 web floor; outbox, fan-out and
  * dispatcher are off), and a {@value #CONNECTION_TIMEOUT_MS} ms connection timeout, Hikari's
  * minimum.
  *
@@ -59,7 +60,7 @@ import tools.jackson.databind.ObjectMapper;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PoolExhaustionHttpIntegrationTest extends AbstractHookRelayIntegrationTest {
 
-  private static final int POOL_SIZE = 9;
+  private static final int POOL_SIZE = 10;
   private static final int CONNECTION_TIMEOUT_MS = 250;
   private static final String KEY = "hr_live_poolexh_abcdefghijklmnopqrstuvwx";
   private static final String EVENT = "{\"eventType\":\"pool.exhausted\",\"data\":{\"n\":1}}";
@@ -171,7 +172,7 @@ class PoolExhaustionHttpIntegrationTest extends AbstractHookRelayIntegrationTest
     // Given
     holdEveryConnection();
     URI base = URI.create("http://localhost:" + port + "/");
-    List<Operation> operations = OpenApiContract.operations();
+    List<Operation> operations = OpenApiContract.operations(SecurityScheme.API_KEY);
 
     // When / Then
     for (Operation operation : operations) {

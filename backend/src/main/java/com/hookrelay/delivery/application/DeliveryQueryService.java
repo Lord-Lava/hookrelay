@@ -1,8 +1,9 @@
 package com.hookrelay.delivery.application;
 
 import com.hookrelay.common.InvalidRequestException;
-import com.hookrelay.delivery.application.KeysetCursor.DeliveryPosition;
-import com.hookrelay.delivery.application.KeysetCursor.SequencePosition;
+import com.hookrelay.common.pagination.KeysetCursor;
+import com.hookrelay.common.pagination.KeysetCursor.SequencePosition;
+import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryCycle;
@@ -139,12 +140,12 @@ public class DeliveryQueryService {
       Runnable existenceCheck) {
     int size = limit(limit, DEFAULT_DELIVERY_LIMIT);
     String scope = deliveryScope(projectId, filter);
-    DeliveryPosition after = cursor == null ? null : KeysetCursor.decodeDelivery(cursor, scope);
+    TimeIdPosition after = cursor == null ? null : KeysetCursor.decodeTimeId(cursor, scope);
     existenceCheck.run();
     return page(
         confirmedIfEmpty(repository.page(projectId, filter, after, size + 1), existenceCheck),
         size,
-        last -> KeysetCursor.encode(new DeliveryPosition(last.createdAt(), last.id()), scope));
+        last -> KeysetCursor.encode(new TimeIdPosition(last.createdAt(), last.id()), scope));
   }
 
   /**

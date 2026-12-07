@@ -3,7 +3,7 @@ info:
   title: HookRelay API
   version: 0.2.0
   description: |
-    Project-scoped event ingestion and webhook endpoint management. All /v1 requests
+    Project-scoped event ingestion and webhook endpoint management. All machine /v1 requests
     require X-Api-Key. The default body cap is 270336 bytes (264 KiB), enforced while
     reading even without Content-Length; event data is separately limited to 262144
     serialized UTF-8 bytes; exceeding either limit returns 413. The delivered webhook body built
@@ -23,9 +23,19 @@ info:
     the event, after which the same key is accepted as a new event.
     Replays have their own quota (default 10 per 60 seconds per project) on top of the
     request quota. Limits can be changed by deployment configuration.
-    Admission is default-deny: every path requires X-Api-Key, and a request path that is
-    not canonical (empty or dot segments, encoded separators or control characters,
-    malformed escapes) is rejected with 400 before authentication. This listener serves
+    Admission is default-deny: every path except the console routes below requires X-Api-Key,
+    and a request path that is not canonical (empty or dot segments, encoded separators or
+    control characters, malformed escapes) is rejected with 400 before authentication.
+    Request paths must be canonical: path parameters (;), encoded slashes or backslashes and
+    dot segments are rejected with 400. A pre-release contract change of step A.2 of
+    docs/AUTH_PLAN.md (decision D-A16, ADR-029) extends this to forms admission used to resolve
+    and serve: a ;-parameter in any segment (for example
+    /v1;x/events), an encoded percent sign (%25), period (%2E) or semicolon (%3B), and a line or
+    paragraph separator; with a valid key such a request is now refused with 400 (detail
+    "Request path is not acceptable") after admission, so it still counts against the project's
+    request quota. A request method outside DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT is
+    refused the same way, and a request header or query parameter name, or a header value, that
+    holds a control character is refused with 400 when the operation reads it. This listener serves
     no Actuator path (401 without a key, 404 with one); health probes, metrics and build
     info are served on a private management listener that is not part of this API.
     Errors are RFC 9457 application/problem+json documents with type, title, status,
@@ -77,6 +87,81 @@ info:
     retention period (30 days by default), the event, its deliveries, attempts and cycles answer
     404.
 
+    Console routes (/v1/console/..., tag console) are the dashboard's API: only the dashboard's
+    backend-for-frontend calls them, on the internal network, with a Keycloak access token
+    (Authorization: Bearer, security scheme consoleBearer), never with X-Api-Key, and the public
+    API host answers 404 for them. They are not part of the public machine API, and they exist only
+    where the operator enables the console. Their problems use typed type URIs
+    (urn:hookrelay:problem:<slug>); every other response keeps about:blank. Every console response
+    carries Cache-Control: no-store, X-Content-Type-Options: nosniff and X-Frame-Options: DENY;
+    machine responses carry none of the latter two.
+    Console authorization (docs/AUTH_PLAN.md Section 6): a user acts in an organization through a
+    membership with one of four roles (owner, admin, developer, viewer), each a fixed set of
+    permissions. An organization or project ID in a console path is a selector honoured only
+    through such a membership, checked on every request; an unknown ID, another organization's ID
+    and a deactivated organization all answer 404 (no existence oracle), a member whose role lacks
+    the route's permission 403 (insufficient-role), and no console route reads an organization or
+    project ID from a request body. Every console change is checked again inside its transaction
+    and writes one row of the organization's audit log
+    (GET /v1/console/organizations/{organizationId}/audit-events).
+    Invitations (step A.4): an owner or admin invites an email address to a role it may grant;
+    the creating response alone carries the accept link, whose URL fragment holds the
+    single-use token (stored only as its SHA-256; no email is sent), and the invited person,
+    signed in with that verified address, accepts it once before it expires. Where one status
+    of a console operation can carry more than one problem type, the response references the
+    first and the operation's x-problem-alternatives extension lists the response components
+    of the others for that status, for example '409': [InvitationLimitReached].
+    Projects and API keys (step A.5): owners and admins create and rename an organization's
+    projects; owners, admins and developers create and revoke a project's API keys. The creating
+    response (201, Cache-Control: no-store) is the only one that carries the whole key
+    (CreatedApiKey.secret); HookRelay stores only its SHA-256, and no list or read returns the key
+    or its hash. A revoked key is refused by the machine API with 401 from the next request on.
+    Project resources (step A.6): every machine operation on endpoints, subscriptions, events
+    (read only), deliveries, attempts, cycles and replay has a console mirror under
+    /v1/console/projects/{projectId}/... with the same path below /v1 (its operationId starts with
+    console). For the same project and input a mirror takes the same parameters and body and
+    answers the same response schemas and statuses; its problems are the console counterparts of
+    the machine components (the same type, title and detail, with the console's headers). A mirror
+    adds 403 (the caller's role, or an unverified email) and, where the machine operation has none,
+    404 (a project the caller cannot see), and it has no 429 of the project request quota: console
+    requests are not charged by it; its 429 is the console's own (step A.8, below). The replay
+    mirror also keeps the replay quota's 429: the project's replay quota is shared by machine and
+    console replays. Reading needs ENDPOINT_READ, EVENT_READ or
+    DELIVERY_READ (every member), changing endpoints and subscriptions ENDPOINT_WRITE and replaying
+    DELIVERY_REPLAY (owner, admin, developer). Every change is checked again under the
+    organization's row lock and writes one row of the organization's audit log, except an
+    idempotent no-op (enabling an enabled endpoint, disabling a disabled one, subscribing an
+    existing subscription, a replay repeat); a machine change writes none. A console replay records
+    the user as its actor. Console paths must be canonical, so a path value that needs
+    percent-encoding (an invalid event type, for example) is refused with 400 and the detail
+    Request path is not acceptable before the operation runs, where the machine operation validates
+    the value itself. There is no console event ingestion.
+    Offboarding (step A.7): DELETE /v1/console/me deletes the caller's account. It needs the header
+    X-Confirm-Delete: delete-my-account, is allowed with an unverified email, and is refused with
+    409 (last-owner, with the organizationIds whose ownership must be transferred first) while the
+    caller is the only owner of an active organization. It answers 204 once the Keycloak user is
+    deleted and the user row anonymised, or 202 with status DELETION_PENDING when Keycloak could not
+    be reached (the deletion completes later); from either answer on every console request of the
+    user is 401, and the user's email no longer appears in any console response once the deletion
+    completes. Open invitations to the caller's address are revoked in every organization only when
+    Keycloak confirms the address verified. POST
+    /v1/console/organizations/{organizationId}/deactivate (owners, with the current name typed as
+    confirmName) deactivates the organization: every API key of its projects and every open
+    invitation is revoked in the same transaction (a revoked key is refused with 401 from the next
+    request on), every console route of the organization and its projects answers 404 from then
+    on, and deliveries of accepted events still reach their terminal states.
+    Console rate limits (step A.8): every console operation documents 429
+    urn:hookrelay:problem:console-rate-limited (ConsoleRateLimited, with Retry-After and
+    Cache-Control: no-store). Each user's console requests are counted once per request in a fixed
+    window (default 600 per 60 seconds), after the token is validated and before the permission
+    check; creating an organization (5 per 24 hours per user), creating an invitation (30 per hour
+    per organization), accepting one (20 per hour per user, every attempt counts), creating an API
+    key and rotating an endpoint secret through the console (30 per hour per project each),
+    deleting the account (3 per 24 hours) and deactivating an organization (3 per 24 hours) also
+    have a quota of their own, charged only when the change commits except for acceptance. The
+    limits are configuration (hookrelay.console.rate-limit), counted in PostgreSQL across
+    instances; a limiter that cannot reach the database answers 503, never admits.
+
     Webhook requests HookRelay sends to registered endpoints are described by
     webhooks.eventDelivered; docs/receiving-webhooks.md is the receiver guide (signature
     verification, 300-second timestamp tolerance, webhook-id deduplication).
@@ -96,6 +181,9 @@ info:
     response field is cycleNumber.
 servers:
   - url: http://localhost:8080
+tags:
+  - name: console
+    description: "The dashboard's console API. BFF only: called by the dashboard's backend-for-frontend on the internal network with a Keycloak access token; Caddy answers 404 for /v1/console/* on the public API host. Not part of the public machine API."
 paths:
   /v1/events:
     post:
@@ -414,7 +502,9 @@ paths:
         an attempt records its result), or beyond the first 10,000, is retargeted by background
         reconciliation within seconds. Every accepted URL (at most 2048 UTF-8 bytes in canonical
         form) is applied to the queued deliveries. Setting `enabled` has the effect of the enable
-        and disable operations.
+        and disable operations. A patch that changes nothing (no field, or the current values
+        again, a URL compared in canonical form) answers 200 with the endpoint unchanged and writes
+        nothing; updatedAt does not move.
       security:
         - ProjectApiKey: []
       parameters:
@@ -1024,6 +1114,2519 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+
+  /v1/console/me:
+    get:
+      summary: The signed-in dashboard user (console)
+      description: >-
+        The caller's HookRelay user, provisioned from the token's Keycloak subject on its first
+        console request. email, emailVerified and displayName are the stored, authoritative values,
+        written monotonically by the token's issue time (an older token never restores an earlier
+        email or verified flag). memberships lists the caller's memberships of active organizations
+        with the caller's role, by organization name: all of them, at most 100, because
+        hookrelay.console.memberships.max-per-user cannot exceed 100. Allowed before the email is
+        verified; every console route except this one and DELETE /v1/console/me requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: The caller's profile and memberships.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleMe'
+        '400':
+          $ref: '#/components/responses/PathRejected'
+          description: 'A request header value (for example Authorization) holds a control character, which the HTTP firewall refuses'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    delete:
+      summary: Delete the signed-in user's account (console)
+      description: >-
+        Deletes the caller's HookRelay account and its Keycloak user (step A.7 of
+        docs/AUTH_PLAN.md, ADR-032). The caller's live address is read from Keycloak first; the
+        memberships are then removed in one transaction, with one USER_DELETED audit row per
+        organization left, and the user becomes DELETION_PENDING, so every later console request of
+        the user is 401. When Keycloak confirms the address verified, every open invitation to it
+        is revoked in every organization (an INVITATION_REVOKED row each, without the address), and
+        inviting the address is refused with 409 invitation-address-unavailable until the deletion
+        completes; afterwards it can be invited again. The Keycloak user is then deleted and the row
+        anonymised (DELETED: email, name and claims cleared; audit rows keep the user ID without an
+        email). Refused with 409 last-owner while the caller is the only owner of an active
+        organization; nothing changes then. The open invitations the caller created in the
+        organizations left are revoked with the memberships (INVITATION_REVOKED by the system,
+        reason creator-deleted). Allowed with an unverified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - in: header
+          name: X-Confirm-Delete
+          required: true
+          description: >-
+            Exactly delete-my-account, which the BFF sends only after the user confirmed; any other
+            value, or none, is refused with 400 and changes nothing.
+          schema: { type: string, const: delete-my-account }
+      responses:
+        '202':
+          description: >-
+            The account is closed for the console; Keycloak could not be reached, and its user is
+            deleted and the row anonymised later by the offboarding job (every 5 minutes).
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDeletionPending'
+        '204':
+          description: The Keycloak user is deleted and the HookRelay user row anonymised; no body.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'X-Confirm-Delete is missing or is not exactly delete-my-account (detail The X-Confirm-Delete header must be delete-my-account to delete the account.), or a request header value holds a control character, which the HTTP firewall refuses'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '409':
+          $ref: '#/components/responses/AccountDeletionLastOwner'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the caller''s account-delete quota (default 3 per 24 hours), is used; Retry-After gives the seconds until the window ends. Every attempt is charged before Keycloak is asked, a deletion refused with 409 included, so a sole owner''s repeated attempts stop here.'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations:
+    get:
+      summary: The caller's organizations (console)
+      description: >-
+        The active organizations the caller is a member of, with the caller's role, ordered by name.
+        The list is not paged and is complete: hookrelay.console.memberships.max-per-user (100 by
+        default) can be set no higher than 100, the most this list holds. A deactivated
+        organization is not listed.
+        Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: The caller's organizations.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationList'
+        '400':
+          $ref: '#/components/responses/PathRejected'
+          description: 'A request header value (for example Authorization) holds a control character, which the HTTP firewall refuses'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    post:
+      summary: Create an organization (console)
+      description: >-
+        Creates an organization whose owner is the caller, and records ORGANIZATION_CREATED in its
+        audit log. A user owns at most hookrelay.console.organizations.max-owned-per-user active
+        organizations (5 by default) and holds at most hookrelay.console.memberships.max-per-user
+        memberships (100 by default). Concurrent creations of one user are serialized, so the limit
+        holds under concurrency. The body may carry other properties; they are ignored. Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizationNameRequest'
+      responses:
+        '201':
+          description: The organization; the caller is its owner.
+          headers:
+            Location:
+              required: true
+              description: The organization's console path, /v1/console/organizations/{id}.
+              schema: { type: string, pattern: '^/v1/console/organizations/[0-9a-f-]{36}$' }
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'The body is not JSON, or name is missing, blank after trimming, longer than 120 characters or holds a control character'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '409':
+          $ref: '#/components/responses/OrganizationLimitReached'
+          description: 'The caller owns the most organizations allowed (detail Organization limit reached) or holds the most memberships allowed (detail Membership limit reached)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the caller''s organization-create quota (default 5 per 24 hours per user), is used; Retry-After gives the seconds until the window ends. A creation that fails is not charged.'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}:
+    get:
+      summary: An organization of the caller (console)
+      description: >-
+        The organization with the caller's role. Any member may read it (ORG_READ). An unknown ID,
+        another organization's ID and a deactivated organization all answer 404. Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      responses:
+        '200':
+          description: The organization.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    patch:
+      summary: Rename an organization (console)
+      description: >-
+        Sets the organization's name and records ORGANIZATION_RENAMED (details empty: a name can be
+        personal data); the same name again changes nothing and records nothing. Requires ORG_UPDATE
+        (owner, admin), checked again inside the change's transaction under the organization's row
+        lock, so a removal, a lowered role or a deactivation that commits after the check answers
+        403 or 404 and changes nothing. The organization is always the path's; an organizationId or
+        any other property in the body is ignored. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizationNameRequest'
+      responses:
+        '200':
+          description: The renamed organization.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, the body is not JSON, or name is missing, blank after trimming, longer than 120 characters or holds a control character'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/deactivate:
+    post:
+      summary: Deactivate an organization (console)
+      description: >-
+        Deactivates the organization in one transaction (step A.7 of docs/AUTH_PLAN.md, ADR-032):
+        every active API key of its projects and every open invitation is revoked, and one
+        ORGANIZATION_DEACTIVATED audit row records the two counts. A revoked key is refused by the
+        machine API with 401 from the next request on; every console route of the organization and
+        its projects answers 404 from the commit on. Endpoints, subscriptions, events and deliveries
+        are untouched: deliveries of accepted events reach their terminal states, and the data ages
+        out through retention. Memberships stay. There is no self-service reactivation (an operator
+        procedure, docs/identity-operations.md). Requires ORG_DEACTIVATE (owners), checked again
+        under the organization's row lock, and confirmName equal to the organization's current name
+        (exact, after trimming). The body may carry other properties; they are ignored. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrganizationDeactivationRequest'
+      responses:
+        '200':
+          description: The organization is deactivated; what was revoked.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationDeactivation'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, the body is not JSON, or confirmName is missing or is not the organization''s current name (detail The confirmation does not match the organization name); nothing changes'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is an admin, developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the organization''s organization-deactivate quota (default 3 per 24 hours), is used; Retry-After gives the seconds until the window ends. A deactivation that fails is not charged (it makes no outbound call, and a mistyped confirmName must not lock the owner out).'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/members:
+    get:
+      summary: The organization's members (console)
+      description: >-
+        A keyset page of the members, ordered by joinedAt and then userId, both ascending. Any
+        member may read it (MEMBER_READ). email and displayName are the users' stored values, null
+        for a user without them (a deleted user is anonymised). Read the next page by sending
+        nextCursor as cursor; a cursor is bound to the organization and the list. Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/consoleLimit'
+        - $ref: '#/components/parameters/consoleCursor'
+      responses:
+        '200':
+          description: A page of members; nextCursor is null on the last page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, limit is not an integer from 1 to 100, or cursor is malformed or bound to another organization or list (detail Invalid cursor)'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/members/{userId}:
+    patch:
+      summary: Change a member's role (console)
+      description: >-
+        Sets the member's role and records MEMBERSHIP_ROLE_CHANGED with details from and to. Any
+        member passes the route's permission (MEMBER_READ); the rules apply inside the change's
+        transaction under the organization's row lock. Another member: the caller needs
+        MEMBER_MANAGE and the rank rule (an owner may set any member to any role; an admin may
+        change only developers and viewers, and only to developer or viewer). The caller's own
+        membership: the role may only be lowered (any role) or kept; raising it is refused. The same
+        role again answers 200 without a change or an audit row. Demoting the last owner is
+        refused with 409; an ownership transfer is a promotion of another member to owner followed
+        by the former owner lowering their own role. A lowered role also revokes the member's open
+        invitations of roles the new role may not grant (INVITATION_REVOKED, reason
+        creator-role-lowered). BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/userId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemberRoleRequest'
+      responses:
+        '200':
+          description: The member with the new role.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId or userId is not a UUID, the body is not JSON, or role is not one of owner, admin, developer, viewer'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The rank rule or the self rule refuses the change (insufficient-role); an unverified email answers the EmailNotVerified problem instead'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization or the caller is not a member (Organization not found), or userId is not a member (Member not found)'
+        '409':
+          $ref: '#/components/responses/LastOwnerConflict'
+          description: 'The change would demote the organization''s last owner'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    delete:
+      summary: Remove a member, or leave (console)
+      description: >-
+        Removes the membership and records MEMBERSHIP_REMOVED, or MEMBERSHIP_LEFT when userId is the
+        caller. Any member may leave; removing another member needs MEMBER_MANAGE and the rank rule
+        (an owner may remove anyone; an admin only developers and viewers). Removing the last owner,
+        the caller included, is refused with 409. A userId that is not a member answers 404, not
+        204, so a mistyped ID is visible. Every open invitation the member created in the
+        organization is revoked with the membership (INVITATION_REVOKED, reason creator-removed).
+        BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/userId'
+      responses:
+        '204':
+          description: The membership is gone.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId or userId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller may not remove that member (insufficient-role); an unverified email answers the EmailNotVerified problem instead'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization or the caller is not a member (Organization not found), or userId is not a member (Member not found)'
+        '409':
+          $ref: '#/components/responses/LastOwnerConflict'
+          description: 'The removal would leave the organization without an owner'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/audit-events:
+    get:
+      summary: The organization's audit log (console)
+      description: >-
+        A keyset page of the organization's audit rows, newest first (createdAt, then id, both
+        descending), optionally only one project's (a project of another organization matches
+        nothing). Every console mutation writes one row in its own transaction; rows are kept 400
+        days by default and cannot be changed. details is a small allowlisted object per action
+        (for example from and to of a role change); it never holds secrets, tokens, keys, payloads,
+        names or other free text. Requires AUDIT_READ (owner, admin). Read the next page by sending
+        nextCursor as cursor with the same projectId. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - in: query
+          name: projectId
+          required: false
+          description: Only rows of this project of the organization.
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/consoleLimit'
+        - $ref: '#/components/parameters/consoleCursor'
+      responses:
+        '200':
+          description: A page of audit rows; nextCursor is null on the last page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId or projectId is not a UUID, limit is not an integer from 1 to 100, or cursor is malformed or bound to another organization, project filter or list (detail Invalid cursor)'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/invitations:
+    post:
+      summary: Invite a person to the organization (console)
+      description: >-
+        Invites an email address to a role and returns the invitation with its accept link, the
+        dashboard's /invitations/accept page with the token in the URL fragment
+        (#token=hri_...): this response is the only one that ever contains the token, which
+        HookRelay stores only as its SHA-256 and never sends by email (step A.4). Requires
+        INVITATION_MANAGE (owner, admin) and the rank rule on the new role: an owner may invite to
+        any role, an admin to developer or viewer. An open invitation of the same address (pending
+        or expired) is replaced: it is revoked (audit INVITATION_REVOKED with reason replaced) when
+        the caller may revoke its role, otherwise the call is refused with 403 and it stays as it
+        is. An organization holds at most hookrelay.console.invitations.max-pending-per-organization
+        pending invitations (50 by default), counted after a replacement; an expired one does not
+        count. The address is trimmed and stored in lower case; an active member's address is
+        refused, and so is an address whose verified account is being deleted, until that deletion
+        is finalized. The invitation expires hookrelay.console.invitations.ttl (7 days by default)
+        after its creation, by the database clock. Creations of one address are serialized with
+        that address's deletion. Records INVITATION_CREATED with the role only. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+        '409': [InvitationAddressUnavailable, InvitationLimitReached]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationRequest'
+      responses:
+        '201':
+          description: The invitation and its accept link; shown once.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored; this one holds the token.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedInvitation'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, the body is not JSON, email is not 3 to 320 printable ASCII characters with exactly one @ between other characters, or role is not one of owner, admin, developer, viewer'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer, an admin invites to owner or admin, or an admin would replace an open owner or admin invitation (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
+        '409':
+          $ref: '#/components/responses/AlreadyMember'
+          description: 'An active member has this address (already-member); a verified account with this address is being deleted (InvitationAddressUnavailable); or the organization holds the most pending invitations allowed (InvitationLimitReached); the alternatives are in x-problem-alternatives'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the organization''s invitation-create quota (default 30 per hour), is used; Retry-After gives the seconds until the window ends. A creation that fails is not charged.'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    get:
+      summary: The organization's open invitations (console)
+      description: >-
+        A keyset page of the open invitations, pending and expired (accepted and revoked ones are
+        never listed), newest first (createdAt, then id, both descending), each with its status by
+        the database clock. Never contains a token. Requires INVITATION_MANAGE (owner, admin). Read
+        the next page by sending nextCursor as cursor; a cursor is bound to the organization and the
+        list. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/consoleLimit'
+        - $ref: '#/components/parameters/consoleCursor'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '200':
+          description: A page of open invitations; nextCursor is null on the last page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, limit is not an integer from 1 to 100, or cursor is malformed or bound to another organization or list (detail Invalid cursor)'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/invitations/{invitationId}:
+    delete:
+      summary: Revoke an open invitation (console)
+      description: >-
+        Revokes an open invitation (pending or expired) and records INVITATION_REVOKED with its
+        role. Requires INVITATION_MANAGE and the rank rule on the invitation's role: an owner may
+        revoke any invitation, an admin only developer and viewer invitations. An invitation that is
+        unknown, another organization's, accepted or revoked already answers 404. A revoked
+        invitation can no longer be accepted. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+        - $ref: '#/components/parameters/invitationId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '204':
+          description: The invitation is revoked.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId or invitationId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer, or an admin revokes an owner or admin invitation (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization or the caller is not a member (Organization not found), or invitationId is not an open invitation of the organization (Invitation not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/invitations/accept:
+    post:
+      summary: Accept an invitation (console)
+      description: >-
+        Accepts the invitation of the token the dashboard read from the accept link's fragment and
+        makes the caller a member with the invited role; the membership's creator is the inviter.
+        The caller's stored email must be verified and equal to the invited address. Checked under
+        the caller's user row lock (an account that is being deleted answers 401, also on a repeat)
+        and the organization's row lock. An unknown, expired, revoked or someone else's invitation,
+        one of a deactivated organization, and one whose inviter may no longer grant its role (no
+        longer a member, or lowered to a role that cannot invite to it) all answer the same 404. A
+        repeat by the user who accepted it answers the same 200 again without a change while that
+        user is still a member, and the same 404 once they have left. A different verified address
+        answers 403 and leaves the invitation open. Records INVITATION_ACCEPTED and
+        MEMBERSHIP_ADDED. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+        '409': [OrganizationLimitReached]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationAcceptRequest'
+      responses:
+        '200':
+          description: The organization joined and the role granted, or the same for a repeat.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationAccepted'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'The body is not JSON, or token is missing or not hri_ followed by 43 base64url characters'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+          description: 'As every console route; also when the caller''s account is no longer active under its row lock'
+        '403':
+          $ref: '#/components/responses/InvitationEmailMismatch'
+          description: 'The caller''s verified email is not the invited address (invitation-email-mismatch); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/InvitationInvalid'
+          description: 'The token is unknown, expired, revoked, accepted by another user (or by the caller, who has left since), its inviter may no longer grant its role, or its organization is deactivated: one answer for all'
+        '409':
+          $ref: '#/components/responses/AlreadyMember'
+          description: 'The caller is a member already (already-member), or holds the most memberships allowed (OrganizationLimitReached, detail Membership limit reached, x-problem-alternatives)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the caller''s invitation-accept quota (default 20 per hour per user), is used; Retry-After gives the seconds until the window ends. Every acceptance attempt is charged before it runs, also one with an invalid token.'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/organizations/{organizationId}/projects:
+    get:
+      summary: The organization's projects (console)
+      description: >-
+        The organization's projects, ordered by name, then environment and id, at most
+        hookrelay.console.projects.max-per-organization (20 by default, the creation limit). Any
+        member may read them (PROJECT_READ). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      responses:
+        '200':
+          description: The organization's projects.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization, or the caller is not a member'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    post:
+      summary: Create a project (console)
+      description: >-
+        Creates a project in the organization with the caller as its creator and records
+        PROJECT_CREATED (details empty: a name can be personal data). Requires PROJECT_MANAGE
+        (owner, admin), checked again inside the creation's transaction under the organization's
+        row lock, so a removal, a lowered role or a deactivation that commits after the check
+        answers 403 or 404 and creates nothing. An organization holds at most
+        hookrelay.console.projects.max-per-organization projects (20 by default); concurrent
+        creations are serialized on the organization, so the limit holds under concurrency. The
+        name is unique within the organization per environment. The organization is always the
+        path's; an organizationId or any other property in the body is ignored. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/organizationId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreateRequest'
+      responses:
+        '201':
+          description: The project.
+          headers:
+            Location:
+              required: true
+              description: The project's console path, /v1/console/projects/{id}.
+              schema: { type: string, pattern: '^/v1/console/projects/[0-9a-f-]{36}$' }
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'organizationId is not a UUID, the body is not JSON, name is missing, blank after trimming, longer than 120 characters or holds a control character, or environment is not one of development, staging, production'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown or deactivated organization (also when it was deactivated after the permission check), or the caller is not a member'
+        '409':
+          $ref: '#/components/responses/ProjectConflict'
+          description: 'The organization has a project of this name in this environment (detail A project with this name and environment already exists), or holds the most projects allowed (detail Project limit reached)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}:
+    get:
+      summary: A project of the caller's organization (console)
+      description: >-
+        The project. Any member of its organization may read it (PROJECT_READ). An unknown ID, a
+        project of another organization and a project of a deactivated organization all answer
+        404. Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+      responses:
+        '200':
+          description: The project.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    patch:
+      summary: Rename a project (console)
+      description: >-
+        Sets the project's name and records PROJECT_RENAMED (details empty); the same name again
+        changes nothing and records nothing. The environment never changes. Requires
+        PROJECT_MANAGE (owner, admin), checked again inside the change's transaction under the
+        organization's row lock. Renaming briefly blocks the project's foreign-key checks (event
+        ingestion and fan-out) until it commits, because the name is part of a unique index. The
+        project is always the path's; any property in the body other than name is ignored. BFF
+        only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectNameRequest'
+      responses:
+        '200':
+          description: The renamed project.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, the body is not JSON, or name is missing, blank after trimming, longer than 120 characters or holds a control character'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a developer or viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization (also when it was deactivated after the permission check), or the caller is not a member of its organization (detail Project not found)'
+        '409':
+          $ref: '#/components/responses/ProjectConflict'
+          description: 'Another project of the organization has this name in this project''s environment (detail A project with this name and environment already exists)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/api-keys:
+    get:
+      summary: The project's API keys (console)
+      description: >-
+        A keyset page of the project's API keys, newest first (createdAt, then id, both
+        descending): metadata only, never a secret or hash. Active keys only unless
+        includeRevoked=true. lastUsedAt is accurate to the sampling window of
+        hookrelay.auth.last-used-sampling-seconds (60 s by default). Any member may read them
+        (API_KEY_READ). Read the next page by sending nextCursor as cursor with the same
+        includeRevoked; a cursor is bound to the project, the list and that filter. Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/includeRevoked'
+        - $ref: '#/components/parameters/consoleLimit'
+        - $ref: '#/components/parameters/consoleCursor'
+      responses:
+        '200':
+          description: A page of API keys; nextCursor is null on the last page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyList'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, includeRevoked is not true or false, limit is not an integer from 1 to 100, or cursor is malformed or bound to another project, list or includeRevoked value (detail Invalid cursor)'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    post:
+      summary: Create an API key of the project (console)
+      description: >-
+        Creates a project API key and returns it with its secret, the whole key
+        hr_live_<12 letters or digits>_<43 base64url characters> (32 random bytes): this response
+        is the only one that ever contains it; HookRelay stores only its SHA-256 and the prefix,
+        and never logs it. The key authenticates the machine API exactly like an
+        operator-created key, from its first request. Records API_KEY_CREATED with the key's
+        public prefix and the caller as creator. Requires API_KEY_MANAGE (owner, admin,
+        developer), checked again inside the creation's transaction under the organization's row
+        lock, so no key is created in an organization deactivated after the permission check. A
+        project holds at most hookrelay.console.api-keys.max-active-per-project active keys (20
+        by default). The project is always the path's; any property in the body other than name
+        is ignored. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyRequest'
+      responses:
+        '201':
+          description: The key and its secret; shown once.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored; this one holds the secret.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedApiKey'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, the body is not JSON, or name is missing, blank after trimming, longer than 80 characters or holds a control character'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization (also when it was deactivated after the permission check), or the caller is not a member of its organization (detail Project not found)'
+        '409':
+          $ref: '#/components/responses/ApiKeyLimitReached'
+          description: 'The project holds the most active API keys allowed (api-key-limit-reached)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the project''s api-key-create quota (default 30 per hour), is used; Retry-After gives the seconds until the window ends. A creation that fails is not charged.'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/api-keys/{apiKeyId}:
+    delete:
+      summary: Revoke an API key of the project (console)
+      description: >-
+        Revokes the key with the caller as revoker and records API_KEY_REVOKED; the key's next
+        request to the machine API answers 401. A key of the project that is revoked already
+        answers 204 again without a change or an audit row. A key of another project or
+        organization answers 404 and stays as it is. Requires API_KEY_MANAGE (owner, admin,
+        developer), checked again inside the revocation's transaction under the organization's
+        row lock. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/apiKeyId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '204':
+          description: The key is revoked (now or before).
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or apiKeyId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (Project not found), or apiKeyId is not a key of the project (API key not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints:
+    get:
+      operationId: consoleListEndpoints
+      summary: List the project's endpoints (console)
+      description: >-
+        Console mirror of GET /v1/endpoints (step A.6): the same parameters, body, response and
+        statuses for the authorized project, with the console's credential and headers. Signing
+        secrets are not returned. Any member may read them (ENDPOINT_READ). Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 0, default: 0 }
+        - in: query
+          name: size
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: A page of endpoints (signing secrets are not returned).
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [endpoints, page, size, total]
+                properties:
+                  endpoints:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WebhookEndpoint'
+                  page: { type: integer, minimum: 0 }
+                  size: { type: integer, minimum: 1, maximum: 100 }
+                  total: { type: integer, minimum: 0 }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, page is not an integer of at least 0, or size is not an integer from 1 to 100'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    post:
+      operationId: consoleCreateEndpoint
+      summary: Create a webhook endpoint of the project and return its signing secret once (console)
+      description: >-
+        Console mirror of POST /v1/endpoints (step A.6): the same parameters, body, response and
+        statuses for the authorized project, with the console's credential and headers. The URL's
+        DNS resolution and SSRF check run before the transaction (ADR-008). The signing secret is
+        returned exactly as the machine API returns it, once. Requires ENDPOINT_WRITE (owner, admin,
+        developer), checked again inside the change's transaction under the organization's row lock;
+        the change writes one row of the organization's audit log (ENDPOINT_CREATED). Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEndpointRequest'
+      responses:
+        '201':
+          description: Endpoint created; signingSecret is disclosed only once.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedEndpointResult'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy) or invalid request fields'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found); also when the organization was deactivated after the permission check'
+        '409':
+          $ref: '#/components/responses/ConsoleConflict'
+          description: 'Endpoint URL already exists for this project, or the project has reached its 1000 nondeleted endpoint limit'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/SigningUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}:
+    get:
+      operationId: consoleGetEndpoint
+      summary: Get one endpoint of the project (console)
+      description: >-
+        Console mirror of GET /v1/endpoints/{endpointId} (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        An endpoint of another project answers 404. ENDPOINT_READ (every member). Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Endpoint details without signing secrets.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    patch:
+      operationId: consoleUpdateEndpoint
+      summary: Update an endpoint's URL, description, or enabled state (console)
+      description: >-
+        Console mirror of PATCH /v1/endpoints/{endpointId} (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        Omitted or null fields keep their values; a new URL retargets the endpoint's non-terminal
+        deliveries, as on the machine API. Requires ENDPOINT_WRITE (owner, admin, developer),
+        checked again inside the change's transaction under the organization's row lock; the change
+        writes the organization's audit log: ENDPOINT_UPDATED for a new URL or description, and
+        ENDPOINT_ENABLED or ENDPOINT_DISABLED when enabled flips (both rows for a patch that does
+        both). A patch that changes nothing answers 200 without a transaction, a lock or an audit
+        row. Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEndpointRequest'
+      responses:
+        '200':
+          description: Endpoint details without signing secrets.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, invalid URL (including a canonical URL over 2048 UTF-8 bytes or one rejected by the SSRF policy), invalid request fields, or enabled=true without a configured signing secret'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '409':
+          $ref: '#/components/responses/ConsoleConflict'
+          description: 'Endpoint URL already exists for this project'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    delete:
+      operationId: consoleDeleteEndpoint
+      summary: Soft-delete an endpoint of the project (console)
+      description: >-
+        Console mirror of DELETE /v1/endpoints/{endpointId} (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        Queued deliveries are cancelled with ENDPOINT_DELETED as on the machine API; the request
+        waits at most 5 seconds for its locks, the organization's included, and is then answered 503
+        with Retry-After. Requires ENDPOINT_WRITE (owner, admin, developer), checked again inside
+        the change's transaction under the organization's row lock; the change writes one row of the
+        organization's audit log (ENDPOINT_DELETED). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '204':
+          description: 'Endpoint soft-deleted. At most 10,000 queued deliveries are cancelled before the response; any beyond that are cancelled asynchronously by the engine housekeeping tick.'
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint, an endpoint already deleted or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/enable:
+    post:
+      operationId: consoleEnableEndpoint
+      summary: Enable delivery to an endpoint of the project (console)
+      description: >-
+        Console mirror of POST /v1/endpoints/{endpointId}/enable (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. Enabling an enabled endpoint changes nothing and writes no audit row. Requires
+        ENDPOINT_WRITE (owner, admin, developer), checked again inside the change's transaction
+        under the organization's row lock; the change writes one row of the organization's audit log
+        (ENDPOINT_ENABLED). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '200':
+          description: 'Endpoint enabled'
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, or the endpoint has no configured signing secret'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/disable:
+    post:
+      operationId: consoleDisableEndpoint
+      summary: Disable delivery to an endpoint of the project (console)
+      description: >-
+        Console mirror of POST /v1/endpoints/{endpointId}/disable (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. Disabling a disabled endpoint changes nothing and writes no audit row. Requires
+        ENDPOINT_WRITE (owner, admin, developer), checked again inside the change's transaction
+        under the organization's row lock; the change writes one row of the organization's audit log
+        (ENDPOINT_DISABLED). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '200':
+          description: 'Endpoint disabled'
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/rotate-secret:
+    post:
+      operationId: consoleRotateEndpointSecret
+      summary: Rotate the signing secret of an endpoint of the project, disclosed once (console)
+      description: >-
+        Console mirror of POST /v1/endpoints/{endpointId}/rotate-secret (step A.6): the same
+        parameters, body, response and statuses for the authorized project, with the console's
+        credential and headers. The new secret is returned exactly as the machine API returns it,
+        once. Requires ENDPOINT_WRITE (owner, admin, developer), checked again inside the change's
+        transaction under the organization's row lock; the change writes one row of the
+        organization's audit log (ENDPOINT_SECRET_ROTATED, never the secret). Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '200':
+          description: Signing secret rotated; new value disclosed only once.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotateSecretResult'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window, or the project''s endpoint-secret-rotate quota (default 30 console rotations per hour; machine rotations are not charged), is used; Retry-After gives the seconds until the window ends. A rotation that fails is not charged.'
+        '503':
+          $ref: '#/components/responses/SigningUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions/{eventType}:
+    put:
+      operationId: consoleSubscribeEndpoint
+      summary: Subscribe an endpoint of the project to an event type, idempotent (console)
+      description: >-
+        Console mirror of PUT /v1/endpoints/{endpointId}/subscriptions/{eventType} (step A.6): the
+        same parameters, body, response and statuses for the authorized project, with the console's
+        credential and headers. Requires ENDPOINT_WRITE (owner, admin, developer), checked again
+        inside the change's transaction under the organization's row lock; the change writes one row
+        of the organization's audit log (SUBSCRIPTION_ADDED with the eventType; an existing
+        subscription is returned with 200 and writes none). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: eventType
+          required: true
+          schema: { type: string, maxLength: 128, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$' }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '201':
+          description: Subscription created.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointSubscription'
+        '200':
+          description: Subscription already exists; returned without duplication.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointSubscription'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted; an eventType that needs percent-encoding never reaches validation: the non-canonical console path is refused first with detail Request path is not acceptable'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '409':
+          $ref: '#/components/responses/ConsoleConflict'
+          description: 'The endpoint already has the maximum number of active subscriptions (hookrelay.endpoints.max-subscriptions-per-endpoint, default 100); an existing subscription is still returned with 200'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+    delete:
+      operationId: consoleUnsubscribeEndpoint
+      summary: Remove an endpoint's subscription to an event type (console)
+      description: >-
+        Console mirror of DELETE /v1/endpoints/{endpointId}/subscriptions/{eventType} (step A.6):
+        the same parameters, body, response and statuses for the authorized project, with the
+        console's credential and headers. Requires ENDPOINT_WRITE (owner, admin, developer), checked
+        again inside the change's transaction under the organization's row lock; the change writes
+        one row of the organization's audit log (SUBSCRIPTION_REMOVED with the eventType). Requires
+        a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: eventType
+          required: true
+          schema: { type: string, maxLength: 128, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$' }
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+      responses:
+        '204':
+          description: 'Subscription removed'
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, or eventType is blank, longer than 128 characters or not lowercase dotted; an eventType that needs percent-encoding never reaches validation: the non-canonical console path is refused first with detail Request path is not acceptable'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (ENDPOINT_WRITE is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or subscription, or an endpoint of another project (detail Endpoint not found or Subscription not found for event type)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/endpoints/{endpointId}/subscriptions:
+    get:
+      operationId: consoleListEndpointSubscriptions
+      summary: List the active subscriptions of an endpoint of the project (console)
+      description: >-
+        Console mirror of GET /v1/endpoints/{endpointId}/subscriptions (step A.6): the same
+        parameters, body, response and statuses for the authorized project, with the console's
+        credential and headers. ENDPOINT_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: endpointId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 0, default: 0 }
+        - in: query
+          name: size
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: A page of active subscriptions.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or endpointId is not a UUID, page is not an integer of at least 0, or size is not an integer from 1 to 100'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown endpoint or an endpoint of another project (detail Endpoint not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/events/{eventId}:
+    get:
+      operationId: consoleGetEvent
+      summary: Get an event of the project, with its data (console)
+      description: >-
+        Console mirror of GET /v1/events/{eventId} (step A.6): the same parameters, body, response
+        and statuses for the authorized project, with the console's credential and headers. The
+        event and its data are returned exactly as the machine API returns them; the BFF decides how
+        to render them. EVENT_READ (every member). There is no console event ingestion. Requires a
+        verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: eventId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The event.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or eventId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown event, an event of another project, or an event the retention job deleted (detail Event not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/events/{eventId}/deliveries:
+    get:
+      operationId: consoleListEventDeliveries
+      summary: List the deliveries of one event of the project, newest first (console)
+      description: >-
+        Console mirror of GET /v1/events/{eventId}/deliveries (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        A cursor is bound to the project, the list and the status as on the machine API.
+        DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: eventId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/deliveryStatus'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of the event's deliveries; an event without deliveries has an empty page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or eventId is not a UUID; status is not a delivery status; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, status or list'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown event, an event of another project, or an event the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries:
+    get:
+      operationId: consoleListDeliveries
+      summary: List the project's deliveries, newest first (console)
+      description: >-
+        Console mirror of GET /v1/deliveries (step A.6): the same parameters, body, response and
+        statuses for the authorized project, with the console's credential and headers.
+        status=DEAD_LETTERED is the dead-letter view. A cursor is bound to the project, the filters
+        and the list as on the machine API, so a machine cursor reads the same next page here.
+        DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - $ref: '#/components/parameters/deliveryStatus'
+        - in: query
+          name: endpointId
+          required: false
+          description: Only deliveries to this endpoint, including a deleted one.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: eventId
+          required: false
+          description: Only deliveries of this event.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: createdAfter
+          required: false
+          description: Only deliveries created at or after this instant (inclusive). createdAt has microsecond precision; an instant with finer digits is compared exactly, so a delivery created before it is never included.
+          schema: { type: string, format: date-time, example: '2026-12-01T00:00:00Z' }
+        - in: query
+          name: createdBefore
+          required: false
+          description: Only deliveries created before this instant (exclusive); must be later than createdAfter when both are sent. An instant with digits finer than a microsecond is compared exactly, so a delivery created before it is never excluded.
+          schema: { type: string, format: date-time, example: '2026-12-02T00:00:00Z' }
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of deliveries; nextCursor is present while more match.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId is not a UUID; status is not a delivery status; endpointId or eventId is not a UUID; createdAfter or createdBefore is not an ISO-8601 instant between the years 1 and 9999; createdAfter is not earlier than createdBefore; limit is not an integer from 1 to 100; or cursor is malformed or bound to another project, filter set or list'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries/{deliveryId}:
+    get:
+      operationId: consoleGetDelivery
+      summary: Get a delivery of the project (console)
+      description: >-
+        Console mirror of GET /v1/deliveries/{deliveryId} (step A.6): the same parameters, body,
+        response and statuses for the authorized project, with the console's credential and headers.
+        DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The delivery's current state; no payload, secret or lease field.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or deliveryId is not a UUID'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (detail Delivery not found)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries/{deliveryId}/attempts:
+    get:
+      operationId: consoleListDeliveryAttempts
+      summary: List a delivery's attempts across all its cycles (console)
+      description: >-
+        Console mirror of GET /v1/deliveries/{deliveryId}/attempts (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/historyLimit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of attempts; a delivery not yet attempted has an empty page.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryAttemptListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the attempts of this delivery'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries/{deliveryId}/cycles:
+    get:
+      operationId: consoleListDeliveryCycles
+      summary: List a delivery's cycles (console)
+      description: >-
+        Console mirror of GET /v1/deliveries/{deliveryId}/cycles (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. DELIVERY_READ (every member). Requires a verified email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/historyLimit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: A page of cycles.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryCycleListResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'projectId or deliveryId is not a UUID; limit is not an integer from 1 to 100; or cursor is malformed or not bound to the cycles of this delivery'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/EmailNotVerified'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery the retention job deleted (never an empty page)'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
+  /v1/console/projects/{projectId}/deliveries/{deliveryId}/replay:
+    post:
+      operationId: consoleReplayDelivery
+      summary: Replay a dead-lettered delivery of the project in a new delivery cycle (console)
+      description: >-
+        Console mirror of POST /v1/deliveries/{deliveryId}/replay (step A.6): the same parameters,
+        body, response and statuses for the authorized project, with the console's credential and
+        headers. The Idempotency-Key is scoped to the delivery whoever replays: a machine and a
+        console request with the same key and reason are one replay, and a repeat returns the
+        original cycle with its original actor. The new cycle and its replay audit row record the
+        console user as the actor (actor_user_id), and the new cycle writes one row of the
+        organization's audit log (DELIVERY_REPLAYED with the cycleNumber); a repeat writes none. The
+        project's replay quota is charged as for a machine replay and shared with it; the project's
+        request quota is not. Requires DELIVERY_REPLAY (owner, admin, developer), checked again
+        inside the replay's transaction under the organization's row lock. Requires a verified
+        email. BFF only.
+      tags: [console]
+      security:
+        - consoleBearer: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/projectId'
+        - in: path
+          name: deliveryId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          description: Client-chosen key, unique per delivery; together with the reason it decides between a new replay, a repeat and a conflict.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9._:-]+$'
+      x-problem-alternatives:
+        '403': [EmailNotVerified]
+        '429': [RateLimited]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayRequest'
+      responses:
+        '202':
+          description: A new cycle was opened (replayed true); the delivery is PENDING and due now.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+        '200':
+          description: Idempotent repeat of an earlier request with the same Idempotency-Key and reason (replayed false); nothing was changed.
+          headers:
+            Cache-Control:
+              required: true
+              description: Console responses are never stored.
+              schema: { type: string, const: no-store }
+            X-Content-Type-Options:
+              required: true
+              schema: { type: string, const: nosniff }
+            X-Frame-Options:
+              required: true
+              schema: { type: string, const: DENY }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResponse'
+        '400':
+          $ref: '#/components/responses/ConsoleBadRequest'
+          description: 'Missing or invalid Idempotency-Key; projectId or deliveryId is not a UUID; malformed JSON; a body that is not an object, has a member other than reason, or a reason that is not a string, is longer than 160 characters as sent, is blank after trimming or contains control characters'
+        '401':
+          $ref: '#/components/responses/ConsoleUnauthorized'
+        '403':
+          $ref: '#/components/responses/ConsoleForbidden'
+          description: 'The caller is a viewer (DELIVERY_REPLAY is not a viewer''s permission: insufficient-role); an unverified email answers the EmailNotVerified problem instead (x-problem-alternatives)'
+        '404':
+          $ref: '#/components/responses/ConsoleNotFound'
+          description: 'Unknown project, a project of another or a deactivated organization, or the caller is not a member of its organization (detail Project not found), or an unknown delivery, a delivery of another project, or a delivery whose endpoint was deleted (detail Delivery not found)'
+        '409':
+          $ref: '#/components/responses/ConsoleConflict'
+          description: 'The delivery is not DEAD_LETTERED; its endpoint is disabled; its event is outside the 30-day retention window; or the Idempotency-Key was already used for this delivery with a different reason'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/ConsoleUnsupportedMediaType'
+          description: 'Unsupported content type; use application/json'
+        '429':
+          $ref: '#/components/responses/ConsoleRateLimited'
+          description: 'The caller''s console request window is used (ConsoleRateLimited), or the project''s replay quota (default 10 requests per 60 seconds), shared by its machine and console replays, is used for the current window (the RateLimited problem instead, x-problem-alternatives); Retry-After gives the seconds until the window ends. Console requests are not charged by the project''s request quota.'
+        '503':
+          $ref: '#/components/responses/SigningUnavailable'
+        '500':
+          $ref: '#/components/responses/ConsoleInternalError'
+
 webhooks:
   eventDelivered:
     post:
@@ -1111,6 +3714,11 @@ components:
       type: apiKey
       in: header
       name: X-Api-Key
+    consoleBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Keycloak access token of client hookrelay-dashboard, audience hookrelay-api. BFF only: Caddy answers 404 for /v1/console/* on the public API host. A request whose headers exceed the servlet container's 8 KiB header limit (for example an oversized Authorization header) is refused by the container itself with 400 or 431 before the token is checked."
   parameters:
     RequestId:
       in: header
@@ -1156,6 +3764,63 @@ components:
       schema:
         type: string
         enum: [PENDING, IN_PROGRESS, RETRY_SCHEDULED, DELIVERED, DEAD_LETTERED, CANCELLED]
+    organizationId:
+      in: path
+      name: organizationId
+      required: true
+      description: >-
+        The organization, honoured only through a membership of the caller; an unknown ID, another
+        organization's ID and a deactivated organization answer 404 alike.
+      schema: { type: string, format: uuid }
+    userId:
+      in: path
+      name: userId
+      required: true
+      description: The member's user ID (the id of GET /v1/console/me and of the member list).
+      schema: { type: string, format: uuid }
+    invitationId:
+      in: path
+      name: invitationId
+      required: true
+      description: The invitation's ID (the id of the invitation list and of the creating response).
+      schema: { type: string, format: uuid }
+    projectId:
+      in: path
+      name: projectId
+      required: true
+      description: >-
+        The project, honoured only through a membership of the caller in its organization; an
+        unknown ID, another organization's project and a project of a deactivated organization
+        answer 404 alike.
+      schema: { type: string, format: uuid }
+    apiKeyId:
+      in: path
+      name: apiKeyId
+      required: true
+      description: The API key's ID (the id of the key list and of the creating response).
+      schema: { type: string, format: uuid }
+    includeRevoked:
+      in: query
+      name: includeRevoked
+      required: false
+      description: Whether revoked keys are listed too.
+      schema: { type: boolean, default: false }
+    consoleLimit:
+      in: query
+      name: limit
+      required: false
+      description: Most items in the page; at most 100.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    consoleCursor:
+      in: query
+      name: cursor
+      required: false
+      description: >-
+        The nextCursor of the previous page, unchanged. Opaque: its content is not part of the
+        contract. It is bound to the organization, the list and its filters: a cursor of another
+        organization, other filters or another list, or a value that is not exactly what HookRelay
+        writes, is refused with 400 and the detail Invalid cursor.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }
   headers:
     RequestId:
       description: >-
@@ -1355,11 +4020,64 @@ components:
             status: 503
             detail: Signing service is temporarily unavailable
             timestamp: '2026-12-03T10:15:30.123456Z'
+    ConsoleUnauthorized:
+      description: >-
+        Console routes only: the bearer token is missing, malformed, expired, not yet valid, not
+        signed by the realm's RS256 key, of another issuer, audience, client (azp) or type, could
+        not be checked (the identity provider's keys are unavailable and not cached), or its user
+        is no longer active. The detail never names the failed check. WWW-Authenticate carries
+        error="invalid_token" when a bearer token was presented.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+            enum: ['Bearer realm="hookrelay-console"', 'Bearer realm="hookrelay-console", error="invalid_token"']
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:console-authentication-required
+            title: Unauthorized
+            status: 401
+            detail: A valid bearer token is required.
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    ConsoleInternalError:
+      description: >-
+        Console routes only: an unexpected server error, as InternalError, sent with the console's
+        Cache-Control: no-store.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Internal Server Error
+            status: 500
+            detail: An unexpected error occurred
+            timestamp: '2026-12-05T10:15:30.123456Z'
     PathRejected:
       description: >-
         The request-target is not canonical (empty or dot segments, a doubled slash, encoded
         separators or control characters, malformed escapes); it is refused before
-        authentication.
+        authentication. The HTTP firewall refuses a ;-parameter, an encoded %, . or ;, a line or
+        paragraph separator, a non-standard method and a control character in a header it reads
+        with the same answer (decision D-A16); on a console route it carries the console's
+        headers as well.
       headers:
         Cache-Control:
           required: true
@@ -1374,7 +4092,778 @@ components:
             status: 400
             detail: Request path is not acceptable
             timestamp: '2026-12-03T10:15:30.123456Z'
+    ConsoleBadRequest:
+      description: >-
+        Console routes only: the request is invalid (a path or query value of the wrong type, a body
+        that is not JSON or fails validation, a refused limit or cursor), as BadRequest, sent with
+        the console's headers. The detail is a fixed sentence that may name the parameter or field
+        but never echoes the rejected value; on a mirror of a machine operation (step A.6) it is the
+        machine operation's, and bean-validation failures add an errors object keyed by field.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: Request parameter 'organizationId' has an invalid value
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    ConsoleNotFound:
+      description: >-
+        Console routes only: the organization (or member, invitation, project or API key) does not
+        exist, is deactivated, belongs to an organization the caller is not a member of, or the
+        caller is not a member; all answer alike (detail Organization not found, Member not found,
+        Invitation not found, Project not found or API key not found), so a guessed ID discloses
+        nothing. On a mirror of a machine operation (step A.6) an endpoint, subscription, delivery
+        or event that is not the project's answers the machine operation's detail, which may name
+        the validated endpoint ID or event type.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Not Found
+            status: 404
+            detail: Organization not found
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    ConsoleForbidden:
+      description: >-
+        Console routes only: the caller is a member, but its role does not allow the action (the
+        route's permission, the rank rule of membership changes and invitations, or the self rule
+        of membership changes). A user whose email is not verified gets the EmailNotVerified
+        problem (also 403) on every route that requires one.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:insufficient-role
+            title: Forbidden
+            status: 403
+            detail: Your role does not allow this action.
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    ConsoleRateLimited:
+      description: >-
+        Console routes only (step A.8 of docs/AUTH_PLAN.md): the caller's console request window
+        (default 600 requests per 60 seconds per user, every console request counts once) is used,
+        or a limited console action's quota is (organization-create, invitation-create,
+        invitation-accept, api-key-create, endpoint-secret-rotate, account-delete,
+        organization-deactivate; hookrelay.console.rate-limit.actions). Each limit is a fixed window
+        counted in PostgreSQL per authenticated user, organization or project, so one user cannot use
+        up another's. Retry-After gives the seconds until the window ends. The detail is fixed and
+        names neither the limit nor its subject. Console requests are never charged by the machine
+        API's project request quota.
+      headers:
+        Retry-After:
+          required: true
+          schema: { type: integer, minimum: 1, description: Seconds until the window ends }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:console-rate-limited
+            title: Too Many Requests
+            status: 429
+            detail: Console rate limit exceeded
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    EmailNotVerified:
+      description: >-
+        Console routes only: the user's stored email is not verified, and the route requires a
+        verified one (every console route except GET and DELETE /v1/console/me).
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:email-not-verified
+            title: Forbidden
+            status: 403
+            detail: Verify your email address to continue.
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    LastOwnerConflict:
+      description: >-
+        Console routes only: the change would leave the organization without an owner. Checked
+        under the organization's row lock and again by the database when the change commits.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:last-owner
+            title: Conflict
+            status: 409
+            detail: An organization must keep at least one owner.
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    AccountDeletionLastOwner:
+      description: >-
+        DELETE /v1/console/me only: the caller is the only owner of the active organizations listed
+        in organizationIds and must transfer their ownership (or have another member promoted)
+        first. Checked under the organizations' row locks; nothing changes.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/AccountDeletionLastOwnerProblem'
+          example:
+            type: urn:hookrelay:problem:last-owner
+            title: Conflict
+            status: 409
+            detail: Transfer the ownership of these organizations before deleting the account.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+            organizationIds: ['5f0c3b9e-8d7a-4c1b-9e2f-1a2b3c4d5e6f']
+    OrganizationLimitReached:
+      description: >-
+        Console routes only: the caller owns the most active organizations allowed (detail
+        Organization limit reached), or holds the most memberships allowed (detail Membership limit
+        reached).
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:organization-limit-reached
+            title: Conflict
+            status: 409
+            detail: Organization limit reached
+            timestamp: '2026-12-05T10:15:30.123456Z'
+    AlreadyMember:
+      description: >-
+        Console routes only: the invitee is already a member of the organization, either the
+        address invited is an active member's or the accepting user is a member.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:already-member
+            title: Conflict
+            status: 409
+            detail: The invitee is already a member of this organization.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    InvitationAddressUnavailable:
+      description: >-
+        Console routes only: a verified account with the invited address is being deleted; the
+        address can be invited again once the deletion is finalized. The detail says nothing about
+        the account.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:invitation-address-unavailable
+            title: Conflict
+            status: 409
+            detail: Invitation cannot be created for this address.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    InvitationLimitReached:
+      description: >-
+        Console routes only: the organization holds the most pending invitations allowed
+        (hookrelay.console.invitations.max-pending-per-organization, 50 by default); revoke one or
+        wait for one to be accepted or to expire.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: Too many pending invitations
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    InvitationInvalid:
+      description: >-
+        Console routes only: the invitation token is unknown, expired, revoked, accepted by another
+        user, or its organization is deactivated. Every case answers this same body (apart from the
+        timestamp), so a token discloses nothing about why it fails.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:invitation-invalid
+            title: Not Found
+            status: 404
+            detail: This invitation is not valid.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    InvitationEmailMismatch:
+      description: >-
+        Console routes only: the accepting user's verified email is not the invited address; the
+        invitation stays open for the invited person. Neither address is named.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:invitation-email-mismatch
+            title: Forbidden
+            status: 403
+            detail: This invitation is for a different email address.
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    ProjectConflict:
+      description: >-
+        Console routes only: the organization has a project of this name in this environment
+        (detail A project with this name and environment already exists), or holds the most
+        projects allowed, hookrelay.console.projects.max-per-organization, 20 by default (detail
+        Project limit reached). The detail never echoes the name.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: A project with this name and environment already exists
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    ApiKeyLimitReached:
+      description: >-
+        Console routes only: the project holds the most active API keys allowed
+        (hookrelay.console.api-keys.max-active-per-project, 20 by default); revoke one first.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:hookrelay:problem:api-key-limit-reached
+            title: Conflict
+            status: 409
+            detail: API key limit reached
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    ConsoleConflict:
+      description: >-
+        Console routes only: the request conflicts with the current state of the resource or with
+        an earlier request, as Conflict on the machine operation a console route mirrors (step
+        A.6), sent with the console's headers.
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            detail: Endpoint URL already exists for this project
+            timestamp: '2026-12-06T10:15:30.123456Z'
+    ConsoleUnsupportedMediaType:
+      description: >-
+        Console routes only: the request body's Content-Type is not supported, as
+        UnsupportedMediaType on the machine operation a console route mirrors (step A.6), sent with
+        the console's headers; Accept lists the media types that are.
+      headers:
+        Accept:
+          required: true
+          schema: { type: string, example: 'application/json, application/*+json' }
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: true
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: true
+          schema: { type: string, const: DENY }
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unsupported Media Type
+            status: 415
+            detail: The request content type is not supported
+            timestamp: '2026-12-06T10:15:30.123456Z'
   schemas:
+    ConsoleMe:
+      type: object
+      description: The signed-in user (step A.2) and the user's memberships of active organizations (step A.3).
+      required: [id, email, emailVerified, displayName, memberships]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: [string, 'null'], maxLength: 320 }
+        emailVerified: { type: boolean }
+        displayName: { type: [string, 'null'], maxLength: 120 }
+        memberships:
+          type: array
+          maxItems: 100
+          description: Memberships of active organizations, by organization name; a deactivated organization is not listed.
+          items:
+            $ref: '#/components/schemas/ConsoleMembership'
+    AccountDeletionPending:
+      type: object
+      description: The 202 of DELETE /v1/console/me (step A.7).
+      required: [status]
+      properties:
+        status: { type: string, const: DELETION_PENDING }
+    AccountDeletionLastOwnerProblem:
+      type: object
+      description: The Problem of DELETE /v1/console/me's 409, with the organizations that block the deletion (step A.7).
+      required: [type, title, status, detail, organizationIds]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        timestamp: { type: string, format: date-time }
+        instance: { type: string, description: 'The request path the problem answers, as the client sent it.' }
+        organizationIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: The active organizations the caller is the only owner of, sorted.
+          items: { type: string, format: uuid }
+    OrganizationDeactivationRequest:
+      type: object
+      description: The body of POST /v1/console/organizations/{organizationId}/deactivate (step A.7).
+      required: [confirmName]
+      properties:
+        confirmName:
+          type: string
+          maxLength: 120
+          description: The organization's current name, compared exactly after trimming.
+    OrganizationDeactivation:
+      type: object
+      description: The answer of a deactivation (step A.7).
+      required: [deactivatedAt, revokedApiKeys, revokedInvitations]
+      properties:
+        deactivatedAt: { type: string, format: date-time }
+        revokedApiKeys: { type: integer, minimum: 0, description: 'Active API keys of the organization''s projects that were revoked.' }
+        revokedInvitations: { type: integer, minimum: 0, description: 'Open invitations of the organization that were revoked.' }
+    ConsoleMembership:
+      type: object
+      required: [organizationId, organizationName, role]
+      properties:
+        organizationId: { type: string, format: uuid }
+        organizationName: { type: string, maxLength: 120 }
+        role: { $ref: '#/components/schemas/MemberRole' }
+    MemberRole:
+      type: string
+      description: 'A membership role. owner > admin > developer > viewer; docs/AUTH_PLAN.md Section 6.2 maps each to its permissions.'
+      enum: [owner, admin, developer, viewer]
+    Organization:
+      type: object
+      required: [id, name, role, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        role:
+          $ref: '#/components/schemas/MemberRole'
+          description: The caller's role in the organization.
+        createdAt: { type: string, format: date-time }
+    OrganizationList:
+      type: object
+      required: [organizations]
+      properties:
+        organizations:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Organization'
+    OrganizationNameRequest:
+      type: object
+      description: >-
+        The organization name; surrounding white space is trimmed. Other properties are ignored, as
+        on the machine API: no console request reads an organizationId or projectId from a body.
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and the zero-width space; the zero-width joiner and non-joiner are allowed), private-use or unassigned code points.
+    Member:
+      type: object
+      required: [userId, email, displayName, role, joinedAt]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: [string, 'null'], maxLength: 320, description: "The user's stored email; null when none, or when the user's account deletion is pending or done." }
+        displayName: { type: [string, 'null'], maxLength: 120 }
+        role: { $ref: '#/components/schemas/MemberRole' }
+        joinedAt: { type: string, format: date-time }
+    MemberList:
+      type: object
+      required: [members, nextCursor]
+      properties:
+        members:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Member'
+        nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
+    MemberRoleRequest:
+      type: object
+      description: The new role. Other properties are ignored.
+      required: [role]
+      properties:
+        role: { $ref: '#/components/schemas/MemberRole' }
+    AuditActor:
+      type: object
+      required: [type, userId, email]
+      properties:
+        type: { type: string, enum: [USER, OPERATOR, SYSTEM] }
+        userId: { type: [string, 'null'], format: uuid, description: 'The acting user; null for the operator and the system.' }
+        email: { type: [string, 'null'], maxLength: 320, description: "The acting user's stored email; null for the operator, the system, or a user whose account deletion is pending or done." }
+    AuditEvent:
+      type: object
+      required: [id, action, targetType, targetId, projectId, actor, details, requestId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        action: { type: string, maxLength: 48, example: MEMBERSHIP_ROLE_CHANGED, description: 'ORGANIZATION_CREATED, ORGANIZATION_RENAMED, MEMBERSHIP_ADDED, MEMBERSHIP_ROLE_CHANGED, MEMBERSHIP_REMOVED, MEMBERSHIP_LEFT, INVITATION_CREATED, INVITATION_REVOKED, INVITATION_ACCEPTED, PROJECT_CREATED, PROJECT_RENAMED, API_KEY_CREATED, API_KEY_REVOKED, ENDPOINT_CREATED, ENDPOINT_UPDATED, ENDPOINT_ENABLED, ENDPOINT_DISABLED, ENDPOINT_DELETED, ENDPOINT_SECRET_ROTATED, SUBSCRIPTION_ADDED, SUBSCRIPTION_REMOVED, DELIVERY_REPLAYED and, from later steps, more.' }
+        targetType: { type: string, maxLength: 24, example: MEMBERSHIP, description: 'ORGANIZATION, MEMBERSHIP (targetId is the member''s user ID), INVITATION (targetId is the invitation ID), PROJECT, API_KEY, ENDPOINT (also for subscription changes, whose details carry the eventType), DELIVERY (a console replay, whose details carry the new cycleNumber) and, from later steps, more.' }
+        targetId: { type: [string, 'null'], format: uuid }
+        projectId: { type: [string, 'null'], format: uuid }
+        actor: { $ref: '#/components/schemas/AuditActor' }
+        details:
+          type: object
+          description: 'A small allowlisted object per action, for example {"from": "admin", "to": "developer"}, or {"role": "viewer", "reason": "replaced"} for an invitation a new one replaced; never secrets, tokens, keys, payloads, names, email addresses or other free text. At most 2,048 bytes.'
+          additionalProperties: { type: string }
+        requestId: { type: [string, 'null'], maxLength: 64, description: 'The X-Request-Id of the request that made the change.' }
+        createdAt: { type: string, format: date-time }
+    AuditEventList:
+      type: object
+      required: [events, nextCursor]
+      properties:
+        events:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
+    InvitationRequest:
+      type: object
+      description: >-
+        The address to invite and the role. The address is trimmed and stored in lower case. Other
+        properties are ignored: the organization is always the path's.
+      required: [email, role]
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 320
+          description: '3 to 320 printable ASCII characters after trimming (a subset of the RFC 5322 addr-spec): no white space or control characters, exactly one @ with characters before and after it.'
+        role: { $ref: '#/components/schemas/MemberRole' }
+    Invitation:
+      type: object
+      description: An open invitation. It never carries the token.
+      required: [id, email, role, status, createdAt, expiresAt, createdBy]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, minLength: 3, maxLength: 320, description: 'The invited address, in lower case.' }
+        role: { $ref: '#/components/schemas/MemberRole' }
+        status: { type: string, enum: [PENDING, EXPIRED], description: 'PENDING until expiresAt, EXPIRED afterwards (database clock); an expired invitation can be revoked or replaced, not accepted.' }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        createdBy: { $ref: '#/components/schemas/InvitationCreator' }
+    InvitationCreator:
+      type: object
+      required: [userId, email]
+      properties:
+        userId: { type: [string, 'null'], format: uuid, description: 'The inviting user.' }
+        email: { type: [string, 'null'], maxLength: 320, description: "The inviting user's stored email; null for a user whose account deletion is pending or done." }
+    CreatedInvitation:
+      type: object
+      required: [invitation, acceptUrl]
+      properties:
+        invitation: { $ref: '#/components/schemas/Invitation' }
+        acceptUrl:
+          type: string
+          format: uri
+          pattern: '^https?://[^#?]+/invitations/accept#token=hri_[A-Za-z0-9_-]{43}$'
+          example: 'https://app.example.com/invitations/accept#token=hri_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA'
+          description: >-
+            The dashboard's accept page (hookrelay.console.dashboard-base-url) with the token in
+            the fragment, which browsers send to no server. Shown to the inviter once; HookRelay
+            does not send it by email.
+    InvitationList:
+      type: object
+      required: [invitations, nextCursor]
+      properties:
+        invitations:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Invitation'
+        nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
+    InvitationAcceptRequest:
+      type: object
+      description: The token from the accept link's fragment. Other properties are ignored.
+      required: [token]
+      properties:
+        token: { type: string, pattern: '^hri_[A-Za-z0-9_-]{43}$', minLength: 47, maxLength: 47 }
+    InvitationAccepted:
+      type: object
+      required: [organizationId, organizationName, role]
+      properties:
+        organizationId: { type: string, format: uuid }
+        organizationName: { type: string, maxLength: 120 }
+        role: { $ref: '#/components/schemas/MemberRole' }
+    Environment:
+      type: string
+      description: A project's environment.
+      enum: [development, staging, production]
+    Project:
+      type: object
+      required: [id, organizationId, name, environment, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        organizationId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        environment: { $ref: '#/components/schemas/Environment' }
+        createdAt: { type: string, format: date-time }
+    ProjectList:
+      type: object
+      required: [projects]
+      properties:
+        projects:
+          type: array
+          maxItems: 1000
+          description: By name, then environment and id; at most hookrelay.console.projects.max-per-organization.
+          items:
+            $ref: '#/components/schemas/Project'
+    ProjectCreateRequest:
+      type: object
+      description: >-
+        The project's name and environment; surrounding white space of the name is trimmed. Other
+        properties are ignored: the organization is always the path's.
+      required: [name, environment]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and the zero-width space; the zero-width joiner and non-joiner are allowed), private-use or unassigned code points; unique within the organization per environment.
+        environment: { $ref: '#/components/schemas/Environment' }
+    ProjectNameRequest:
+      type: object
+      description: The project's new name. Other properties are ignored; the environment never changes.
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and the zero-width space; the zero-width joiner and non-joiner are allowed), private-use or unassigned code points.
+    ApiKeyUser:
+      type: object
+      required: [userId, email]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: [string, 'null'], maxLength: 320, description: "The user's stored email; null when none, or when the user's account deletion is pending or done." }
+    ApiKey:
+      type: object
+      description: An API key's metadata. It never carries the secret or its hash.
+      required: [id, name, keyPrefix, createdAt, createdBy, lastUsedAt, revokedAt, revokedBy]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 80 }
+        keyPrefix: { type: string, pattern: '^[A-Za-z0-9]{4,16}$', description: 'The public part of the key after hr_live_ and before the next underscore; 12 characters for keys created through the console.' }
+        createdAt: { type: string, format: date-time }
+        createdBy:
+          oneOf:
+            - $ref: '#/components/schemas/ApiKeyUser'
+            - type: 'null'
+          description: The user who created the key through the console; null for a key an operator created.
+        lastUsedAt: { type: [string, 'null'], format: date-time, description: 'When the key last authenticated, accurate to the sampling window (hookrelay.auth.last-used-sampling-seconds); null when never.' }
+        revokedAt: { type: [string, 'null'], format: date-time }
+        revokedBy:
+          oneOf:
+            - $ref: '#/components/schemas/ApiKeyUser'
+            - type: 'null'
+          description: The user who revoked the key through the console; null while it is active, or when an operator or an organization's deactivation revoked it.
+    ApiKeyList:
+      type: object
+      required: [apiKeys, nextCursor]
+      properties:
+        apiKeys:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ApiKey'
+        nextCursor: { type: [string, 'null'], maxLength: 128, description: 'Opaque cursor of the next page; null on the last page.' }
+    ApiKeyRequest:
+      type: object
+      description: "The key's name. Other properties are ignored; the project is always the path's."
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: 1 to 80 characters after trimming, without control, format (such as bidirectional overrides and the zero-width space; the zero-width joiner and non-joiner are allowed), private-use or unassigned code points.
+    CreatedApiKey:
+      type: object
+      required: [apiKey, secret]
+      properties:
+        apiKey: { $ref: '#/components/schemas/ApiKey' }
+        secret:
+          type: string
+          pattern: '^hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$'
+          minLength: 64
+          maxLength: 64
+          example: 'hr_live_Q7mZx2Lk9pTb_V8tqf3J6m9aGkZx0q1Wl2bN4cYp7rS5uE_hDiK-oLwA'
+          description: >-
+            The whole key for the X-Api-Key header of the machine API. Shown once: HookRelay
+            stores only its SHA-256 and cannot show it again; a lost key is revoked and replaced.
     Problem:
       type: object
       required: [type, title, status, detail]
@@ -1607,8 +5096,16 @@ x-unmatched-requests:
     serves none; health, metrics and build info are on the private management listener) or a
     non-canonical request-target. Admission runs first, so without a valid X-Api-Key the answer
     is 401 whatever the path, except that a non-canonical request-target is refused with 400
-    before authentication. With a valid key, OPTIONS on the path of a documented operation is
-    answered 200 with an empty body and an Allow header listing that path's methods. A request-target the servlet container itself refuses (an encoded
+    before authentication. A request-target that admission accepts but the HTTP firewall refuses
+    (a ;-parameter such as /v1;x/events, an encoded %, . or ;, a line or paragraph separator, or
+    a non-standard method) is refused with the same 400 after authentication (decision D-A16). With a valid key, OPTIONS on the path of a documented operation is
+    answered 200 with an empty body and an Allow header listing that path's methods. Console
+    paths (/v1/console/...) need a valid console bearer token instead, and without one answer the
+    console's 401 (components.responses.ConsoleUnauthorized); with one, OPTIONS on a console
+    operation's path is the same empty 200 with Allow and the console's Cache-Control,
+    X-Content-Type-Options and X-Frame-Options headers, answered before the console's user checks
+    (no user is provisioned or charged, also for an unverified email), and OPTIONS on another
+    console path is 404. The console has no CORS: a preflight gets no Access-Control-* header. A request-target the servlet container itself refuses (an encoded
     slash, an encoded NUL or a malformed escape) or a TRACE request is answered by the container
     with 400 or 405, possibly without a problem body.
   responses:
@@ -1619,6 +5116,18 @@ x-unmatched-requests:
           required: true
           description: The path's methods, HEAD with GET, and OPTIONS, for example GET,HEAD,OPTIONS.
           schema: { type: string, pattern: '^[A-Z]+(,[A-Z]+)*$' }
+        Cache-Control:
+          required: false
+          description: Console paths only.
+          schema: { type: string, const: no-store }
+        X-Content-Type-Options:
+          required: false
+          description: Console paths only.
+          schema: { type: string, const: nosniff }
+        X-Frame-Options:
+          required: false
+          description: Console paths only.
+          schema: { type: string, const: DENY }
     '400':
       $ref: '#/components/responses/PathRejected'
     '401':

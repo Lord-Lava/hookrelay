@@ -6,6 +6,11 @@ engineering contract is [`AGENTS.md`](../AGENTS.md) section 12; workstation setu
 [`docs/development/local-environment.md`](development/local-environment.md). Design decisions are
 recorded as ADR-014 in [`docs/architecture.md`](architecture.md).
 
+**Phase 9 hand-off (2026-12-06, step A.9 of [`AUTH_PLAN.md`](AUTH_PLAN.md)).** Phase 9 must also run
+S-A1 to S-A5 and G-A1 to G-A4, see [`docs/verification/phase-a-identity.md`](verification/phase-a-identity.md):
+the identity failure-injection scenarios for R9.1 and the identity game-day scenarios for R9.2,
+which the frozen master plan does not list.
+
 Gradle commands (`./gradlew ...`) run from `backend/`, where the Wrapper lives. The repository
 checks under `scripts/` (`python3 scripts/...` and `python3 -m unittest discover -s scripts ...`)
 run from the repository root, as in CI. `./gradlew check` needs Docker (Testcontainers).
@@ -78,6 +83,50 @@ so each workload is seeded once per class and every test runs on its own copy of
   their meaning because every window the gates assert is hours or days wide, far beyond a class's
   run time.
 
+### Keycloak (`testsupport/keycloak/KeycloakTestContainer`, step A.1)
+
+`KeycloakTestContainer.instance()` starts one Keycloak per test JVM, lazily, like
+`SharedContainers`, and Ryuk removes it at JVM exit. Its image is built with `ImageFromDockerfile`
+from `deploy/keycloak/Dockerfile` (the deployment's optimized build of the digest-pinned official
+image), named `hookrelay-keycloak-test:<16 hex of the Dockerfile's SHA-256>` and kept after the
+run, so only the first run after a Dockerfile change pulls and builds (a few minutes). It imports
+the local realm file `config/keycloak/hookrelay-realm.local.json` and uses a fresh database
+`keycloak_<n>` of the shared PostgreSQL server, which it reaches through
+`host.testcontainers.internal` (`Testcontainers.exposeHostPorts`), because the shared server runs
+without a Testcontainers network. Memory is limited to 1 GiB.
+
+- **Issuer.** The HTTP listener is bound to the fixed loopback port **18180** and `KC_HOSTNAME` is
+  `http://localhost:18180`, so every token's `iss` is `http://localhost:18180/realms/hookrelay`.
+  Browser-side requests use `frontendUrl(...)` (`localhost`); backchannel requests (token endpoint,
+  JWKS, Admin REST API) use `backchannelUrl(...)` (`127.0.0.1`), which
+  `KC_HOSTNAME_BACKCHANNEL_DYNAMIC` serves without changing the issuer. The helper fails with a
+  clear message when port 18180 is in use; stop the process holding it.
+- **Administrator.** A random bootstrap administrator exists in the test container only (test
+  code); the deployment never has one at rest.
+- **Cookies.** Keycloak marks its cookies `Secure`; the tests' small cookie helper sends them over
+  plain `http://localhost` as a browser does for localhost.
+- `anotherContainer(database)` returns a second, unstarted Keycloak of the same image for tests
+  that need their own database (the second-start import test; the Keycloak restore drill). Reuse
+  the singleton for anything else (step A.9).
+- **Helpers (step A.9).** `KeycloakHttp` (one JDK `HttpClient` that never follows a redirect, form
+  and query helpers, JWT decoding for inspection), `KeycloakBrowser` (the cookie manager above and
+  the login form), `Pkce` (an S256 verifier and challenge) and `KeycloakAdmin` (the Admin REST API
+  as the bootstrap administrator: client secrets, the service account's roles, verified users with
+  a random password per run). `KeycloakRealmImportE2ETest` and `ConsoleKeycloakE2ETest` use them.
+- **The backend against the real Keycloak (`identity.ConsoleKeycloakE2ETest`, step A.9).** The
+  application on a random port with `hookrelay.console.enabled`, the issuer
+  `http://localhost:18180/realms/hookrelay` as the browser sees it, and the JWKS and Admin REST API
+  on the backchannel host `http://127.0.0.1:18180`. Its `@BeforeAll` does what
+  `configure-realm.sh` does on the host: random per-run secrets for `hookrelay-dashboard` and
+  `hookrelay-backend-admin`, and exactly `manage-users` and `view-users` for the service account.
+  The test plays the dashboard's BFF: it drives the code flow with PKCE in a `KeycloakBrowser`,
+  captures the callback redirect without following it and exchanges the code with
+  `client_secret_basic`.
+- **Shared state.** One test restarts the singleton container (`docker restart`: same container,
+  database and fixed host port 18180) and waits with `Poll` until the realm is served again. Other
+  host ports of the container (the management port 9000) may change on a restart, so a test never
+  reads them after its start; the key-rotation test deletes the realm key it adds.
+
 ## Spring context flavours
 
 ### `AbstractHookRelayIntegrationTest`
@@ -119,12 +168,14 @@ other's requests.
 
 The profile holds static, infrastructure-independent defaults: the synthetic all-zero signing key,
 `hookrelay.signing.key-version=v1`, outbox, fan-out and dispatcher disabled, fan-out cutoff
-2000-01-01, and a Hikari pool of at most 19 with 1 idle connection. The maximum is the largest
-connection budget a test context needs (dispatcher, fan-out and outbox enabled: 5 + 2 + 8 + 4, see
+2000-01-01, and a Hikari pool of at most 20 with 1 idle connection. The maximum is the largest
+connection budget a test context needs (dispatcher, fan-out and outbox enabled: 6 + 2 + 8 + 4, see
 `ConnectionBudgetValidator`); ruling X-22 approved 6, remediation step R3.4 raised it to 18 when the
-startup budget check was added, and remediation step R5.2 to 19 for the fifth scheduler thread (the
-retention loop). The retention job stays disabled in the profile; tests that need it enable it or
-construct it. Hikari opens connections beyond the idle one only on demand, and
+startup budget check was added, remediation step R5.2 to 19 for the fifth scheduler thread (the
+retention loop) and step A.7 of `docs/AUTH_PLAN.md` to 20 for the sixth (the offboarding loop).
+The retention job stays disabled in the profile; tests that need it enable it or construct it.
+The offboarding job's interval is `1h` in the profile, so its scheduled run stays out of every
+test class; the tests call `UserOffboardingJob.runOnce()` themselves. Hikari opens connections beyond the idle one only on demand, and
 contexts close after each class, so the shared server stays within its connection limit. Values that come from containers or the run stay in
 `@DynamicPropertySource`. The file is in the test source set and is never packaged in the boot jar.
 No production YAML file has a test profile.
@@ -222,7 +273,56 @@ encoded separators and control characters).
   refuses itself, and `expectExample` compares a problem body with a component's example.
   `ContractRequests` builds a valid request for any documented operation, so a status that applies
   to every operation is proven on every operation (`ApiStatusContractIntegrationTest`,
-  `PoolExhaustionHttpIntegrationTest`, `UnexpectedFaultHttpIntegrationTest`).
+  `PoolExhaustionHttpIntegrationTest`, `UnexpectedFaultHttpIntegrationTest`). These iterate the
+  operations of one security scheme (`OpenApiContract.operations(SecurityScheme.API_KEY)`); the
+  console operations (`consoleBearer`, step A.2 of `docs/AUTH_PLAN.md`) have their own
+  every-operation proofs with a valid token from `testsupport.oidc.TestOidcProvider`, a loopback
+  identity provider that serves a JWKS and userinfo and mints Keycloak-shaped and deliberately
+  broken tokens (`ConsoleAuthenticationHttpIntegrationTest`, `ConsoleFailureHttpIntegrationTest`).
+  The console authorization tests (step A.3) seed users, organizations and memberships with
+  `testsupport.console.ConsoleFixtures` and call the console through `testsupport.console.ConsoleHttp`;
+  `ConsolePermissionMatrixHttpIntegrationTest` restates Section 6.3 of the plan as one case per
+  route and role (44 in A.3, 24 more for the invitation routes of A.4, 28 for the seven project and
+  API-key routes of A.5, 72 for the 18 console mirrors of the machine project routes of A.6, 8
+  for the account deletion and the organization deactivation of A.7) and proves that every
+  organization-scoped route answers another organization's IDs, and every project route another
+  organization's project and API key, with 404 and changes no row. Step A.9 adds the five routes
+  without a selector (they disclose nothing of another organization and change none of its rows,
+  with its ID or invitation token in the body where the route takes one), a test pinning the
+  three cross-tenant groups to the 40 documented operations, and a test that the application's
+  `/v1/console` handler mappings equal the documented operations, so a console route added
+  without its OpenAPI entry, and therefore without a matrix row, fails the build. The mirror tests of step A.6
+  (`ConsoleEndpointHttpIntegrationTest`, `ConsoleDeliveryHttpIntegrationTest`,
+  `ConsoleEventHttpIntegrationTest`) make endpoints, events and dead letters through the real
+  services with `testsupport.console.ProjectResourceFixtures` and compare each console body with
+  the machine API's body for the same project, called through `testsupport.console.MachineHttp`;
+  `OpenApiContractTest` checks that every mirror documents its twin's parameters, body, schemas
+  and statuses, plus 403, 404 and the console's own 429 instead of the project request quota's.
+  The console rate limits of step A.8 have their own every-operation 429 proof
+  (`ConsoleRateLimitHttpIntegrationTest`, a context with a request window of three per hour, so no
+  window ends during a test; an elapsed window is made by moving the stored `window_end` one
+  second ahead and polling) and `ConsoleActionQuotaHttpIntegrationTest` for the action quotas with
+  the default limits, including a spy proof that the `invitation-accept` charge commits before the
+  accept transaction with no connection held. `ConsoleFixtures.rowCounts()` leaves out
+  `console_request_limits`, because every console request is charged to its user's window, so the
+  "changes no row" assertions of refused requests stay about tenant data. Invitation tokens and their hashes are made in the fixture independently
+  of the production code. Where one status of an operation can answer with more than one problem
+  type (step A.4), the response references the first component and the operation's
+  `x-problem-alternatives` extension (status to component names) lists the others:
+  `OpenApiContract.expect` checks a problem body whose `type` is another component's example type
+  against that component, records `<method> <path> <status> <component>` as evidence, and
+  `OpenApiContractTest` requires a proving test for every listed alternative.
+  The offboarding tests of step A.7 replace Keycloak's token endpoint and Admin REST API with
+  `testsupport.keycloak.KeycloakAdminStub` (a `com.sun.net.httpserver` server on a loopback port,
+  with switches for an outage, a `401`, a held answer and a failed deletion);
+  `AccountDeletionHttpIntegrationTest` makes the admin client a Mockito spy that records whether a
+  transaction is open at each Keycloak call and fails the test if one was. Operator SQL that a
+  test must prove as documented runs through `testsupport.sql.PsqlProcedure`, which executes the
+  `sql` blocks of one section of a Markdown procedure the way `psql` would (`:'name'` variables as
+  parameters, `\gset`, `BEGIN`/`COMMIT`): `OrganizationDeactivationHttpIntegrationTest` runs the
+  reactivation and owner assignment of `docs/identity-operations.md`, and
+  `AccountDeletionHttpIntegrationTest` its data-subject deletion, so that file is a Gradle test
+  input.
   A `HEAD` request is checked against the GET operation of its path (same status and headers, no
   body). Under a servlet context path, pass the context path explicitly; it is stripped once and
   the remainder must match a template in full. A JSON body must have the documented top-level
@@ -288,6 +388,12 @@ PostgreSQL schema and the receiver; `docs/PHASE_3_DELIVERY_ENGINE.md` section 10
   it.
 - `MutableClock` is a thread-safe `Clock` that tests move with `advance(Duration)` and
   `set(Instant)`.
+- Documented exception to the no-wall-clock rule: `ConsoleJwksOutageHttpIntegrationTest` waits on
+  `Instant.now()` (through `Poll`, never a sleep) for about 60 to 90 seconds, past the 2-second
+  JWKS cache and the 1-minute outage tolerance. Nimbus's JWKS cache and outage-tolerant source
+  read the system time (`JWKSetBasedJWKSource` passes `System.currentTimeMillis()`, nimbus-jose-jwt
+  10.9.1), so no injected `Clock` can move them; the test configures the shortest durations the
+  binding accepts instead. Any other wall-clock wait needs its own entry here, with its reason.
 
 ## Tags
 
@@ -298,7 +404,7 @@ Gradle task runs them:
 | Task | Runs | Floor |
 |---|---|---|
 | `./gradlew test` | every test except `@Tag(Tags.E2E)` and `@Tag(Tags.BENCH)` (the fast loop) | at least 250 tests |
-| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 22 tests |
+| `./gradlew e2eTest` | only `@Tag(Tags.E2E)` tests | at least 43 tests |
 | `./gradlew check` | both tasks (`e2eTest` runs after `test`), plus formatting and import hygiene | both floors |
 | `./gradlew bench` | only `@Tag(Tags.BENCH)` capacity benchmarks; never part of `check` | at least 10 tests |
 | `./gradlew testShard1` to `testShard3` | one shard of what `test` runs (see [Test shards](#test-shards)); never part of `check` | per shard, from `backend/test-shards.txt` |
@@ -370,7 +476,8 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   (`build/test-results/<task>/TEST-*.xml`) and fails when any test is skipped, whatever the cause
   (`@Disabled`, a failed assumption, a disabled condition). The failure lists every skipped test.
 - **Too few tests.** Each test task declares `extra["minimumTestCount"]` in
-  `backend/build.gradle.kts` (`test` 250, `e2eTest` 22, `bench` 10). A task that ran fewer tests
+  `backend/build.gradle.kts` (`test` 250, `e2eTest` 43: 30 since step A.1 added eight Keycloak
+  tests, 43 since step A.9 added the thirteen of `ConsoleKeycloakE2ETest`; `bench` 10). A task that ran fewer tests
   fails with `<task> ran N tests, floor M`. The floors catch accidental filtering; they are not
   exact counts.
   Lowering a floor needs a justification in the PR. A run narrowed with `--tests` (for example
@@ -386,16 +493,37 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   exempt, because a class name there is text, not code; code after the closing `"""` of a text
   block is checked. A line that genuinely needs the qualified name (two same-named classes from
   different packages) ends with `// import-hygiene: allow`.
-  The rule checks how classes are named, not which packages depend on which. The one known
-  package-direction exception is ruling X-09: `common.ApiExceptionHandler` imports the
-  exception types of `auth`, `delivery.application`, `endpoint.application`,
-  `event.application`, `security` and `security.ssrf`, although AGENTS.md section 6 forbids
-  `common` from depending on feature packages. R7.4 records it and does not move it (a runtime
-  change outside that step's scope). Decision (maintainer, 2026-12-03): the handler moves. A small
-  follow-up step after Phase 8 moves it into a feature-neutral `api` package without changing a
-  response, with `ApiStatusContractIntegrationTest` and the controller tests as the regression
-  guard, and then adds a package-direction rule. The X-09 tolerance is not extended; until that
-  step lands the dependency is a tracked open item, not an accepted exception.
+  The task also enforces package direction (ruling X-09, AGENTS.md section 6, step X-09): a
+  production file under `backend/src/main/java/com/hookrelay/common/` may import only
+  `com.hookrelay.common` types from the project. Any other `com.hookrelay` import, the root package
+  included, fails `check` with "Package-direction violation: com.hookrelay.common must not import
+  feature packages" and the offending file and line. Tests are not checked: they are not part of the
+  runtime dependency graph, and some deliberately cross the boundary (`HookRelayMetersTest` pins the
+  metric vocabulary against `delivery` and `security` constants, ruling X-04; `testsupport`
+  fixtures). Inline qualified names of feature-package classes cannot bypass the rule: the naming rule
+  above rejects them, and its allow marker is reserved for same-named classes.
+  X-09 is resolved: `ApiExceptionHandler`, which imported the exception types of `auth`,
+  `delivery.application`, `endpoint.application`, `event.application`, `security` and
+  `security.ssrf`, moved unchanged to the feature-neutral package `com.hookrelay.api` (maintainer
+  decision 2026-12-03). That package holds the HTTP error contract; it may depend on feature
+  exception types and on `common`, and no feature package depends on it (documented in its
+  `package-info.java`, not enforced by the build). `Problems` stays in `common` and became `public`
+  so the handler can reach it; no response changed, with `ApiStatusContractIntegrationTest`,
+  `OpenApiContractTest`, `HttpSecurityIntegrationTest` and `ApiExceptionHandlerTest` (now in
+  `com.hookrelay.api`) as the regression guard. New exception types map in
+  `com.hookrelay.api.ApiExceptionHandler`, never in `common`.
+  Step A.3 adds the console package map of `docs/AUTH_PLAN.md` Section 5.11 (its "must not depend
+  on" column, production sources only): `com.hookrelay.console` is a leaf and may import only
+  `com.hookrelay.common` and `com.hookrelay.console`; `auth` may not import `organization`,
+  `endpoint` or `delivery`; `project`, `endpoint`, `delivery` and `event` may not import
+  `organization` (they reach it through the leaf's interfaces, for example `ConsoleMutationGuard`).
+  A violation fails `check` with "Package-direction violation of the console package map
+  (docs/AUTH_PLAN.md section 5.11)", the rule, and the file and line. Later steps add the rows of
+  the packages they create. Step A.6 adds the "listener interfaces only" edges of `organization`:
+  from `endpoint` and `delivery` it may import `endpoint.application.EndpointMutationListener` and
+  `delivery.application.DeliveryMutationListener` (with their nested types) and nothing else, so
+  the console audit of endpoint and replay mutations cannot grow into a dependency on those
+  packages' services or stores.
 - **Documentation placeholders.** `python3 scripts/check-docs-placeholders.py` rejects unfilled
   template tokens (a line that is only an `UPPER_SNAKE` word), mustache-style template
   expressions, to-do and fix-me markers, personal home-directory paths, filler text and relative
@@ -411,6 +539,18 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   `AGENTS.md` section 2 table and `docs/stack-versions.md` with the versions the build pins and
   fails on any difference, on disagreeing copies of one pin (for example two image tags), and on a
   pin that has no `docs/stack-versions.md` row.
+
+- **Keycloak realm policy.** `python3 scripts/check-keycloak-realm.py` checks both realm files
+  (`deploy/keycloak/realm/hookrelay-realm.json` and the local
+  `config/keycloak/hookrelay-realm.local.json`) against the realm rules of step A.1: PKCE S256 and
+  the custom client profile only, no implicit or password grant, exact redirect and post-logout
+  URIs, `basic` in the dashboard client's scopes, brute-force protection, token lifetimes, email
+  verification (local exemption), required actions, the least-privilege service account, no
+  secret values, and no drift of the local file beyond its exemptions. It also allowlists the
+  realm's top-level keys and each client's keys, refuses identity providers, components,
+  authentication flows, every `*Flow` binding and client-scope definitions by name, allows no
+  protocol mapper beyond the dashboard's audience mapper, and bounds the client-level
+  `client.session.*` lifetimes by the realm's (no `client.offline.session.*` value).
 
 - **Configuration hygiene.** `python3 scripts/check-config-hygiene.py` refuses test-only flags
   (`scheduling-enabled: false`), the `local` profile, unsafe Actuator exposure, error-detail and
@@ -448,7 +588,7 @@ On `pull_request` only, the `changes` job diffs the test merge commit against it
 whether every changed path is a Markdown file that no build, test, image, smoke test or scanner
 reads: a Markdown file at the repository root, under `docs/`, or `frontend/README.md` or
 `infrastructure/README.md`, except the Gradle test inputs `docs/receiving-webhooks.md`,
-`docs/observability.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
+`docs/observability.md`, `docs/identity-operations.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
 shard, image, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
 conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
 checks and the script tests (which read the real documents); `build` then requires exactly that.

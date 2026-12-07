@@ -126,6 +126,22 @@ jobs:
             scripts/scan-containers.sh
           test "$(docker image inspect --format '{{.Id}}' "$IMAGE-postgres:$TAG")" = "$postgres_id"
           echo "image_id=$postgres_id" >> "$GITHUB_OUTPUT"
+      - name: Build the Keycloak image (step A.1) and run the same Trivy gate on it, with its reviewed exceptions
+        id: keycloak-scan
+        shell: bash
+        env:
+          IMAGE: ${{ steps.coordinates.outputs.image }}
+          TAG: ${{ steps.coordinates.outputs.tag }}
+          HOOKRELAY_SCAN_REPORT_NAME: keycloak
+        run: |
+          set -euo pipefail
+          docker build --progress=plain -t "$IMAGE-keycloak:$TAG" deploy/keycloak
+          keycloak_id=$(docker image inspect --format '{{.Id}}' "$IMAGE-keycloak:$TAG")
+          [[ "$keycloak_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          HOOKRELAY_IMAGE="$IMAGE-keycloak:$TAG" HOOKRELAY_TRIVY_IGNORE_FILE=deploy/keycloak/trivyignore.yaml \
+            scripts/scan-containers.sh
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE-keycloak:$TAG")" = "$keycloak_id"
+          echo "image_id=$keycloak_id" >> "$GITHUB_OUTPUT"
       - name: Preserve downloaded databases even when a scan fails
         if: always() && steps.trivy-cache.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -174,6 +190,8 @@ jobs:
           cp backend/build/reports/trivy-image.json "$assets/trivy-image-$VERSION.json"
           cp backend/build/reports/trivy-postgres-sbom.cdx.json "$assets/hookrelay-postgres-image-$VERSION.cdx.json"
           cp backend/build/reports/trivy-postgres.json "$assets/trivy-postgres-$VERSION.json"
+          cp backend/build/reports/trivy-keycloak-sbom.cdx.json "$assets/hookrelay-keycloak-image-$VERSION.cdx.json"
+          cp backend/build/reports/trivy-keycloak.json "$assets/trivy-keycloak-$VERSION.json"
           ls -l "$assets"
       - name: Dry run - publication skipped
         if: steps.coordinates.outputs.publish != 'true'
@@ -193,10 +211,12 @@ jobs:
           IMAGE: ${{ steps.coordinates.outputs.image }}
           TAG: ${{ steps.coordinates.outputs.tag }}
           POSTGRES_SCAN_IMAGE_ID: ${{ steps.postgres-scan.outputs.image_id }}
+          KEYCLOAK_SCAN_IMAGE_ID: ${{ steps.keycloak-scan.outputs.image_id }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$(docker image inspect --format '{{.Id}}' "$IMAGE-postgres:$TAG")" = "$POSTGRES_SCAN_IMAGE_ID"
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE-keycloak:$TAG")" = "$KEYCLOAK_SCAN_IMAGE_ID"
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           commit_tag="sha-${GITHUB_SHA::12}"
           docker tag "$IMAGE:$TAG" "$IMAGE:$commit_tag"
@@ -217,6 +237,21 @@ jobs:
           fi
           printf '%s\n' "$postgres_reference" > "$RUNNER_TEMP/release-assets/postgres-image-digest.txt"
           echo "postgres_reference=$postgres_reference" >> "$GITHUB_OUTPUT"
+          # Keycloak (step A.1): the same digest proof; deploy/bin/deploy.sh compares KEYCLOAK_IMAGE with
+          # keycloak-image-digest.txt, as it does HOOKRELAY_POSTGRES_IMAGE with postgres-image-digest.txt.
+          docker tag "$IMAGE-keycloak:$TAG" "$IMAGE-keycloak:$commit_tag"
+          docker push "$IMAGE-keycloak:$TAG"
+          docker push "$IMAGE-keycloak:$commit_tag"
+          keycloak_reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE-keycloak:$TAG")
+          case "$keycloak_reference" in "$IMAGE-keycloak@sha256:"*) ;; *) echo "::error::Unexpected digest reference '$keycloak_reference'."; exit 1 ;; esac
+          python3 scripts/check-image-pins.py --reference "$keycloak_reference"
+          docker pull "$keycloak_reference"
+          if [ "$(docker image inspect --format '{{.Id}}' "$keycloak_reference")" != "$KEYCLOAK_SCAN_IMAGE_ID" ]; then
+            echo "::error::Published Keycloak digest does not match the scanned image."
+            exit 1
+          fi
+          printf '%s\n' "$keycloak_reference" > "$RUNNER_TEMP/release-assets/keycloak-image-digest.txt"
+          echo "keycloak_reference=$keycloak_reference" >> "$GITHUB_OUTPUT"
           reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
           case "$reference" in "$IMAGE@sha256:"*) ;; *) echo "::error::Unexpected digest reference '$reference'."; exit 1 ;; esac
           python3 scripts/check-image-pins.py --reference "$reference"
@@ -234,12 +269,14 @@ jobs:
         env:
           REFERENCE: ${{ steps.push.outputs.reference }}
           POSTGRES_REFERENCE: ${{ steps.push.outputs.postgres_reference }}
+          KEYCLOAK_REFERENCE: ${{ steps.push.outputs.keycloak_reference }}
           VERSION: ${{ steps.coordinates.outputs.version }}
         run: |
           set -euo pipefail
           sbom="$RUNNER_TEMP/release-assets/hookrelay-api-$VERSION.cdx.json"
           cosign sign --yes "$REFERENCE"
           cosign sign --yes "$POSTGRES_REFERENCE"
+          cosign sign --yes "$KEYCLOAK_REFERENCE"
           cosign attest --yes --type cyclonedx --predicate "$sbom" "$REFERENCE"
           # Prove that what an operator will verify at deploy time verifies now.
           identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
@@ -248,6 +285,7 @@ jobs:
           cosign verify-attestation --type cyclonedx --certificate-identity "$identity" \
             --certificate-oidc-issuer "$issuer" "$REFERENCE" > /dev/null
           cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$POSTGRES_REFERENCE" > /dev/null
+          cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$KEYCLOAK_REFERENCE" > /dev/null
       - name: Create the GitHub Release with the digest, SBOMs and scan report
         if: steps.coordinates.outputs.publish == 'true'
         shell: bash

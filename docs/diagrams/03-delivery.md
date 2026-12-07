@@ -353,7 +353,7 @@ Sources: [`DeliveryReplayController`](../../backend/src/main/java/com/hookrelay/
 [`DeliveryReplayService`](../../backend/src/main/java/com/hookrelay/delivery/application/DeliveryReplayService.java),
 [`ReplayAdmissionLimiter`](../../backend/src/main/java/com/hookrelay/delivery/application/ReplayAdmissionLimiter.java),
 `DeliveryStore.replay`, [`DeliveryController`](../../backend/src/main/java/com/hookrelay/delivery/api/DeliveryController.java),
-[`KeysetCursor`](../../backend/src/main/java/com/hookrelay/delivery/application/KeysetCursor.java),
+[`KeysetCursor`](../../backend/src/main/java/com/hookrelay/common/pagination/KeysetCursor.java),
 migration [`V14`](../../backend/src/main/resources/db/migration/V14__replay_audit_and_delivery_scoped_replay_keys.sql).
 Decisions: [ADR-020](../architecture.md#adr-020-replay-semantics--per-delivery-idempotency-keys-reason-fingerprint-quota-audit),
 [ADR-023](../architecture.md#adr-023-delivery-read-api--keyset-pages-bound-opaque-cursors-tenant-scoped-reads).

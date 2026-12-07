@@ -1,5 +1,6 @@
 package com.hookrelay.config;
 
+import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.outbox.OutboxProperties;
 import com.hookrelay.retention.RetentionJob;
@@ -22,9 +23,6 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(RetentionProperties.class)
 public class RetentionConfiguration {
 
-  /** The dispatcher's scheduled loops: dispatch poll, lease recovery, horizon expiry. */
-  static final int DISPATCHER_LOOPS = 3;
-
   /**
    * The retention job. One scheduler thread per scheduled loop (ADR-017): startup fails when {@code
    * spring.task.scheduling.pool.size} is below the loops this instance runs, so a long purge never
@@ -38,31 +36,16 @@ public class RetentionConfiguration {
       MeterRegistry meterRegistry,
       TaskSchedulingProperties scheduling,
       OutboxProperties outbox,
-      ObjectProvider<DeliveryDispatcherProperties> dispatcher) {
+      ObjectProvider<DeliveryDispatcherProperties> dispatcher,
+      ObjectProvider<ConsoleProperties> console) {
     DeliveryDispatcherProperties dispatcherProperties = dispatcher.getIfAvailable();
-    requireSchedulerThreads(
+    ConsoleProperties consoleProperties = console.getIfAvailable();
+    SchedulerLoops.require(
         scheduling.getPool().getSize(),
+        true,
         outbox.enabled(),
-        dispatcherProperties != null && dispatcherProperties.enabled());
+        dispatcherProperties != null && dispatcherProperties.enabled(),
+        consoleProperties != null && consoleProperties.enabled());
     return new RetentionJob(store, properties, meterRegistry);
-  }
-
-  /**
-   * Fails when {@code poolSize} is below the retention loop plus the outbox publisher's loop (when
-   * enabled) plus the dispatcher's {@value #DISPATCHER_LOOPS} loops (when enabled).
-   */
-  static void requireSchedulerThreads(
-      int poolSize, boolean outboxEnabled, boolean dispatcherEnabled) {
-    int loops = 1 + (outboxEnabled ? 1 : 0) + (dispatcherEnabled ? DISPATCHER_LOOPS : 0);
-    if (poolSize < loops) {
-      throw new IllegalStateException(
-          ("spring.task.scheduling.pool.size (%d) is below %d, one thread per scheduled loop:"
-                  + " retention%s%s")
-              .formatted(
-                  poolSize,
-                  loops,
-                  outboxEnabled ? ", outbox" : "",
-                  dispatcherEnabled ? ", dispatch, lease recovery, horizon expiry" : ""));
-    }
   }
 }

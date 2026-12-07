@@ -23,6 +23,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Flyway | 12.4.0 line | Boot-managed; PostgreSQL support module is a runtime dependency. |
 | Jackson | 3.1.7 line | Boot-managed Jackson 3; core/databind imports use `tools.jackson.*`. Jackson annotations still use `com.fasterxml.jackson.annotation.*`. |
 | Micrometer | 1.17.2 line | Boot-managed; Prometheus registry is explicitly included. |
+| Spring Security | 7.1.2 | Boot-managed through `spring-boot-starter-security-oauth2-resource-server` (step A.2 of `docs/AUTH_PLAN.md`, ADR-029); `com.nimbusds:nimbus-jose-jwt` 10.9.1 comes from Spring Security's own module metadata (not the Boot BOM) and is locked; admission record in `docs/dependency-review.md`. |
 | Next.js (planned) | 16.4.6 | Current stable release at review date; no frontend runtime/package has been scaffolded yet. |
 | Node.js (planned) | 26.13.0 LTS | Current active LTS patch at review date; introduce `.nvmrc` and lockfile when frontend is scaffolded. |
 
@@ -98,6 +99,24 @@ The other deployment images, with the versions of the baseline table above:
 - `rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52`;
 - the receiver and egress-probe image, the smoke receiver's
   `python:3.13.18-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e`.
+
+## Dashboard identity (step A.1 of docs/AUTH_PLAN.md, ADR-028)
+
+Keycloak runs as the `keycloak` service of `deploy/compose.prod.yml` (and of the local
+`docker-compose.yml`), built by `deploy/keycloak/Dockerfile` as an optimized image of the official
+image, pinned by tag and multi-platform index digest in both build stages (resolved with `docker
+buildx imagetools inspect quay.io/keycloak/keycloak:26.8.2` on 2026-12-05: index
+`sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3`, linux/amd64, linux/arm64
+and linux/ppc64le). 26.8.2 is the current release on https://www.keycloak.org/downloads (checked
+2026-12-04 for the plan); the image's `LICENSE.txt` is the Apache License 2.0 and
+`version.txt` reads "Keycloak - Version 26.8.2" (checked in the pulled image on 2026-12-05). The
+release workflow builds `hookrelay-keycloak`, gates it with Trivy and publishes its digest in
+`keycloak-image-digest.txt`. Read the release notes of every version between the pin and the
+candidate before a bump ([runbook](runbooks/keycloak-operations.md#upgrade)).
+
+| Tool | Version | Control |
+|---|---:|---|
+| Keycloak | 26.8.2 | `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` in both stages of `deploy/keycloak/Dockerfile`; runs its own bundled JVM (Java 21 of the Red Hat UBI 9 base), independent of the backend's Java 25. |
 
 ## Azure host packages (remediation step R8.3a)
 

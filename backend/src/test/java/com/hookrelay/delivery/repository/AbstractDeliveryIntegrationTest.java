@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.repository;
 
+import com.hookrelay.delivery.application.NoOpDeliveryMutationListener;
 import com.hookrelay.delivery.application.RetryPolicyProperties;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.testsupport.containers.IsolatedDatabase;
@@ -49,6 +50,13 @@ public abstract class AbstractDeliveryIntegrationTest {
   /** The JVM-wide shared PostgreSQL server (started on first use). */
   protected static final PostgreSQLContainer postgres = SharedContainers.postgres();
 
+  /**
+   * The Flyway target of every schema of this harness: the per-test schema of {@link #setUp()} and
+   * the seeded fixture templates, so the EXPLAIN gates plan against the same schema as every other
+   * delivery test.
+   */
+  private static final String MIGRATION_TARGET = "35";
+
   /** Seeded fixture templates by test class and fixture name; dropped after each class. */
   private static final Map<Class<?>, Map<String, SeededTemplate>> TEMPLATES =
       new ConcurrentHashMap<>();
@@ -88,9 +96,9 @@ public abstract class AbstractDeliveryIntegrationTest {
     connect(postgres.getJdbcUrl());
     // Schema is generated locally, never derived from external input.
     jdbc.execute("CREATE SCHEMA " + schema);
-    migrate("25");
+    migrate(MIGRATION_TARGET);
     tx = new TransactionTemplate(new DataSourceTransactionManager(source));
-    deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
+    deliveries = new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
     seedIdentity();
   }
 
@@ -151,7 +159,7 @@ public abstract class AbstractDeliveryIntegrationTest {
     event = template.event();
     connect(fixtureCopy.jdbcUrl());
     tx = new TransactionTemplate(new DataSourceTransactionManager(source));
-    deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
+    deliveries = new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
     return type.cast(template.value());
   }
 
@@ -209,7 +217,7 @@ public abstract class AbstractDeliveryIntegrationTest {
       connect(database.jdbcUrl());
       // Schema is generated locally, never derived from external input.
       jdbc.execute("CREATE SCHEMA " + schema);
-      migrate("25");
+      migrate(MIGRATION_TARGET);
       for (String table :
           jdbc.queryForList(
               "SELECT tablename FROM pg_tables WHERE schemaname = ? ORDER BY tablename",
@@ -219,7 +227,7 @@ public abstract class AbstractDeliveryIntegrationTest {
         jdbc.execute("ALTER TABLE " + schema + "." + table + " SET (autovacuum_enabled = false)");
       }
       tx = new TransactionTemplate(new DataSourceTransactionManager(source));
-      deliveries = new DeliveryStore(jdbc, tx, retryScheduler);
+      deliveries = new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener());
       seedIdentity();
       Object value = seeder.get();
       seeded = true;

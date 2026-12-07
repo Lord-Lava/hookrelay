@@ -11,17 +11,21 @@ HookRelay takes events from a customer's application over HTTPS and sends each o
 webhook receiver of that customer subscribed to its event type, as a signed HTTPS `POST`. Delivery
 is at least once, never exactly once ([ADR-004](../architecture.md#adr-004-at-least-once-not-exactly-once)):
 a receiver deduplicates by `webhook-id`. The operator runs the single beta host: deploys releases,
-renders secrets and creates projects and API keys with SQL, because there is no management API or
-dashboard yet. Every external system below is used by code or scripts in this repository. The
-dashed box is planned work with no code on this branch.
+renders secrets, and creates projects and API keys with SQL where no dashboard user can (step A.5
+added their management through the console API). Dashboard users sign in at Keycloak, which runs
+on the same host (steps A.1 to A.9 of [AUTH_PLAN.md](../AUTH_PLAN.md)); the console API they will
+use exists, the dashboard (its Next.js server, the BFF that holds their tokens) is not built yet.
+Every external system below is used by code or scripts in this repository. The dashed box is
+planned work with no code on this branch.
 
 ```mermaid
 flowchart TB
     customerApp["Customer application<br/>sends events with X-Api-Key"]:::person
     receiver["Customer webhook receiver<br/>HTTPS on port 443"]:::person
     operator["Operator<br/>SSH to the beta host, deploy.sh, psql"]:::person
+    dashboardUser["Dashboard user<br/>a person of a customer organization"]:::person
 
-    hookrelay["HookRelay<br/>multi-tenant webhook delivery<br/>Spring Boot backend, PostgreSQL and RabbitMQ behind Caddy"]:::system
+    hookrelay["HookRelay<br/>multi-tenant webhook delivery<br/>Spring Boot backend, PostgreSQL, RabbitMQ<br/>and Keycloak behind Caddy"]:::system
 
     ghcr["GitHub Container Registry<br/>signed release images by digest"]:::external
     actions["GitHub Actions<br/>Verify, Release and Nightly workflows"]:::external
@@ -30,11 +34,13 @@ flowchart TB
     dns["DNS resolvers<br/>receiver host names"]:::external
     alerting["Alerting webhooks<br/>page and ticket receivers"]:::external
 
-    planned["Planned, not built on this branch:<br/>dashboard console, user identity with Keycloak,<br/>billing, Next.js frontend"]:::planned
+    planned["Planned, not built on this branch:<br/>Next.js dashboard and its BFF,<br/>billing"]:::planned
 
     customerApp -->|"POST /v1/events, endpoint, subscription,<br/>delivery and replay APIs over HTTPS"| hookrelay
     hookrelay -->|"signed HTTPS POST: webhook-id,<br/>webhook-timestamp, webhook-signature"| receiver
     operator -->|"deploys, renders secrets,<br/>provisions API keys with SQL"| hookrelay
+    dashboardUser -->|"signs in at the sign-in host:<br/>Authorization Code with PKCE (Keycloak)"| hookrelay
+    dashboardUser -.->|"console through the dashboard"| planned
     actions -->|"builds, scans, signs and pushes images"| ghcr
     hookrelay -->|"deploy.sh pulls images by digest"| ghcr
     hookrelay -->|"pgBackRest WAL and base backups,<br/>age-encrypted logical dumps"| blob
@@ -70,9 +76,12 @@ default, so an instance without them does not start; `RETENTION_ENABLED` keeps i
 from `application.yml`. `deploy/compose.prod.yml` requires all three variables to be set. PostgreSQL is the source of truth
 ([ADR-002](../architecture.md#adr-002-postgresql-is-the-source-of-truth)); RabbitMQ only carries
 "event ingested" notifications from the outbox to the fan-out consumer. Actuator is served only
-on the private management port 9090, never through Caddy. The observability stack exists only as
-the opt-in `observability` profile of the root `docker-compose.yml`; `deploy/README.md` states it
-is not part of the beta topology yet.
+on the private management port 9090, never through Caddy. Keycloak (step A.1) serves the sign-in
+host only and keeps its own database `keycloak` in the same PostgreSQL cluster; the backend's
+console API (`HOOKRELAY_CONSOLE_ENABLED`, steps A.2 to A.8) fetches the realm's signing keys from
+it and uses its Admin REST API for account deletion, on the internal network. The observability
+stack exists only as the opt-in `observability` profile of the root `docker-compose.yml`;
+`deploy/README.md` states it is not part of the beta topology yet.
 
 ```mermaid
 flowchart LR
@@ -87,8 +96,11 @@ flowchart LR
             fanout["Fan-out consumer<br/>FANOUT_ENABLED"]:::component
             dispatcher["Delivery dispatcher and workers<br/>DELIVERY_DISPATCHER_ENABLED"]:::component
             retention["Retention job<br/>RETENTION_ENABLED"]:::component
+            console["Console API /v1/console and offboarding job<br/>HOOKRELAY_CONSOLE_ENABLED"]:::component
             mgmt["Management listener :9090<br/>health, prometheus, info"]:::component
         end
+        keycloak["keycloak<br/>realm hookrelay, database keycloak<br/>admin console by SSH tunnel only"]:::container
+        bff["dashboard BFF (Next.js)<br/>planned, steps F.1 to F.7"]:::planned
         pg[("postgres<br/>hookrelay-postgres image<br/>PostgreSQL with pgBackRest")]:::store
         mq[("rabbitmq<br/>exchange hookrelay.events<br/>queue hookrelay.events.ingested.v1<br/>DLX hookrelay.events.dlx<br/>DLQ hookrelay.events.ingested.dlq")]:::store
     end
@@ -113,6 +125,12 @@ flowchart LR
     dispatcher -->|"HTTPS POST, port 443"| receivers
     retention -->|"batched deletes"| pg
     pg -->|"WAL archive and backups"| blob
+    caddy -->|"sign-in host: /realms/hookrelay/*,<br/>/resources/* only"| keycloak
+    console -->|"JWKS, Admin REST API<br/>(account deletion)"| keycloak
+    console -->|"users, organizations, memberships,<br/>audit log, limits"| pg
+    keycloak -->|"database keycloak"| pg
+    bff -.->|"Bearer access token"| console
+    bff -.->|"token endpoint"| keycloak
     prometheus -.->|"scrape /actuator/prometheus"| mgmt
     prometheus -.-> alertmanager
     grafana -.-> prometheus
@@ -129,10 +147,13 @@ Sources: [`application.yml`](../../backend/src/main/resources/application.yml),
 [`application-prod.yml`](../../backend/src/main/resources/application-prod.yml),
 [`RabbitMqConfiguration`](../../backend/src/main/java/com/hookrelay/config/RabbitMqConfiguration.java),
 [`config/rabbitmq/definitions.json`](../../config/rabbitmq/definitions.json),
-[`docker-compose.yml`](../../docker-compose.yml), [`deploy/README.md`](../../deploy/README.md).
+[`docker-compose.yml`](../../docker-compose.yml), [`deploy/README.md`](../../deploy/README.md),
+[`deploy/keycloak/Dockerfile`](../../deploy/keycloak/Dockerfile).
 Decisions: [ADR-003](../architecture.md#adr-003-transactional-outbox),
 [ADR-011](../architecture.md#adr-011-http-limits-and-management-exposure),
-[ADR-022](../architecture.md#adr-022-observability-stack--metrics-catalogue-bounded-tags-and-a-private-management-port).
+[ADR-022](../architecture.md#adr-022-observability-stack--metrics-catalogue-bounded-tags-and-a-private-management-port),
+[ADR-028](../architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes),
+[ADR-029](../architecture.md#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission).
 
 ## 1.3 Backend components
 
@@ -141,17 +162,24 @@ runtime calls. A request passes three servlet filters before a controller; contr
 and call application services, which own every SQL statement through `JdbcTemplate` (no JPA). The
 `endpoint` package needs the delivery engine when an endpoint changes URL or is deleted, so it
 declares the interface `EndpointDeliveryHooks` and `delivery` implements it
-(`DeliveryStoreEndpointDeliveryHooks`). `organization`, `project`, `billing` and `dlq` hold only
-a `package-info.java`; the customer-visible dead-letter list and replay live in `delivery`.
+(`DeliveryStoreEndpointDeliveryHooks`). `billing` and `dlq` hold only a `package-info.java`; the
+customer-visible dead-letter list and replay live in `delivery`. The console API of the identity
+phase (`console`, `auth.console`, `auth.user`, `auth.apikey`, `organization` and `project`, steps
+A.2 to A.5) is drawn as one box; its request flow is
+[7.1](07-identity-and-console.md#71-one-console-request-authentication-then-authorization). The
+console mirrors of the machine project routes (step A.6) live beside their twins in `endpoint`,
+`event` and `delivery`; the services tell `organization` about a console change through the
+interfaces `EndpointMutationListener` and `DeliveryMutationListener`
+([7.14](07-identity-and-console.md#714-an-endpoint-change-through-a-console-mirror)).
 
 ```mermaid
 flowchart TB
     filters["common + auth: filters<br/>RequestIdFilter, ApiKeyAuthenticationFilter,<br/>RequestBodySizeLimitFilter"]:::component
     authsvc["auth<br/>AdmissionPath, ApiKeyAuthService, ProjectRateLimiter,<br/>ApiKeyAuthenticationEntryPoint, TenantContext"]:::component
-    errors["common<br/>ApiExceptionHandler, ProblemResponseWriter,<br/>FanoutBodyCodec, LogContext, HookRelayMeters"]:::component
-    eventpkg["event<br/>EventController, EventIngestionService,<br/>EventQueryService"]:::component
-    endpointpkg["endpoint<br/>EndpointController, EndpointSubscriptionController,<br/>EndpointService, EndpointSubscriptionService,<br/>SigningSecretReencryptionService and runners"]:::component
-    deliveryapi["delivery.api + delivery.application<br/>DeliveryController, DeliveryReplayController,<br/>DeliveryQueryService, DeliveryReplayService,<br/>ReplayAdmissionLimiter"]:::component
+    errors["api + common<br/>ApiExceptionHandler (api), ProblemResponseWriter,<br/>FanoutBodyCodec, LogContext, HookRelayMeters"]:::component
+    eventpkg["event<br/>EventController, ConsoleEventController,<br/>EventIngestionService, EventQueryService"]:::component
+    endpointpkg["endpoint<br/>EndpointController, EndpointSubscriptionController,<br/>their console mirrors,<br/>EndpointService, EndpointSubscriptionService,<br/>SigningSecretReencryptionService and runners"]:::component
+    deliveryapi["delivery.api + delivery.application<br/>DeliveryController, DeliveryReplayController,<br/>their console mirrors,<br/>DeliveryQueryService, DeliveryReplayService,<br/>ReplayAdmissionLimiter"]:::component
     outboxpkg["outbox<br/>OutboxPublisher, OutboxStore,<br/>BrokerConnectionMetrics"]:::component
     fanoutpkg["delivery.messaging + delivery.application<br/>FanoutConsumer, EventNotificationParser,<br/>EventFanoutService"]:::component
     engine["delivery.application<br/>DeliveryDispatcher, DeliveryWorker,<br/>DispatchControlService, RetryScheduler"]:::component
@@ -160,7 +188,8 @@ flowchart TB
     security["security<br/>AesGcmSigningSecretService,<br/>DefaultSsrfUrlValidator, PublicInternetAddressPolicy,<br/>SystemDnsResolver"]:::component
     retentionpkg["retention<br/>RetentionJob, RetentionStore"]:::component
     config["config<br/>FilterConfiguration, RabbitMqConfiguration,<br/>ProductionConfigurationGuard, ConnectionBudgetValidator,<br/>TomcatHardeningConfiguration, RetentionConfiguration"]:::component
-    placeholders["organization, project, billing, dlq<br/>package-info.java only"]:::planned
+    consolepkg["console + auth.console + auth.user + auth.apikey + organization + project<br/>console security chain, ConsoleUserInterceptor,<br/>ConsolePermissionInterceptor, ConsoleAccessService,<br/>OrganizationService, MembershipService, OrganizationAuditService,<br/>InvitationService, ProjectService, ApiKeyManagementService,<br/>ConsoleAuditMutationListeners, ConsoleRateLimiter, ConsoleActionLimiter"]:::component
+    placeholders["billing, dlq<br/>package-info.java only"]:::planned
 
     pg[("PostgreSQL")]:::store
     mq[("RabbitMQ")]:::store
@@ -185,6 +214,9 @@ flowchart TB
     stores --> pg
     retentionpkg --> pg
     authsvc --> pg
+    consolepkg -->|"users, memberships, projects, api_keys, audit log"| pg
+    endpointpkg -->|"EndpointMutationListener"| consolepkg
+    stores -->|"DeliveryMutationListener (replay)"| consolepkg
     config -.->|"wires and validates"| filters
 
     classDef component fill:#85bbf0,stroke:#5d82a8,color:#000000
@@ -194,15 +226,18 @@ flowchart TB
 
 | Package | Owns |
 |---|---|
-| [`auth`](../../backend/src/main/java/com/hookrelay/auth) | default-deny admission: canonical path check, `X-Api-Key` authentication, per-project request window, tenant context, 401 entry point |
+| [`auth`](../../backend/src/main/java/com/hookrelay/auth) | default-deny admission: canonical path check, `X-Api-Key` authentication, per-project request window, tenant context with its explicit `Actor` (step A.5), 401 entry point; in `auth.console` and `auth.user`, the console's bearer-token validation and the users table (step A.2) and the console's request window and action quotas (step A.8); in `auth.apikey`, API keys created, listed and revoked through the console (step A.5) |
 | [`common`](../../backend/src/main/java/com/hookrelay/common) | request ID, streaming body cap, RFC 9457 problem responses and the exception mapping, frozen-body codec, MDC keys, meter names |
-| [`config`](../../backend/src/main/java/com/hookrelay/config) | filter order, broker topology, Tomcat hardening, production configuration guard (rules CFG-01 to CFG-13), connection budget, retention wiring |
-| [`event`](../../backend/src/main/java/com/hookrelay/event) | `POST /v1/events` and `GET /v1/events/{eventId}`: validation, canonical data, idempotency, the event plus outbox transaction |
+| [`config`](../../backend/src/main/java/com/hookrelay/config) | filter order, broker topology, Tomcat hardening, production configuration guard (rules CFG-01 to CFG-14), connection budget, retention wiring, the console's security chain and beans |
+| [`console`](../../backend/src/main/java/com/hookrelay/console) | the console's leaf primitives: configuration, request-scoped caller, `Permission`, `Role`, `@ConsolePermission` and the interfaces other packages call (`ConsoleMutationGuard`, `ConsoleMembershipQuery`, `ConsoleAuditLog`) |
+| [`organization`](../../backend/src/main/java/com/hookrelay/organization) | organizations, memberships, the rank and self rules, the membership lookup and permission interceptor of every console request, the organization audit log, invitations (step A.4), the lock and audit row of a console endpoint, subscription or replay change (step A.6) |
+| [`project`](../../backend/src/main/java/com/hookrelay/project) | projects listed, created, read and renamed through the console (step A.5) |
+| [`event`](../../backend/src/main/java/com/hookrelay/event) | `POST /v1/events` and `GET /v1/events/{eventId}`: validation, canonical data, idempotency, the event plus outbox transaction; the console mirror of the read (step A.6) |
 | [`outbox`](../../backend/src/main/java/com/hookrelay/outbox) | batch claim, publish with confirms outside a transaction, fenced mark, retry backoff, lease recovery, backlog gauges |
-| [`delivery`](../../backend/src/main/java/com/hookrelay/delivery) | fan-out consumer, delivery state machine, claim and attempt execution, retry policy, signing, SSRF-safe transport, read API, dead letters and replay |
-| [`endpoint`](../../backend/src/main/java/com/hookrelay/endpoint) | endpoints and subscriptions, URL identity, signing-secret creation, rotation, re-encryption and verification jobs |
+| [`delivery`](../../backend/src/main/java/com/hookrelay/delivery) | fan-out consumer, delivery state machine, claim and attempt execution, retry policy, signing, SSRF-safe transport, read API, dead letters and replay, and their console mirrors (step A.6) |
+| [`endpoint`](../../backend/src/main/java/com/hookrelay/endpoint) | endpoints and subscriptions, URL identity, signing-secret creation, rotation, re-encryption and verification jobs; the console mirrors of the endpoint and subscription routes (step A.6) |
 | [`security`](../../backend/src/main/java/com/hookrelay/security) | AES-256-GCM secret encryption with a key ring, the SSRF URL validator, address policy and bounded DNS resolver |
-| [`retention`](../../backend/src/main/java/com/hookrelay/retention) | the batched retention rules R1 to R7 (disabled by default) |
+| [`retention`](../../backend/src/main/java/com/hookrelay/retention) | the batched retention rules R1 to R10 (disabled by default) |
 
 Decisions: [ADR-001](../architecture.md#adr-001-start-as-a-modular-monolith),
 [ADR-016](../architecture.md#adr-016-default-deny-admission-without-spring-security),
@@ -210,52 +245,81 @@ Decisions: [ADR-001](../architecture.md#adr-001-start-as-a-modular-monolith),
 
 ## 1.4 Package dependency direction
 
-Each arrow is a compile-time `import` between top-level packages, read from the source on this
-branch (`grep '^import com.hookrelay'`). `security` imports no other HookRelay package, and the
-feature packages depend on `common`, not on each other, except where shown. The red dashed arrow is
-a known deviation: `common.ApiExceptionHandler` imports exceptions of `auth`, `delivery`,
-`endpoint`, `event` and `security`, which AGENTS.md section 6 forbids (`common` must not depend on
-feature packages) and which makes `auth` and `common` depend on each other. No other class of
-`common` imports a feature package; moving the handler out of `common` removes the deviation.
-Ruling X-09 records it: step X-09 of the identity phase moves the handler to the feature-neutral
-package `com.hookrelay.api` and adds a build rule that rejects feature-package imports in `common`.
+Each arrow is a compile-time `import` between top-level packages of the production sources, read
+from this branch (`grep '^import com.hookrelay'` under `src/main/java`; step A.9 redrew the view
+with the identity phase's packages). `security`, `console` and `common` import no other HookRelay
+package, and the feature packages depend on `common`, not on each other, except where shown.
+`common` imports no feature package: step X-09 (ruling X-09) moved `ApiExceptionHandler` from
+`common` to the feature-neutral package `com.hookrelay.api`, which maps the feature packages'
+exceptions to the HTTP error contract. The build's import-hygiene check (`verifyImportHygiene`)
+rejects any feature-package import in `common` and enforces the console package map of
+[AUTH_PLAN.md](../AUTH_PLAN.md) Section 5.11: `console` is a leaf; `auth` never imports
+`organization`, `endpoint` or `delivery`; `project`, `endpoint`, `delivery` and `event` never import
+`organization`; `organization` imports from `endpoint` and `delivery` only their mutation listener
+interfaces (step A.6), which it implements. `billing` and `dlq` hold only a `package-info.java`.
 
 ```mermaid
 flowchart TB
     config["config"]
+    api["api"]
     retention["retention"]
+    organization["organization"]
     delivery["delivery"]
     endpoint["endpoint"]
     event["event"]
+    project["project"]
     outbox["outbox"]
     auth["auth"]
     security["security"]
+    console["console"]
     common["common"]
 
     config --> retention
+    config --> organization
     config --> delivery
     config --> endpoint
+    config --> project
     config --> outbox
     config --> auth
+    config --> console
     config --> common
+    api --> organization
+    api --> delivery
+    api --> endpoint
+    api --> event
+    api --> project
+    api --> auth
+    api --> security
+    api --> common
     retention --> delivery
     retention --> common
+    organization -->|"DeliveryMutationListener only"| delivery
+    organization -->|"EndpointMutationListener only"| endpoint
+    organization --> project
+    organization --> auth
+    organization --> console
+    organization --> common
     delivery --> endpoint
     delivery --> event
     delivery --> auth
     delivery --> security
+    delivery --> console
     delivery --> common
     endpoint --> auth
     endpoint --> security
+    endpoint --> console
     endpoint --> common
     event --> auth
+    event --> console
     event --> common
+    project --> console
+    project --> common
     outbox --> common
+    auth --> console
     auth --> common
-    common -.->|"ApiExceptionHandler only"| auth
-
-    linkStyle 20 stroke:#c0392b,stroke-width:2px
 ```
 
-`common` also reaches `delivery`, `endpoint`, `event` and `security` through the same class; only
-the edge that closes the cycle is drawn to keep the picture readable.
+Source: the `import` lines of `backend/src/main/java/com/hookrelay/`; rule:
+[`backend/build.gradle.kts`](../../backend/build.gradle.kts) (`verifyImportHygiene`). Decisions:
+[ADR-001](../architecture.md#adr-001-start-as-a-modular-monolith), ruling X-09 of the
+[master plan](../PRODUCTION_REMEDIATION_MASTER_PLAN.md), [AUTH_PLAN.md](../AUTH_PLAN.md) Section 5.11.

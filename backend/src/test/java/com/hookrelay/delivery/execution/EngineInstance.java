@@ -6,6 +6,7 @@ import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.delivery.application.DeliveryStoreEndpointDeliveryHooks;
 import com.hookrelay.delivery.application.DeliveryWorker;
 import com.hookrelay.delivery.application.DispatchControlService;
+import com.hookrelay.delivery.application.NoOpDeliveryMutationListener;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryStatus;
@@ -17,6 +18,7 @@ import com.hookrelay.delivery.transport.TransportException;
 import com.hookrelay.delivery.transport.TransportResult;
 import com.hookrelay.delivery.transport.WebhookTransportProperties;
 import com.hookrelay.endpoint.application.EndpointService;
+import com.hookrelay.endpoint.application.NoOpEndpointMutationListener;
 import com.hookrelay.endpoint.repository.WebhookEndpointRepository;
 import com.hookrelay.security.AesGcmSigningSecretService;
 import com.hookrelay.security.ssrf.DefaultSsrfUrlValidator;
@@ -123,7 +125,8 @@ final class EngineInstance implements AutoCloseable {
             JsonMapper.builder().build(),
             urlValidator,
             transactions,
-            new DeliveryStoreEndpointDeliveryHooks(store));
+            new DeliveryStoreEndpointDeliveryHooks(store),
+            new NoOpEndpointMutationListener());
     DeliveryDispatcherConfiguration production = new DeliveryDispatcherConfiguration();
     this.signer = production.webhookSigner();
     WebhookTransportProperties transportProperties = settings.transport(shared.sslBundle());
@@ -535,7 +538,7 @@ final class EngineInstance implements AutoCloseable {
   private final class RecordingStore extends DeliveryStore {
 
     RecordingStore(JdbcTemplate jdbc, TransactionTemplate transactions, RetryScheduler retry) {
-      super(jdbc, transactions, retry);
+      super(jdbc, transactions, retry, new NoOpDeliveryMutationListener());
     }
 
     /** Records every claim: the dispatcher's, and the five-argument form, which delegates here. */

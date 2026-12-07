@@ -27,6 +27,7 @@ import org.springframework.http.MediaType;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,6 +57,14 @@ import tools.jackson.databind.json.JsonMapper;
  *       is checked: a {@link HttpResponse} must be read as {@code String} or {@code byte[]}.
  * </ul>
  *
+ * <p>One status of an operation may answer with more than one problem type (step A.4 of {@code
+ * docs/AUTH_PLAN.md}): the response references the first component, and the operation's {@value
+ * #PROBLEM_ALTERNATIVES} extension lists the other components for that status. A problem body whose
+ * {@code type} is not the referenced component's is checked, headers and content alike, against the
+ * listed component whose example has its {@code type}; with none, the referenced component's check
+ * fails as before. Such an assertion also records {@code "<method> <pathTemplate> <status>
+ * <component>"}.
+ *
  * <p>A request-target that is not canonical as admission defines it ({@code AdmissionPath}: an
  * empty, {@code .} or {@code ..} segment, also percent-encoded, a malformed escape, or an encoded
  * separator or control character) matches no operation, whatever the templates would accept; a
@@ -75,6 +84,12 @@ public final class OpenApiContract {
 
   /** Root extension holding the responses to requests that match no operation. */
   public static final String UNMATCHED = "x-unmatched-requests";
+
+  /**
+   * Operation extension: status to the names of the other response components (problem types) the
+   * status may answer with, besides the one the response references.
+   */
+  public static final String PROBLEM_ALTERNATIVES = "x-problem-alternatives";
 
   /**
    * Response headers whose presence is part of the contract: when the application sends one, the
@@ -104,6 +119,48 @@ public final class OpenApiContract {
   /** The parsed document, shared by every caller; never modify it. */
   public static Map<?, ?> document() {
     return Holder.DOCUMENT;
+  }
+
+  /**
+   * The credential an operation accepts: its {@code security} requirement in {@code
+   * docs/openapi.yaml} (step A.2 of {@code docs/AUTH_PLAN.md}).
+   */
+  public enum SecurityScheme {
+    /** {@code ProjectApiKey}: the machine API's {@code X-Api-Key}. */
+    API_KEY("ProjectApiKey"),
+    /** {@code consoleBearer}: a Keycloak access token on a console route. */
+    CONSOLE_BEARER("consoleBearer"),
+    /** {@code security: []}: no credential (the Razorpay webhook of BILLING_PLAN step B.5). */
+    NONE(null);
+
+    private final String name;
+
+    SecurityScheme(String name) {
+      this.name = name;
+    }
+
+    /** The scheme of an operation object; an operation must declare exactly one. */
+    static SecurityScheme of(Map<?, ?> operation) {
+      Object declared = operation.get("security");
+      assertThat(declared).as("operation declares security").isInstanceOf(List.class);
+      List<?> requirements = (List<?>) declared;
+      if (requirements.isEmpty()) {
+        return NONE;
+      }
+      assertThat(requirements).as("one security requirement").hasSize(1);
+      Set<?> names = map(requirements.getFirst()).keySet();
+      for (SecurityScheme scheme : values()) {
+        if (scheme.name != null && names.equals(Set.of(scheme.name))) {
+          return scheme;
+        }
+      }
+      return fail("unknown security requirement %s", requirements);
+    }
+  }
+
+  /** The documented operations that accept {@code scheme}, in document order. */
+  public static List<Operation> operations(SecurityScheme scheme) {
+    return operations().stream().filter(operation -> operation.scheme() == scheme).toList();
   }
 
   /** Every documented operation, in document order. */
@@ -153,6 +210,11 @@ public final class OpenApiContract {
     /** The operation object. */
     public Map<?, ?> definition() {
       return map(map(map(document().get("paths")).get(pathTemplate)).get(method));
+    }
+
+    /** The credential the operation accepts. */
+    public SecurityScheme scheme() {
+      return SecurityScheme.of(definition());
     }
 
     /** The documented response keys, for example {@code 200} and {@code 4XX}. */
@@ -386,8 +448,74 @@ public final class OpenApiContract {
           "%s answered %s, which docs/openapi.yaml does not document for %s (documented: %s)",
           observed.request(), status, operation, responses.keySet());
     }
-    checkResponse(observed, resolve(map(responses.get(key))), operation.toString());
+    Map<?, ?> documented = resolve(map(responses.get(key)));
+    Optional<String> alternative = alternative(observed, operation, key, documented);
+    if (alternative.isPresent()) {
+      checkResponse(
+          observed,
+          responseComponent(alternative.get()),
+          operation + " (" + PROBLEM_ALTERNATIVES + " " + alternative.get() + ")");
+      ContractEvidence.record(operation.key(key) + " " + alternative.get());
+    } else {
+      checkResponse(observed, documented, operation.toString());
+    }
     ContractEvidence.record(operation.key(key));
+  }
+
+  /**
+   * The component names an operation's {@value #PROBLEM_ALTERNATIVES} lists for {@code status}, or
+   * an empty list.
+   */
+  public static List<String> problemAlternatives(Operation operation, String status) {
+    if (!(operation.definition().get(PROBLEM_ALTERNATIVES) instanceof Map<?, ?> alternatives)) {
+      return List.of();
+    }
+    if (!(alternatives.get(status) instanceof List<?> names)) {
+      return List.of();
+    }
+    return names.stream().map(Object::toString).toList();
+  }
+
+  /**
+   * The listed alternative whose example has the problem body's {@code type}, when that is not the
+   * referenced response's own example type.
+   */
+  private static Optional<String> alternative(
+      Observed observed, Operation operation, String status, Map<?, ?> documented) {
+    List<String> names = problemAlternatives(operation, status);
+    if (names.isEmpty() || observed.body() == null || observed.body().isBlank()) {
+      return Optional.empty();
+    }
+    JsonNode body;
+    try {
+      body = MAPPER.readTree(observed.body());
+    } catch (JacksonException notJson) {
+      return Optional.empty();
+    }
+    String type = body.path("type").asString();
+    if (type.equals(exampleType(documented))) {
+      return Optional.empty();
+    }
+    return names.stream()
+        .filter(name -> type.equals(exampleType(responseComponent(name))))
+        .findFirst();
+  }
+
+  /** The {@code type} of a response's problem example, or null when it has none. */
+  private static Object exampleType(Map<?, ?> response) {
+    if (response.get("content") instanceof Map<?, ?> content
+        && content.get(PROBLEM_JSON) instanceof Map<?, ?> media
+        && media.get("example") instanceof Map<?, ?> example) {
+      return example.get("type");
+    }
+    return null;
+  }
+
+  /** The response component {@code components.responses.<name>}. */
+  private static Map<?, ?> responseComponent(String name) {
+    Object component = map(map(document().get("components")).get("responses")).get(name);
+    assertThat(component).as("components.responses.%s", name).isInstanceOf(Map.class);
+    return map(component);
   }
 
   private static void checkUnmatched(Observed observed, int status) {
@@ -583,6 +711,7 @@ public final class OpenApiContract {
    */
   static boolean canonical(String rawPath) {
     if (!rawPath.startsWith("/")) return false;
+    if (firewallRejects(rawPath)) return false;
     String[] segments = rawPath.substring(1).split("/", -1);
     for (int index = 0; index < segments.length; index++) {
       String segment = segments[index];
@@ -604,6 +733,28 @@ public final class OpenApiContract {
       }
     }
     return true;
+  }
+
+  /**
+   * Whether Spring Security's {@code StrictHttpFirewall} refuses the raw request-target although
+   * admission resolves it (decision D-A16, step A.2 of {@code docs/AUTH_PLAN.md}): a {@code ;}
+   * anywhere, an encoded {@code %}, {@code .} or {@code ;}, or a decoded line or paragraph
+   * separator. Such a target is answered 400 and matches no operation.
+   */
+  private static boolean firewallRejects(String rawPath) {
+    String lower = rawPath.toLowerCase(Locale.ROOT);
+    if (lower.contains(";")
+        || lower.contains("%25")
+        || lower.contains("%2e")
+        || lower.contains("%3b")) {
+      return true;
+    }
+    try {
+      String decoded = URLDecoder.decode(rawPath.replace("+", "%2B"), StandardCharsets.UTF_8);
+      return decoded.indexOf('\u2028') >= 0 || decoded.indexOf('\u2029') >= 0;
+    } catch (IllegalArgumentException malformed) {
+      return true;
+    }
   }
 
   /** The request path within the application served under {@code contextPath}. */

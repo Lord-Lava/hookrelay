@@ -1,0 +1,306 @@
+# Phase A (dashboard identity): verification evidence and gate record
+
+Step A.9 of [`docs/AUTH_PLAN.md`](../AUTH_PLAN.md) proves the Phase A chain end to end with a real
+Keycloak, adds the identity alerts, and hands the identity scenarios to Phase 9. This record follows
+[`docs/VERIFICATION_POLICY.md`](../VERIFICATION_POLICY.md): every claim names the command or test that
+proved it, against the commit below, and everything that did not run is listed under
+[NOT VERIFIED](#10-not-verified). It is the document the independent reviewer of criterion M.9
+reads; it is never rewritten after merge (corrections are dated addenda).
+
+## 1. Record
+
+| Field | Value |
+|---|---|
+| Step | A.9 of [`AUTH_PLAN.md`](../AUTH_PLAN.md) (Phase A gate), branch `feature/phase-a-console-identity` |
+| Commit verified | `86b20fb4436b0c5cf29d33392b13a7921462493c` (`86b20fb`): steps A.1 to A.9 on `main` `934fdf0` (the merge of PR #46). This record's final form comes in the next commit, which changes only this file (no Gradle test task reads `docs/verification/`). The same commands had passed on `6a65298`, the last commit that changed code or tests; `06aa1da` added A.9's documentation and `86b20fb` corrected the alert-denominator wording in `docs/observability.md`, the auth-failure runbook and the plan, two of which Gradle tests read, so everything below was run again on `86b20fb` |
+| Date | 2026-12-06 (UTC) |
+| Environment | macOS 27.2.1 (Darwin 27.2.0, arm64); OpenJDK 25.0.2 (Homebrew build 25.0.2; CI uses the baseline's Temurin 25.0.5+8); Gradle 9.9.3 (the committed Wrapper); Docker Engine 29.9.3 (linux/arm64, Docker Desktop); Python 3.14.7 |
+| Images | Keycloak `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3`, built by `deploy/keycloak/Dockerfile` into the test image `hookrelay-keycloak-test:d2aa1a98f8034160`; `postgres:18.7-alpine` and `rabbitmq:4.4.1-management` of `SharedContainers`; `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` for `promtool` |
+| CI run | None. The branch is not pushed (pushing needs the maintainer's authorization), so no GitHub Actions run covers this commit; criterion M.1 needs one |
+
+## 2. Commands and results
+
+Gradle commands ran from `backend/` with the committed Wrapper, `--no-build-cache` and a Gradle
+daemon (section L of the plan writes them with `--no-daemon`); the other commands ran from the
+repository root.
+
+| Command | Exit | Result |
+|---|---|---|
+| `./gradlew e2eTest --tests 'com.hookrelay.identity.*'` | 0 | 20 tests (`ConsoleKeycloakE2ETest` 13, `KeycloakRealmImportE2ETest` 7), 0 failures, 0 errors, 0 skipped; `BUILD SUCCESSFUL in 38s` |
+| `./gradlew clean check bootJar` | 0 | `test`: 204 JUnit XML files, 3,960 tests, 0 failures, 0 errors, 0 skipped; `e2eTest`: 13 files, 43 tests, 0 failures, 0 errors, 0 skipped (the new floor is 43) (sums of `build/test-results/<task>/TEST-*.xml`); formatting and import hygiene passed; `BUILD SUCCESSFUL in 12m 37s` |
+| `docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" <pinned Prometheus> check rules /alerts/hookrelay.rules.yml` | 0 | `SUCCESS: 31 rules found` |
+| `docker run --rm --entrypoint promtool -v "$PWD/deploy/alerts:/alerts:ro" <pinned Prometheus> test rules /alerts/tests/hookrelay.rules.test.yml` | 0 | `SUCCESS` (every scenario, the seven new ones included) |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | 454 tests, `OK` |
+| `python3 scripts/verify-observability.py --image hookrelay-review:local` | 0 | 31 alerting rules loaded and evaluated, each with a severity and an existing runbook (28 in step A.1's run); 30 of the 32 metric names the rules read are emitted, the three console meters included (the other two are registered on a delivery's first attempt); 96 runbook PromQL lines evaluated (89 in A.1's run); `Observability profile smoke passed.` |
+| `python3 scripts/verify-compose-prod.py --live --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local` | 0 | 22 of 22 static rules and 22 of 22 live assertions passed, among them `live-auth-hides-admin`, `live-auth-log-redaction`, `live-edge-hides-console`, `live-api-without-keycloak` (with Keycloak stopped the machine API answered 401 and 202, the sign-in host 502) and `live-no-secrets-in-logs`; `hookrelay-keycloak:local` and `hookrelay-postgres:local` were built from `deploy/keycloak` and `deploy/postgres` for this run |
+| `minlag/mermaid-cli:12.0.1@sha256:18938e53497376d524e04b1fc0bf7b6d61a491ce9ff7032bb2855d57155acb10` (`mmdc`) on every Mermaid block of `docs/diagrams/*.md`, rendered to SVG outside the repository | 0 | 60 of 60 blocks rendered without an error |
+| `python3 scripts/check-docs-placeholders.py`, `check-runbooks.py`, `check-stack-versions.py`, `check-dependency-records.py`, `check-config-hygiene.py`, `check-image-pins.py`, `check-keycloak-realm.py`, `check-azure-host.py`, `check-test-shards.py`; `node postman/check-collections.mjs` | 0 | every check passed |
+
+`<pinned Prometheus>` is `python3 scripts/verify-observability.py --print-image prometheus`, the image
+CI uses. Local substitute: `hookrelay-review:local` is the runtime stage of `backend/Dockerfile`
+with the boot jar built on the host by the `clean check bootJar` run above (labelled with the
+commit), because `docker build backend` cannot download Gradle dependencies through this
+workstation's TLS-intercepting proxy; CI builds the real Dockerfile.
+
+## 3. End-to-end tests against a real Keycloak (criterion M.1)
+
+`identity.ConsoleKeycloakE2ETest` (`@Tag(Tags.E2E)`, part of `e2eTest` and therefore of `check`)
+starts `KeycloakTestContainer` (the pinned image above with `config/keycloak/hookrelay-realm.local.json`)
+and the backend on a random port with the console enabled. Its `@BeforeAll` does what
+`deploy/keycloak/bin/configure-realm.sh` does on the beta host: random per-run secrets for
+`hookrelay-dashboard` and `hookrelay-backend-admin`, and exactly `manage-users` and `view-users`
+for the service account. Users are created through the Admin REST API with a random password per
+run. The test plays the dashboard's BFF: a `KeycloakBrowser` (a cookie manager for Keycloak's
+`Secure` cookies on `http://localhost`) opens the authorization URL on the browser-side host
+`http://localhost:18180`, posts the credentials to the login form's `action` and captures the redirect
+to `http://localhost:3001/auth/callback` without following it; the code is exchanged with
+`client_secret_basic` and the PKCE verifier on the backchannel host `http://127.0.0.1:18180`. The
+backend's issuer is `http://localhost:18180/realms/hookrelay`; its JWKS URI and Keycloak admin base
+URL use the backchannel host; every other console setting is the `application.yml` default (JWKS
+cache 5 minutes, at most two fetches per 30 seconds, outage tolerance 1 hour).
+
+| Test | What it proves | Result on `86b20fb` |
+|---|---|---|
+| `givenRealKeycloakLogin_whenGetMe_then200AndUserProvisioned` | a real access token is accepted: `GET /v1/console/me` 200 with `Cache-Control: no-store`, the `users` row keyed by `sub` with the token's verified email and name; the browser's Keycloak cookies alone get 401 (the console reads no cookie) | passed |
+| `givenCodeExchangedWithoutVerifier_whenExchanged_thenRejected` | PKCE is enforced: the BFF's authenticated exchange without `code_verifier` gets 400 `invalid_grant` "PKCE code verifier not specified", no token | passed |
+| `givenCodeExchangedWithWrongVerifier_whenExchanged_thenRejected` | a wrong verifier gets 400 `invalid_grant`, and the code is spent: the right verifier cannot redeem it afterwards | passed |
+| `givenRefreshTokenUsedTwice_whenRefreshed_thenSecondUseRejected` | refresh-token rotation (`revokeRefreshToken`, reuse 0): the first use returns a new refresh token and an access token the backend accepts; the second use of the old one gets 400 `invalid_grant` | passed |
+| `givenTokenExchangedAtInternalUrl_whenInspected_thenIssuerIsPublicUrl` | `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`: a code exchanged on the backchannel host yields access and ID tokens whose `iss` is the browser-side URL; `aud` contains `hookrelay-api` (audience mapper), `azp` is `hookrelay-dashboard`, `alg` RS256; the backend accepts the token | passed |
+| `givenRealAccessToken_whenInspected_thenSubEqualsAdminApiUserIdAndTypIsBearer` | `sub` is the user's ID in the Admin REST API, `typ` is `Bearer`; the backend's own `KeycloakAdminClient` reads that user (A.7 had tested it only against a stub); the ID token (`typ` `ID`) and refresh token (`typ` `Refresh`) get 401, the ID token by its audience and the refresh token by its signature (`ConsoleJwtValidatorsTest` isolates the `typ` check) | passed |
+| `givenEmailChangedAfterTokenIssued_whenLiveClaimsLookedUp_thenBothLookupsReturnNewAddress` | after the address changes in Keycloak, both lookups that settle a same-second claim conflict answer from the current state: userinfo on the backchannel host with the token of the public issuer (the local stack, which has no admin client) and the Admin REST API (production, CFG-16) | passed |
+| `givenRpInitiatedLogout_whenPostLogoutRedirectIsSignedOut_thenKeycloakRedirectsWithoutError` | the end-session endpoint answers 400 without a redirect for another post-logout URI, then for `id_token_hint` with exactly `http://localhost:3001/signed-out` a 302 to it with the `state` and no error; the session's refresh token is refused afterwards | passed |
+| `givenUserDeletedThroughConsole_whenOldTokenUsed_then401` | step A.7's `DELETE /v1/console/me` through the real Admin REST API answers 204; the old, unexpired token gets 401 `console-authentication-required`; the row is `DELETED` and anonymised; Keycloak answers 404 for the user; the next sign-in shows the login form again; no token, client secret or the password appears in the captured output | passed |
+| `givenRealmKeyRotated_whenOldAndNewTokensUsed_thenBothAccepted` | a new active RS256 key with a higher priority (Admin REST API) signs new tokens with a new `kid`; such a token is accepted on its first console request (one JWKS fetch for the unknown `kid`); the old key is still published and its token is still accepted; the test deletes the key afterwards | passed |
+| `givenKeycloakRestarted_whenOldTokenUsed_then200` | after `docker restart` of the Keycloak container (its start time changes) on the same database: the same key set is published, the old token and a token issued after the restart are accepted, and the refresh token issued before the restart is redeemed (sessions are persisted) | passed |
+| `givenTenWrongPasswords_whenRightPasswordSubmitted_thenRefusedWhileLockedOut` | credential stuffing: after ten wrong passwords the right one is refused like a wrong one (login form, no code), and the Admin REST API's attack detection reports the account disabled | passed |
+| `givenOneUsersConcurrentReadsAndAuditedRenames_whenRaced_thenEveryRequestSucceeds` | risk R-A5: 16 racers, one user, 160 reads and 160 audited organization renames: every request 200, exactly one audit row per rename; the latencies of section 3.2 | passed |
+
+The first ten are the tests J names; the last three were added for the threat checklist (section 5)
+and risk R-A5. `KeycloakRealmImportE2ETest` (step A.1, seven tests) runs in the same JVM against
+the same container, after the restart test, and passes.
+
+### 3.1 The tests can fail (mutation runs)
+
+No defect was fixed in A.9, so "red before green" means: each test fails when the behaviour it
+proves is taken away. Each mutation below was applied to a scratch copy or reverted right after
+the run; none is committed.
+
+| # | Mutation | Run | Outcome |
+|---|---|---|---|
+| M1 | backend issuer set to the backchannel URL `http://127.0.0.1:18180/realms/hookrelay` | `e2eTest --tests '...ConsoleKeycloakE2ETest'` | 7 of 11 tests failed (first run, before the brute-force and claim-lookup tests existed); repeated on `86b20fb` in a scratch worktree: 8 of 13 failed, each with `expected: 200 but was: 401` for a real token |
+| M2 | service account without `manage-users` and `view-users` | same | 2 failed: `KeycloakAdminUnavailableException: status 403`; the deletion answered 202 `DELETION_PENDING` instead of 204 |
+| M3 | the restart replaced by a container inspection | same | the restart test failed: the start time did not change |
+| M5 | realm `revokeRefreshToken` switched off before the refresh test | same | the refresh test failed: the second use answered 200 |
+| M6 | the user predicate of the organization list query removed (`OrganizationRepository`) | `test --tests '...ConsolePermissionMatrixHttpIntegrationTest.givenOtherOrganizationsData*'` | `GET /v1/console/me` and `GET /v1/console/organizations` failed: the other organization appeared in the body |
+| M7 | realm `bruteForceProtected` switched off | `e2eTest --tests '...ConsoleKeycloakE2ETest'` | the brute-force test failed: the right password answered 302 with a code |
+| M8 | the access token printed during the deletion test | same | the deletion test failed: the captured output contained the token |
+| M9 | an undocumented route `GET /v1/console/me/undocumented` with `@ConsolePermission` | `test --tests '...givenRunningApplication*'` | the mapping test failed: the mapped set had one route more than the document |
+| P1 | rule `HookRelayConsoleAuthFailureSpike` without its 50-request floor | `promtool test rules` on a scratch copy | the low-volume scenario failed (the alert fired) |
+| P2 | rule `HookRelayConsoleOffboardingStuck` with a `[1d]` window | same | both stuck scenarios failed (the alert stopped between daily reports) |
+| P3 | rule `HookRelayConsoleJwksFetchFailing` without `for: 10m` | same | both JWKS scenarios failed (it fired on a single failure) |
+| P4 | `scripts/verify-observability.py` before A.9 (alert runbooks limited to R6.3's 21) | `python3 -m unittest ...test_given_rule_linking_a_keycloak_runbook_when_cross_checked_then_no_problem` | failed: "runbook keycloak-outage.md is not in the canonical stub set" |
+
+There is no M4: a planned mutation was dropped before it ran, and the numbers are kept because
+sections 4 and 5 cite M1, M6, M8 and M9.
+
+### 3.2 Measured values
+
+- **Risk R-A5 (lock contention from audit and limit rows).** The contention test of the
+  `clean check` run above, on this workstation: reads p50 7 ms, p95 15 ms, maximum 24 ms; renames p50 12 ms, p95 27 ms, maximum 44 ms (160 of each from 16 racers; the first run on `6a65298`: reads p95 16 ms, renames p95 24 ms), every request 200 and one audit row per rename. Every console request of the user charges
+  the same `console_request_limits` row, and every rename takes the organization row lock and
+  inserts an audit row, so these are the serialized paths. The measurement is local, single-user
+  and short; the load profile of R9.2's G-A4 repeats it on the staging VM.
+- **Keycloak memory (A.1, not re-measured in A.9).** Step A.1's soak of 1,000 scripted logins (code
+  flow with PKCE S256 and `client_secret_basic`) on the local Compose stack under a 1,024 MiB limit:
+  about 480 MiB before and 600 MiB after, no failure, 34 ms per login (Docker Desktop on this
+  workstation; recorded in A.1's implementation record in `AUTH_PLAN.md`). G-A4 measures it on the
+  VM.
+
+## 4. Role matrix and cross-tenant coverage (criteria M.3 and M.4)
+
+Section 6.3 lists 40 console operations that exist after A.8: 1 from A.2 (`GET /v1/console/me`), 8
+from A.3, 4 from A.4, 7 from A.5, 18 from A.6 and 2 from A.7 (`DELETE /v1/console/me`, the
+deactivation); A.8 adds none. All are in `docs/openapi.yaml` under the console's bearer scheme.
+
+`organization.api.ConsolePermissionMatrixHttpIntegrationTest` (real HTTP, real PostgreSQL, tokens
+of `TestOidcProvider` for members of each role):
+
+- **Role matrix (M.3).** 44 + 24 + 28 + 72 + 8 = 176 cases: every one of the 40 operations for
+  owner, admin, developer and viewer, with the expected status and the audit rows a successful
+  change writes (`givenConsoleRolesMatrix_whenEveryConsoleRouteCalledByEveryRole_thenStatusMatchesMatrix`,
+  `givenInvitationRoutes_whenCalledByEveryRole_thenMatrixHolds`,
+  `givenProjectAndApiKeyRoutes_whenCalledByEveryRole_thenMatrixHolds`,
+  `givenMirroredProjectRoutes_whenCalledByEveryRole_thenMatrixHolds`,
+  `givenOffboardingRoutes_whenCalledByEveryRole_thenMatrixHolds`).
+  `givenDocumentedConsoleOperations_whenComparedWithMatrix_thenEveryOperationHasARow` requires a row
+  for every documented operation, and step A.9's
+  `givenRunningApplication_whenConsoleHandlerMappingsListed_thenEqualDocumentedOperations` requires
+  the application's `/v1/console` handler mappings to equal the 40 documented operations (M9 above),
+  so the matrix covers the routes that exist.
+- **Cross-tenant (M.4).** Every console route: the 12 with an organization selector
+  (`givenOtherOrganizationsIdsInEveryRoute_whenCalled_then404AndNoRowsChanged`), the 23 with a
+  project selector, replay and the deletes included
+  (`givenOtherOrganizationsProjectInEveryProjectRoute_whenCalled_then404AndNoRowsChanged`): 404 with
+  a fixed detail and no row changed anywhere; and, added by A.9, the 5 without a selector
+  (`givenOtherOrganizationsData_whenUserScopedRouteCalled_thenNothingDisclosedAndNoRowOfItChanged`):
+  with another organization's data present, and its ID or invitation token in the body where the
+  route takes one, the answer is the documented one (200, 202, 201, 403 `invitation-email-mismatch`),
+  discloses nothing of the other organization and changes none of its rows.
+  `givenDocumentedConsoleOperations_whenComparedWithCrossTenantTests_thenEveryOperationCovered` pins
+  12 + 23 + 5 to the 40 operations.
+
+## 5. Threat checklist (criterion M.2)
+
+Each item of the step's section I maps to named tests that passed on `86b20fb` (in `clean check`
+unless stated), or is open with the reason.
+
+| # | Threat | Control | Tests | Status |
+|---|---|---|---|---|
+| T1 | Credential stuffing | Keycloak brute-force detection (`bruteForceProtected`, `failureFactor` 10, temporary lockout of 60 s up to 900 s, no permanent lockout), password policy (A.1 H.2) | `ConsoleKeycloakE2ETest#givenTenWrongPasswords_whenRightPasswordSubmitted_thenRefusedWhileLockedOut` (runtime); `scripts/test_check_keycloak_realm.py` `test_givenRealmWithoutBruteForceProtection_whenChecked_thenViolation` and `scripts/check-keycloak-realm.py` on both realm files (static) | covered |
+| T2 | Token forgery and confusion | RS256 only; exact `iss`, `aud` `hookrelay-api`, `azp`, `typ` `Bearer`, `iat`, lifetime, `sub` (A.2) | `ConsoleAuthenticationHttpIntegrationTest#givenUnsignedToken_whenGetMe_then401ConsoleProblem`, `#givenHs256TokenKeyedWithPublicKey_whenGetMe_then401ConsoleProblem`, `#givenTokenFromOtherIssuer_whenGetMe_then401ConsoleProblem`, `#givenTokenWithoutApiAudience_whenGetMe_then401ConsoleProblem`, `#givenTokenOfOtherClient_whenGetMe_then401ConsoleProblem`, `#givenIdToken_whenGetMe_then401ConsoleProblem`, `#givenExpiredToken_whenGetMe_then401ConsoleProblem`, `#givenTokenNotYetValid_whenGetMe_then401ConsoleProblem`, `#givenOtherRejectedToken_whenGetMe_then401ConsoleProblem`, `#givenUnknownKidFlood_whenRequested_thenAtMostTwoJwksFetchesPerRefetchInterval`; with real Keycloak tokens: `ConsoleKeycloakE2ETest#givenRealAccessToken_whenInspected_thenSubEqualsAdminApiUserIdAndTypIsBearer` (ID and refresh tokens refused, by audience and signature), `ConsoleJwtValidatorsTest` for the `typ` check itself, and M1 (a wrong issuer refuses every real token) | covered |
+| T3 | Cross-tenant read, update, delete, replay | one membership lookup per request; 404 for a non-member; IDs bound from the lookup (A.3, A.5, A.6) | the cross-tenant tests of section 4 (all 40 routes) and M6 | covered |
+| T4 | Role escalation | permission matrix, rank and self rules, re-check under the organization lock (A.3), the rank rule on invitations (A.4) | the role matrix of section 4 (176 cases); `RoleTest#givenRoleAndPermission_whenChecked_thenMatchesPlanMatrix`; `RoleChangePolicyTest#givenActorTargetAndNewRole_whenMayChange_thenMatchesRankRule`, `#givenSelfChange_whenMayChange_thenMatchesSelfTable`; `InvitationConsoleHttpIntegrationTest#givenAdmin_whenInviteOwner_then403InsufficientRole`, `#givenAdminAndOwnerInvitation_whenRevoked_then403AndUnchanged` | covered |
+| T5 | CSRF and session fixation | BFF: exact Origin check, a new session after sign-in (F.2); backend: authenticates only the `Authorization` header, never a cookie | backend half: `ConsoleKeycloakE2ETest#givenRealKeycloakLogin_whenGetMe_then200AndUserProvisioned` (Keycloak's cookies alone get 401), `ConsoleAuthenticationHttpIntegrationTest#givenNoAuthorizationHeader_whenCallingEveryConsoleRoute_then401ConsoleProblemDocumented`. BFF half: F.2's tests do not exist yet | **open**: no BFF exists, so nothing serves a cookie session yet; criterion M.8 is CONDITIONAL and must pass before R9.2. Proposed owner `@Lord-Lava` (CODEOWNERS), due with F.2's merge; not an accepted risk, the maintainer decides |
+| T6 | Invitation token theft | the token only in the link's fragment, only its SHA-256 stored, single use, expiry, bound to a verified email, acceptance rate-limited (A.4, A.8) | `InvitationConsoleHttpIntegrationTest#givenOwner_whenInviteAndInviteeAccepts_thenMembershipWithInvitedRole` (fragment link, hash stored), `#givenDifferentVerifiedEmail_whenAccepted_then403EmailMismatchAndInvitationStaysOpen`, `#givenEveryInvalidState_whenAccepted_thenIdentical404ApartFromTimestamp`, `#givenCreatedInvitation_whenListed_thenNoTokenInResponse`; `ConsoleActionQuotaHttpIntegrationTest#givenInvalidInvitationTokens_whenAcceptedTwentyOneTimes_thenLastIs429` | covered |
+| T7 | Secret leakage in logs | tokens, raw keys, invitation tokens and client secrets are never logged (A.2, A.4, A.5, A.7) | `ConsoleAuthenticationHttpIntegrationTest#givenTokenInRequest_whenRejected_thenTokenNotInLogs` (A.2), `InvitationConsoleHttpIntegrationTest#givenInvitationFlow_whenLogsCaptured_thenTokenAbsent` (A.4), `ApiKeyConsoleHttpIntegrationTest#givenKeyCreation_whenLogsCaptured_thenSecretAbsent` (A.5), `KeycloakAdminClientTest#givenFailure_whenLogged_thenNoSecretOrTokenInLog` (A.7), `ConsoleKeycloakE2ETest#givenUserDeletedThroughConsole_whenOldTokenUsed_then401` (A.9, real Keycloak, M8) | covered |
+| T8 | Admin surface exposure | the sign-in site serves only `/realms/hookrelay/*` and `/resources/*`; no published Keycloak port; the admin console only through an SSH tunnel (A.1) | `scripts/verify-compose-prod.py --live` (`/admin/`, `/realms/master/...` and `/metrics` 404 at the sign-in host, no published 8080 or 9000; section 2); `scripts/test_verify_compose_prod.py` `test_givenAuthSiteWithoutAdminBlock_whenChecked_thenViolation`, `test_givenKeycloakPublishesPort_whenChecked_thenViolation` | covered |
+| T9 | Keycloak outage impact | no start-up dependency between Keycloak and the machine API; cached keys with a 1-hour outage tolerance (A.2) | `ConsoleAuthenticationHttpIntegrationTest#givenJwksUnreachableAndCachedKey_whenGetMe_then200`, `#givenJwksUnreachableAndUnknownKid_whenGetMe_then401NotServerError`; `ConsoleJwksOutageHttpIntegrationTest#givenJwksUnreachableWithinOutageTolerance_whenCachedKidUsedAfterCacheTtl_then200`, `#givenJwksUnreachableBeyondOutageTolerance_whenGetMe_then401NotServerError`; `ConsoleKeycloakE2ETest#givenKeycloakRestarted_whenOldTokenUsed_then200`; `verify-compose-prod.py --live` (Keycloak stopped, the machine API still answers); the full injection is S-A1 (R9.1) | covered by tests; the staging run is S-A1 |
+
+## 6. Identity alerts (criterion M.5)
+
+`deploy/alerts/hookrelay.rules.yml` (31 rules) and `deploy/alerts/tests/hookrelay.rules.test.yml`;
+details and reasoning in [`docs/observability.md`](../observability.md#alerts-and-thresholds).
+
+| Alert | Expression | For | Runbook | promtool scenarios |
+|---|---|---|---|---|
+| `HookRelayConsoleJwksFetchFailing` | `increase(hookrelay_console_jwks_fetch_failures_total[10m]) > 0` | 10m | [keycloak-outage.md](../runbooks/keycloak-outage.md#diagnosis) | fires after 15 minutes of failures, not after 8; one failed fetch never fires |
+| `HookRelayConsoleOffboardingStuck` | `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0` | none | [keycloak-operations.md](../runbooks/keycloak-operations.md#stuck-offboarding) | fires on the first report and until 25 hours after the last; keeps firing across daily reports and an instance restart |
+| `HookRelayConsoleAuthFailureSpike` | console `unauthenticated` / (`authenticated` + `unauthenticated` + `email_unverified` + `rate_limited`) over 5m `> 0.5`, with that denominator `>= 50` | 15m | [auth-failure-spike.md](../runbooks/auth-failure-spike.md#diagnosis) | fires at 83 % rejected after 15 minutes; never with 20 requests per window, never at exactly half |
+
+All three are `warning` (routed to the `ticket` receiver), the healthy scenario asserts them
+silent, and the runbooks' Trigger sections name them. Deviation from the plan: D names
+`hookrelay_console_offboarding_stuck > 0`, a gauge; step A.7's meter is the counter
+`hookrelay_console_offboarding_stuck_total`, incremented once a day per deletion still stuck, hence
+the 25-hour `increase` (a day plus the job's interval and margin). `scripts/verify-observability.py`
+checks every metric a rule reads against a real scrape and evaluates the new runbook `promql`
+lines (section 2).
+
+## 7. Existing tests during Phase A (section N)
+
+Phase A is `934fdf0..86b20fb` (the step commits on top of `main`). Distinct `Class#method`
+declarations `void given...(` or `void test...(` under `backend/src/test/java`: 1,262 at `934fdf0`,
+1,850 at `f6a0ecb` (after A.8) and 1,866 at `86b20fb` (16 added by A.9, none removed by it). Two
+methods of `934fdf0` are no longer present under their names; step A.7 (`5d88140`) renamed them
+when the scheduler pool grew from five loops to six, with the asserted count raised accordingly:
+`DispatcherEnabledContextIntegrationTest#givenDispatcherEnabled_whenContextStarts_thenSchedulerHasFiveHookrelaySchedThreads`
+became `...thenSchedulerHasSixHookrelaySchedThreads`, and
+`RetentionPropertiesBindingTest#givenPackagedApplicationYml_whenRead_thenSchedulerPoolCommentListsExactlyTheFiveLoops`
+became `...ListsExactlyTheSixLoops`. Every other removed assertion line of a pre-existing test file
+was moved or generalised, not dropped: `OpenApiContractTest` (machine operations counted by their
+scheme as 19 while console operations were added; problem examples check the five members plus a
+schema's required extensions, and `about:blank` for every component the machine API references),
+`ApiKeyAuthServiceTest` (`ProjectIdentity` with an explicit `ApiKeyActor`, step A.5),
+`BackupRestoreDrillIntegrationTest` (the dump copy and its size assertion extracted into
+`copyDumpToTarget`), `DeliveryStoreIntegrationTest` (the migration target 25 raised to 35),
+`DeliveryQueryRepositoryIntegrationTest` (a renamed cursor method), `ConnectionBudgetIntegrationTest`
+(the start helper takes the web application type), `RetentionPropertiesBindingTest` and
+`DispatcherEnabledContextIntegrationTest` (five to six loops). Step A.9 changed
+`KeycloakRealmImportE2ETest` only to use the shared `testsupport.keycloak` helpers; its seven test
+bodies and assertions are unchanged. No test was disabled (`check` fails on a skipped test).
+
+## 8. Scenarios for R9.1 and R9.2 (criterion M.6)
+
+The frozen master plan's Phase 9 prompts do not mention identity. **Phase 9 must also run S-A1 to
+S-A5 and G-A1 to G-A4** (the hand-off pointer is in [`docs/testing.md`](../testing.md) and in the
+`README.md` status table, dated 2026-12-06). Each result is recorded in Phase 9's evidence documents
+under `docs/verification/` with the commit, the commands and the observed values. Service names are
+those of `deploy/compose.prod.yml` on the staging VM; the console is enabled and a test account
+with a verified address is signed in (through the dashboard once F.3 exists, otherwise a scripted
+code flow as in `ConsoleKeycloakE2ETest`).
+
+### Failure injection (R9.1)
+
+| ID | Injection | Expected | Observe and pass criteria |
+|---|---|---|---|
+| S-A1 | Keycloak stopped: `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml stop keycloak` for 15 minutes (longer than the 5-minute access-token lifetime, shorter than the 1-hour outage tolerance), then `start keycloak` | Machine ingestion and delivery unaffected. Console requests with unexpired tokens keep answering 200 from the cached keys (also after the 5-minute cache, within the outage tolerance). Token refresh and new sign-ins fail (the sign-in host answers 502), so console use ends within one access-token lifetime. A token with an unknown `kid` gets 401, never 5xx. After the start the backend recovers without a restart: a new sign-in and its console requests answer 200 | `POST /v1/events` 202 and deliveries `DELIVERED` throughout; console status codes over time; `hookrelay_console_jwks_fetch_failures_total` grows only while fetches are attempted and stops after recovery; `HookRelayConsoleJwksFetchFailing` fires with sustained console traffic and resolves; no 5xx on the console; refresh tokens issued before the stop are redeemed after the start (sessions are persisted, as the restart test showed) |
+| S-A2 | Keycloak's database connection lost: disconnect Keycloak from `data` (`docker network disconnect` of the `data` network, later reconnected with `--ip 172.29.0.12`), or terminate its sessions while its role is refused | Keycloak's readiness on port 9000 fails and the container turns unhealthy; sign-in and refresh fail; otherwise as S-A1 | as S-A1; record the time until Keycloak serves sign-in again after the reconnect, and whether it needed a restart ([keycloak-outage.md](../runbooks/keycloak-outage.md)) |
+| S-A3 | JWKS endpoint slow (5 s): delay Keycloak's answers to the backend (for example `tc qdisc ... netem delay 5s` on Keycloak's `edge` interface, or a slow stub in the JUnit suite) while console requests with an unknown `kid` arrive | A request that needs a fetch fails within the JWKS timeouts (2 s connect, 2 s read), not after 5 s; at most two fetches per 30 seconds; requests with a cached `kid` are unaffected; Tomcat's request threads stay bounded (`server.tomcat.threads.max`, 48 by default and on the beta host) | console latency p99 of the fetching requests below about 4 s; `tomcat_threads_busy_threads` below its maximum; no 5xx; machine API latency unchanged |
+| S-A4 | Membership removed while a session is active: an owner removes the signed-in member (`DELETE /v1/console/organizations/{organizationId}/members/{userId}`), or lowers its role | The member's next console request to that organization's routes gets 404 (removal) or 403 `insufficient-role` (lowered role), with the same, still valid access token; its other organizations are unaffected | status of the next request (no caching of roles); `GET /v1/console/me` no longer lists the organization; the organization audit log has the change |
+| S-A5 | Organization deactivated during ingestion: a load generator sends events with the organization's API key; the owner deactivates the organization (`POST /v1/console/organizations/{organizationId}/deactivate` with the exact name) | Events answered 202 before the deactivation commit are delivered (their deliveries reach terminal states); every later machine request with the organization's keys gets 401; console routes of the organization get 404; no 5xx | count of 202s before the commit equals the count of those events' deliveries in terminal states; first 401 after the commit; no accepted event lost |
+
+### Game day on the staging VM (R9.2)
+
+| ID | Procedure | Pass criteria |
+|---|---|---|
+| G-A1 | Restore the PostgreSQL cluster from the R8.5 backup ([restore-from-backup.md](../runbooks/restore-from-backup.md)), then run `deploy/keycloak/bin/configure-realm.sh` with a temporary administrator | an existing account signs in; realm `hookrelay` present once; the counts of Keycloak users of realm `hookrelay` and of HookRelay's `users` and `organization_memberships` equal the counts recorded before the backup; the account sees the same memberships |
+| G-A2 | Bootstrap a temporary Keycloak administrator and open the admin console through the SSH tunnel using only [keycloak-operations.md](../runbooks/keycloak-operations.md) | done from the runbook alone (record every deviation); the administrator is deleted at the end (`kcadm.sh get users -r master -q username=...` lists nothing) |
+| G-A3 | Rotate the dashboard client secret (`keycloak-dashboard-client-secret`) with the documented overlap (keycloak-operations.md "Client-secret rotation") | no signed-in user is signed out: a session established before the rotation keeps refreshing through the BFF after it; needs the dashboard (F.2/F.3, question Q-A06) |
+| G-A4 | Memory headroom under R5.4's load profile with Keycloak and the frontend running | record `free -m` and `docker stats --no-stream` at the start, at the peak and at the end; no container OOM-killed (`docker inspect` `OOMKilled` false); headroom of at least 512 MiB (Q-A05); repeat the R-A5 measurement of section 3.2 under that load |
+
+## 9. Gate (criteria M.1 to M.9)
+
+| # | Criterion | Status on `86b20fb` |
+|---|---|---|
+| M.1 | The ten E2E tests named in AUTH_PLAN A.9 J pass in CI's `e2eTest` task (`ConsoleKeycloakE2ETest` holds them and three more) | met: CI run [47678878411](https://github.com/Lord-Lava/hookrelay/actions/runs/47678878411) (pull request #48), `test-shard-3`'s `e2eTest` 43 tests, 0 failed, 0 skipped, `ConsoleKeycloakE2ETest` 13 of 13 |
+| M.2 | Every threat-checklist item maps to a passing test or an accepted risk with owner and date | met except T5's BFF half, which is criterion M.8's (section 5) |
+| M.3 | The role matrix covers every console route of Section 6.3, all four roles | met (section 4) |
+| M.4 | Cross-tenant tests cover every console route | met (section 4) |
+| M.5 | The three alerts have passing promtool tests and runbook links | met (sections 2 and 6) |
+| M.6 | This document lists S-A1 to S-A5 and G-A1 to G-A4; the dated hand-off pointer is in `docs/testing.md` and the `README.md` status row | met (section 8) |
+| M.7 | (CONDITIONAL without F.3) the Playwright sign-in journey passes | **conditional**: F.3 is not implemented |
+| M.8 | (CONDITIONAL without F.2) the BFF's CSRF and session-fixation tests pass | **conditional**: F.2 is not implemented |
+| M.9 | An independent reviewer records APPROVE on this document | met: APPROVE on `7914e28` (section 12) |
+
+Gate decision. By the plan's rule (PASS when M.1 to M.9 hold, CONDITIONAL PASS when only M.7 and M.8
+are pending, FAIL otherwise), the gate is **CONDITIONAL PASS**: M.1 holds in CI run 47678878411 and the review approved this
+document (section 12). M.7 and M.8 must pass before R9.2.
+
+## 10. NOT VERIFIED
+
+- A CI run of this commit (criterion M.1): the branch was not pushed when this document was
+  written; CI run 47678878411 has since passed it (section 9).
+- `./gradlew dependencyCheckAnalyze`: not verified locally (no `NVD_API_KEY`). A.9 adds no dependency
+  and changes no lockfile, verification metadata, Dockerfile or plugin.
+- Trivy scans of the application, Keycloak and PostgreSQL images: not run locally (the vulnerability
+  database cannot be downloaded through this workstation's proxy); A.9 changes no image.
+- `docker build backend`: replaced by the local substitute of section 2; CI builds it.
+- F.2 and F.3 (criteria M.7 and M.8): not implemented; T5's BFF half and G-A3 depend on them.
+- Keycloak's lockout duration and reset (T1): the test proves the lockout state, not the 60-second
+  wait or its growth to 900 seconds.
+- Keycloak memory: not re-measured in A.9 (section 3.2); the soak is A.1's.
+- Everything on the staging VM or the beta host: `deploy/egress/verify-egress.sh`, a deployment,
+  S-A1 to S-A5 and G-A1 to G-A4 (Phase 9).
+- The OIDC userinfo lookup's behaviour for two tokens of the same second: A.9 proves that userinfo
+  answers from the current state (section 3); the provisioning race itself is A.2's
+  `ConsoleAuthenticationHttpIntegrationTest` with `TestOidcProvider`.
+
+## 11. Open items for the maintainer
+
+- Q-A16 (refuse an ownerless reactivation until an ACTIVE owner exists) was a PROPOSED default, so
+  the maintainer's approval of every PROPOSED Phase A default on 2026-12-05 covers it; ADR-032 and
+  `docs/AUTH_PLAN.md` now record it as approved.
+- No alert watches `hookrelay_console_requests_total{outcome="rate_limited"}` or
+  `hookrelay_console_keycloak_admin_requests_total{outcome="failure"}`; both are runbook diagnosis
+  queries ([`docs/observability.md`](../observability.md#alerts-and-thresholds) gives the reasons).
+- T5's owner and due date are proposed, not decided (section 5).
+
+## 12. Independent review (criterion M.9)
+
+Reviewed 2026-12-06 on `7914e28` by a separate review agent that did not write A.9's changes. Verdict:
+**APPROVE**, gate **CONDITIONAL PASS** (M.1 pending CI; M.7 and M.8 conditional by the plan's rule).
+
+- Re-ran `clean check bootJar` on `7914e28`: `test` 3,960 tests and `e2eTest` 43 tests, 0 failed,
+  0 errors, 0 skipped; R-A5 read p95 14 ms, rename p95 24 ms.
+- Re-ran every section L command: the identity `e2eTest` (20 tests), promtool `check rules` (31
+  rules) and `test rules`, the script unit tests (454), `verify-observability.py`,
+  `verify-compose-prod.py --live` (22 of 22 static rules, 22 of 22 live assertions, images rebuilt
+  from `7914e28`), the `check-*.py` scripts, the Postman lint and the Mermaid render (60 of 60).
+- Repeated mutations M6 and M9 (3 of 219 matrix tests fail) and four alert-rule mutations (each
+  fails its promtool scenario), so the new tests and scenarios are not vacuous.
+- Confirmed that A.9 removes or weakens no test (0 test methods removed since `f6a0ecb`, 16 added)
+  and changes nothing under `backend/src/main`, the lockfiles, the Dockerfiles or the migrations.
+- Finding (minor, fixed after the review): the evidence wording said the console refuses Keycloak's
+  ID and refresh tokens because of their `typ`; with the `typ` validator removed the E2E test still
+  passes, because the ID token fails the audience check and the refresh token the signature check.
+  Sections 3 and 5, the test comment and `docs/AUTH_PLAN.md` now say so and cite
+  `ConsoleJwtValidatorsTest` for the `typ` check itself.

@@ -1,6 +1,7 @@
 package com.hookrelay.retention;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import ch.qos.logback.classic.Level;
@@ -553,6 +554,196 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(fixtures.count("fanout_rejections")).isZero();
   }
 
+  // ==================== ORGANIZATION AUDIT RULE TESTS (R8, STEP A.3) ====================
+
+  @Test
+  void givenAuditOlderThanAge_whenRetentionRuns_thenDeletedInBatches() {
+    // Given: five organization audit rows 401 days old and one 399 days old (age 400 days)
+    for (int index = 0; index < 5; index++) {
+      organizationAudit(days(401));
+    }
+    UUID young = organizationAudit(days(399));
+    RetentionJob batched = new RetentionJob(store, properties(2, 100), registry);
+
+    // When
+    RetentionRun run = batched.runOnce();
+
+    // Then: three batches of at most two rows, each past the append-only trigger through the
+    // purge setting of its own transaction; the younger row is kept
+    assertThat(run.failedRules()).isEmpty();
+    assertThat(run.deletedFrom(RetentionTable.ORGANIZATION_AUDIT_EVENTS)).isEqualTo(5);
+    assertThat(run.batches()).containsEntry(RetentionRule.ORGANIZATION_AUDIT, 3);
+    assertThat(fixtures.exists("organization_audit_events", "id", young)).isTrue();
+    assertThat(fixtures.count("organization_audit_events")).isEqualTo(1);
+    assertThat(
+            registry
+                .get(RetentionJob.DELETED_METRIC)
+                .tag("table", "organization_audit_events")
+                .counter()
+                .count())
+        .isEqualTo(5.0);
+  }
+
+  @Test
+  void givenAuditYoungerThanAge_whenRetentionRuns_thenKept() {
+    // Given: rows of 10 and 399 days, both younger than the 400-day default
+    UUID recent = organizationAudit(days(10));
+    UUID almost = organizationAudit(days(399));
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then
+    assertThat(run.deletedFrom(RetentionTable.ORGANIZATION_AUDIT_EVENTS)).isZero();
+    assertThat(run.batches()).containsEntry(RetentionRule.ORGANIZATION_AUDIT, 1);
+    assertThat(fixtures.exists("organization_audit_events", "id", recent)).isTrue();
+    assertThat(fixtures.exists("organization_audit_events", "id", almost)).isTrue();
+  }
+
+  @Test
+  void givenPurgeBatchCommitted_whenAnotherStatementDeletes_thenAppendOnlyTriggerRefusesIt() {
+    // Given: a purge batch ran (and set hookrelay.audit_purge for its own transaction only)
+    organizationAudit(days(500));
+    UUID kept = organizationAudit(days(1));
+    assertThat(store.purgeOrganizationAuditEvents(Duration.ofDays(400), 10).selected())
+        .isEqualTo(1);
+
+    // When / Then: an ordinary delete outside the purge is still refused
+    assertThatThrownBy(
+            () -> jdbc.update("DELETE FROM organization_audit_events WHERE id = ?", kept))
+        .rootCause()
+        .hasMessageContaining("organization_audit_events is append-only");
+    assertThat(fixtures.exists("organization_audit_events", "id", kept)).isTrue();
+  }
+
+  // ==================== CLOSED INVITATION RULE TESTS (R9, STEP A.4) ====================
+
+  @Test
+  void givenClosedInvitationOlderThan30Days_whenRetentionRuns_thenDeleted() {
+    // Given: invitations accepted, revoked and expired 31 days ago, the same 29 days ago, one
+    // accepted 10 days ago although it expired 5 days ago, and a pending one
+    UUID user = consoleUser();
+    UUID acceptedOld = invitation(days(40), days(33), Closed.ACCEPTED, days(31), user);
+    UUID revokedOld = invitation(days(40), days(33), Closed.REVOKED, days(31), user);
+    UUID expiredOld = invitation(days(38), days(31), Closed.OPEN, null, user);
+    UUID acceptedYoung = invitation(days(35), days(28), Closed.ACCEPTED, days(29), user);
+    UUID revokedYoung = invitation(days(35), days(28), Closed.REVOKED, days(29), user);
+    UUID expiredYoung = invitation(days(36), days(29), Closed.OPEN, null, user);
+    UUID acceptedLately = invitation(days(12), days(5), Closed.ACCEPTED, days(10), user);
+    UUID pending = invitation(days(1), days(-6), Closed.OPEN, null, user);
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then: rule R9 deletes what closed more than 30 days ago, by acceptance, revocation or
+    // expiry in that order, and keeps the rest
+    assertThat(run.failedRules()).isEmpty();
+    assertThat(run.deletedFrom(RetentionTable.ORGANIZATION_INVITATIONS)).isEqualTo(3);
+    assertThat(run.batches()).containsEntry(RetentionRule.CLOSED_INVITATIONS, 1);
+    for (UUID gone : List.of(acceptedOld, revokedOld, expiredOld)) {
+      assertThat(fixtures.exists("organization_invitations", "id", gone)).isFalse();
+    }
+    for (UUID kept : List.of(acceptedYoung, revokedYoung, expiredYoung, acceptedLately, pending)) {
+      assertThat(fixtures.exists("organization_invitations", "id", kept)).isTrue();
+    }
+    assertThat(
+            registry
+                .get(RetentionJob.DELETED_METRIC)
+                .tag("table", "organization_invitations")
+                .counter()
+                .count())
+        .isEqualTo(3.0);
+  }
+
+  @Test
+  void givenClosedInvitationsPastAge_whenPurgeInBatches_thenAtMostBatchRowsPerStatement() {
+    // Given: five invitations revoked 40 days ago
+    UUID user = consoleUser();
+    for (int index = 0; index < 5; index++) {
+      invitation(days(45), days(38), Closed.REVOKED, days(40), user);
+    }
+
+    // When
+    BatchResult first = store.purgeClosedInvitations(RetentionStore.CLOSED_INVITATION_AGE, 2);
+    BatchResult rest = store.purgeClosedInvitations(RetentionStore.CLOSED_INVITATION_AGE, 10);
+
+    // Then
+    assertThat(first.selected()).isEqualTo(2);
+    assertThat(rest.selected()).isEqualTo(3);
+    assertThat(fixtures.count("organization_invitations")).isZero();
+  }
+
+  // ==================== EXPIRED CONSOLE LIMIT RULE TESTS (R10, STEP A.8) ====================
+
+  @Test
+  void givenConsoleLimitWindowsEndedMoreThanADayAgo_whenRetentionRuns_thenOnlyThoseDeleted() {
+    // Given: request and action windows that ended 25 hours ago, 23 hours ago and one still open
+    UUID oldUser = consoleUser();
+    UUID recentUser = consoleUser();
+    UUID openUser = consoleUser();
+    requestWindow(oldUser, Duration.ofHours(25));
+    requestWindow(recentUser, Duration.ofHours(23));
+    requestWindow(openUser, Duration.ofMinutes(-1));
+    UUID oldSubject = UUID.randomUUID();
+    UUID recentSubject = UUID.randomUUID();
+    UUID openSubject = UUID.randomUUID();
+    actionWindow("organization-create", oldSubject, Duration.ofHours(25));
+    actionWindow("invitation-accept", oldSubject, Duration.ofDays(3));
+    actionWindow("organization-create", recentSubject, Duration.ofHours(23));
+    actionWindow("account-delete", openSubject, Duration.ofHours(-20));
+
+    // When
+    RetentionRun run = job.runOnce();
+
+    // Then: rule R10 deletes the windows that ended more than a day ago and keeps the rest
+    assertThat(run.failedRules()).isEmpty();
+    assertThat(run.batches()).containsEntry(RetentionRule.EXPIRED_CONSOLE_LIMITS, 1);
+    assertThat(run.deletedFrom(RetentionTable.CONSOLE_REQUEST_LIMITS)).isEqualTo(1);
+    assertThat(run.deletedFrom(RetentionTable.CONSOLE_ACTION_LIMITS)).isEqualTo(2);
+    assertThat(fixtures.exists("console_request_limits", "user_id", oldUser)).isFalse();
+    assertThat(fixtures.exists("console_request_limits", "user_id", recentUser)).isTrue();
+    assertThat(fixtures.exists("console_request_limits", "user_id", openUser)).isTrue();
+    assertThat(fixtures.exists("console_action_limits", "subject_id", oldSubject)).isFalse();
+    assertThat(fixtures.exists("console_action_limits", "subject_id", recentSubject)).isTrue();
+    assertThat(fixtures.exists("console_action_limits", "subject_id", openSubject)).isTrue();
+    assertThat(
+            registry
+                .get(RetentionJob.DELETED_METRIC)
+                .tag("table", "console_action_limits")
+                .counter()
+                .count())
+        .isEqualTo(2.0);
+  }
+
+  @Test
+  void givenExpiredConsoleLimits_whenPurgeInBatches_thenAtMostBatchRowsPerTablePerStatement() {
+    // Given: three request windows and four action windows that ended two days ago
+    for (int index = 0; index < 3; index++) {
+      requestWindow(consoleUser(), Duration.ofDays(2));
+    }
+    for (int index = 0; index < 4; index++) {
+      actionWindow("api-key-create", UUID.randomUUID(), Duration.ofDays(2));
+    }
+
+    // When
+    BatchResult first =
+        store.purgeExpiredConsoleLimits(RetentionStore.EXPIRED_CONSOLE_LIMIT_AGE, 2);
+    BatchResult rest =
+        store.purgeExpiredConsoleLimits(RetentionStore.EXPIRED_CONSOLE_LIMIT_AGE, 10);
+
+    // Then: a full first batch (the job continues), then the rest
+    assertThat(first.selected()).isEqualTo(2);
+    assertThat(first.deleted())
+        .containsEntry(RetentionTable.CONSOLE_REQUEST_LIMITS, 2)
+        .containsEntry(RetentionTable.CONSOLE_ACTION_LIMITS, 2);
+    assertThat(rest.selected()).isEqualTo(2);
+    assertThat(rest.deleted())
+        .containsEntry(RetentionTable.CONSOLE_REQUEST_LIMITS, 1)
+        .containsEntry(RetentionTable.CONSOLE_ACTION_LIMITS, 2);
+    assertThat(fixtures.count("console_request_limits")).isZero();
+    assertThat(fixtures.count("console_action_limits")).isZero();
+  }
+
   // ==================== BOUNDED WORK TESTS ====================
 
   @Test
@@ -677,6 +868,77 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   // ==================== HELPERS ====================
 
   /** A fan-out rejection record {@code age} old. */
+  private UUID organizationAudit(Duration age) {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        """
+        INSERT INTO organization_audit_events(id,organization_id,actor_type,action,target_type,
+          created_at)
+        VALUES (?,?,'SYSTEM','ORGANIZATION_RENAMED','ORGANIZATION',now() - (? * interval '1 second'))
+        """,
+        id,
+        organizationId,
+        age.toSeconds());
+    return id;
+  }
+
+  /** How an invitation fixture ended. */
+  private enum Closed {
+    OPEN,
+    ACCEPTED,
+    REVOKED
+  }
+
+  /** A console user for the invitations' user references. */
+  private UUID consoleUser() {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO users(id,subject,email,email_normalized,email_verified) VALUES (?,?,?,?,true)",
+        id,
+        id.toString(),
+        "inviter-" + id + "@example.com",
+        "inviter-" + id + "@example.com");
+    return id;
+  }
+
+  /**
+   * An invitation of the base organization created {@code createdAgo} ago that expires {@code
+   * expiresAgo} ago (negative: in the future), accepted or revoked {@code closedAgo} ago.
+   */
+  private UUID invitation(
+      Duration createdAgo, Duration expiresAgo, Closed closed, Duration closedAgo, UUID user) {
+    UUID id = UUID.randomUUID();
+    Long closedSeconds = closedAgo == null ? null : closedAgo.toSeconds();
+    jdbc.update(
+        """
+        INSERT INTO organization_invitations(id,organization_id,email_normalized,role,token_hash,
+          created_by_user_id,created_at,expires_at,accepted_at,accepted_by_user_id,revoked_at,
+          revoked_by_user_id)
+        VALUES (?,?,?,'viewer',encode(sha256(convert_to(?::text,'UTF8')),'hex'),?,
+          now() - (? * interval '1 second'),now() - (? * interval '1 second'),
+          CASE WHEN ? THEN now() - (?::bigint * interval '1 second') END,
+          CASE WHEN ? THEN ?::uuid END,
+          CASE WHEN ? THEN now() - (?::bigint * interval '1 second') END,
+          CASE WHEN ? THEN ?::uuid END)
+        """,
+        id,
+        organizationId,
+        "invitee-" + id + "@example.com",
+        id,
+        user,
+        createdAgo.toSeconds(),
+        expiresAgo.toSeconds(),
+        closed == Closed.ACCEPTED,
+        closedSeconds,
+        closed == Closed.ACCEPTED,
+        user,
+        closed == Closed.REVOKED,
+        closedSeconds,
+        closed == Closed.REVOKED,
+        user);
+    return id;
+  }
+
   private UUID rejection(UUID owner, Duration age) {
     UUID id = UUID.randomUUID();
     jdbc.update(
@@ -692,6 +954,25 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     return id;
   }
 
+  /** A request window of {@code user} that ended {@code endedAgo} ago (negative: still open). */
+  private void requestWindow(UUID user, Duration endedAgo) {
+    jdbc.update(
+        "INSERT INTO console_request_limits(user_id,window_end,requests)"
+            + " VALUES (?, now() - (? * interval '1 second'), 3)",
+        user,
+        endedAgo.toSeconds());
+  }
+
+  /** An action window of {@code subject} that ended {@code endedAgo} ago (negative: open). */
+  private void actionWindow(String action, UUID subject, Duration endedAgo) {
+    jdbc.update(
+        "INSERT INTO console_action_limits(action,subject_id,window_end,count)"
+            + " VALUES (?, ?, now() - (? * interval '1 second'), 2)",
+        action,
+        subject,
+        endedAgo.toSeconds());
+  }
+
   private static Duration days(long days) {
     return Duration.ofDays(days);
   }
@@ -702,7 +983,7 @@ class RetentionStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   private static RetentionProperties properties(int batchSize, int maxBatches) {
     return new RetentionProperties(
-        true, null, null, batchSize, maxBatches, null, null, null, null, null);
+        true, null, null, batchSize, maxBatches, null, null, null, null, null, null);
   }
 
   private double blockedCounter(String reason) {

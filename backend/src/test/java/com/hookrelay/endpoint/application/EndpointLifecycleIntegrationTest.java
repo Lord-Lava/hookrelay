@@ -256,18 +256,23 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
 
   // ==================== URL CHANGE TIME TESTS ====================
 
-  /** An endpoint write, and whether it changes the endpoint's URL. */
+  /**
+   * An endpoint write, whether it changes the endpoint's URL, and whether it writes the row at all
+   * (the current URL in another spelling is a patch that changes nothing: no write).
+   */
   enum EndpointWrite {
-    NEW_URL(true),
-    SAME_URL_IN_ANOTHER_SPELLING(false),
-    DESCRIPTION_ONLY(false),
-    DISABLE_THROUGH_PATCH(false),
-    SECRET_ROTATION(false);
+    NEW_URL(true, true),
+    SAME_URL_IN_ANOTHER_SPELLING(false, false),
+    DESCRIPTION_ONLY(false, true),
+    DISABLE_THROUGH_PATCH(false, true),
+    SECRET_ROTATION(false, true);
 
     private final boolean changesUrl;
+    private final boolean writes;
 
-    EndpointWrite(boolean changesUrl) {
+    EndpointWrite(boolean changesUrl, boolean writes) {
       this.changesUrl = changesUrl;
+      this.writes = writes;
     }
   }
 
@@ -302,14 +307,20 @@ class EndpointLifecycleIntegrationTest extends AbstractHookRelayIntegrationTest 
       case SECRET_ROTATION -> endpointService.rotateSigningSecret(endpoint, project);
     }
 
-    // Then: every write moves updated_at; only a URL change moves url_changed_at, the column
-    // endpoint reconciliation selects by (V16; PR #26 review, issue 9)
+    // Then: every write moves updated_at, a patch that changes nothing writes nothing; only a URL
+    // change moves url_changed_at, the column endpoint reconciliation selects by (V16; PR #26
+    // review, issue 9)
     Map<String, Object> times =
         jdbc.queryForMap(
             "SELECT updated_at, url_changed_at FROM endpoints WHERE project_id = ? AND id = ?",
             project,
             endpoint);
-    assertThat(((Timestamp) times.get("updated_at")).toInstant()).isAfter(twoDaysAgoPlusMargin);
+    Instant updatedAt = ((Timestamp) times.get("updated_at")).toInstant();
+    if (write.writes) {
+      assertThat(updatedAt).isAfter(twoDaysAgoPlusMargin);
+    } else {
+      assertThat(updatedAt).isBefore(twoDaysAgoPlusMargin);
+    }
     Instant urlChangedAt = ((Timestamp) times.get("url_changed_at")).toInstant();
     if (write.changesUrl) {
       assertThat(urlChangedAt).isAfter(twoDaysAgoPlusMargin);

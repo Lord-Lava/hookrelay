@@ -81,7 +81,8 @@ class DeliveryQueueMetricsSamplerIntegrationTest extends AbstractDeliveryIntegra
           new DeliveryStore(
               new JdbcTemplate(pool),
               new TransactionTemplate(new DataSourceTransactionManager(pool)),
-              retryScheduler);
+              retryScheduler,
+              new NoOpDeliveryMutationListener());
       DeliveryQueueMetricsSampler sampler = sampler(store);
       assertThat(sampler.sample()).isTrue();
       double lastSuccess = gauge(HookRelayMeters.METRICS_SAMPLER_LAST_SUCCESS);
@@ -111,7 +112,7 @@ class DeliveryQueueMetricsSamplerIntegrationTest extends AbstractDeliveryIntegra
     QueueFixture.deliveries(jdbc, project, active, "PENDING", 2, "-1 minute");
     AtomicReference<Thread> samplingThread = new AtomicReference<>();
     DeliveryStore recordingStore =
-        new DeliveryStore(jdbc, tx, retryScheduler) {
+        new DeliveryStore(jdbc, tx, retryScheduler, new NoOpDeliveryMutationListener()) {
           @Override
           public QueueStatistics queueStatistics() {
             samplingThread.set(Thread.currentThread());

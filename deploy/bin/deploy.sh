@@ -14,6 +14,12 @@
 #                                        changed backup credentials (pgbackrest-repo1-azure-key or
 #                                        pgbackrest-repo1-cipher-pass), which the container renders at
 #                                        start into /run/pgbackrest/pgbackrest.conf (docs/secrets.md, R8.5)
+#   sudo deploy/bin/deploy.sh --recreate-keycloak
+#                                        recreate only keycloak (and update role keycloak's password first):
+#                                        after deploy/bin/render-secrets.sh changed keycloak-db-password,
+#                                        which Keycloak reads from keycloak.conf when it starts (step A.1,
+#                                        docs/runbooks/keycloak-operations.md). Every other form refuses
+#                                        while the running Keycloak started with another keycloak.conf
 #   sudo deploy/bin/deploy.sh --rollback
 #                                        redeploy the release before the current one
 #                                        (deploy/.last-good.previous); refused when none is recorded
@@ -44,34 +50,55 @@
 #
 # Every check runs before the first container changes; a failure exits non-zero and prints what to
 # fix, never a secret value. The script never edits the environment file or the secrets.
+#
+# Keycloak (step A.1 of docs/AUTH_PLAN.md, ADR-028): before `up` the script renders the realm import
+# file (deploy/keycloak/bin/render-realm.py, into HOOKRELAY_RUNTIME_DIR), starts PostgreSQL and runs
+# deploy/postgres/bin/ensure-keycloak-database.sh (role and database keycloak; a rotated password takes
+# effect). With KEYCLOAK_SMTP_ENABLED=true it adds deploy/compose.smtp.yml, unless a Trivy exception of
+# deploy/keycloak/trivyignore.yaml still rests on Keycloak having no Internet egress. The smoke also
+# checks the sign-in host's discovery document and its 404 for the admin console.
+#
+# Host firewall: the loaded table inet hookrelay_egress must be this checkout's
+# deploy/egress/hookrelay-egress.nft (its version marker, load-egress-policy.sh --verify-loaded); after
+# an upgrade that changed the policy, `systemctl reload hookrelay-egress` comes first (deploy/README.md).
+#
+# Sourced (scripts/test_deploy_script.py), the script defines its functions and returns before the
+# main flow.
 set -euo pipefail
 
-deploy_dir=$(cd "$(dirname "$0")/.." && pwd)
+deploy_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 repository=$(dirname "$deploy_dir")
 env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 compose_file=$deploy_dir/compose.prod.yml
+smtp_file=$deploy_dir/compose.smtp.yml
+compose_files=(-f "$compose_file")
 postgres_digest_file=$deploy_dir/postgres-image-digest.txt
+keycloak_digest_file=$deploy_dir/keycloak-image-digest.txt
 last_good=$deploy_dir/.last-good
 check_only=false
 recreate_backend=false
 recreate_postgres=false
+recreate_keycloak=false
 rollback=false
 case "${1:-}" in
 '') ;;
 --check) check_only=true ;;
 --recreate-backend) recreate_backend=true ;;
 --recreate-postgres) recreate_postgres=true ;;
+--recreate-keycloak) recreate_keycloak=true ;;
 --rollback) rollback=true ;;
-*) echo "usage: deploy.sh [--check | --recreate-backend | --recreate-postgres | --rollback]" >&2; exit 2 ;;
+*) echo "usage: deploy.sh [--check | --recreate-backend | --recreate-postgres | --recreate-keycloak | --rollback]" >&2; exit 2 ;;
 esac
 
 # Secret files of compose.prod.yml, rendered by render-secrets.sh; each is root-owned, mode 0444,
 # inside a root-owned 0700 directory. The retired signing keys are the directory keyring_dir below.
 secret_files=(hookrelay.signing.encryption-key spring.datasource.password spring.rabbitmq.password
-	postgres-superuser-password rabbitmq-application-password.conf pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass)
+	postgres-superuser-password rabbitmq-application-password.conf pgbackrest-repo1-azure-key pgbackrest-repo1-cipher-pass
+	keycloak.conf keycloak-db-password keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret)
 keyring_dir=hookrelay.signing.decryption-keys
 required_settings=(HOOKRELAY_IMAGE HOOKRELAY_POSTGRES_IMAGE HOOKRELAY_BACKUP_AZURE_ACCOUNT HOOKRELAY_PUBLIC_HOST ACME_EMAIL HOOKRELAY_SECRETS_DIR SIGNING_KEY_VERSION
-	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_ENVIRONMENT)
+	FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED HOOKRELAY_ENVIRONMENT
+	HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST HOOKRELAY_RUNTIME_DIR KEYCLOAK_IMAGE KEYCLOAK_SMTP_ENABLED)
 # Rule CFG-08 of the production configuration guard refuses these passwords as well.
 forbidden_passwords='^(local_only_change_me|guest|postgres|hookrelay)$'
 
@@ -127,7 +154,7 @@ check_environment_file() {
 		value=$(setting "$name")
 		[ -n "$value" ] || fail "$name is not set in $env_file"
 	done
-	for name in FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED; do
+	for name in FANOUT_ENABLED DELIVERY_DISPATCHER_ENABLED RETENTION_ENABLED HOOKRELAY_CONSOLE_ENABLED; do
 		[[ $(setting "$name") =~ ^(true|false)$ ]] || fail "$name must be true or false"
 	done
 	# Optional one-shot jobs of a master-key rotation (Compose defaults them to false).
@@ -147,11 +174,17 @@ check_environment_file() {
 	host=$(setting HOOKRELAY_PUBLIC_HOST)
 	email=$(setting ACME_EMAIL)
 	image=$(setting HOOKRELAY_IMAGE)
-	[[ $host =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] ||
-		fail "HOOKRELAY_PUBLIC_HOST must be a lower-case DNS name"
-	if [[ $host =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost)$ ]]; then
-		fail "HOOKRELAY_PUBLIC_HOST is still a placeholder"
-	fi
+	local name_variable public_name
+	for name_variable in HOOKRELAY_PUBLIC_HOST HOOKRELAY_AUTH_HOST HOOKRELAY_DASHBOARD_HOST; do
+		public_name=$(setting "$name_variable")
+		[[ $public_name =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] ||
+			fail "$name_variable must be a lower-case DNS name"
+		if [[ $public_name =~ (^|\.)(example\.(com|net|org)|invalid|example|localhost)$ ]]; then
+			fail "$name_variable is still a placeholder"
+		fi
+	done
+	[ "$(printf '%s\n' "$host" "$(setting HOOKRELAY_AUTH_HOST)" "$(setting HOOKRELAY_DASHBOARD_HOST)" | sort -u | wc -l | tr -d ' ')" = 3 ] ||
+		fail "HOOKRELAY_PUBLIC_HOST, HOOKRELAY_AUTH_HOST and HOOKRELAY_DASHBOARD_HOST must be three different names (decision D-A14)"
 	[[ $email =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || fail "ACME_EMAIL is not an e-mail address"
 	if [[ $email =~ @example\.(com|net|org)$ ]]; then
 		fail "ACME_EMAIL is still a placeholder"
@@ -178,6 +211,54 @@ check_environment_file() {
 	account=$(setting HOOKRELAY_BACKUP_AZURE_ACCOUNT)
 	[[ $account =~ ^[a-z0-9]{3,24}$ ]] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is not a storage account name"
 	[ "$account" != examplebackups ] || fail "HOOKRELAY_BACKUP_AZURE_ACCOUNT is still the placeholder"
+	check_keycloak_settings
+}
+
+# Keycloak's deployment settings (step A.1): the release's hookrelay-keycloak digest, recorded like the
+# PostgreSQL image's in a root-owned file; the runtime directory for the realm import; SMTP on or off.
+check_keycloak_settings() {
+	local keycloak_image runtime smtp_name
+	keycloak_image=$(setting KEYCLOAK_IMAGE)
+	if [[ $keycloak_image =~ @sha256:0{64}$ ]]; then
+		fail "KEYCLOAK_IMAGE is still the placeholder digest (use the release's keycloak-image-digest.txt)"
+	fi
+	python3 "$repository/scripts/check-image-pins.py" --reference "$keycloak_image" >/dev/null ||
+		fail "KEYCLOAK_IMAGE is not pinned by digest: $keycloak_image"
+	[ -f "$keycloak_digest_file" ] && [ ! -L "$keycloak_digest_file" ] ||
+		fail "$keycloak_digest_file is missing or not a regular file (install the release asset)"
+	[ "$(owner_of "$keycloak_digest_file")" = 0 ] || fail "$keycloak_digest_file must be owned by root"
+	[ $((8#$(mode_of "$keycloak_digest_file") & 8#022)) -eq 0 ] ||
+		fail "$keycloak_digest_file must not be writable by group or others"
+	[ "$keycloak_image" = "$(cat "$keycloak_digest_file")" ] ||
+		fail "KEYCLOAK_IMAGE does not match the scanned release reference in $keycloak_digest_file"
+	runtime=$(setting HOOKRELAY_RUNTIME_DIR)
+	[[ $runtime == /* ]] || fail "HOOKRELAY_RUNTIME_DIR must be an absolute directory"
+	if [ -e "$runtime" ]; then
+		[ -d "$runtime" ] && [ ! -L "$runtime" ] || fail "HOOKRELAY_RUNTIME_DIR $runtime is not a directory"
+		[ "$(owner_of "$runtime")" = 0 ] || fail "$runtime must be owned by root"
+		[ $((8#$(mode_of "$runtime") & 8#022)) -eq 0 ] || fail "$runtime must not be writable by group or others"
+	fi
+	[[ $(setting KEYCLOAK_SMTP_ENABLED) =~ ^(true|false)$ ]] || fail "KEYCLOAK_SMTP_ENABLED must be true or false"
+	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
+		for smtp_name in KEYCLOAK_SMTP_HOST KEYCLOAK_SMTP_PORT KEYCLOAK_SMTP_FROM KEYCLOAK_SMTP_USER; do
+			[ -n "$(setting "$smtp_name")" ] || fail "KEYCLOAK_SMTP_ENABLED=true requires $smtp_name"
+		done
+		[[ $(setting KEYCLOAK_SMTP_PORT) =~ ^(465|587)$ ]] || fail "KEYCLOAK_SMTP_PORT must be 465 or 587 (the host policy allows no other)"
+	fi
+	check_smtp_premises
+}
+
+# A Trivy exception of the Keycloak image whose statement says "Re-review before SMTP is enabled" rests
+# on Keycloak having no Internet egress (PR #48 review, comment 25; today CVE-2026-91403, the JDK's
+# eMudhra trust): SMTP stays refused until that exception is re-reviewed and rewritten or removed.
+check_smtp_premises() {
+	local ignore_file=$deploy_dir/keycloak/trivyignore.yaml entries
+	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
+	[ -f "$ignore_file" ] || return 0
+	entries=$(awk '/^[[:space:]]*#/ { next } /^[[:space:]]*- id:/ { id = $3 }
+		/Re-review before SMTP is enabled/ && id != "" { print id }' "$ignore_file" | sort -u | xargs)
+	[ -z "$entries" ] ||
+		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress (\"Re-review before SMTP is enabled\"): re-review them first (docs/dependency-review.md, AGENTS.md section 4.5) and rewrite or remove them (docs/runbooks/keycloak-operations.md, SMTP settings)"
 }
 
 check_secrets() {
@@ -210,9 +291,33 @@ check_secrets() {
 		fi
 	done
 	[ "$database" != "$superuser" ] || fail "postgres-superuser-password must differ from spring.datasource.password"
+	check_keycloak_secrets "$directory"
 	[ "$(cat "$directory/rabbitmq-application-password.conf")" = "default_pass = $broker" ] ||
 		fail "rabbitmq-application-password.conf must be the single line 'default_pass = <spring.rabbitmq.password>'"
 	check_keyring "$directory/$keyring_dir"
+}
+
+# Keycloak's secret files (step A.1, docs/AUTH_PLAN.md A.1 G.4): the database password is letters and
+# digits only and is exactly the db-password line of keycloak.conf; the client secrets are base64url.
+check_keycloak_secrets() {
+	local directory=$1 value name
+	value=$(tr -d '\n' <"$directory/keycloak-db-password")
+	[[ $value =~ ^[A-Za-z0-9]{32,}$ ]] || fail "keycloak-db-password must be 32 or more letters or digits"
+	if [[ $value =~ $forbidden_passwords ]]; then
+		fail "keycloak-db-password is a local or default password"
+	fi
+	for name in spring.datasource.password postgres-superuser-password; do
+		[ "$value" != "$(tr -d '\n' <"$directory/$name")" ] || fail "keycloak-db-password must differ from $name"
+	done
+	[ "$(cat "$directory/keycloak.conf")" = "db-password=$value" ] ||
+		fail "keycloak.conf must be the single line 'db-password=<keycloak-db-password>' (render-secrets.sh)"
+	for name in keycloak-dashboard-client-secret hookrelay.console.keycloak-admin.client-secret; do
+		[[ $(tr -d '\n' <"$directory/$name") =~ ^[A-Za-z0-9_-]{43,}$ ]] || fail "$name must be base64url of 32 or more bytes"
+	done
+	if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
+		[ -f "$directory/keycloak-smtp-password" ] && [ -s "$directory/keycloak-smtp-password" ] ||
+			fail "KEYCLOAK_SMTP_ENABLED=true requires the secret file keycloak-smtp-password"
+	fi
 }
 
 # The retired signing keys of a master-key rotation (docs/runbooks/signing-master-key-rotation.md):
@@ -250,6 +355,11 @@ check_host_policy() {
 	if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
 		systemctl is-active --quiet hookrelay-egress.service || fail "hookrelay-egress.service is not active"
 	fi
+	# A policy loaded before this checkout (PR #48 review, comment 4): new rules, for example the A.1
+	# chains of Keycloak's networks, apply only after a reload, and a bridge the old policy does not
+	# know would be unfiltered.
+	"$deploy_dir/egress/load-egress-policy.sh" --verify-loaded --policy "$deploy_dir/egress/hookrelay-egress.nft" >/dev/null ||
+		fail "the loaded host firewall is not this checkout's deploy/egress/hookrelay-egress.nft: run 'systemctl reload hookrelay-egress', check it with deploy/egress/verify-egress.sh, then deploy again (deploy/README.md, Upgrades)"
 }
 
 verify_signature() {
@@ -271,7 +381,47 @@ verify_signature() {
 # set after check_environment_file) are its only inputs.
 compose() {
 	env -i PATH="$PATH" HOME="${HOME:-/root}" HOOKRELAY_IMAGE="$image" \
-		docker compose --env-file "$env_file" -f "$compose_file" "$@"
+		docker compose --env-file "$env_file" "${compose_files[@]}" "$@"
+}
+
+# The same command as one string, for the scripts that take HOOKRELAY_COMPOSE (ensure-keycloak-database.sh,
+# configure-realm.sh). The deployment's paths contain no white space.
+compose_string() {
+	printf 'env -i PATH=%s HOME=%s HOOKRELAY_IMAGE=%s docker compose --env-file %s %s' \
+		"$PATH" "${HOME:-/root}" "$image" "$env_file" "${compose_files[*]}"
+}
+
+# Renders the realm import file and brings role and database keycloak in line with keycloak-db-password,
+# with PostgreSQL up (and healthy) first. Keycloak imports the file only when the realm does not exist.
+prepare_keycloak() {
+	python3 "$deploy_dir/keycloak/bin/render-realm.py" --env-file "$env_file" ||
+		fail "the Keycloak realm import file could not be rendered"
+	compose up --detach --wait --wait-timeout 300 --no-deps postgres ||
+		fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
+	HOOKRELAY_COMPOSE=$(compose_string) "$deploy_dir/postgres/bin/ensure-keycloak-database.sh" ||
+		fail "role and database keycloak could not be ensured (deploy/postgres/bin/ensure-keycloak-database.sh)"
+}
+
+# Keycloak reads keycloak.conf only when it starts, while every deployment applies keycloak-db-password
+# to role keycloak (prepare_keycloak). After a rotation a running Keycloak would keep the old password,
+# and its new database connections would fail (PR #48 review, comment 13). Its mounted keycloak.conf
+# is the file it started with: render-secrets.sh renames a new file over the host path, and a bind
+# mount keeps the file it was created with. So a difference from the secrets directory means a
+# rotation since Keycloak started; only --recreate-keycloak, which recreates it after the password
+# change, may proceed. The files are compared through a pipe and never printed.
+check_keycloak_password_rotation() {
+	local running
+	running=$(compose ps --status running --quiet keycloak 2>/dev/null || true)
+	[ -n "$running" ] || return 0
+	if compose exec -T keycloak cat /run/secrets/keycloak.conf 2>/dev/null |
+		cmp -s - "$(setting HOOKRELAY_SECRETS_DIR)/keycloak.conf"; then
+		return 0
+	fi
+	if $recreate_keycloak; then
+		note "keycloak-db-password differs from the running Keycloak's: --recreate-keycloak applies it and recreates Keycloak"
+		return 0
+	fi
+	fail "keycloak-db-password differs from the one the running Keycloak started with (or its keycloak.conf could not be read): this deployment would change role keycloak's password under it. Run deploy.sh --recreate-keycloak first (docs/runbooks/keycloak-operations.md, Database password rotation), then deploy again"
 }
 
 # Compose's interpolation environment must hold exactly the checked value of every setting of the
@@ -327,7 +477,29 @@ smoke() { # the public edge answers 401 with HSTS for the API and 404 for Actuat
 		--write-out '%{http_code}' "https://$host/actuator/health" || true)
 	[ "$status" = 404 ] || fail "https://$host/actuator/health answered $status, expected 404"
 	note "smoke passed: https://$host/v1/endpoints 401 with HSTS (publicly trusted certificate), /actuator/health 404"
+	smoke_keycloak
 }
+
+smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery document and hides the admin console
+	local host issuer document status
+	host=$(setting HOOKRELAY_AUTH_HOST)
+	issuer="https://$host/realms/hookrelay"
+	document=$(curl --silent --show-error --fail --max-time 10 --resolve "$host:443:127.0.0.1" \
+		"$issuer/.well-known/openid-configuration") || fail "$issuer/.well-known/openid-configuration did not answer 200"
+	python3 -c 'import json, sys; document = json.loads(sys.argv[1]); sys.exit(0 if document.get("issuer") == sys.argv[2] and "S256" in document.get("code_challenge_methods_supported", []) else 1)' \
+		"$document" "$issuer" || fail "the discovery document of $issuer does not name that issuer and S256"
+	for path in /admin/ /realms/master/.well-known/openid-configuration /metrics \
+		/realms/hookrelay/clients-registrations/default/hookrelay-dashboard; do
+		status=$(curl --silent --max-time 10 --resolve "$host:443:127.0.0.1" --output /dev/null \
+			--write-out '%{http_code}' "https://$host$path" || true)
+		[ "$status" = 404 ] || fail "https://$host$path answered $status, expected 404"
+	done
+	note "smoke passed: $issuer discovery 200 with S256; /admin/, /realms/master/, /metrics and client registration 404 at the sign-in host"
+}
+
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+	return 0
+fi
 
 [ "$(id -u)" -eq 0 ] || fail "run as root: the secrets directory is readable by root only"
 [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
@@ -347,10 +519,14 @@ if $rollback; then
 fi
 check_environment_file
 image=$(setting HOOKRELAY_IMAGE)
+if [ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ]; then
+	compose_files+=(-f "$smtp_file")
+fi
 check_secrets
 check_host_policy
 compose config --quiet
 check_compose_environment
+check_keycloak_password_rotation
 note "environment, secrets, host firewall and Compose configuration are valid"
 if $check_only; then
 	exit 0
@@ -360,10 +536,11 @@ if [ "${HOOKRELAY_REQUIRE_SIGNATURE:-false}" = true ]; then
 	verify_signature
 fi
 compose pull --quiet
-if ! $recreate_postgres; then
+if ! $recreate_postgres && ! $recreate_keycloak; then
 	trap rollback_hint EXIT
 	release_started=true
 fi
+prepare_keycloak
 if $recreate_backend; then
 	# Compose sees no configuration change when only the content of a secret file changed.
 	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate backend ||
@@ -372,6 +549,12 @@ elif $recreate_postgres; then
 	# Postgres renders /run/pgbackrest/pgbackrest.conf from mounted secret files only at startup.
 	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate postgres ||
 		fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
+	HOOKRELAY_COMPOSE=$(compose_string) "$deploy_dir/postgres/bin/ensure-keycloak-database.sh" ||
+		fail "role and database keycloak could not be ensured after recreating postgres"
+elif $recreate_keycloak; then
+	# Keycloak reads keycloak.conf only when it starts; prepare_keycloak has applied the password.
+	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate keycloak ||
+		fail "keycloak did not become healthy; inspect 'docker compose ... logs keycloak'"
 else
 	compose up --detach --wait --wait-timeout 300 --remove-orphans ||
 		fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
@@ -387,8 +570,8 @@ done
 note "broker policies hookrelay-events and hookrelay-dlq applied"
 
 smoke
-if $recreate_postgres; then
-	note "recreated postgres; backend release records unchanged"
+if $recreate_postgres || $recreate_keycloak; then
+	note "recreated $($recreate_postgres && echo postgres || echo keycloak); backend release records unchanged"
 	exit 0
 fi
 
@@ -400,6 +583,8 @@ fi
 printf '%s\n' "$image" >"$last_good"
 release_started=false
 note "deployed $image (image $running); recorded in $last_good"
+note "with $(setting HOOKRELAY_POSTGRES_IMAGE) (image $(docker inspect --format '{{.Image}}' "$(compose ps --quiet postgres)"))"
+note "with $(setting KEYCLOAK_IMAGE) (image $(docker inspect --format '{{.Image}}' "$(compose ps --quiet keycloak)"))"
 if [ -s "$last_good.previous" ]; then
 	note "to roll this deployment back: $deploy_dir/bin/deploy.sh --rollback (redeploys $(cat "$last_good.previous"))"
 fi

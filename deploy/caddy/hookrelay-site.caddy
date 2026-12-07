@@ -1,6 +1,11 @@
-# HookRelay public edge: the site configuration shared by Caddyfile (ACME) and Caddyfile.smoke
+# HookRelay public API edge: the site configuration shared by Caddyfile (ACME) and Caddyfile.smoke
 # (tls internal, CI). Remediation step R8.3, decision D-13, ADR-024. Imported inside the site block;
-# the directive names were checked with `caddy validate` of the pinned Caddy 2.11.9.
+# the headers, the forwarded-header removal and the access log are the shared snippets of
+# snippets/edge-hardening.caddy (step A.1), unchanged in behaviour. The directive names were checked
+# with `caddy validate` of the pinned Caddy 2.11.9.
+
+import edge-headers
+import edge-log
 
 # Response compression for clients that ask for it (the application also compresses large JSON).
 encode zstd gzip
@@ -12,13 +17,12 @@ request_body {
 	max_size 1MB
 }
 
+# Per site, never in a snippet (docs/AUTH_PLAN.md Section 5.3).
+# Deferred like the snippet's headers, so the value replaces any Referrer-Policy the upstream sends
+# instead of being added to it.
 header {
-	Strict-Transport-Security "max-age=31536000; includeSubDomains"
-	X-Content-Type-Options "nosniff"
 	Referrer-Policy "no-referrer"
-	# No server or proxy banner (Caddy adds Via to proxied responses).
-	-Server
-	-Via
+	defer
 }
 
 # The public listener exposes no management surface, even if a later change moved an Actuator
@@ -26,18 +30,18 @@ header {
 @actuator path /actuator /actuator/*
 respond @actuator 404
 
+# The console API (/v1/console/*, step A.2 of docs/AUTH_PLAN.md, ADR-029) is for the dashboard's
+# backend-for-frontend on the internal network only; the public API host never serves it. path_regexp,
+# not path: Caddy 2.11.9 matches path_regexp against the unescaped, cleaned request path, so the
+# expression also covers path parameters (/v1;x/console/me, /v1/console;x/me), percent-encoded
+# letters (/v1/%63onsole/me), dot segments and doubled slashes, which a plain path matcher compared
+# with the path as sent would let through (each form checked against the pinned image). The
+# backend answers 400 to the non-canonical forms as well, should this block ever be bypassed.
+@console path_regexp console ^/v1(;[^/]*)?/console(;[^/]*)?(/|$)
+respond @console 404
+
 reverse_proxy backend:8080 {
-	# Caddy is the only ingress and the application trusts its forwarded headers
-	# (server.forward-headers-strategy: framework under the prod profile), so a client must never
-	# supply one. Caddy itself replaces X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host with
-	# values from the connection and ignores incoming ones (no trusted_proxies is configured; an edge
-	# provider in front of Caddy would be named there). Every other forwarded header that Spring's
-	# ForwardedHeaderFilter reads is passed through by default, so it is removed here.
-	header_up -X-Forwarded-Prefix
-	header_up -X-Forwarded-Port
-	header_up -X-Forwarded-Ssl
-	header_up -X-Real-IP
-	header_up -Forwarded
+	import edge-proxy-headers
 
 	# Route only to an instance that is ready (readiness: the readiness state and PostgreSQL, D-11).
 	# The probe uses the private management port on the internal edge network; a graceful shutdown
@@ -51,19 +55,5 @@ reverse_proxy backend:8080 {
 	transport http {
 		dial_timeout 3s
 		response_header_timeout 30s
-	}
-}
-
-# Access log on stdout (json-file rotation of the container). The API key header is deleted and the
-# client's credential and cookie headers are redacted; request bodies are never logged.
-log {
-	output stdout
-	format filter {
-		request>headers>X-Api-Key delete
-		request>headers>Authorization delete
-		request>headers>Proxy-Authorization delete
-		request>headers>Cookie delete
-		resp_headers>Set-Cookie delete
-		wrap json
 	}
 }

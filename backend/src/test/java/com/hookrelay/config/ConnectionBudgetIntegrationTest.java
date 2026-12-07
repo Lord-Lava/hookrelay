@@ -27,19 +27,20 @@ class ConnectionBudgetIntegrationTest {
 
   @Test
   void givenPoolBelowBackgroundDemandPlusWebFloor_whenContextStarts_thenStartupFails() {
-    // Given: 5 scheduler threads + 4 web floor = 9 > 8
+    // Given: 6 scheduler threads + 4 web floor = 10 > 8
     List<String> arguments =
         arguments("r34pool8", "--spring.datasource.hikari.maximum-pool-size=8");
 
     // When / Then
     assertStartupFails(
         arguments,
-        "spring.datasource.hikari.maximum-pool-size (DB_POOL_MAX_SIZE) is 8 but must be at least 9");
+        "spring.datasource.hikari.maximum-pool-size (DB_POOL_MAX_SIZE) is 8 but must be at least"
+            + " 10");
   }
 
   @Test
   void givenDispatcherEnabledAndPoolBelowBudget_whenContextStarts_thenStartupFailsNamingWorkers() {
-    // Given: 5 scheduler threads + min(16, 8) workers + 4 web floor = 17 > 16
+    // Given: 6 scheduler threads + min(16, 8) workers + 4 web floor = 18 > 16
     List<String> arguments =
         arguments(
             "r34pool16",
@@ -49,18 +50,44 @@ class ConnectionBudgetIntegrationTest {
     // When / Then
     assertStartupFails(
         arguments,
-        "is 16 but must be at least 17",
+        "is 16 but must be at least 18",
         "hookrelay.delivery.dispatcher.max-concurrent-claims (16;");
+  }
+
+  @Test
+  void givenConsoleEnabledAndPoolFive_whenStarted_thenStartupFails() {
+    // Given: retention, the outbox publisher, the dispatcher's three loops and, with the console
+    // enabled, the offboarding loop of step A.7 (docs/AUTH_PLAN.md): six loops on five threads.
+    // The servlet stack runs on ephemeral ports because the console's filter chain needs it; the
+    // issuer is never contacted at start-up.
+    List<String> arguments =
+        arguments(
+            "a7pool5",
+            "--spring.task.scheduling.pool.size=5",
+            "--hookrelay.retention.enabled=true",
+            "--hookrelay.outbox.enabled=true",
+            "--hookrelay.delivery.dispatcher.enabled=true",
+            "--hookrelay.console.enabled=true",
+            "--hookrelay.console.oidc.issuer=http://127.0.0.1:9/realms/hookrelay",
+            "--hookrelay.console.oidc.jwks-uri=http://127.0.0.1:9/realms/hookrelay/certs",
+            "--server.port=0",
+            "--management.server.port=0");
+
+    // When / Then
+    assertStartupFails(
+        WebApplicationType.SERVLET,
+        arguments,
+        "spring.task.scheduling.pool.size (5) is below 6, one thread per scheduled loop: retention,"
+            + " outbox, dispatch, lease recovery, horizon expiry, offboarding");
   }
 
   // ==================== STARTUP SUCCESS TESTS ====================
 
   @Test
   void givenPoolExactlyAtBudget_whenContextStarts_thenStartsWithValidator() {
-    // Given
-    // Given: 5 scheduler threads + 4 web floor = 9
+    // Given: 6 scheduler threads + 4 web floor = 10
     List<String> arguments =
-        arguments("r34pool9", "--spring.datasource.hikari.maximum-pool-size=9");
+        arguments("r34pool10", "--spring.datasource.hikari.maximum-pool-size=10");
 
     // When
     try (ConfigurableApplicationContext context = start(arguments)) {
@@ -90,15 +117,25 @@ class ConnectionBudgetIntegrationTest {
   }
 
   private static ConfigurableApplicationContext start(List<String> arguments) {
+    return start(WebApplicationType.NONE, arguments);
+  }
+
+  private static ConfigurableApplicationContext start(
+      WebApplicationType type, List<String> arguments) {
     return new SpringApplicationBuilder(HookRelayApplication.class)
-        .web(WebApplicationType.NONE)
+        .web(type)
         .run(arguments.toArray(String[]::new));
   }
 
   private static void assertStartupFails(List<String> arguments, String... messageParts) {
+    assertStartupFails(WebApplicationType.NONE, arguments, messageParts);
+  }
+
+  private static void assertStartupFails(
+      WebApplicationType type, List<String> arguments, String... messageParts) {
     AtomicReference<ConfigurableApplicationContext> started = new AtomicReference<>();
     try {
-      assertThatThrownBy(() -> started.set(start(arguments)))
+      assertThatThrownBy(() -> started.set(start(type, arguments)))
           .rootCause()
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContainingAll(messageParts);

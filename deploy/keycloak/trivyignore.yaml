@@ -1,0 +1,51 @@
+# Trivy exceptions for hookrelay-keycloak, the dashboard sign-in image built from
+# deploy/keycloak/Dockerfile (step A.1 of docs/AUTH_PLAN.md; record: docs/dependency-review.md,
+# "Keycloak 26.8.2").
+#
+# STATUS: APPROVED by the maintainer on 2026-12-06 (the first scan of the image, CI run 47678878411
+# on pull request #48; the maintainer chose reviewed, expiring exceptions; AGENTS.md section 4.5).
+# Owner: the maintainer.
+#
+# Scope. scripts/scan-containers.sh loads this file only for an image named hookrelay-keycloak
+# (verify.yml and release.yml pass it); the application image is never scanned with an ignore file.
+# Source: Trivy 0.76.2 on CI run 47678878411. Every entry is a HIGH advisory in the official
+# quay.io/keycloak/keycloak:26.8.2 image (digest sha256:7e66a96e…, rebuild 26.8.2-3 of 2026-11-19,
+# the newest image of the newest release on 2026-12-06), which HookRelay re-packages with
+# `kc.sh build` only; the image has no package manager, so a fix comes from a Keycloak rebuild or
+# release. Each entry is scoped to the exact package version, so it stops matching once Keycloak
+# ships a fixed package, and expires on 2027-01-04: re-run the scan monthly, take Keycloak's newer
+# digest, and drop or re-review the rest.
+vulnerabilities:
+  - id: CVE-2026-119373
+    purls:
+      - pkg:rpm/redhat/sqlite-libs@3.34.1-11.el9_8
+    statement: >-
+      HIGH, SQLite FTS5 heap overflow in the UBI 9 base's sqlite-libs; Keycloak is a Java server that never loads libsqlite (its database is PostgreSQL over JDBC), the image has no sqlite3 program, and no untrusted input reaches the library. Red Hat's fix 3.34.1-12.el9_9 arrives with Keycloak's next image rebuild.
+    expired_at: 2027-01-04
+  - id: CVE-2026-119379
+    purls:
+      - pkg:rpm/redhat/sqlite-libs@3.34.1-11.el9_8
+    statement: >-
+      HIGH, crafted SQLite session changesets in the UBI 9 base's sqlite-libs; Keycloak never loads libsqlite and applies no changeset, the image has no sqlite3 program. Red Hat's fix 3.34.1-12.el9_9 arrives with Keycloak's next image rebuild.
+    expired_at: 2027-01-04
+  - id: CVE-2026-119586
+    purls:
+      - pkg:rpm/redhat/sqlite-libs@3.34.1-11.el9_8
+    statement: >-
+      HIGH, the sqlite3 shell's .recover command; the image contains no sqlite3 program, only the library, which Keycloak never loads. Red Hat's fix 3.34.1-12.el9_9 arrives with Keycloak's next image rebuild.
+    expired_at: 2027-01-04
+  - id: CVE-2026-102554
+    paths: [opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar]
+    purls:
+      - pkg:maven/com.google.guava/guava@33.6.0-jre
+    statement: >-
+      HIGH, memory exhaustion when Java deserialization reads crafted CompactHashMap, CompactHashSet or MapMakerInternalMap objects; Keycloak does not Java-deserialize Guava collections from untrusted input (upstream issue keycloak/keycloak#54855, labelled status/not-vulnerable, backport to 26.8 planned), HookRelay adds no extension, and the container has a 1,024 MiB memory limit. Fixed in Guava 33.7.2.
+    expired_at: 2027-01-04
+  # deploy/bin/deploy.sh refuses KEYCLOAK_SMTP_ENABLED=true while this statement ends with its SMTP
+  # re-review sentence (PR #48 review, comment 25; docs/runbooks/keycloak-operations.md, SMTP).
+  - id: CVE-2026-91403
+    purls:
+      - pkg:rpm/redhat/java-21-openjdk-headless@21.0.13.1.2-1.2.el9
+    statement: >-
+      HIGH, the JDK still trusts eMudhra intermediate CA certificates that should be distrusted; Red Hat marks it will_not_fix. It matters only for TLS connections Keycloak opens: the beta deployment gives Keycloak no Internet egress (SMTP is off, KEYCLOAK_SMTP_ENABLED=false), the realm has no identity provider and no remote client JWKS URL, and HookRelay's own backend validates tokens on its Java 25 runtime, not this JDK. Re-review before SMTP is enabled.
+    expired_at: 2027-01-04

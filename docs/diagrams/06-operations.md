@@ -16,7 +16,11 @@ a fixed bridge name, because the host's nftables policy (`table inet hookrelay_e
 `hookrelay-egress.service` before Docker starts) keys on them. `edge`, `data` are internal networks;
 `egress` is the backend's only route out (TCP 443 and DNS), `backup` is PostgreSQL's only route out.
 The management port 9090 is never published: only Caddy's readiness probe reaches it, over `edge`.
-PostgreSQL 5432 and RabbitMQ 5672 accept only the backend's address on `data`. Every container runs
+PostgreSQL 5432 and RabbitMQ 5672 accept only the backend's address on `data`, and PostgreSQL also
+Keycloak's (step A.1). Keycloak (`172.30.0.30` on `edge`, `172.29.0.12` on `data`, 1,024 MiB) is
+reached on port 8080 by Caddy's sign-in site and by the backend (JWKS, Admin REST API); its
+management port 9000 is closed to every other container. Its only route out, `kc-egress`, exists
+only with the SMTP overlay (`deploy/compose.smtp.yml`, deferred in the beta). Every container runs
 read-only, as a non-root user, with all capabilities dropped and `no-new-privileges`.
 
 ```mermaid
@@ -32,8 +36,10 @@ flowchart LR
         backend["backend<br/>edge 172.30.0.20 :8080 and :9090<br/>data 172.29.0.20, egress 172.28.0.20"]:::container
         postgres[("postgres<br/>hookrelay-postgres with pgBackRest<br/>data 172.29.0.10 :5432, backup 172.31.0.10")]:::store
         rabbitmq[("rabbitmq<br/>data 172.29.0.11 :5672<br/>management 15672 not published")]:::store
+        keycloak["keycloak<br/>edge 172.30.0.30 :8080, data 172.29.0.12<br/>management 9000 closed"]:::container
         volumes[("volumes caddy_data,<br/>postgres_data, rabbitmq_data")]:::store
     end
+    smtp["SMTP provider<br/>deferred (Q-A03)"]:::planned
 
     internet -->|"80, 443 to hr-ingress 172.27.0.0/24"| caddy
     caddy -->|"edge 172.30.0.0/24, internal:<br/>:8080 API, :9090 readiness probe"| backend
@@ -42,6 +48,10 @@ flowchart LR
     backend -->|"egress 172.28.0.0/24: TCP 443 only,<br/>bogons, Azure platform IP and IPv6 dropped"| receivers
     postgres -->|"backup 172.31.0.0/24: TCP 443 to the<br/>backup endpoints, inbound dropped"| blob
     caddy -->|"ingress: ACME"| acme
+    caddy -->|"edge: :8080, sign-in site only"| keycloak
+    backend -->|"edge: :8080 JWKS and Admin REST API"| keycloak
+    keycloak -->|"data: 5432, database keycloak"| postgres
+    keycloak -.->|"kc-egress 172.32.0.0/24: TCP 465 and 587,<br/>only with the SMTP overlay"| smtp
     admin --> host
     caddy -.- volumes
     postgres -.- volumes
@@ -51,13 +61,17 @@ flowchart LR
     classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
     classDef store fill:#f5d76e,stroke:#b8a046,color:#000000
     classDef external fill:#8a8a8a,stroke:#5f5f5f,color:#ffffff
+    classDef planned fill:#ffffff,stroke:#999999,color:#666666,stroke-dasharray:5 5
 ```
 
 Caddy deletes `X-Api-Key`, `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` from
 its logs, drops the client's `X-Forwarded-Prefix`, `X-Forwarded-Port`, `X-Forwarded-Ssl`,
 `X-Real-IP` and `Forwarded` headers before proxying, adds HSTS, and answers `/actuator` with `404`;
-it requests certificates from Let's Encrypt (falling back to ZeroSSL, Caddy's default). Sources:
-[`compose.prod.yml`](../../deploy/compose.prod.yml), [`Caddyfile`](../../deploy/caddy/Caddyfile),
+it requests certificates from Let's Encrypt (falling back to ZeroSSL, Caddy's default). The sign-in
+site serves only `/realms/hookrelay/*` and `/resources/*` and answers 404 for `/admin/`,
+`/realms/master/` and `/metrics`; the API site answers 404 for `/v1/console/*`. Sources:
+[`compose.prod.yml`](../../deploy/compose.prod.yml), [`compose.smtp.yml`](../../deploy/compose.smtp.yml),
+[`Caddyfile`](../../deploy/caddy/Caddyfile), [`keycloak-site.caddy`](../../deploy/caddy/keycloak-site.caddy),
 [`hookrelay-site.caddy`](../../deploy/caddy/hookrelay-site.caddy),
 [`hookrelay-egress.nft`](../../deploy/egress/hookrelay-egress.nft),
 [`hookrelay-egress.service`](../../deploy/egress/hookrelay-egress.service),
@@ -219,6 +233,11 @@ flowchart LR
     alertmanager -->|"severity warning or info, repeat 24 h"| ticket["receiver ticket: webhook URL file"]
 ```
 
+The three console alerts of step A.9 (`HookRelayConsoleJwksFetchFailing`,
+`HookRelayConsoleOffboardingStuck`, `HookRelayConsoleAuthFailureSpike`, all `warning`, so routed to
+`ticket`) read meters that exist only on an instance with the console enabled; Keycloak's own
+metrics are not scraped.
+
 Inhibition: `HookRelayTargetDown` silences every other HookRelay alert,
 `HookRelayBrokerDisconnected` silences the outbox backlog, publish-failure and fan-out-paused
 alerts, `HookRelayDbPoolTimeouts` silences the dispatch-lag, loop-stalled, lease-storm and
@@ -235,7 +254,7 @@ sampler alerts. Sources: [`application.yml`](../../backend/src/main/resources/ap
 
 `RetentionJob` is a bean only when `RETENTION_ENABLED=true` (default `false`; keep it off until the
 first backup and restore drill have succeeded, because deletion is irreversible). Every `interval`
-(10 min, first run after 2 min) it applies seven rules in order. The row batch size is
+(10 min, first run after 2 min) it applies eight rules in order. The row batch size is
 `batch-size` (500), with at most `max-batches-per-run` (100) batches per rule and run. R2 takes at
 most 50 events per batch (`RetentionStore.MAX_EVENTS_PER_BATCH`) and uses `batch-size` as an
 approximate delivery budget. If any events are eligible, R2 selects at least one, so one
@@ -259,7 +278,10 @@ flowchart TD
     r4 --> r5["R5 endpoint_audit: older than 90 d"]
     r5 --> r6["R6 replay_audit: older than 90 d"]
     r6 --> r7["R7 fanout_rejections: older than 30 d"]
-    r7 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
+    r7 --> r8["R8 organization_audit: older than 400 d, each batch<br/>with SET LOCAL hookrelay.audit_purge = 'on' (step A.3)"]
+    r8 --> r9["R9 closed_invitations: invitations accepted, revoked or expired<br/>more than 30 d ago, through idx_invitations_closed (step A.4)"]
+    r9 --> r10["R10 expired_console_limits: console_request_limits and console_action_limits<br/>rows whose window ended more than 1 d ago (step A.8)"]
+    r10 --> summary["hookrelay.retention.deleted{table}, hookrelay.retention.run,<br/>one INFO summary line"]
 ```
 
 Deleting an event frees its `Idempotency-Key`, so the key is honoured for at least 30 days after

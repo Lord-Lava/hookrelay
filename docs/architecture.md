@@ -391,6 +391,18 @@ with dashboard users. Same-port exposure behind API keys was rejected: API keys 
 credentials. `ManagementExposureIntegrationTest` and `scripts/verify-compose.py` verify both
 listeners.
 
+**Amendment (remediation step X-09, 2026-12-05; ruling X-09).** `ApiExceptionHandler` moved
+unchanged from `com.hookrelay.common` to the feature-neutral package `com.hookrelay.api`
+(maintainer decision 2026-12-03), because it imports the exception types of feature packages and
+AGENTS.md section 6 forbids `common` from depending on them. The class name, its mappings, the
+absence of an `@Order` and every response are unchanged; component scanning of `com.hookrelay`
+still registers it as the only controller advice. `Problems` stays in `common` and is now `public`;
+`ProblemResponseWriter`, `InvalidRequestException`, `PayloadTooLargeException` and
+`DatabaseUnavailability` stay in `common`. `verifyImportHygiene` (part of `check`) now rejects any
+`com.hookrelay` import other than `com.hookrelay.common` in production code under `common`
+(`docs/testing.md`, "Import hygiene"). The `api` package may depend on feature exception types and
+on `common`; no feature package depends on it.
+
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
 
 V8–V11 extend the existing delivery/attempt tables with explicit project ownership,
@@ -662,6 +674,12 @@ signatures of the packaged image in Python. All classes exist and run in `./grad
 
 **Status:** accepted (remediation step R2.1, 2026-11-25). Addresses audit finding H-02 and the
 first half of L-06 (decision D-07 of the remediation plan).
+
+**Amendment (step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md), 2026-12-05).** Amended by ADR-029:
+`/v1/console/**` is admitted by the Spring Security resource-server chain; every other path is
+unchanged. Spring Security's `StrictHttpFirewall` now also sees every request after these filters,
+so a non-canonical path they resolve and admit (`/v1;x/events` with a valid key) is answered with
+the same 400 problem instead of being served (decision D-A16).
 
 **Context.** `ApiKeyAuthenticationFilter` and `RequestBodySizeLimitFilter` decided whether they
 applied with `getRequestURI().startsWith("/v1/")` after removing the context path. The servlet
@@ -1418,6 +1436,23 @@ Completion-triggered claims: `CompletionTriggeredDispatchIntegrationTest`. Throu
 `DispatchThroughputBenchmark` in the nightly bench run 46956926980 on `80496c8`
 ([`capacity/README.md`](capacity/README.md) section 4.0). All classes exist; the benchmark runs
 only in `./gradlew bench`, the others in `./gradlew check`.
+
+### Amendment: sixth scheduler loop (step A.7 of AUTH_PLAN.md, 2026-12-06)
+
+- **Scheduler pool.** `spring.task.scheduling.pool.size` is 6: with `hookrelay.console.enabled=true`
+  the account-deletion retry job (`UserOffboardingJob`, ADR-032) is the sixth `@Scheduled` loop,
+  next to the outbox publisher, the dispatcher's three loops and the retention job. The rule stays
+  one thread per loop: `config.SchedulerLoops` holds the loop list, and both the retention job's
+  bean and the offboarding job's bean fail start-up when the pool is below the loops the instance
+  runs (message `spring.task.scheduling.pool.size (5) is below 6, one thread per scheduled loop:
+  retention, outbox, dispatch, lease recovery, horizon expiry, offboarding`). A console-disabled
+  instance has no offboarding bean and runs one loop less.
+- **Connection budget.** `ConnectionBudgetValidator` keeps reserving one connection per scheduler
+  thread of the configured pool, so the minimum with every component on is 6 + 2 + 8 + 4 = 20
+  (the test profile's Hikari maximum is 20; production's default 24 still covers it).
+- **Evidence.** `SchedulerLoopsTest` (with the former `RetentionConfigurationTest` rows),
+  `ConnectionBudgetValidatorTest` (six-thread rows) and `ConnectionBudgetIntegrationTest`
+  (`givenConsoleEnabledAndPoolFive_whenStarted_thenStartupFails`, a real start-up).
 
 ## ADR-018: Retry policy v2 — explicit schedule, cycle-relative backoff, clamped deadline
 
@@ -2447,7 +2482,7 @@ Phase 3 plan had decided a 30-day retention without implementing it.
    `audit-age > 0`, `1 <= batch-size <= 1000`, `1 <= max-batches-per-run <= 1000`, positive
    `interval`. The SQL cutoffs use whole seconds, rounded up: a fractional age such as `1500ms`
    keeps rows up to a second longer instead of deleting them, or treating an audit as old, before
-   the configured age (CodeRabbit PR #32 M14). `spring.task.scheduling.pool.size` is 5 (ADR-017 amendment); with the job enabled,
+   the configured age (CodeRabbit PR #32 M14). `spring.task.scheduling.pool.size` is 6 (ADR-017 amendments: 5 for retention, 6 for step A.7's offboarding loop); with the job enabled,
    startup fails when the pool is below the loops the instance runs.
 9. **Idempotency window.** Deleting an event frees `uq_events_project_idempotency`. The published
    contract (README, OpenAPI `Idempotency-Key`): an ingestion key is honoured for at least 30 days
@@ -3184,6 +3219,14 @@ gates failed with 7,500 rows read and discarded from `idx_deliveries_project_cre
 run in GitHub Actions, because the branch is not pushed. The Compose end-to-end smoke and both
 Postman collections read deliveries, attempts, cycles and events through this API (R7.3).
 
+**Amendment (step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md), 2026-12-05).** `KeysetCursor` and
+`InvalidCursorException` moved, unchanged in behaviour, from `delivery.application` to the
+feature-neutral `com.hookrelay.common.pagination`, so the console's member list and organization
+audit log reuse the same strict, scope-bound cursors; the time-and-ID position record is now
+`KeysetCursor.TimeIdPosition` (formerly `DeliveryPosition`) and its decoder `decodeTimeId`. Cursor
+texts, bindings and the `400 Invalid cursor` answer are unchanged, so cursors issued before the move
+stay valid.
+
 ## ADR-024: Beta deployment topology — hardened single-host Compose, Kubernetes deferred
 
 **Status.** Accepted (plan decision D-13, rulings X-07, X-19 and X-20). Implemented by remediation
@@ -3216,13 +3259,40 @@ network boundary is a hard prerequisite of any shared deployment (ruling X-07, A
    TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned), with new inbound
    connections to `hr-backup` dropped; special-purpose IPv4 ranges (including
    169.254.169.254), the Azure platform address and all IPv6 are dropped and counted. On `data` the
-   backend may open PostgreSQL and AMQP only; on `edge` Caddy may open 8080 and 9090 only; Caddy's
+   backend may open PostgreSQL and AMQP only; on `edge` Caddy may open the backend's 8080 and 9090,
+   and since step A.1 Caddy, the backend and the frontend may open Keycloak's 8080 (ADR-028); Caddy's
    own egress is TCP 80/443 to public addresses; host input admits SSH from an operator allowlist
    and 80/443 after the edge admission (item 8). SSRF is thereby enforced at two independent
-   layers (ADR-026's connection-time checks and the host), guarantee G13. Docker's embedded
+   layers (ADR-026's connection-time checks and the host), guarantee G13, for every destination
+   but one: the backend-to-Keycloak edge rule (below). Docker's embedded
    resolver queries the host's resolvers from the host's namespace, so no DNS is forwarded from the
    containers (verified with Docker Engine 29.10.1); a Docker `dns` override must be named in the
    loader configuration.
+
+   *G13 and the backend-to-Keycloak edge rule (step A.1; PR #48 review).* `from_edge` lets the
+   backend open `172.30.0.30:8080` for the console's JWKS fetch and the Admin REST API of account
+   deletion. The backend is also the process that sends webhooks, so for this one flow the host
+   cannot tell a console call from a delivery: only ADR-026's connection-time check stands between a
+   customer's endpoint URL and Keycloak's whole port 8080 (`/realms/master` and the Admin REST API
+   included). The check refuses it on two independent counts, verified in the code on 2026-12-07:
+   `PublicInternetAddressPolicy` rejects every site-local IPv4 address, and `172.30.0.0/24` lies in
+   `172.16.0.0/12` (`DefaultSsrfUrlValidatorTest` pins the range's ends `172.16.0.1` and
+   `172.31.255.255`; `PublicInternetAddressPolicyTest` pins `172.16.0.1`); and it permits port 443
+   only, while Keycloak listens on 8080. `SsrfSafeWebhookTransport` validates every DNS answer
+   before it connects to the pinned address, so a public name that resolves to an edge address,
+   or the alias `keycloak-edge`, is refused the same way. A webhook request is a POST of the event's
+   JSON with HookRelay's signature headers and carries no Keycloak credential. Accepted as the
+   beta's residual risk; a separate network for the console's Keycloak traffic is the alternative
+   if the backend's roles are ever split.
+
+   The backend addresses Keycloak as `keycloak-edge`, a network alias that exists on `edge` only.
+   For a container on `edge` and `data`, Docker's embedded DNS answers the service name `keycloak`
+   with Keycloak's `data` address `172.29.0.12` (observed with Docker Engine 29.9.3 on every query
+   and after a recreate), and `from_data` lets the backend open only PostgreSQL and AMQP there, so
+   calls by service name would time out on the host. `scripts/verify-compose-prod.py` requires the
+   alias and the backend URLs; its live smoke resolves both configured host names inside the backend
+   to `172.30.0.30` alone, and `deploy/egress/verify-egress.sh` probes them by name with the policy
+   loaded.
 4. *Least-privilege containers.* Every service: read-only root filesystem, no Linux capability,
    `no-new-privileges`, memory and process limits, bounded `json-file` logs, a non-root user (Caddy
    binds 80/443 through `net.ipv4.ip_unprivileged_port_start`; PostgreSQL and RabbitMQ start as their
@@ -3730,3 +3800,700 @@ beyond the 5 s `lock_timeout` failing fast with `55P03` and the retry succeeding
 the previous build during V15 and V16, V19, V23, V24 and V25 committing without deadlock, Release
 A ignoring V18 as a future migration), and `DeliveryStoreIntegrationTest.upgradesV7ButRefusesUnexpectedLegacyDeliveryHistory`
 (the V8 guard). Both classes exist and run in `./gradlew check`.
+
+## ADR-028: Dashboard identity — Keycloak authenticates, HookRelay authorizes
+
+**Status.** Accepted. Written by step A.1 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
+approved defaults of questions Q-A10 and Q-A13 / decision D-A15 (client authentication
+`client_secret_basic` with PKCE S256 under the custom client profile `hookrelay-dashboard-profile`;
+Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
+[runbooks/keycloak-operations.md](runbooks/keycloak-operations.md) and
+[runbooks/keycloak-outage.md](runbooks/keycloak-outage.md); deployment:
+[deploy/README.md](../deploy/README.md#keycloak-dashboard-identity-step-a1).
+
+*Context.* HookRelay had only machine credentials (project API keys, ADR-005, ADR-011). A dashboard needs human sign-up, sign-in, email verification, password reset and brute-force protection. Building these in the backend would add password storage and recovery flows to a codebase whose security effort is concentrated on delivery; a hosted identity service would add a vendor dependency and data residency questions. The beta runs on one Azure VM with Docker Compose (ADR-024).
+
+*Decision.* Run Keycloak (Apache-2.0, release 26.8.2 at adoption, image pinned by digest, built with the optimized two-stage procedure) as a Compose service on the same VM, with one realm `hookrelay`, its own PostgreSQL database and least-privilege role in the existing cluster, and its realm configuration in `deploy/keycloak/realm/` applied once by import and changed afterwards only by reviewed idempotent `kcadm.sh` scripts. Keycloak provides authentication only (OIDC Authorization Code with PKCE S256 for the confidential client `hookrelay-dashboard`; a service-account client `hookrelay-backend-admin` limited to user management). Organizations, memberships and roles live in HookRelay's database (ADR-030); Keycloak's Organizations feature and realm roles are not used for authorization. Caddy exposes only `/realms/hookrelay/*` and `/resources/*` on a dedicated sign-in host; the admin console is reachable only through an SSH tunnel to the container's private address. Keycloak has no published port, no Internet egress except SMTP, and no start-up dependency in either direction with the machine API.
+
+*Consequences.* One more JVM on the VM (about 1 GiB; Q-A05) and one more component to patch (Keycloak release notes are reviewed on every bump; the image is Trivy-scanned in the release workflow). Keycloak's database is covered by the existing pgBackRest and logical backups. A Keycloak outage blocks sign-in and console use but not ingestion or delivery. Realm drift is possible through the admin console; the change-script rule and `scripts/check-keycloak-realm.py` on the committed file are the controls, and an export-and-diff check is a follow-up. Moving to a managed identity provider later changes only the issuer, JWKS and client settings of the backend and BFF, because authorization data stays in HookRelay.
+
+**Implementation notes (step A.1, verified against Keycloak 26.8.2).**
+
+1. **Image.** `deploy/keycloak/Dockerfile` pins `quay.io/keycloak/keycloak:26.8.2` by its
+   multi-platform index digest in both stages. `db`, `health-enabled`, `metrics-enabled` and
+   `http-relative-path` are build options of the builder stage; `cache` is a run-time option in
+   26.8.2 (`kc.sh build` ignores it), so `KC_CACHE=local` is set in the runtime stage. The release
+   workflow builds, Trivy-scans, pushes and signs `hookrelay-keycloak` and publishes
+   `keycloak-image-digest.txt`; `deploy.sh` refuses a `KEYCLOAK_IMAGE` that differs from it.
+2. **Container.** Read-only root file system with three tmpfs mounts (`/tmp`,
+   `/opt/keycloak/data/tmp`, and `/opt/keycloak/data/transaction-logs`, without which the
+   transaction manager fails at start with ARJUNA048006), no capability, `no-new-privileges`,
+   1,024 MiB and 512 processes. The database password reaches Keycloak only in the file secret
+   `keycloak.conf` (`--config-file` before the subcommand; `kc.sh` refuses it after `start`), derived
+   by `render-secrets.sh` from `keycloak-db-password`. Hostname v2: `KC_HOSTNAME` is the public
+   `https://` sign-in origin, `KC_HOSTNAME_ADMIN` `http://localhost:8081` (the SSH tunnel),
+   backchannel dynamic, forwarded headers only from Caddy, which overwrites them.
+3. **Realm.** The import file carries the settings that the representation honours; three
+   corrections the import does not keep are applied by `deploy/keycloak/bin/configure-realm.sh`
+   (with the client secrets and the service-account roles): `offline_access` is removed from
+   `default-roles-hookrelay` (the import adds it back while it creates the built-in client scope),
+   direct-access grants on realm `hookrelay`'s `admin-cli`, and the SMTP settings. Each executor of
+   `hookrelay-dashboard-profile` carries `"auto-configure": "false"` (an empty configuration makes
+   `reject-ropc-grant` throw a NullPointerException on every client update), and the policy's
+   `client-attributes` condition uses the key `is-negative-logic`. `hookrelay-backend-admin` has
+   `fullScopeAllowed: false`, client-scope mappings of only `realm-management/manage-users` and
+   `view-users`, and the client scope `kc-admin-api` (audience `realm-management`, which the Admin
+   REST API requires). The realm file is rendered with the sign-in and dashboard origins by
+   `deploy/keycloak/bin/render-realm.py`; Keycloak skips the import once the realm exists.
+4. **Database.** Role `keycloak` (no superuser, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS; 20
+   connections) owns database `keycloak` only; PUBLIC's privileges on both databases are revoked,
+   so neither role can connect to the other's database. The SQL turns statement, error-statement
+   and slow-statement logging off for its session before the password literal.
+5. **Network and firewall.** Keycloak is `172.30.0.30` on `edge` and `172.29.0.12` on `data`; the
+   backend (and the frontend, F.3) call it `keycloak-edge`, an alias on `edge` only (the service
+   name resolves to the `data` address, which `from_data` drops for the backend; Deployment item 3).
+   `from_edge` admits Caddy, the backend and the frontend address to port 8080 only (9000 stays
+   closed); `from_data` admits Keycloak to PostgreSQL 5432 only. SMTP is deferred (question Q-A03):
+   the overlay `deploy/compose.smtp.yml` adds network `kc-egress` (`172.32.0.0/24`, `hr-kc-egress`,
+   Keycloak `172.32.0.30`; `172.31.0.0/24` is the backup network of R8.5) only when
+   `KEYCLOAK_SMTP_ENABLED=true`, and `from_kc_egress` allows TCP 465 and 587 to public addresses.
+   Until then email verification and password reset cannot complete; the runbook's procedure for
+   marking a known user's email as verified is a PROPOSED maintainer decision.
+6. **Local stack.** `docker-compose.yml` runs the same image with the local realm file
+   (`config/keycloak/hookrelay-realm.local.json`, `verifyEmail` false, `http://localhost:3001`)
+   on `127.0.0.1:8180`, issuer `http://localhost:8180/realms/hookrelay`.
+
+**Evidence.** `KeycloakRealmImportE2ETest` (discovery and S256, no code without a code challenge,
+unregistered redirect refused, import skipped on a second start, `client_secret_basic` + PKCE code
+exchange with `sub`, `aud` `hookrelay-api` and `azp`, `client_secret_post` without PKCE refused,
+only `hookrelay-dashboard-profile` applied); the live smoke of `scripts/verify-compose-prod.py`
+(discovery through Caddy, 404 for the admin console, the master realm and metrics, forwarded-header
+injection without effect, no credential in the access log, no password in a container log with
+`log_statement=all`, the two cross-database `psql` refusals, `configure-realm.sh` twice, the
+machine API with Keycloak stopped); `scripts/check-keycloak-realm.py` and its tests; the restore
+drill with `--keycloak-image`; 1,000 scripted logins (Authorization Code + PKCE + client secret)
+against the local stack under a 1,024 MiB limit: about 480 MiB before and 600 MiB after, no failure.
+
+**Cross-links (step A.9, 2026-12-06).** The tokens of this realm are validated by [ADR-029](#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission); its Admin REST API serves account deletion ([ADR-032](#adr-032-account-deletion-and-organization-deactivation)); authorization stays in HookRelay ([ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model)). Step A.9 proved the realm end to end against the pinned image (Authorization Code with PKCE, `iss` stays the public URL on the backchannel host, refresh-token rotation, RP-initiated logout, brute-force lockout, key rotation, a restart keeping keys and sessions): [verification/phase-a-identity.md](verification/phase-a-identity.md).
+
+## ADR-029: Console API authentication — Spring Security resource server beside default-deny API-key admission
+
+**Status.** Accepted. Written by step A.2 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with
+decision D-A16 (question Q-A14, approved 2026-12-05: `StrictHttpFirewall` stays at its defaults)
+and the beta-only transport decision D-A18. Configuration: [configuration.md](configuration.md#console-api);
+meters: [observability.md](observability.md#console-authentication).
+
+*Context.* ADR-016 chose servlet filters without Spring Security for the machine API and planned Spring Security for dashboard users (decision D-07). The dashboard's BFF calls the backend with Keycloak access tokens (ADR-028). Bearer-token validation (JWKS retrieval and caching, signature algorithms, issuer, audience, time checks) is security-critical code that the Spring Security project maintains and tests.
+
+*Decision.* Add `spring-boot-starter-security-oauth2-resource-server` (Spring Boot 4 name; Spring Security 7.1.2 managed by the Boot 4.1.2 BOM). Two filter chains: `/v1/console/**` requires a JWT that is RS256-signed by the realm's JWKS, has issuer `hookrelay.console.oidc.issuer`, audience `hookrelay-api`, `azp` `hookrelay-dashboard`, `typ` `Bearer`, a non-null `iat`, a valid lifetime within 30 s skew, and a subject; every other path is passed through with Spring Security's headers, sessions and CSRF disabled, and keeps the `X-Api-Key` admission filter of ADR-016, which no longer authenticates console paths and accepts a console path only in canonical form (no `;`, `%` or dot segment in the raw URI). Spring Security's `StrictHttpFirewall` stays at its defaults for every request; a deliberate machine-API contract change follows: a non-canonical path that the admission filters let through (for example `/v1;x/events` with a valid key) is now answered 400 "Request path is not acceptable" with the existing problem body (written by a `RequestRejectedHandler`), where it used to be resolved and served; the project request allowance has already been charged for such a request. CSRF protection is disabled on the console chain because it accepts no cookie. JWKS keys come from a Nimbus `JWKSourceBuilder` source with a 5-minute cache, rate limiting at most two fetches per 30-second interval (Nimbus semantics: one spare fetch for key rotation), refresh-ahead caching disabled (no background executor), and a 1-hour outage tolerance, fetched with the JDK HTTP client (no `RestTemplate`). Console thread-locals (`ConsoleContext`, `TenantContext`, MDC `userId`) are cleared by a servlet filter's `finally` block, because `HandlerInterceptor.afterCompletion` does not run for an interceptor whose `preHandle` threw. Every console bean is conditional on `hookrelay.console.enabled`. Console responses carry exactly `Cache-Control: no-store` (Spring Security's cache-control writer is disabled on the console chain). Users are provisioned monotonically by `iat` on first and subsequent use from the token (subject, email, verification flag, name, `email_claims_iat`) so newer matching tokens still advance `email_claims_iat`, older tokens cannot restore an earlier email or verified flag, and rare same-second `iat` claim conflicts break ties against live Keycloak (failing closed on `email_verified` if unreachable). New console errors use typed problem URIs `urn:hookrelay:problem:<slug>` (decision D-A13); existing responses keep `about:blank`. The console is off unless `hookrelay.console.enabled=true`, and Caddy answers 404 for `/v1/console/*` on the public API host, so only the BFF on the internal network reaches it. Internal console and Keycloak transport follows the beta-only risk decision D-A18.
+
+*Consequences.* Spring Security joins the runtime classpath (admission record in `docs/dependency-review.md`); its default headers apply to console responses only, and its firewall to every request (the `;`-path contract change above, documented in `docs/openapi.yaml`). Console request bodies are buffered up to the 264 KiB cap by `RequestBodySizeLimitFilter` before the token is checked, the reverse of D-07's order for machine routes; this is accepted because only the BFF on the internal network reaches the console. Two credentials coexist without exchange: an API key never opens a console route and a token never opens a machine route (tested). JWKS retrieval is a network call outside any database transaction; an unreachable Keycloak fails console requests closed (401) once a token's key is not cached. A future public user API (for a CLI) would need its own client and audience and a review of the Caddy block.
+
+**Implementation notes (step A.2, verified against the resolved Spring Security 7.1.2, nimbus-jose-jwt 10.9.1 and Caddy 2.11.9 sources or images).**
+
+1. **Chains.** `ConsoleConfiguration` (conditional on `hookrelay.console.enabled`) declares the
+   `@Order(1)` chain for `/v1/console` and `/v1/console/**`: OAuth 2.0 resource server with the
+   console `JwtDecoder` and `ConsolePrincipalConverter`, stateless, CSRF, request cache, anonymous,
+   form login, HTTP Basic and logout off; headers with Spring's cache-control writer and the
+   `X-XSS-Protection: 0` writer off and one `Cache-Control: no-store` static writer, so console
+   answers carry exactly `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
+   `X-Frame-Options: DENY`. The default chain (`SecurityConfiguration`, `@Order(2)`, every request)
+   is a `DefaultSecurityFilterChain` without filters: no header, session, CSRF or exception
+   handling, so machine answers are byte-for-byte as before apart from D-A16. Spring Boot registers
+   the same `springSecurityFilterChain` in the management child context; the management port's
+   readiness, liveness and Prometheus answers are unchanged (`ManagementPortSecurityIntegrationTest`).
+   `UserDetailsServiceAutoConfiguration` backs off (no generated password is logged).
+2. **Filter order.** `RequestIdFilter`, `RequestContextCleanupFilter` (`HIGHEST_PRECEDENCE + 6`),
+   `ApiKeyAuthenticationFilter` (`+ 10`), `RequestBodySizeLimitFilter` (`+ 20`), then
+   `springSecurityFilterChain` (−100, after every `HIGHEST_PRECEDENCE`-relative filter). With the
+   console enabled the admission filter passes a canonical console path on uncounted and rejects a
+   raw console URI containing `;` or `%` (or one that differs from the resolved path) with its 400.
+3. **Failures.** `BearerTokenAuthenticationFilter`'s default failure handler rethrows
+   `AuthenticationServiceException` (a JWKS outage would be a 500); an object post-processor sets
+   `AuthenticationEntryPointFailureHandler.setRethrowAuthenticationServiceException(false)`, so every
+   token failure reaches `ConsoleAuthenticationEntryPoint` (401, `Bearer realm="hookrelay-console"`,
+   with `error="invalid_token"` when a token was presented). The firewall's
+   `RequestRejectedException`, including the lazy header and parameter checks of
+   `StrictFirewalledRequest` inside the console chain, reaches `PathRejectedRequestHandler` (400,
+   problem body, `Cache-Control: no-store`); a lazy header rejection on a machine route surfaces in
+   Spring MVC and is mapped by `ApiExceptionHandler` to 400 "Request header or parameter is not
+   acceptable" without a cache header, as the machine 400 is documented.
+4. **Tokens.** `MappedJwtClaimSetConverter` fills a missing `iat` with `exp` minus one second, so a
+   Nimbus claims-set verifier refuses a token without a raw `iat` before conversion.
+   `JwtTimestampValidator` allows a missing `exp` by default; the console validator sets
+   `setAllowEmptyExpiryClaim(false)`. Claim predicates take raw values, so an unexpected JSON type is
+   a rejection, not a `ClassCastException`.
+5. **Keys.** `JWKSourceBuilder.create(url, retriever).cache(ttl, readTimeout).refreshAheadCache(false)
+   .rateLimited(interval).outageTolerant(tolerance).retrying(false)`; all values in milliseconds;
+   `build()` throws when the TTL is not greater than the interval, which the binding refuses first.
+   The retriever (`DefaultResourceRetriever`: connect and read timeouts, 64 KiB, no proxy, no
+   redirect) also accepts `file:` URLs, so the binding allows only `http` and `https`.
+6. **Caddy.** Caddy 2.11.9 matches `path_regexp` against the unescaped, cleaned path: with the
+   pinned image `/v1;x/console/me`, `/v1/console;x/me`, `/v1/%63onsole/me`, `/v1%3Bx/console/me`,
+   `/v1/./console/me` and doubled slashes all answered 404, so the expression needs no
+   percent-encoded variant.
+7. **Deviations from the plan's text.** The issuer and JWKS URI bind as text and are validated as
+   URIs (Boot leaves an empty `URI` unbound, which `ignoreUnknownFields = false` refuses);
+   `AuthoritativeUserClaimsLookup.lookup` also receives the access token (the userinfo request needs
+   it); the userinfo endpoint is the JWKS URI's `userinfo` sibling (Keycloak's layout); the problem
+   components `ConsoleForbidden` and `EmailNotVerified` enter `docs/openapi.yaml` with the first
+   operation that answers them (A.3), because the contract test requires every component to be
+   used and proven; the A.8 thread-local case is not added as a disabled test (the build fails on
+   skipped tests) and is listed for A.8 instead.
+
+**Amendment (step A.8 of [AUTH_PLAN.md](AUTH_PLAN.md), 2026-12-06).** Step A.8: every console
+operation documents 429 `urn:hookrelay:problem:console-rate-limited`; the console-scheme
+every-operation 429 proof covers it; console requests are never charged by the project request
+allowance. The proof is
+`ConsoleRateLimitHttpIntegrationTest#givenEveryConsoleOperation_whenQuotaExhausted_then429Documented`
+(all 40 console operations, against the `ConsoleRateLimited` component with `Retry-After` and
+`Cache-Control: no-store`), registered only for the `consoleBearer` scheme; the API-key scheme's
+429 proof (`givenExhaustedProjectQuota_whenCallingEveryOperation_then429Documented`) calls only the
+machine operations. The console replay mirror answers the replay quota's 429 (`RateLimited`) as a
+problem alternative of the same status.
+
+**Cross-links (step A.9, 2026-12-06).** Authorization after this authentication: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the identity provider: [ADR-028](#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes). Step A.9 verified the decision's claim checks with real Keycloak tokens (`typ` `Bearer`, `aud` `hookrelay-api`, `azp`, `sub` equal to the Admin REST API user ID), the unknown-`kid` refresh after a realm key rotation, and both live claim lookups (userinfo and the Admin REST API) answering from Keycloak's current state: [verification/phase-a-identity.md](verification/phase-a-identity.md). Alert `HookRelayConsoleJwksFetchFailing` watches the JWKS source.
+
+## ADR-030: Organizations, memberships, roles and the console permission model
+
+**Status.** Accepted. Written by step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
+approved defaults of 2026-12-05 (at most 5 owned organizations and 100 memberships per user).
+Operator procedures: [identity-operations.md](identity-operations.md); configuration:
+[configuration.md](configuration.md#console-api); meters:
+[observability.md](observability.md#console-authentication).
+
+*Context.* Dashboard users need shared access to an organization's projects with different levels of authority. Keycloak authenticates them (ADR-028); authorization data must sit next to the tenant data it protects so every query can join it, and so it is backed up, restored and audited with it.
+
+*Decision.* Four fixed roles per membership (owner, admin, developer, viewer) map to a fixed set of permissions in code (`Role.permissions()`), restated in `docs/AUTH_PLAN.md` Section 6 and in a parameterized test. Membership changes follow a rank rule: owners may change anyone; admins may manage only developers and viewers and grant only those roles. Members may lower their own role and leave; raising one's own role is refused. An organization that has an owner keeps at least one: the service checks it under the organization row lock and a deferred constraint trigger on `organization_memberships` enforces it at commit; the trigger itself first locks the organization row, so two concurrent demotions cannot both pass (no write skew), and the lock is consistent with the lock order below. Every console mutation's first organization lock is the organization row with `deactivated_at IS NULL`, re-checked inside the transaction, so a deactivation between authorization and mutation turns the mutation into a 404. Every console route declares `@ConsolePermission` with an organization or project scope; a route without it stops start-up. The interceptor resolves the path's organization or project ID only through a membership of the token's user (one SQL statement) and binds the IDs it returns; anything else is 404. Project-scoped console requests set the existing `TenantContext`, so existing services run unchanged. Roles are never cached across requests. Lock order: action-limit row (A.8), user row, SHA-256 normalized-email advisory lock during invite creation and verified-account deletion (A.4/A.7), organization rows by ascending ID, membership rows, project rows (and `billing_accounts` in Phase B); `organizations`, `projects` and `users` rows are locked `FOR NO KEY UPDATE`, so foreign-key checks on the ingestion path (`FOR KEY SHARE`) never wait for a console mutation. Invitations (A.4) are email-bound single-use links that grant at most the inviter's manageable roles. An owner move checks both OLD and NEW organization IDs at commit, with the affected organization locks acquired in ascending ID order.
+
+*Consequences.* One extra indexed query per console request. Custom roles, per-project roles and resource-level ACLs are out of scope; adding them means changing the enum, the matrix test and the plan together. Legacy organizations without members are reachable only through API keys until an operator assigns an owner (`docs/identity-operations.md`).
+
+**Implementation notes (step A.3, verified against the resolved Spring Framework 7.0.10 and
+Spring Boot 4.1.2 classes and PostgreSQL 18.7).**
+
+1. **Schema.** `V27__projects_organization_unique.sql` adds `uq_projects_organization_id UNIQUE
+   (organization_id, id)`, the target of ADR-031's composite foreign key.
+   `V28__organizations_memberships_audit.sql` adds the creator and deactivation columns to
+   `organizations`, the table `organization_memberships` (primary key `(organization_id, user_id)`,
+   lower-case role CHECK, indexes `(user_id, organization_id)` and `(organization_id, created_at,
+   user_id)` for the member pages), the last-owner trigger and the audit table of ADR-031. The
+   migration header states the locks taken (ADR-027).
+2. **Last-owner trigger.** `trg_organization_has_owner` is a `DEFERRABLE INITIALLY DEFERRED`
+   constraint trigger `AFTER UPDATE OF role, organization_id OR DELETE`, `FOR EACH ROW WHEN
+   (OLD.role = 'owner')`. Its function locks the OLD and (for an update) NEW organization rows `FOR
+   NO KEY UPDATE` in ascending ID order and then raises `check_violation` (SQLSTATE 23514) with
+   `CONSTRAINT = 'ck_organization_has_owner'` when an affected active organization has no owner; a
+   deactivated organization may lose its owners (A.7). Under READ COMMITTED the second of two
+   concurrent demotions waits for the first one's lock, and its next query takes a new snapshot that
+   sees the first demotion, so it raises. Red-first evidence: with the `PERFORM ... FOR NO KEY
+   UPDATE` line removed, both concurrent demotions committed in the first round; with a check of the
+   role only, moving the sole owner to another organization committed.
+3. **Commit-time failure.** Spring Boot 4.1.2 auto-configures a `JdbcTransactionManager`, which
+   translates an exception thrown by `COMMIT` with the data source's exception translator, so the
+   deferred violation arrives as a `DataIntegrityViolationException` with SQLSTATE 23514
+   (`MembershipRepositoryIntegrationTest`). The PostgreSQL driver is a runtime-only dependency, so
+   the application cannot read the constraint name from the driver's server message without a new
+   compile dependency; the trigger's message therefore names the constraint too, and
+   `ApiExceptionHandler` answers 409 `last-owner` only for SQLSTATE 23514 with that name in the
+   message. Every other integrity violation stays a 500.
+4. **Permission model.** The leaf package `com.hookrelay.console` holds `Permission` (the 19
+   permissions of Section 6.1), `Role` (`rank()`, `permissions()` as a fresh `EnumSet`,
+   `databaseValue()` lower case, `fromDatabase` failing closed without echoing the stored value),
+   `@ConsolePermission` (`value()` defaults to `ORG_READ`, which the `AUTHENTICATED` scope ignores),
+   and the interfaces `ConsoleMutationGuard` and `ConsoleMembershipQuery`, implemented in
+   `organization`, so `auth` (`GET /v1/console/me`) and the feature packages of A.5 and A.6 need no
+   import of `organization`. `ConsoleCaller` carries the authorized organization, project, role and
+   the route's permission.
+5. **Interceptor.** `ConsolePermissionInterceptor` runs after `ConsoleUserInterceptor` on
+   `/v1/console/**`. A selector that is not a canonical UUID is a 400 with the existing
+   type-mismatch detail. The organization statement is `SELECT m.role FROM organization_memberships m
+   JOIN organizations o ON o.id = m.organization_id AND o.deactivated_at IS NULL WHERE
+   m.organization_id = ? AND m.user_id = ?`; the project statement joins `projects` the same way
+   (Section 5.6). No row is a 404 with a fixed detail ("Organization not found", "Project not
+   found"), a role without the permission a 403 `urn:hookrelay:problem:insufficient-role`; both are
+   counted (`forbidden`, `not_found`). `ConsolePermissionCoverageValidator` (a
+   `SmartInitializingSingleton`) inspects every `RequestMappingHandlerMapping` handler with a
+   `/v1/console` pattern: the annotation must be present, every pattern of an `ORGANIZATION` or
+   `PROJECT` route must contain its path variable, an `AUTHENTICATED` route must not contain either,
+   and `@AllowUnverifiedEmail` is allowed only on `GET` and `DELETE /v1/console/me`.
+6. **Mutations.** `OrganizationMutationGuard.lockForCaller` requires an active transaction and the
+   organization the interceptor authorized, runs `SELECT 1 FROM organizations WHERE id = ? AND
+   deactivated_at IS NULL FOR NO KEY UPDATE` (no row: 404), re-reads the caller's membership (none:
+   404) and applies the route's permission again (lacking: 403). Creating an organization first locks
+   the acting user's ACTIVE row `FOR NO KEY UPDATE`, then counts the active organizations the user
+   owns and the user's memberships of active organizations (409
+   `urn:hookrelay:problem:organization-limit-reached` with the details "Organization limit reached"
+   and "Membership limit reached"). Role changes and removals lock the target membership `FOR
+   UPDATE` after the organization, apply `RoleChangePolicy` (another member additionally needs
+   `MEMBER_MANAGE`), check the owner count, write, and record exactly one audit row; the same role
+   again is a 200 without a write. The member routes carry `MEMBER_READ`, so self-leave needs only
+   the membership.
+7. **Build rule.** `verifyImportHygiene` encodes the "must not depend on" column of Section 5.11
+   for production sources: `console` imports only `common` and `console`; `auth` imports neither
+   `organization`, `endpoint` nor `delivery`; `project`, `endpoint`, `delivery` and `event` do not
+   import `organization`. Three deliberate violations were each rejected before they were removed.
+8. **Deviations from the plan's text.** The trigger message names the constraint (note 3).
+   `ConsoleCaller` also carries the route's permission, so the guard can re-apply it under the
+   lock. A `ProjectNotFoundException` (404 "Project not found") exists for the project scope, which
+   no route of this step uses yet. The routes whose 403 is a role refusal document one
+   `ConsoleForbidden` response whose description also covers the unverified-email case (OpenAPI
+   lists one response per status). Membership counts consider active organizations only. The
+   operator lookup of `docs/identity-operations.md` also requires a verified email address. Cleanup
+   in the A.2 console tests uses `TRUNCATE users CASCADE`, because the new foreign keys reference
+   `users`. The retention rule is R8, not R6 (note 4 of ADR-031).
+
+**Evidence.** `RoleTest` (Section 6.2 restated row by row), `RoleChangePolicyTest` (64 changes and
+16 removals derived from the rank rule's text, the 16 self cells restated), the coverage validator
+and interceptor unit tests, `OrganizationMutationGuardTest`, `MembershipServiceTest`,
+`OrganizationServiceTest`, `MembershipRepositoryIntegrationTest` (trigger, owner move, the
+two-transaction race 20 times without an explicit lock, ownership transfer, the translated commit
+failure), the HTTP tests `OrganizationConsoleHttpIntegrationTest`,
+`MemberConsoleHttpIntegrationTest` and `ConsolePermissionMatrixHttpIntegrationTest` (Section 6.3 as
+44 route-and-role cases, and every organization-scoped route with another organization's IDs
+answering 404 with unchanged row counts), and the deactivation race through a spy on
+`ConsoleAccessService`.
+
+**Amendment (step A.4, 2026-12-06).** Invitations (step A.4): single-use, 256-bit tokens stored as
+SHA-256, valid for 7 days (APPROVED 2026-12-05), bound to the invited email and accepted only by a
+user whose Keycloak-verified email is equal; delivered as a URL fragment shown once to the inviter
+(no email in Phase A); every invalid state answers the same 404; creation serializes on a SHA-256
+normalized-address advisory lock and rejects addresses with a verified `DELETION_PENDING` account
+(cleared again once deletion is finalized). Replacing an open invitation of the same address and
+revoking one apply the same rank rule to the existing invitation's current role (an admin may
+neither replace nor revoke an owner or admin invitation, and the old invitation stays unchanged),
+and acceptance re-checks the user's `ACTIVE` status under the user row lock, also for a repeat by
+the user who accepted. The invitation flows are drawn in
+[diagrams 7.7 to 7.10](diagrams/07-identity-and-console.md#77-inviting-a-person).
+
+**Implementation notes (step A.4, PostgreSQL 18.7).**
+
+1. **Schema.** `V29__organization_invitations.sql` creates `organization_invitations` exactly as
+   the plan's E: the token's lower-case hex SHA-256 (`uq_invitation_token`), at most one open
+   (neither accepted nor revoked) invitation per organization and normalized address
+   (`uq_invitation_open_email`), expiry after creation, at most one outcome, and each outcome with
+   its user; `idx_invitations_org_created` serves the list, `idx_invitations_closed` (on
+   `coalesce(accepted_at, revoked_at, expires_at)`) retention rule R9, `idx_invitations_open_address`
+   the address lookup of step A.7. Nothing references its rows, so they are locked `FOR UPDATE`.
+2. **Tokens.** `InvitationTokens.generate` draws 32 bytes from `SecureRandom` and returns `hri_`
+   and their unpadded base64url form (47 characters); only `hash` (hex SHA-256 of the whole token)
+   is stored. The token travels only in the 201 response's `acceptUrl`,
+   `<hookrelay.console.dashboard-base-url>/invitations/accept#token=…`, with `Cache-Control:
+   no-store`; the request, response and service records redact it from `toString()`, and the
+   acceptance looks it up by an equality on the unique hash.
+3. **Creation** (one transaction): `pg_advisory_xact_lock` on the address key
+   (`InvitationAddressLock`: the first eight bytes, big-endian, of SHA-256 over the normalized
+   address's UTF-8 bytes, as a signed 64-bit value), then `OrganizationMutationGuard.lockForCaller`
+   (organization row `FOR NO KEY UPDATE`, role re-read), `RoleChangePolicy.mayChange(actor,
+   VIEWER, role, false)`, a fresh statement for a verified, deletion-confirmed `DELETION_PENDING`
+   user with the address (409 `invitation-address-unavailable`), an `ACTIVE` member with the address
+   (409 `already-member`), the open invitation of the address `FOR UPDATE`
+   (`RoleChangePolicy.mayRemove(actor, its role, false)`, else 403 with it unchanged; otherwise
+   revoked with an `INVITATION_REVOKED` row whose details are its role and the reason `replaced`),
+   the count of open invitations with `expires_at > now()` (409 `about:blank` "Too many pending
+   invitations" at `max-pending-per-organization`, which rolls the revocation back), the insert with
+   `expires_at = now() + ttl` and `INVITATION_CREATED` with the role only. Creation never locks a
+   user row, so it cannot deadlock with step A.7's deletion, which locks the user row before the
+   address.
+4. **Acceptance** (one transaction): the user row `FOR NO KEY UPDATE` (not `ACTIVE`: 401
+   `console-authentication-required` through `ConsoleUserInactiveException`; address not verified
+   under the lock: 403 `email-not-verified`), the token's organization without a lock, the active
+   organization row `FOR NO KEY UPDATE`, the invitation `FOR UPDATE`; the same 200 for the user who
+   accepted it while that user is still a member; one `InvitationInvalidException` (404
+   `invitation-invalid`, fixed detail) for an unknown token, a deactivated organization, someone
+   else's acceptance, a repeat by a user who has left since, a revocation, `expires_at <= now()`
+   and an inviter who, read under the organization lock, is no longer a member or no longer holds
+   a role that may grant the invitation's role (`RoleChangePolicy.mayInvite`); then the address
+   comparison with the locked row (403
+   `invitation-email-mismatch`, the invitation stays open), an existing membership (409
+   `already-member`) and `memberships.max-per-user` (409 `organization-limit-reached`, "Membership
+   limit reached"). The membership's `created_by_user_id` is the inviter;
+   `INVITATION_ACCEPTED` and `MEMBERSHIP_ADDED` name the accepting user and the role.
+5. **Revocation and list.** `DELETE` locks the organization, then the open invitation of the
+   organization `FOR UPDATE` (absent: 404 "Invitation not found"), applies `mayRemove` to its role
+   and updates it with the open-row predicate. `GET` pages the open invitations newest first by
+   `(created_at, id)` with a `KeysetCursor` bound to `("invitations", organizationId)`; the status
+   is `PENDING` or `EXPIRED` by the database clock at the read and is never stored.
+   **The creator's authority** (PR #48 review): an invitation grants its role with its creator's
+   authority. Under the organization lock already held, removing or leaving a membership revokes
+   every open invitation the member created in that organization (`INVITATION_REVOKED`, actor the
+   caller, reason `creator-removed`), lowering a role revokes the ones the new role may not grant
+   (reason `creator-role-lowered`), and account deletion revokes the deleting user's invitations in
+   every organization it leaves (actor SYSTEM, reason `creator-deleted`); acceptance repeats the
+   check (item 4), so an invitation sent before a removal or demotion cannot restore the role.
+6. **Address syntax.** The address is trimmed, 3 to 320 characters of printable ASCII without
+   white space, with exactly one `@` that is neither first nor last, and lower-cased with
+   `Locale.ROOT` (the plan's subset of an RFC 5322 addr-spec). Non-ASCII addresses are refused:
+   Java's and PostgreSQL's lower-casing agree on ASCII only, and the column's CHECK compares with
+   `lower()`.
+7. **Configuration.** `hookrelay.console.invitations.ttl` (7 days, 1 h to 30 d),
+   `.max-pending-per-organization` (50, 1 to 1,000) and `hookrelay.console.dashboard-base-url`
+   (`HOOKRELAY_DASHBOARD_BASE_URL`, local default `http://localhost:3001`; an absolute `http` or
+   `https` URI without user information, query or fragment, stored without a trailing slash).
+   Under `prod`, rule CFG-15 (the plan's CFG-AUTH-DASHBOARD-URL) requires `https://` with a host
+   when the console is enabled; `deploy/compose.prod.yml` sets
+   `https://${HOOKRELAY_DASHBOARD_HOST}`, which `scripts/verify-compose-prod.py` checks.
+8. **Retention.** Rule R9 (`RetentionRule.CLOSED_INVITATIONS`, after R8) deletes, in batches
+   through `idx_invitations_closed`, invitations accepted, revoked or expired more than 30 days ago
+   (`RetentionStore.CLOSED_INVITATION_AGE`, fixed by the plan, not a setting); a pending
+   invitation's expiry lies ahead, so it is never selected.
+9. **Contract.** One status of an operation can carry more than one problem type (for example 409
+   `already-member`, `invitation-address-unavailable` and "Too many pending invitations"): the
+   response references the first component and the operation's `x-problem-alternatives`
+   extension lists the others; `OpenApiContract` checks a body of another type against the listed
+   component with that example's type, and `OpenApiContractTest` requires a proving test per
+   alternative.
+
+**Evidence (step A.4).** `InvitationTokensTest`, `InvitationAddressLockTest`,
+`InvitationServiceTest` (lock order, rank rule on the new and the replaced role, every refusal
+without a write), `InvitationConsoleHttpIntegrationTest` (the plan's J list, including the
+address-lock wait observed in `pg_stat_activity`, the acceptance waiting on the user row while a
+deletion commits, six concurrent acceptances, the identical 404 bodies and the token absent from
+every other response and from the captured log), `ConsolePermissionMatrixHttpIntegrationTest` (the
+four invitation routes as 24 route-and-role cases; cross-tenant 404 with the foreign invitation
+unchanged), `RetentionStoreIntegrationTest` and `RetentionPlanIntegrationTest` (R9),
+`ProductionConfigurationGuardTest` (CFG-15) and the OpenAPI proofs.
+
+**Implementation notes (step A.6, 2026-12-06; no amendment, the decision is unchanged).** The
+console mirrors of the machine project routes apply this ADR's permission model to the existing
+endpoint, subscription, event and delivery operations.
+
+1. **Mirrors.** `ConsoleEndpointController`, `ConsoleEndpointSubscriptionController`,
+   `ConsoleEventController`, `ConsoleDeliveryController` and `ConsoleDeliveryReplayController`
+   (in `endpoint.api`, `event.api` and `delivery.api`, conditional on the console) declare their
+   machine twin's parameters and then run the twin's handler method, so binding, validation,
+   services, SQL, bodies and problems are the twin's and cannot drift. The project is the one
+   `ConsolePermissionInterceptor` set in `TenantContext`; the `projectId` path variable is the
+   interceptor's only. 18 operations: every machine operation except `POST /v1/events`.
+2. **Lock and audit through listeners.** `endpoint.application.EndpointMutationListener` and
+   `delivery.application.DeliveryMutationListener` (the dependency-inversion pattern of ruling
+   X-09) are called by `EndpointService`, `EndpointSubscriptionService` and `DeliveryStore.replay`
+   inside their existing transactions: `before...` as the first statement (an endpoint deletion
+   calls it after its two `SET LOCAL` timeouts, which then bound the organization lock too), `on...`
+   after the row change, only when a row changed. `organization.application.ConsoleAuditMutationListeners`
+   implements both; for a console caller it takes `ConsoleMutationGuard.lockActiveOrganizationOfProject`
+   (the first organization lock, re-checking membership and permission), then the project row
+   `FOR KEY SHARE`, and writes one `organization_audit_events` row; for a machine request it does
+   nothing. The key-share lock is the one the audit row's composite foreign key
+   `fk_org_audit_project` takes at the insert; taken first, it closes a deadlock that a machine
+   `POST /v1/endpoints` (project row `FOR UPDATE`, then waiting for the console change's endpoint
+   row in the active-URL unique index) formed with a console deletion or URL change of the same URL
+   (reproduced: the machine request was the victim, 503). With the console
+   disabled, `config.MutationListenerDefaults` declares no-op listeners instead (keyed on
+   `hookrelay.console.enabled`, not on `@ConditionalOnMissingBean`, whose outcome depends on the
+   processing order of non-auto-configuration classes). `verifyImportHygiene` allows
+   `organization` to import only these two interfaces from `endpoint` and `delivery`.
+3. **Audit details.** `ENDPOINT_*` carry none (a URL can hold secrets); `SUBSCRIPTION_ADDED` and
+   `SUBSCRIPTION_REMOVED` target the endpoint with `{"eventType": ...}` in the form of
+   `common.EventTypes` (up to 128 characters); `DELIVERY_REPLAYED` targets the delivery with
+   `{"cycleNumber": "<n>"}`. Idempotent no-ops (enable an enabled endpoint, disable a disabled
+   one, subscribe an existing subscription, a replay repeat) write none.
+4. **Quotas.** Console requests never pass the API-key filter, so the project request quota
+   (`ProjectRateLimiter`) is not charged; a console replay is charged by the project's replay quota
+   (ADR-020), shared with the machine client. The secret-rotation action quota joins in step A.8,
+   charged in `beforeMutation` before the organization lock.
+5. **Contract.** Each mirror documents the twin's parameters, request body, success schemas and
+   statuses, plus 403 and, where the twin has none, 404 (the project selector), and without the
+   project quota's 429 (the replay mirror keeps its replay-quota 429). Its problems are the console
+   counterparts of the twin's components (`ConsoleBadRequest`, `ConsoleNotFound`, the new
+   `ConsoleConflict` and `ConsoleUnsupportedMediaType`, `ConsoleInternalError`), because every
+   console response carries `Cache-Control: no-store`, which the machine components do not
+   declare. `OpenApiContractTest.givenMirroredOperations_whenComparedWithTwins_thenSameStatusesDocumentedPlus403`
+   enforces it. A path value that needs percent-encoding is refused by step A.2's canonical check
+   with the 400 "Request path is not acceptable" before a mirror runs.
+
+**Amendment (step A.8, 2026-12-06).** Console rate limits (step A.8): every console request is
+charged once to its user's fixed window (`hookrelay.console.rate-limit.requests` per
+`window-seconds`, default 600 per 60 s) after the user is resolved and before the permission check,
+and seven actions have a quota of their own per authenticated subject: `organization-create` (user,
+5 per 24 h), `invitation-create` (organization, 30 per hour), `invitation-accept` (user, 20 per
+hour), `api-key-create` (project, 30 per hour), `endpoint-secret-rotate` (project, 30 console
+rotations per hour; machine rotations are not charged), `account-delete` (user, 3 per 24 h) and
+`organization-deactivate` (organization, 3 per 24 h); `checkout-start` (organization, 10 per hour)
+is defined now for Phase B's checkout creation (`docs/BILLING_PLAN.md` B.5), which charges it, and
+the other billing actions (`spend-cap-change`, `trial-start`, `subscription-cancel`,
+`plan-change`) are added by the billing steps that charge them. All values are APPROVED
+2026-12-05 (question Q-A10) and configuration-only. `invitation-accept`, `account-delete` and
+`checkout-start` are charged on attempt, in their own statement committed before the operation's
+transaction (failed token guesses count, a sole owner's refused deletions count before the
+Keycloak lookup they would repeat, and no request holds two pool connections); every other action is charged as
+the first statement inside the operation's transaction, before the user and organization locks,
+and only counts when the operation commits. A request or action beyond its limit is 429
+`console-rate-limited` with `Retry-After`; a limiter that cannot reach the database is a 503, never
+an admission.
+
+**Implementation notes (step A.8, PostgreSQL 18.7).**
+
+1. **Schema.** `V35__console_rate_limits.sql` creates `console_request_limits` (one row per user,
+   foreign key to `users`) and `console_action_limits` (one row per action and subject, no foreign
+   key because the subject is a user, an organization or a project; the action name is checked
+   against `^[a-z][a-z-]{2,31}$`), exactly as the plan's E. Retention rule R10 deletes rows whose
+   window ended more than one day ago (`RetentionStore.EXPIRED_CONSOLE_LIMIT_AGE`, fixed).
+2. **Statement.** `auth.console.ConsoleRateLimiter` and `ConsoleActionLimiter` run the shape of
+   `ProjectRateLimiter.acquire`: `WITH clock AS MATERIALIZED (SELECT clock_timestamp())` and one
+   `INSERT … ON CONFLICT … DO UPDATE … WHERE window_end <= now OR count < limit RETURNING`; no
+   returned row means refused, and the `Retry-After` is read from the row's `window_end`. Because
+   `ON CONFLICT DO UPDATE` locks the conflicting row also when its `WHERE` is false, concurrent
+   charges of one subject serialize on that row: 32 racing requests against a limit of three admit
+   exactly three. Inside an operation's transaction the row lock is held until it ends, so one
+   subject's limited operations run one at a time; the limiter's row is in its own table and is
+   always the first lock of the operation (Section 5.6, "Combined order").
+3. **Charging rule enforced.** `ConsoleAction` (in the leaf `console` package) records whether an
+   action is charged on attempt; `ConsoleActionLimiter.acquire` throws `IllegalStateException` for a
+   charge-on-attempt action inside a transaction and for a charge-on-success action outside one, so
+   a misplaced charge fails instead of counting wrongly. `InvitationService.accept` charges, then
+   runs the acceptance through a `TransactionTemplate` (sequential, not a nested `REQUIRES_NEW`).
+   The secret-rotation charge runs in `ConsoleAuditMutationListeners.beforeMutation` for
+   `ROTATE_SECRET` and a console caller only, inside `EndpointService`'s transaction before the
+   organization lock.
+4. **Request window.** `ConsoleUserInterceptor` charges after the user is resolved (an inactive
+   user is 401 first) and before the verified-email rule, the permission interceptor and any
+   context, so a 429 leaves nothing on the thread
+   (`ConsoleContextLeakHttpIntegrationTest#givenRateLimitedConsoleRequest_whenNextRequestOnSameThread_thenConsoleContextEmpty`).
+   `hookrelay.console.requests{outcome="rate_limited"}` counts each refusal of the request window
+   (instead of `authenticated`) and of an action quota (after `authenticated`).
+5. **Configuration.** The limits bind as `ConsoleProperties.rateLimit()`
+   (`console.ConsoleRateLimitProperties`, not a separate `@ConfigurationProperties` class in
+   `auth.console` as the plan's D names it: `hookrelay.console` refuses unknown keys, so a second
+   binding of `hookrelay.console.rate-limit` would fail start-up). An unknown action key, a
+   non-positive limit or window, or a value out of range fails start-up naming the property.
+6. **Interplay with the existing limits.** With the defaults, `organization-create` (5 per 24 h)
+   equals the owned-organization limit (5), so a user who owns five organizations created in the
+   last day gets 429 before the 409 `organization-limit-reached`; the 409 still answers once the
+   window ended, or for organizations created over more than a day.
+
+**Cross-links (step A.9, 2026-12-06).** Authentication: [ADR-029](#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission); audit rows of every mutation: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log); offboarding and the last-owner rule at deletion: [ADR-032](#adr-032-account-deletion-and-organization-deactivation). Coverage evidence for the permission matrix (all 40 console operations for all four roles, the running application's console mappings equal to the documented operations) and the cross-tenant tests (every console route): [verification/phase-a-identity.md](verification/phase-a-identity.md).
+
+## ADR-031: Human actors and the organization audit log
+
+**Status.** Accepted. Written by step A.3 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-05), with the
+approved 400-day retention (2026-12-05). Reading the log by SQL:
+[identity-operations.md](identity-operations.md#reading-the-organization-audit-log).
+
+*Context.* Guarantee G17 requires auditable customer-facing mutations. Machine mutations are audited per feature with the acting API key (`endpoint_audit_events`, `delivery_replay_audit_events`, ADR-020). Console mutations have a user as actor, span several features and must be readable by the customer's owners and admins.
+
+*Decision.* One append-only table `organization_audit_events` records every console mutation in the mutation's transaction: organization, optional project, actor type (USER, OPERATOR, SYSTEM) and user, action and target from Java enums, a bounded allowlisted `details` object (≤ 2,048 bytes, never secrets, tokens, raw keys, payloads or free text from requests), request ID and time. A trigger rejects UPDATE and DELETE except inside the retention job's transaction, which sets `hookrelay.audit_purge = 'on'`; rows are kept 400 days (APPROVED 2026-12-05). Existing machine audit tables stay; console actions on shared resources (replay through the console, A.6) record a user actor in those tables too (A.5 makes their actor columns accept a user).
+
+*Consequences.* Audit writes add one insert per console mutation. Users are never hard-deleted while audit rows reference them; deleted users are anonymised (A.7) and appear as "deleted user". The trigger is a guard against application bugs, not against a database superuser.
+
+**Implementation notes (step A.3).**
+
+1. **Table.** `actor_type` USER requires `actor_user_id` and the other types forbid it
+   (`ck_audit_actor`); `action` and `target_type` are upper-case identifiers by CHECK, their values
+   come from `AuditAction` and `AuditTargetType`; `details` must be a JSON object of at most 2,048
+   bytes. `(organization_id, project_id)` references `projects (organization_id, id)`, so a row can
+   name only a project of its own organization (MATCH SIMPLE: no check when `project_id` is NULL).
+   Indexes: `(organization_id, created_at DESC, id DESC)` for the console read and `(created_at)`
+   for the purge.
+2. **Writing.** `OrganizationAuditService.record` refuses to write outside an active transaction,
+   takes the actor from `ConsoleContext` (USER) or an explicit OPERATOR or SYSTEM actor, the request
+   ID from the MDC (dropped when longer than the column), and accepts only the keys of the action's
+   allowlist (`AuditAction.detailKeys()`: `role` and `reason` for `MEMBERSHIP_ADDED`, `from` and
+   `to` for `MEMBERSHIP_ROLE_CHANGED`, `role` for `MEMBERSHIP_REMOVED` and `MEMBERSHIP_LEFT`; no
+   other action of this step has details) with lower-case token values of at most 64 characters, so
+   no name, email address or other free text reaches the log. Keys are written in sorted order.
+   `ORGANIZATION_CREATED` and `ORGANIZATION_RENAMED` store `{}` (names can be personal data).
+3. **Reading.** `GET /v1/console/organizations/{organizationId}/audit-events` (`AUDIT_READ`: owners
+   and admins) pages newest first by `(created_at, id)` with `common.pagination.KeysetCursor`
+   bound to `("audit", organizationId, projectId or empty)`; the statement binds `organization_id`
+   first and joins `users` for the actor's email (null once the user is gone).
+4. **Retention.** Rule R8 of the retention job (R5.2; rules R1 to R7 existed) deletes rows older
+   than `hookrelay.retention.organization-audit-age` (400 days, at least 90) in batches through
+   `idx_org_audit_created`, each batch in its own transaction that first runs `SET LOCAL
+   hookrelay.audit_purge = 'on'`; `hookrelay.retention.deleted{table=organization_audit_events}`
+   counts the rows. The plan's text called the rule R6; R6 was already taken.
+5. **Append-only.** `trg_org_audit_append_only` raises `insufficient_privilege` on every UPDATE and
+   on a DELETE outside the purge setting (tests for both, and for the purge's DELETE).
+
+**Evidence.** `OrganizationAuditServiceTest`, `MembershipRepositoryIntegrationTest` (append-only
+and composite-key tests), `OrganizationAuditConsoleHttpIntegrationTest`, the per-test audit-row
+assertions of the HTTP tests, `RetentionStoreIntegrationTest` (R8 in batches, younger rows kept),
+`RetentionPlanIntegrationTest` (the purge's plan uses the index) and `RetentionJobTest`.
+
+**Amendment (step A.5, 2026-12-06).** Step A.5: `ProjectIdentity` carries an explicit `Actor` (API
+key or user). `delivery_cycles` and `delivery_replay_audit_events` accept exactly one of
+`actor_api_key_id` and `actor_user_id` (CHECK `num_nonnulls(...) = 1`). API keys record the
+creating and revoking user. Members create and rename projects and create, list and revoke project
+API keys through the console; each of these mutations writes one row of this log. A key created
+through the console lives in the same `api_keys` table with the same SHA-256 hash as an
+operator-created one, so the machine API authenticates it unchanged (ADR-011), and its secret is
+shown once, in the creating response only. The flows are drawn in
+[diagrams 7.11 to 7.13](diagrams/07-identity-and-console.md#711-creating-and-renaming-a-project).
+
+**Implementation notes (step A.5, PostgreSQL 18.7).**
+
+1. **Actor.** `auth.Actor` is a sealed interface with the records `ApiKeyActor(apiKeyId)` and
+   `UserActor(userId)`; `ProjectIdentity(organizationId, projectId, actor)` requires all three.
+   `ApiKeyAuthService` builds the `ApiKeyActor`; `ConsolePermissionInterceptor` sets a project
+   route's tenant with the caller's `UserActor`. `DeliveryStore.replay`, which owns the replay
+   transaction, binds exactly one of the two columns in its cycle and audit inserts from an
+   exhaustive `switch`. Replay keys stay scoped to project and delivery (ADR-020): an idempotent
+   repeat returns the original cycle, whose actor is whoever opened it. Console replay itself is
+   step A.6.
+2. **Schema, one existing table per migration (ADR-027 rule 6).** V30 `projects`
+   (`created_by_user_id`, `updated_at`), V31 `api_keys` (`created_by_user_id`,
+   `revoked_by_user_id`, `ck_api_keys_revoker`, `idx_api_keys_project_active`), V32
+   `delivery_cycles` (`actor_user_id`; V9's unnamed replay-fields CHECK, found by its definition
+   with `SELECT ... INTO STRICT` so that zero or two matches stop the migration, becomes the named
+   `ck_cycle_replay_fields`), V33 `delivery_replay_audit_events` (`actor_user_id`,
+   `actor_api_key_id` nullable, `ck_replay_audit_one_actor`), V34 validates the eight NOT VALID
+   constraints under SHARE UPDATE EXCLUSIVE. Measured: an open replay transaction of the previous
+   build (cycle inserted, audit row not yet) makes a deployment from V29 wait in V31 for
+   `api_keys`, on which `fk_cycle_actor`'s key-share check took ROW SHARE (the plan expected the
+   first wait in V32), and a deployment from V31 wait in V32 for `delivery_cycles`; in both cases
+   the waiting migration holds no other application table and both sides commit. Behind an open
+   API-key lookup, V31 gives up after its 5 s `lock_timeout` (55P03) and rolls back completely. The
+   SHARE ROW EXCLUSIVE lock on `users` for the new foreign keys can wait only for the console's
+   single-statement user upsert, which locks no other table.
+3. **Projects.** `ProjectService.create` locks the organization row first
+   (`ConsoleMutationGuard.lockActiveOrganization`, with the caller's `PROJECT_MANAGE` re-read),
+   counts against `hookrelay.console.projects.max-per-organization` (20, 409 "Project limit
+   reached"), inserts `ON CONFLICT (organization_id, name, environment) DO NOTHING` (no row: 409
+   "A project with this name and environment already exists") and records `PROJECT_CREATED`.
+   `rename` locks through `lockActiveOrganizationOfProject` and runs one `UPDATE ... AND name <>
+   ?`, which takes the implicit row `FOR UPDATE` of a uniquely indexed column (Section 5.6 of the
+   plan); the unique index is the arbiter (a `DuplicateKeyException` is the same 409), and the same
+   name again writes and records nothing. The list is ordered by name, environment and ID and
+   bounded by the limit.
+4. **Keys.** `ApiKeyGenerator` (one `new SecureRandom()`, never `getInstanceStrong()`) draws a
+   12-character prefix from `[A-Za-z0-9]` by rejection sampling (bytes 248 to 255 are discarded,
+   so each character has four of the 248 accepted byte values) and 32 random bytes as the unpadded
+   base64url secret, and checks the result against `ApiKeyFormat.KEY_PATTERN`, the pattern
+   `ApiKeyAuthService` and `LocalDevDataInitializer` now share. `ApiKeyManagementService.create`
+   locks the project's organization while active (`lockActiveOrganizationOfProject`, because
+   `ApiKeyAuthService` does not read `organizations`), then the project row `FOR NO KEY UPDATE`,
+   counts active keys against `hookrelay.console.api-keys.max-active-per-project` (20, 409
+   `api-key-limit-reached`), and tries at most three fresh keys with `ON CONFLICT (key_prefix) DO
+   NOTHING` (three misses: `IllegalStateException`, 500). `revoke` sets `revoked_at` and
+   `revoked_by_user_id` on the project's active key; a key of the project that is revoked already
+   answers 204 without a write or an audit row, any other ID 404 "API key not found". The secret
+   travels only in the 201 body (`Cache-Control: no-store`); the service and response records
+   redact it from `toString()`, no read of `auth.apikey` selects `key_hash`, and the list returns
+   metadata with the creating and revoking users.
+5. **Audit.** The leaf interface `console.ConsoleAuditLog`, implemented by
+   `organization.application.ConsoleAuditLogAdapter`, lets `project` and `auth.apikey` write this
+   log without depending on `organization`: `PROJECT_CREATED` and `PROJECT_RENAMED` (details
+   empty), `API_KEY_CREATED` with `{"keyPrefix": "<prefix>"}` and `API_KEY_REVOKED`. The key
+   prefix is the only details value that is not a lower-case token; the audit service accepts it
+   only in the form `ApiKeyFormat.PREFIX`.
+6. **Packages.** `project` and `auth.apikey` depend on `console`, `auth` and `common` only
+   (`verifyImportHygiene`); `ProjectNotFoundException` moved to `project.application`, and the
+   console's `Page` and `PageLimits` to `common.pagination`.
+7. **Local seed.** `LocalDevDataInitializer` still seeds by SQL and re-activates the development
+   key on start; it now also clears `revoked_by_user_id`, which `ck_api_keys_revoker` allows only on
+   a revoked key.
+
+**Evidence (step A.5).** `ActorTest`, `ApiKeyGeneratorTest`, `ApiKeyManagementServiceTest`,
+`ProjectServiceTest`, `ConsoleAuditLogAdapterTest`, `ApiKeyConsoleHttpIntegrationTest` (a console
+key authenticating `POST /v1/events` and refused after its revocation, the secret only in the 201
+response and never in the log, the limit under concurrency, a deactivation between the permission
+check and the creation, another project's key 404 and still active),
+`ProjectConsoleHttpIntegrationTest`, `ConsolePermissionMatrixHttpIntegrationTest` (the seven routes
+as 28 route-and-role cases; every project route with another organization's project and key 404
+with unchanged rows), `DeliveryReplayIntegrationTest` and `DeliveryReplayHttpIntegrationTest` (actor
+columns), `SchemaUpgradeIntegrationTest` (upgrade with live replay rows, the CHECKs, V32's lookup,
+the rule-6 waits, V31's lock timeout) and `LocalDevDataInitializerIntegrationTest`.
+
+**Cross-links (step A.9, 2026-12-06).** The organizations and roles whose changes are audited: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the user actor comes from [ADR-029](#adr-029-console-api-authentication--spring-security-resource-server-beside-default-deny-api-key-admission)'s token subject; deletion anonymises the user but keeps its audit rows ([ADR-032](#adr-032-account-deletion-and-organization-deactivation)). Evidence: [verification/phase-a-identity.md](verification/phase-a-identity.md).
+
+## ADR-032: Account deletion and organization deactivation
+
+**Status.** Accepted. Written by step A.7 of [AUTH_PLAN.md](AUTH_PLAN.md) (2026-12-06). The refusal
+of an ownerless reactivation is the plan's default for question Q-A16, approved by the maintainer
+on 2026-12-05 with every other PROPOSED Phase A default. Operator procedures:
+[identity-operations.md](identity-operations.md#deleting-the-account-of-a-data-subject-who-cannot-sign-in)
+and [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md#stuck-offboarding). Flows:
+[diagrams 7.16 to 7.18](diagrams/07-identity-and-console.md#716-deleting-an-account).
+
+*Context.* Users must be able to leave and delete their account; owners must be able to stop all use of an organization at once. HookRelay must never drop accepted work (G1) and must keep audit history (G17). Account data spans HookRelay and Keycloak, and a network call must not run inside a database transaction.
+
+*Decision.* Account deletion is refused while the user is the only owner of an active organization (409 naming the organizations). Otherwise, after reading live address state from the Keycloak admin API outside any transaction, the user's memberships are removed in one transaction, audit rows are written and the user becomes `DELETION_PENDING` (refused by the console from the next request); the Keycloak user is then deleted through the admin API with a least-privilege service account; a final transaction anonymises the row (`DELETED`, email, claims timestamp, confirmation/conflict flags and name cleared). Keycloak failures are retried by a scheduled job that persists live Keycloak email confirmation and revokes cross-organization invitations in a transaction **before** calling `deleteUser`, so any later `404` retry or crash retains confirmed ownership until finalization completes; a `404` with `deletion_email_confirmed = false` leaves other organizations' invitations untouched. Organization deactivation is owner-only, needs the exact name, and in one transaction marks the organization deactivated, revokes every API key and open invitation of its projects and writes an audit row; deliveries of accepted events continue to their terminal states and data ages out through the retention job. There is no hard deletion and no self-service reactivation in Phase A. While an account confirmed as verified in Keycloak (`deletion_email_confirmed = true`) is in `DELETION_PENDING`, offboarding and invite creation serialize on a SHA-256 normalized-address advisory lock; offboarding revokes open invitations matching the address across organizations **only when live Keycloak state confirms `email_verified` is true** under the user-row lock (unverified or unconfirmed deletion touches only the user's own data, preventing stale tokens from revoking another holder's invitations), hides revoked invitations from all invitation reads, and checks ACTIVE under the user lock at acceptance (accepting as a bounded residual risk the sub-millisecond window between pre-check `getUser` and Phase 1 locking if the user completes a Keycloak email change in that exact interval). Once finalization commits (`DELETED`), new invitations to the address are allowed again (there is no permanent address suppression). Reactivation requires an ACTIVE owner under the organization lock (Q-A16).
+
+*Consequences.* Deleted users remain as anonymous rows so audit references stay valid, with no permanent email suppression blocking future legitimate invitations to an address once deletion completes. A deactivated organization's data stays readable to the operator until retention removes it; data-subject requests for faster erasure are handled by the operator (Q-A08). One more scheduler loop (pool size 6) and its reserved connection.
+
+**Implementation notes (step A.7, PostgreSQL 18.7, Keycloak Admin REST API).**
+
+1. **Keycloak admin client.** `auth.keycloak.KeycloakAdminClient` is the backend's first
+   `RestClient`, over Apache HttpClient 5 (`HttpComponentsClientHttpRequestFactory`; Spring
+   Framework 7's factory has no connect-timeout setter, so the pooling connection manager's
+   `ConnectionConfig` sets the 2 s connect and 5 s socket timeouts and the request config the 5 s
+   response timeout). No redirect, no automatic retry, no cookies, at most four connections, bodies
+   of at most 64 KiB. The client-credentials token (HTTP Basic, RFC 6749 section 2.3.1) is kept
+   until 30 s before `expires_in`; a `401` drops it and repeats the request once. A `200` user
+   document must carry the requested ID. Every call refuses to run while the thread has an active
+   transaction (`IllegalStateException`), so AGENTS.md rule 9 is enforced, not only followed. Logs
+   carry status codes and exception class names; the secret and tokens are never logged.
+2. **Configuration.** The keys are the nested record `ConsoleProperties.KeycloakAdmin`
+   (`hookrelay.console.keycloak-admin.base-url`, `realm` default `hookrelay`, `client-id` default
+   `hookrelay-backend-admin`, `client-secret`) and `ConsoleProperties.Offboarding`
+   (`hookrelay.console.offboarding.retry-interval`, 5 minutes, 1 minute to 1 hour), not a separate
+   `KeycloakAdminProperties` class: `hookrelay.console` binds with unknown keys refused, and the
+   leaf package `console` keeps `auth` free of a configuration dependency. The secret is a file
+   secret only (`/run/secrets`); `toString()` redacts it. Production start-up requires the secret
+   and an `http(s)` base URL when the console is enabled (CFG-16). Without them (a local or test
+   instance), the client logs one WARN at start-up and every call fails closed: deletions stay
+   `DELETION_PENDING`, and the live claim lookup of provisioning's equal-`iat` conflicts stays the
+   OIDC `userinfo` endpoint. With them, `KeycloakAdminClaimsLookup` (the admin API's `getUser`)
+   replaces `userinfo` as that lookup.
+3. **Deletion phases.** `auth.user.UserOffboardingService` runs H.1 with a `TransactionTemplate`:
+   the live `getUser` (`200`, `404` or unreachable), transaction 1, the Keycloak deletion, and
+   transaction 2. The organizations' half is the port `auth.user.OrganizationOffboardingPort`,
+   implemented by `organization.application.OrganizationOffboardingAdapter` (`auth` does not
+   depend on `organization`); it takes the confirmed address explicitly
+   (`lockAndRemoveMemberships(userId, confirmedAddress)`, null when unconfirmed or unverified) and
+   has a second method, `revokeOpenInvitations`, for the job's pre-delete confirmation and
+   transaction 2's sweep. Lock order: the user row (`UserOffboardingRepository.lock`), the address
+   advisory lock (`InvitationAddressLock`, as invitation creation), the organizations
+   `WHERE id = ANY(?) ORDER BY id FOR NO KEY UPDATE`, then the membership and invitation rows; a
+   membership outside the locked set (SQL outside the locked paths) rolls the transaction back
+   rather than locking out of order. Audit rows: `USER_DELETED` per organization left (actor and
+   target the user, details its role) and `INVITATION_REVOKED` per revoked invitation (actor
+   SYSTEM, details the role and the reason `account-deleted`, or `creator-deleted` for an
+   invitation the deleting user created in an organization it leaves). The sole-owner check excludes
+   deactivated organizations; the deferred last-owner trigger (V28) already allowed them to lose
+   their last owner.
+4. **Retry job.** `UserOffboardingJob` reads at most 50 pending deletions per run with one
+   unlocked keyset statement over `(deletion_requested_at, id)`, continuing after the previous
+   run's last row and starting from the oldest again at the end, so a deletion that keeps failing
+   never starves the others. The first Keycloak outage ends the run (the next run continues after
+   that user); any other failure is logged by class and the run goes on. A deletion pending seven
+   days or more (database clock) whose retry fails again is logged at ERROR and counted in
+   `hookrelay.console.offboarding_stuck`, at most once per day per user. Its first run is one
+   interval after start-up. `users` has no index for the job's statement or for invitation
+   creation's `DELETION_PENDING` address check (A.4): the table holds one row per dashboard user,
+   and no plan measured at the expected size shows the need yet; a partial index on
+   `(deletion_requested_at, id) WHERE status = 'DELETION_PENDING'` is the follow-up when it does.
+5. **Masking.** Once a user is no longer `ACTIVE`, its email is masked in every console response
+   that names it (member lists, invitation creators, audit actors, API-key creators and revokers),
+   not only after anonymisation: a `DELETION_PENDING` row still holds the address until
+   transaction 2.
+6. **Deactivation.** `OrganizationDeactivationService` locks the organization with the caller's
+   role re-read (`OrganizationMutationGuard`, `ORG_DEACTIVATE`: owners), compares the trimmed
+   `confirmName` exactly (400 `about:blank` "The confirmation does not match the organization
+   name"), sets `deactivated_at` and `deactivated_by_user_id`, revokes every active key of the
+   organization's projects (H.3's `UPDATE api_keys ... FROM projects`) and every open invitation,
+   and writes `ORGANIZATION_DEACTIVATED` with `revokedApiKeys` and `revokedInvitations` (decimal
+   counts, the only numeric details values). Endpoints, subscriptions, events and deliveries are
+   untouched. The route documents `415` like the other console bodies' routes.
+7. **API.** `DELETE /v1/console/me` (AUTHENTICATED, also for an unverified email) requires the
+   header `X-Confirm-Delete: delete-my-account` exactly (otherwise 400) and answers 204, 202
+   `{"status": "DELETION_PENDING"}`, or 409 `last-owner` with the extension `organizationIds`.
+   `POST /v1/console/organizations/{organizationId}/deactivate` answers 200
+   `{deactivatedAt, revokedApiKeys, revokedInvitations}`.
+8. **Deployment.** `deploy/compose.prod.yml` gives the backend `HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL:
+   http://keycloak-edge:8080` (the edge-only alias, ADR-028 item 5) and mounts `hookrelay.console.keycloak-admin.client-secret` (which A.1
+   already rendered for `configure-realm.sh`); `scripts/verify-compose-prod.py` requires both. The
+   local Compose file leaves the admin client unconfigured (no secret is committed).
+
+**Evidence.** `KeycloakAdminClientTest` (a `com.sun.net.httpserver` stub of the token endpoint and
+the Admin REST API), `UserOffboardingServiceTest`, `UserOffboardingJobTest`,
+`OrganizationOffboardingAdapterTest`, `OrganizationDeactivationServiceTest`,
+`AccountDeletionHttpIntegrationTest` (every phase over real HTTP with a Mockito spy proving that no
+Keycloak call runs inside a transaction, the races on the address lock and on acceptance, the
+crash between the Keycloak deletion and transaction 2, and the operator procedure as documented),
+`OrganizationDeactivationHttpIntegrationTest` (keys 401 on the next request, a queued delivery
+delivered after the deactivation, every organization and project route 404, the documented
+reactivation refused until an ACTIVE owner is assigned), `ConsolePermissionMatrixHttpIntegrationTest`
+(the two routes for every role), `ProductionConfigurationGuardTest` (CFG-16) and the ADR-017
+amendment's tests.
+
+**Cross-links (step A.9, 2026-12-06).** The Keycloak side: [ADR-028](#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes) (service account `hookrelay-backend-admin`); the last-owner invariant that refuses a sole owner's deletion: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the audit rows deletion and deactivation write: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log). Step A.9 ran the deletion against a real Keycloak (204, the old token 401, the next sign-in refused, no token or secret in the log) and added the alert `HookRelayConsoleOffboardingStuck`: [verification/phase-a-identity.md](verification/phase-a-identity.md).

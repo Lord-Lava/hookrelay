@@ -24,6 +24,13 @@ public final class LogContext implements AutoCloseable {
   /** The authenticated project, on request threads, and the project of a delivery or message. */
   public static final String PROJECT_ID = "projectId";
 
+  /**
+   * The HookRelay user ({@code users.id}, never the Keycloak subject or an email) of a console
+   * request, set after every console check passed and removed by {@code
+   * RequestContextCleanupFilter} when the request ends (step A.2 of {@code docs/AUTH_PLAN.md}).
+   */
+  public static final String USER_ID = "userId";
+
   /** The event a log line concerns. */
   public static final String EVENT_ID = "eventId";
 

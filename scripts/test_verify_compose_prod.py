@@ -7,6 +7,7 @@ exercised against real containers by `verify-compose-prod.py --live` in CI.
 import ast
 import copy
 import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,7 +36,12 @@ COMPLIANT_CONFIG = {
             'user': '10002:10002',
             'sysctls': {'net.ipv4.ip_unprivileged_port_start': '80'},
             'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=16m'],
-            'environment': {'HOOKRELAY_PUBLIC_HOST': 'api.example.com', 'ACME_EMAIL': 'ops@example.com'},
+            'environment': {'HOOKRELAY_PUBLIC_HOST': 'api.example.com', 'HOOKRELAY_AUTH_HOST': 'auth.example.com',
+                            'ACME_EMAIL': 'ops@example.com'},
+            'volumes': [{'type': 'bind', 'source': f'/srv/hookrelay/deploy/caddy/{name}', 'target': f'/etc/caddy/{name}',
+                         'read_only': True}
+                        for name in ('Caddyfile', 'hookrelay-site.caddy', 'keycloak-site.caddy',
+                                     'snippets/edge-hardening.caddy')],
             'ports': [{'mode': 'ingress', 'host_ip': '0.0.0.0', 'target': target, 'published': str(target),
                        'protocol': protocol}
                       for target, protocol in ((80, 'tcp'), (443, 'tcp'), (443, 'udp'))],
@@ -60,11 +66,17 @@ COMPLIANT_CONFIG = {
                 'FANOUT_ENABLED': 'false',
                 'DELIVERY_DISPATCHER_ENABLED': 'false',
                 'RETENTION_ENABLED': 'false',
+                'HOOKRELAY_CONSOLE_ENABLED': 'false',
+                'HOOKRELAY_OIDC_ISSUER': 'https://auth.example.com/realms/hookrelay',
+                'HOOKRELAY_OIDC_JWKS_URI': 'http://keycloak-edge:8080/realms/hookrelay/protocol/openid-connect/certs',
+                'HOOKRELAY_DASHBOARD_BASE_URL': 'https://app.example.com',
+                'HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL': 'http://keycloak-edge:8080',
                 'DB_POOL_MAX_SIZE': '24',
             },
             'secrets': [{'source': name, 'target': f'/run/secrets/{name}'}
                         for name in ('hookrelay.signing.encryption-key', 'hookrelay.signing.decryption-keys',
-                                     'spring.datasource.password', 'spring.rabbitmq.password')],
+                                     'spring.datasource.password', 'spring.rabbitmq.password',
+                                     'hookrelay.console.keycloak-admin.client-secret')],
             'deploy': {'resources': {'limits': {'memory': '1610612736', 'pids': 512}}},
             'stop_grace_period': '30s',
             'depends_on': {'postgres': {'condition': 'service_healthy', 'required': True, 'restart': False},
@@ -80,18 +92,20 @@ COMPLIANT_CONFIG = {
             'environment': {'POSTGRES_DB': 'hookrelay', 'POSTGRES_USER': 'postgres',
                             'POSTGRES_PASSWORD_FILE': '/run/secrets/postgres-superuser-password',
                             'HOOKRELAY_DB_APP_ROLE': 'hookrelay',
-                            'HOOKRELAY_DB_APP_PASSWORD_FILE': '/run/secrets/spring.datasource.password'},
+                            'HOOKRELAY_DB_APP_PASSWORD_FILE': '/run/secrets/spring.datasource.password',
+                            'HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE': '/run/secrets/keycloak-db-password'},
             'command': ['postgres', '-c', 'log_parameter_max_length=0', '-c',
                         'log_parameter_max_length_on_error=0', '-c', 'log_lock_waits=on'],
             'secrets': [{'source': 'postgres-superuser-password',
                          'target': '/run/secrets/postgres-superuser-password'},
                         {'source': 'spring.datasource.password',
-                         'target': '/run/secrets/spring.datasource.password'}],
+                         'target': '/run/secrets/spring.datasource.password'},
+                        {'source': 'keycloak-db-password', 'target': '/run/secrets/keycloak-db-password'}],
             'healthcheck': {'test': ['CMD', 'psql', '--no-psqlrc', '--no-password', '--quiet', '--host=127.0.0.1',
                                      '--port=5432', '--username=postgres', '--dbname=hookrelay',
                                      '--tuples-only', '--command=SELECT 1'],
                             'interval': '5s', 'timeout': '3s', 'retries': 30},
-            'deploy': {'resources': {'limits': {'memory': '1073741824'}}},
+            'deploy': {'resources': {'limits': {'memory': '1342177280'}}},
             'stop_grace_period': '1m0s',
             'networks': {'data': {'ipv4_address': '172.29.0.10'},
                          'backup': {'ipv4_address': '172.31.0.10', 'gw_priority': 1}},
@@ -106,6 +120,31 @@ COMPLIANT_CONFIG = {
             'deploy': {'resources': {'limits': {'memory': '1073741824'}}},
             'stop_grace_period': '1m0s',
             'networks': {'data': {'ipv4_address': '172.29.0.11'}},
+        },
+        'keycloak': {
+            **HARDENED,
+            'image': f'ghcr.io/lord-lava/hookrelay-keycloak@{DIGEST}',
+            'user': '1000:0',
+            'command': ['--config-file=/run/secrets/keycloak.conf', 'start', '--optimized', '--import-realm'],
+            'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=64m', '/opt/keycloak/data/tmp:rw,nosuid,nodev,noexec,size=64m',
+                      '/opt/keycloak/data/transaction-logs:rw,nosuid,nodev,noexec,size=16m'],
+            'environment': {
+                'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak', 'KC_DB_USERNAME': 'keycloak',
+                'KC_DB_POOL_INITIAL_SIZE': '2', 'KC_DB_POOL_MIN_SIZE': '2', 'KC_DB_POOL_MAX_SIZE': '10',
+                'KC_HOSTNAME': 'https://auth.example.com', 'KC_HOSTNAME_ADMIN': 'http://localhost:8081',
+                'KC_HOSTNAME_STRICT': 'true', 'KC_HOSTNAME_BACKCHANNEL_DYNAMIC': 'true', 'KC_HTTP_ENABLED': 'true',
+                'KC_HTTP_PORT': '8080', 'KC_PROXY_HEADERS': 'xforwarded', 'KC_PROXY_TRUSTED_ADDRESSES': '172.30.0.10/32',
+                'KC_LOG_CONSOLE_OUTPUT': 'json'},
+            'secrets': [{'source': 'keycloak.conf', 'target': '/run/secrets/keycloak.conf'}],
+            'volumes': [{'type': 'bind', 'source': '/etc/hookrelay/runtime/keycloak-import',
+                         'target': '/opt/keycloak/data/import', 'read_only': True}],
+            'healthcheck': {'test': ['CMD-SHELL', "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready "
+                                                  "HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]},
+            'deploy': {'resources': {'limits': {'memory': '1073741824', 'pids': 512}}},
+            'stop_grace_period': '30s',
+            'depends_on': {'postgres': {'condition': 'service_healthy', 'required': True}},
+            'networks': {'edge': {'ipv4_address': '172.30.0.30', 'aliases': ['keycloak-edge']},
+                         'data': {'ipv4_address': '172.29.0.12'}},
         },
     },
     'networks': {
@@ -128,8 +167,12 @@ COMPLIANT_CONFIG = {
     'secrets': {name: {'file': f'/etc/hookrelay/secrets/{name}'} for name in (
         'hookrelay.signing.encryption-key', 'hookrelay.signing.decryption-keys',
         'spring.datasource.password', 'spring.rabbitmq.password', 'postgres-superuser-password',
-        'rabbitmq-application-password.conf')},
+        'rabbitmq-application-password.conf', 'keycloak.conf', 'keycloak-db-password',
+        'keycloak-dashboard-client-secret', 'hookrelay.console.keycloak-admin.client-secret')},
 }
+
+# The console block of the API site (step A.2 of docs/AUTH_PLAN.md, D).
+CONSOLE_BLOCK = '\t@console path_regexp console ^/v1(;[^/]*)?/console(;[^/]*)?(/|$)\n\trespond @console 404\n'
 
 COMPLIANT_CADDYFILE = '''{
 \temail {$ACME_EMAIL}
@@ -168,6 +211,8 @@ COMPLIANT_CADDYFILE = '''{
 \t# The public listener exposes no management surface.
 \t@actuator path /actuator /actuator/*
 \trespond @actuator 404
+\t@console path_regexp console ^/v1(;[^/]*)?/console(;[^/]*)?(/|$)
+\trespond @console 404
 \treverse_proxy backend:8080 {
 \t\theader_up -X-Forwarded-Prefix
 \t\theader_up -X-Forwarded-Port
@@ -188,12 +233,63 @@ COMPLIANT_CADDYFILE = '''{
 \t\t}
 \t}
 }
+
+{$HOOKRELAY_AUTH_HOST} {
+\theader {
+\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"
+\t\tX-Content-Type-Options "nosniff"
+\t\t-Server
+\t\t-Via
+\t}
+\tlog {
+\t\toutput stdout
+\t\tformat filter {
+\t\t\trequest>headers>X-Api-Key delete
+\t\t\trequest>headers>Authorization delete
+\t\t\trequest>headers>Proxy-Authorization delete
+\t\t\trequest>headers>Cookie delete
+\t\t\tresp_headers>Set-Cookie delete
+\t\t\trequest>uri query {
+\t\t\t\treplace key REDACTED
+\t\t\t\treplace session_code REDACTED
+\t\t\t\treplace id_token_hint REDACTED
+\t\t\t\treplace login_hint REDACTED
+\t\t\t\treplace code REDACTED
+\t\t\t}
+\t\t\twrap json
+\t\t}
+\t}
+\tencode zstd gzip
+\trequest_body {
+\t\tmax_size 64KB
+\t}
+\theader {
+\t\tReferrer-Policy "no-referrer"
+\t\tdefer
+\t}
+\t@keycloak_public path /realms/hookrelay/* /resources/*
+\thandle @keycloak_public {
+\t\t@client_registration path_regexp client_registration (?i)^/realms/hookrelay/clients-registrations(;[^/]*)?(/|$)
+\t\trespond @client_registration 404
+\t\treverse_proxy 172.30.0.30:8080 {
+\t\t\theader_up -X-Forwarded-Prefix
+\t\t\theader_up -X-Forwarded-Port
+\t\t\theader_up -X-Forwarded-Ssl
+\t\t\theader_up -X-Real-IP
+\t\t\theader_up -Forwarded
+\t\t}
+\t}
+\thandle {
+\t\trespond 404
+\t}
+}
 '''
 
 BOGONS = ('0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, '
           '192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, '
           '198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4')
 COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
+\tcomment "hookrelay-egress-policy sha256:@POLICY_SHA256@"
 \tset bogons_v4 {{
 \t\ttype ipv4_addr
 \t\tflags interval
@@ -214,7 +310,28 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tiifname "hr-data" jump from_data
 \t\tiifname "hr-backup" jump from_backup
 \t\toifname "hr-backup" ct state new counter name "backup_denied" drop
+\t\tiifname "hr-kc-egress" jump from_kc_egress
+\t\toifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop
+\t\tiifname "hr-edge" jump from_edge
 \t\toifname "hr-ingress" ct state new jump edge_admission
+\t\tiifname "hr-*" counter name "unknown_bridge_denied" drop
+\t}}
+\tchain from_edge {{
+\t\tmeta nfproto ipv6 counter name "edge_denied" drop
+\t\tct state established,related accept
+\t\tct state invalid drop
+\t\tip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport {{ 8080, 9090 }} accept
+\t\tip saddr {{ 172.30.0.10, 172.30.0.20, 172.30.0.40 }} ip daddr 172.30.0.30 tcp dport 8080 accept
+\t\tcounter name "edge_denied" drop
+\t}}
+\tchain from_kc_egress {{
+\t\tmeta nfproto ipv6 counter name "kc_egress_denied" drop
+\t\tip saddr != 172.32.0.30 counter name "kc_egress_denied" drop
+\t\tct state established,related accept
+\t\tip daddr @bogons_v4 counter name "kc_egress_denied" drop
+\t\tip daddr @platform_v4 counter name "kc_egress_denied" drop
+\t\ttcp dport {{ 465, 587 }} accept
+\t\tcounter name "kc_egress_denied" drop
 \t}}
 \tchain edge_admission {{
 \t}}
@@ -234,6 +351,7 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tct state established,related accept
 \t\tip saddr 172.29.0.20 ip daddr 172.29.0.10 tcp dport 5432 accept
 \t\tip saddr 172.29.0.20 ip daddr 172.29.0.11 tcp dport 5672 accept
+\t\tip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept
 \t\tcounter drop
 \t}}
 \tchain backup_targets {{
@@ -526,8 +644,8 @@ class ComposePolicyTest(unittest.TestCase):
                 self.assertIn('backend-hardening', rules(violations))
 
     def test_givenOperatorSwitchMissing_whenChecked_thenViolation(self):
-        for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'SIGNING_REENCRYPT_ON_STARTUP',
-                     'SIGNING_VERIFY_ON_STARTUP'):
+        for name in ('FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED', 'HOOKRELAY_CONSOLE_ENABLED',
+                     'SIGNING_REENCRYPT_ON_STARTUP', 'SIGNING_VERIFY_ON_STARTUP'):
             with self.subTest(name=name):
                 # Given
                 config = compliant()
@@ -766,6 +884,77 @@ class ComposePolicyTest(unittest.TestCase):
                 # Then
                 self.assertIn('caddy-edge', rules(violations))
 
+    def test_givenApiSiteWithoutConsoleBlock_whenChecked_thenViolation(self):
+        # Given: the console block of step A.2 removed
+        self.assertIn(CONSOLE_BLOCK, COMPLIANT_CADDYFILE)
+        caddyfile = COMPLIANT_CADDYFILE.replace(CONSOLE_BLOCK, '')
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertIn('caddy-edge', rules(violations))
+        self.assertTrue(any('path_regexp' in violation.detail for violation in violations))
+
+    def test_givenApiSiteConsoleBlockWithPlainPathMatcher_whenChecked_thenViolation(self):
+        variants = {
+            'plain path': '\t@console path /v1/console /v1/console/*\n\trespond @console 404\n',
+            'plain path beside the regexp': CONSOLE_BLOCK + '\t@legacy path /v1/console/*\n\trespond @legacy 404\n',
+            'other expression': '\t@console path_regexp console ^/v1/console(/|$)\n\trespond @console 404\n',
+            'not answered 404': CONSOLE_BLOCK.replace('respond @console 404', 'respond @console 403'),
+        }
+        for label, block in variants.items():
+            with self.subTest(variant=label):
+                # Given
+                caddyfile = COMPLIANT_CADDYFILE.replace(CONSOLE_BLOCK, block)
+
+                # When
+                violations = verify.check_caddyfile(caddyfile)
+
+                # Then
+                self.assertIn('caddy-edge', rules(violations))
+
+    def test_givenRepositoryApiSite_whenChecked_thenConsoleBlockAccepted(self):
+        # Given
+        site = (verify.DEPLOY / 'caddy' / 'hookrelay-site.caddy').read_text(encoding='utf-8')
+
+        # When
+        violations = [violation for violation in verify.check_api_site(verify.strip_comments(site))
+                      if 'console' in violation.detail]
+
+        # Then
+        self.assertEqual([], violations)
+
+    def test_givenConsoleIssuerOrJwksUriWrong_whenChecked_thenViolation(self):
+        mutations = {
+            'http issuer': ('HOOKRELAY_OIDC_ISSUER', 'http://auth.example.com/realms/hookrelay'),
+            'other realm': ('HOOKRELAY_OIDC_ISSUER', 'https://auth.example.com/realms/master'),
+            'issuer missing': ('HOOKRELAY_OIDC_ISSUER', None),
+            'public jwks': ('HOOKRELAY_OIDC_JWKS_URI',
+                            'https://auth.example.com/realms/hookrelay/protocol/openid-connect/certs'),
+            'jwks missing': ('HOOKRELAY_OIDC_JWKS_URI', None),
+            'http dashboard': ('HOOKRELAY_DASHBOARD_BASE_URL', 'http://app.example.com'),
+            'dashboard with path': ('HOOKRELAY_DASHBOARD_BASE_URL', 'https://app.example.com/x'),
+            'dashboard missing': ('HOOKRELAY_DASHBOARD_BASE_URL', None),
+            'public keycloak admin': ('HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL', 'https://auth.example.com'),
+            'keycloak admin missing': ('HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL', None),
+        }
+        for label, (name, value) in mutations.items():
+            with self.subTest(mutation=label):
+                # Given
+                config = compliant()
+                environment = config['services']['backend']['environment']
+                if value is None:
+                    environment.pop(name)
+                else:
+                    environment[name] = value
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('backend-hardening', rules(violations))
+
     def test_givenActuatorMatcherWithoutWildcard_whenChecked_thenViolation(self):
         # Given
         caddyfile = COMPLIANT_CADDYFILE.replace('@actuator path /actuator /actuator/*',
@@ -883,6 +1072,46 @@ class ComposePolicyTest(unittest.TestCase):
 
     # ==================== EDGE ADMISSION (decision D-07) ====================
 
+    def test_givenPolicyWithoutVersionMarkerOrBridgeCatchAll_whenChecked_thenViolation(self):
+        # PR #48 review, comment 4: deploy.sh compares the loaded table's marker with the checkout's
+        # file, and a bridge without a chain of its own must not leave the host unfiltered.
+        catch_all = '\t\tiifname "hr-*" counter name "unknown_bridge_denied" drop\n'
+        marker = '\tcomment "hookrelay-egress-policy sha256:@POLICY_SHA256@"\n'
+        mutations = {
+            'no catch-all': lambda policy: policy.replace(catch_all, ''),
+            'catch-all before a bridge chain': lambda policy: policy.replace(catch_all, '').replace(
+                '\t\tiifname "hr-egress" jump from_egress\n', catch_all + '\t\tiifname "hr-egress" jump from_egress\n'),
+            'catch-all accepts': lambda policy: policy.replace(catch_all, catch_all.replace(' drop\n', ' accept\n')),
+            'no version marker': lambda policy: policy.replace(marker, ''),
+            'marker without the placeholder': lambda policy: policy.replace('@POLICY_SHA256@', 'v1'),
+            'second marker': lambda policy: policy.replace(marker, marker + '\t# hookrelay-egress-policy sha256:@POLICY_SHA256@\n'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                policy = mutate(COMPLIANT_POLICY)
+                self.assertNotEqual(COMPLIANT_POLICY, policy, label)
+
+                # When
+                violations = verify.check_egress_policy(policy)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations))
+
+    def test_givenRepositoryPolicy_whenChecked_thenEveryComposeBridgeHasAChainBeforeTheCatchAll(self):
+        # Given
+        policy = (verify.DEPLOY / 'egress' / 'hookrelay-egress.nft').read_text(encoding='utf-8')
+        bridges = sorted(network['bridge'] for network in verify.SMTP_NETWORKS.values())
+
+        # When
+        forward = verify.chain_rules(policy, 'forward')
+
+        # Then
+        self.assertEqual('iifname "hr-*" counter name "unknown_bridge_denied" drop', forward[-1])
+        for bridge in bridges:
+            self.assertTrue(any(rule.startswith(f'iifname "{bridge}" jump ') for rule in forward[:-1]), bridge)
+        self.assertEqual([], verify.check_egress_policy(policy))
+
     def test_givenEdgeAdmissionBypassable_whenChecked_thenViolation(self):
         # Given: every path into Caddy must pass the admission chain before it is accepted
         mutations = {
@@ -918,6 +1147,556 @@ class ComposePolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertIn('egress-policy', rules(violations))
+
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+CADDY_DIR = REPOSITORY / 'deploy' / 'caddy'
+
+
+def caddy_files():
+    """The committed Caddyfiles and their imported files, as caddy_reader would read them."""
+    caddyfiles = {name: (CADDY_DIR / name).read_text(encoding='utf-8') for name in ('Caddyfile', 'Caddyfile.smoke')}
+    files = {name: (CADDY_DIR / name).read_text(encoding='utf-8')
+             for name in ('hookrelay-site.caddy', 'keycloak-site.caddy', 'snippets/edge-hardening.caddy')}
+    return caddyfiles, files
+
+
+def reader(files):
+    return lambda path: files[path[len('/etc/caddy/'):]]
+
+
+def keycloak_scripts():
+    return {path.name: path.read_text(encoding='utf-8') for path in verify.KEYCLOAK_DB_SCRIPTS}
+
+
+def compliant_smtp():
+    config = compliant()
+    config['networks']['kc-egress'] = {'driver': 'bridge', 'enable_ipv6': False,
+                                       'driver_opts': {'com.docker.network.bridge.name': 'hr-kc-egress'},
+                                       'ipam': {'config': [{'subnet': '172.32.0.0/24'}]}}
+    config['services']['keycloak']['networks']['kc-egress'] = {'ipv4_address': '172.32.0.30', 'gw_priority': 1}
+    return config
+
+
+class KeycloakPolicyTest(unittest.TestCase):
+    """Step A.1 (docs/AUTH_PLAN.md, J): the keycloak service, the sign-in site, the snippet structure,
+    the host policy, the database scripts and the Keycloak database password alphabet."""
+
+    # ==================== COMPLIANT KEYCLOAK SERVICE ====================
+
+    def test_givenCompliantKeycloakService_whenChecked_thenNoViolation(self):
+        # Given
+        caddyfiles, files = caddy_files()
+
+        # When
+        violations = (verify.check_config(compliant()) + verify.check_smtp_overlay(compliant_smtp())
+                      + verify.check_caddyfile(caddyfiles['Caddyfile'], reader(files))
+                      + verify.check_caddyfile(caddyfiles['Caddyfile.smoke'], reader(files))
+                      + verify.check_caddy_structure(caddyfiles, files)
+                      + verify.check_keycloak_sql(keycloak_scripts())
+                      + verify.check_render_secrets(verify.RENDER_SECRETS.read_text(encoding='utf-8')))
+
+        # Then
+        self.assertEqual([], violations)
+
+    # ==================== KEYCLOAK SERVICE ====================
+
+    def test_givenKeycloakPublishesPort_whenChecked_thenViolation(self):
+        for target in (8080, 9000):
+            with self.subTest(port=target):
+                # Given
+                config = compliant()
+                config['services']['keycloak']['ports'] = [
+                    {'mode': 'ingress', 'host_ip': '127.0.0.1', 'target': target, 'published': '8081', 'protocol': 'tcp'}]
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('published-ports', rules(violations))
+                self.assertIn('keycloak-service', rules(violations))
+
+    def test_givenKeycloakDbPasswordInEnvironment_whenChecked_thenViolation(self):
+        for name in ('KC_DB_PASSWORD', 'KC_BOOTSTRAP_ADMIN_PASSWORD', 'KC_BOOTSTRAP_ADMIN_USERNAME',
+                     'KC_SPI_CONNECTIONS_JPA_DEFAULT_PASSWORD', 'KEYCLOAK_ADMIN_PASSWORD', 'KEYCLOAK_ADMIN'):
+            with self.subTest(name=name):
+                # Given
+                config = compliant()
+                config['services']['keycloak']['environment'][name] = 'value'
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('secret-in-environment', f'keycloak sets {name} in its environment'),
+                              violations)
+
+    def test_givenKeycloakNotReadOnly_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['keycloak']['read_only'] = False
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn('container-hardening', rules(violations))
+        self.assertIn(verify.Violation('keycloak-service', 'keycloak root filesystem is writable'), violations)
+
+    def test_givenKeycloakServiceDeviation_whenChecked_thenViolation(self):
+        mutations = {
+            'config file after start (refused by kc.sh 26.8.2)': lambda keycloak: keycloak.update(
+                command=['start', '--optimized', '--import-realm', '--config-file=/run/secrets/keycloak.conf']),
+            'not optimized': lambda keycloak: keycloak.update(command=['--config-file=/run/secrets/keycloak.conf', 'start']),
+            'no transaction-log tmpfs': lambda keycloak: keycloak['tmpfs'].pop(),
+            'hostname not strict': lambda keycloak: keycloak['environment'].update(KC_HOSTNAME_STRICT='false'),
+            'plain-HTTP public hostname': lambda keycloak: keycloak['environment'].update(KC_HOSTNAME='http://auth.example.com'),
+            'forwarded headers ignored': lambda keycloak: keycloak['environment'].pop('KC_PROXY_HEADERS'),
+            # PR #48 review, comment 11: forwarded headers only from Caddy, not from every edge peer.
+            'forwarded headers trusted from every edge peer': lambda keycloak: keycloak['environment'].pop(
+                'KC_PROXY_TRUSTED_ADDRESSES'),
+            'forwarded headers trusted from the backend': lambda keycloak: keycloak['environment'].update(
+                KC_PROXY_TRUSTED_ADDRESSES='172.30.0.0/24'),
+            'admin console on the public host': lambda keycloak: keycloak['environment'].pop('KC_HOSTNAME_ADMIN'),
+            'pool above the role limit': lambda keycloak: keycloak['environment'].update(KC_DB_POOL_MAX_SIZE='50'),
+            'writable realm import': lambda keycloak: keycloak['volumes'][0].update(read_only=False),
+            'no health check': lambda keycloak: keycloak.pop('healthcheck'),
+            'waits for the backend': lambda keycloak: keycloak['depends_on'].update(backend={'condition': 'service_started'}),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                mutate(config['services']['keycloak'])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('keycloak-service', rules(violations))
+
+    def test_givenBackendAddressesKeycloakOffTheEdgeAlias_whenChecked_thenViolation(self):
+        # PR #48 review, comment 1: the service name keycloak resolves to Keycloak's data address for
+        # the backend, which the host policy drops; only the edge-only alias keycloak-edge is allowed.
+        def set_backend(name, value):
+            return lambda config: config['services']['backend']['environment'].__setitem__(name, value)
+
+        def keycloak_networks(config):
+            return config['services']['keycloak']['networks']
+
+        mutations = {
+            'jwks by service name': set_backend(
+                'HOOKRELAY_OIDC_JWKS_URI', 'http://keycloak:8080/realms/hookrelay/protocol/openid-connect/certs'),
+            'admin by service name': set_backend('HOOKRELAY_KEYCLOAK_ADMIN_BASE_URL', 'http://keycloak:8080'),
+            'jwks by data address': set_backend(
+                'HOOKRELAY_OIDC_JWKS_URI', 'http://172.29.0.12:8080/realms/hookrelay/protocol/openid-connect/certs'),
+            'alias removed': lambda config: keycloak_networks(config)['edge'].pop('aliases'),
+            'alias on data as well': lambda config: keycloak_networks(config)['data'].__setitem__(
+                'aliases', ['keycloak-edge']),
+            'alias moved to data': lambda config: keycloak_networks(config)['data'].__setitem__(
+                'aliases', keycloak_networks(config)['edge'].pop('aliases')),
+            'alias on another service': lambda config: config['services']['caddy']['networks']['edge'].__setitem__(
+                'aliases', ['keycloak-edge']),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(mutation=label):
+                # Given
+                config = compliant()
+                mutate(config)
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertTrue(rules(violations) & {'keycloak-service', 'backend-hardening'}, label)
+
+    def test_givenCaddyDependsOnKeycloak_whenChecked_thenViolation(self):
+        for service in ('caddy', 'backend'):
+            with self.subTest(service=service):
+                # Given
+                config = compliant()
+                config['services'][service].setdefault('depends_on', {})['keycloak'] = {'condition': 'service_healthy'}
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('keycloak-service', f'{service} depends on keycloak: the machine API '
+                                                                   'must start and serve while Keycloak is down'),
+                              violations)
+
+    def test_givenKeycloakSecretsMountedElsewhere_whenChecked_thenViolation(self):
+        mutations = {
+            'database password in keycloak': lambda config: config['services']['keycloak']['secrets'].append(
+                {'source': 'keycloak-db-password', 'target': '/run/secrets/keycloak-db-password'}),
+            'keycloak.conf in the backend': lambda config: config['services']['backend']['secrets'].append(
+                {'source': 'keycloak.conf', 'target': '/run/secrets/keycloak.conf'}),
+            'database password not in postgres': lambda config: config['services']['postgres']['secrets'].pop(),
+            # Step A.7: the Keycloak admin client's secret belongs to the backend alone.
+            'admin client secret in keycloak': lambda config: config['services']['keycloak']['secrets'].append(
+                {'source': 'hookrelay.console.keycloak-admin.client-secret',
+                 'target': '/run/secrets/hookrelay.console.keycloak-admin.client-secret'}),
+            'admin client secret at another path': lambda config: config['services']['backend']['secrets'][-1].update(
+                target='/run/secrets/keycloak-admin'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                mutate(config)
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('secret-files', rules(violations))
+
+    # ==================== SMTP OVERLAY ====================
+
+    def test_givenSmtpOverlayDeviation_whenChecked_thenViolation(self):
+        mutations = {
+            'backup subnet reused': lambda config: config['networks']['kc-egress']['ipam']['config'][0].update(
+                subnet='172.31.0.0/24'),
+            'IPv6 on': lambda config: config['networks']['kc-egress'].update(enable_ipv6=True),
+            'backend joins kc-egress': lambda config: config['services']['backend']['networks'].update(
+                {'kc-egress': {'ipv4_address': '172.32.0.20'}}),
+            'not the gateway network': lambda config: config['services']['keycloak']['networks']['kc-egress'].pop(
+                'gw_priority'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant_smtp()
+                mutate(config)
+
+                # When
+                violations = verify.check_smtp_overlay(config)
+
+                # Then
+                self.assertIn('smtp-overlay', rules(violations))
+
+    def test_givenKcEgressInTheBaseFile_whenChecked_thenViolation(self):
+        # Given: without SMTP (the beta default) Keycloak has no network with a gateway at all
+        config = compliant_smtp()
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn(verify.Violation('internal-networks', 'unexpected network kc-egress'), violations)
+
+    # ==================== SIGN-IN SITE AND SNIPPETS ====================
+
+    def test_givenAuthSiteWithoutAdminBlock_whenChecked_thenViolation(self):
+        mutations = {
+            'everything proxied': lambda site: site.replace(
+                'handle @keycloak_public {', 'handle {').replace('handle {\n\trespond 404\n}\n', ''),
+            'no catch-all 404': lambda site: site.replace('handle {\n\trespond 404\n}\n', ''),
+            'admin paths in the allowlist': lambda site: site.replace(
+                '@keycloak_public path /realms/hookrelay/* /resources/*',
+                '@keycloak_public path /realms/hookrelay/* /resources/* /admin/*'),
+            'master realm in the allowlist': lambda site: site.replace('/realms/hookrelay/*', '/realms/*'),
+            'management port proxied': lambda site: site.replace('172.30.0.30:8080', '172.30.0.30:9000'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                caddyfiles, files = caddy_files()
+                site = mutate(files['keycloak-site.caddy'])
+                self.assertNotEqual(files['keycloak-site.caddy'], site, 'the mutation must change the site')
+                files['keycloak-site.caddy'] = site
+
+                # When
+                violations = verify.check_caddyfile(caddyfiles['Caddyfile'], reader(files))
+
+                # Then
+                self.assertIn('caddy-auth-site', rules(violations))
+
+    def test_givenAuthSiteProxiesClientRegistration_whenChecked_thenViolation(self):
+        # PR #48 review, comment 24: /realms/hookrelay/clients-registrations/* answers 404 at Caddy.
+        expression = '(?i)^/realms/hookrelay/clients-registrations(;[^/]*)?(/|$)'
+        mutations = {
+            'block removed': lambda site: re.sub(r'\t*@client_registration [^\n]*\n\t*respond @client_registration 404\n',
+                                                 '', site),
+            'plain path matcher': lambda site: site.replace(f'path_regexp client_registration {expression}',
+                                                            'path /realms/hookrelay/clients-registrations/*'),
+            'path parameters let through': lambda site: site.replace('clients-registrations(;[^/]*)?(/|$)',
+                                                                     'clients-registrations(/|$)'),
+            'case-sensitive': lambda site: site.replace('(?i)^/realms', '^/realms'),
+            'answered with 200': lambda site: site.replace('respond @client_registration 404',
+                                                           'respond @client_registration 200'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                caddyfiles, files = caddy_files()
+                self.assertIn(expression, files['keycloak-site.caddy'])
+                site = mutate(files['keycloak-site.caddy'])
+                self.assertNotEqual(files['keycloak-site.caddy'], site, 'the mutation must change the site')
+                files['keycloak-site.caddy'] = site
+
+                # When
+                violations = verify.check_caddyfile(caddyfiles['Caddyfile'], reader(files))
+
+                # Then
+                self.assertIn('caddy-auth-site', rules(violations))
+
+    def test_givenAuthSiteHardeningRemoved_whenChecked_thenViolation(self):
+        removals = {
+            'edge headers': 'import edge-headers\n',
+            'redacted access log': 'import edge-log\n',
+            'forwarded-header removal': '\t\timport edge-proxy-headers\n',
+            'own referrer policy': '\tReferrer-Policy "no-referrer"\n',
+        }
+        for label, text in removals.items():
+            with self.subTest(label):
+                # Given
+                caddyfiles, files = caddy_files()
+                self.assertIn(text, files['keycloak-site.caddy'])
+                files['keycloak-site.caddy'] = files['keycloak-site.caddy'].replace(text, '')
+
+                # When
+                violations = (verify.check_caddyfile(caddyfiles['Caddyfile'], reader(files))
+                              + verify.check_caddy_structure(caddyfiles, files))
+
+                # Then
+                self.assertTrue({'caddy-auth-site', 'caddy-structure'} & rules(violations), label)
+
+    def test_givenAccessLogKeepsAQueryCredential_whenChecked_thenViolation(self):
+        for key in verify.REDACTED_QUERY_KEYS:
+            with self.subTest(key=key):
+                # Given the shared access log without the replacement of one query value
+                caddyfiles, files = caddy_files()
+                line = f'\t\t\t\treplace {key} REDACTED\n'
+                self.assertIn(line, files['snippets/edge-hardening.caddy'])
+                files['snippets/edge-hardening.caddy'] = files['snippets/edge-hardening.caddy'].replace(line, '')
+
+                # When
+                violations = (verify.check_caddyfile(caddyfiles['Caddyfile'], reader(files))
+                              + verify.check_caddy_structure(caddyfiles, files))
+
+                # Then both the sign-in site and the snippet structure report it
+                self.assertTrue({'caddy-auth-site', 'caddy-structure'} <= rules(violations), violations)
+
+    def test_givenSiteWithoutEdgeHardeningSnippet_whenChecked_thenViolation(self):
+        for file in ('hookrelay-site.caddy', 'keycloak-site.caddy'):
+            with self.subTest(file=file):
+                # Given: the site sets the same headers inline instead of importing the shared snippet
+                caddyfiles, files = caddy_files()
+                files[file] = files[file].replace('import edge-headers\n', '\n'.join((
+                    'header {', '\tStrict-Transport-Security "max-age=31536000; includeSubDomains"',
+                    '\tX-Content-Type-Options "nosniff"', '\t-Server', '\t-Via', '}', '')))
+
+                # When
+                violations = verify.check_caddy_structure(caddyfiles, files)
+
+                # Then
+                self.assertIn(verify.Violation('caddy-structure', f'{file} does not import edge-headers at its top level'),
+                              violations)
+
+    def test_givenSnippetsImportedInsideSiteBlock_whenChecked_thenViolation(self):
+        # Given: the snippets file imported inside the API site instead of at the top level
+        caddyfiles, files = caddy_files()
+        moved = caddyfiles['Caddyfile'].replace('import /etc/caddy/snippets/edge-hardening.caddy\n', '').replace(
+            '{$HOOKRELAY_PUBLIC_HOST} {\n', '{$HOOKRELAY_PUBLIC_HOST} {\n\timport /etc/caddy/snippets/edge-hardening.caddy\n')
+        self.assertNotEqual(caddyfiles['Caddyfile'], moved)
+        caddyfiles['Caddyfile'] = moved
+
+        # When
+        violations = (verify.check_caddyfile(moved, reader(files)) + verify.check_caddy_structure(caddyfiles, files))
+
+        # Then
+        details = [violation.detail for violation in violations if violation.rule == 'caddy-structure']
+        self.assertTrue(any('defined inside a block' in detail for detail in details), details)
+        self.assertTrue(any('names no snippet defined at the top level' in detail for detail in details), details)
+        self.assertTrue(any('imports the snippets file inside site' in detail for detail in details), details)
+
+    def test_givenEdgeHeadersSnippetWithReferrerPolicy_whenChecked_thenViolation(self):
+        # Given: the dashboard site (F.3) needs same-origin, so the shared snippet must not set one
+        caddyfiles, files = caddy_files()
+        files['snippets/edge-hardening.caddy'] = files['snippets/edge-hardening.caddy'].replace(
+            '\t\t-Via\n', '\t\t-Via\n\t\tReferrer-Policy "no-referrer"\n', 1)
+
+        # When
+        violations = verify.check_caddy_structure(caddyfiles, files)
+
+        # Then
+        self.assertIn('caddy-structure', rules(violations))
+
+    def test_givenCaddyFileNotMounted_whenChecked_thenViolation(self):
+        for file in ('keycloak-site.caddy', 'snippets/edge-hardening.caddy'):
+            with self.subTest(file=file):
+                # Given
+                config = compliant()
+                caddy = config['services']['caddy']
+                caddy['volumes'] = [volume for volume in caddy['volumes'] if volume['target'] != f'/etc/caddy/{file}']
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('caddy-structure', f'caddy does not mount deploy/caddy/{file} read-only '
+                                                                  f'at /etc/caddy/{file}'), violations)
+
+    def test_givenRepositoryCaddyfiles_whenParsed_thenEverySnippetResolved(self):
+        # Given
+        caddyfiles, files = caddy_files()
+
+        # When
+        parsed = verify.parse_caddyfile(caddyfiles['Caddyfile'], reader(files))
+
+        # Then
+        self.assertEqual([], parsed.problems)
+        self.assertEqual(sorted(verify.EDGE_SNIPPETS), sorted(parsed.snippets))
+        self.assertEqual({verify.API_SITE, verify.AUTH_SITE}, set(parsed.sites))
+        auth = '\n'.join(parsed.sites[verify.AUTH_SITE])
+        self.assertIn('header_up -X-Forwarded-Prefix', auth)
+        self.assertIn('resp_headers>Set-Cookie delete', auth)
+        self.assertNotIn('import', auth)
+
+    # ==================== HOST POLICY ====================
+
+    def test_givenNftFromEdgeAllowsKeycloakPort9000_whenChecked_thenViolation(self):
+        mutations = {
+            'port set with 9000': lambda policy: policy.replace(
+                'ip daddr 172.30.0.30 tcp dport 8080 accept', 'ip daddr 172.30.0.30 tcp dport { 8080, 9000 } accept'),
+            'extra management rule': lambda policy: policy.replace(
+                '\t\tcounter name "edge_denied" drop\n',
+                '\t\tip saddr 172.30.0.20 ip daddr 172.30.0.30 tcp dport 9000 accept\n\t\tcounter name "edge_denied" drop\n'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                policy = mutate(COMPLIANT_POLICY)
+                self.assertNotEqual(COMPLIANT_POLICY, policy)
+
+                # When
+                violations = verify.check_egress_policy(policy)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations))
+
+    def test_givenNftFromEdgeWithoutKeycloakRule_whenChecked_thenViolation(self):
+        mutations = {
+            'rule removed': lambda policy: policy.replace(
+                '\t\tip saddr {{ 172.30.0.10, 172.30.0.20, 172.30.0.40 }} ip daddr 172.30.0.30 tcp dport 8080 accept\n'
+                .replace('{{', '{').replace('}}', '}'), ''),
+            'any edge source': lambda policy: policy.replace(
+                'ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30', 'ip daddr 172.30.0.30'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                policy = mutate(COMPLIANT_POLICY)
+                self.assertNotEqual(COMPLIANT_POLICY, policy)
+
+                # When
+                violations = verify.check_egress_policy(policy)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations))
+
+    def test_givenKeycloakDataOrSmtpPolicyWeakened_whenChecked_thenViolation(self):
+        mutations = {
+            'keycloak to PostgreSQL removed': lambda p: p.replace(
+                '\t\tip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept\n', ''),
+            'keycloak to the broker': lambda p: p.replace(
+                '\t\tip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept\n',
+                '\t\tip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept\n'
+                '\t\tip saddr 172.29.0.12 ip daddr 172.29.0.11 tcp dport 5672 accept\n'),
+            'kc-egress not filtered': lambda p: p.replace('\t\tiifname "hr-kc-egress" jump from_kc_egress\n', ''),
+            'kc-egress accepts 25': lambda p: p.replace('tcp dport { 465, 587 } accept', 'tcp dport { 25, 465, 587 } accept'),
+            'kc-egress reaches private ranges': lambda p: p.replace(
+                '\t\tip daddr @bogons_v4 counter name "kc_egress_denied" drop\n', ''),
+            'kc-egress IPv6': lambda p: p.replace('\t\tmeta nfproto ipv6 counter name "kc_egress_denied" drop\n', ''),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                policy = mutate(COMPLIANT_POLICY)
+                self.assertNotEqual(COMPLIANT_POLICY, policy, label)
+
+                # When
+                violations = verify.check_egress_policy(policy)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations))
+
+    # ==================== DATABASE SCRIPTS AND SECRETS ====================
+
+    def test_givenKeycloakSqlWithoutLoggingGuard_whenChecked_thenViolation(self):
+        name = '20-keycloak-database.sh'
+        mutations = {
+            'no statement-log guard': lambda text: text.replace("SET log_statement = 'none';\n", ''),
+            'no error-statement guard': lambda text: text.replace("SET log_min_error_statement = 'panic';\n", ''),
+            'guard after the password is read': lambda text: text.replace(
+                "SET log_min_duration_statement = -1;\n\\set keycloak_password `cat :'password_file'`\n",
+                "\\set keycloak_password `cat :'password_file'`\nSET log_min_duration_statement = -1;\n"),
+            'password kept after ALTER ROLE': lambda text: text.replace('\\unset keycloak_password\n', ''),
+            'unquoted heredoc': lambda text: text.replace("<<'SQL'", '<<SQL'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                scripts = keycloak_scripts()
+                mutated = mutate(scripts[name])
+                self.assertNotEqual(scripts[name], mutated, label)
+                scripts[name] = mutated
+
+                # When
+                violations = verify.check_keycloak_sql(scripts)
+
+                # Then
+                self.assertIn('keycloak-database', rules(violations))
+
+    def test_givenKeycloakDbPasswordAlphabetNotAlphanumeric_whenChecked_thenViolation(self):
+        text = verify.RENDER_SECRETS.read_text(encoding='utf-8')
+        mutations = {
+            'base64 alphabet': lambda text: text.replace(
+                "grep -Eqx '[A-Za-z0-9]{32,}' \"$path\" ||\n\t\t\tfail \"$name must be 32 or more letters or digits (LC_ALL",
+                "grep -Eqx '[A-Za-z0-9+/=]{32,}' \"$path\" ||\n\t\t\tfail \"$name must be 32 or more letters or digits (LC_ALL"),
+            'shared branch with the other passwords': lambda text: text.replace('\tkeycloak-db-password)\n', '\tkeycloak-db-password-unused)\n'),
+            'keycloak.conf not derived': lambda text: text.replace("printf 'db-password='", "printf 'db_password='"),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                mutated = mutate(text)
+                self.assertNotEqual(text, mutated, label)
+
+                # When
+                violations = verify.check_render_secrets(mutated)
+
+                # Then
+                self.assertIn('render-secrets', rules(violations))
+
+    # ==================== LIVE HELPERS ====================
+
+    def test_givenRepeatedResponseHeader_whenCollected_thenValuesJoined(self):
+        # Given: a header Caddy and Keycloak would both set if Caddy's were not deferred
+        pairs = [('Referrer-Policy', 'no-referrer'), ('referrer-policy', 'no-referrer'), ('Server', 'x')]
+
+        # When
+        headers = verify.response_headers(pairs)
+
+        # Then
+        self.assertEqual({'referrer-policy': 'no-referrer, no-referrer', 'server': 'x'}, headers)
+
+    def test_givenComposePortOutput_whenRead_thenOnlyAHostBindingCounts(self):
+        # Given / When / Then: Compose 5.7 prints :0 for a port that has no host binding
+        self.assertFalse(verify.compose_port_published(':0'))
+        self.assertFalse(verify.compose_port_published(''))
+        self.assertTrue(verify.compose_port_published('127.0.0.1:18080'))
+        self.assertTrue(verify.compose_port_published('0.0.0.0:8080\n'))
+
+    def test_givenDiscoveryWithForgedPrefix_whenCompared_thenChangeDetected(self):
+        # Given
+        plain = {key: f'https://auth.localhost/realms/hookrelay/{key}' for key in verify.DISCOVERY_URL_KEYS}
+        forged = dict(plain, token_endpoint='https://auth.localhost/evil/realms/hookrelay/token')
+
+        # When / Then
+        self.assertTrue(verify.discovery_unchanged(plain, dict(plain)))
+        self.assertFalse(verify.discovery_unchanged(plain, forged))
 
 
 STAGING_CONFIG = {
@@ -1116,6 +1895,39 @@ class LiveHelpersTest(unittest.TestCase):
 
         # Then
         self.assertEqual([('api key', 'caddy logs')], leaks)
+
+    def test_givenRawHttpResponse_whenParsed_thenStatusHeadersAndBodyReturned(self):
+        # Given
+        raw = 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-A: 1\r\nX-A: 2\r\n\r\n{"keys": []}'
+
+        # When
+        status, headers, body = verify.parse_http_response(raw)
+
+        # Then
+        self.assertEqual(200, status)
+        self.assertEqual({'content-type': 'application/json', 'x-a': '1, 2'}, headers)
+        self.assertEqual('{"keys": []}', body)
+
+    def test_givenNoStatusLine_whenParsed_thenStatusIsNone(self):
+        for raw in ('', 'bash: connect: Connection refused', 'HTTP/2 200\r\n\r\n'):
+            with self.subTest(raw=raw):
+                # When
+                status, _, _ = verify.parse_http_response(raw)
+
+                # Then
+                self.assertIsNone(status)
+
+    def test_givenGetentAhostsOutput_whenRead_thenDistinctAddressesSorted(self):
+        # Given
+        output = ('172.30.0.30     STREAM keycloak-edge\n172.30.0.30     DGRAM  \n'
+                  '172.30.0.30     RAW    \n')
+
+        # When
+        addresses = verify.ipv4_addresses(output)
+
+        # Then
+        self.assertEqual(['172.30.0.30'], addresses)
+        self.assertEqual([], verify.ipv4_addresses(''))
 
     def test_givenExportedDeploymentVars_whenIsolatedComposeEnvBuilt_thenDeploymentAndComposeOverridesRemoved(self):
         # Given: exported deployment variables alongside Docker connection settings

@@ -197,17 +197,17 @@ class RetentionPropertiesBindingTest {
           assertThat(context.getBean(RetentionProperties.class))
               .isEqualTo(RetentionProperties.defaults());
           assertThat(context.getBean(TaskSchedulingProperties.class).getPool().getSize())
-              .isEqualTo(5);
+              .isEqualTo(6);
         });
   }
 
   @Test
-  void givenPackagedApplicationYml_whenRead_thenSchedulerPoolCommentListsExactlyTheFiveLoops()
+  void givenPackagedApplicationYml_whenRead_thenSchedulerPoolCommentListsExactlyTheSixLoops()
       throws IOException {
     // Given
     String yaml =
         new ClassPathResource("application.yml").getContentAsString(StandardCharsets.UTF_8);
-    int size = yaml.indexOf("        size: 5");
+    int size = yaml.indexOf("        size: 6");
     int comment = yaml.lastIndexOf("pool:", size);
 
     // When
@@ -222,7 +222,8 @@ class RetentionPropertiesBindingTest {
     // Then
     assertThat(size).isPositive();
     assertThat(loops)
-        .containsExactly("outbox", "dispatch", "lease recovery", "horizon expiry", "retention");
+        .containsExactly(
+            "outbox", "dispatch", "lease recovery", "horizon expiry", "retention", "offboarding");
   }
 
   // ==================== HELPERS ====================

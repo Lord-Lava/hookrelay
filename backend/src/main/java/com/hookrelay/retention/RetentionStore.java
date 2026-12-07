@@ -41,6 +41,19 @@ public class RetentionStore {
   /** Most events one event batch deletes (one transaction), whatever {@code batch-size} is. */
   public static final int MAX_EVENTS_PER_BATCH = 50;
 
+  /**
+   * How long an invitation is kept after it was accepted, revoked or expired (rule R9, step A.4 of
+   * {@code docs/AUTH_PLAN.md}): fixed by the plan, not a setting.
+   */
+  public static final Duration CLOSED_INVITATION_AGE = Duration.ofDays(30);
+
+  /**
+   * How long a console rate-limit row is kept after its window ended (rule R10, step A.8 of {@code
+   * docs/AUTH_PLAN.md}): fixed by the plan, not a setting. An expired window counts as a new one,
+   * so deleting it changes no limit.
+   */
+  public static final Duration EXPIRED_CONSOLE_LIMIT_AGE = Duration.ofDays(1);
+
   static final String LOCK_TIMEOUT = "2s";
   static final String STATEMENT_TIMEOUT = "10s";
 
@@ -404,6 +417,84 @@ public class RetentionStore {
       WHERE r.id = ANY (ARRAY(SELECT d.id FROM doomed d))
       """;
 
+  /**
+   * Rule R8 (step A.3 of {@code docs/AUTH_PLAN.md}, ADR-031). {@code organization_audit_events} is
+   * append-only: its trigger refuses a DELETE unless the transaction set {@code
+   * hookrelay.audit_purge} to {@code on}, which only this rule's batch does ({@code SET LOCAL}, so
+   * the setting ends with the batch). Placeholders: age, batch size.
+   */
+  private static final String PURGE_ORGANIZATION_AUDITS =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT a.id
+          FROM organization_audit_events a
+          WHERE a.created_at < statement_timestamp() - (? * interval '1 second')
+          ORDER BY a.created_at
+          LIMIT ?
+          FOR UPDATE OF a SKIP LOCKED
+      )
+      DELETE FROM organization_audit_events a
+      WHERE a.id = ANY (ARRAY(SELECT d.id FROM doomed d))
+      """;
+
+  /**
+   * Rule R9 (step A.4 of {@code docs/AUTH_PLAN.md}). An invitation is closed at {@code
+   * coalesce(accepted_at, revoked_at, expires_at)}: when it was accepted or revoked, otherwise when
+   * it expired; a pending invitation's expiry lies ahead, so it is never selected. The expression
+   * is exactly {@code idx_invitations_closed}'s, so the selection walks that index. Nothing
+   * references invitation rows. Placeholders: age in seconds, batch size.
+   */
+  private static final String PURGE_CLOSED_INVITATIONS =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT i.id
+          FROM organization_invitations i
+          WHERE coalesce(i.accepted_at, i.revoked_at, i.expires_at)
+                < statement_timestamp() - (? * interval '1 second')
+          ORDER BY coalesce(i.accepted_at, i.revoked_at, i.expires_at)
+          LIMIT ?
+          FOR UPDATE OF i SKIP LOCKED
+      )
+      DELETE FROM organization_invitations i
+      WHERE i.id = ANY (ARRAY(SELECT d.id FROM doomed d))
+      """;
+
+  /**
+   * Rule R10 (step A.8 of {@code docs/AUTH_PLAN.md}), first table: request windows that ended more
+   * than the age ago. The tables hold one row per user, or per action and subject, and have no
+   * index on {@code window_end}, so the selection reads the table until it has the batch. A row a
+   * limiter's upsert holds is skipped ({@code SKIP LOCKED}); one it reopened after the statement's
+   * snapshot is re-checked under the row lock and no longer selected. Nothing references these
+   * rows. Placeholders: age in seconds, batch size.
+   */
+  private static final String PURGE_EXPIRED_REQUEST_LIMITS =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT l.user_id
+          FROM console_request_limits l
+          WHERE l.window_end < statement_timestamp() - (? * interval '1 second')
+          LIMIT ?
+          FOR UPDATE OF l SKIP LOCKED
+      )
+      DELETE FROM console_request_limits l
+      WHERE l.user_id = ANY (ARRAY(SELECT d.user_id FROM doomed d))
+      """;
+
+  /** Rule R10, second table: action windows that ended more than the age ago. */
+  private static final String PURGE_EXPIRED_ACTION_LIMITS =
+      """
+      WITH doomed AS MATERIALIZED (
+          SELECT l.action, l.subject_id
+          FROM console_action_limits l
+          WHERE l.window_end < statement_timestamp() - (? * interval '1 second')
+          LIMIT ?
+          FOR UPDATE OF l SKIP LOCKED
+      )
+      DELETE FROM console_action_limits l
+      USING doomed d
+      WHERE l.action = d.action AND l.subject_id = d.subject_id
+      """;
+
   private final JdbcTemplate jdbc;
   private final TransactionTemplate batchTransaction;
 
@@ -611,6 +702,66 @@ public class RetentionStore {
         BatchResult.single(
             RetentionTable.FANOUT_REJECTIONS,
             jdbc.update(PURGE_FANOUT_REJECTIONS, seconds(age), batch)));
+  }
+
+  /**
+   * Rule R8: deletes at most {@code batch} organization audit rows older than {@code age}, in a
+   * batch transaction that sets {@code hookrelay.audit_purge = 'on'} for itself, the only way past
+   * the table's append-only trigger. Nothing references these rows.
+   */
+  public BatchResult purgeOrganizationAuditEvents(Duration age, int batch) {
+    checkBatch(batch);
+    return inBatch(() -> {
+      jdbc.execute("SET LOCAL hookrelay.audit_purge = 'on'");
+      return BatchResult.single(
+          RetentionTable.ORGANIZATION_AUDIT_EVENTS,
+          jdbc.update(PURGE_ORGANIZATION_AUDITS, seconds(age), batch));
+    });
+  }
+
+  /**
+   * Rule R9: deletes at most {@code batch} invitations accepted, revoked or expired more than
+   * {@code age} ago (the job passes {@link #CLOSED_INVITATION_AGE}).
+   */
+  public BatchResult purgeClosedInvitations(Duration age, int batch) {
+    checkBatch(batch);
+    return inBatch(() ->
+        BatchResult.single(
+            RetentionTable.ORGANIZATION_INVITATIONS,
+            jdbc.update(PURGE_CLOSED_INVITATIONS, seconds(age), batch)));
+  }
+
+  /**
+   * Rule R10: deletes at most {@code batch} request windows and at most {@code batch} action
+   * windows that ended more than {@code age} ago (the job passes {@link
+   * #EXPIRED_CONSOLE_LIMIT_AGE}), in one batch transaction. The batch counts as full when either
+   * table filled it.
+   */
+  public BatchResult purgeExpiredConsoleLimits(Duration age, int batch) {
+    checkBatch(batch);
+    long seconds = seconds(age);
+    return inBatch(() -> {
+      int requests = jdbc.update(PURGE_EXPIRED_REQUEST_LIMITS, seconds, batch);
+      int actions = jdbc.update(PURGE_EXPIRED_ACTION_LIMITS, seconds, batch);
+      return new BatchResult(
+          Math.max(requests, actions),
+          Map.of(
+              RetentionTable.CONSOLE_REQUEST_LIMITS,
+              requests,
+              RetentionTable.CONSOLE_ACTION_LIMITS,
+              actions),
+          0);
+    });
+  }
+
+  /** Rule R9's statement exactly as it is issued (for the plan test). */
+  static String closedInvitationPurgeStatement() {
+    return PURGE_CLOSED_INVITATIONS;
+  }
+
+  /** Rule R8's statement exactly as it is issued (for the plan test). */
+  static String organizationAuditPurgeStatement() {
+    return PURGE_ORGANIZATION_AUDITS;
   }
 
   /** Rule R7's statement exactly as it is issued (for the plan test). */

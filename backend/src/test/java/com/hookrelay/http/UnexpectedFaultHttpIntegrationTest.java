@@ -6,6 +6,7 @@ import com.hookrelay.auth.ApiKeyAuthService;
 import com.hookrelay.testsupport.ContractRequests;
 import com.hookrelay.testsupport.OpenApiContract;
 import com.hookrelay.testsupport.OpenApiContract.Operation;
+import com.hookrelay.testsupport.OpenApiContract.SecurityScheme;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -94,7 +95,7 @@ class UnexpectedFaultHttpIntegrationTest extends AbstractHookRelayIntegrationTes
       jdbc.execute("ALTER TABLE " + table + " RENAME TO " + table + SUFFIX);
     }
     URI base = URI.create("http://localhost:" + port + "/");
-    List<Operation> operations = OpenApiContract.operations();
+    List<Operation> operations = OpenApiContract.operations(SecurityScheme.API_KEY);
 
     // When / Then: every operation answers the documented InternalError example
     for (Operation operation : operations) {

@@ -44,6 +44,7 @@ class ClassifyChangesTest(unittest.TestCase):
             'OpenAPI contract (Gradle test input)': ['docs/openapi.yaml'],
             'receiver guide (Gradle test input)': ['docs/receiving-webhooks.md'],
             'observability guide (Gradle test input)': ['docs/observability.md'],
+            'identity operations (Gradle test input)': ['docs/identity-operations.md'],
             'runbook (Gradle test input)': ['docs/runbooks/outbox-backlog.md'],
             'runbook index (Gradle test input)': ['docs/runbooks/README.md'],
             'Postman collection (Gradle test input)': ['postman/HookRelay API.postman_collection.json'],

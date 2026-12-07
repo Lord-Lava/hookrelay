@@ -3,14 +3,14 @@ package com.hookrelay.delivery.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.hookrelay.common.pagination.InvalidCursorException;
+import com.hookrelay.common.pagination.KeysetCursor;
+import com.hookrelay.common.pagination.KeysetCursor.SequencePosition;
+import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import com.hookrelay.delivery.application.DeliveryFilter;
 import com.hookrelay.delivery.application.DeliveryNotFoundException;
 import com.hookrelay.delivery.application.DeliveryQueryService;
 import com.hookrelay.delivery.application.DeliveryQueryService.Page;
-import com.hookrelay.delivery.application.InvalidCursorException;
-import com.hookrelay.delivery.application.KeysetCursor;
-import com.hookrelay.delivery.application.KeysetCursor.DeliveryPosition;
-import com.hookrelay.delivery.application.KeysetCursor.SequencePosition;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
 import com.hookrelay.delivery.domain.DeliveryCycle;
@@ -351,7 +351,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
     seedDeliveries(
         otherProject, QueueFixture.endpoint(jdbc, otherProject, true, false), 40, NEWEST, 2);
     Delivery foreign = repository.page(otherProject, NO_FILTER, null, 21).get(19);
-    DeliveryPosition foreignPosition = new DeliveryPosition(foreign.createdAt(), foreign.id());
+    TimeIdPosition foreignPosition = new TimeIdPosition(foreign.createdAt(), foreign.id());
 
     // When: the position is applied to the authenticated project's list
     List<Delivery> page = repository.page(project, NO_FILTER, foreignPosition, 101);
@@ -376,7 +376,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
 
   static Stream<Arguments> malformedCursors() {
     String scope = KeysetCursor.scope("deliveries", UUID.randomUUID());
-    String valid = KeysetCursor.encode(new DeliveryPosition(NEWEST, UUID.randomUUID()), scope);
+    String valid = KeysetCursor.encode(new TimeIdPosition(NEWEST, UUID.randomUUID()), scope);
     String binding = text(valid).substring(text(valid).lastIndexOf('|') + 1);
     String uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
     return Stream.of(
@@ -408,7 +408,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
     // Given: a cursor that is not exactly what the codec writes for this scope
 
     // When / Then
-    assertThatThrownBy(() -> KeysetCursor.decodeDelivery(cursor, scope))
+    assertThatThrownBy(() -> KeysetCursor.decodeTimeId(cursor, scope))
         .as(description)
         .isInstanceOf(InvalidCursorException.class)
         .hasMessage("Invalid cursor");
@@ -437,7 +437,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
         explainPage(
             planCacheMode,
             filter,
-            withCursor ? new DeliveryPosition(middle.createdAt(), middle.id()) : null,
+            withCursor ? new TimeIdPosition(middle.createdAt(), middle.id()) : null,
             "uuid, uuid",
             "'" + project + "', '" + endpointId + "'",
             "endpoint-" + planCacheMode + "-" + withCursor);
@@ -466,7 +466,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
         explainPage(
             planCacheMode,
             NO_FILTER,
-            withCursor ? new DeliveryPosition(middle.createdAt(), middle.id()) : null,
+            withCursor ? new TimeIdPosition(middle.createdAt(), middle.id()) : null,
             "uuid",
             "'" + project + "'",
             "unfiltered-" + planCacheMode + "-" + withCursor);
@@ -545,7 +545,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
         explainPage(
             planCacheMode,
             filter,
-            withCursor ? new DeliveryPosition(middle.createdAt(), middle.id()) : null,
+            withCursor ? new TimeIdPosition(middle.createdAt(), middle.id()) : null,
             "uuid, uuid",
             "'" + project + "', '" + eventId + "'",
             "event-" + planCacheMode + "-" + withCursor);
@@ -1084,7 +1084,7 @@ class DeliveryQueryRepositoryIntegrationTest extends AbstractDeliveryIntegration
   private JsonNode explainPage(
       String planCacheMode,
       DeliveryFilter filter,
-      DeliveryPosition after,
+      TimeIdPosition after,
       String filterTypes,
       String filterValues,
       String evidenceName)

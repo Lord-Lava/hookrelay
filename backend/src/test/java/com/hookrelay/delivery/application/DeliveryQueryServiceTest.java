@@ -13,8 +13,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.hookrelay.common.InvalidRequestException;
+import com.hookrelay.common.pagination.InvalidCursorException;
+import com.hookrelay.common.pagination.KeysetCursor.TimeIdPosition;
 import com.hookrelay.delivery.application.DeliveryQueryService.Page;
-import com.hookrelay.delivery.application.KeysetCursor.DeliveryPosition;
 import com.hookrelay.delivery.domain.AttemptOutcome;
 import com.hookrelay.delivery.domain.Delivery;
 import com.hookrelay.delivery.domain.DeliveryAttempt;
@@ -123,7 +124,7 @@ class DeliveryQueryServiceTest {
     when(repository.page(
             eq(PROJECT),
             eq(NO_FILTER),
-            eq(new DeliveryPosition(rows.get(1).createdAt(), rows.get(1).id())),
+            eq(new TimeIdPosition(rows.get(1).createdAt(), rows.get(1).id())),
             eq(3)))
         .thenReturn(rows.subList(2, 3));
 

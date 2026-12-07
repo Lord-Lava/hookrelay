@@ -33,6 +33,7 @@ LABEL_ALIASES = {
     'jackson': 'Jackson',
     'flyway': 'Flyway',
     'micrometer': 'Micrometer',
+    'spring security': 'Spring Security',
     'postgresql jdbc': 'PostgreSQL JDBC',
     'spotless': 'Spotless',
     'spotless gradle plugin': 'Spotless',
@@ -59,6 +60,7 @@ LABEL_ALIASES = {
     'docker engine': 'Docker Engine',
     'containerd': 'containerd',
     'docker compose plugin': 'Docker Compose plugin',
+    'keycloak': 'Keycloak',
 }
 SKIPPED_LABELS = {'next.js'}
 
@@ -79,6 +81,7 @@ LOCKFILE_COORDINATES = {
     'tools.jackson.core:jackson-databind': 'Jackson',
     'org.flywaydb:flyway-core': 'Flyway',
     'io.micrometer:micrometer-core': 'Micrometer',
+    'org.springframework.security:spring-security-core': 'Spring Security',
     'org.postgresql:postgresql': 'PostgreSQL JDBC',
     'org.testcontainers:testcontainers': 'Testcontainers',
     'org.projectlombok:lombok': 'Lombok',
@@ -131,6 +134,10 @@ TEXT_SOURCES = (
      r'^\s*image:\s*python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}\s*$'),
     ('deploy/egress/verify-egress.sh', 'Python (smoke receiver)',
      r'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'),
+    # Dashboard identity (step A.1 of docs/AUTH_PLAN.md): both stages of the Keycloak image build the
+    # same pinned official image.
+    ('deploy/keycloak/Dockerfile', 'Keycloak',
+     r'^FROM quay\.io/keycloak/keycloak:([0-9][0-9.]*)@sha256:[0-9a-f]{64}(?: AS [a-z]+)?$'),
     # Azure host (remediation step R8.3a): the exact Docker packages that cloud-init installs from
     # Docker's apt repository. The engine and the CLI must agree; check-azure-host.py also requires
     # the full Debian versions in docs/stack-versions.md.
