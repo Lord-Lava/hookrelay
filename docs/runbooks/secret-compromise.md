@@ -161,20 +161,25 @@ every request. Preserve evidence before restarting anything
    host (the operator's password manager or workstation) and on the host only in tmpfs during an
    unlock; an identity found on a disk of the host (`check-secret-storage.py` and `unlock.sh` refuse
    one) is exposed, together with every snapshot of that disk.
-   1. Generate a new identity off the host: on the workstation that will keep the host identity
+   1. If the identity was found on a disk of the host, delete that file first: while it is there,
+      `check-secret-storage.py` and `unlock.sh` refuse every render, so none of the rotations below
+      could run. `shred` cannot guarantee erasure on a journaling file system or SSD-backed cloud
+      storage, so the deletion only stops further use; the disk's snapshots are step 5.
+   2. Generate a new identity off the host: on the workstation that will keep the host identity
       (`age-keygen -o hr-beta-host.agekey`), in the password manager for the maintainer's.
-   2. On the maintainer's machine, replace the old recipient in `.sops.yaml`, then give each store
+   3. On the maintainer's machine, replace the old recipient in `.sops.yaml`, then give each store
       the new recipients and a new data key: `sops updatekeys --yes hookrelay.prod.enc.yaml` and
       `sops rotate --in-place hookrelay.prod.enc.yaml` (the same for `hookrelay.escrow.enc.yaml`
-      when the maintainer identity leaked). `updatekeys` alone would keep the data key, which the
-      old identity can still unwrap from an old revision.
-   3. Rotate every value in the store: cases 1 (case 2 if the database or a backup with its
-      passphrase also leaked), 3, 4 and 8. Old revisions stay readable with the old identity.
-   4. Remove the old identity wherever it was kept. If it was on a disk of the host, delete the file
-      (`shred` cannot guarantee erasure on a journaling file system or SSD-backed cloud storage),
-      and delete or protect that disk's snapshots and images
+      when the maintainer identity leaked), and copy the store to the host. `updatekeys` alone
+      would keep the data key, which the old identity can still unwrap from an old revision. From
+      now on only the new identity unlocks.
+   4. Rotate every value in the store: cases 1 (case 2 if the database or a backup with its
+      passphrase also leaked), 3, 4 and 8. Each of them renders through `unlock.sh` with the new
+      host identity on standard input. Old revisions stay readable with the old identity.
+   5. Remove the old identity wherever else it was kept, and delete or protect the snapshots and
+      images of a disk that held it
       ([docs/secrets.md, Migrating a host](../secrets.md#migrating-a-host-deployed-with-the-r84-procedure));
-      a rebuilt host is the clean answer. Then unlock with the new identity.
+      a rebuilt host is the clean answer. Then unlock with the new identity and verify (below).
 6. **An API key.** Revoke exactly that key; the next request with it is answered 401, because
    `ApiKeyAuthService` checks `revoked_at IS NULL` on every request. With the id and project from
    the Diagnosis:
@@ -244,7 +249,16 @@ every request. Preserve evidence before restarting anything
 - Case 4: `rabbitmqctl list_connections user peer_host` lists only the backend's address, and
   events fan out again (`hookrelay_fanout_messages_total` increases).
 - Case 5: `sops decrypt` with the old identity fails on the current stores; `unlock.sh` works with
-  the new host identity; `check-secret-storage.py` finds no identity on the host's disks.
+  the new host identity; `check-secret-storage.py` finds no identity at the locations it checks.
+  Those are its configured paths only (`IDENTITY_PATHS`: `/etc/hookrelay/age.key`,
+  `/root/hookrelay-backup.age.key` and SOPS's default `keys.txt` of root and `deploy`) and the files
+  under `/etc/hookrelay`, not every file of the host's disks. A copy under another name or path
+  passes it, so search the host's own file systems separately and record the result, for example
+  as root: `grep -rlsI --exclude-dir=proc --exclude-dir=sys --exclude-dir=run --exclude-dir=docker -e AGE-SECRET-KEY-1 /`
+  (text files only, `-I`; `/run` is tmpfs; Docker's data root, skipped for its size, holds the
+  images and volumes: inspect `/srv/hookrelay-data/docker/volumes` by hand). Check shell histories,
+  home directories, `/tmp`, `/var/tmp`, `/var/log/sudo-io` and the operations repository
+  checkout, if any, explicitly; a match is a further exposure of the same identity.
 - Case 6: a request with the revoked key answers 401 and `revoked_at` is set.
 - Case 7: `https://<host>/v1/endpoints` answers 401 with a new certificate (new serial).
 - Case 8: `pgbackrest check` (R8.5) succeeds with the new credential; the old token is refused.
