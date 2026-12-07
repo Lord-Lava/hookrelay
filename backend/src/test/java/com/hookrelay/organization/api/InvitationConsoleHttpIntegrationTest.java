@@ -565,6 +565,171 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
     assertThat(fixtures.auditRows(team.organization())).isEmpty();
   }
 
+  // ==================== THE CREATOR'S AUTHORITY ====================
+
+  @Test
+  void givenRemovedOwnersOwnerInvitation_whenAccepted_then404AndRevokedWithAuditRow()
+      throws Exception {
+    // Given: two owners; the second invites another address of theirs as owner
+    Team team = team();
+    ConsoleUser second = fixtures.user("second-owner");
+    ConsoleUser alt = fixtures.user("alt");
+    addMember(team.organization(), second, "owner");
+    HttpResponse<String> created = invite(second, team.organization(), alt.email(), "owner");
+    OpenApiContract.expect(created, 201);
+    UUID invitationId = invitationId(created);
+
+    // When: the first owner removes the second, who then accepts with the other account
+    OpenApiContract.expect(removeMember(team.owner(), team.organization(), second), 204);
+    HttpResponse<String> accepted = accept(alt, tokenOf(created));
+
+    // Then: the removal revoked the invitation, with an audit row of the remover; nothing granted
+    assertInvalid(accepted);
+    assertThat(fixtures.role(team.organization(), alt.id())).isNull();
+    Map<String, Object> row = fixtures.invitationRow(invitationId);
+    assertThat(row.get("revoked_at")).isNotNull();
+    assertThat(row.get("revoked_by_user_id")).isEqualTo(team.owner().id());
+    assertThat(revocationOf(team.organization(), invitationId))
+        .containsEntry("actor_user_id", team.owner().id())
+        .containsEntry("details", "{\"role\": \"owner\", \"reason\": \"creator-removed\"}");
+  }
+
+  @Test
+  void givenLeavingAdminsInvitation_whenAccepted_then404AndRevoked() throws Exception {
+    // Given: the admin invites a developer
+    Team team = team();
+    ConsoleUser invitee = fixtures.user("invitee");
+    HttpResponse<String> created =
+        invite(team.admin(), team.organization(), invitee.email(), "developer");
+    OpenApiContract.expect(created, 201);
+
+    // When: the admin leaves, then the invitee accepts
+    OpenApiContract.expect(removeMember(team.admin(), team.organization(), team.admin()), 204);
+    HttpResponse<String> accepted = accept(invitee, tokenOf(created));
+
+    // Then
+    assertInvalid(accepted);
+    assertThat(fixtures.role(team.organization(), invitee.id())).isNull();
+    assertThat(revocationOf(team.organization(), invitationId(created)))
+        .containsEntry("actor_user_id", team.admin().id())
+        .containsEntry("details", "{\"role\": \"developer\", \"reason\": \"creator-removed\"}");
+  }
+
+  @Test
+  void givenDemotedOwnersInvitations_whenAccepted_thenOnlyThoseTheNewRoleGrantsRemain()
+      throws Exception {
+    // Given: a second owner invites an owner and a developer
+    Team team = team();
+    ConsoleUser second = fixtures.user("second-owner");
+    ConsoleUser ownerInvitee = fixtures.user("owner-invitee");
+    ConsoleUser developerInvitee = fixtures.user("developer-invitee");
+    addMember(team.organization(), second, "owner");
+    HttpResponse<String> ownerInvitation =
+        invite(second, team.organization(), ownerInvitee.email(), "owner");
+    HttpResponse<String> developerInvitation =
+        invite(second, team.organization(), developerInvitee.email(), "developer");
+    OpenApiContract.expect(ownerInvitation, 201);
+    OpenApiContract.expect(developerInvitation, 201);
+
+    // When: the first owner lowers the second to admin, then both invitees accept
+    OpenApiContract.expect(
+        changeMemberRole(team.owner(), team.organization(), second, "admin"), 200);
+    HttpResponse<String> asOwner = accept(ownerInvitee, tokenOf(ownerInvitation));
+    HttpResponse<String> asDeveloper = accept(developerInvitee, tokenOf(developerInvitation));
+
+    // Then: an admin may not grant owner, so that invitation was revoked; developer still holds
+    assertInvalid(asOwner);
+    assertThat(fixtures.role(team.organization(), ownerInvitee.id())).isNull();
+    assertThat(revocationOf(team.organization(), invitationId(ownerInvitation)))
+        .containsEntry("actor_user_id", team.owner().id())
+        .containsEntry("details", "{\"role\": \"owner\", \"reason\": \"creator-role-lowered\"}");
+    OpenApiContract.expect(asDeveloper, 200);
+    assertThat(fixtures.role(team.organization(), developerInvitee.id())).isEqualTo("developer");
+  }
+
+  @Test
+  void givenAdminLoweredToViewer_whenDeveloperInvitationAccepted_then404AndRevoked()
+      throws Exception {
+    // Given: the admin invites a developer
+    Team team = team();
+    ConsoleUser invitee = fixtures.user("invitee");
+    HttpResponse<String> created =
+        invite(team.admin(), team.organization(), invitee.email(), "developer");
+    OpenApiContract.expect(created, 201);
+
+    // When: the owner lowers the admin to viewer
+    OpenApiContract.expect(
+        changeMemberRole(team.owner(), team.organization(), team.admin(), "viewer"), 200);
+    HttpResponse<String> accepted = accept(invitee, tokenOf(created));
+
+    // Then: a viewer grants nothing, so the invitation no longer brings back developer rights
+    assertInvalid(accepted);
+    assertThat(fixtures.role(team.organization(), invitee.id())).isNull();
+    assertThat(fixtures.openInvitations(team.organization())).isZero();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "none, owner",
+    "admin, owner",
+    "admin, admin",
+    "developer, developer",
+    "viewer, viewer"
+  })
+  void givenCreatorWhoMayNoLongerGrantTheRole_whenAccepted_then404AndNoMembership(
+      String creatorRole, String invitedRole) throws Exception {
+    // Given: an invitation stored with SQL, whose creator was then removed or lowered by SQL too,
+    // so only acceptance's own re-check of the creator stands between it and a membership
+    Team team = team();
+    ConsoleUser creator = fixtures.user("creator");
+    ConsoleUser invitee = fixtures.user("invitee");
+    addMember(team.organization(), creator, "owner");
+    StoredInvitation invitation =
+        fixtures.invitation(team.organization(), invitee.email(), invitedRole, creator.id());
+    if ("none".equals(creatorRole)) {
+      jdbc.update(
+          "DELETE FROM organization_memberships WHERE organization_id = ? AND user_id = ?",
+          team.organization(),
+          creator.id());
+    } else {
+      jdbc.update(
+          "UPDATE organization_memberships SET role = ? WHERE organization_id = ? AND user_id = ?",
+          creatorRole,
+          team.organization(),
+          creator.id());
+    }
+
+    // When
+    HttpResponse<String> response = accept(invitee, invitation.token());
+
+    // Then: the same 404 as every invalid state; the invitation stays as it was
+    assertInvalid(response);
+    assertThat(withoutTimestamp(response))
+        .isEqualTo(withoutTimestamp(accept(invitee, ConsoleFixtures.newToken())));
+    assertThat(fixtures.role(team.organization(), invitee.id())).isNull();
+    assertThat(fixtures.invitationRow(invitation.id()).get("accepted_at")).isNull();
+  }
+
+  @Test
+  void givenAcceptedThenRemoved_whenAcceptedAgainBySameUser_then404AndNoMembership()
+      throws Exception {
+    // Given: the invitee accepted and was removed later
+    Team team = team();
+    ConsoleUser invitee = fixtures.user("invitee");
+    StoredInvitation invitation =
+        fixtures.invitation(team.organization(), invitee.email(), "developer", team.owner().id());
+    OpenApiContract.expect(accept(invitee, invitation.token()), 200);
+    OpenApiContract.expect(removeMember(team.owner(), team.organization(), invitee), 204);
+
+    // When: the token is replayed
+    HttpResponse<String> again = accept(invitee, invitation.token());
+
+    // Then: no role and no organization name reported, no membership
+    assertInvalid(again);
+    assertThat(again.body()).doesNotContain("Acme");
+    assertThat(fixtures.role(team.organization(), invitee.id())).isNull();
+  }
+
   // ==================== INVALID ACCEPTANCES ====================
 
   @Test
@@ -1181,6 +1346,43 @@ class InvitationConsoleHttpIntegrationTest extends AbstractHookRelayIntegrationT
       fixtures.invitation(
           team.organization(), "pending-" + index + "@example.com", "viewer", team.owner().id());
     }
+  }
+
+  private void addMember(UUID organization, ConsoleUser user, String role) {
+    jdbc.update(
+        "INSERT INTO organization_memberships (organization_id, user_id, role) VALUES (?, ?, ?)",
+        organization,
+        user.id(),
+        role);
+  }
+
+  private static String memberPath(UUID organization, ConsoleUser member) {
+    return "/v1/console/organizations/" + organization + "/members/" + member.id();
+  }
+
+  private HttpResponse<String> removeMember(
+      ConsoleUser caller, UUID organization, ConsoleUser member) throws Exception {
+    return http.delete(memberPath(organization, member), fixtures.token(caller));
+  }
+
+  private HttpResponse<String> changeMemberRole(
+      ConsoleUser caller, UUID organization, ConsoleUser member, String role) throws Exception {
+    return http.send(
+        "PATCH",
+        memberPath(organization, member),
+        fixtures.token(caller),
+        "{\"role\": \"" + role + "\"}");
+  }
+
+  /** The one {@code INVITATION_REVOKED} audit row of the invitation. */
+  private Map<String, Object> revocationOf(UUID organization, UUID invitation) {
+    List<Map<String, Object>> rows =
+        fixtures.auditRows(organization).stream()
+            .filter(row -> "INVITATION_REVOKED".equals(row.get("action")))
+            .filter(row -> invitation.equals(row.get("target_id")))
+            .toList();
+    assertThat(rows).hasSize(1);
+    return rows.getFirst();
   }
 
   private static String invitationsPath(UUID organization) {

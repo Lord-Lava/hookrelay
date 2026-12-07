@@ -1,6 +1,7 @@
 package com.hookrelay.organization.application;
 
 import com.hookrelay.auth.user.OrganizationOffboardingPort;
+import com.hookrelay.console.Role;
 import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditActor;
 import com.hookrelay.organization.domain.AuditTargetType;
@@ -29,14 +30,23 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * the address lock before its organization, so it either commits before the deletion reads the
  * invitations (and is revoked) or waits and then sees the user {@code DELETION_PENDING} (409).
  *
+ * <p>The memberships removed also take their invitations' authority (step A.4, H.3): every open
+ * invitation the deleting user created in an organization they leave is revoked with them, so it
+ * cannot grant its role after its creator is gone.
+ *
  * <p>Audit rows: {@code USER_DELETED} per organization left, actor and target the deleting user,
  * details its role; {@code INVITATION_REVOKED} per revoked invitation, actor the system, details
- * the invitation's role and the reason {@value #ACCOUNT_DELETED}, never the address or the user.
+ * the invitation's role and the reason {@value #ACCOUNT_DELETED} (an invitation to the deleted
+ * address) or {@value #CREATOR_DELETED} (an invitation the deleted user created), never the address
+ * or the user.
  */
 public class OrganizationOffboardingAdapter implements OrganizationOffboardingPort {
 
   /** The audit reason of an invitation revoked because its address's account was deleted. */
   static final String ACCOUNT_DELETED = "account-deleted";
+
+  /** The audit reason of an invitation revoked because the account that created it was deleted. */
+  static final String CREATOR_DELETED = "creator-deleted";
 
   private final OrganizationRepository organizations;
   private final MembershipRepository memberships;
@@ -93,6 +103,10 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
           userId,
           Map.of("role", membership.role().databaseValue()));
     }
+    List<UUID> left = held.stream().map(UserMembership::organizationId).toList();
+    record(
+        invitations.revokeOpenCreatedBy(left, userId, List.of(Role.values()), userId),
+        CREATOR_DELETED);
     if (confirmedAddress != null) {
       revoke(userId, confirmedAddress, locked);
     }
@@ -115,6 +129,12 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
   private int revoke(UUID userId, String address, List<UUID> lockedOrganizations) {
     List<RevokedInvitation> revoked =
         invitations.revokeOpenFor(address, lockedOrganizations, userId);
+    record(revoked, ACCOUNT_DELETED);
+    return revoked.size();
+  }
+
+  /** One SYSTEM {@code INVITATION_REVOKED} row per revoked invitation, with {@code reason}. */
+  private void record(List<RevokedInvitation> revoked, String reason) {
     for (RevokedInvitation invitation : revoked) {
       audit.record(
           AuditActor.system(),
@@ -123,9 +143,8 @@ public class OrganizationOffboardingAdapter implements OrganizationOffboardingPo
           AuditAction.INVITATION_REVOKED,
           AuditTargetType.INVITATION,
           invitation.id(),
-          Map.of("role", invitation.role().databaseValue(), "reason", ACCOUNT_DELETED));
+          Map.of("role", invitation.role().databaseValue(), "reason", reason));
     }
-    return revoked.size();
   }
 
   private static void requireActiveTransaction() {

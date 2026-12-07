@@ -300,6 +300,45 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
     assertAnonymised(unverified);
   }
 
+  @Test
+  void givenDeletedUsersOpenInvitations_whenAccepted_then404AndRevokedBySystem() throws Exception {
+    // Given: a second owner of an organization invites another address of theirs as owner and a
+    // developer; a pending deletion would leave the organization with its first owner
+    ConsoleUser owner = fixtures.user("owner");
+    ConsoleUser leaving = keycloakUser(fixtures.user("leaving"));
+    ConsoleUser alt = fixtures.user("alt");
+    ConsoleUser developer = fixtures.user("developer");
+    UUID organization = fixtures.organization("Acme", members(owner, "owner", leaving, "owner"));
+    HttpResponse<String> ownerInvitation = invite(leaving, organization, alt.email(), "owner");
+    HttpResponse<String> developerInvitation =
+        invite(leaving, organization, developer.email(), "developer");
+    OpenApiContract.expect(ownerInvitation, 201);
+    OpenApiContract.expect(developerInvitation, 201);
+
+    // When: the inviter deletes the account, then the invitees accept
+    OpenApiContract.expect(deleteMe(fixtures.token(leaving)), 204);
+    HttpResponse<String> asOwner = accept(fixtures.token(alt), invitationTokenOf(ownerInvitation));
+    HttpResponse<String> asDeveloper =
+        accept(fixtures.token(developer), invitationTokenOf(developerInvitation));
+
+    // Then: both invitations were revoked with the deletion, one SYSTEM audit row each
+    OpenApiContract.expect(asOwner, 404);
+    OpenApiContract.expect(asDeveloper, 404);
+    assertThat(type(asOwner)).isEqualTo("urn:hookrelay:problem:invitation-invalid");
+    assertThat(fixtures.role(organization, alt.id())).isNull();
+    assertThat(fixtures.role(organization, developer.id())).isNull();
+    assertThat(fixtures.openInvitations(organization)).isZero();
+    assertThat(
+            fixtures.auditRows(organization).stream()
+                .filter(row -> "INVITATION_REVOKED".equals(row.get("action")))
+                .toList())
+        .hasSize(2)
+        .allSatisfy(row -> {
+          assertThat(row).containsEntry("actor_type", "SYSTEM");
+          assertThat(String.valueOf(row.get("details"))).contains("\"creator-deleted\"");
+        });
+  }
+
   @ParameterizedTest(name = "{0}")
   @ValueSource(strings = {"newer token changed the stored address", "Keycloak changed it first"})
   void givenStaleVerifiedToken_whenDeleteMeRequested_thenOtherHoldersInvitationNotRevoked(
@@ -465,10 +504,13 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
   @Test
   void givenDeletedUser_whenAuditRead_thenActorShownWithoutEmail() throws Exception {
     // Given: an admin renamed the organization and invited another address, then deleted the
-    // account
+    // account; another organization still holds an open invitation the admin created there before
+    // leaving it (a row from before creators' invitations were revoked with them)
     ConsoleUser owner = fixtures.user("owner");
     ConsoleUser admin = keycloakUser(fixtures.user("admin"));
     UUID organization = fixtures.organization("Acme", members(owner, "owner", admin, "admin"));
+    UUID former = fixtures.organization("Former", members(owner, "owner"));
+    fixtures.invitation(former, "earlier@example.com", "viewer", admin.id());
     String adminToken = fixtures.token(admin);
     OpenApiContract.expect(
         http.send(
@@ -487,8 +529,10 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
     HttpResponse<String> memberList =
         http.get("/v1/console/organizations/" + organization + "/members", fixtures.token(owner));
     HttpResponse<String> invitationList = invitations(owner, organization);
+    HttpResponse<String> formerList = invitations(owner, former);
 
-    // Then: the admin's rows keep its user ID without an email; no response holds the address
+    // Then: the admin's rows keep its user ID without an email; no response holds the address.
+    // The invitation the admin sent from the organization it left was revoked with it.
     OpenApiContract.expect(audit, 200);
     List<JsonNode> byAdmin = new ArrayList<>();
     mapper
@@ -504,13 +548,25 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
         .containsExactlyInAnyOrder("ORGANIZATION_RENAMED", "INVITATION_CREATED", "USER_DELETED");
     assertThat(byAdmin)
         .allSatisfy(event -> assertThat(event.path("actor").path("email").isNull()).isTrue());
+    List<String> revokers = new ArrayList<>();
+    mapper
+        .readTree(audit.body())
+        .path("events")
+        .forEach(event -> {
+          if ("INVITATION_REVOKED".equals(event.path("action").asString())) {
+            revokers.add(event.path("actor").path("type").asString());
+          }
+        });
+    assertThat(revokers).containsExactly("SYSTEM");
     OpenApiContract.expect(memberList, 200);
     OpenApiContract.expect(invitationList, 200);
+    assertThat(mapper.readTree(invitationList.body()).path("invitations").isEmpty()).isTrue();
+    OpenApiContract.expect(formerList, 200);
     JsonNode creator =
-        mapper.readTree(invitationList.body()).path("invitations").get(0).path("createdBy");
+        mapper.readTree(formerList.body()).path("invitations").get(0).path("createdBy");
     assertThat(creator.path("userId").asString()).isEqualTo(admin.id().toString());
     assertThat(creator.path("email").isNull()).isTrue();
-    for (HttpResponse<String> response : List.of(audit, memberList, invitationList)) {
+    for (HttpResponse<String> response : List.of(audit, memberList, invitationList, formerList)) {
       assertThat(response.body()).doesNotContain(admin.email());
     }
   }
@@ -539,7 +595,8 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
 
     // Then: every invitation to the address is revoked in all three organizations, audited by the
     // system without the address or the user, absent from every list, and the address cannot be
-    // invited while the deletion is pending; the invitation the invitee created stays open
+    // invited while the deletion is pending; the invitation the invitee created is revoked too,
+    // because its creator left the organization
     assertThat(userRow(invitee))
         .containsEntry("status", "DELETION_PENDING")
         .containsEntry("deletion_email_confirmed", true);
@@ -556,7 +613,15 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
           .doesNotContain(invitee.id().toString());
       assertInvitationListWithout(owner, organization, invitee.email());
     }
-    assertThat(fixtures.invitationRow(created.id())).containsEntry("revoked_at", null);
+    assertThat(fixtures.invitationRow(created.id()).get("revoked_at")).isNotNull();
+    assertThat(fixtures.auditRows(own))
+        .filteredOn(row -> created.id().equals(row.get("target_id")))
+        .singleElement()
+        .satisfies(row -> {
+          assertThat(row).containsEntry("action", "INVITATION_REVOKED");
+          assertThat(row).containsEntry("actor_type", "SYSTEM");
+          assertThat(row.get("details").toString()).contains("\"creator-deleted\"");
+        });
     HttpResponse<String> blocked = invite(owner, pendingOrganization, invitee.email(), "viewer");
     OpenApiContract.expect(blocked, 409);
     assertThat(type(blocked)).isEqualTo(ADDRESS_UNAVAILABLE);
@@ -867,6 +932,12 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
         "/v1/console/organizations/" + organization + "/invitations",
         fixtures.token(caller),
         mapper.writeValueAsString(body));
+  }
+
+  /** The token from a creating response's accept link. */
+  private String invitationTokenOf(HttpResponse<String> created) {
+    String link = mapper.readTree(created.body()).path("acceptUrl").asString();
+    return link.substring(link.indexOf("#token=") + "#token=".length());
   }
 
   private HttpResponse<String> invitations(ConsoleUser caller, UUID organization) throws Exception {

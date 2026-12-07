@@ -174,6 +174,19 @@ public class InvitationRepository {
       RETURNING id, organization_id, role
       """;
 
+  /**
+   * A creator's loss of authority (removal, a lowered role, account deletion): the open invitations
+   * (pending or expired) the creator made in the locked organizations, of the roles given. Bound by
+   * organization first (idx_invitations_org_created).
+   */
+  private static final String REVOKE_OPEN_CREATED_BY =
+      """
+      UPDATE organization_invitations SET revoked_at = now(), revoked_by_user_id = ?
+      WHERE organization_id = ANY(?) AND created_by_user_id = ? AND role = ANY(?)
+        AND accepted_at IS NULL AND revoked_at IS NULL
+      RETURNING id, organization_id, role
+      """;
+
   /** Deactivation (step A.7, H.3): every open invitation of the organization. */
   private static final String REVOKE_ALL_OPEN =
       """
@@ -340,11 +353,36 @@ public class InvitationRepository {
           statement.setArray(
               3, statement.getConnection().createArrayOf("uuid", organizationIds.toArray()));
         },
-        (rs, row) ->
-            new RevokedInvitation(
-                rs.getObject("id", UUID.class),
-                rs.getObject("organization_id", UUID.class),
-                Role.fromDatabase(rs.getString("role"))));
+        (rs, row) -> revoked(rs));
+  }
+
+  /**
+   * Revokes every open invitation that {@code creatorId} created in {@code organizationIds}, whose
+   * rows the caller holds locked, and that offers one of {@code roles}, recording {@code
+   * revokedBy}: the invitations a creator who was removed, lowered or deleted may no longer grant.
+   *
+   * @return the revoked invitations
+   */
+  public List<RevokedInvitation> revokeOpenCreatedBy(
+      Collection<UUID> organizationIds, UUID creatorId, Collection<Role> roles, UUID revokedBy) {
+    if (organizationIds.isEmpty() || roles.isEmpty()) {
+      return List.of();
+    }
+    return jdbc.query(
+        REVOKE_OPEN_CREATED_BY,
+        statement -> {
+          statement.setObject(1, revokedBy);
+          statement.setArray(
+              2, statement.getConnection().createArrayOf("uuid", organizationIds.toArray()));
+          statement.setObject(3, creatorId);
+          statement.setArray(
+              4,
+              statement
+                  .getConnection()
+                  .createArrayOf(
+                      "varchar", roles.stream().map(Role::databaseValue).toArray(String[]::new)));
+        },
+        (rs, row) -> revoked(rs));
   }
 
   /**
@@ -372,6 +410,13 @@ public class InvitationRepository {
         .findFirst();
   }
 
+  private static RevokedInvitation revoked(ResultSet rs) throws SQLException {
+    return new RevokedInvitation(
+        rs.getObject("id", UUID.class),
+        rs.getObject("organization_id", UUID.class),
+        Role.fromDatabase(rs.getString("role")));
+  }
+
   private static OpenInvitation open(ResultSet rs) throws SQLException {
     return new OpenInvitation(
         rs.getObject("id", UUID.class), Role.fromDatabase(rs.getString("role")));
@@ -391,7 +436,7 @@ public class InvitationRepository {
   }
 
   /**
-   * An invitation revoked by an account deletion (step A.7).
+   * An invitation revoked by an account deletion (step A.7) or by its creator's loss of authority.
    *
    * @param id the invitation
    * @param organizationId its organization

@@ -210,11 +210,17 @@ sequenceDiagram
         alt PATCH with a new role
             M->>PG: UPDATE organization_memberships SET role, updated_at
             M->>PG: INSERT audit MEMBERSHIP_ROLE_CHANGED, details from and to
+            opt the role was lowered
+                M->>PG: revoke the member's open invitations of roles the new role may not grant
+                M->>PG: INSERT audit INVITATION_REVOKED each, reason creator-role-lowered
+            end
         else PATCH with the same role
             M->>M: no write, no audit row
         else DELETE
             M->>PG: DELETE FROM organization_memberships
             M->>PG: INSERT audit MEMBERSHIP_LEFT (self) or MEMBERSHIP_REMOVED, details role
+            M->>PG: revoke every open invitation the member created in the organization
+            M->>PG: INSERT audit INVITATION_REVOKED each, reason creator-removed
         end
         Note over M,PG: COMMIT runs the deferred last-owner trigger (7.4)
     end
@@ -448,9 +454,11 @@ sequenceDiagram
         break unknown token or organization deactivated
             S-->>B: 404 invitation-invalid
         end
-        alt accepted_by_user_id is this user
+        alt accepted_by_user_id is this user, still a member
             S-->>B: 200 the same answer again, nothing changed
-        else accepted by another user, revoked, or expires_at <= now()
+        else accepted by another user or by this user who has left, revoked, or expires_at <= now()
+            S-->>B: 404 invitation-invalid (the same body)
+        else the inviter's current role (read under the organization lock) may not grant the role
             S-->>B: 404 invitation-invalid (the same body)
         else open and pending
             break the locked user's verified address is not the invited one
@@ -519,8 +527,8 @@ stateDiagram-v2
     [*] --> Pending: created (owner any role, admin developer or viewer)
     Pending --> Expired: expires_at passes (ttl, 7 d)
     Pending --> Accepted: accepted by the user whose verified email is the invited one
-    Pending --> Revoked: revoked, or replaced by a new invitation to the address
-    Expired --> Revoked: revoked, or replaced by a new invitation to the address
+    Pending --> Revoked: revoked, replaced by a new invitation to the address,<br/>or its creator removed, lowered or deleted
+    Expired --> Revoked: revoked, replaced by a new invitation to the address,<br/>or its creator removed, lowered or deleted
     Accepted --> [*]: deleted by retention rule R9, 30 d after acceptance
     Revoked --> [*]: deleted by retention rule R9, 30 d after revocation
     Expired --> [*]: deleted by retention rule R9, 30 d after expiry

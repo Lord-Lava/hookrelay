@@ -53,7 +53,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       a failed token guess counts, and the request holds one pool connection at a time, never the
  *       accept transaction's and a second one). Then one transaction: the user row first (only an
  *       {@code ACTIVE} user with a verified address accepts, also on a repeat), then the token's
- *       organization (active) and invitation rows; every invalid state is the same 404.
+ *       organization (active) and invitation rows; every invalid state is the same 404, including
+ *       an invitation whose creator may no longer grant its role (removed, lowered or deleted) and
+ *       a repeat by a user who is no longer a member.
  * </ul>
  *
  * <p>Lock order (ADR-030, Section 5.6): the action-limit row (creation; committed before the
@@ -124,7 +126,7 @@ public class InvitationService {
     actionLimiter.acquire(ConsoleAction.INVITATION_CREATE, organizationId);
     invitations.lockAddress(InvitationAddressLock.key(email));
     Role actor = guard.lockForCaller(organizationId);
-    if (!RoleChangePolicy.mayChange(actor, Role.VIEWER, role, false)) {
+    if (!RoleChangePolicy.mayInvite(actor, role)) {
       throw new InsufficientRoleException();
     }
     if (invitations.deletionPendingFor(email)) {
@@ -224,13 +226,14 @@ public class InvitationService {
    *
    * @param token a token of the documented shape
    * @return the organization joined and the role granted; the same answer again for a repeat by the
-   *     user who accepted it
+   *     user who accepted it while that user is still a member
    * @throws ConsoleRateLimitedException when the user's acceptance quota is used; nothing else ran
    * @throws IllegalStateException inside a transaction (the charge must commit on its own)
    * @throws ConsoleUserInactiveException when the user is no longer active (under its row lock)
    * @throws EmailNotVerifiedException when the user's stored address is no longer verified
    * @throws InvitationInvalidException for an unknown, expired, revoked or someone else's
-   *     invitation, or one of a deactivated organization
+   *     invitation, one of a deactivated organization, one whose creator may no longer grant its
+   *     role, or a repeat by a user who has left the organization since
    * @throws InvitationEmailMismatchException when the user's verified address is not the invited
    *     one
    * @throws AlreadyMemberException when the user is a member already
@@ -269,9 +272,16 @@ public class InvitationService {
     AcceptedInvitation accepted =
         new AcceptedInvitation(organizationId, organization.name(), invitation.role());
     if (userId.equals(invitation.acceptedByUserId())) {
+      if (memberships.findRole(organizationId, userId).isEmpty()) {
+        // Accepted, then removed or left: the repeat grants nothing and reports nothing.
+        throw new InvitationInvalidException();
+      }
       return accepted;
     }
     if (invitation.acceptedByUserId() != null || invitation.revoked() || invitation.expired()) {
+      throw new InvitationInvalidException();
+    }
+    if (!creatorMayGrant(organizationId, invitation)) {
       throw new InvitationInvalidException();
     }
     if (!user.emailNormalized().equals(invitation.email())) {
@@ -301,6 +311,18 @@ public class InvitationService {
         userId,
         details);
     return accepted;
+  }
+
+  /**
+   * Whether the invitation's creator, as a member now (read under the organization lock), may still
+   * grant its role. Removals, lowered roles and account deletions revoke what the creator may no
+   * longer grant; this repeats the rule at acceptance (defense in depth).
+   */
+  private boolean creatorMayGrant(UUID organizationId, TokenInvitation invitation) {
+    return memberships
+        .findRole(organizationId, invitation.createdByUserId())
+        .filter(creator -> RoleChangePolicy.mayInvite(creator, invitation.role()))
+        .isPresent();
   }
 
   /** The dashboard link that carries {@code token} in its fragment, never in its path or query. */

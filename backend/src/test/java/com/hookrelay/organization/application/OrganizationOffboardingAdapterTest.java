@@ -52,6 +52,7 @@ class OrganizationOffboardingAdapterTest {
   private static final UUID SECOND = UUID.fromString("20000000-0000-4000-8000-000000000002");
   private static final UUID THIRD = UUID.fromString("30000000-0000-4000-8000-000000000003");
   private static final UUID INVITATION = UUID.fromString("40000000-0000-4000-8000-000000000004");
+  private static final UUID CREATED = UUID.fromString("50000000-0000-4000-8000-000000000005");
   private static final String ADDRESS = "dev@example.com";
 
   @Mock private OrganizationRepository organizations;
@@ -87,11 +88,14 @@ class OrganizationOffboardingAdapterTest {
                 new UserMembership(THIRD, Role.OWNER, true, 2)));
     when(invitations.revokeOpenFor(ADDRESS, List.of(FIRST, SECOND, THIRD), USER))
         .thenReturn(List.of(new RevokedInvitation(INVITATION, SECOND, Role.VIEWER)));
+    when(invitations.revokeOpenCreatedBy(List.of(FIRST, THIRD), USER, List.of(Role.values()), USER))
+        .thenReturn(List.of(new RevokedInvitation(CREATED, THIRD, Role.ADMIN)));
 
     // When
     List<UUID> blocking = adapter.lockAndRemoveMemberships(USER, ADDRESS);
 
-    // Then: address lock, organizations ascending, then the rows
+    // Then: address lock, organizations ascending, then the rows; the invitations the user
+    // created in the organizations it left go with its memberships
     assertThat(blocking).isEmpty();
     InOrder order = inOrder(invitations, organizations, memberships, audit);
     order.verify(invitations).lockAddress(InvitationAddressLock.key(ADDRESS));
@@ -109,6 +113,19 @@ class OrganizationOffboardingAdapterTest {
             USER,
             Map.of("role", "developer"));
     order.verify(memberships).delete(THIRD, USER);
+    order
+        .verify(invitations)
+        .revokeOpenCreatedBy(List.of(FIRST, THIRD), USER, List.of(Role.values()), USER);
+    order
+        .verify(audit)
+        .record(
+            AuditActor.system(),
+            THIRD,
+            null,
+            AuditAction.INVITATION_REVOKED,
+            AuditTargetType.INVITATION,
+            CREATED,
+            Map.of("role", "admin", "reason", "creator-deleted"));
     order.verify(invitations).revokeOpenFor(ADDRESS, List.of(FIRST, SECOND, THIRD), USER);
     order
         .verify(audit)

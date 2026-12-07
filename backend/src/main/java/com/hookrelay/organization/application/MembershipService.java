@@ -12,7 +12,10 @@ import com.hookrelay.organization.domain.AuditTargetType;
 import com.hookrelay.organization.domain.Member;
 import com.hookrelay.organization.domain.Membership;
 import com.hookrelay.organization.domain.RoleChangePolicy;
+import com.hookrelay.organization.repository.InvitationRepository;
+import com.hookrelay.organization.repository.InvitationRepository.RevokedInvitation;
 import com.hookrelay.organization.repository.MembershipRepository;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -34,23 +37,40 @@ import org.springframework.transaction.annotation.Transactional;
  *       here under the lock and again at commit by the deferred trigger.
  * </ul>
  *
+ * <p>An invitation grants its role with its creator's authority ({@link
+ * RoleChangePolicy#mayInvite}). A removal or departure revokes every open invitation the member
+ * created in the organization, and a lowered role the ones the new role may not grant, in the same
+ * transaction and under the same organization lock, each with an {@code INVITATION_REVOKED} audit
+ * row and a fixed reason ({@value #CREATOR_REMOVED}, {@value #CREATOR_ROLE_LOWERED}); so a removed
+ * or demoted member cannot regain a role through an invitation sent before (acceptance re-checks
+ * the creator as well).
+ *
  * <p>Lock order (ADR-030): the organization row ({@link OrganizationMutationGuard}), then the
- * target membership row {@code FOR UPDATE}. Each change writes exactly one audit row; the same role
- * again is a 200 without a write or an audit row.
+ * target membership row {@code FOR UPDATE}, then the creator's open invitation rows. Each change
+ * writes one membership audit row; the same role again is a 200 without a write or an audit row.
  */
 public class MembershipService {
 
   private static final String CURSOR_KIND = "members";
 
+  /** The audit reason of an invitation revoked because its creator was removed or left. */
+  static final String CREATOR_REMOVED = "creator-removed";
+
+  /** The audit reason of an invitation revoked because its creator's role was lowered. */
+  static final String CREATOR_ROLE_LOWERED = "creator-role-lowered";
+
   private final MembershipRepository memberships;
+  private final InvitationRepository invitations;
   private final OrganizationMutationGuard guard;
   private final OrganizationAuditService audit;
 
   public MembershipService(
       MembershipRepository memberships,
+      InvitationRepository invitations,
       OrganizationMutationGuard guard,
       OrganizationAuditService audit) {
     this.memberships = memberships;
+    this.invitations = invitations;
     this.guard = guard;
     this.audit = audit;
   }
@@ -108,6 +128,15 @@ public class MembershipService {
           AuditTargetType.MEMBERSHIP,
           userId,
           Map.of("from", target.role().databaseValue(), "to", newRole.databaseValue()));
+      if (newRole.rank() < target.role().rank()) {
+        revokeInvitationsCreatedBy(
+            organizationId,
+            userId,
+            Arrays.stream(Role.values())
+                .filter(role -> !RoleChangePolicy.mayInvite(newRole, role))
+                .toList(),
+            CREATOR_ROLE_LOWERED);
+      }
     }
     return memberships.findMember(organizationId, userId).orElseThrow(MemberNotFoundException::new);
   }
@@ -146,5 +175,26 @@ public class MembershipService {
         AuditTargetType.MEMBERSHIP,
         userId,
         Map.of("role", target.role().databaseValue()));
+    revokeInvitationsCreatedBy(organizationId, userId, List.of(Role.values()), CREATOR_REMOVED);
+  }
+
+  /**
+   * Revokes the open invitations {@code creatorId} created in the locked organization that offer
+   * one of {@code roles}; the caller is recorded as the revoker, with one audit row each.
+   */
+  private void revokeInvitationsCreatedBy(
+      UUID organizationId, UUID creatorId, List<Role> roles, String reason) {
+    List<RevokedInvitation> revoked =
+        invitations.revokeOpenCreatedBy(
+            List.of(organizationId), creatorId, roles, ConsoleContext.require().userId());
+    for (RevokedInvitation invitation : revoked) {
+      audit.record(
+          organizationId,
+          null,
+          AuditAction.INVITATION_REVOKED,
+          AuditTargetType.INVITATION,
+          invitation.id(),
+          Map.of("role", invitation.role().databaseValue(), "reason", reason));
+    }
   }
 }

@@ -172,6 +172,7 @@ class InvitationServiceTest {
     // Given
     activeUser(EMAIL, true);
     openInvitationOfToken(null, false, false);
+    inviterHolds(Role.OWNER);
     when(memberships.findRole(ORGANIZATION, CALLER)).thenReturn(Optional.empty());
     when(memberships.countActive(CALLER)).thenReturn(0);
 
@@ -443,20 +444,22 @@ class InvitationServiceTest {
     // Given
     activeUser(EMAIL, true);
     openInvitationOfToken(null, false, false);
+    inviterHolds(Role.ADMIN);
     when(memberships.findRole(ORGANIZATION, CALLER)).thenReturn(Optional.empty());
     when(memberships.countActive(CALLER)).thenReturn(MEMBERSHIP_LIMIT - 1);
 
     // When
     AcceptedInvitation accepted = service.accept(CALLER, TOKEN);
 
-    // Then: user row, the token's organization, its lock, the invitation's lock, membership,
-    // acceptance and the two audit rows (ADR-030 lock order)
+    // Then: user row, the token's organization, its lock, the invitation's lock, the inviter's
+    // current role, membership, acceptance and the two audit rows (ADR-030 lock order)
     assertThat(accepted).isEqualTo(new AcceptedInvitation(ORGANIZATION, "Acme", Role.DEVELOPER));
     InOrder order = inOrder(invitations, organizations, memberships, audit);
     order.verify(invitations).lockUser(CALLER);
     order.verify(invitations).organizationOfToken(TOKEN_HASH);
     order.verify(organizations).lockActive(ORGANIZATION);
     order.verify(invitations).lockByToken(ORGANIZATION, TOKEN_HASH);
+    order.verify(memberships).findRole(ORGANIZATION, INVITER);
     order.verify(memberships).insert(ORGANIZATION, CALLER, Role.DEVELOPER, INVITER);
     order.verify(invitations).markAccepted(ORGANIZATION, INVITATION, CALLER);
     order
@@ -547,17 +550,67 @@ class InvitationServiceTest {
 
   @Test
   void givenInvitationAcceptedBySameUser_whenAcceptAgain_thenSameAnswerWithoutWrites() {
-    // Given
+    // Given: the user is still a member (with a role changed since)
     activeUser(EMAIL, true);
     openInvitationOfToken(CALLER, false, true);
+    when(memberships.findRole(ORGANIZATION, CALLER)).thenReturn(Optional.of(Role.VIEWER));
 
     // When
     AcceptedInvitation again = service.accept(CALLER, TOKEN);
 
-    // Then: the same answer even after expiry, no membership check, write or audit row
+    // Then: the same answer even after expiry, no inviter check, write or audit row
     assertThat(again).isEqualTo(new AcceptedInvitation(ORGANIZATION, "Acme", Role.DEVELOPER));
-    verifyNoInteractions(memberships, audit);
+    verify(memberships, never()).findRole(ORGANIZATION, INVITER);
+    verify(memberships, never()).insert(any(), any(), any(), any());
     verify(invitations, never()).markAccepted(any(), any(), any());
+    verifyNoInteractions(audit);
+  }
+
+  @Test
+  void givenInvitationAcceptedBySameUserWhoLeftSince_whenAcceptAgain_thenInvitationInvalid() {
+    // Given: accepted by the caller, who is no longer a member
+    activeUser(EMAIL, true);
+    openInvitationOfToken(CALLER, false, false);
+    when(memberships.findRole(ORGANIZATION, CALLER)).thenReturn(Optional.empty());
+
+    // When / Then: the uniform 404, without the organization's name or a role
+    assertThatThrownBy(() -> service.accept(CALLER, TOKEN))
+        .isInstanceOf(InvitationInvalidException.class);
+    verify(memberships, never()).insert(any(), any(), any(), any());
+    verifyNoInteractions(audit);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"DEVELOPER, DEVELOPER", "VIEWER, DEVELOPER", "ADMIN, OWNER", "ADMIN, ADMIN"})
+  void givenInviterWhoMayNoLongerGrantTheRole_whenAccept_thenInvitationInvalidAndNothingWritten(
+      Role inviter, Role invited) {
+    // Given: the inviter's role, read under the organization lock, no longer grants the
+    // invitation's
+    activeUser(EMAIL, true);
+    openInvitationOfToken(null, false, false, invited);
+    inviterHolds(inviter);
+
+    // When / Then
+    assertThatThrownBy(() -> service.accept(CALLER, TOKEN))
+        .isInstanceOf(InvitationInvalidException.class)
+        .hasMessage("This invitation is not valid.");
+    verify(memberships, never()).insert(any(), any(), any(), any());
+    verify(invitations, never()).markAccepted(any(), any(), any());
+    verifyNoInteractions(audit);
+  }
+
+  @Test
+  void givenInviterNoLongerMember_whenAccept_thenInvitationInvalidAndNothingWritten() {
+    // Given: the inviter was removed (or deleted the account) after inviting
+    activeUser(EMAIL, true);
+    openInvitationOfToken(null, false, false);
+    when(memberships.findRole(ORGANIZATION, INVITER)).thenReturn(Optional.empty());
+
+    // When / Then
+    assertThatThrownBy(() -> service.accept(CALLER, TOKEN))
+        .isInstanceOf(InvitationInvalidException.class);
+    verify(memberships, never()).insert(any(), any(), any(), any());
+    verifyNoInteractions(audit);
   }
 
   @Test
@@ -565,12 +618,14 @@ class InvitationServiceTest {
     // Given
     activeUser("other@example.com", true);
     openInvitationOfToken(null, false, false);
+    inviterHolds(Role.ADMIN);
 
     // When / Then
     assertThatThrownBy(() -> service.accept(CALLER, TOKEN))
         .isInstanceOf(InvitationEmailMismatchException.class);
     verify(invitations, never()).markAccepted(any(), any(), any());
-    verifyNoInteractions(memberships, audit);
+    verify(memberships, never()).insert(any(), any(), any(), any());
+    verifyNoInteractions(audit);
   }
 
   @Test
@@ -578,6 +633,7 @@ class InvitationServiceTest {
     // Given
     activeUser(EMAIL, true);
     openInvitationOfToken(null, false, false);
+    inviterHolds(Role.ADMIN);
     when(memberships.findRole(ORGANIZATION, CALLER)).thenReturn(Optional.of(Role.VIEWER));
 
     // When / Then
@@ -592,6 +648,7 @@ class InvitationServiceTest {
     // Given
     activeUser(EMAIL, true);
     openInvitationOfToken(null, false, false);
+    inviterHolds(Role.ADMIN);
     when(memberships.findRole(ORGANIZATION, CALLER)).thenReturn(Optional.empty());
     when(memberships.countActive(CALLER)).thenReturn(MEMBERSHIP_LIMIT);
 
@@ -618,15 +675,25 @@ class InvitationServiceTest {
 
   /** The token's invitation of {@code ORGANIZATION} (developer, invited by INVITER) in a state. */
   private void openInvitationOfToken(UUID acceptedBy, boolean revoked, boolean expired) {
+    openInvitationOfToken(acceptedBy, revoked, expired, Role.DEVELOPER);
+  }
+
+  /** The token's invitation of {@code ORGANIZATION} to {@code role}, invited by INVITER. */
+  private void openInvitationOfToken(UUID acceptedBy, boolean revoked, boolean expired, Role role) {
     when(invitations.organizationOfToken(TOKEN_HASH)).thenReturn(Optional.of(ORGANIZATION));
     when(organizations.lockActive(ORGANIZATION)).thenReturn(true);
     when(invitations.lockByToken(ORGANIZATION, TOKEN_HASH))
         .thenReturn(
             Optional.of(
                 new TokenInvitation(
-                    INVITATION, EMAIL, Role.DEVELOPER, INVITER, acceptedBy, revoked, expired)));
+                    INVITATION, EMAIL, role, INVITER, acceptedBy, revoked, expired)));
     when(organizations.findActive(ORGANIZATION))
         .thenReturn(Optional.of(new Organization(ORGANIZATION, "Acme", NOW)));
+  }
+
+  /** The inviter's current role in {@code ORGANIZATION}. */
+  private void inviterHolds(Role role) {
+    when(memberships.findRole(ORGANIZATION, INVITER)).thenReturn(Optional.of(role));
   }
 
   private static Invitation invitation(Role role) {

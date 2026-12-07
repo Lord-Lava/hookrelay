@@ -140,6 +140,36 @@ class RoleChangePolicyTest {
 
   // ==================== THE RULE TEXT, RESTATED ====================
 
+  // ==================== INVITATION RULE TESTS ====================
+
+  @ParameterizedTest(name = "{0} invites {1}: {2}")
+  @CsvSource({
+    "OWNER, OWNER, true",
+    "OWNER, ADMIN, true",
+    "OWNER, DEVELOPER, true",
+    "OWNER, VIEWER, true",
+    "ADMIN, OWNER, false",
+    "ADMIN, ADMIN, false",
+    "ADMIN, DEVELOPER, true",
+    "ADMIN, VIEWER, true",
+    "DEVELOPER, OWNER, false",
+    "DEVELOPER, ADMIN, false",
+    "DEVELOPER, DEVELOPER, false",
+    "DEVELOPER, VIEWER, false",
+    "VIEWER, OWNER, false",
+    "VIEWER, ADMIN, false",
+    "VIEWER, DEVELOPER, false",
+    "VIEWER, VIEWER, false"
+  })
+  void givenActorAndInvitedRole_whenMayInvite_thenOwnersAnyoneAdminsBelowAdminOthersNoOne(
+      Role actor, Role invited, boolean expected) {
+    // When
+    boolean allowed = RoleChangePolicy.mayInvite(actor, invited);
+
+    // Then: AUTH_PLAN A.4 H.1, "admins may invite developer and viewer only; owners anyone"
+    assertThat(allowed).isEqualTo(expected);
+  }
+
   /**
    * "An actor may change or remove a target membership ... only when: the actor is an owner; or the
    * actor is an admin, the target's current role rank is below 3 and the new role rank is below 3."

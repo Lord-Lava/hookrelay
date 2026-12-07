@@ -4098,9 +4098,12 @@ the user who accepted. The invitation flows are drawn in
    `console-authentication-required` through `ConsoleUserInactiveException`; address not verified
    under the lock: 403 `email-not-verified`), the token's organization without a lock, the active
    organization row `FOR NO KEY UPDATE`, the invitation `FOR UPDATE`; the same 200 for the user who
-   accepted it; one `InvitationInvalidException` (404 `invitation-invalid`, fixed detail) for an
-   unknown token, a deactivated organization, someone else's acceptance, a revocation and
-   `expires_at <= now()`; then the address comparison with the locked row (403
+   accepted it while that user is still a member; one `InvitationInvalidException` (404
+   `invitation-invalid`, fixed detail) for an unknown token, a deactivated organization, someone
+   else's acceptance, a repeat by a user who has left since, a revocation, `expires_at <= now()`
+   and an inviter who, read under the organization lock, is no longer a member or no longer holds
+   a role that may grant the invitation's role (`RoleChangePolicy.mayInvite`); then the address
+   comparison with the locked row (403
    `invitation-email-mismatch`, the invitation stays open), an existing membership (409
    `already-member`) and `memberships.max-per-user` (409 `organization-limit-reached`, "Membership
    limit reached"). The membership's `created_by_user_id` is the inviter;
@@ -4110,6 +4113,13 @@ the user who accepted. The invitation flows are drawn in
    and updates it with the open-row predicate. `GET` pages the open invitations newest first by
    `(created_at, id)` with a `KeysetCursor` bound to `("invitations", organizationId)`; the status
    is `PENDING` or `EXPIRED` by the database clock at the read and is never stored.
+   **The creator's authority** (PR #48 review): an invitation grants its role with its creator's
+   authority. Under the organization lock already held, removing or leaving a membership revokes
+   every open invitation the member created in that organization (`INVITATION_REVOKED`, actor the
+   caller, reason `creator-removed`), lowering a role revokes the ones the new role may not grant
+   (reason `creator-role-lowered`), and account deletion revokes the deleting user's invitations in
+   every organization it leaves (actor SYSTEM, reason `creator-deleted`); acceptance repeats the
+   check (item 4), so an invitation sent before a removal or demotion cannot restore the role.
 6. **Address syntax.** The address is trimmed, 3 to 320 characters of printable ASCII without
    white space, with exactly one `@` that is neither first nor last, and lower-cased with
    `Locale.ROOT` (the plan's subset of an RFC 5322 addr-spec). Non-ASCII addresses are refused:
@@ -4436,7 +4446,8 @@ and [runbooks/keycloak-operations.md](runbooks/keycloak-operations.md#stuck-offb
    membership outside the locked set (SQL outside the locked paths) rolls the transaction back
    rather than locking out of order. Audit rows: `USER_DELETED` per organization left (actor and
    target the user, details its role) and `INVITATION_REVOKED` per revoked invitation (actor
-   SYSTEM, details the role and the reason `account-deleted`). The sole-owner check excludes
+   SYSTEM, details the role and the reason `account-deleted`, or `creator-deleted` for an
+   invitation the deleting user created in an organization it leaves). The sole-owner check excludes
    deactivated organizations; the deferred last-owner trigger (V28) already allowed them to lose
    their last owner.
 4. **Retry job.** `UserOffboardingJob` reads at most 50 pending deletions per run with one

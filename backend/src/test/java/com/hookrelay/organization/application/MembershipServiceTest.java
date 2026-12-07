@@ -17,8 +17,11 @@ import com.hookrelay.organization.domain.AuditAction;
 import com.hookrelay.organization.domain.AuditTargetType;
 import com.hookrelay.organization.domain.Member;
 import com.hookrelay.organization.domain.Membership;
+import com.hookrelay.organization.repository.InvitationRepository;
+import com.hookrelay.organization.repository.InvitationRepository.RevokedInvitation;
 import com.hookrelay.organization.repository.MembershipRepository;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -44,8 +47,10 @@ class MembershipServiceTest {
   private static final UUID CALLER = UUID.fromString("5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d");
   private static final UUID TARGET = UUID.fromString("6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e");
   private static final Instant JOINED = Instant.parse("2026-12-05T10:00:00Z");
+  private static final UUID INVITATION = UUID.fromString("7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f");
 
   @Mock private MembershipRepository memberships;
+  @Mock private InvitationRepository invitations;
   @Mock private OrganizationMutationGuard guard;
   @Mock private OrganizationAuditService audit;
   @InjectMocks private MembershipService service;
@@ -71,7 +76,7 @@ class MembershipServiceTest {
 
     // Then: organization row, membership row, owner count, update, audit (ADR-030 lock order)
     assertThat(changed.role()).isEqualTo(Role.ADMIN);
-    InOrder order = inOrder(guard, memberships, audit);
+    InOrder order = inOrder(guard, memberships, audit, invitations);
     order.verify(guard).lockForCaller(ORGANIZATION);
     order.verify(memberships).lock(ORGANIZATION, TARGET);
     order.verify(memberships).countOwners(ORGANIZATION);
@@ -85,6 +90,10 @@ class MembershipServiceTest {
             AuditTargetType.MEMBERSHIP,
             TARGET,
             Map.of("from", "owner", "to", "admin"));
+    order
+        .verify(invitations)
+        .revokeOpenCreatedBy(
+            List.of(ORGANIZATION), TARGET, List.of(Role.OWNER, Role.ADMIN), CALLER);
   }
 
   @Test
@@ -98,7 +107,7 @@ class MembershipServiceTest {
     service.remove(ORGANIZATION, TARGET);
 
     // Then
-    InOrder order = inOrder(guard, memberships, audit);
+    InOrder order = inOrder(guard, memberships, audit, invitations);
     order.verify(guard).lockForCaller(ORGANIZATION);
     order.verify(memberships).lock(ORGANIZATION, TARGET);
     order.verify(memberships).delete(ORGANIZATION, TARGET);
@@ -111,6 +120,90 @@ class MembershipServiceTest {
             AuditTargetType.MEMBERSHIP,
             TARGET,
             Map.of("role", "viewer"));
+    order
+        .verify(invitations)
+        .revokeOpenCreatedBy(List.of(ORGANIZATION), TARGET, List.of(Role.values()), CALLER);
+  }
+
+  // ==================== THE CREATOR'S INVITATIONS ====================
+
+  @Test
+  void givenRemovedAdminWithOpenInvitation_whenRemove_thenRevokedWithCreatorRemovedAudit() {
+    // Given
+    caller(Role.OWNER);
+    when(guard.lockForCaller(ORGANIZATION)).thenReturn(Role.OWNER);
+    when(memberships.lock(ORGANIZATION, TARGET)).thenReturn(membership(TARGET, Role.ADMIN));
+    when(invitations.revokeOpenCreatedBy(
+            List.of(ORGANIZATION), TARGET, List.of(Role.values()), CALLER))
+        .thenReturn(List.of(new RevokedInvitation(INVITATION, ORGANIZATION, Role.DEVELOPER)));
+
+    // When
+    service.remove(ORGANIZATION, TARGET);
+
+    // Then: after the membership's own audit row, one revocation row with the fixed reason
+    InOrder order = inOrder(memberships, invitations, audit);
+    order.verify(memberships).delete(ORGANIZATION, TARGET);
+    order
+        .verify(audit)
+        .record(
+            ORGANIZATION,
+            null,
+            AuditAction.MEMBERSHIP_REMOVED,
+            AuditTargetType.MEMBERSHIP,
+            TARGET,
+            Map.of("role", "admin"));
+    order
+        .verify(invitations)
+        .revokeOpenCreatedBy(List.of(ORGANIZATION), TARGET, List.of(Role.values()), CALLER);
+    order
+        .verify(audit)
+        .record(
+            ORGANIZATION,
+            null,
+            AuditAction.INVITATION_REVOKED,
+            AuditTargetType.INVITATION,
+            INVITATION,
+            Map.of("role", "developer", "reason", "creator-removed"));
+  }
+
+  @Test
+  void givenAdminLoweredToViewer_whenChangeRole_thenEveryInvitationRoleRevokedAndAudited() {
+    // Given
+    caller(Role.OWNER);
+    when(guard.lockForCaller(ORGANIZATION)).thenReturn(Role.OWNER);
+    when(memberships.lock(ORGANIZATION, TARGET)).thenReturn(membership(TARGET, Role.ADMIN));
+    when(memberships.findMember(ORGANIZATION, TARGET)).thenReturn(member(TARGET, Role.VIEWER));
+    when(invitations.revokeOpenCreatedBy(
+            List.of(ORGANIZATION), TARGET, List.of(Role.values()), CALLER))
+        .thenReturn(List.of(new RevokedInvitation(INVITATION, ORGANIZATION, Role.VIEWER)));
+
+    // When
+    service.changeRole(ORGANIZATION, TARGET, Role.VIEWER);
+
+    // Then: a viewer may grant no role, so every role is revoked
+    verify(audit)
+        .record(
+            ORGANIZATION,
+            null,
+            AuditAction.INVITATION_REVOKED,
+            AuditTargetType.INVITATION,
+            INVITATION,
+            Map.of("role", "viewer", "reason", "creator-role-lowered"));
+  }
+
+  @Test
+  void givenPromotion_whenChangeRole_thenNoInvitationRevoked() {
+    // Given
+    caller(Role.OWNER);
+    when(guard.lockForCaller(ORGANIZATION)).thenReturn(Role.OWNER);
+    when(memberships.lock(ORGANIZATION, TARGET)).thenReturn(membership(TARGET, Role.DEVELOPER));
+    when(memberships.findMember(ORGANIZATION, TARGET)).thenReturn(member(TARGET, Role.ADMIN));
+
+    // When
+    service.changeRole(ORGANIZATION, TARGET, Role.ADMIN);
+
+    // Then
+    verifyNoInteractions(invitations);
   }
 
   // ==================== RULES UNDER THE LOCK ====================
@@ -141,7 +234,7 @@ class MembershipServiceTest {
     assertThatThrownBy(() -> service.remove(ORGANIZATION, CALLER))
         .isInstanceOf(LastOwnerException.class);
     verify(memberships, never()).delete(any(), any());
-    verifyNoInteractions(audit);
+    verifyNoInteractions(audit, invitations);
   }
 
   @Test
@@ -159,7 +252,7 @@ class MembershipServiceTest {
     assertThat(unchanged.role()).isEqualTo(Role.DEVELOPER);
     verify(memberships, never()).updateRole(any(), any(), any());
     verify(memberships, never()).countOwners(any());
-    verifyNoInteractions(audit);
+    verifyNoInteractions(audit, invitations);
   }
 
   @Test

@@ -17,6 +17,11 @@ import java.util.Objects;
  * <p><b>Self rule</b> (the actor is the target; it replaces the rank rule): any member may lower
  * their own role to any lower role, keep it (a no-op) and leave; raising one's own role is always
  * refused.
+ *
+ * <p><b>Invitation rule</b> (step A.4, H.1): an invitation grants its role as the rank rule lets
+ * its creator grant it to a newcomer ({@link #mayInvite}). It is decided with the creator's current
+ * role, so an invitation whose creator was removed or lowered stops granting what the creator no
+ * longer may grant.
  */
 public final class RoleChangePolicy {
 
@@ -58,6 +63,15 @@ public final class RoleChangePolicy {
       case ADMIN -> belowAdmin(target);
       case DEVELOPER, VIEWER -> false;
     };
+  }
+
+  /**
+   * Whether a member whose role is {@code actor} may invite a newcomer to {@code invited}: the rank
+   * rule applied to a viewer-ranked newcomer, so owners invite anyone, admins developers and
+   * viewers only, and developers and viewers no one.
+   */
+  public static boolean mayInvite(Role actor, Role invited) {
+    return mayChange(actor, Role.VIEWER, invited, false);
   }
 
   private static boolean belowAdmin(Role role) {

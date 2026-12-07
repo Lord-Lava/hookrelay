@@ -31,9 +31,11 @@ public enum AuditAction {
   INVITATION_CREATED("role"),
   /**
    * Details: the revoked invitation's {@code role}, and the fixed {@code reason} {@code replaced}
-   * when a new invitation to the same address replaced it (step A.4), or {@code account-deleted}
-   * when the deletion of the invited address's verified account revoked it (step A.7, actor
-   * system).
+   * when a new invitation to the same address replaced it (step A.4), {@code account-deleted} when
+   * the deletion of the invited address's verified account revoked it (step A.7, actor system), or,
+   * when its creator lost the authority to grant it, {@code creator-removed} (removed or left),
+   * {@code creator-role-lowered} (a lowered role) or {@code creator-deleted} (account deletion,
+   * actor system).
    */
   INVITATION_REVOKED("role", "reason"),
   /** Details: the accepted invitation's {@code role} (step A.4). */
