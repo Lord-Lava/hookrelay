@@ -485,7 +485,7 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   A container holds at most five policies.
   Renewing the account key that signed a token (`az storage account keys renew`) revokes every
   token it signed: do it yearly and after a compromise, then rotate as above.
-- **Restore drills use their own, read-only credential.** A drill (`restore-drill.sh --pitr`) only
+- **Restore drills use their own, read-only credential.** A drill (`restore-drill.sh --pitr` or `--latest`) only
   reads the repository, so it must not mount the read, write and delete token above into its
   throwaway container. Create a second stored access policy that allows read and list only and
   expires within a day, a token for it, and a drill-only secrets directory that holds that token and
@@ -499,7 +499,9 @@ container only (pgBackRest `repo1-azure-account=<storage-account>`,
   (umask 077 && az storage container generate-sas --account-name <storage-account> --name hookrelay-backups \
     --policy-name <drill-policy> --https-only --auth-mode key --output tsv >hookrelay-drill.sas)
   # install -d -m 0700 a drill secrets directory, install the token as pgbackrest-repo1-azure-key and
-  # the passphrase as pgbackrest-repo1-cipher-pass in it (mode 0400), run the drill, then:
+  # the passphrase as pgbackrest-repo1-cipher-pass in it (mode 0400); nothing else, also for
+  # --app-check (the drill gives the restored application role a throwaway password). Run the drill
+  # (--latest on an idle host, docs/operations/backup-restore.md "Which repository drill"), then:
   az storage container policy delete --account-name <storage-account> --container-name hookrelay-backups \
     --name <drill-policy> --auth-mode key
   ```
