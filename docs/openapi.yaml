@@ -4630,7 +4630,7 @@ components:
           type: string
           minLength: 1
           maxLength: 120
-          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and zero-width characters), private-use or unassigned code points.
+          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and the zero-width space; the zero-width joiner and non-joiner are allowed), private-use or unassigned code points.
     Member:
       type: object
       required: [userId, email, displayName, role, joinedAt]
@@ -4791,7 +4791,7 @@ components:
           type: string
           minLength: 1
           maxLength: 120
-          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and zero-width characters), private-use or unassigned code points; unique within the organization per environment.
+          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and the zero-width space; the zero-width joiner and non-joiner are allowed), private-use or unassigned code points; unique within the organization per environment.
         environment: { $ref: '#/components/schemas/Environment' }
     ProjectNameRequest:
       type: object
@@ -4802,7 +4802,7 @@ components:
           type: string
           minLength: 1
           maxLength: 120
-          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and zero-width characters), private-use or unassigned code points.
+          description: 1 to 120 characters after trimming, without control, format (such as bidirectional overrides and the zero-width space; the zero-width joiner and non-joiner are allowed), private-use or unassigned code points.
     ApiKeyUser:
       type: object
       required: [userId, email]
@@ -4849,7 +4849,7 @@ components:
           type: string
           minLength: 1
           maxLength: 80
-          description: 1 to 80 characters after trimming, without control, format (such as bidirectional overrides and zero-width characters), private-use or unassigned code points.
+          description: 1 to 80 characters after trimming, without control, format (such as bidirectional overrides and the zero-width space; the zero-width joiner and non-joiner are allowed), private-use or unassigned code points.
     CreatedApiKey:
       type: object
       required: [apiKey, secret]

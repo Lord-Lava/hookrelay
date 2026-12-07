@@ -28,8 +28,6 @@ class DisplayTextTest {
         "00AD",
         "061C",
         "200B",
-        "200C",
-        "200D",
         "200E",
         "202A",
         "202E",
@@ -61,6 +59,18 @@ class DisplayTextTest {
   @ParameterizedTest(name = "{0}")
   @CsvSource({"Acme Corp", "Dév Ëxample", "株式会社", "Ąćme-Ltd. (EU)", "Acme 😀"})
   void givenVisibleText_whenChecked_thenDisplayable(String text) {
+    // When / Then
+    assertThat(DisplayText.displayable(text)).isTrue();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(
+      strings = {
+        "\u0915\u094D\u200D\u0937", // Devanagari: half form requested with a joiner
+        "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645", // Persian: non-joiner inside a word
+        "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67" // emoji family sequence
+      })
+  void givenTextNeedingZeroWidthJoiners_whenChecked_thenDisplayable(String text) {
     // When / Then
     assertThat(DisplayText.displayable(text)).isTrue();
   }

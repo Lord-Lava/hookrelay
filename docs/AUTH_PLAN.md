@@ -1575,8 +1575,9 @@ and the implementation notes of ADR-030 and ADR-031 are authoritative for the de
   could spoof a name in member lists, the audit view and invitation responses.
   `common.DisplayText` now also refuses format (Cf), private-use (Co), unassigned (Cn) and unpaired
   surrogate (Cs) code points: the display name drops them, the three request names answer the
-  same 400 with the same fixed detail. A consequence: ZWJ and ZWNJ (U+200D, U+200C), which some
-  scripts and emoji sequences use, are refused in names too. Tests: `DisplayTextTest`, the
+  same 400 with the same fixed detail. The zero-width joiner and non-joiner (U+200D, U+200C) stay
+  allowed: Indic scripts, Persian and emoji sequences need them, and they cannot reorder or hide
+  text. Tests: `DisplayTextTest`, the
   converter's and `OrganizationConsoleHttpIntegrationTest`'s invalid-name cases.
 - Review fix (2026-12-07, PR #48 review, comment 22): `ConsolePermissionCoverageValidator` also
   refuses, at start-up, an `ORGANIZATION`-scoped route with a `{projectId}` variable and a
