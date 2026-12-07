@@ -188,6 +188,12 @@ secret fail from the moment Keycloak has the new one until the client is redeplo
 3. `deploy/bin/deploy.sh --recreate-keycloak`: it runs
    `deploy/postgres/bin/ensure-keycloak-database.sh` (`ALTER ROLE keycloak ... PASSWORD`, logging
    off for that session) and then recreates Keycloak, which reads `keycloak.conf` at start.
+   Every other form of `deploy.sh` (a plain deployment, `--check`, `--recreate-backend`,
+   `--recreate-postgres`) refuses before anything changes while the running Keycloak's mounted
+   `keycloak.conf` differs from the rendered one: it would otherwise change role `keycloak`'s
+   password under a Keycloak that keeps the old one, and Keycloak's new database connections would
+   fail. The two files are compared through a pipe, never printed. A stopped Keycloak is not
+   compared: Docker binds the rendered file again when the container starts.
 
 ### SMTP settings (deferred, question Q-A03)
 
@@ -195,6 +201,13 @@ The beta starts with `KEYCLOAK_SMTP_ENABLED=false`, so Keycloak sends no email: 
 at "verify your email", and password reset cannot complete. To enable it, after the provider is
 chosen and its egress reviewed:
 
+0. Re-review the Trivy exceptions of the Keycloak image that rest on Keycloak having no Internet
+   egress: the entries of [deploy/keycloak/trivyignore.yaml](../../deploy/keycloak/trivyignore.yaml)
+   whose statement ends "Re-review before SMTP is enabled" (today CVE-2026-91403, the JDK's trust in
+   distrusted eMudhra intermediates, which matters once Keycloak opens TLS connections to an SMTP
+   relay). Rewrite or remove each in a reviewed change (AGENTS.md section 4.5,
+   [dependency-review.md](../dependency-review.md)). `deploy.sh` refuses `KEYCLOAK_SMTP_ENABLED=true`
+   while such a statement exists and names the entries.
 1. Add `keycloak-smtp-password` to the store and render; set `KEYCLOAK_SMTP_ENABLED=true`,
    `KEYCLOAK_SMTP_HOST`, `KEYCLOAK_SMTP_PORT` (465 implicit TLS or 587 STARTTLS), `KEYCLOAK_SMTP_FROM`
    and `KEYCLOAK_SMTP_USER` in `deploy/.env.prod`.

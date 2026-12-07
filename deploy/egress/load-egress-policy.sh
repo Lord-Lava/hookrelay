@@ -6,7 +6,16 @@
 #   load-egress-policy.sh                     prepare the kernel, check and apply the policy
 #   load-egress-policy.sh --check             build and check only (nft -c), change nothing
 #   load-egress-policy.sh --print             print the generated batch, change nothing
+#   load-egress-policy.sh --verify-loaded     exit 0 only when the loaded table is this --policy file
+#                                             (deploy/bin/deploy.sh and verify-egress.sh run it)
 #   options: --config FILE (default /etc/hookrelay/egress.conf), --policy FILE
+#
+# Version marker (PR #48 review, comment 4). The policy's table comment holds the placeholder
+# "hookrelay-egress-policy sha256:@POLICY_SHA256@" exactly once; the batch carries the policy text
+# with the placeholder replaced by the SHA-256 of the policy file, so the loaded table names the
+# file it came from. --verify-loaded compares that comment with the file's current digest: a host
+# whose loaded policy predates the checkout (new rules arrive with a release but apply only after
+# `systemctl reload hookrelay-egress`) is refused before anything is deployed.
 #
 # The configuration file holds KEY=VALUE lines and is read, never sourced (egress.conf.example):
 #   HOOKRELAY_SSH_ALLOW_V4    required unless _V6 is set: operator addresses or CIDRs for SSH
@@ -30,6 +39,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--check) mode=check ;;
 	--print) mode=print ;;
+	--verify-loaded) mode=verify-loaded ;;
 	--config) config=${2:?--config needs a file}; shift ;;
 	--policy) policy=${2:?--policy needs a file}; shift ;;
 	*) echo "load-egress-policy: unknown argument: $1" >&2; exit 2 ;;
@@ -43,6 +53,23 @@ fail() {
 }
 
 [ -r "$policy" ] || fail "policy file not readable: $policy"
+placeholder='hookrelay-egress-policy sha256:@POLICY_SHA256@'
+[ "$(grep -c -F "$placeholder" "$policy")" = 1 ] ||
+	fail "$policy must hold the version marker \"$placeholder\" exactly once (the table's comment)"
+digest=$(sha256sum "$policy" | cut -d ' ' -f 1)
+[[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "could not compute the SHA-256 of $policy"
+marker="hookrelay-egress-policy sha256:$digest"
+
+if [ "$mode" = verify-loaded ]; then
+	listing=$(nft list table inet hookrelay_egress 2>/dev/null) ||
+		fail "table inet hookrelay_egress is not loaded (systemctl status hookrelay-egress)"
+	loaded=$(printf '%s\n' "$listing" | sed -n -E 's/^\tcomment "(hookrelay-egress-policy [^"]*)"$/\1/p' | head -n 1)
+	[ "$loaded" = "$marker" ] ||
+		fail "the loaded table inet hookrelay_egress is '${loaded:-a policy without a version marker}', not $policy ($marker): run 'systemctl reload hookrelay-egress' to load the checkout's policy (deploy/README.md, Upgrades)"
+	echo "load-egress-policy: the loaded table inet hookrelay_egress is $policy ($marker)"
+	exit 0
+fi
+
 [ -r "$config" ] || fail "configuration file not readable: $config (see egress.conf.example)"
 
 # KEY=VALUE without shell evaluation; the last assignment of a key wins.
@@ -86,7 +113,8 @@ workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
 batch="$workdir/hookrelay-egress-load.nft"
 {
-	printf 'include "%s"\n' "$policy"
+	# The policy text itself (not an include), with its version marker filled in.
+	sed "s/sha256:@POLICY_SHA256@/sha256:$digest/" "$policy"
 	[ -z "$dns_v4" ] || printf 'add element inet hookrelay_egress dns_resolvers_v4 { %s }\n' "$dns_v4"
 	[ -z "$ssh_v4" ] || printf 'add element inet hookrelay_egress ssh_allowed_v4 { %s }\n' "$ssh_v4"
 	[ -z "$ssh_v6" ] || printf 'add element inet hookrelay_egress ssh_allowed_v6 { %s }\n' "$ssh_v6"
@@ -123,4 +151,4 @@ sysctl -q -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6t
 	fail "net.bridge.bridge-nf-call-iptables could not be set to 1 (rules between containers of one bridge would not apply)"
 nft -c -f "$batch"
 nft -f "$batch"
-echo "load-egress-policy: table inet hookrelay_egress loaded (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443})"
+echo "load-egress-policy: table inet hookrelay_egress loaded, $marker (DNS override servers: ${dns_v4:-none}; edge admission: ${edge_v4:-off}; backup targets: ${backup_v4:-public 443})"

@@ -41,6 +41,8 @@ vulnerabilities:
     statement: >-
       HIGH, memory exhaustion when Java deserialization reads crafted CompactHashMap, CompactHashSet or MapMakerInternalMap objects; Keycloak does not Java-deserialize Guava collections from untrusted input (upstream issue keycloak/keycloak#54855, labelled status/not-vulnerable, backport to 26.8 planned), HookRelay adds no extension, and the container has a 1,024 MiB memory limit. Fixed in Guava 33.7.2.
     expired_at: 2027-01-04
+  # deploy/bin/deploy.sh refuses KEYCLOAK_SMTP_ENABLED=true while this statement ends with its SMTP
+  # re-review sentence (PR #48 review, comment 25; docs/runbooks/keycloak-operations.md, SMTP).
   - id: CVE-2026-91403
     purls:
       - pkg:rpm/redhat/java-21-openjdk-headless@21.0.13.1.2-1.2.el9

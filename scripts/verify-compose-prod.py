@@ -1097,6 +1097,15 @@ def check_egress_policy(text):
     require(re.search(r'ip\s+daddr\s+@backup_endpoints_v4\s+tcp\s+dport\s+443\s+accept', backup_targets)
             and (backup_targets.strip().splitlines()[-1].strip().endswith('drop') if backup_targets.strip() else False),
             'backup_targets_only must admit only @backup_endpoints_v4 on TCP 443 and end with a drop')
+    # PR #48 review, comment 4: the loader writes the file's digest into this marker, and deploy.sh
+    # refuses a host whose loaded table carries another; a bridge without a chain is dropped last.
+    require(text.count(POLICY_MARKER) == 1 and re.search(rf'^\s*comment\s+"{re.escape(POLICY_MARKER)}"\s*$', text, re.MULTILINE),
+            f'the table does not carry the version marker comment "{POLICY_MARKER}" exactly once')
+    rules = chain_rules(text, 'forward')
+    require(rules and rules[-1] == UNKNOWN_BRIDGE_RULE,
+            f'the forward chain does not end with "{UNKNOWN_BRIDGE_RULE}" (a bridge without a chain would be unfiltered)')
+    require(not [rule for rule in rules[:-1] if rule.startswith('iifname "hr-*"') and not rule.startswith('iifname "hr-*" limit ')],
+            'a catch-all for hr-* bridges precedes the forward chain\'s last rule')
     found.extend(check_edge_admission(text))
     found.extend(check_keycloak_policy(text))
     return found
@@ -1107,6 +1116,9 @@ def chain_rules(text, name):
     return [' '.join(line.split()) for line in nft_chain(text, name).splitlines() if line.strip()]
 
 
+# The policy's version marker (the loader replaces the placeholder) and the forward chain's last rule.
+POLICY_MARKER = 'hookrelay-egress-policy sha256:@POLICY_SHA256@'
+UNKNOWN_BRIDGE_RULE = 'iifname "hr-*" counter name "unknown_bridge_denied" drop'
 KEYCLOAK_EDGE_RULE = 'ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30 tcp dport 8080 accept'
 KEYCLOAK_DATA_RULE = 'ip saddr 172.29.0.12 ip daddr 172.29.0.10 tcp dport 5432 accept'
 

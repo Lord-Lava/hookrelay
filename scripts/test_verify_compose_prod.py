@@ -289,6 +289,7 @@ BOGONS = ('0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 17
           '192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, '
           '198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4')
 COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
+\tcomment "hookrelay-egress-policy sha256:@POLICY_SHA256@"
 \tset bogons_v4 {{
 \t\ttype ipv4_addr
 \t\tflags interval
@@ -313,6 +314,7 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\toifname "hr-kc-egress" ct state new counter name "kc_egress_denied" drop
 \t\tiifname "hr-edge" jump from_edge
 \t\toifname "hr-ingress" ct state new jump edge_admission
+\t\tiifname "hr-*" counter name "unknown_bridge_denied" drop
 \t}}
 \tchain from_edge {{
 \t\tmeta nfproto ipv6 counter name "edge_denied" drop
@@ -1069,6 +1071,46 @@ class ComposePolicyTest(unittest.TestCase):
                 self.assertIn('egress-policy', rules(verify.check_egress_policy(policy)))
 
     # ==================== EDGE ADMISSION (decision D-07) ====================
+
+    def test_givenPolicyWithoutVersionMarkerOrBridgeCatchAll_whenChecked_thenViolation(self):
+        # PR #48 review, comment 4: deploy.sh compares the loaded table's marker with the checkout's
+        # file, and a bridge without a chain of its own must not leave the host unfiltered.
+        catch_all = '\t\tiifname "hr-*" counter name "unknown_bridge_denied" drop\n'
+        marker = '\tcomment "hookrelay-egress-policy sha256:@POLICY_SHA256@"\n'
+        mutations = {
+            'no catch-all': lambda policy: policy.replace(catch_all, ''),
+            'catch-all before a bridge chain': lambda policy: policy.replace(catch_all, '').replace(
+                '\t\tiifname "hr-egress" jump from_egress\n', catch_all + '\t\tiifname "hr-egress" jump from_egress\n'),
+            'catch-all accepts': lambda policy: policy.replace(catch_all, catch_all.replace(' drop\n', ' accept\n')),
+            'no version marker': lambda policy: policy.replace(marker, ''),
+            'marker without the placeholder': lambda policy: policy.replace('@POLICY_SHA256@', 'v1'),
+            'second marker': lambda policy: policy.replace(marker, marker + '\t# hookrelay-egress-policy sha256:@POLICY_SHA256@\n'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                policy = mutate(COMPLIANT_POLICY)
+                self.assertNotEqual(COMPLIANT_POLICY, policy, label)
+
+                # When
+                violations = verify.check_egress_policy(policy)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations))
+
+    def test_givenRepositoryPolicy_whenChecked_thenEveryComposeBridgeHasAChainBeforeTheCatchAll(self):
+        # Given
+        policy = (verify.DEPLOY / 'egress' / 'hookrelay-egress.nft').read_text(encoding='utf-8')
+        bridges = sorted(network['bridge'] for network in verify.SMTP_NETWORKS.values())
+
+        # When
+        forward = verify.chain_rules(policy, 'forward')
+
+        # Then
+        self.assertEqual('iifname "hr-*" counter name "unknown_bridge_denied" drop', forward[-1])
+        for bridge in bridges:
+            self.assertTrue(any(rule.startswith(f'iifname "{bridge}" jump ') for rule in forward[:-1]), bridge)
+        self.assertEqual([], verify.check_egress_policy(policy))
 
     def test_givenEdgeAdmissionBypassable_whenChecked_thenViolation(self):
         # Given: every path into Caddy must pass the admission chain before it is accepted

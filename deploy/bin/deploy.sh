@@ -18,7 +18,8 @@
 #                                        recreate only keycloak (and update role keycloak's password first):
 #                                        after deploy/bin/render-secrets.sh changed keycloak-db-password,
 #                                        which Keycloak reads from keycloak.conf when it starts (step A.1,
-#                                        docs/runbooks/keycloak-operations.md)
+#                                        docs/runbooks/keycloak-operations.md). Every other form refuses
+#                                        while the running Keycloak started with another keycloak.conf
 #   sudo deploy/bin/deploy.sh --rollback
 #                                        redeploy the release before the current one
 #                                        (deploy/.last-good.previous); refused when none is recorded
@@ -53,11 +54,19 @@
 # Keycloak (step A.1 of docs/AUTH_PLAN.md, ADR-028): before `up` the script renders the realm import
 # file (deploy/keycloak/bin/render-realm.py, into HOOKRELAY_RUNTIME_DIR), starts PostgreSQL and runs
 # deploy/postgres/bin/ensure-keycloak-database.sh (role and database keycloak; a rotated password takes
-# effect). With KEYCLOAK_SMTP_ENABLED=true it adds deploy/compose.smtp.yml. The smoke also checks the
-# sign-in host's discovery document and its 404 for the admin console.
+# effect). With KEYCLOAK_SMTP_ENABLED=true it adds deploy/compose.smtp.yml, unless a Trivy exception of
+# deploy/keycloak/trivyignore.yaml still rests on Keycloak having no Internet egress. The smoke also
+# checks the sign-in host's discovery document and its 404 for the admin console.
+#
+# Host firewall: the loaded table inet hookrelay_egress must be this checkout's
+# deploy/egress/hookrelay-egress.nft (its version marker, load-egress-policy.sh --verify-loaded); after
+# an upgrade that changed the policy, `systemctl reload hookrelay-egress` comes first (deploy/README.md).
+#
+# Sourced (scripts/test_deploy_script.py), the script defines its functions and returns before the
+# main flow.
 set -euo pipefail
 
-deploy_dir=$(cd "$(dirname "$0")/.." && pwd)
+deploy_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 repository=$(dirname "$deploy_dir")
 env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 compose_file=$deploy_dir/compose.prod.yml
@@ -236,6 +245,20 @@ check_keycloak_settings() {
 		done
 		[[ $(setting KEYCLOAK_SMTP_PORT) =~ ^(465|587)$ ]] || fail "KEYCLOAK_SMTP_PORT must be 465 or 587 (the host policy allows no other)"
 	fi
+	check_smtp_premises
+}
+
+# A Trivy exception of the Keycloak image whose statement says "Re-review before SMTP is enabled" rests
+# on Keycloak having no Internet egress (PR #48 review, comment 25; today CVE-2026-91403, the JDK's
+# eMudhra trust): SMTP stays refused until that exception is re-reviewed and rewritten or removed.
+check_smtp_premises() {
+	local ignore_file=$deploy_dir/keycloak/trivyignore.yaml entries
+	[ "$(setting KEYCLOAK_SMTP_ENABLED)" = true ] || return 0
+	[ -f "$ignore_file" ] || return 0
+	entries=$(awk '/^[[:space:]]*#/ { next } /^[[:space:]]*- id:/ { id = $3 }
+		/Re-review before SMTP is enabled/ && id != "" { print id }' "$ignore_file" | sort -u | xargs)
+	[ -z "$entries" ] ||
+		fail "KEYCLOAK_SMTP_ENABLED=true, but the Trivy exception(s) $entries of deploy/keycloak/trivyignore.yaml rest on Keycloak having no Internet egress (\"Re-review before SMTP is enabled\"): re-review them first (docs/dependency-review.md, AGENTS.md section 4.5) and rewrite or remove them (docs/runbooks/keycloak-operations.md, SMTP settings)"
 }
 
 check_secrets() {
@@ -332,6 +355,11 @@ check_host_policy() {
 	if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
 		systemctl is-active --quiet hookrelay-egress.service || fail "hookrelay-egress.service is not active"
 	fi
+	# A policy loaded before this checkout (PR #48 review, comment 4): new rules, for example the A.1
+	# chains of Keycloak's networks, apply only after a reload, and a bridge the old policy does not
+	# know would be unfiltered.
+	"$deploy_dir/egress/load-egress-policy.sh" --verify-loaded --policy "$deploy_dir/egress/hookrelay-egress.nft" >/dev/null ||
+		fail "the loaded host firewall is not this checkout's deploy/egress/hookrelay-egress.nft: run 'systemctl reload hookrelay-egress', check it with deploy/egress/verify-egress.sh, then deploy again (deploy/README.md, Upgrades)"
 }
 
 verify_signature() {
@@ -372,6 +400,28 @@ prepare_keycloak() {
 		fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
 	HOOKRELAY_COMPOSE=$(compose_string) "$deploy_dir/postgres/bin/ensure-keycloak-database.sh" ||
 		fail "role and database keycloak could not be ensured (deploy/postgres/bin/ensure-keycloak-database.sh)"
+}
+
+# Keycloak reads keycloak.conf only when it starts, while every deployment applies keycloak-db-password
+# to role keycloak (prepare_keycloak). After a rotation a running Keycloak would keep the old password,
+# and its new database connections would fail (PR #48 review, comment 13). Its mounted keycloak.conf
+# is the file it started with: render-secrets.sh renames a new file over the host path, and a bind
+# mount keeps the file it was created with. So a difference from the secrets directory means a
+# rotation since Keycloak started; only --recreate-keycloak, which recreates it after the password
+# change, may proceed. The files are compared through a pipe and never printed.
+check_keycloak_password_rotation() {
+	local running
+	running=$(compose ps --status running --quiet keycloak 2>/dev/null || true)
+	[ -n "$running" ] || return 0
+	if compose exec -T keycloak cat /run/secrets/keycloak.conf 2>/dev/null |
+		cmp -s - "$(setting HOOKRELAY_SECRETS_DIR)/keycloak.conf"; then
+		return 0
+	fi
+	if $recreate_keycloak; then
+		note "keycloak-db-password differs from the running Keycloak's: --recreate-keycloak applies it and recreates Keycloak"
+		return 0
+	fi
+	fail "keycloak-db-password differs from the one the running Keycloak started with (or its keycloak.conf could not be read): this deployment would change role keycloak's password under it. Run deploy.sh --recreate-keycloak first (docs/runbooks/keycloak-operations.md, Database password rotation), then deploy again"
 }
 
 # Compose's interpolation environment must hold exactly the checked value of every setting of the
@@ -447,6 +497,10 @@ smoke_keycloak() { # the sign-in host serves realm hookrelay's discovery documen
 	note "smoke passed: $issuer discovery 200 with S256; /admin/, /realms/master/, /metrics and client registration 404 at the sign-in host"
 }
 
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+	return 0
+fi
+
 [ "$(id -u)" -eq 0 ] || fail "run as root: the secrets directory is readable by root only"
 [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
 	fail "unset DOCKER_HOST and DOCKER_CONTEXT: deploy.sh checks this host's secrets and firewall and deploys to this host's Docker"
@@ -472,6 +526,7 @@ check_secrets
 check_host_policy
 compose config --quiet
 check_compose_environment
+check_keycloak_password_rotation
 note "environment, secrets, host firewall and Compose configuration are valid"
 if $check_only; then
 	exit 0

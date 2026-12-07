@@ -4,6 +4,7 @@
 #
 #   sudo deploy/egress/verify-egress.sh [--project hookrelay-prod]
 #
+# The loaded table must carry this checkout's policy digest (load-egress-policy.sh --verify-loaded).
 # A throwaway container joins the egress network at 172.28.0.99 (same subnet, same rules as the
 # backend) with no capability and a read-only root filesystem, and probes:
 #   blocked   https://169.254.169.254/ and http://169.254.169.254/ (metadata), http://10.0.0.1/
@@ -65,6 +66,12 @@ if nft list table inet hookrelay_egress >/dev/null 2>&1; then
 else
 	failed "table inet hookrelay_egress is not loaded (systemctl status hookrelay-egress)"
 	exit 1
+fi
+# The loaded table must be this checkout's policy (its version marker, PR #48 review, comment 4).
+if version=$("$(dirname "$0")/load-egress-policy.sh" --verify-loaded 2>&1); then
+	pass "${version#load-egress-policy: }"
+else
+	failed "${version#load-egress-policy: }"
 fi
 if [ "$(sysctl -n net.bridge.bridge-nf-call-iptables 2>/dev/null)" = 1 ]; then
 	pass "net.bridge.bridge-nf-call-iptables = 1 (rules between containers of one bridge apply)"

@@ -128,6 +128,32 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 - The systemd unit loads the policy before the network comes up and before Docker; the drop-in makes
   Docker refuse to start while the table is missing. `systemctl stop hookrelay-egress` removes the
   policy (Docker keeps running): in production that is a security incident to record.
+- The loaded table names the file it came from: the loader writes the policy file's SHA-256 into the
+  table's comment (`hookrelay-egress-policy sha256:<digest>`), and `deploy.sh` refuses to deploy
+  while that digest differs from the checkout's `egress/hookrelay-egress.nft`
+  (`egress/load-egress-policy.sh --verify-loaded`; `verify-egress.sh` reports it too). A raw
+  `nft -f` of the file leaves the placeholder digest, which is refused as well. See
+  [Upgrades](#upgrades).
+- The forward chain ends with a drop for every other `hr-*` bridge (counter
+  `unknown_bridge_denied`): a network added to the stack before its chain is added here has no way
+  out. The stack's bridges are the six above; the smoke override adds none, and the staging
+  receiver's network keeps Docker's default `br-*` name.
+
+### Upgrades
+
+A release can change the host firewall (step A.1 added Keycloak's chains, for example). The
+systemd unit reads the policy only when it starts or reloads, so after the new release is checked
+out in `/opt/hookrelay` and before `deploy.sh`:
+
+```bash
+systemctl reload hookrelay-egress     # loads the checkout's egress/hookrelay-egress.nft
+deploy/egress/verify-egress.sh        # [PASS] the loaded table is .../hookrelay-egress.nft (sha256:...)
+```
+
+Without the reload `deploy.sh` stops before any container changes: "the loaded host firewall is not
+this checkout's deploy/egress/hookrelay-egress.nft". The reload is one `nft -f` transaction, so the
+old table stays in force until the new one replaces it. Checking out an older release in
+`/opt/hookrelay` needs the same reload; `deploy.sh --rollback` changes images only, not the checkout.
 
 ## Host prerequisites
 
@@ -392,7 +418,7 @@ finding again after its expiry.
 | `python3 scripts/verify-postgres-image.py --image <hookrelay-postgres> --live-tls <account>.blob.core.windows.net` (CA bundle as uid 999, offline Azure Blob Storage chain, pgBackRest CA settings and refusal of an untrusted server, live TLS) | CI step and locally | passed on v0.1.1; 9 of 10 checks fail on the v0.1.0 image definition (2026-12-06) |
 | `bin/render-secrets.sh` (`scripts/test_render_secrets.py`; the SOPS provider with the real SOPS 3.13.3 and age 1.1.1 as root in `ubuntu:24.04`) | CI step (unit tests) and locally | passed |
 | Master-key rotation drill with the re-encryption job, a verified canary delivery and the rollback ([runbook](../docs/runbooks/signing-master-key-rotation.md#verification)) | locally, on this topology with the smoke override and on the local Compose stack | passed; not yet on a beta host (R9.2) |
-| `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed |
+| `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed; on 2026-12-07 the loader's batch was also loaded in a container's own namespace, and `load-egress-policy.sh --verify-loaded` accepted it, refused the raw file (placeholder marker) and refused a changed checkout |
 | `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running, edge admission on and off | every expectation met before step A.1; the Keycloak expectations of step A.1 not yet run (no beta host, R8.3a) |
 | Edge admission against an outside client over IPv4 and IPv6 | locally, the same Docker-in-Docker host on a dual-stack network, production port publishing | a client outside `HOOKRELAY_EDGE_SOURCES_V4` gets no answer over IPv4 or IPv6; an admitted IPv4 client gets the API's 401 |
 | `bin/deploy.sh --check` positive and negative cases | locally in the same Docker-in-Docker host (Compose 5.8) | as expected, including environment files that Compose would read differently (`export`, indentation, `KEY: value`, quotes, `$`, inline comments, CRLF, duplicates, unknown and `COMPOSE_*` keys); a full `deploy.sh` run needs a published release and public DNS |

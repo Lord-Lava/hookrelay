@@ -31,6 +31,16 @@
 #   - host input: loopback, replies, essential ICMP, DHCP, SSH from the operator allowlist only, and
 #     80/443 after the edge admission. The application, management, database and broker ports are
 #     never published anyway.
+#   - any other bridge named hr-* (a network added to the stack without its chain here): nothing
+#     leaves it (counter unknown_bridge_denied). The smoke override and the SMTP overlay use only
+#     the bridge names above; the staging receiver's network is Docker's default br-* name.
+#
+# Version. The table's comment is "hookrelay-egress-policy sha256:<SHA-256 of this file>": the
+# loader replaces the placeholder below with the file's digest, and deploy/bin/deploy.sh refuses to
+# deploy while the loaded table's digest differs from the checkout's file (load-egress-policy.sh
+# --verify-loaded): new rules apply only after `systemctl reload hookrelay-egress` (PR #48 review,
+# comment 4; deploy/README.md, Upgrades). Loading this file directly with `nft -f` leaves the
+# placeholder, which deploy.sh refuses as well.
 #
 # The forward chain runs at priority -10, before Docker's own filter chains (priority 0). Its accept
 # verdicts are not final, so Docker's rules still apply; its drop verdicts are final. Rules for
@@ -53,6 +63,9 @@ table inet hookrelay_egress
 delete table inet hookrelay_egress
 
 table inet hookrelay_egress {
+	# Replaced by the loader with the digest of this file (see Version above); keep it exactly once.
+	comment "hookrelay-egress-policy sha256:@POLICY_SHA256@"
+
 	# IPv4 special-purpose ranges (RFC 6890 and the IANA registry): this host, private, shared
 	# (carrier-grade NAT), loopback, link-local (including the 169.254.169.254 metadata service),
 	# IETF protocol assignments, documentation, 6to4 relay anycast, benchmarking, multicast, reserved
@@ -152,6 +165,9 @@ table inet hookrelay_egress {
 	counter input_denied {
 	}
 
+	counter unknown_bridge_denied {
+	}
+
 	chain forward {
 		type filter hook forward priority -10; policy accept;
 		iifname "hr-egress" jump from_egress
@@ -164,6 +180,9 @@ table inet hookrelay_egress {
 		iifname "hr-ingress" jump from_ingress
 		# New connections to Caddy that Docker's DNAT forwards (IPv4 clients of the published ports).
 		oifname "hr-ingress" ct state new jump edge_admission
+		# Last: every chain above ends in a verdict, so only a bridge without a chain gets here.
+		iifname "hr-*" limit rate 10/second burst 20 packets log prefix "hookrelay-unknown-bridge-deny: " level warn
+		iifname "hr-*" counter name "unknown_bridge_denied" drop
 	}
 
 	# The backend's outbound webhooks (172.28.0.20) and nothing else.

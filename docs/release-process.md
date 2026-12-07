@@ -140,6 +140,11 @@ HOOKRELAY_IMAGE=ghcr.io/lord-lava/hookrelay@sha256:<digest>
 python3 scripts/check-image-pins.py --reference "$HOOKRELAY_IMAGE"
 ```
 
+Check out the release in `/opt/hookrelay` first and reload the host firewall from it
+(`systemctl reload hookrelay-egress`; [Upgrades](../deploy/README.md#upgrades)): `deploy.sh`
+refuses to deploy while the loaded policy's digest differs from the checkout's
+`deploy/egress/hookrelay-egress.nft`, because new firewall rules apply only after the reload.
+
 For PostgreSQL, set `HOOKRELAY_POSTGRES_IMAGE` from `postgres-image-digest.txt` and install that
 asset on the host as described in [the deployment procedure](../deploy/README.md#provisioning-order).
 `deploy.sh` rejects a missing asset or a different PostgreSQL image reference before pulling images.
