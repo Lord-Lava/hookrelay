@@ -25,17 +25,18 @@ import org.springframework.transaction.support.TransactionTemplate;
  * call inside one):
  *
  * <ol start="0">
- *   <li><b>Live address.</b> {@link KeycloakAdminClient#getUser}: the address Keycloak holds now
- *       ({@code 200}), no such user ({@code 404}) or Keycloak unreachable.
- *   <li><b>Transaction 1.</b> First the user's {@code account-delete} quota (step A.8,
- *       charge-on-success: a deletion refused with 409 rolls the charge back), then the user's row
- *       {@code FOR NO KEY UPDATE} (it must be {@code ACTIVE}); with a live answer the stored
- *       address becomes the live one. Only a live-confirmed verified address takes the address lock
- *       and reaches other organizations' invitations ({@link OrganizationOffboardingPort}). A sole
- *       owner of an active organization gets 409 and nothing changes; otherwise the memberships go
- *       and the row becomes {@code DELETION_PENDING} with {@code deletion_email_confirmed}
- *       recording the live confirmation. From the commit on, every console request of the user is
- *       401.
+ *   <li><b>Quota and live address.</b> First the user's {@code account-delete} quota (step A.8,
+ *       charge-on-attempt: its own statement, committed before anything else, so a deletion refused
+ *       with 409 still counts and a repeated refusal stops before Keycloak is asked); then {@link
+ *       KeycloakAdminClient#getUser}: the address Keycloak holds now ({@code 200}), no such user
+ *       ({@code 404}) or Keycloak unreachable.
+ *   <li><b>Transaction 1.</b> The user's row {@code FOR NO KEY UPDATE} (it must be {@code ACTIVE});
+ *       with a live answer the stored address becomes the live one. Only a live-confirmed verified
+ *       address takes the address lock and reaches other organizations' invitations ({@link
+ *       OrganizationOffboardingPort}). A sole owner of an active organization gets 409 and nothing
+ *       changes; otherwise the memberships go and the row becomes {@code DELETION_PENDING} with
+ *       {@code deletion_email_confirmed} recording the live confirmation. From the commit on, every
+ *       console request of the user is 401.
  *   <li><b>Keycloak deletion</b>, when Keycloak answered and still had the user.
  *   <li><b>Transaction 2</b> after a deletion or a {@code 404}: the row lock, the invitation sweep
  *       of a persisted confirmed verified address, and the anonymised {@code DELETED} row.
@@ -94,6 +95,7 @@ public class UserOffboardingService {
     requireNoTransaction();
     Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(subject, "subject");
+    actionLimiter.acquire(ConsoleAction.ACCOUNT_DELETE, userId);
     LiveAddress live = liveAddress(subject);
     List<UUID> blocking =
         Objects.requireNonNull(
@@ -152,7 +154,6 @@ public class UserOffboardingService {
 
   /** Transaction 1; an empty list after the user became {@code DELETION_PENDING}. */
   private List<UUID> phaseOne(TransactionStatus status, UUID userId, LiveAddress live) {
-    actionLimiter.acquire(ConsoleAction.ACCOUNT_DELETE, userId);
     users
         .lock(userId)
         .filter(user -> user.status() == UserStatus.ACTIVE)

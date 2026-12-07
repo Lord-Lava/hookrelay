@@ -878,14 +878,14 @@ sequenceDiagram
 
     B->>M: DELETE /v1/console/me, X-Confirm-Delete delete-my-account
     M->>S: requestDeletion(userId, subject)
+    S->>PG: charge account-delete of the user: one autocommitted upsert, no transaction open (A.8, on attempt)
+    break quota used (3 per 24 h)
+        S-->>B: 429 console-rate-limited, Keycloak not asked, nothing changed
+    end
     S->>K: GET /admin/realms/hookrelay/users/{subject}, no transaction open
     K-->>S: 200 live address and verification, 404, or unreachable
     rect rgb(225, 238, 255)
         Note over S,PG: transaction 1
-        S->>PG: charge account-delete of the user, the first statement (A.8)
-        break quota used
-            S-->>B: 429 console-rate-limited with Retry-After, rollback
-        end
         S->>PG: users row FOR NO KEY UPDATE, must be ACTIVE, with a 200 the live address stored
         S->>A: lockAndRemoveMemberships(userId, confirmed verified address or null)
         A->>PG: pg_advisory_xact_lock(address key), only for a confirmed address
@@ -1017,7 +1017,7 @@ sequenceDiagram
         UI-->>B: 429 console-rate-limited, Retry-After, no-store (before the permission check)
     end
     UI->>S: verified-email rule, permission check, then the handler
-    alt charge-on-attempt (invitation-accept, and checkout-start in B.5)
+    alt charge-on-attempt (invitation-accept, account-delete, and checkout-start in B.5)
         S->>AL: acquire(action, subject), no transaction open
         AL->>PG: INSERT INTO console_action_limits ... ON CONFLICT (action, subject_id) DO UPDATE ... (autocommit)
         break no row returned
@@ -1047,8 +1047,8 @@ sequenceDiagram
 | `invitation-accept` | user | 20 per hour | on attempt |
 | `api-key-create` | project | 30 per hour | on success |
 | `endpoint-secret-rotate` | project | 30 per hour, console rotations only | on success |
-| `account-delete` | user | 3 per 24 h | on success (transaction 1) |
-| `organization-deactivate` | organization | 3 per 24 h | on success |
+| `account-delete` | user | 3 per 24 h | on attempt, before the Keycloak lookup |
+| `organization-deactivate` | organization | 3 per 24 h | on success (a refused attempt makes no outbound call) |
 | `checkout-start` (Phase B) | organization | 10 per hour | on attempt (B.5) |
 
 `ConsoleActionLimiter` refuses a charge-on-attempt action inside a transaction and a

@@ -79,7 +79,9 @@ class ConsoleRateLimitPropertiesTest {
     assertThat(ConsoleAction.ofKey(action.key())).contains(action);
     assertThat(action.chargedOnAttempt())
         .isEqualTo(
-            action == ConsoleAction.INVITATION_ACCEPT || action == ConsoleAction.CHECKOUT_START);
+            action == ConsoleAction.INVITATION_ACCEPT
+                || action == ConsoleAction.ACCOUNT_DELETE
+                || action == ConsoleAction.CHECKOUT_START);
   }
 
   // ==================== OVERRIDES ====================

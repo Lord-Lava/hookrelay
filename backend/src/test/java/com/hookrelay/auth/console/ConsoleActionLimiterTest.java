@@ -70,7 +70,7 @@ class ConsoleActionLimiterTest {
   @ParameterizedTest
   @EnumSource(
       value = ConsoleAction.class,
-      names = {"INVITATION_ACCEPT", "CHECKOUT_START"})
+      names = {"INVITATION_ACCEPT", "ACCOUNT_DELETE", "CHECKOUT_START"})
   void givenChargeOnAttemptActionInsideTransaction_whenAcquire_thenIllegalStateAndNothingCharged(
       ConsoleAction action) {
     // Given: an operation's transaction is already open
@@ -86,7 +86,7 @@ class ConsoleActionLimiterTest {
   @ParameterizedTest
   @EnumSource(
       value = ConsoleAction.class,
-      names = {"INVITATION_ACCEPT", "CHECKOUT_START"},
+      names = {"INVITATION_ACCEPT", "ACCOUNT_DELETE", "CHECKOUT_START"},
       mode = EnumSource.Mode.EXCLUDE)
   void givenChargeOnSuccessActionOutsideTransaction_whenAcquire_thenIllegalStateAndNothingCharged(
       ConsoleAction action) {

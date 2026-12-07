@@ -4212,9 +4212,10 @@ rotations per hour; machine rotations are not charged), `account-delete` (user, 
 is defined now for Phase B's checkout creation (`docs/BILLING_PLAN.md` B.5), which charges it, and
 the other billing actions (`spend-cap-change`, `trial-start`, `subscription-cancel`,
 `plan-change`) are added by the billing steps that charge them. All values are APPROVED
-2026-12-05 (question Q-A10) and configuration-only. `invitation-accept` and `checkout-start` are
-charged on attempt, in their own statement committed before the operation's transaction (failed
-token guesses count, and no request holds two pool connections); every other action is charged as
+2026-12-05 (question Q-A10) and configuration-only. `invitation-accept`, `account-delete` and
+`checkout-start` are charged on attempt, in their own statement committed before the operation's
+transaction (failed token guesses count, a sole owner's refused deletions count before the
+Keycloak lookup they would repeat, and no request holds two pool connections); every other action is charged as
 the first statement inside the operation's transaction, before the user and organization locks,
 and only counts when the operation commits. A request or action beyond its limit is 429
 `console-rate-limited` with `Retry-After`; a limiter that cannot reach the database is a 503, never

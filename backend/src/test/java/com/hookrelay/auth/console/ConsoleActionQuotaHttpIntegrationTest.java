@@ -53,10 +53,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * The console's per-action quotas over real HTTP and PostgreSQL ({@code docs/AUTH_PLAN.md} step
  * A.8, G and J), with the approved default limits and the default request window. Acceptance is
  * charged on attempt, in its own committed statement before the accept transaction, so failed token
- * guesses count and the request holds one pool connection at a time; every other action is charged
- * inside its operation's transaction and only when it commits, so a failed key creation or rotation
- * is not charged. Console secret rotations are charged per project and machine rotations never.
- * Every limited action at its quota is 429 {@code console-rate-limited} with nothing changed.
+ * guesses count and the request holds one pool connection at a time (account deletion is charged on
+ * attempt too, {@code AccountDeletionHttpIntegrationTest}); every other action is charged inside
+ * its operation's transaction and only when it commits, so a failed key creation or rotation is not
+ * charged. Console secret rotations are charged per project and machine rotations never. Every
+ * limited action at its quota is 429 {@code console-rate-limited} with nothing changed.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ConsoleActionQuotaHttpIntegrationTest extends AbstractHookRelayIntegrationTest {

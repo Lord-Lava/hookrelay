@@ -23,9 +23,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * and this class enforces it, so a misplaced charge fails instead of counting wrongly:
  *
  * <ul>
- *   <li>charge-on-attempt ({@code invitation-accept}, {@code checkout-start}): called with no
- *       transaction active, so the statement commits on its own before the operation's transaction
- *       begins; a failed attempt still counts and the request holds one pool connection at a time;
+ *   <li>charge-on-attempt ({@code invitation-accept}, {@code account-delete}, {@code
+ *       checkout-start}): called with no transaction active, so the statement commits on its own
+ *       before the operation's transaction begins; a failed attempt still counts and the request
+ *       holds one pool connection at a time;
  *   <li>charge-on-success (every other action): called inside the operation's transaction as its
  *       first statement, before the user and organization locks (Section 5.6, "Combined order");
  *       the row lock it takes serializes one subject's operations, and the count commits or rolls

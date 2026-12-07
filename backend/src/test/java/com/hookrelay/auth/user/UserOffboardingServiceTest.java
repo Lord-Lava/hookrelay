@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -90,8 +91,17 @@ class UserOffboardingServiceTest {
   // ==================== QUOTA TESTS (STEP A.8) ====================
 
   @Test
-  void givenDeletion_whenRequested_thenQuotaChargedFirstInTransactionOneAfterTheLiveLookup() {
+  void givenDeletion_whenRequested_thenQuotaChargedOnAttemptBeforeTheLiveLookup() {
     // Given
+    List<Boolean> transactionDuringCharge = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              transactionDuringCharge.add(
+                  TransactionSynchronizationManager.isActualTransactionActive());
+              return null;
+            })
+        .when(actionLimiter)
+        .acquire(ConsoleAction.ACCOUNT_DELETE, USER);
     liveUser(Optional.of(VERIFIED));
     when(users.lock(USER))
         .thenReturn(Optional.of(ACTIVE))
@@ -105,27 +115,27 @@ class UserOffboardingServiceTest {
     // When
     service.requestDeletion(USER, SUBJECT);
 
-    // Then: the Keycloak lookup (no transaction), then transaction 1's first statement, the charge
-    InOrder order = inOrder(keycloak, actionLimiter, users);
-    order.verify(keycloak).getUser(SUBJECT);
+    // Then: the charge first, on its own (no transaction yet), then the Keycloak lookup, then
+    // transaction 1's user row
+    InOrder order = inOrder(actionLimiter, keycloak, users);
     order.verify(actionLimiter).acquire(ConsoleAction.ACCOUNT_DELETE, USER);
+    order.verify(keycloak).getUser(SUBJECT);
     order.verify(users).lock(USER);
+    assertThat(transactionDuringCharge).containsExactly(false);
   }
 
   @Test
-  void givenDeletionQuotaUsed_whenRequested_thenRateLimitedAndTransactionOneRolledBack() {
+  void givenDeletionQuotaUsed_whenRequested_thenRateLimitedBeforeKeycloakAndAnyTransaction() {
     // Given
-    liveUser(Optional.of(VERIFIED));
     doThrow(new ConsoleRateLimitedException(7200))
         .when(actionLimiter)
         .acquire(ConsoleAction.ACCOUNT_DELETE, USER);
 
-    // When / Then: nothing locked or changed, no Keycloak deletion
+    // When / Then: Keycloak not asked, nothing locked or changed, no transaction begun
     assertThatThrownBy(() -> service.requestDeletion(USER, SUBJECT))
         .isInstanceOf(ConsoleRateLimitedException.class);
-    verifyNoInteractions(users, organizations);
-    verify(keycloak, never()).deleteUser(anyString());
-    assertThat(transactions.outcomes).containsExactly("rollback");
+    verifyNoInteractions(keycloak, users, organizations);
+    assertThat(transactions.outcomes).isEmpty();
   }
 
   // ==================== REQUEST TESTS ====================

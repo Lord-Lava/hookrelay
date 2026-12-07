@@ -199,20 +199,49 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
     // When
     HttpResponse<String> response = deleteMe(token);
 
-    // Then: the last-owner 409 naming exactly the two active organizations, sorted; nothing changed
+    // Then: the last-owner 409 naming exactly the two active organizations, sorted; nothing
+    // changed but the attempt's charge (account-delete is charged on attempt, step A.8)
     OpenApiContract.expect(response, 409);
     OpenApiContract.expectExample(response, "AccountDeletionLastOwner");
     JsonNode body = mapper.readTree(response.body());
     List<String> blocking = new ArrayList<>();
     body.path("organizationIds").forEach(id -> blocking.add(id.asString()));
     assertThat(blocking).containsExactlyElementsOf(sorted(first, second));
-    assertThat(fixtures.rowCounts()).isEqualTo(before);
+    Map<String, Integer> expected = new HashMap<>(before);
+    expected.merge("console_action_limits", 1, Integer::sum);
+    assertThat(fixtures.rowCounts()).isEqualTo(expected);
+    assertThat(deletionCharges(owner)).isOne();
     assertThat(userRow(owner)).containsEntry("status", "ACTIVE");
     assertThat(fixtures.role(third, owner.id())).isEqualTo("developer");
     assertThat(fixtures.role(deactivated, owner.id())).isEqualTo("owner");
     assertThat(KEYCLOAK.hasUser(owner.subject())).isTrue();
     assertThat(KEYCLOAK.adminRequests("DELETE", owner.subject())).isZero();
     assertThat(http.get(ME, token).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  void givenSoleOwnerRepeatingDeleteMe_whenQuotaUsed_then429BeforeTheKeycloakLookup()
+      throws Exception {
+    // Given: the only owner of an active organization, whose deletion is refused with 409
+    ConsoleUser owner = keycloakUser(fixtures.user("owner"));
+    fixtures.organization("Acme", members(owner, "owner"));
+    String token = fixtures.token(owner);
+
+    // When: the default quota's three attempts, then a fourth
+    List<Integer> statuses = new ArrayList<>();
+    for (int attempt = 0; attempt < 3; attempt++) {
+      statuses.add(deleteMe(token).statusCode());
+    }
+    HttpResponse<String> fourth = deleteMe(token);
+
+    // Then: each refused attempt was charged, so the fourth is 429 without asking Keycloak
+    assertThat(statuses).containsExactly(409, 409, 409);
+    OpenApiContract.expect(fourth, 429);
+    OpenApiContract.expectExample(fourth, "ConsoleRateLimited");
+    assertThat(deletionCharges(owner)).isEqualTo(3);
+    assertThat(KEYCLOAK.adminRequests("GET", owner.subject())).isEqualTo(3);
+    assertThat(transactionDuringKeycloakCall).hasSize(3);
+    assertThat(userRow(owner)).containsEntry("status", "ACTIVE");
   }
 
   @ParameterizedTest(name = "X-Confirm-Delete: [{0}]")
@@ -958,6 +987,19 @@ class AccountDeletionHttpIntegrationTest extends AbstractHookRelayIntegrationTes
     HttpResponse<String> list = invitations(caller, organization);
     OpenApiContract.expect(list, 200);
     assertThat(list.body()).doesNotContain(email);
+  }
+
+  /** The user's charged account-delete attempts in the current window. */
+  private int deletionCharges(ConsoleUser user) {
+    return jdbc
+        .queryForList(
+            "SELECT count FROM console_action_limits WHERE action = 'account-delete'"
+                + " AND subject_id = ?",
+            Integer.class,
+            user.id())
+        .stream()
+        .findFirst()
+        .orElse(0);
   }
 
   private boolean revokedByDeletion(Map<String, Object> row) {

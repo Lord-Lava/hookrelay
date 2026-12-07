@@ -43,10 +43,21 @@ public enum ConsoleAction {
    */
   ENDPOINT_SECRET_ROTATE("endpoint-secret-rotate", Subject.PROJECT, 30, Duration.ofHours(1), false),
 
-  /** {@code DELETE /v1/console/me}, per user: 3 per 24 h. */
-  ACCOUNT_DELETE("account-delete", Subject.USER, 3, Duration.ofHours(24), false),
+  /**
+   * {@code DELETE /v1/console/me}, per user: 3 per 24 h, charged on attempt, before the live
+   * Keycloak lookup: a successful deletion ends the user's console access, so only refused attempts
+   * (a sole owner's 409) can repeat, and each costs a Keycloak Admin round trip and the locks of
+   * transaction 1.
+   */
+  ACCOUNT_DELETE("account-delete", Subject.USER, 3, Duration.ofHours(24), true),
 
-  /** {@code POST /v1/console/organizations/{organizationId}/deactivate}: 3 per 24 h. */
+  /**
+   * {@code POST /v1/console/organizations/{organizationId}/deactivate}: 3 per 24 h, charged on
+   * success. A refused attempt makes no outbound call (the organization lock and a name comparison,
+   * bounded by the request window), and charging it would lock an owner out for a day after three
+   * mistyped confirmation names; since a deactivation ends the organization's console access, the
+   * quota bounds repeated deactivations after an operator's reactivation.
+   */
   ORGANIZATION_DEACTIVATE(
       "organization-deactivate", Subject.ORGANIZATION, 3, Duration.ofHours(24), false),
 

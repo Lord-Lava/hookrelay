@@ -1232,7 +1232,7 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/ConsoleRateLimited'
-          description: 'The caller''s console request window, or the caller''s account-delete quota (default 3 per 24 hours), is used; Retry-After gives the seconds until the window ends. A deletion refused with 409 is not charged.'
+          description: 'The caller''s console request window, or the caller''s account-delete quota (default 3 per 24 hours), is used; Retry-After gives the seconds until the window ends. Every attempt is charged before Keycloak is asked, a deletion refused with 409 included, so a sole owner''s repeated attempts stop here.'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '500':
@@ -1511,7 +1511,7 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/ConsoleRateLimited'
-          description: 'The caller''s console request window, or the organization''s organization-deactivate quota (default 3 per 24 hours), is used; Retry-After gives the seconds until the window ends. A deactivation that fails is not charged.'
+          description: 'The caller''s console request window, or the organization''s organization-deactivate quota (default 3 per 24 hours), is used; Retry-After gives the seconds until the window ends. A deactivation that fails is not charged (it makes no outbound call, and a mistyped confirmName must not lock the owner out).'
         '415':
           $ref: '#/components/responses/ConsoleUnsupportedMediaType'
         '503':
