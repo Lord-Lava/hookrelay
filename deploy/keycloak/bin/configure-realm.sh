@@ -116,7 +116,10 @@ secret_document "$secrets_dir/hookrelay.console.keycloak-admin.client-secret" | 
 note "set the client secret of hookrelay-backend-admin (hookrelay.console.keycloak-admin.client-secret)"
 
 service_account=service-account-hookrelay-backend-admin
-for role in $(kcadm get-roles -r "$realm" --uusername "$service_account" --cclientid realm-management --fields name --format csv --noquotes | tr -d '\r'); do
+# Captured first, so a failing kcadm.sh stops the script (set -e) instead of reading as "no roles": a
+# command substitution in a for list hides its status (PR #48 review, comment 23).
+granted=$(kcadm get-roles -r "$realm" --uusername "$service_account" --cclientid realm-management --fields name --format csv --noquotes | tr -d '\r')
+for role in $granted; do
 	case "$role" in
 	manage-users | view-users) ;;
 	*)
@@ -132,7 +135,9 @@ note "$service_account holds exactly realm-management/manage-users and realm-man
 kcadm update "clients/$admin_cli" -r "$realm" -s directAccessGrantsEnabled=false
 note "admin-cli of realm $realm: direct access grants disabled"
 
-if kcadm get-roles -r "$realm" --rname "default-roles-$realm" --fields name --format csv --noquotes | tr -d '\r' | grep -qx offline_access; then
+# The same for the default roles: an if condition hides a failing kcadm.sh as well.
+default_roles=$(kcadm get-roles -r "$realm" --rname "default-roles-$realm" --fields name --format csv --noquotes | tr -d '\r')
+if grep -qx offline_access <<<"$default_roles"; then
 	kcadm remove-roles -r "$realm" --rname "default-roles-$realm" --rolename offline_access
 fi
 note "default-roles-$realm grants no offline_access"

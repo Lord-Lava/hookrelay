@@ -810,6 +810,23 @@ authoritative for the details.
   login (Q-A05: the 1 GiB limit holds for the beta). Trivy could not run locally (database download
   blocked by the development proxy): the Keycloak image's first scan result is the CI run.
   `verify-egress.sh` has not run on a beta host (R8.3a not provisioned).
+- PR #48 review (2026-12-07), deployment comments 1, 4, 11, 13, 17, 23, 24 and 25:
+  - The backend calls Keycloak `http://keycloak-edge:8080`, an alias on `edge` only. The service
+    name resolves to Keycloak's `data` address `172.29.0.12` inside the backend (Docker Engine
+    29.9.3, every query; the live smoke records it), which `from_data` drops for the backend. The
+    alias has no dot, so CFG-14 and CFG-16 accept it.
+  - `KC_PROXY_TRUSTED_ADDRESSES=172.30.0.10/32`: without it, forged `X-Forwarded-*` headers from
+    the backend turned the backchannel `token_endpoint` into `https://evil.example:8443/...` in the
+    live smoke.
+  - The sign-in site answers 404 for `/realms/hookrelay/clients-registrations/*`. Without the block,
+    Keycloak answered 401 to a registration GET and 403 to an anonymous POST.
+  - The host firewall carries a version marker that `deploy.sh` compares with the checkout, plus a
+    final drop for unknown `hr-*` bridges (deploy/README.md, Upgrades).
+  - `deploy.sh` refuses two cases: a `keycloak-db-password` rotation without
+    `--recreate-keycloak`, and SMTP while a Trivy exception still assumes Keycloak has no egress.
+  - `configure-realm.sh` stops when a role listing fails.
+  - G13's exception for the backend-to-Keycloak edge rule is recorded in architecture.md,
+    Deployment item 3.
 
 ---
 
