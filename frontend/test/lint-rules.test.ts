@@ -5,6 +5,9 @@ import { describe, test } from 'node:test';
 
 import { ESLint } from 'eslint';
 
+import { ERROR_KINDS } from '#server/errors.ts';
+import type { ErrorKind } from '#server/errors.ts';
+
 // The project rules of eslint.config.mjs (AGENTS.md section 15, docs/FRONTEND_PLAN.md step F.1),
 // linted through ESLint's own API with the committed configuration. Source text only: no file is
 // written, the paths only select which configuration blocks apply.
@@ -122,7 +125,7 @@ describe('values that would reach the browser', () => {
 
 describe('modules that must not import Next.js', () => {
   const testable = ['src/lib/clock.ts', 'src/server/session/store.ts', 'src/server/oidc/client.ts',
-    'src/server/security/origin.ts', 'src/server/backend/client.ts'];
+    'src/server/security/origin.ts', 'src/server/backend/client.ts', 'src/server/dal/render.ts', 'src/server/errors.ts'];
   for (const file of testable) {
     test(`givenNextImportIn_${file.replaceAll(/[^A-Za-z0-9]/g, '_')}_whenLinted_thenRestrictedImportError`, async () => {
       // Given
@@ -142,6 +145,56 @@ describe('modules that must not import Next.js', () => {
 
     // When
     const rules = await ruleIds('src/server/dal/organizations.ts', code);
+
+    // Then
+    assert.deepEqual(rules, []);
+  });
+});
+
+// ==================== CROSS-BUNDLE ERROR TESTS ====================
+
+describe('errors thrown across Next.js bundles', () => {
+  const definingModule: Readonly<Record<ErrorKind, string>> = {
+    BackendError: '#server/backend/problems.ts',
+    ConfigError: '#server/config.ts',
+    OidcGrantError: '#server/oidc/client.ts',
+    RefreshUnavailableError: '#server/session/verify.ts',
+    SessionEndedError: '#server/backend/problems.ts',
+  };
+  for (const kind of ERROR_KINDS) {
+    test(`givenInstanceofWith${kind}_whenLinted_thenRestrictedSyntaxError`, async () => {
+      // Given
+      const code = `import { ${kind} } from '${definingModule[kind]}';\nexport const is = (error: unknown) => error instanceof ${kind};\n`;
+
+      // When
+      const rules = await ruleIds('src/server/dal/widget.ts', code);
+
+      // Then
+      assert.deepEqual(rules, ['no-restricted-syntax']);
+    });
+  }
+
+  test('givenInstanceofWithNamespaceMember_whenLinted_thenRestrictedSyntaxError', async () => {
+    // Given
+    const code =
+      "import * as problems from '#server/backend/problems.ts';\n" +
+      'export const is = (error: unknown) => error instanceof problems.SessionEndedError;\n';
+
+    // When
+    const rules = await ruleIds('src/app/widget/page.tsx', code);
+
+    // Then
+    assert.deepEqual(rules, ['no-restricted-syntax']);
+  });
+
+  test('givenGuardOrBuiltInInstanceof_whenLinted_thenNoProblem', async () => {
+    // Given
+    const code =
+      "import { isSessionEndedError } from '#server/backend/problems.ts';\n" +
+      'export const is = (error: unknown) => isSessionEndedError(error) || error instanceof TypeError;\n';
+
+    // When
+    const rules = await ruleIds('src/server/dal/widget.ts', code);
 
     // Then
     assert.deepEqual(rules, []);

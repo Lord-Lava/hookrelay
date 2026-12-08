@@ -4,10 +4,11 @@ name: Verify
 # not tests; test-shard-1 to test-shard-3 run the test task's tests in the shards of
 # backend/test-shards.txt (shard 3 also runs e2eTest); image builds the jar, the SBOM and the image
 # from source and runs every smoke test and scan on it; frontend installs, lints, type-checks, tests,
-# builds, audits and inventories the dashboard (frontend/, step F.1 of docs/FRONTEND_PLAN.md);
-# static-analysis-typescript runs CodeQL on the TypeScript and JavaScript; build is the required
-# check that passes only when every one of those parts succeeded and the shards together ran every
-# test class once. dependencies and static-analysis are the other required checks.
+# builds, runs the built server, audits and inventories the dashboard (frontend/, steps F.1 and F.2
+# of docs/FRONTEND_PLAN.md); static-analysis-typescript runs CodeQL on the TypeScript and
+# JavaScript; build is the required check that passes only when every one of those parts succeeded
+# and the shards together ran every test class once. dependencies and static-analysis are the other
+# required checks.
 #
 # Documentation-only pull requests: only on pull_request, when every changed path is a Markdown
 # file that no build, test, image, smoke test or scanner reads (scripts/classify-changes.py), the
@@ -570,6 +571,8 @@ jobs:
         run: npm test
       - name: Build the standalone server
         run: npm run build
+      - name: Run the built standalone server against a fake realm and console API
+        run: npm run test:standalone
       - name: Fail on any HIGH or CRITICAL npm advisory without a valid, expiring exception
         run: node scripts/audit-gate.mjs
       - name: Write the lock-file dependency inventory (CycloneDX, pinned Trivy; not attested)

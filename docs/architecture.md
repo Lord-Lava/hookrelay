@@ -4612,13 +4612,25 @@ verified (Q-F13).
    authorization request without `code_challenge` is answered with
    `error=invalid_request` ("Missing parameter: code_challenge_method") and no code, and the BFF's
    `client_secret_basic` + PKCE exchange succeeds (frontend/README.md, "Sign-in and sessions").
-3. **Process-wide state.** Next.js may evaluate a module once per route bundle, so the session
-   store, the login transactions and the clients are one object on `globalThis`
-   (`Symbol.for('hookrelay.dashboard.bff')`, `src/server/bff.ts`); the proxy reads only the
-   configuration and never the store. `register()` in `src/instrumentation.ts` validates the
-   configuration when the server starts; with an invalid configuration the standalone server logs
-   `bff_config_invalid` with the variable names only and exits with status 1 (verified with
-   `node server.js` of the standalone output).
+3. **Process-wide state and module instances.** Next.js evaluates a server module once per
+   bundle: the build has separate copies of `src/server/**` for `instrumentation.ts`, for the
+   `/auth/*` route handlers and for each page. The session store, the login transactions and the
+   clients are therefore one object on `globalThis` (`Symbol.for('hookrelay.dashboard.bff')`,
+   `src/server/bff.ts`); the proxy reads only the configuration and never the store.
+   `register()` in `src/instrumentation.ts` validates the configuration when the server starts;
+   with an invalid configuration the standalone server logs `bff_config_invalid` with the variable
+   names only and exits with status 1 (verified with `node server.js` of the standalone output).
+   Because `register()` builds that object from the instrumentation copy, a route handler or page
+   that catches one of its errors holds a different copy of the error's class, and `instanceof` is
+   false. Every error class of the BFF (`SessionEndedError`, `BackendError`, `OidcGrantError`,
+   `RefreshUnavailableError`, `ConfigError`) carries its kind under
+   `Symbol.for('hookrelay.dashboard.error-kind')`, and code tests errors only with the guard that
+   the class's module exports (`src/server/errors.ts`); an ESLint rule forbids `instanceof` with
+   these classes. The independent review of F.2 found this on the built server (2026-12-07): with
+   `instanceof`, a backend 401 rendered a 500 page instead of ending the session, and an
+   unreachable token endpoint gave 400 "Sign-in expired" instead of 502 "Sign-in is unavailable".
+   `test/cross-bundle.test.ts` loads a second instance of `src/server` through Node module hooks,
+   and `npm run test:standalone` runs the built standalone server in CI.
 4. **Route handlers on Web types.** `/auth/login`, `/auth/callback`, `/auth/logout` and
    `/auth/session-ended` bind handlers of `src/server/oidc/handlers.ts` that use only `Request`,
    `Response` and `Set-Cookie` strings (`src/server/session/cookies.ts`), so they are unit-tested
@@ -4634,12 +4646,19 @@ verified (Q-F13).
    `X-Forwarded-For` entry, which Caddy writes) by an in-process token bucket.
 6. **Refresh outcomes.** `invalid_grant`, any other refusal or invalid answer, or an expired refresh
    token ends the session; an unreachable Keycloak keeps it and the current access token is used
-   while it is still valid, after which the render fails with an error rather than a sign-out.
+   while it is still valid, after which the render fails with an error rather than a sign-out
+   (`RefreshUnavailableError`, recognised with `isRefreshUnavailableError`). An unreachable token
+   endpoint during the callback gives the 502 page "Sign-in is unavailable".
 7. **Loop breaker.** A render that gets a backend 401 deletes the store entry and redirects to
    `/auth/session-ended` with `fresh=1` when the session is younger than 60 seconds; that handler
    shows the error page instead of redirecting when `fresh=1` or its 60-second marker cookie is
    present. Every automatic chain therefore reaches `/auth/login` at most once before the error
-   page; a reload by the user starts a new chain.
+   page; a reload by the user starts a new chain. The DAL's decisions (verify, console call, the
+   session end after a 401) live in `src/server/dal/render.ts` without Next.js, and
+   `src/server/dal/session.ts` only turns them into `redirect()`, so the loop tests drive the real
+   mapping with the real backend client against a fake console API; on the built server, the
+   render answers 307 to `/auth/session-ended?returnTo=…&fresh=1` and then the error page
+   (`test/standalone/standalone-server.check.ts`).
 8. **Cache and compression.** The proxy's `Cache-Control: no-store` reaches page responses (Next.js
    does not replace it); RSC requests are first redirected by Next.js to add its `_rsc`
    cache-busting parameter, then answered with the same headers.
@@ -4649,7 +4668,9 @@ refresh single flight), `session-ended.test.ts` (the handler and the loop breake
 `logout.test.ts`, `proxy.test.ts`, `origin.test.ts`, `public-paths.test.ts` (with
 `unstable_doesMiddlewareMatch`), `return-to.test.ts`, `csp.test.ts`, `session-store.test.ts`,
 `backend-client.test.ts`, `log.test.ts` (stdout of a complete flow in a child process),
-`config.test.ts`, `rendered-output.test.ts`, `login-guards.test.ts`; the Phase A gate record's
+`config.test.ts`, `rendered-output.test.ts`, `login-guards.test.ts`, `render.test.ts` (the DAL's
+decisions), `cross-bundle.test.ts` (a Bff from a second module instance, and the error guards),
+`standalone/standalone-server.check.ts` (the built standalone server); the Phase A gate record's
 addendum for criterion M.8 ([verification/phase-a-identity.md](verification/phase-a-identity.md#13-addendum-step-f2-2026-12-07-criterion-m8)).
 
 ## ADR-038: Frontend toolchain, supply chain and release

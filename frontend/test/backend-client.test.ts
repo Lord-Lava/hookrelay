@@ -6,7 +6,7 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 
 import { consolePath, createBackendClient, MAX_RESPONSE_BYTES } from '#server/backend/client.ts';
 import type { BackendClient } from '#server/backend/client.ts';
-import { BackendError, SessionEndedError } from '#server/backend/problems.ts';
+import { isBackendError, isSessionEndedError } from '#server/backend/problems.ts';
 import { consoleMeSchema } from '#server/backend/schemas.ts';
 
 // The server-only console client of docs/FRONTEND_PLAN.md F.2 H.7, against a real HTTP server.
@@ -105,7 +105,7 @@ describe('response', () => {
     handler = () => undefined;
 
     // When / Then
-    await assert.rejects(getMe(), (error: unknown) => error instanceof BackendError && error.failure === 'timeout');
+    await assert.rejects(getMe(), (error: unknown) => isBackendError(error) && error.failure === 'timeout');
   });
 
   test('givenProblemResponse_whenCalled_thenBackendProblemWithRetryAfter', async () => {
@@ -147,7 +147,7 @@ describe('response', () => {
     };
 
     // When / Then
-    await assert.rejects(getMe(), SessionEndedError);
+    await assert.rejects(getMe(), (error: unknown) => isSessionEndedError(error));
   });
 
   const oversized: ReadonlyArray<readonly [label: string, declareLength: boolean]> = [
@@ -167,7 +167,7 @@ describe('response', () => {
       };
 
       // When / Then
-      await assert.rejects(getMe(), (error: unknown) => error instanceof BackendError && error.failure === 'too_large');
+      await assert.rejects(getMe(), (error: unknown) => isBackendError(error) && error.failure === 'too_large');
     });
   }
 
@@ -185,7 +185,7 @@ describe('response', () => {
       };
 
       // When / Then
-      await assert.rejects(getMe(), (error: unknown) => error instanceof BackendError && error.failure === 'invalid_response');
+      await assert.rejects(getMe(), (error: unknown) => isBackendError(error) && error.failure === 'invalid_response');
     });
   }
 
@@ -202,7 +202,7 @@ describe('response', () => {
     };
 
     // When / Then
-    await assert.rejects(getMe(), (error: unknown) => error instanceof BackendError && error.failure === 'unavailable');
+    await assert.rejects(getMe(), (error: unknown) => isBackendError(error) && error.failure === 'unavailable');
     assert.deepEqual(
       received.map((request) => request.url),
       ['/v1/console/me'],

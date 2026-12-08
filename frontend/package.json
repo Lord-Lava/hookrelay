@@ -22,6 +22,7 @@
     "lint": "eslint --max-warnings=0 .",
     "typecheck": "tsc --noEmit",
     "test": "node --test --conditions=react-server --experimental-test-coverage \"test/**/*.test.ts\"",
+    "test:standalone": "node --test \"test/standalone/*.check.ts\"",
     "gen:api": "openapi-typescript ../docs/openapi.yaml -o src/server/backend/types.gen.ts"
   },
   "dependencies": {

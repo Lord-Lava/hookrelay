@@ -341,7 +341,8 @@ Commands and results:
 | Mutation: `enableNonRepudiationChecks` removed from `src/server/oidc/client.ts` | 1 | `givenIdTokenSignedByKeyOutsideJwks_whenValidated_thenRejected` and the JWKS test fail; restored |
 
 **Local run against the real Keycloak** (outside the repository; the committed tree plus one
-scratch page `/auth-check` under the F.2 dashboard layout, which step F.3 adds for its own tests):
+scratch page `/auth-check` under the F.2 dashboard layout; since the review of F.2 it is committed
+as `frontend/src/app/(dashboard)/auth-check/page.tsx`):
 the local Compose stack with `hookrelay-review:pr48all` as the backend, a scripted browser and
 Chromium. The authorization request without `code_challenge` was refused (`error=invalid_request`,
 no code); sign-in through Keycloak's form landed on the page with the user from
@@ -361,3 +362,21 @@ M.8 met and M.7 conditional, the gate remains CONDITIONAL PASS by the plan's rul
 **Not verified here.** The browser-level proofs of F.3 (Playwright in Chromium and Firefox against
 `https://app.localhost`, Firefox's `form-action` behaviour, the loop breaker with a backend that
 answers 401 to every console call); a CI run.
+
+**Review of step F.2, fix round 1 (2026-12-07).** The independent review ran the built standalone
+server and found that `instanceof` checks failed across Next.js bundles: a backend 401 rendered a
+500 page instead of ending the session (the loop breaker was never reached), and an unreachable
+token endpoint gave 400 instead of 502. The controls of the table above were not affected (the
+reviewer's mutation run killed 18 of 19 mutants, the survivor being equivalent). The fix brands
+every BFF error class and tests it with guards (ADR-037 note 3). Results after the fix, in the
+same container:
+
+| Command | Exit | Result |
+|---|---|---|
+| `npm ls --all`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` | 0 | `npm test`: 240 tests in 42 suites, 240 passed, 0 failed, 0 skipped |
+| `npm run test:standalone` (the built standalone server, fake realm and fake console API) | 0 | 4 of 4: the protected page with the user and nonced scripts; a persistent backend 401 after a fresh sign-in answers 307 to `/auth/session-ended?returnTo=%2Fauth-check&fresh=1`, then the error page with the sign-out form and no redirect, and the store entry is gone; an unreachable token endpoint answers 502; no token, code or secret and no unhandled error in the server's output |
+| The same check on the commit under review (the placeholder page added, nothing else) | 1 | `status 500 without Location`, `400 !== 502`, and `⨯ [SessionEndedError]` in the server's output |
+| `test/cross-bundle.test.ts` and `test/lint-rules.test.ts` with the two consumers' `instanceof` checks and the ESLint configuration of the commit under review restored | 1 | `Error [SessionEndedError]` thrown from the second module instance, `400 !== 502`, and the eight new lint cases fail |
+
+The browser-level loop-breaker test of F.3 still runs against the built image; this record does
+not replace it.

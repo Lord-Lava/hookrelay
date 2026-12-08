@@ -16,6 +16,7 @@ import {
 import type { ServerMetadata, TokenEndpointResponse } from 'openid-client';
 
 import type { DashboardConfig } from '#server/config.ts';
+import { hasErrorKind, markErrorKind } from '#server/errors.ts';
 import type { LoginTransaction } from '#server/oidc/transactions.ts';
 
 const OPENID_CONNECT = '/protocol/openid-connect';
@@ -47,7 +48,13 @@ export class OidcGrantError extends Error {
     super(`The grant failed: ${failure}`, options);
     this.name = 'OidcGrantError';
     this.failure = failure;
+    markErrorKind(this, 'OidcGrantError');
   }
+}
+
+/** Whether `value` is an {@link OidcGrantError} of any bundle (never use `instanceof`: `#server/errors.ts`). */
+export function isOidcGrantError(value: unknown): value is OidcGrantError {
+  return hasErrorKind(value, 'OidcGrantError');
 }
 
 export interface OidcClient {
@@ -108,7 +115,7 @@ function grantedTokens(response: TokenEndpointResponse, subject: string): Grante
 const UNAVAILABLE_CODES: ReadonlySet<string> = new Set(['OAUTH_TIMEOUT', 'OAUTH_ABORT', 'OAUTH_RESPONSE_IS_NOT_CONFORM']);
 
 function grantError(error: unknown): OidcGrantError {
-  if (error instanceof OidcGrantError) {
+  if (isOidcGrantError(error)) {
     return error;
   }
   if (error instanceof ResponseBodyError) {

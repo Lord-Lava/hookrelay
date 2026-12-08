@@ -2,6 +2,8 @@ import 'server-only';
 
 import { z } from 'zod';
 
+import { hasErrorKind, markErrorKind } from '#server/errors.ts';
+
 /** An RFC 9457 problem from the console API, reduced to what a page may show (F.2 H.7). */
 export interface BackendProblem {
   readonly status: number;
@@ -17,7 +19,13 @@ export class SessionEndedError extends Error {
   constructor() {
     super('The console API refused the session');
     this.name = 'SessionEndedError';
+    markErrorKind(this, 'SessionEndedError');
   }
+}
+
+/** Whether `value` is a {@link SessionEndedError} of any bundle (never use `instanceof`: `#server/errors.ts`). */
+export function isSessionEndedError(value: unknown): value is SessionEndedError {
+  return hasErrorKind(value, 'SessionEndedError');
 }
 
 export type BackendFailure = 'timeout' | 'unavailable' | 'too_large' | 'invalid_response';
@@ -34,7 +42,13 @@ export class BackendError extends Error {
     super(`Backend call failed: ${failure}`, options);
     this.name = 'BackendError';
     this.failure = failure;
+    markErrorKind(this, 'BackendError');
   }
+}
+
+/** Whether `value` is a {@link BackendError} of any bundle (never use `instanceof`: `#server/errors.ts`). */
+export function isBackendError(value: unknown): value is BackendError {
+  return hasErrorKind(value, 'BackendError');
 }
 
 /** The fields of the console's `Problem` schema that the dashboard reads; others are dropped. */

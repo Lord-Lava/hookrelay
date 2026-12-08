@@ -34,6 +34,8 @@ export interface FakeOidcBehaviour {
   refreshInvalidGrant?: boolean;
   /** Hold every token response this long (concurrency tests). */
   tokenDelayMs?: number;
+  /** Drop every token request without an answer, as an unreachable Keycloak would. */
+  tokenEndpointDown?: boolean;
   /** Access-token lifetime in seconds (Keycloak's realm: 300). */
   accessTokenSeconds?: number;
   /** Sign the ID tokens with a key that the JWKS does not publish. */
@@ -186,6 +188,10 @@ export async function startFakeOidc(clientId = 'hookrelay-dashboard'): Promise<F
     });
     if (behaviour.tokenDelayMs !== undefined) {
       await new Promise((resolve) => setTimeout(resolve, behaviour.tokenDelayMs));
+    }
+    if (behaviour.tokenEndpointDown === true) {
+      request.socket.destroy();
+      return;
     }
     const credentials = basicCredentials(request.headers.authorization);
     if (credentials?.id !== clientId || credentials.secret !== clientSecret || form.has('client_secret')) {

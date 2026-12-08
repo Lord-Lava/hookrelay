@@ -6,6 +6,7 @@ import type { Bff } from '#server/bff.ts';
 import { handleCallback, handleLogin } from '#server/oidc/handlers.ts';
 import { LOGIN_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
 import { hashId } from '#server/session/store.ts';
+import { isRefreshUnavailableError } from '#server/session/verify.ts';
 
 import {
   browserRequest,
@@ -246,6 +247,29 @@ describe('sign-in', () => {
     assert.equal(bff.sessions.get(hashId('P'.repeat(43))), null);
     assert.equal(bff.sessions.size, 2);
   });
+
+  test('givenTokenEndpointUnreachable_whenCallbackHandled_then502SignInUnavailable', async () => {
+    // Given
+    const jar = new CookieJar();
+    const login = await handleLogin(browserRequest('/auth/login', jar), bff);
+    jar.apply(login);
+    const callbackUrl = await oidc.authorize(location(login));
+    oidc.behaviour.tokenEndpointDown = true;
+
+    // When
+    const callback = await handleCallback(
+      browserRequest(callbackUrl.pathname + callbackUrl.search, jar, { headers: { 'x-request-id': 'req-down-1' } }),
+      bff,
+    );
+
+    // Then
+    assert.equal(callback.status, 502);
+    const page = await callback.text();
+    assert.match(page, /Sign-in is unavailable/);
+    assert.match(page, /Request ID: req-down-1/);
+    assert.equal(sessionCookieOf(callback), undefined);
+    assert.equal(bff.sessions.size, 0);
+  });
 });
 
 // ==================== REFRESH TESTS ====================
@@ -304,6 +328,38 @@ describe('refresh', () => {
     // Then
     assert.equal(result.kind, 'live');
     assert.deepEqual(grantTypes(), ['authorization_code']);
+  });
+
+  test('givenKeycloakUnreachableOnRefresh_whenAccessTokenStillValid_thenSessionKeptWithCurrentToken', async () => {
+    // Given: 20 seconds left on the access token, and no answer from the token endpoint
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(280_000);
+    oidc.behaviour.tokenEndpointDown = true;
+
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-5', method: 'GET' });
+
+    // Then
+    assert.equal(result.kind, 'live');
+    assert.equal(result.kind === 'live' ? result.session.accessToken : '', oidc.issued.accessTokens[0]);
+    assert.equal(bff.sessions.size, 1);
+    assert.equal(bff.counters.refreshFailures, 1);
+  });
+
+  test('givenKeycloakUnreachableOnRefresh_whenAccessTokenExpired_thenRefreshUnavailableErrorAndSessionKept', async () => {
+    // Given
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(301_000);
+    oidc.behaviour.tokenEndpointDown = true;
+
+    // When / Then
+    await assert.rejects(
+      bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-6', method: 'GET' }),
+      (error: unknown) => isRefreshUnavailableError(error),
+    );
+    assert.equal(bff.sessions.size, 1);
   });
 
   test('givenExpiredRefreshToken_whenVerified_thenSessionEndedWithoutGrant', async () => {

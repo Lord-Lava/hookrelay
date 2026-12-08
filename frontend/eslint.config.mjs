@@ -65,6 +65,12 @@ const noServerImportInClient = {
 const nextPublicMessage =
   'NEXT_PUBLIC_ variables are inlined into the browser bundle; the dashboard reads configuration on the server only.';
 
+// The error classes of src/server/errors.ts (ERROR_KINDS): Next.js evaluates a server module once
+// per bundle, so `instanceof` is false for an error made by another bundle's copy of the class.
+const crossBundleErrors = '/^(BackendError|ConfigError|OidcGrantError|RefreshUnavailableError|SessionEndedError)$/';
+const crossBundleErrorMessage =
+  "Next.js loads a server module once per bundle, so instanceof misses errors from another bundle; use the guard that the class's module exports (src/server/errors.ts).";
+
 export default defineConfig([
   ...nextVitals,
   ...nextTypeScript,
@@ -91,17 +97,28 @@ export default defineConfig([
           selector: "VariableDeclarator[init.property.name='env'] > ObjectPattern > Property[key.name=/^NEXT_PUBLIC_/]",
           message: nextPublicMessage,
         },
+        {
+          selector: `BinaryExpression[operator='instanceof'][right.name=${crossBundleErrors}]`,
+          message: crossBundleErrorMessage,
+        },
+        {
+          selector: `BinaryExpression[operator='instanceof'][right.property.name=${crossBundleErrors}]`,
+          message: crossBundleErrorMessage,
+        },
       ],
     },
   },
   {
     // Testability rule (docs/FRONTEND_PLAN.md section 5.2): these modules take clock, fetch,
-    // configuration and randomness as parameters and are unit-tested without Next.js.
+    // configuration and randomness as parameters and are unit-tested without Next.js. The DAL's
+    // decisions live in dal/render.ts for the same reason; the other dal/* files are its adapters.
     files: [
       'src/server/session/**',
       'src/server/oidc/**',
       'src/server/security/**',
       'src/server/backend/**',
+      'src/server/dal/render.ts',
+      'src/server/errors.ts',
       'src/lib/**',
     ],
     rules: {

@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
 import type { Bff } from '#server/bff.ts';
+import { loadCurrentUser, verifyForRender } from '#server/dal/render.ts';
 import { handleCallback, handleLogin, handleSessionEnded } from '#server/oidc/handlers.ts';
 import { validateReturnTo } from '#server/security/return-to.ts';
 import { ENDED_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
-import { hashId, isIssuedId } from '#server/session/store.ts';
-import { loginPath, sessionEndedPath } from '#server/session/verify.ts';
 
 import { browserRequest, CookieJar, DASHBOARD_ORIGIN, location, signIn, TestClock, testBff } from './support/bff.ts';
+import { startFakeConsole } from './support/fake-console.ts';
+import type { FakeConsole } from './support/fake-console.ts';
 import { startFakeOidc } from './support/fake-oidc.ts';
 import type { FakeOidc } from './support/fake-oidc.ts';
 
@@ -17,21 +18,30 @@ import type { FakeOidc } from './support/fake-oidc.ts';
 const CLEAR_SESSION = `${SESSION_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
 
 let oidc: FakeOidc;
+let consoleApi: FakeConsole;
 let clock: TestClock;
 let bff: Bff;
 
 before(async () => {
   oidc = await startFakeOidc();
+  consoleApi = await startFakeConsole();
 });
 
 after(async () => {
+  await consoleApi.close();
   await oidc.close();
 });
 
+function consoleBff(overrides: Record<string, string> = {}): Bff {
+  return testBff(oidc, { clock: clock.now }, { HOOKRELAY_BACKEND_INTERNAL_URL: consoleApi.baseUrl, ...overrides });
+}
+
 beforeEach(() => {
   oidc.reset();
+  consoleApi.meStatus = 200;
+  consoleApi.requests.length = 0;
   clock = new TestClock();
-  bff = testBff(oidc, { clock: clock.now });
+  bff = consoleBff();
 });
 
 function sessionEnded(query: string, jar: CookieJar): Response {
@@ -130,10 +140,13 @@ describe('/auth/session-ended', () => {
 
 /**
  * A browser that follows the BFF's automatic redirects while every console call answers 401 (a
- * user in DELETION_PENDING, deactivated in HookRelay, or an audience misconfiguration): a page
- * render verifies the session and, on the backend's 401, ends it as `endSessionForRender` does.
+ * user in DELETION_PENDING, deactivated in HookRelay, or an audience misconfiguration). A page
+ * render is what the `(dashboard)` layout's `getCurrentUser()` does without Next.js: the DAL's
+ * `verifyForRender`, then `GET /v1/console/me` through the real backend client and the fake console
+ * API, whose 401 the DAL turns into the session end of `endSessionForRender`.
  */
 async function followRedirects(startPath: string, jar: CookieJar): Promise<{ logins: number; final: Response }> {
+  consoleApi.meStatus = 401;
   let path = startPath;
   let logins = 0;
   for (let hop = 0; hop < 20; hop += 1) {
@@ -154,18 +167,17 @@ async function followRedirects(startPath: string, jar: CookieJar): Promise<{ log
       }
       path = location(response).pathname + location(response).search;
     } else {
-      // A protected page: the DAL's verifySession, then the backend's 401 and endSessionForRender.
-      const returnTo = validateReturnTo(path, DASHBOARD_ORIGIN);
-      const cookie = jar.get(SESSION_COOKIE);
-      const verified = await bff.verifier.verify(cookie, { requestId: 'loop', method: 'GET' });
-      if (verified.kind === 'none') {
-        path = loginPath(returnTo);
-      } else if (verified.kind === 'ended') {
-        path = sessionEndedPath(returnTo, verified.fresh);
-      } else {
-        const ended = bff.verifier.end(isIssuedId(cookie) ? hashId(cookie) : '');
-        path = sessionEndedPath(returnTo, ended.fresh);
-      }
+      // A protected page: the (dashboard) layout's getCurrentUser().
+      const request = {
+        sessionCookie: jar.get(SESSION_COOKIE),
+        requestId: 'loop',
+        method: 'GET',
+        returnTo: validateReturnTo(path, DASHBOARD_ORIGIN),
+      };
+      const verified = await verifyForRender(bff, request);
+      const rendered = verified.kind === 'ok' ? await loadCurrentUser(bff, request, verified.value) : verified;
+      assert.equal(rendered.kind, 'redirect', 'the console answers 401, so no page renders');
+      path = rendered.kind === 'redirect' ? rendered.location : '';
     }
   }
   assert.fail(`redirect loop: still redirecting after 20 hops (${logins} sign-ins)`);
@@ -184,6 +196,10 @@ describe('loop breaker', () => {
     assert.equal(logins, 0);
     assert.equal(final.status, 200);
     assert.match(await final.text(), /We could not open your dashboard/);
+    assert.deepEqual(
+      consoleApi.requests.map((request) => request.url),
+      ['/v1/console/me'],
+    );
   });
 
   test('givenPersistentBackend401OnOlderSession_whenPageRequested_thenAtMostOneAutomaticSignInWithin60Seconds', async () => {
@@ -199,6 +215,8 @@ describe('loop breaker', () => {
     assert.equal(logins, 1);
     assert.equal(final.status, 200);
     assert.equal(jar.get(SESSION_COOKIE), undefined);
+    assert.equal(consoleApi.requests.length, 2, 'one console 401 before and one after the sign-in');
+    assert.equal(bff.sessions.size, 0);
   });
 
   test('givenDeadCookieAndPersistentBackend401_whenPageReloaded_thenEveryNavigationStopsAfterOneSignIn', async () => {
@@ -227,7 +245,7 @@ describe('loop breaker', () => {
   test('givenEvictedFreshSession_whenEndedMarkerPresent_thenErrorPageWithoutSecondSignIn', async () => {
     // Given: a store so small that the new session is gone before the page renders, so the
     // render cannot tell that it was fresh; only the 60-second marker can stop the loop
-    bff = testBff(oidc, { clock: clock.now }, { HOOKRELAY_SESSION_MAX_ENTRIES: '100' });
+    bff = consoleBff({ HOOKRELAY_SESSION_MAX_ENTRIES: '100' });
     const jar = new CookieJar();
     jar.set(SESSION_COOKIE, 'E'.repeat(43));
     const evict = (): void => {

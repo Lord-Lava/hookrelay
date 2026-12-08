@@ -2,7 +2,7 @@ import 'server-only';
 
 import { createBackendClient } from '#server/backend/client.ts';
 import type { BackendClient } from '#server/backend/client.ts';
-import { ConfigError, loadConfig } from '#server/config.ts';
+import { isConfigError, loadConfig } from '#server/config.ts';
 import type { DashboardConfig } from '#server/config.ts';
 import { createLogger, stdoutWriter } from '#server/log.ts';
 import type { LineWriter, Logger } from '#server/log.ts';
@@ -93,8 +93,10 @@ export function writeStats(bff: Bff): void {
   bff.counters.refreshFailures = 0;
 }
 
-// One instance per process, on globalThis: Next.js may evaluate a module once per route bundle,
-// and every route handler and Server Component must see the same session store.
+// One instance per process, on globalThis: Next.js evaluates a module once per bundle, and every
+// route handler and Server Component must see the same session store. Their own copies of the
+// classes differ from the ones that built this instance, so errors from it are tested with the
+// guards of #server/errors.ts, never with instanceof.
 const GLOBAL_KEY = Symbol.for('hookrelay.dashboard.bff');
 const HOUSEKEEPING_KEY = Symbol.for('hookrelay.dashboard.bff.housekeeping');
 type BffGlobal = { [GLOBAL_KEY]?: Bff; [HOUSEKEEPING_KEY]?: ReturnType<typeof setInterval> };
@@ -114,7 +116,7 @@ export function startBff(exit: (code: number) => never = process.exit): void {
   try {
     bff = getBff();
   } catch (error) {
-    if (error instanceof ConfigError) {
+    if (isConfigError(error)) {
       createLogger().configInvalid(error.variables);
       exit(1);
     }

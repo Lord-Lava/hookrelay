@@ -8,7 +8,7 @@ import { plainTextResponse } from '#lib/plain-text.ts';
 import type { Bff } from '#server/bff.ts';
 import { normaliseRequestId } from '#server/log.ts';
 import type { Outcome, RouteLabel } from '#server/log.ts';
-import { OidcGrantError } from '#server/oidc/client.ts';
+import { isOidcGrantError } from '#server/oidc/client.ts';
 import { assertSameOrigin } from '#server/security/origin.ts';
 import { clientAddress } from '#server/security/rate-limit.ts';
 import { validateReturnTo } from '#server/security/return-to.ts';
@@ -144,7 +144,7 @@ export async function handleCallback(request: Request, bff: Bff): Promise<Respon
     tokens = sessionTokens(granted, bff.clock());
     subject = granted.subject;
   } catch (error) {
-    const unavailable = error instanceof OidcGrantError && error.failure === 'unavailable';
+    const unavailable = isOidcGrantError(error) && error.failure === 'unavailable';
     const page: HtmlPage = unavailable
       ? {
           title: 'Sign-in is unavailable',

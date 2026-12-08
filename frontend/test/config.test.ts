@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 import { describe, test } from 'node:test';
 
-import { ConfigError, parseConfig } from '#server/config.ts';
+import { isConfigError, parseConfig } from '#server/config.ts';
 import type { Environment, ReadSecretFile } from '#server/config.ts';
 
 // The server-side configuration of docs/FRONTEND_PLAN.md section 8 (rows of step F.2).
@@ -30,7 +30,7 @@ function invalidVariables(env: Environment, read: ReadSecretFile = readSecret): 
   try {
     parseConfig(env, read);
   } catch (error) {
-    assert.ok(error instanceof ConfigError);
+    assert.ok(isConfigError(error));
     return error.variables;
   }
   return [];
@@ -103,7 +103,7 @@ describe('refused', () => {
     try {
       parseConfig(env, readSecret);
     } catch (error) {
-      assert.ok(error instanceof ConfigError);
+      assert.ok(isConfigError(error));
       assert.deepEqual(error.variables, ['HOOKRELAY_OIDC_CLIENT_SECRET_FILE']);
       message = `${error.message} ${inspect(error)}`;
     }

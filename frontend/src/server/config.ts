@@ -3,6 +3,8 @@ import 'server-only';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
+import { hasErrorKind, markErrorKind } from '#server/errors.ts';
+
 /**
  * A secret value that does not show itself: `JSON.stringify`, string conversion and
  * `util.inspect` print a placeholder, and only {@link reveal} returns the value.
@@ -57,7 +59,13 @@ export class ConfigError extends Error {
     super(`Invalid dashboard configuration: ${variables.join(', ')}`);
     this.name = 'ConfigError';
     this.variables = variables;
+    markErrorKind(this, 'ConfigError');
   }
+}
+
+/** Whether `value` is a {@link ConfigError} of any bundle (never use `instanceof`: `#server/errors.ts`). */
+export function isConfigError(value: unknown): value is ConfigError {
+  return hasErrorKind(value, 'ConfigError');
 }
 
 export type Environment = Readonly<Record<string, string | undefined>>;

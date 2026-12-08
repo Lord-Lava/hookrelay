@@ -2,7 +2,13 @@ import 'server-only';
 
 import type { z } from 'zod';
 
-import { BackendError, SessionEndedError, toBackendProblem } from '#server/backend/problems.ts';
+import {
+  BackendError,
+  isBackendError,
+  isSessionEndedError,
+  SessionEndedError,
+  toBackendProblem,
+} from '#server/backend/problems.ts';
 import type { BackendProblem } from '#server/backend/problems.ts';
 
 /** Responses larger than this are refused (F.2 H.7). */
@@ -133,7 +139,7 @@ export function createBackendClient(options: BackendClientOptions): BackendClien
         }
         text = await readLimited(response);
       } catch (error) {
-        if (error instanceof SessionEndedError || error instanceof BackendError) {
+        if (isSessionEndedError(error) || isBackendError(error)) {
           throw error;
         }
         const timedOut = error instanceof DOMException && error.name === 'TimeoutError';

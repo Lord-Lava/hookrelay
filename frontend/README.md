@@ -36,6 +36,7 @@ npm run lint                     # eslint-config-next plus the project rules, no
 npm run typecheck                # tsc --noEmit (strict and the extra flags of tsconfig.json)
 npm test                         # node --test with coverage, test/**/*.test.ts
 npm run build                    # next build (Turbopack), output: standalone
+npm run test:standalone          # after the build: the standalone server against a fake realm and console API
 npm run start                    # serves the build on port 3000; GET /healthz answers 200 "ok"
 npm run dev                      # development server on http://127.0.0.1:3001 (Grafana uses 3000)
 npm run gen:api                  # regenerate src/server/backend/types.gen.ts from ../docs/openapi.yaml
@@ -45,7 +46,12 @@ python3 ../scripts/check-frontend.py --summary          # lock-file policy, sour
 ```
 
 `npm run start` prints that `next start` does not use the standalone output; it still serves the
-build. The image of step F.3 runs `node .next/standalone/server.js`.
+build. The image of step F.3 runs `node .next/standalone/server.js`. `npm run test:standalone`
+starts that server (`test/standalone/standalone-server.check.ts`) with the fake realm of
+`test/support/fake-oidc.ts` and the fake console API of `test/support/fake-console.ts`, signs in,
+opens the protected placeholder `/auth-check`, and checks the backend-401 loop breaker and the 502
+of an unreachable token endpoint on the real build, where every bundle has its own copy of
+`src/server` (unit tests load one module graph only).
 
 ## Sign-in and sessions
 
@@ -72,13 +78,16 @@ The Next.js server is the dashboard's backend-for-frontend (BFF, ADR-037 in
 5. Every Server Component and Server Action reads the session through `src/server/dal/session.ts`
    (`verifySession`, `getCurrentUser`), which refreshes the access token when it expires within 30
    seconds, once per session at a time (Keycloak rotates refresh tokens and refuses a reused one).
+   `dal/session.ts` only adapts Next.js (`headers()`, `cookies()`, `redirect()`); the decisions are
+   in `src/server/dal/render.ts`, which is unit-tested.
    The backend client (`src/server/backend/client.ts`) sends `Authorization: Bearer` and
    `X-Request-Id` to `HOOKRELAY_BACKEND_INTERNAL_URL`, never a cookie, and validates every answer
    with zod.
 6. A backend 401 ends the session: the render deletes the store entry and redirects to
    `/auth/session-ended`, which clears the cookie and signs in again once; when that new session
    also gets a 401 (for example an account being deleted), it shows "We could not open your
-   dashboard" instead of looping through Keycloak.
+   dashboard" instead of looping through Keycloak. If Keycloak's token endpoint cannot be reached
+   during the callback, the page "Sign-in is unavailable" answers 502.
 7. `POST /auth/logout` (a plain HTML form, so it works without JavaScript) deletes the session,
    clears the session, login and invitation cookies and redirects to Keycloak's end-session
    endpoint with `id_token_hint` and `post_logout_redirect_uri=<origin>/signed-out`.
@@ -158,8 +167,18 @@ dashboard origin.
   `scripts/check-frontend.py`). Authorization is enforced by the backend; hiding a control is not
   authorization.
 - Testable modules (`src/lib`, `src/server/session`, `src/server/oidc`, `src/server/security`,
-  `src/server/backend`) take clock, `fetch`, configuration and randomness as parameters and never
-  import `next/*`; they are unit-tested with `node --test`.
+  `src/server/backend`, `src/server/dal/render.ts`, `src/server/errors.ts`) take clock, `fetch`,
+  configuration and randomness as parameters and never import `next/*`; they are unit-tested with
+  `node --test`.
+- Never test an error with `instanceof` of a BFF class. Next.js evaluates a server module once per
+  bundle (instrumentation, each route handler, each page), and the process's Bff is built from the
+  instrumentation bundle's copy, so a route handler or page holds a different copy of the class.
+  Use the guard that the class's module exports (`isSessionEndedError`, `isBackendError`,
+  `isOidcGrantError`, `isRefreshUnavailableError`, `isConfigError`); they read a brand that
+  `src/server/errors.ts` puts on every error. ESLint forbids `instanceof` with these classes, and a
+  new error class gets a kind in `ERROR_KINDS` and in the rule of `eslint.config.mjs`.
+  `test/cross-bundle.test.ts` reproduces the bundles with Node module hooks
+  (`test/support/second-bundle.ts`).
 - Imports use the subpath prefixes of `package.json` `imports` (`#server/...`, `#lib/...`,
   `#components/...`) with explicit `.ts` extensions, so `tsc`, Next.js and Node.js resolve them the
   same way. Tests run with `--conditions=react-server` because `server-only` throws outside it.
@@ -232,7 +251,7 @@ NPM_CONFIG_USERCONFIG=/dev/null npm ci --ignore-scripts --engine-strict=false \
 node_image='node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216'
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -e NEXT_TELEMETRY_DISABLED=1 \
   -v "$(git rev-parse --show-toplevel):/repo" -w /repo/frontend "$node_image" \
-  sh -c 'npm ls --all && npm run lint && npm run typecheck && npm test && npm run build'
+  sh -c 'npm ls --all && npm run lint && npm run typecheck && npm test && npm run build && npm run test:standalone'
 ```
 
 To create or change the lock file, run `NPM_CONFIG_USERCONFIG=/dev/null npm install
@@ -250,12 +269,17 @@ See FRONTEND_PLAN section 5.2. After step F.2:
 - `src/instrumentation.ts` — configuration check and housekeeping at server start;
 - `src/app/` — `layout.tsx` (dynamic rendering), `page.tsx` (redirect), `signed-out/page.tsx`,
   `auth/{login,callback,logout,session-ended}/route.ts`, `(dashboard)/layout.tsx` (the
-  authenticated shell, placeholder until F.4), `healthz/route.ts`;
+  authenticated shell, placeholder until F.4), `(dashboard)/auth-check/page.tsx` (a protected
+  placeholder for the standalone check and F.3's e2e tests; F.4 deletes it), `healthz/route.ts`;
 - `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
+  `errors.ts` (error kinds that survive separate module instances),
   `session/` (store, cookies, verification and refresh), `oidc/` (client, login transactions,
   route handlers), `security/` (Origin check, `returnTo`, CSP and headers, public paths, the
   sign-in rate limit, forwarded request headers), `backend/` (client, problems, zod schemas,
-  generated types), `dal/` (`session.ts` adapter, `current-user.ts` DTO);
+  generated types), `dal/` (`render.ts` decisions, `session.ts` Next.js adapter, `current-user.ts`
+  DTO);
 - `src/lib/` — `format.ts`, `plain-text.ts`, `html-page.ts` (the route handlers' error pages);
 - `test/` — `node:test` unit tests, with `test/support/fake-oidc.ts` (a fake realm with RS256
-  tokens, JWKS, PKCE and rotating refresh tokens); `scripts/audit-gate.mjs`; `audit-exceptions.json`.
+  tokens, JWKS, PKCE and rotating refresh tokens), `test/support/fake-console.ts` (a fake console
+  API) and `test/support/second-bundle.ts` (a second instance of `src/server`);
+  `test/standalone/` (checks of the built server); `scripts/audit-gate.mjs`; `audit-exceptions.json`.

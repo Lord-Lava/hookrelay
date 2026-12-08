@@ -1,7 +1,8 @@
 import 'server-only';
 
+import { hasErrorKind, markErrorKind } from '#server/errors.ts';
 import type { Logger } from '#server/log.ts';
-import { OidcGrantError } from '#server/oidc/client.ts';
+import { isOidcGrantError } from '#server/oidc/client.ts';
 import type { GrantedTokens, OidcClient } from '#server/oidc/client.ts';
 import { hashId, isIssuedId } from '#server/session/store.ts';
 import type { Clock, Session, SessionStore, SessionTokens } from '#server/session/store.ts';
@@ -21,7 +22,13 @@ export class RefreshUnavailableError extends Error {
   constructor(options?: { cause: unknown }) {
     super('The access token expired and could not be refreshed', options);
     this.name = 'RefreshUnavailableError';
+    markErrorKind(this, 'RefreshUnavailableError');
   }
+}
+
+/** Whether `value` is a {@link RefreshUnavailableError} of any bundle (never use `instanceof`: `#server/errors.ts`). */
+export function isRefreshUnavailableError(value: unknown): value is RefreshUnavailableError {
+  return hasErrorKind(value, 'RefreshUnavailableError');
 }
 
 type RefreshOutcome = 'refreshed' | 'ended' | 'unavailable';
@@ -158,7 +165,7 @@ export class SessionVerifier {
     } catch (error) {
       this.#onRefreshFailure();
       // A refused or invalid answer ends the session; only an unreachable Keycloak keeps it.
-      const ended = !(error instanceof OidcGrantError) || error.failure !== 'unavailable';
+      const ended = !isOidcGrantError(error) || error.failure !== 'unavailable';
       record(ended ? 'session_ended' : 'refresh_failed', ended ? 401 : 502);
       return ended ? 'ended' : 'unavailable';
     }

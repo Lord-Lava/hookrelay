@@ -1123,6 +1123,9 @@ sequenceDiagram
     break verifier missing or wrong
         KB-->>B: 400 invalid_grant, and the code is spent
     end
+    break no answer from the internal address in time (Keycloak unreachable)
+        B-->>U: 502 "Sign-in is unavailable" with the request ID, no session
+    end
     KB-->>B: access token (RS256, iss = sign-in host URL, aud hookrelay-api,<br/>azp hookrelay-dashboard, typ Bearer, 5 min), refresh and ID tokens
     B->>KB: GET .../certs (openid-client's non-repudiation checks)
     B->>B: ID token: RS256 signature, iss, aud hookrelay-dashboard, nonce, exp
@@ -1247,7 +1250,11 @@ reads the session store; the DAL does, during the render. A render cannot change
 session that ends there loses only its store entry, and `/auth/session-ended` clears the cookie.
 The loop breaker stops "backend 401, silent sign-in through Keycloak's SSO session, backend 401"
 after one sign-in: the new session is less than 60 seconds old (`fresh=1`), or the 60-second
-marker cookie is still there.
+marker cookie is still there. The render's decisions are made by `dal/render.ts` without Next.js;
+`dal/session.ts` turns them into Next.js's `redirect()` (307). The Bff that the render uses was
+built by the instrumentation bundle, whose copy of `SessionEndedError` differs from the page's, so
+the render recognises the console's 401 by the error's brand (`isSessionEndedError`), never with
+`instanceof`.
 
 ```mermaid
 sequenceDiagram
@@ -1270,16 +1277,18 @@ sequenceDiagram
     P-->>U: (on the response) the same CSP, Referrer-Policy same-origin, nosniff,<br/>Permissions-Policy, COOP and CORP same-origin, Cache-Control no-store
     R->>S: get(SHA-256 of the cookie): idle and absolute timeouts
     alt no live session
-        R-->>U: redirect /auth/session-ended?returnTo=
+        R-->>U: 307 /auth/session-ended?returnTo=
     else less than 30 s of access-token life left
-        R->>R: refresh once per session (7.22), invalid_grant ends the session
+        R->>R: refresh once per session (7.22), invalid_grant ends the session,<br/>Keycloak unreachable with the token expired gives the error page
     end
     R->>C: GET /v1/console/me, Bearer access token, X-Request-Id, no cookie
     alt 200 (validated with zod)
         R-->>U: the page, with display DTOs only
-    else 401 (for example a user in DELETION_PENDING)
+    else 401 (for example a user in DELETION_PENDING): SessionEndedError,<br/>recognised by isSessionEndedError
         R->>S: delete the entry
-        R-->>U: redirect /auth/session-ended?returnTo= (and fresh=1 when the session<br/>is less than 60 s old)
+        R-->>U: 307 /auth/session-ended?returnTo= (and fresh=1 when the session<br/>is less than 60 s old)
+    else another problem, a timeout or an invalid answer
+        R-->>U: error page, the session stays
     end
     U->>H: GET /auth/session-ended
     alt the cookie names a live session (a crafted link)
@@ -1292,11 +1301,15 @@ sequenceDiagram
 ```
 
 Sources: [`frontend/src/proxy.ts`](../../frontend/src/proxy.ts),
+[`frontend/src/server/dal/render.ts`](../../frontend/src/server/dal/render.ts),
 [`frontend/src/server/dal/session.ts`](../../frontend/src/server/dal/session.ts),
+[`frontend/src/server/errors.ts`](../../frontend/src/server/errors.ts),
 [`frontend/src/server/oidc/handlers.ts`](../../frontend/src/server/oidc/handlers.ts),
 [`frontend/test/proxy.test.ts`](../../frontend/test/proxy.test.ts),
 [`frontend/test/session-ended.test.ts`](../../frontend/test/session-ended.test.ts) (the loop with a
-persistent 401). Decision:
+persistent 401), [`frontend/test/cross-bundle.test.ts`](../../frontend/test/cross-bundle.test.ts),
+[`frontend/test/standalone/standalone-server.check.ts`](../../frontend/test/standalone/standalone-server.check.ts)
+(the built server). Decision:
 [ADR-037](../architecture.md#adr-037-dashboard-backend-for-frontend--server-side-sessions-csrf-and-csp).
 
 ## 7.25 BFF session lifecycle
