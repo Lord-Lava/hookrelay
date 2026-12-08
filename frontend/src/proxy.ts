@@ -66,7 +66,12 @@ export function proxy(request: NextRequest): Response {
   return response;
 }
 
-/** Every path except the bundler's static output and the favicon; no `missing` clause, so no header opts out. */
+/**
+ * Every path except the bundler's static output (`/_next/static/...`), the image optimizer
+ * (exactly `/_next/image`) and exactly `/favicon.ico`. The exclusions are anchored, so a lookalike
+ * such as `/favicon.icoX` or `/_next/staticX` still gets the headers and the Origin check. No
+ * `missing` clause, so no header opts out.
+ */
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  matcher: ['/((?!_next/static/|_next/image$|favicon\\.ico$).*)'],
 };

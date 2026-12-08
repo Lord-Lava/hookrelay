@@ -70,6 +70,8 @@ describe('proxy matcher', () => {
     const { config } = await import('../src/proxy.ts');
     const excluded = ['/_next/static/chunks/app.js', '/_next/image?url=%2Fa.png&w=64&q=75', '/favicon.ico'];
     const matched = ['/', '/organizations', '/auth/logout', '/healthz', '/robots.txt', '/_next/data/build/x.json'];
+    // Lookalikes of the excluded paths must still get the proxy's headers and Origin check
+    const lookalikes = ['/favicon.icoX', '/favicon.ico/x', '/faviconXico', '/_next/staticX/a.js', '/_next/imageX', '/_next/image/x'];
     const prefetch = { 'next-router-prefetch': '1', purpose: 'prefetch', rsc: '1' };
 
     // When
@@ -80,5 +82,6 @@ describe('proxy matcher', () => {
     assert.deepEqual(excluded.filter((url) => matches(url)), []);
     assert.deepEqual(matched.filter((url) => !matches(url)), []);
     assert.deepEqual(matched.filter((url) => !matches(url, prefetch)), []);
+    assert.deepEqual(lookalikes.filter((url) => !matches(url)), []);
   });
 });

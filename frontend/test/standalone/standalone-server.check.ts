@@ -235,6 +235,24 @@ describe('standalone server', () => {
     assert.equal(browser.cookies.get('__Host-hr_session'), undefined);
   });
 
+  test('givenLookalikesOfExcludedPaths_whenRequested_thenProxyHeadersAndOriginCheckApply', async () => {
+    for (const path of ['/favicon.icoX', '/_next/staticX/a.js', '/_next/imageX']) {
+      // Given / When: a page request and a cross-site POST to a path that only resembles an exclusion
+      const page = await fetch(new URL(path, base), { redirect: 'manual' });
+      const post = await fetch(new URL(path, base), {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { origin: 'https://evil.example', 'content-type': 'text/plain' },
+        body: 'x',
+      });
+
+      // Then: the proxy ran for both (the review of F.2 found these answered without its headers)
+      assert.match(page.headers.get('content-security-policy') ?? '', /'nonce-/, path);
+      assert.equal(page.headers.get('x-content-type-options'), 'nosniff', path);
+      assert.equal(post.status, 403, path);
+    }
+  });
+
   test('givenTheRunsAbove_whenServerOutputRead_thenNoTokenCodeOrSecretAndNoUnhandledError', () => {
     // Given / When
     const lines = serverOutput.join('').split('\n');
