@@ -1331,6 +1331,7 @@ stateDiagram-v2
     Refreshing --> Live: refresh grant, rotated tokens stored
     Refreshing --> Ended: invalid_grant, refused or invalid answer,<br/>or the refresh token expired
     Refreshing --> Live: Keycloak unreachable, token still valid
+    Refreshing --> Ended: the entry was deleted while the grant ran<br/>(sign-out in another tab); the new tokens are dropped
     Live --> Ended: backend 401 (endSessionForRender)
     Live --> Ended: sign-out (POST /auth/logout)
     Live --> Ended: idle or absolute timeout, at the next read or the 60 s sweep

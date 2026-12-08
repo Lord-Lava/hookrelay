@@ -159,7 +159,11 @@ export class SessionVerifier {
     try {
       const granted = await this.#oidc.refresh(session.refreshToken, session.subject);
       const now = this.#clock();
-      this.#store.replaceTokens(session.idHash, sessionTokens(granted, now, session));
+      if (!this.#store.replaceTokens(session.idHash, sessionTokens(granted, now, session))) {
+        // The session was deleted while the grant ran (a sign-out in another tab): it stays ended.
+        record('session_ended', 401);
+        return 'ended';
+      }
       record('refresh_ok', 200);
       return 'refreshed';
     } catch (error) {

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
 import type { Bff } from '#server/bff.ts';
-import { handleCallback, handleLogin } from '#server/oidc/handlers.ts';
+import { handleCallback, handleLogin, handleLogout } from '#server/oidc/handlers.ts';
 import { LOGIN_COOKIE, SESSION_COOKIE } from '#server/session/cookies.ts';
 import { hashId } from '#server/session/store.ts';
 import { isRefreshUnavailableError } from '#server/session/verify.ts';
@@ -297,6 +297,27 @@ describe('refresh', () => {
     const session = bff.sessions.get(hashId(cookie ?? ''));
     assert.equal(session?.refreshToken, oidc.issued.refreshTokens[1]);
     assert.equal(session?.accessTokenExpiresAt, clock.current + 300_000);
+  });
+
+  test('givenLogoutDuringRefresh_whenRefreshCompletes_thenRenderSessionEnded', async () => {
+    // Given: a render that needs a refresh, and a sign-out in another tab while the grant is in flight
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(275_000);
+    const rendering = bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-7', method: 'GET' });
+    const logout = handleLogout(
+      browserRequest('/auth/logout', jar, { method: 'POST', headers: { origin: DASHBOARD_ORIGIN, 'sec-fetch-site': 'same-origin' } }),
+      bff,
+    );
+    assert.equal(logout.status, 303);
+
+    // When
+    const result = await rendering;
+
+    // Then: the grant's tokens are not kept, and the render does not act as signed in
+    assert.deepEqual(result, { kind: 'ended', fresh: false });
+    assert.deepEqual(grantTypes(), ['authorization_code', 'refresh_token']);
+    assert.equal(bff.sessions.size, 0);
   });
 
   test('givenInvalidGrantOnRefresh_whenVerified_thenSessionEnded', async () => {

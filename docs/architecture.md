@@ -4652,7 +4652,10 @@ verified (Q-F13).
 6. **Refresh outcomes.** `invalid_grant`, any other refusal or invalid answer, or an expired refresh
    token ends the session; an unreachable Keycloak keeps it and the current access token is used
    while it is still valid, after which the render fails with an error rather than a sign-out
-   (`RefreshUnavailableError`, recognised with `isRefreshUnavailableError`). An unreachable token
+   (`RefreshUnavailableError`, recognised with `isRefreshUnavailableError`). A grant that succeeds
+   after the session was deleted (a sign-out in another tab while it ran) also ends the session:
+   its tokens are dropped and the render does not continue as signed in (PR #53 review, BFF
+   finding 4). An unreachable token
    endpoint during the callback gives the 502 page "Sign-in is unavailable".
 7. **Loop breaker.** A render that gets a backend 401 deletes the store entry and redirects to
    `/auth/session-ended` with `fresh=1` when the session is younger than 60 seconds; that handler
