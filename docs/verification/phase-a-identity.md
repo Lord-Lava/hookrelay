@@ -304,3 +304,60 @@ Reviewed 2026-12-06 on `7914e28` by a separate review agent that did not write A
   passes, because the ID token fails the audience check and the refresh token the signature check.
   Sections 3 and 5, the test comment and `docs/AUTH_PLAN.md` now say so and cite
   `ConsoleJwtValidatorsTest` for the `typ` check itself.
+
+## 13. Addendum (step F.2, 2026-12-07): criterion M.8
+
+Step F.2 of [`docs/FRONTEND_PLAN.md`](../FRONTEND_PLAN.md) built the dashboard's backend-for-frontend
+([ADR-037](../architecture.md#adr-037-dashboard-backend-for-frontend--server-side-sessions-csrf-and-csp)),
+so the BFF half of threat T5 (section 5) now has tests. This addendum records them; sections 1 to 12
+are unchanged.
+
+| Field | Value |
+|---|---|
+| Branch and parent | `feature/dashboard-foundation`, step F.2 on top of `c5e1f82` (step F.1); the commit that adds this addendum |
+| Date | 2026-12-07 (UTC) |
+| Environment | the same workstation as section 1; Node.js 26.13.0 in `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216` without network (frontend/README.md, "Development on a TLS-intercepting network"); Keycloak 26.8.2 as `hookrelay-keycloak:local` with the local realm for the local run |
+| CI run | none (nothing is pushed); the `frontend` job of `verify.yml` runs the same `npm test` |
+
+**T5, BFF half: CSRF and session fixation.**
+
+| Control | Tests (all in `frontend/test/`) |
+|---|---|
+| Exact Origin check on every unsafe method, in `proxy.ts` (covers Server Actions and route handlers) | `proxy.test.ts`: `givenPostWithNullOrigin_whenProxied_then403`, `givenServerActionPostFromSiblingOrigin_whenProxied_then403`, `givenUnsafeMethodWithoutOrigin_whenProxied_then403` (POST, PUT, PATCH, DELETE) |
+| The same check repeated by the sign-out handler | `origin.test.ts` (missing, `null`, foreign, same-site sibling `https://api.example.in`, `Sec-Fetch-Site: cross-site`, near misses; same origin with and without fetch metadata accepted); `logout.test.ts`: `givenForgedLogout_whenHandled_thenForbiddenAndSessionKept` (no Origin, `null`, `https://evil.localhost`) |
+| Login CSRF: `state` bound to a single-use server-side transaction and its `__Host-hr_login` cookie | `oidc-flow.test.ts`: `givenStateMismatch_whenCallbackHandled_thenRejectedAndNoSession`, `givenReusedLoginTransaction_whenCallbackHandledTwice_thenSecondRejected`, `givenErrorAnswerWithForeignState_whenCallbackHandled_thenExpiredPageWithoutErrorCode` |
+| Code injection: PKCE S256, `nonce`, ID-token signature, `iss`, `aud` and `exp` | `oidc-flow.test.ts`: `givenTokenRequest_whenSent_thenClientSecretBasicAuthorizationHeaderAndCodeVerifier`, `givenWrongNonce_whenIdTokenValidated_thenRejected`, the four `givenIdToken…_whenValidated_thenRejected` cases |
+| Session fixation: a new 256-bit ID after every sign-in, any incoming session deleted | `oidc-flow.test.ts`: `givenExistingSessionCookie_whenLoginCompletes_thenOldSessionDeletedAndNewIdIssued` (a live session and a planted cookie value) |
+| Logout CSRF through `/auth/session-ended`: a live session is never touched | `session-ended.test.ts`: `givenLiveSessionCookie_whenSessionEndedRequested_thenNothingClearedAndRedirectToReturnTo` |
+
+Commands and results:
+
+| Command | Exit | Result |
+|---|---|---|
+| `npm ls --all`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` (in the container above) | 0 | `npm test`: 210 tests in 36 suites, 210 passed, 0 failed, 0 skipped (56 of step F.1, 154 of step F.2) |
+| `npm test -- --test-name-pattern='given'` | 0 | 210 of 210 |
+| The 14 new test files on the parent commit `c5e1f82` (a worktree with only the test files copied) | 1 | 14 files fail with `ERR_MODULE_NOT_FOUND` (the BFF does not exist there); the 56 tests of F.1 pass |
+| Behavioural red run: `givenValidCallback_whenHandled_thenNewSessionCookieAndRedirectToReturnTo` against a callback handler that answered 501 | 1 | `AssertionError: 501 !== 303` at the callback's status; the sign-in half of the test passed |
+| Mutation: `enableNonRepudiationChecks` removed from `src/server/oidc/client.ts` | 1 | `givenIdTokenSignedByKeyOutsideJwks_whenValidated_thenRejected` and the JWKS test fail; restored |
+
+**Local run against the real Keycloak** (outside the repository; the committed tree plus one
+scratch page `/auth-check` under the F.2 dashboard layout, which step F.3 adds for its own tests):
+the local Compose stack with `hookrelay-review:pr48all` as the backend, a scripted browser and
+Chromium. The authorization request without `code_challenge` was refused (`error=invalid_request`,
+no code); sign-in through Keycloak's form landed on the page with the user from
+`GET /v1/console/me`; a planted cookie value was replaced; `POST /auth/logout` with `Origin: null`,
+`https://evil.localhost`, no Origin, and a Server Action POST from another origin were answered
+403 and the session stayed; every script tag carried the response's nonce; no JWT, session ID or
+client secret was in the HTML, the RSC payload or the BFF's log; after 292 seconds the access
+token was refreshed (`refresh_ok`); sign-out ended Keycloak's session and landed on `/signed-out`;
+the old cookie replayed afterwards went to `/auth/session-ended`, was cleared, and was sent to
+sign-in once.
+
+**Gate.** Criterion M.8 ("the BFF's CSRF and session-fixation tests of F.2 pass") is **met** on
+this branch, locally; CI evidence follows with the first push. T5's BFF half maps to the tests
+above. Criterion M.7 (the Playwright sign-in journey) stays **conditional** until step F.3. With
+M.8 met and M.7 conditional, the gate remains CONDITIONAL PASS by the plan's rule.
+
+**Not verified here.** The browser-level proofs of F.3 (Playwright in Chromium and Firefox against
+`https://app.localhost`, Firefox's `form-action` behaviour, the loop breaker with a backend that
+answers 401 to every console call); a CI run.

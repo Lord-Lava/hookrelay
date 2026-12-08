@@ -16,7 +16,9 @@ change documentation, licence metadata and scan-exception records only. In Phase
 (migrations V26 to V28) and updated 1.3, 5.4 and 6.7; steps A.4 to A.8 added 7.7 to 7.20 and
 extended 5.5. Step A.9 added 7.21 to 7.23 (sign-in, tokens and signing keys, as its end-to-end
 tests prove them against a real Keycloak), drew Keycloak and the console in 1.1, 1.2, 6.1 and 6.6,
-and redrew the package view 1.4 with the identity phase's packages. Where code and older prose
+and redrew the package view 1.4 with the identity phase's packages. Step F.2 of
+[`docs/FRONTEND_PLAN.md`](../FRONTEND_PLAN.md) drew the dashboard BFF into 7.21 and 7.22 and added
+7.24 and 7.25. Where code and older prose
 disagree, the diagrams follow the code. Update a diagram in the same change as the code it shows.
 
 ## Files and diagrams
@@ -82,6 +84,8 @@ disagree, the diagrams follow the code. Update a diagram in the same change as t
 | | [7.21 Signing in: Authorization Code with PKCE, then the first console request](07-identity-and-console.md#721-signing-in-authorization-code-with-pkce-then-the-first-console-request) (step A.9) | sequence |
 | | [7.22 Refreshing and signing out](07-identity-and-console.md#722-refreshing-and-signing-out) | sequence |
 | | [7.23 Which key validates a console token](07-identity-and-console.md#723-which-key-validates-a-console-token): cache, rotation, outage tolerance | flowchart |
+| | [7.24 A dashboard request: the proxy, the session and the loop breaker](07-identity-and-console.md#724-a-dashboard-request-the-proxy-the-session-and-the-loop-breaker) (step F.2) | sequence |
+| | [7.25 BFF session lifecycle](07-identity-and-console.md#725-bff-session-lifecycle) | state |
 
 ## How to read them
 

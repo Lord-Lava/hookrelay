@@ -4546,6 +4546,112 @@ amendment's tests.
 
 **Cross-links (step A.9, 2026-12-06).** The Keycloak side: [ADR-028](#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes) (service account `hookrelay-backend-admin`); the last-owner invariant that refuses a sole owner's deletion: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the audit rows deletion and deactivation write: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log). Step A.9 ran the deletion against a real Keycloak (204, the old token 401, the next sign-in refused, no token or secret in the log) and added the alert `HookRelayConsoleOffboardingStuck`: [verification/phase-a-identity.md](verification/phase-a-identity.md).
 
+## ADR-037: Dashboard backend-for-frontend — server-side sessions, CSRF and CSP
+
+**Status.** Accepted. Written by step F.2 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md) (2026-12-07);
+`client_secret_basic` with PKCE is D-F10 / D-A15 (approved 2026-12-05 and 2026-12-07), the internal
+cleartext hops are the maintainer-accepted beta exception D-A18 (Q-A15). Step F.8 amends it for the
+billing routes. Flows: [diagrams 7.21, 7.22, 7.24 and 7.25](diagrams/07-identity-and-console.md#724-a-dashboard-request-the-proxy-the-session-and-the-loop-breaker);
+commands and local run: [frontend/README.md](../frontend/README.md#sign-in-and-sessions).
+
+*Context.* The dashboard must call a backend that accepts Keycloak access tokens (ADR-029). Tokens
+stored in the browser are exposed to any script that runs in the page. AGENTS.md section 15 forbids
+privileged tokens in bundles and `NEXT_PUBLIC_*` variables and requires CSRF and XSS protection.
+The dashboard, API and sign-in hosts are one site, so `SameSite=Lax` alone does not stop same-site
+request forgery. The beta runs one dashboard instance (ADR-024).
+
+*Decision.* The Next.js server is a confidential OIDC client (`hookrelay-dashboard`, Authorization
+Code with PKCE S256, `state` and `nonce`, `client_secret_basic` token-endpoint authentication;
+Keycloak's OAuth 2.1 confidential-client profile is not applied; `openid-client` with explicit
+metadata: public browser-facing endpoints, internal token and JWKS endpoints). Tokens live only in
+a bounded in-memory session store; the browser receives an opaque 256-bit `__Host-hr_session`
+cookie (HttpOnly, Secure, SameSite=Lax), re-issued at every sign-in. Refreshes are single-flight per
+session because refresh tokens rotate. `proxy.ts` rejects every unsafe-method request whose `Origin`
+is missing, `null` or not exactly the dashboard origin (and whose `Sec-Fetch-Site`, when sent, is
+not `same-origin`), which covers Server Actions and route handlers without relying on Next.js
+internals; GET never changes state. The proxy serves a fixed list of public paths and redirects
+every other path without a session cookie to sign-in. A per-request nonce CSP (set on the request
+for Next.js and on the response) without `unsafe-inline`, `frame-ancestors 'none'`,
+`Referrer-Policy: same-origin` and related headers are set by `proxy.ts`; every route is rendered
+dynamically and never cached. A backend 401 ends the session through a route handler that clears
+the cookie and stops redirect loops. All data access goes through server-only modules that validate
+backend responses with zod and return explicit DTOs; Next.js's experimental `taint` flag is not
+used because it enables React's experimental channel and is not recommended for production.
+
+*Consequences.* One dashboard instance: a restart ends BFF sessions (users are signed in again
+through Keycloak's SSO session without a password prompt). Scaling to two instances requires a
+shared session store (PostgreSQL table with encrypted tokens or Redis),
+`NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, and a review of this ADR. Static rendering and CDN caching
+are not possible with nonces; the dashboard does not need them. Moving to `private_key_jwt` is a
+reviewed change once Keycloak's assertion-audience handling with the internal token endpoint is
+verified (Q-F13).
+
+**Implementation notes (step F.2, 2026-12-07; openid-client 6.9.1, Next.js 16.5.0, Keycloak 26.8.2).**
+
+1. **OIDC client.** `src/server/oidc/client.ts` builds `new Configuration(metadata, clientId,
+   { id_token_signed_response_alg: 'RS256' }, ClientSecretBasic(secret))` from explicit metadata:
+   `authorization_endpoint` and `end_session_endpoint` under `HOOKRELAY_OIDC_ISSUER`,
+   `token_endpoint` and `jwks_uri` under `HOOKRELAY_OIDC_INTERNAL_BASE_URL` with the same path, and
+   `authorization_response_iss_parameter_supported: true`, so an authorization response without
+   Keycloak's `iss` parameter is refused (RFC 9207 mix-up defence; Keycloak 26.8.2 sends it).
+   Verified in the installed package: `ClientSecretBasic` form-encodes the client ID and secret
+   before the Basic encoding (RFC 6749 section 2.3.1), `authorizationCodeGrant` takes
+   `expectedState`, `expectedNonce` and `pkceCodeVerifier`, and `buildEndSessionUrl` adds
+   `client_id`. openid-client trusts a token-endpoint ID token without checking its signature,
+   relying on TLS; the internal hop is HTTP, so `enableNonRepudiationChecks` makes it verify the
+   RS256 signature against the JWKS (a test with an ID token signed by an unpublished key fails
+   when that call is removed). openid-client's HTTPS-only rule is per `Configuration`, not per
+   endpoint: `allowInsecureRequests` is applied only when the internal base URL is `http://`, and
+   the configuration admits `http://` for the public endpoints only on `localhost`, so in a
+   deployment the lifted rule covers exactly the internal token and JWKS requests (D-A18).
+2. **Keycloak (verified on the pinned image with the local realm).** The effective client policies
+   (`GET .../client-policies/policies?include-global-policies=true`) are exactly
+   `hookrelay-dashboard-policy` (no global policy), whose profile `hookrelay-dashboard-profile` has
+   only `pkce-enforcer`, `reject-implicit-grant` and `reject-ropc-grant`; the built-in profiles that
+   contain `secure-client-authenticator` or `holder-of-key-enforcer` are referenced by no policy. An
+   authorization request without `code_challenge` is answered with
+   `error=invalid_request` ("Missing parameter: code_challenge_method") and no code, and the BFF's
+   `client_secret_basic` + PKCE exchange succeeds (frontend/README.md, "Sign-in and sessions").
+3. **Process-wide state.** Next.js may evaluate a module once per route bundle, so the session
+   store, the login transactions and the clients are one object on `globalThis`
+   (`Symbol.for('hookrelay.dashboard.bff')`, `src/server/bff.ts`); the proxy reads only the
+   configuration and never the store. `register()` in `src/instrumentation.ts` validates the
+   configuration when the server starts; with an invalid configuration the standalone server logs
+   `bff_config_invalid` with the variable names only and exits with status 1 (verified with
+   `node server.js` of the standalone output).
+4. **Route handlers on Web types.** `/auth/login`, `/auth/callback`, `/auth/logout` and
+   `/auth/session-ended` bind handlers of `src/server/oidc/handlers.ts` that use only `Request`,
+   `Response` and `Set-Cookie` strings (`src/server/session/cookies.ts`), so they are unit-tested
+   without Next.js against a fake realm (`frontend/test/support/fake-oidc.ts`). `proxy.ts` imports
+   `next/server.js` with its file extension, which Node's ESM loader needs because the `next` package
+   has no `exports` map; Turbopack resolves the same file.
+5. **State-changing requests.** POST `/auth/logout` (Origin-checked by the proxy and again by the
+   handler) is the only unsafe-method endpoint of step F.2; step F.2 has no Server Action. Two GET
+   handlers change server state in bounded ways: `/auth/callback` (bound to the single-use login
+   transaction and its `__Host-hr_login` cookie, `state` compared in constant time) and
+   `/auth/session-ended` (never touches a live session). `/auth/login` creates a bounded login
+   transaction and is limited to 30 starts per minute per client address (the last
+   `X-Forwarded-For` entry, which Caddy writes) by an in-process token bucket.
+6. **Refresh outcomes.** `invalid_grant`, any other refusal or invalid answer, or an expired refresh
+   token ends the session; an unreachable Keycloak keeps it and the current access token is used
+   while it is still valid, after which the render fails with an error rather than a sign-out.
+7. **Loop breaker.** A render that gets a backend 401 deletes the store entry and redirects to
+   `/auth/session-ended` with `fresh=1` when the session is younger than 60 seconds; that handler
+   shows the error page instead of redirecting when `fresh=1` or its 60-second marker cookie is
+   present. Every automatic chain therefore reaches `/auth/login` at most once before the error
+   page; a reload by the user starts a new chain.
+8. **Cache and compression.** The proxy's `Cache-Control: no-store` reaches page responses (Next.js
+   does not replace it); RSC requests are first redirected by Next.js to add its `_rsc`
+   cache-busting parameter, then answered with the same headers.
+
+**Evidence.** `frontend/test/`: `oidc-flow.test.ts` (sign-in, ID-token validation, fixation,
+refresh single flight), `session-ended.test.ts` (the handler and the loop breaker),
+`logout.test.ts`, `proxy.test.ts`, `origin.test.ts`, `public-paths.test.ts` (with
+`unstable_doesMiddlewareMatch`), `return-to.test.ts`, `csp.test.ts`, `session-store.test.ts`,
+`backend-client.test.ts`, `log.test.ts` (stdout of a complete flow in a child process),
+`config.test.ts`, `rendered-output.test.ts`, `login-guards.test.ts`; the Phase A gate record's
+addendum for criterion M.8 ([verification/phase-a-identity.md](verification/phase-a-identity.md#13-addendum-step-f2-2026-12-07-criterion-m8)).
+
 ## ADR-038: Frontend toolchain, supply chain and release
 
 **Status.** Accepted. Written by step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md) (2026-12-07), with

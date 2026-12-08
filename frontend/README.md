@@ -3,9 +3,10 @@
 The customer dashboard and its backend-for-frontend (BFF): a Next.js App Router application in
 TypeScript strict mode. The plan is [docs/FRONTEND_PLAN.md](../docs/FRONTEND_PLAN.md); the toolchain
 and supply-chain decision is ADR-038 in [docs/architecture.md](../docs/architecture.md); the rules
-are [AGENTS.md](../AGENTS.md) section 15. Step F.1 is the scaffold: a placeholder page, `GET /healthz`,
-the lint, type-check, test, audit, licence and inventory gates, and CI. Sign-in arrives in step F.2,
-the container image in F.3.
+are [AGENTS.md](../AGENTS.md) section 15. Step F.1 is the scaffold: `GET /healthz`, the lint,
+type-check, test, audit, licence and inventory gates, and CI. Step F.2 adds sign-in, server-side
+sessions, the CSRF and CSP defences and the backend client (ADR-037; see "Sign-in and sessions"
+below). The container image arrives in F.3, the product pages from F.4.
 
 ## Toolchain
 
@@ -45,6 +46,104 @@ python3 ../scripts/check-frontend.py --summary          # lock-file policy, sour
 
 `npm run start` prints that `next start` does not use the standalone output; it still serves the
 build. The image of step F.3 runs `node .next/standalone/server.js`.
+
+## Sign-in and sessions
+
+The Next.js server is the dashboard's backend-for-frontend (BFF, ADR-037 in
+[docs/architecture.md](../docs/architecture.md); the token flow is section 5.4 of
+[docs/AUTH_PLAN.md](../docs/AUTH_PLAN.md)). Tokens never reach the browser:
+
+1. `GET /auth/login?returnTo=` creates a login transaction (`state`, `nonce` and a PKCE verifier,
+   32 random bytes each; single use, 10 minutes, at most 10,000), sets `__Host-hr_login` and
+   redirects to Keycloak's authorization endpoint (`response_type=code`, S256 challenge,
+   `scope=openid email profile`). `returnTo` must be a same-origin path outside `/auth`
+   (`src/server/security/return-to.ts`); anything else becomes `/organizations`. Sign-in starts are
+   limited to 30 per minute per client address.
+2. Keycloak's sign-in pages run on the sign-in host; HookRelay never sees the password.
+3. `GET /auth/callback` consumes the transaction, compares `state`, exchanges the code at the
+   **internal** token endpoint with `client_secret_basic` and the verifier, checks the ID token's
+   signature (JWKS), `iss`, `aud`, `nonce` and `exp`, deletes any session named by an incoming
+   cookie and creates a new one under a new 256-bit ID (`__Host-hr_session`: HttpOnly, Secure,
+   SameSite=Lax, Path=/, no Max-Age).
+4. Sessions live in process memory (`src/server/session/store.ts`): at most
+   `HOOKRELAY_SESSION_MAX_ENTRIES`, idle and absolute timeouts, keyed by the SHA-256 of the cookie
+   value. A restart signs everyone out of the BFF; the next request signs in again through
+   Keycloak's SSO session without a password prompt.
+5. Every Server Component and Server Action reads the session through `src/server/dal/session.ts`
+   (`verifySession`, `getCurrentUser`), which refreshes the access token when it expires within 30
+   seconds, once per session at a time (Keycloak rotates refresh tokens and refuses a reused one).
+   The backend client (`src/server/backend/client.ts`) sends `Authorization: Bearer` and
+   `X-Request-Id` to `HOOKRELAY_BACKEND_INTERNAL_URL`, never a cookie, and validates every answer
+   with zod.
+6. A backend 401 ends the session: the render deletes the store entry and redirects to
+   `/auth/session-ended`, which clears the cookie and signs in again once; when that new session
+   also gets a 401 (for example an account being deleted), it shows "We could not open your
+   dashboard" instead of looping through Keycloak.
+7. `POST /auth/logout` (a plain HTML form, so it works without JavaScript) deletes the session,
+   clears the session, login and invitation cookies and redirects to Keycloak's end-session
+   endpoint with `id_token_hint` and `post_logout_redirect_uri=<origin>/signed-out`.
+
+`src/proxy.ts` runs before every route except `/_next/static`, `/_next/image` and `/favicon.ico`:
+it refuses every POST, PUT, PATCH and DELETE whose `Origin` is missing, `null` or not exactly
+`HOOKRELAY_DASHBOARD_ORIGIN` (403 "Forbidden"), sets a fresh nonce Content-Security-Policy on the
+request and the response, sends any path outside the public list of
+`src/server/security/public-paths.ts` without a session cookie to sign-in, and adds
+`Referrer-Policy: same-origin`, `nosniff`, a closed Permissions-Policy, cross-origin isolation and
+`Cache-Control: no-store`. The state-changing endpoints are `POST /auth/logout` and, in bounded
+ways, the two GET handlers `/auth/callback` (bound to the login transaction) and
+`/auth/session-ended` (it never touches a live session); there is no Server Action yet.
+
+Logs are one JSON line per BFF request and OIDC step on stdout (`bff_request`), plus `bff_stats`
+every 60 seconds (live sessions, login transactions, refresh failures). They never contain
+cookies, tokens, `code`, `state`, `nonce`, query strings or bodies (`src/server/log.ts`).
+
+### Configuration
+
+Read by `src/server/config.ts` and validated once by `register()` in `src/instrumentation.ts` when
+the server starts; an invalid configuration logs the variable names (never the values) and stops
+the process with status 1. `next build` needs none of them. FRONTEND_PLAN section 8 is the
+reference.
+
+| Variable | Example | Rule |
+|---|---|---|
+| `HOOKRELAY_DASHBOARD_ORIGIN` | `https://app.example.in` (local `http://localhost:3001`) | exact origin; `http://` only for `localhost` or `127.0.0.1` with a port, otherwise `https://` with a dotted host |
+| `HOOKRELAY_BACKEND_INTERNAL_URL` | `http://backend:8080` | origin of an internal host (no dot) |
+| `HOOKRELAY_OIDC_ISSUER` | `https://auth.example.in/realms/hookrelay` | the same localhost rule; path exactly `/realms/hookrelay` |
+| `HOOKRELAY_OIDC_INTERNAL_BASE_URL` | `http://keycloak-edge:8080` | origin of an internal host (no dot) |
+| `HOOKRELAY_OIDC_CLIENT_ID` | `hookrelay-dashboard` | |
+| `HOOKRELAY_OIDC_CLIENT_SECRET_FILE` | `/run/secrets/keycloak-dashboard-client-secret` | a readable file of at most 256 bytes; never an environment value |
+| `HOOKRELAY_SESSION_IDLE_SECONDS` | `1800` (default) | 300 to 7,200 |
+| `HOOKRELAY_SESSION_ABSOLUTE_SECONDS` | `43200` (default) | 3,600 to 86,400 |
+| `HOOKRELAY_SESSION_MAX_ENTRIES` | `10000` (default) | 100 to 100,000 |
+| `HOOKRELAY_BACKEND_TIMEOUT_MS` | `5000` (default) | 500 to 30,000 |
+
+### Local run against the local Keycloak
+
+The local Compose stack serves Keycloak at `http://localhost:8180` with the realm file
+`config/keycloak/hookrelay-realm.local.json` (redirects to `http://localhost:3001`) and the backend
+at `http://localhost:8080` (root [README.md](../README.md), "Local Keycloak"). Keycloak generates the
+dashboard client's secret on import; read it once with a temporary administrator
+([docs/runbooks/keycloak-operations.md](../docs/runbooks/keycloak-operations.md)) into a file outside
+the repository, and create a test user there.
+
+```bash
+docker compose up -d keycloak backend postgres rabbitmq
+cd frontend
+HOOKRELAY_DASHBOARD_ORIGIN=http://localhost:3001 \
+HOOKRELAY_BACKEND_INTERNAL_URL=http://localhost:8080 \
+HOOKRELAY_OIDC_ISSUER=http://localhost:8180/realms/hookrelay \
+HOOKRELAY_OIDC_INTERNAL_BASE_URL=http://localhost:8180 \
+HOOKRELAY_OIDC_CLIENT_ID=hookrelay-dashboard \
+HOOKRELAY_OIDC_CLIENT_SECRET_FILE="$HOME/.config/hookrelay/dashboard-client-secret" \
+npm run dev
+```
+
+Open `http://localhost:3001` in **Chromium or Firefox**: they treat `localhost` as a secure
+context and accept the `Secure` `__Host-` cookies over `http://`; Safari does not, so use one of
+those browsers or the end-to-end stack of step F.3 at `https://app.localhost`. In development
+(`next dev`), the policy adds `'unsafe-eval'` to `script-src` and allows inline styles (React's
+debugging information needs them); `upgrade-insecure-requests` is sent only for an `https://`
+dashboard origin.
 
 ## Rules (AGENTS.md section 15)
 
@@ -145,10 +244,18 @@ Node.js 26.13.0 directly with `engine-strict`, so CI stays the authority for the
 
 ## Layout
 
-See FRONTEND_PLAN section 5.2. In step F.1:
+See FRONTEND_PLAN section 5.2. After step F.2:
 
-- `src/app/` — `layout.tsx`, `page.tsx` (placeholder heading), `healthz/route.ts` (200 `ok`,
-  `text/plain`, `Cache-Control: no-store`);
-- `src/lib/` — `format.ts` (paise to rupees without floating point, UTC instants), `plain-text.ts`;
-- `src/server/` — `health.ts` and `backend/types.gen.ts` (generated, committed);
-- `test/` — `node:test` unit tests; `scripts/audit-gate.mjs`; `audit-exceptions.json`.
+- `src/proxy.ts` — Origin check, nonce CSP, public-path allowlist, security headers;
+- `src/instrumentation.ts` — configuration check and housekeeping at server start;
+- `src/app/` — `layout.tsx` (dynamic rendering), `page.tsx` (redirect), `signed-out/page.tsx`,
+  `auth/{login,callback,logout,session-ended}/route.ts`, `(dashboard)/layout.tsx` (the
+  authenticated shell, placeholder until F.4), `healthz/route.ts`;
+- `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
+  `session/` (store, cookies, verification and refresh), `oidc/` (client, login transactions,
+  route handlers), `security/` (Origin check, `returnTo`, CSP and headers, public paths, the
+  sign-in rate limit, forwarded request headers), `backend/` (client, problems, zod schemas,
+  generated types), `dal/` (`session.ts` adapter, `current-user.ts` DTO);
+- `src/lib/` — `format.ts`, `plain-text.ts`, `html-page.ts` (the route handlers' error pages);
+- `test/` — `node:test` unit tests, with `test/support/fake-oidc.ts` (a fake realm with RS256
+  tokens, JWKS, PKCE and rotating refresh tokens); `scripts/audit-gate.mjs`; `audit-exceptions.json`.

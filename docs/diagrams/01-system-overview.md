@@ -14,7 +14,9 @@ a receiver deduplicates by `webhook-id`. The operator runs the single beta host:
 renders secrets, and creates projects and API keys with SQL where no dashboard user can (step A.5
 added their management through the console API). Dashboard users sign in at Keycloak, which runs
 on the same host (steps A.1 to A.9 of [AUTH_PLAN.md](../AUTH_PLAN.md)); the console API they will
-use exists, the dashboard (its Next.js server, the BFF that holds their tokens) is not built yet.
+use exists, and so does the dashboard's Next.js server, the BFF that holds their tokens (sign-in
+and sessions, steps F.1 and F.2 of [FRONTEND_PLAN.md](../FRONTEND_PLAN.md)), but it has no product
+page yet and is not deployed (step F.3).
 Every external system below is used by code or scripts in this repository. The dashed box is
 planned work with no code on this branch.
 
@@ -34,7 +36,7 @@ flowchart TB
     dns["DNS resolvers<br/>receiver host names"]:::external
     alerting["Alerting webhooks<br/>page and ticket receivers"]:::external
 
-    planned["Planned, not built on this branch:<br/>Next.js dashboard and its BFF,<br/>billing"]:::planned
+    planned["Planned, not deployed on this branch:<br/>dashboard pages and the BFF's container (F.3 on),<br/>billing"]:::planned
 
     customerApp -->|"POST /v1/events, endpoint, subscription,<br/>delivery and replay APIs over HTTPS"| hookrelay
     hookrelay -->|"signed HTTPS POST: webhook-id,<br/>webhook-timestamp, webhook-signature"| receiver
@@ -100,7 +102,7 @@ flowchart LR
             mgmt["Management listener :9090<br/>health, prometheus, info"]:::component
         end
         keycloak["keycloak<br/>realm hookrelay, database keycloak<br/>admin console by SSH tunnel only"]:::container
-        bff["dashboard BFF (Next.js)<br/>planned, steps F.1 to F.7"]:::planned
+        bff["dashboard BFF (Next.js)<br/>code of steps F.1 and F.2,<br/>no Compose service until F.3"]:::planned
         pg[("postgres<br/>hookrelay-postgres image<br/>PostgreSQL with pgBackRest")]:::store
         mq[("rabbitmq<br/>exchange hookrelay.events<br/>queue hookrelay.events.ingested.v1<br/>DLX hookrelay.events.dlx<br/>DLQ hookrelay.events.ingested.dlq")]:::store
     end

@@ -1,0 +1,64 @@
+import 'server-only';
+
+import { z } from 'zod';
+
+/** An RFC 9457 problem from the console API, reduced to what a page may show (F.2 H.7). */
+export interface BackendProblem {
+  readonly status: number;
+  readonly type: string;
+  readonly title: string;
+  readonly detail: string | null;
+  /** From `Retry-After` (delta-seconds), for 429 and 503. */
+  readonly retryAfterSeconds?: number;
+}
+
+/** The console answered 401: the access token is no longer accepted, so the session ends (H.9). */
+export class SessionEndedError extends Error {
+  constructor() {
+    super('The console API refused the session');
+    this.name = 'SessionEndedError';
+  }
+}
+
+export type BackendFailure = 'timeout' | 'unavailable' | 'too_large' | 'invalid_response';
+
+/**
+ * The backend could not be used: a timeout, a transport error or redirect, a body over 1 MiB, or an
+ * answer that is not what the contract promises. The message is a fixed sentence per kind, never
+ * the response or the request.
+ */
+export class BackendError extends Error {
+  readonly failure: BackendFailure;
+
+  constructor(failure: BackendFailure, options?: { cause: unknown }) {
+    super(`Backend call failed: ${failure}`, options);
+    this.name = 'BackendError';
+    this.failure = failure;
+  }
+}
+
+/** The fields of the console's `Problem` schema that the dashboard reads; others are dropped. */
+export const problemSchema = z.object({
+  type: z.string().max(200),
+  title: z.string().max(200),
+  status: z.int().min(400).max(599),
+  detail: z.string().max(1000).optional(),
+});
+
+const RETRY_AFTER = /^[0-9]{1,5}$/;
+
+export function retryAfterSeconds(header: string | null): number | undefined {
+  return header !== null && RETRY_AFTER.test(header.trim()) ? Number(header.trim()) : undefined;
+}
+
+export function toBackendProblem(status: number, body: unknown, retryAfter: string | null): BackendProblem {
+  const parsed = problemSchema.safeParse(body);
+  const seconds = retryAfterSeconds(retryAfter);
+  return {
+    status,
+    type: parsed.success ? parsed.data.type : 'about:blank',
+    title: parsed.success ? parsed.data.title : 'Backend error',
+    detail: parsed.success ? (parsed.data.detail ?? null) : null,
+    ...(seconds === undefined ? {} : { retryAfterSeconds: seconds }),
+  };
+}
