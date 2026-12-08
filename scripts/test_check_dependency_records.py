@@ -1,5 +1,6 @@
 """Unit tests for scripts/check-dependency-records.py (remediation step R8.7, audit findings L-22, L-26)."""
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,17 +23,21 @@ spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
 REVIEW = ('## Lombok 1.18.48\n## Security override: amqp-client\n## Admission review - httpclient5 5.6.5\n'
           '## Netty decision\n')
 STACK = '| Lombok | 1.18.48 |\n| amqp-client | 5.34.0 |\n| httpclient5 | 5.6.5 |\n'
+FRONTEND = {'dependencies': {'next': '16.5.0'}, 'devDependencies': {'@types/node': '26.6.11'}}
+FRONTEND_ROWS = ('| Package | Version | Licence |\n|---|---|---|\n| `next` | 16.5.0 | MIT |\n'
+                 '| `@types/node` | 26.6.11 | MIT |\n')
 
 
 class DependencyRecordsTest(unittest.TestCase):
 
-    def _check(self, catalog=CATALOG, review=REVIEW, stack=STACK):
+    def _check(self, catalog=CATALOG, review=REVIEW, stack=STACK, frontend=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel, text in {
                 dependency_records.CATALOG: catalog,
-                dependency_records.REVIEW: review,
+                dependency_records.REVIEW: review + FRONTEND_ROWS,
                 dependency_records.STACK_VERSIONS: stack,
+                dependency_records.FRONTEND_PACKAGE: json.dumps(FRONTEND if frontend is None else frontend),
             }.items():
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,6 +50,21 @@ class DependencyRecordsTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], problems)
+
+    def test_givenFrontendDependencyWithoutMatchingAdmissionRow_whenChecked_thenFail(self):
+        cases = {
+            'no row': ({'dependencies': {'next': '16.5.0', 'zod': '4.6.7'}}, 'zod'),
+            'row for another version': ({'dependencies': {'next': '16.5.1'}}, 'next'),
+            'dev dependency without row': ({'devDependencies': {'typescript': '5.9.3'}}, 'typescript'),
+        }
+        for case, (frontend, name) in cases.items():
+            with self.subTest(case):
+                # When
+                problems = self._check(frontend=frontend)
+
+                # Then
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(f'`{name}`', problems[0])
 
     def test_givenCatalogLibraryWithoutReviewRecord_whenChecked_thenFail(self):
         # Given

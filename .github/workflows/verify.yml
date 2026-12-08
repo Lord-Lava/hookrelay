@@ -3,9 +3,11 @@ name: Verify
 # documentation-only; checks runs the repository checks and the Gradle verification tasks that are
 # not tests; test-shard-1 to test-shard-3 run the test task's tests in the shards of
 # backend/test-shards.txt (shard 3 also runs e2eTest); image builds the jar, the SBOM and the image
-# from source and runs every smoke test and scan on it; build is the required check that passes
-# only when every one of those parts succeeded and the shards together ran every test class once.
-# dependencies and static-analysis are the other required checks.
+# from source and runs every smoke test and scan on it; frontend installs, lints, type-checks, tests,
+# builds, audits and inventories the dashboard (frontend/, step F.1 of docs/FRONTEND_PLAN.md);
+# static-analysis-typescript runs CodeQL on the TypeScript and JavaScript; build is the required
+# check that passes only when every one of those parts succeeded and the shards together ran every
+# test class once. dependencies and static-analysis are the other required checks.
 #
 # Documentation-only pull requests: only on pull_request, when every changed path is a Markdown
 # file that no build, test, image, smoke test or scanner reads (scripts/classify-changes.py), the
@@ -529,14 +531,93 @@ jobs:
           name: build-and-image-reports
           path: backend/build/reports/
           retention-days: 14
+  frontend:
+    # The dashboard (step F.1 of docs/FRONTEND_PLAN.md, ADR-038; frontend/README.md). Node.js comes
+    # from frontend/.nvmrc and npm is the one it bundles; engine-strict in frontend/.npmrc makes
+    # npm ci refuse any other Node.js or npm version. Lifecycle scripts never run; packages come only
+    # from https://registry.npmjs.org/ (frontend/.npmrc, scripts/check-frontend.py). No npm cache is
+    # restored. Skipped for documentation-only pull requests like every build job.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked dependency tree without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Verify the registry signatures and provenance attestations of the installed packages
+        run: npm audit signatures
+      - name: Require a consistent tree (no invalid, missing or extraneous package, no unmet peer)
+        run: npm ls --all
+      - name: Lint (eslint-config-next and the project rules, no warning allowed)
+        run: npm run lint
+      - name: Type-check (TypeScript strict)
+        run: npm run typecheck
+      - name: Unit tests (node --test)
+        run: npm test
+      - name: Build the standalone server
+        run: npm run build
+      - name: Fail on any HIGH or CRITICAL npm advisory without a valid, expiring exception
+        run: node scripts/audit-gate.mjs
+      - name: Write the lock-file dependency inventory (CycloneDX, pinned Trivy; not attested)
+        run: mkdir -p build/reports && ../scripts/frontend-sbom.sh
+      - name: Check the lock-file policy, the source bans and the licence allowlist
+        run: python3 ../scripts/check-frontend.py --summary
+      - name: Check that the generated OpenAPI types match docs/openapi.yaml
+        run: npm run gen:api && git diff --exit-code src/server/backend/types.gen.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: frontend-reports
+          path: frontend/build/reports/
+          retention-days: 14
+  static-analysis-typescript:
+    # CodeQL security queries for the dashboard's TypeScript and the repository's other JavaScript
+    # (postman/), step F.1 H.4, with the same pinned actions as static-analysis. A job of its own:
+    # CodeQL's build-mode input applies to one language per job (init/action.yml), and a matrix would
+    # rename the required static-analysis check. Required through build.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          category: /language:javascript-typescript
   build:
-    # The required check: it passes only when changes, gradle-dependencies, checks, every test shard
-    # and image succeeded (for a documentation-only pull request: when changes and checks succeeded
-    # and the others were skipped by their conditions), and when the shards' results match the
-    # plan. always() lets it fail instead of being skipped when a part fails or is cancelled. A
-    # failed gradle-dependencies job does not skip the jobs after it (!cancelled()); they resolve on
-    # their own, and build still fails.
-    needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, image]
+    # The required check: it passes only when changes, gradle-dependencies, checks, every test shard,
+    # image, frontend and static-analysis-typescript succeeded (for a documentation-only pull
+    # request: when changes and checks succeeded and the others were skipped by their conditions),
+    # and when the shards' results match the plan. always() lets it fail instead of being skipped
+    # when a part fails or is cancelled. A failed gradle-dependencies job does not skip the jobs
+    # after it (!cancelled()); they resolve on their own, and build still fails.
+    needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, image, frontend,
+            static-analysis-typescript]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -552,6 +633,8 @@ jobs:
           TEST_SHARD_2: ${{ needs.test-shard-2.result }}
           TEST_SHARD_3: ${{ needs.test-shard-3.result }}
           IMAGE: ${{ needs.image.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          STATIC_ANALYSIS_TYPESCRIPT: ${{ needs.static-analysis-typescript.result }}
         run: |
           set -uo pipefail
           if [ "$DOCS_ONLY" = true ]; then expected=skipped; else expected=success; fi
@@ -559,7 +642,8 @@ jobs:
           for part in "changes $CHANGES success" "gradle-dependencies $GRADLE_DEPENDENCIES $expected" \
             "checks $CHECKS success" \
             "test-shard-1 $TEST_SHARD_1 $expected" "test-shard-2 $TEST_SHARD_2 $expected" \
-            "test-shard-3 $TEST_SHARD_3 $expected" "image $IMAGE $expected"; do
+            "test-shard-3 $TEST_SHARD_3 $expected" "image $IMAGE $expected" \
+            "frontend $FRONTEND $expected" "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $expected"; do
             read -r name result wanted <<< "$part"
             if [ "$result" = "$wanted" ]; then
               echo "$name: $result"

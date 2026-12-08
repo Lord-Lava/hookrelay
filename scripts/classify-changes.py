@@ -21,6 +21,10 @@ checks that do read it are the documentation checks alone, which every run execu
     docs/runbooks/ (which check-runbooks.py lints as well). docs/openapi.yaml and postman/ are not
     Markdown.
 
+The frontend and static-analysis-typescript jobs (step F.1 of docs/FRONTEND_PLAN.md) read no
+Markdown: frontend/README.md stays documentation-only, and every other file under frontend/ (sources,
+package.json, the lock file, .nvmrc, .npmrc) is not Markdown and needs the full run.
+
 Everything else (Markdown under backend/, scripts/, deploy/, postman/, config/ or .github/, and
 every non-Markdown file) needs the full run, and so does an empty list. Standard library only.
 """

@@ -10,8 +10,13 @@ and requires a "Netty decision" heading, because Netty stays on the production c
 (the exclusion experiment of docs/dependency-review.md failed and is recorded there).
 
 A catalog library without an entry in LIBRARY_TOKENS fails, so a new pin must be registered here
-together with its record. Standard library only (Python 3.11+); exit status 1 on any problem.
+together with its record. Every direct dependency of the dashboard (frontend/package.json
+dependencies and devDependencies, step F.1 of docs/FRONTEND_PLAN.md) needs an admission table row
+in docs/dependency-review.md whose first two cells are the package name in backticks and its exact
+version, so a version bump cannot merge without its review. Standard library only (Python 3.11+);
+exit status 1 on any problem.
 """
+import json
 import re
 import sys
 import tomllib
@@ -21,6 +26,8 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 CATALOG = 'backend/gradle/libs.versions.toml'
 REVIEW = 'docs/dependency-review.md'
 STACK_VERSIONS = 'docs/stack-versions.md'
+FRONTEND_PACKAGE = 'frontend/package.json'
+FRONTEND_SECTIONS = ('dependencies', 'devDependencies')
 
 # Catalog version key -> lowercase token that must appear in a review heading and in stack-versions.
 LIBRARY_TOKENS = {
@@ -50,10 +57,27 @@ def review_headings(review_text: str) -> list[str]:
     return [line.lower() for line in review_text.splitlines() if re.match(r'#{2,4} ', line)]
 
 
+def frontend_problems(root: Path, review_text: str) -> list[str]:
+    """Direct dashboard dependencies without a '| `name` | version |' row in the review."""
+    try:
+        package = json.loads((root / FRONTEND_PACKAGE).read_text(encoding='utf-8'))
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        return [f'{FRONTEND_PACKAGE}: cannot be read ({error})']
+    problems = []
+    for section in FRONTEND_SECTIONS:
+        for name, version in sorted((package.get(section) or {}).items()):
+            row = re.compile(rf'^\|\s*`{re.escape(name)}`\s*\|\s*{re.escape(str(version))}\s*\|', re.MULTILINE)
+            if not row.search(review_text):
+                problems.append(f'{REVIEW}: no admission row "| `{name}` | {version} |" for the dashboard '
+                                f'dependency ({FRONTEND_PACKAGE} {section})')
+    return problems
+
+
 def check(root: Path) -> list[str]:
     problems: list[str] = []
     catalog = tomllib.loads((root / CATALOG).read_text(encoding='utf-8'))
-    headings = review_headings((root / REVIEW).read_text(encoding='utf-8'))
+    review_text = (root / REVIEW).read_text(encoding='utf-8')
+    headings = review_headings(review_text)
     stack = (root / STACK_VERSIONS).read_text(encoding='utf-8').lower()
     for key, version in sorted(library_versions(catalog).items()):
         token = LIBRARY_TOKENS.get(key)
@@ -68,6 +92,7 @@ def check(root: Path) -> list[str]:
             problems.append(f'{STACK_VERSIONS}: "{token}" with version {version} is not documented')
     if not any('netty decision' in heading for heading in headings):
         problems.append(f'{REVIEW}: no "Netty decision" heading (L-26 decision record required)')
+    problems.extend(frontend_problems(root, review_text))
     return problems
 
 
@@ -78,7 +103,7 @@ def main() -> int:
     if problems:
         return 1
     print('Dependency records: every catalog library has a review record and a stack-versions row; '
-          'the Netty decision is recorded')
+          'the Netty decision is recorded; every direct dashboard dependency has an admission row')
     return 0
 
 

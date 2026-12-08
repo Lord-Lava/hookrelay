@@ -6,7 +6,9 @@ longer used. This check reads every machine-readable pin, requires all occurrenc
 agree, and compares each documented row of the AGENTS.md section 2 table and the
 docs/stack-versions.md tables with it. A documented version without a machine source fails, and
 a machine pin without a docs/stack-versions.md row fails, so new pins must be documented.
-Next.js is planned and has no machine source yet; its rows are skipped.
+The dashboard's toolchain (step F.1 of docs/FRONTEND_PLAN.md) is read from frontend/.nvmrc,
+frontend/package.json and frontend/package-lock.json; eslint-config-next counts as a Next.js pin,
+so it must equal the Next.js version.
 
 Prints a table; exit status 1 on any mismatch. Standard library only (Python 3.11+).
 """
@@ -61,8 +63,13 @@ LABEL_ALIASES = {
     'containerd': 'containerd',
     'docker compose plugin': 'Docker Compose plugin',
     'keycloak': 'Keycloak',
+    'next.js': 'Next.js',
+    'npm': 'npm',
+    'react': 'React',
+    'typescript': 'TypeScript',
+    'eslint': 'ESLint',
 }
-SKIPPED_LABELS = {'next.js'}
+SKIPPED_LABELS = frozenset()
 
 # libs.versions.toml [versions] key -> canonical label. An unmapped key is a failure.
 CATALOG_VERSIONS = {
@@ -104,6 +111,11 @@ TEXT_SOURCES = (
     ('.github/workflows/verify.yml', 'Node.js', r"node-version:\s*'([^']+)'"),
     ('.github/workflows/verify.yml', 'Trivy', r'trivy-\$\{\{ runner\.os \}\}-([0-9][0-9.]*)-'),
     ('scripts/scan-containers.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+    # The dashboard's lock-file inventory (step F.1, D-F14) uses a second literal of the same pin;
+    # scripts/test_check_stack_versions.py also requires the digests to be equal.
+    ('scripts/frontend-sbom.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+    # The dashboard's Node.js pin (step F.1): .nvmrc, read by actions/setup-node in the frontend job.
+    ('frontend/.nvmrc', 'Node.js', r'\A([0-9]+\.[0-9]+\.[0-9]+)\n?\Z'),
     # Release workflow (remediation step R8.2): its JDK, Trivy cache key and the cosign release the
     # SHA-pinned installer installs must match the documented versions.
     ('.github/workflows/release.yml', 'Java', r"java-version:\s*'([^']+)'"),
@@ -159,13 +171,32 @@ TEXT_SOURCES = (
     ('deploy/postgres/Dockerfile', 'PostgreSQL', r'^FROM postgres:([0-9]+\.[0-9]+)@'),
 )
 
-# (relative file, label, key path) of JSON pins, read by key rather than by line, so formatting
-# does not matter and a key of the same name elsewhere is not mistaken for the pin. The value must
-# be an exact x.y.z version: a range, a tag or a missing key is "no version found" (CodeRabbit
-# PR #35 M19). Newman is pinned in package.json and resolved in the lock file.
+# (relative file, label, key path, prefix) of JSON pins, read by key rather than by line, so
+# formatting does not matter and a key of the same name elsewhere is not mistaken for the pin. The
+# value must be the prefix followed by an exact x.y.z version: a range, a tag or a missing key is
+# "no version found" (CodeRabbit PR #35 M19). Newman and the dashboard's packages are pinned in
+# package.json and resolved in the lock file; the dashboard pins Node.js and npm in "engines" and
+# npm again in "packageManager".
+FRONTEND_PACKAGE = 'frontend/package.json'
+FRONTEND_LOCK = 'frontend/package-lock.json'
 JSON_SOURCES = (
-    ('postman/newman/package.json', 'Newman', ('dependencies', 'newman')),
-    ('postman/newman/package-lock.json', 'Newman', ('packages', 'node_modules/newman', 'version')),
+    ('postman/newman/package.json', 'Newman', ('dependencies', 'newman'), ''),
+    ('postman/newman/package-lock.json', 'Newman', ('packages', 'node_modules/newman', 'version'), ''),
+    (FRONTEND_PACKAGE, 'Node.js', ('engines', 'node'), ''),
+    (FRONTEND_PACKAGE, 'npm', ('engines', 'npm'), ''),
+    (FRONTEND_PACKAGE, 'npm', ('packageManager',), 'npm@'),
+) + tuple(
+    source
+    for label, section, packages in (
+        ('Next.js', 'dependencies', ('next',)),
+        ('Next.js', 'devDependencies', ('eslint-config-next',)),
+        ('React', 'dependencies', ('react', 'react-dom')),
+        ('TypeScript', 'devDependencies', ('typescript',)),
+        ('ESLint', 'devDependencies', ('eslint',)),
+    )
+    for name in packages
+    for source in ((FRONTEND_PACKAGE, label, (section, name), ''),
+                   (FRONTEND_LOCK, label, ('packages', f'node_modules/{name}', 'version'), ''))
 )
 EXACT_VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+')
 
@@ -240,7 +271,7 @@ def machine_observations(root):
             errors.append(f'{relative}: no {label} version found')
         observations.extend(Observation(label, value, f'{relative}:{line}')
                             for line, value in matches)
-    for relative, label, keys in JSON_SOURCES:
+    for relative, label, keys, prefix in JSON_SOURCES:
         text = read(relative)
         if text is None:
             continue
@@ -251,10 +282,11 @@ def machine_observations(root):
             continue
         for key in keys:
             value = value.get(key) if isinstance(value, dict) else None
-        if not isinstance(value, str) or not EXACT_VERSION.fullmatch(value):
+        if (not isinstance(value, str) or not value.startswith(prefix)
+                or not EXACT_VERSION.fullmatch(value.removeprefix(prefix))):
             errors.append(f'{relative}: no {label} version found')
             continue
-        observations.append(Observation(label, value, f'{relative}:{".".join(keys)}'))
+        observations.append(Observation(label, value.removeprefix(prefix), f'{relative}:{".".join(keys)}'))
     # Missing files are reported once even when several patterns read them.
     return observations, list(dict.fromkeys(errors))
 

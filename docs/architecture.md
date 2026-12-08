@@ -4545,3 +4545,71 @@ reactivation refused until an ACTIVE owner is assigned), `ConsolePermissionMatri
 amendment's tests.
 
 **Cross-links (step A.9, 2026-12-06).** The Keycloak side: [ADR-028](#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes) (service account `hookrelay-backend-admin`); the last-owner invariant that refuses a sole owner's deletion: [ADR-030](#adr-030-organizations-memberships-roles-and-the-console-permission-model); the audit rows deletion and deactivation write: [ADR-031](#adr-031-human-actors-and-the-organization-audit-log). Step A.9 ran the deletion against a real Keycloak (204, the old token 401, the next sign-in refused, no token or secret in the log) and added the alert `HookRelayConsoleOffboardingStuck`: [verification/phase-a-identity.md](verification/phase-a-identity.md).
+
+## ADR-038: Frontend toolchain, supply chain and release
+
+**Status.** Accepted. Written by step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md) (2026-12-07), with
+the maintainer decisions of 2026-12-07 (D-F03 changed to Next.js 16.5.0; Q-F09 accepts the MPL-2.0
+test tool `@axe-core/playwright`). Step F.3 amends it for the image and the release. Admission
+records: [dependency-review.md](dependency-review.md#dashboard-toolchain---2026-12-07-step-f1-of-frontend_planmd);
+commands: [frontend/README.md](../frontend/README.md).
+
+*Context.* AGENTS.md section 15 requires pinned Node and package-manager versions, one lock file,
+audit, SBOM and secret scanning, minimal reviewed dependencies and no secrets in bundles; section
+4.5 requires static analysis. The npm ecosystem's main risks are install scripts, typosquatting,
+floating versions, peer-dependency workarounds that hide an inconsistent tree, and unreviewed
+transitive packages.
+
+*Decision.* `frontend/` uses Node 26.13.0 and its bundled npm 11.20.0 (pinned in `.nvmrc`, `engines`
+and `packageManager`; `engine-strict` makes npm refuse any other version), Next.js 16.5.0 with exact
+versions everywhere, TypeScript 5.9.3 and ESLint 9.39.5 (the newest versions the pinned plugins' peer
+ranges accept), one `package-lock.json` (v3) resolved only from the public registry with SHA-512
+integrity, `npm ci --ignore-scripts` in CI and images, `npm audit signatures` and `npm ls --all`
+clean (no `legacy-peer-deps`, `force` or `overrides`), an audit gate on HIGH/CRITICAL with owned,
+expiring exceptions, a licence allowlist with separate runtime and development lists, CycloneDX
+SBOMs from the repository's pinned Trivy image (no SBOM package in the npm tree, because
+`@cyclonedx/cyclonedx-npm`'s optional `ajv` peer breaks `npm ls --all`): the image SBOM of the
+released image is attested, the lock-file inventory is a non-attested artefact, CodeQL
+`javascript-typescript` security queries, a repository check of the lock file and of forbidden
+patterns (`NEXT_PUBLIC_`, `dangerouslySetInnerHTML`, `X-Api-Key`), generated OpenAPI types checked
+for freshness, and Dependabot proposals reviewed by a human. Runtime dependencies are limited to
+Next.js, React, `openid-client`, `zod` and `server-only`. No experimental Next.js flag is enabled.
+The image (F.3) is built from digest-pinned bases, runs as non-root with a read-only file system,
+and is released, signed, scanned and deployed by digest with the backend image.
+
+*Consequences.* Packages needing install scripts cannot be used without a documented review; image
+optimisation is off. Version bumps of Next.js, React, TypeScript or ESLint are separate reviewed
+PRs, and TypeScript 6+ or ESLint 10 wait until the plugins' peer ranges accept them. The SBOM,
+licence summary and audit results become release artefacts.
+
+**Implementation notes (step F.1, 2026-12-07).**
+
+1. **CI.** `verify.yml` job `frontend` (setup-node from `frontend/.nvmrc` without an npm cache,
+   `npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, lint, type check, `node --test`,
+   `next build`, `scripts/audit-gate.mjs`, `scripts/frontend-sbom.sh`, `scripts/check-frontend.py
+   --summary`, generated-types freshness, artefact `frontend-reports`) and job
+   `static-analysis-typescript` (CodeQL `javascript-typescript`, `build-mode: none`,
+   `security-extended`, the same pinned actions as `static-analysis`). CodeQL's `build-mode` applies
+   to one language per job and a matrix would rename the required `static-analysis` check, so the
+   TypeScript analysis is a job of its own; the required `build` job needs both new jobs, which makes
+   them required without a branch-protection change. Like the Java analysis, findings are reported
+   to code scanning; neither analyze step fails on an alert by itself.
+2. **Boundaries.** Every module under `src/server/` imports `server-only`; ESLint's project rule
+   `hookrelay/no-server-import-in-client` refuses a `#server/...` import or a relative import into
+   `src/server/` from a `'use client'` module; the testable directories of FRONTEND_PLAN section 5.2
+   may not import `next/*`; `no-restricted-syntax` refuses `NEXT_PUBLIC_` reads and `react/no-danger`
+   `dangerouslySetInnerHTML`. `test/lint-rules.test.ts` lints source text through ESLint's API with
+   the committed configuration and fails when any of these rules is switched off.
+3. **Generated types.** `src/server/backend/types.gen.ts` repeats the descriptions of
+   `docs/openapi.yaml`, two of which name the machine API's `X-Api-Key` header. `check-frontend.py`
+   exempts only the comment lines of that one generated file from the `X-Api-Key` ban; CI regenerates
+   it and fails on any difference.
+4. **Standalone output.** Next.js 16.5.0 still traces `sharp` and its `@img/*` binaries into
+   `.next/standalone` with `images.unoptimized`; `outputFileTracingExcludes` removes them (and the
+   new optional `@next/safe-image-optimization` packages, which 16.5.0 does not trace). The traced
+   server contains `next`, `react`, `react-dom`, `styled-jsx`, `client-only`, `@next/env` and
+   `@swc/helpers`, with no native binary.
+5. **Known residuals.** ESLint 9.39.5 is marked unsupported upstream (development only; ESLint 10
+   fails `npm ls --all`); Node.js 26.13.1 is a security release, and moving the baseline before F.3
+   ships an image is pending the maintainer's decision (dependency-review.md, "Node.js 26.13.0 and
+   npm 11.20.0").

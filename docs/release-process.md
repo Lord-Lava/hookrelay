@@ -18,7 +18,8 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
    (build, unit/integration/e2e tests, docs, stack-version, configuration and image-pin checks,
    compose smoke with Newman, observability checks, Trivy, OWASP Dependency-Check, CodeQL). The
    gates run in parallel jobs after a dependency warm-up (`gradle-dependencies`; then `checks`,
-   `test-shard-1` to `test-shard-3`, `image`, `dependencies`, `osv-lockfile`, `static-analysis`;
+   `test-shard-1` to `test-shard-3`, `image`, `frontend`, `static-analysis-typescript`,
+   `dependencies`, `osv-lockfile`, `static-analysis`;
    `build` requires all of its parts), and the
    documentation-only path filter applies to pull requests only, so a release runs every gate. The
    `image` job's image is a test build; the `release` job below builds the release image again

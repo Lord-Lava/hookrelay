@@ -574,10 +574,15 @@ record can be checked against the artifacts: the three shards' totals add up to 
 ### Required checks and the build job
 
 Branch protection requires `build`, `dependencies` and `static-analysis`. `build` is an aggregator:
-it needs `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks`, the three shard jobs
-and `image` (jar, SBOM, the image built from
+it needs `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks`, the three shard jobs,
+`image` (jar, SBOM, the image built from
 source with strict dependency verification, the Compose smoke tests with Newman, the beta
-topology checks, the observability checks and every Trivy scan), runs even when one of them failed
+topology checks, the observability checks and every Trivy scan), `frontend` (the dashboard's
+`npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, lint, type check, unit tests,
+build, audit gate, lock-file inventory, `scripts/check-frontend.py` and generated-types freshness;
+[frontend/README.md](../frontend/README.md)) and `static-analysis-typescript` (CodeQL
+`javascript-typescript`; a job of its own because CodeQL's build mode is per job, and required
+through `build` so the required check names stay unchanged), runs even when one of them failed
 (`always()`), and fails unless each of them succeeded and the shards' results pass the check
 above. A cancelled or skipped part fails it too, except for a documentation-only pull request.
 
@@ -589,7 +594,7 @@ whether every changed path is a Markdown file that no build, test, image, smoke 
 reads: a Markdown file at the repository root, under `docs/`, or `frontend/README.md` or
 `infrastructure/README.md`, except the Gradle test inputs `docs/receiving-webhooks.md`,
 `docs/observability.md`, `docs/identity-operations.md` and `docs/runbooks/`. For such a pull request the `gradle-dependencies`,
-shard, image, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
+shard, image, `frontend`, `static-analysis-typescript`, `dependencies`, `static-analysis` and `osv-lockfile` jobs are skipped by their
 conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
 checks and the script tests (which read the real documents); `build` then requires exactly that.
 Every other path, an empty or failed classification, and every other event (`push` to `main`,
