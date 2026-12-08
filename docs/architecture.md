@@ -4691,8 +4691,9 @@ verified (Q-F13).
    evicts the address's own oldest, and the 10,000 stay the backstop. The residual is the key
    itself: one IPv6 host can use many addresses of its prefix, which the rate limit shares.
 
-**Evidence.** `frontend/test/`: `oidc-flow.test.ts` (sign-in, ID-token validation, fixation,
-refresh single flight), `session-ended.test.ts` (the handler and the loop breaker),
+**Evidence.** `frontend/test/`: `oidc-flow.test.ts` (sign-in, the authorization response's `iss`
+missing or foreign, ID-token validation, fixation, refresh single flight, idle and absolute
+timeouts through the BFF), `session-ended.test.ts` (the handler and the loop breaker),
 `logout.test.ts`, `proxy.test.ts`, `origin.test.ts`, `public-paths.test.ts` (with
 `unstable_doesMiddlewareMatch`), `return-to.test.ts`, `csp.test.ts`, `session-store.test.ts`,
 `backend-client.test.ts`, `log.test.ts` (stdout of a complete flow in a child process),

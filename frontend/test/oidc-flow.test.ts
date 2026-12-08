@@ -138,6 +138,28 @@ describe('sign-in', () => {
     assert.deepEqual(grantTypes(), [], 'no code exchange');
   });
 
+  const authorizationResponseIssuers: ReadonlyArray<readonly [name: string, issuer: string | null]> = [
+    ['givenAuthorizationResponseWithoutIss_whenCallbackHandled_thenRejectedWithoutTokenRequest', null],
+    ['givenAuthorizationResponseWithForeignIss_whenCallbackHandled_thenRejectedWithoutTokenRequest', 'https://auth.example.in/realms/hookrelay'],
+  ];
+  for (const [name, issuer] of authorizationResponseIssuers) {
+    test(name, async () => {
+      // Given: the RFC 9207 mix-up defence (ADR-037 note 1); the realm answers with this `iss`
+      oidc.behaviour.authorizationResponseIssuer = issuer;
+      const jar = new CookieJar();
+
+      // When
+      const { callback, callbackUrl } = await signIn(bff, oidc, jar);
+
+      // Then
+      assert.equal(callbackUrl.searchParams.get('iss'), issuer);
+      assert.equal(callback.status, 400);
+      assert.equal(sessionCookieOf(callback), undefined);
+      assert.equal(bff.sessions.size, 0);
+      assert.deepEqual(grantTypes(), [], 'no code exchange');
+    });
+  }
+
   test('givenErrorAnswerWithForeignState_whenCallbackHandled_thenExpiredPageWithoutErrorCode', async () => {
     // Given: a crafted callback link with an error parameter but not this transaction's state
     const jar = new CookieJar();
@@ -396,5 +418,49 @@ describe('refresh', () => {
     // Then
     assert.deepEqual(result, { kind: 'ended', fresh: false });
     assert.deepEqual(grantTypes(), ['authorization_code']);
+  });
+});
+
+// ==================== SESSION TIMEOUT TESTS ====================
+
+describe('session timeouts', () => {
+  test('givenIdleTimeoutPassed_whenVerified_thenSessionEndedWithoutRefreshGrant', async () => {
+    // Given: a 10-minute idle timeout, shorter than the refresh token's 30 minutes, so only the
+    // idle timeout can end the session (with the absolute timeout wired in its place, it refreshes)
+    bff = testBff(oidc, { clock: clock.now }, { HOOKRELAY_SESSION_IDLE_SECONDS: '600' });
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    clock.advance(600_000);
+
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-idle', method: 'GET' });
+
+    // Then
+    assert.deepEqual(result, { kind: 'ended', fresh: false });
+    assert.deepEqual(grantTypes(), ['authorization_code']);
+    assert.equal(bff.sessions.size, 0);
+  });
+
+  test('givenAbsoluteTimeoutPassed_whenVerifiedWhileActive_thenSessionEndedWithoutRefreshGrant', async () => {
+    // Given: a one-hour absolute timeout and a two-hour idle timeout; the session is read every 20
+    // minutes, each read refreshing the expired access token, so the refresh token stays valid and
+    // only the absolute timeout can end the session
+    bff = testBff(oidc, { clock: clock.now }, { HOOKRELAY_SESSION_IDLE_SECONDS: '7200', HOOKRELAY_SESSION_ABSOLUTE_SECONDS: '3600' });
+    const jar = new CookieJar();
+    await signIn(bff, oidc, jar);
+    for (const requestId of ['req-20min', 'req-40min']) {
+      clock.advance(1_200_000);
+      const read = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId, method: 'GET' });
+      assert.equal(read.kind, 'live');
+    }
+    clock.advance(1_200_000);
+
+    // When
+    const result = await bff.verifier.verify(jar.get(SESSION_COOKIE), { requestId: 'req-absolute', method: 'GET' });
+
+    // Then
+    assert.deepEqual(result, { kind: 'ended', fresh: false });
+    assert.deepEqual(grantTypes(), ['authorization_code', 'refresh_token', 'refresh_token']);
+    assert.equal(bff.sessions.size, 0);
   });
 });

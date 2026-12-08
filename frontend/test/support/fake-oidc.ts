@@ -46,6 +46,8 @@ export interface FakeOidcBehaviour {
   idTokenIssuer?: string;
   /** Let the ID tokens expire this many seconds from now (negative: already expired). */
   idTokenSeconds?: number;
+  /** Put this RFC 9207 `iss` into the authorization responses; `null` leaves it out. */
+  authorizationResponseIssuer?: string | null;
 }
 
 interface PendingCode {
@@ -237,7 +239,10 @@ export async function startFakeOidc(clientId = 'hookrelay-dashboard'): Promise<F
     if (state !== null) {
       target.searchParams.set('state', state);
     }
-    target.searchParams.set('iss', issuer);
+    const responseIssuer = behaviour.authorizationResponseIssuer === undefined ? issuer : behaviour.authorizationResponseIssuer;
+    if (responseIssuer !== null) {
+      target.searchParams.set('iss', responseIssuer);
+    }
     const challenge = query.get('code_challenge');
     if (
       query.get('client_id') !== clientId ||
