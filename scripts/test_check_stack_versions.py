@@ -78,6 +78,7 @@ STACK_ROWS = {
     'React': '19.3.1',
     'TypeScript': '5.9.3',
     'ESLint': '9.39.5',
+    'Playwright': '1.65.2',
     'Gradle DSL': 'Kotlin DSL',
     'CycloneDX Gradle plugin': '3.6.1',
     'Testcontainers': '2.0.5',
@@ -103,7 +104,8 @@ FRONTEND_PACKAGE = {
     'engines': {'node': '26.13.0', 'npm': '11.20.0'},
     'packageManager': 'npm@11.20.0',
     'dependencies': {'next': '16.5.0', 'react': '19.3.1', 'react-dom': '19.3.1'},
-    'devDependencies': {'eslint': '9.39.5', 'eslint-config-next': '16.5.0', 'typescript': '5.9.3'},
+    'devDependencies': {'@playwright/test': '1.65.2', 'eslint': '9.39.5', 'eslint-config-next': '16.5.0',
+                        'typescript': '5.9.3'},
 }
 FRONTEND_LOCK = {
     'lockfileVersion': 3,
@@ -151,6 +153,9 @@ class CheckStackVersionsTest(unittest.TestCase):
                                          "{'image': 'postgres:18.7-alpine'}\n"
                                          "{'image': 'rabbitmq:4.4.0-management'}\n",
             'postman/newman/Dockerfile': f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n',
+            'frontend/Dockerfile': f'FROM node:26.13.0-alpine3.24@{DIGEST} AS build\nRUN npm ci\n'
+                                   f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n',
+            'scripts/verify-dashboard-e2e.py': f"PLAYWRIGHT_IMAGE = 'mcr.microsoft.com/playwright:v1.65.2-noble@{DIGEST}'\n",
             'postman/newman/package.json': '{\n  "dependencies": {\n    "newman": "6.2.3"\n  }\n}\n',
             'postman/newman/package-lock.json': '{\n  "packages": {\n    "node_modules/newman": {\n'
                                                 '      "version": "6.2.3"\n    }\n  }\n}\n',
@@ -237,6 +242,49 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertEqual(1, len(failures))
         self.assertIn('Testcontainers documented 1.20.6, build uses 2.0.5', failures[0])
         self.assertIn('docs/stack-versions.md:', failures[0])
+
+    def test_given_playwright_image_differs_from_the_test_package_when_compared_then_fails(self):
+        cases = {
+            'image of another release': (
+                'scripts/verify-dashboard-e2e.py', ('playwright:v1.65.2-noble', 'playwright:v1.64.0-noble'),
+                'Playwright: machine sources disagree'),
+            'image without its digest': (
+                'scripts/verify-dashboard-e2e.py', (f'-noble@{DIGEST}', '-noble'),
+                'scripts/verify-dashboard-e2e.py: no Playwright version found'),
+            'test package range': (
+                'frontend/package.json', ('"@playwright/test": "1.65.2"', '"@playwright/test": "^1.65.2"'),
+                'frontend/package.json: no Playwright version found'),
+        }
+        for label, (relative, replacement, expected) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.write({relative: replacement})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertTrue(any(failure.startswith(expected) for failure in failures), failures)
+
+    def test_given_dashboard_image_stage_unpinned_or_drifted_when_compared_then_fails(self):
+        cases = {
+            'runtime stage without digest': (
+                f'FROM node:26.13.0-alpine3.24@{DIGEST}\nUSER node\n', 'FROM node:26.13.0-alpine3.24\nUSER node\n',
+                'frontend/Dockerfile: no Node.js version found'),
+            'build stage of another Node.js': (
+                f'FROM node:26.13.0-alpine3.24@{DIGEST} AS build', f'FROM node:26.14.0-alpine3.24@{DIGEST} AS build',
+                'Node.js: machine sources disagree'),
+        }
+        for label, (old, new, expected) in cases.items():
+            with self.subTest(label):
+                # Given
+                self.write({'frontend/Dockerfile': (old, new)})
+
+                # When
+                failures = self.failures()
+
+                # Then
+                self.assertTrue(any(failure.startswith(expected) for failure in failures), failures)
 
     def test_given_agents_section_two_row_differs_when_compared_then_reports_agents_row(self):
         # Given

@@ -16,10 +16,11 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
 
 1. **`verify` job**: the whole of `verify.yml`, called as a reusable workflow on the tagged commit
    (build, unit/integration/e2e tests, docs, stack-version, configuration and image-pin checks,
-   compose smoke with Newman, observability checks, Trivy, OWASP Dependency-Check, CodeQL). The
+   compose smoke with Newman, observability checks, Trivy, OWASP Dependency-Check, CodeQL, the
+   dashboard's Playwright suite). The
    gates run in parallel jobs after a dependency warm-up (`gradle-dependencies`; then `checks`,
-   `test-shard-1` to `test-shard-3`, `image`, `frontend`, `static-analysis-typescript`,
-   `dependencies`, `osv-lockfile`, `static-analysis`;
+   `test-shard-1` to `test-shard-3`, `image`, `frontend`, `frontend-e2e` (after `image`),
+   `static-analysis-typescript`, `dependencies`, `osv-lockfile`, `static-analysis`;
    `build` requires all of its parts), and the
    documentation-only path filter applies to pull requests only, so a release runs every gate. The
    `image` job's image is a test build; the `release` job below builds the release image again
@@ -36,11 +37,21 @@ whose `Verify` run is green. Pushing the tag starts the `Release` workflow:
    4. **compose smoke of the exact artefact**: `scripts/verify-compose.py --image <image>
       --expect-revision <commit> --e2e` (image contract, healthy container under a read-only root
       filesystem, then the end-to-end delivery assertions);
-   5. generates the application SBOM with `./gradlew cyclonedxBom -PappVersion=X.Y.Z`;
-   6. pushes `vX.Y.Z` and `sha-<first 12 characters of the commit>` and records the digest;
-   7. signs the image by digest with keyless cosign and attests the application SBOM
-      (`--type cyclonedx`), then verifies both with the identity a deployment will require;
-   8. creates the GitHub Release with generated notes and the assets below.
+   5. builds the dashboard image `ghcr.io/lord-lava/hookrelay-frontend:vX.Y.Z` from `frontend/`
+      with the same build arguments (step F.3), runs the same Trivy gate on it without an ignore
+      file (`HOOKRELAY_SCAN_REPORT_NAME=frontend`), checks its image SBOM with
+      `scripts/check-frontend-sbom.py`, and smoke-runs it (user 1000, read-only root, no network,
+      healthy, `GET /healthz` answers `ok`, the root file system not writable); then
+      `npm ci --ignore-scripts` and `scripts/frontend-sbom.sh` write the dashboard's lock-file
+      inventory;
+   6. generates the application SBOM with `./gradlew cyclonedxBom -PappVersion=X.Y.Z`;
+   7. pushes `vX.Y.Z` and `sha-<first 12 characters of the commit>` and records the digest; pushes
+      the dashboard image the same way, checks that the registry digest resolves to the scanned
+      image ID, and writes `frontend-image-digest.txt`;
+   8. signs both images by digest with keyless cosign and attests the application SBOM to the
+      backend image and the dashboard's checked image SBOM to the dashboard image
+      (`--type cyclonedx`), then verifies all four with the identity a deployment will require;
+   9. creates the GitHub Release with generated notes and the assets below.
 
 The `release` job holds `contents: write`, `packages: write` and `id-token: write`; every other
 job keeps `contents: read` (the called `verify` jobs additionally get what `verify.yml` already
@@ -58,13 +69,18 @@ requests for CodeQL). Every action is pinned by commit SHA with a version commen
 | `hookrelay-api-X.Y.Z.cdx.json` | GitHub Release asset; cosign attestation on the image | CycloneDX 1.6 SBOM of the resolved Gradle dependencies (`backend/build/reports/cyclonedx/application.cdx.json`). It also lists build- and test-scope libraries; those carry the property `cdx:maven:package:test` = `true` and are not in the image |
 | `hookrelay-image-X.Y.Z.cdx.json` | GitHub Release asset | CycloneDX inventory of the image as built (Ubuntu packages, the JRE, the application's jars), produced by Trivy |
 | `trivy-image-X.Y.Z.json` | GitHub Release asset | the HIGH/CRITICAL vulnerability report the gate evaluated |
+| `frontend-image-digest.txt` | GitHub Release asset | `ghcr.io/lord-lava/hookrelay-frontend@sha256:<digest>` (the dashboard, step F.3; Trivy-gated without exceptions and signed like the application image), the `HOOKRELAY_FRONTEND_IMAGE` of a deployment |
+| `hookrelay-frontend-image-X.Y.Z.cdx.json` | GitHub Release asset; cosign attestation on the dashboard image | the dashboard image's CycloneDX SBOM from its Trivy scan, passed by `scripts/check-frontend-sbom.py` (no `sharp`, `@img/*`, `@next/swc-*` or Playwright package; a `next` and an operating-system component) |
+| `trivy-frontend-X.Y.Z.json` | GitHub Release asset | the HIGH/CRITICAL report the dashboard image's gate evaluated |
+| `hookrelay-frontend-lockfile-inventory-X.Y.Z.cdx.json` | GitHub Release asset, **not attested** | the dashboard's lock-file dependency inventory (`scripts/frontend-sbom.sh`): all platforms, optional and dev-optional entries included; it does not describe the image |
 | Signature | GHCR, Rekor transparency log | keyless cosign signature of the digest; the certificate names this repository's `release.yml` at the tag |
 
 The workflow also uploads the assets and `backend/build/reports/` as the run artifact
 `release-assets-and-reports` (30 days), including for dry runs. Verify and Release include
 `postgres-scan-image-id.txt` next to the PostgreSQL scan reports. Release confirms that the
 registry digest resolves to the scanned image ID before making `postgres-image-digest.txt`
-available for deployment, and does the same for the Keycloak image and `keycloak-image-digest.txt`.
+available for deployment, and does the same for the Keycloak image and `keycloak-image-digest.txt`
+and for the dashboard image and `frontend-image-digest.txt`.
 
 No artefact carries a source offer, licence notices for the images' operating-system packages or
 their sources. Whether a GHCR package is made public is the maintainer's decision; the
@@ -151,12 +167,16 @@ asset on the host as described in [the deployment procedure](../deploy/README.md
 `deploy.sh` rejects a missing asset or a different PostgreSQL image reference before pulling images.
 Keycloak (step A.1) follows the same rule: `KEYCLOAK_IMAGE` from `keycloak-image-digest.txt`, the
 asset installed as `deploy/keycloak-image-digest.txt`, and `deploy.sh` refuses a different
-reference.
+reference. So does the dashboard (step F.3): `HOOKRELAY_FRONTEND_IMAGE` from
+`frontend-image-digest.txt`, installed as `deploy/frontend-image-digest.txt`.
 
 `deploy/compose.prod.yml` (remediation step R8.3) reads the backend reference as `image: ${HOOKRELAY_IMAGE:?...}`,
-a required variable without a default, like `HOOKRELAY_POSTGRES_IMAGE`. Every third-party
-`image:` under `deploy/` must be a literal `<name>:<tag>@sha256:<digest>`. Before a deployment that
-requires signatures, verify the signature and the SBOM attestation:
+a required variable without a default, like `HOOKRELAY_POSTGRES_IMAGE` and
+`HOOKRELAY_FRONTEND_IMAGE`. Every third-party `image:` under `deploy/` must be a literal
+`<name>:<tag>@sha256:<digest>`. Before a deployment that requires signatures, verify the signature
+and the SBOM attestation of both HookRelay images (`deploy.sh` does this for `HOOKRELAY_IMAGE` and
+`HOOKRELAY_FRONTEND_IMAGE` when `HOOKRELAY_REQUIRE_SIGNATURE=true`; the commands below show the
+backend image):
 
 ```bash
 cosign verify \
@@ -196,6 +216,9 @@ cosign verify-attestation --type cyclonedx \
   digest (Dependabot watches `/deploy/keycloak`); the pull request that takes it deletes the
   entries it makes obsolete. The first scan was CI run 47678878411 (5 HIGH findings, approved
   2026-12-06, [dependency-review.md](dependency-review.md#keycloak-2682-quayiokeycloakkeycloak-new)).
+  The dashboard image `hookrelay-frontend` (step F.3) is a HookRelay image and has no ignore file:
+  `Verify` scans `hookrelay-frontend:local` and `Release` the release build, both with
+  `HOOKRELAY_SCAN_REPORT_NAME=frontend` (`trivy-frontend.json`, `trivy-frontend-sbom.cdx.json`).
 - **Images HookRelay deploys but does not build**: every digest-pinned image of
   `deploy/compose.prod.yml` and `deploy/staging-receiver/compose.yml` (Caddy, RabbitMQ and the
   staging receiver's `python:3.13.18-alpine`), scanned on every `Verify` run by
@@ -227,7 +250,13 @@ cosign verify-attestation --type cyclonedx \
 ## Not verified yet
 
 - The workflow has not run on GitHub: no dry run, no published image, signature, attestation or
-  release (each needs a push and maintainer authorization).
+  release (each needs a push and maintainer authorization). This includes the dashboard image's
+  steps of step F.3; its smoke step was rehearsed locally on a local build.
+- The dashboard image's Trivy gate has not run: locally the vulnerability database cannot be
+  downloaded (the image SBOM was generated and passed `check-frontend-sbom.py`), and locally the
+  image is built with a substitute that reads npm from a host cache and leaves out the `apk`
+  minimum-version upgrade, which this workstation's proxy blocks; CI builds the committed
+  Dockerfile.
 - Tag protection is not configured.
 - Locally, `docker build backend` cannot download Gradle behind the development proxy and Trivy
   cannot download its databases, so the local evidence uses the Dockerfile's runtime stage on a

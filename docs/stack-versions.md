@@ -25,7 +25,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Micrometer | 1.17.2 line | Boot-managed; Prometheus registry is explicitly included. |
 | Spring Security | 7.1.2 | Boot-managed through `spring-boot-starter-security-oauth2-resource-server` (step A.2 of `docs/AUTH_PLAN.md`, ADR-029); `com.nimbusds:nimbus-jose-jwt` 10.9.1 comes from Spring Security's own module metadata (not the Boot BOM) and is locked; admission record in `docs/dependency-review.md`. |
 | Next.js | 16.5.0 | Dashboard framework (`frontend/`, step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md), ADR-038): newest stable release on 2026-12-07 (maintainer decision D-F03, changed from 16.4.6 on 2026-12-07); `eslint-config-next` is pinned to the same version. |
-| Node.js | 26.13.0 LTS | Active LTS ('Lithium', 2026-10-28). Pinned in `frontend/.nvmrc`, `frontend/package.json` `engines.node`, the `checks` job of `verify.yml` and the Newman image base. |
+| Node.js | 26.13.0 LTS | Active LTS ('Lithium', 2026-10-28). Pinned in `frontend/.nvmrc`, `frontend/package.json` `engines.node`, the `checks` job of `verify.yml`, the Newman image base and both stages of the dashboard image (`frontend/Dockerfile`, step F.3; npm CLI removed at run time). |
 
 ## Explicitly pinned libraries (not managed by the Spring Boot BOM)
 
@@ -56,6 +56,7 @@ peer ranges accept: TypeScript 6 and 7 and ESLint 10 make `npm ls --all` fail.
 | React | 19.3.1 | `react` and `react-dom`, newest 19.x; Next.js 16.5.0 peer range `^18.2.0 \|\| ^19.0.0`. |
 | TypeScript | 5.9.3 | Newest 5.x: `typescript-eslint` 8.74.0 accepts `>=4.8.4 <6.1.0`, `openapi-typescript` 7.13.0 `^5.x`. |
 | ESLint | 9.39.5 | Newest 9.x (npm marks it "no longer supported"): `eslint-plugin-react`, `eslint-plugin-import` and `eslint-plugin-jsx-a11y` of `eslint-config-next` 16.5.0 accept ESLint 9 at most; development only, never shipped. |
+| Playwright | 1.65.2 | `@playwright/test` (development only, never in the image); the end-to-end tests of step F.3 run in `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (`scripts/verify-dashboard-e2e.py`, `PLAYWRIGHT_IMAGE`; multi-platform index resolved 2026-12-07), whose browsers belong to that release, so the image tag must equal the package version. |
 
 ## Quality and supply-chain tooling
 

@@ -6,7 +6,8 @@ and supply-chain decision is ADR-038 in [docs/architecture.md](../docs/architect
 are [AGENTS.md](../AGENTS.md) section 15. Step F.1 is the scaffold: `GET /healthz`, the lint,
 type-check, test, audit, licence and inventory gates, and CI. Step F.2 adds sign-in, server-side
 sessions, the CSRF and CSP defences and the backend client (ADR-037; see "Sign-in and sessions"
-below). The container image arrives in F.3, the product pages from F.4.
+below). Step F.3 adds the container image, the beta deployment and the Playwright suite (see
+"Container image" and "End-to-end tests" below); the product pages follow from F.4.
 
 ## Toolchain
 
@@ -154,6 +155,75 @@ those browsers or the end-to-end stack of step F.3 at `https://app.localhost`. I
 debugging information needs them); `upgrade-insecure-requests` is sent only for an `https://`
 dashboard origin.
 
+### Local run in Compose
+
+The root `docker-compose.yml` has an opt-in `frontend` service (profile `dashboard`) that builds
+this directory's image and serves it on `http://localhost:3001`, with the same local Keycloak,
+backend and secret file as above (`HOOKRELAY_DASHBOARD_CLIENT_SECRET_FILE`, default
+`~/.config/hookrelay/dashboard-client-secret`):
+
+```bash
+docker compose --profile dashboard up -d --build
+```
+
+It runs read-only without capabilities, like the beta's service. Step F.3 checked it with
+`docker compose config` only; the end-to-end stack below is the tested path.
+
+## Container image
+
+`Dockerfile` (step F.3, ADR-038 amendment) builds the standalone server in two stages on the pinned
+`node:26.13.0-alpine3.24` base:
+
+```bash
+docker build -t hookrelay-frontend:local frontend        # from the repository root
+docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}}' hookrelay-frontend:local
+```
+
+- The build context is this directory, and `.dockerignore` denies everything but `package.json`,
+  `package-lock.json`, `.npmrc`, `next.config.ts`, `tsconfig.json`, `src/` and `public/`: a local
+  `.env*` file, `node_modules`, `.next`, the tests and the reports never reach the build
+  (`../scripts/test_frontend_build_context.sh` proves it). Add a file to both lists when the build
+  needs it.
+- The build fails if `sharp` or `@img` is traced into `.next/standalone`; the runtime stage holds
+  only the standalone server, `.next/static` and `public/`, without the npm CLI, and raises the
+  Alpine packages Trivy reported to their fixed versions.
+- It runs as `node` (uid 1000) on port 3000 with `NODE_OPTIONS=--max-old-space-size=384`, and its
+  health check fetches `/healthz` with `node` (no shell tool needed). The standalone server writes
+  nothing at run time, so a read-only root file system with a small `/tmp` is enough.
+- CI scans it with Trivy (`HOOKRELAY_SCAN_REPORT_NAME=frontend`, no ignore file) and checks its image
+  SBOM with `../scripts/check-frontend-sbom.py`; the release signs it and attests that SBOM
+  ([docs/release-process.md](../docs/release-process.md)). The beta service is `frontend` in
+  [deploy/compose.prod.yml](../deploy/compose.prod.yml) ([deploy/README.md](../deploy/README.md#dashboard-step-f3)).
+
+## End-to-end tests
+
+`e2e/` holds the Playwright suite (13 tests, each in Chromium and Firefox): sign-in through
+Keycloak's own pages to the protected placeholder `/auth-check`, sign-out with and without
+JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
+Origin check on sign-out from `https://evil.localhost`, the back button, the CSP blocking an
+injected script, the response headers, the API host's 404 for the console path, the loop breaker
+with a backend that answers 401, and Caddy's access log without the callback's code and state.
+
+They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:
+Caddy's internal CA at `https://app.localhost`, `https://auth.localhost`, `https://api.localhost`)
+and the real Keycloak, never against `next dev`. The browsers come from the digest-pinned
+Playwright image, whose version must equal `@playwright/test` in the lock file; never run
+`npx playwright install`. From the repository root, after building the images and running
+`npm ci --ignore-scripts` here:
+
+```bash
+python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local   --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local   --frontend-image hookrelay-frontend:local
+```
+
+The script starts the stack with generated secrets, creates a temporary Keycloak administrator,
+runs `configure-realm.sh`, mirrors Caddy's log into a file the tests read, and runs Playwright in
+Caddy's network namespace (`global-setup.ts` creates two users through Keycloak's admin API). A
+second phase recreates the backend with a mismatched audience and runs only the tests tagged
+`@backend-401`. It scans every container log for the generated secrets, passwords and tokens and
+removes the stack. Reports: `build/reports/playwright/<phase>/` (HTML report, JUnit, screenshots of
+failures) and `evidence.txt` (memory, image size, the headers of `/auth-check`). CI runs it in the
+`frontend-e2e` job of `.github/workflows/verify.yml`.
+
 ## Rules (AGENTS.md section 15)
 
 - TypeScript strict with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`,
@@ -263,7 +333,7 @@ Node.js 26.13.0 directly with `engine-strict`, so CI stays the authority for the
 
 ## Layout
 
-See FRONTEND_PLAN section 5.2. After step F.2:
+See FRONTEND_PLAN section 5.2. After step F.3:
 
 - `src/proxy.ts` — Origin check, nonce CSP, public-path allowlist, security headers;
 - `src/instrumentation.ts` — configuration check and housekeeping at server start;
@@ -282,4 +352,8 @@ See FRONTEND_PLAN section 5.2. After step F.2:
 - `test/` — `node:test` unit tests, with `test/support/fake-oidc.ts` (a fake realm with RS256
   tokens, JWKS, PKCE and rotating refresh tokens), `test/support/fake-console.ts` (a fake console
   API) and `test/support/second-bundle.ts` (a second instance of `src/server`);
-  `test/standalone/` (checks of the built server); `scripts/audit-gate.mjs`; `audit-exceptions.json`.
+  `test/standalone/` (checks of the built server); `scripts/audit-gate.mjs`; `audit-exceptions.json`;
+- `Dockerfile`, `.dockerignore`, `public/favicon.ico` — the image (F.3);
+- `e2e/` — `auth.spec.ts`, `security-headers.spec.ts`, `support.ts` (hosts, users, sign-in and
+  sign-out steps, the CSP violation recorder), `global-setup.ts` (Keycloak test users);
+  `playwright.config.ts` (Chromium and Firefox, `*.localhost` mapped to Caddy).

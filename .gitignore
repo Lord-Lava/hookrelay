@@ -21,6 +21,7 @@ __pycache__/
 deploy/.env.prod
 deploy/postgres-image-digest.txt
 deploy/keycloak-image-digest.txt
+deploy/frontend-image-digest.txt
 deploy/.last-good
 deploy/.last-good.previous
 deploy/staging-receiver/.env

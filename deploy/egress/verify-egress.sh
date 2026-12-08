@@ -25,6 +25,12 @@
 #     source), the throwaway edge container reaches neither port, Keycloak reaches PostgreSQL but not
 #     RabbitMQ on data, and without the SMTP overlay it has no route out (with it, only 465/587 from
 #     172.32.0.30);
+#   - the dashboard (FRONTEND_PLAN step F.3): Caddy reaches the frontend's listener 172.30.0.40:3000
+#     but no other port of it; the frontend reaches the backend's API and Keycloak's HTTP listener by
+#     the host names of its HOOKRELAY_BACKEND_INTERNAL_URL and HOOKRELAY_OIDC_INTERNAL_BASE_URL, which
+#     must resolve to their edge addresses alone, is dropped at the backend's management port 9090 and
+#     Keycloak's 9000, and reaches neither PostgreSQL, RabbitMQ nor the Internet (it joins edge only);
+#     neither the backend nor the throwaway edge container reaches the frontend;
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
 #     Docker listener on IPv6, the path that would bypass Docker's DNAT);
 #   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
@@ -322,6 +328,98 @@ if [ -n "$backend" ]; then
 	fi
 else
 	echo "[NOT VERIFIED] backend data-network and edge-network rules: no running backend in Compose project $project"
+fi
+
+# The dashboard (FRONTEND_PLAN step F.3, H.4): its flows on edge are exactly Caddy -> frontend:3000,
+# frontend -> backend:8080 and frontend -> Keycloak:8080; the frontend joins no other network.
+frontend=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=frontend)
+if [ -n "$frontend" ]; then
+	# TCP probes and IPv4 name lookups from inside the frontend container with Node.js (the image has
+	# node and busybox only): "host:port" -> connected | timeout | refused | error:<code>,
+	# "resolve:name" -> the sorted addresses.
+	read -r -d '' node_probe <<'JS'
+const net = require('node:net');
+const dns = require('node:dns').promises;
+const probe = (target) => new Promise((resolve) => {
+  if (target.startsWith('resolve:')) {
+    dns.lookup(target.slice(8), { all: true, family: 4 })
+      .then((found) => resolve([target, [...new Set(found.map((entry) => entry.address))].sort().join(' ')]),
+        (error) => resolve([target, 'error:' + error.code]));
+    return;
+  }
+  const colon = target.lastIndexOf(':');
+  const socket = net.connect({ host: target.slice(0, colon), port: Number(target.slice(colon + 1)), family: 4 });
+  const done = (outcome) => { socket.destroy(); resolve([target, outcome]); };
+  socket.setTimeout(4000, () => done('timeout'));
+  socket.once('connect', () => done('connected'));
+  socket.once('error', (error) => done(error.code === 'ECONNREFUSED' ? 'refused' : 'error:' + error.code));
+});
+Promise.all(process.argv.slice(1).map(probe)).then((results) => console.log(JSON.stringify(Object.fromEntries(results))));
+JS
+	frontend_environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$frontend")
+	authority_of() { # variable -> host:port of the frontend's URL setting
+		local url authority name port
+		url=$(printf '%s\n' "$frontend_environment" | sed -n "s/^$1=//p" | head -n 1)
+		authority=$(printf '%s' "$url" | sed -n -E 's#^https?://([^/?#]+).*$#\1#p')
+		name=${authority%%:*}
+		port=${authority#"$name"}
+		port=${port#:}
+		[ -n "$port" ] || { [[ $url == https://* ]] && port=443 || port=80; }
+		[ -n "$name" ] && printf '%s:%s' "$name" "$port"
+	}
+	backend_target=$(authority_of HOOKRELAY_BACKEND_INTERNAL_URL || true)
+	keycloak_target=$(authority_of HOOKRELAY_OIDC_INTERNAL_BASE_URL || true)
+	edge_before=$(counter edge_denied)
+	frontend_output=$(docker exec "$frontend" node -e "$node_probe" "resolve:${backend_target%%:*}" "resolve:${keycloak_target%%:*}" \
+		"$backend_target" "$keycloak_target" 172.30.0.20:9090 172.30.0.30:9000 172.29.0.10:5432 172.29.0.11:5672 1.1.1.1:443 2>&1)
+	echo "frontend probe results (from 172.30.0.40): $frontend_output"
+	for pair in "${backend_target%%:*} 172.30.0.20 HOOKRELAY_BACKEND_INTERNAL_URL" "${keycloak_target%%:*} 172.30.0.30 HOOKRELAY_OIDC_INTERNAL_BASE_URL"; do
+		read -r name address variable <<<"$pair"
+		outcome=$(outcome_of "$frontend_output" "resolve:$name")
+		if [ "$outcome" = "$address" ]; then
+			pass "frontend resolves $name ($variable) to its edge address $address only"
+		else
+			failed "frontend resolves '$name' ($variable) to '$outcome', expected $address only"
+		fi
+	done
+	for target in "$backend_target" "$keycloak_target"; do
+		outcome=$(outcome_of "$frontend_output" "$target")
+		if [ "$outcome" = connected ]; then pass "frontend reaches $target"; else failed "frontend cannot reach $target: $outcome"; fi
+	done
+	expect_blocked "$frontend_output" "frontend, management ports" 172.30.0.20:9090 172.30.0.30:9000
+	expect_growth edge_denied "$edge_before" 2
+	for target in 172.29.0.10:5432 172.29.0.11:5672 1.1.1.1:443; do
+		outcome=$(outcome_of "$frontend_output" "$target")
+		if [ "$outcome" != connected ] && [ "$outcome" != missing ]; then
+			pass "frontend has no route to $target ($outcome)"
+		else
+			failed "frontend reached $target or was not probed: $outcome"
+		fi
+	done
+	if [ -n "$caddy" ] && docker exec "$caddy" wget -q -T 5 -O- http://172.30.0.40:3000/healthz >/dev/null 2>&1; then
+		pass "Caddy reaches the frontend's health route 172.30.0.40:3000/healthz"
+	else
+		failed "Caddy cannot fetch http://172.30.0.40:3000/healthz"
+	fi
+	# Only port 3000 is admitted from Caddy: another port is dropped (a timeout, never a refusal).
+	edge_before=$(counter edge_denied)
+	other_port=$([ -n "$caddy" ] && docker exec "$caddy" wget -q -T 5 -O- http://172.30.0.40:8080/ 2>&1 || true)
+	if [ -n "$caddy" ] && [[ $other_port != *refused* ]]; then
+		pass "Caddy cannot open the frontend on 8080 (no answer)"
+	else
+		failed "Caddy's connection to 172.30.0.40:8080 was answered (${other_port:-no caddy}): the port is not dropped"
+	fi
+	expect_growth edge_denied "$edge_before" 1
+	edge_before=$(counter edge_denied)
+	frontend_edge_output=$(probe_from "${project}_edge" 172.30.0.99 172.30.0.40:3000)
+	echo "edge probe results to the frontend (from 172.30.0.99): $frontend_edge_output"
+	expect_blocked "$frontend_edge_output" "edge, not Caddy" 172.30.0.40:3000
+	expect_growth edge_denied "$edge_before" 1
+	if [ -n "$backend" ]; then
+		if [ "$(reach 172.30.0.40 3000)" = closed ]; then pass "backend cannot open the frontend 172.30.0.40:3000"; else failed "backend reached 172.30.0.40:3000"; fi
+	fi
+else
+	echo "[NOT VERIFIED] the dashboard's edge rules (FRONTEND_PLAN F.3): no running frontend in Compose project $project"
 fi
 
 # Caddy's published ports are IPv4 only: a Docker listener on [::] (docker-proxy) would relay IPv6

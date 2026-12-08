@@ -380,3 +380,66 @@ same container:
 
 The browser-level loop-breaker test of F.3 still runs against the built image; this record does
 not replace it.
+
+## 14. Addendum (step F.3, 2026-12-07): criterion M.7
+
+Step F.3 of [`docs/FRONTEND_PLAN.md`](../FRONTEND_PLAN.md) ships the dashboard as the container
+`frontend` of the beta topology (ADR-038 amendment) and adds the Playwright suite that drives the
+sign-in chain in real browsers against the real Keycloak. This addendum records criterion M.7
+("the Playwright sign-in journey passes"); sections 1 to 13 are unchanged.
+
+| Field | Value |
+|---|---|
+| Branch and parent | `feature/dashboard-foundation`, step F.3 on top of `b309ae8` (step F.2 and its review fix); the commit that adds this addendum |
+| Date | 2026-12-07 (UTC) |
+| Stack | `deploy/compose.prod.yml` with `deploy/compose.smoke.yml` (Caddy's internal CA, hosts `api.localhost`, `auth.localhost`, `app.localhost`), started by `scripts/verify-dashboard-e2e.py` with generated secrets: backend `hookrelay-review:pr48all`, `hookrelay-postgres:local`, `hookrelay-keycloak:local` (Keycloak 26.8.2, the realm rendered and configured by `configure-realm.sh` with a temporary bootstrap administrator), and `hookrelay-frontend:local` |
+| Dashboard image | `hookrelay-frontend:local` built from this tree with the local substitute of `frontend/Dockerfile` (npm read from a host cache offline, the runtime stage's `apk` minimum-version upgrade left out, because this workstation's proxy blocks both inside containers); 278,979,708 bytes |
+| Browsers | `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (the tag's OCI index digest, checked with `docker buildx imagetools inspect`), Chromium and Firefox, `@playwright/test` 1.65.2 from the lock file, in Caddy's network namespace |
+| CI run | none (nothing is pushed); job `frontend-e2e` of `verify.yml` runs the same script |
+
+**The journey and the browser-level proofs** (`frontend/e2e/`, each test in Chromium and Firefox):
+
+| Test | Proves |
+|---|---|
+| `givenTestUser_whenSigningInToAuthCheck_thenAuthenticatedPlaceholderShown` | sign-in through Keycloak's own pages lands on the protected `/auth-check` with the user from `GET /v1/console/me`; no CSP violation |
+| `givenSignedIn_whenSignOut_thenLandsOnSignedOutWithoutKeycloakError` | the sign-out form's redirect to Keycloak's end-session endpoint passes `form-action`; `/signed-out` without a Keycloak error page; the session cookie is gone |
+| `givenJavaScriptDisabled_whenSignOutFormSubmitted_thenSignedOut` | Keycloak's form and the dashboard's sign-out form work without JavaScript; the next visit asks for the password again |
+| `givenSignedIn_whenCookiesInspected_thenSessionCookieHttpOnlySecureLaxHostPrefixed` | `__Host-hr_session`: HttpOnly, Secure, SameSite=Lax, Path=/, host-only, a session cookie, 43 base64url characters; no cookie readable by scripts |
+| `givenSignedIn_whenStorageInspected_thenNoTokenInLocalStorageSessionStorageOrDocumentCookie` | no JWT and no session ID in `localStorage`, `sessionStorage`, `document.cookie` or the page HTML |
+| `givenPlantedSessionCookie_whenSignInCompletes_thenCookieValueChanged` | session fixation: a planted value is replaced at sign-in |
+| `givenForeignOriginForm_whenPostingLogout_thenForbiddenAndStillSignedIn` | a form on `https://evil.localhost` (same-site, so SameSite=Lax sends the cookie) posting to `/auth/logout` gets 403 and the session stays (threat T5, BFF half, in a browser) |
+| `givenSignedOut_whenBackNavigation_thenRedirectedToLogin` | the back button after sign-out shows no protected content and leads to Keycloak's sign-in |
+| `givenBackend401AfterFreshLogin_whenPageRequested_thenErrorPageAndNoRedirectLoop` | with the backend's audience mismatched (second phase), one authorization request, then `/auth/session-ended?returnTo=/auth-check&fresh=1` answers 200 with the error page and the sign-out form; no loop |
+| `givenCallbackCompleted_whenCaddyAccessLogRead_thenNoCodeOrStateValue` | the callback's `code`, `state` and `session_state` values and any JWT are absent from Caddy's access log, on the sign-in host and the dashboard host |
+| `givenInjectedInlineScript_whenPageLoaded_thenBlockedByCspAndViolationObserved` | an inline script without the nonce, served with the page's real headers, is blocked: one `script-src` violation, its side effect absent, the nonced scripts ran |
+| `givenAuthCheckDashboardPage_whenHeadersInspected_thenCspNonceFrameAncestorsNoneNoStoreAndReferrerPolicySameOrigin` | one CSP with the response's nonce and `'strict-dynamic'`, `frame-ancestors 'none'`, no `unsafe-*`, every script tag with the nonce, `no-store`, exactly one `Referrer-Policy: same-origin`, `nosniff`, HSTS, no `Server` or `Via` |
+| `givenApiHost_whenConsolePathRequested_then404` | `/v1/console/me` through the API host answers 404, `/v1/endpoints` 401 |
+
+Commands and results (the last run of each on the final tree):
+
+| Command | Exit | Result |
+|---|---|---|
+| `python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:pr48all --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local` | 0 | 6 of 6 assertions: stack healthy (the frontend healthy by its image's health check), realm configured, main phase 24 of 24 (12 Chromium, 12 Firefox; JUnit 24 tests, 0 failures, 0 errors, 0 skipped), backend recreated with the mismatched audience, loop-breaker phase 2 of 2, no generated secret, password or token in any container log |
+| The same run's evidence | — | frontend 64.79 MiB after the suite, memory limit 536,870,912 bytes, 256 processes; `HEAD https://app.localhost/auth-check` without a session: 303 to `/auth/login?returnTo=%2Fauth-check` with the nonce CSP, `Cache-Control: no-store`, `Referrer-Policy: same-origin`, HSTS, `nosniff`, no `Server` |
+| `python3 scripts/verify-compose-prod.py --live … --frontend-image hookrelay-frontend:local` | 0 | 26 of 26 static rules and 27 of 27 live assertions, among them `live-dashboard-edge`, `live-dashboard-log-redaction`, `live-frontend-hardening` and `live-auth-log-redaction` with the extended redaction |
+| `npm ls --all`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run test:standalone` (in `node:26.13.0-alpine3.24`, offline) | 0 | `npm test` 240 of 240 (unchanged by F.3); standalone 4 of 4; lint and type check include `e2e/` and `playwright.config.ts` |
+
+Red first (scratch logs, not committed):
+
+| Change | Exit | Result |
+|---|---|---|
+| The dashboard site removed from `Caddyfile.smoke` | 1 | `givenTestUser_whenSigningInToAuthCheck_thenAuthenticatedPlaceholderShown` failed in both browsers (`net::ERR_SSL_PROTOCOL_ERROR`, `SSL_ERROR_UNKNOWN`): no site for `app.localhost` |
+| The access-log test before the `edge-log` change | 1 | failed in both browsers: `expect(log).not.toContain(value)` found the callback's code in the sign-in host's log line, from Keycloak's 302 `Location` after the sign-in form (and `state` in the authorization request's URI). `edge-log` now deletes `Location` and replaces `client_data`, `state` and `nonce` (ADR-038 amendment, item 5) |
+| `frontend/.dockerignore` without its `*` line | 1 | `scripts/test_frontend_build_context.sh`: `excluded from the build context but present: .env.local` |
+
+**Gate.** Criterion M.7 is **met** on this branch, locally: the Playwright sign-in journey passes in
+Chromium and Firefox against the real Keycloak, on the protected `/auth-check` fixture without any
+F.4 route or action. CI evidence follows with the first push (FRONTEND_PLAN F.3 M.1 asks for CI).
+Every criterion M.1 to M.9 now holds: M.1 in CI run 47678878411 (section 9), M.8 (section 13) and
+M.7 locally on this branch. The gate decision stays **CONDITIONAL PASS** until a CI run of this
+branch passes the `frontend` and `frontend-e2e` jobs; it is PASS by the plan's rule from then on.
+
+**Not verified here.** A CI run (`frontend-e2e`, the dashboard image's Trivy gate, the release dry
+run); `deploy/egress/verify-egress.sh` with the dashboard's rules on a host with the firewall
+loaded (no beta host); the dashboard image built from the committed `frontend/Dockerfile` (the
+local build replaced two lines, above); WebKit (Q-F08, F.9).

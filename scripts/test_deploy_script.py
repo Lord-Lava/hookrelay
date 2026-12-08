@@ -244,6 +244,123 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn('could not be read', result.stderr)
 
+    # ==================== THE DASHBOARD IMAGE (FRONTEND_PLAN F.3) ====================
+
+    FRONTEND = 'ghcr.io/lord-lava/hookrelay-frontend@sha256:' + 'b' * 64
+    # Root ownership and the mode of the digest file are the host's; the tests fake both readers.
+    AS_ROOT = ('owner_of() { echo 0; }', 'mode_of() { echo 644; }')
+
+    def fake(self, name, text):
+        (self.bin / name).write_text(text)
+        (self.bin / name).chmod(0o755)
+
+    def frontend_digest(self, content):
+        path = self.work / 'frontend-image-digest.txt'
+        path.write_text(content)
+        return f'frontend_digest_file={path}'
+
+    def test_givenPlaceholderFrontendImage_whenChecked_thenRefused(self):
+        # Given
+        placeholder = 'ghcr.io/lord-lava/hookrelay-frontend@sha256:' + '0' * 64
+        self.settings(HOOKRELAY_FRONTEND_IMAGE=placeholder)
+
+        # When
+        result = self.run_function('check_frontend_settings', self.frontend_digest(placeholder + '\n'), *self.AS_ROOT)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('HOOKRELAY_FRONTEND_IMAGE is still the placeholder digest', result.stderr)
+
+    def test_givenFrontendImageDifferentFromTheReleaseDigestFile_whenChecked_thenRefused(self):
+        # Given
+        self.settings(HOOKRELAY_FRONTEND_IMAGE=self.FRONTEND)
+
+        # When
+        result = self.run_function('check_frontend_settings',
+                                   self.frontend_digest(self.FRONTEND.replace('b' * 64, 'c' * 64) + '\n'), *self.AS_ROOT)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('does not match the scanned release reference', result.stderr)
+
+    def test_givenFrontendImageWithoutDigest_whenChecked_thenRefused(self):
+        # Given
+        self.settings(HOOKRELAY_FRONTEND_IMAGE='ghcr.io/lord-lava/hookrelay-frontend:latest')
+
+        # When
+        result = self.run_function('check_frontend_settings', self.frontend_digest(''), *self.AS_ROOT)
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('is not pinned by digest', result.stderr)
+
+    def test_givenFrontendImageMatchingTheReleaseDigestFile_whenChecked_thenAccepted(self):
+        # Given
+        self.settings(HOOKRELAY_FRONTEND_IMAGE=self.FRONTEND)
+
+        # When
+        result = self.run_function('check_frontend_settings', self.frontend_digest(self.FRONTEND + '\n'), *self.AS_ROOT)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenSignatureRequired_whenVerified_thenBothImagesSignatureAndSbomAttestationChecked(self):
+        # Given
+        backend = 'ghcr.io/lord-lava/hookrelay@sha256:' + 'a' * 64
+        self.settings(HOOKRELAY_IMAGE=backend, HOOKRELAY_FRONTEND_IMAGE=self.FRONTEND)
+        self.fake('cosign', '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/state/cosign.log"\n')
+
+        # When
+        result = self.run_function('verify_signature')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = (self.state / 'cosign.log').read_text().splitlines()
+        self.assertEqual(4, len(calls), calls)
+        for reference in (backend, self.FRONTEND):
+            self.assertTrue(any(call.startswith('verify ') and call.endswith(reference) for call in calls), calls)
+            self.assertTrue(any(call.startswith('verify-attestation --type cyclonedx ') and call.endswith(reference)
+                                for call in calls), calls)
+        self.assertTrue(all('release\\.yml@refs/tags/v' in call and 'token.actions.githubusercontent.com' in call
+                            for call in calls), calls)
+
+    def test_givenUnsignedFrontendImage_whenVerified_thenRefusedNamingTheImage(self):
+        # Given
+        self.settings(HOOKRELAY_IMAGE='ghcr.io/lord-lava/hookrelay@sha256:' + 'a' * 64, HOOKRELAY_FRONTEND_IMAGE=self.FRONTEND)
+        self.fake('cosign', '#!/usr/bin/env bash\ncase "$*" in *hookrelay-frontend*) exit 1 ;; esac\n')
+
+        # When
+        result = self.run_function('verify_signature')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn(f'could not verify the signature of {self.FRONTEND}', result.stderr)
+
+    def test_givenDashboardHealthAnswers200_whenSmoked_thenPassed(self):
+        # Given
+        self.settings(HOOKRELAY_DASHBOARD_HOST='app.hook-relay.dev')
+        self.fake('curl', '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/state/curl.log"; printf 200\n')
+
+        # When
+        result = self.run_function('smoke_dashboard')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('--resolve app.hook-relay.dev:443:127.0.0.1', (self.state / 'curl.log').read_text())
+        self.assertIn('https://app.hook-relay.dev/healthz', (self.state / 'curl.log').read_text())
+
+    def test_givenDashboardHealthNeverAnswers200_whenSmoked_thenRefused(self):
+        # Given: a frontend that answers 502 through Caddy; the fake sleep moves the clock past the deadline
+        self.settings(HOOKRELAY_DASHBOARD_HOST='app.hook-relay.dev')
+        self.fake('curl', '#!/usr/bin/env bash\nprintf 502\n')
+
+        # When
+        result = self.run_function('smoke_dashboard', 'sleep() { SECONDS=$((SECONDS + 100)); }')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn("https://app.hook-relay.dev/healthz answered '502', expected 200", result.stderr)
+
 
     # ==================== DUMP RECIPIENT (PR #51 review, maintainer comment 9) ====================
 

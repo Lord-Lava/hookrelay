@@ -22,6 +22,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `.env.prod.example` | deployment variables, placeholders only; copied to `.env.prod` on the host |
 | `caddy/Caddyfile`, `caddy/hookrelay-site.caddy` | the public edge: ACME TLS, security headers, body cap, slow-client timeouts, Actuator 404, forwarded-header hygiene, readiness-based routing |
 | `caddy/snippets/edge-hardening.caddy`, `caddy/keycloak-site.caddy` | the shared edge snippets (headers, forwarded-header removal, redacted access log) and the sign-in site (step A.1) |
+| `caddy/dashboard-site.caddy` | the dashboard site (step F.3): the shared headers with `Referrer-Policy: same-origin`, the body cap, the proxy to `frontend:3000` with its `/healthz` health check, and its own redacted access log |
 | `keycloak/` | Keycloak (step A.1, ADR-028): the optimized image's `Dockerfile`, the realm import template `realm/hookrelay-realm.json`, `bin/render-realm.py`, `bin/configure-realm.sh`, and the rule for later realm changes (`changes/README.md`) |
 | `compose.smtp.yml` | overlay for `KEYCLOAK_SMTP_ENABLED=true` only: network `kc-egress` for Keycloak's SMTP (deferred, question Q-A03) |
 | `postgres/initdb/20-keycloak-database.sh`, `postgres/bin/ensure-keycloak-database.sh` | Keycloak's database and least-privilege role, on a new and on an existing data directory |
@@ -47,7 +48,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | Network | Kind | Subnet, bridge | Members |
 |---|---|---|---|
 | `ingress` | bridge | `172.27.0.0/24`, `hr-ingress` | Caddy `.10`; the only published ports: 80/tcp, 443/tcp, 443/udp, on IPv4 only |
-| `edge` | internal | `172.30.0.0/24`, `hr-edge` | Caddy `.10` to backend `.20`: API 8080, readiness on 9090; Caddy and backend to Keycloak `.30`: 8080 |
+| `edge` | internal | `172.30.0.0/24`, `hr-edge` | Caddy `.10` to backend `.20`: API 8080, readiness on 9090; Caddy and backend to Keycloak `.30`: 8080; Caddy to the dashboard (`frontend`) `.40`: 3000; the dashboard to backend 8080 and Keycloak 8080 |
 | `data` | internal | `172.29.0.0/24`, `hr-data` | PostgreSQL `.10`, RabbitMQ `.11`, backend `.20`, Keycloak `.12` |
 | `egress` | bridge, IPv6 off | `172.28.0.0/24`, `hr-egress` | backend `.20` only: outbound webhooks |
 | `backup` | bridge, IPv6 off | `172.31.0.0/24`, `hr-backup` | PostgreSQL `.10` only: Azure Blob Storage backups over TCP 443 |
@@ -65,8 +66,8 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   container after a crash, but not after a boot: the secrets are gone until the unlock, see
   [Unlock after every boot](#unlock-after-every-boot)), as a non-root user:
   backend `10001` (the image), Caddy `10002` (binding 80/443 through the namespaced sysctl
-  `net.ipv4.ip_unprivileged_port_start`), PostgreSQL `70`, RabbitMQ `999` and Keycloak `1000` (the
-  images' own users, so their entrypoints need no capability).
+  `net.ipv4.ip_unprivileged_port_start`), PostgreSQL `70`, RabbitMQ `999`, Keycloak `1000` and the
+  dashboard `1000` (the images' own users, so their entrypoints need no capability).
 - The backend runs the `prod` profile (`docs/configuration.md`); its production configuration guard
   refuses unsafe settings before it touches the database. `stop_grace_period` is 30 s, above the
   20 s shutdown phase.
@@ -95,6 +96,9 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   URI and headers whenever an upstream is down, deletes the same headers and the `Referer` and
   replaces those query values and the sign-in flow's `state`, `nonce`, `client_data`,
   `session_state` and `iss` (PR #53 review). Its admin API is off: a configuration change is a container restart.
+- The dashboard (step F.3, [Dashboard](#dashboard-step-f3)) is the container `frontend`: the
+  Next.js server of `frontend/`, on `edge` only (`.40`), reachable only from Caddy's dashboard site
+  `HOOKRELAY_DASHBOARD_HOST`. Nothing waits for it, and the API and sign-in hosts work without it.
 
 ### Host firewall
 
@@ -106,7 +110,7 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 | `hr-egress` (backend) | replies; TCP 443 to public addresses | dropped and counted: special-purpose IPv4 ranges (private, loopback, link-local and the 169.254.169.254 metadata service, CGNAT, documentation, multicast, reserved), the Azure platform address 168.63.129.16, other ports, all IPv6 |
 | `hr-data` | backend to PostgreSQL 5432 and AMQP 5672; Keycloak (`.12`) to PostgreSQL 5432; replies | dropped: PostgreSQL and RabbitMQ open nothing; the backend reaches nothing else (15672 included); Keycloak reaches nothing else |
 | `hr-backup` | replies; PostgreSQL (`172.31.0.10`) outbound TCP 443 to public addresses (or `HOOKRELAY_BACKUP_EGRESS_V4` when pinned) | dropped and counted (`backup_denied`): bogons/metadata, platform `168.63.129.16`, other ports, IPv6, any non-PostgreSQL source, and every new inbound connection into `hr-backup` |
-| `hr-edge` | Caddy to backend 8080 and 9090; Caddy, backend and frontend (`.40`) to Keycloak 8080 (the backend by the edge-only alias `keycloak-edge`: the service name `keycloak` resolves to Keycloak's `data` address, which `hr-data` drops); replies | dropped and counted (`edge_denied`), Keycloak's management port 9000 included |
+| `hr-edge` | Caddy to backend 8080 and 9090; Caddy, backend and frontend (`.40`) to Keycloak 8080 (the backend and the dashboard by the edge-only alias `keycloak-edge`: the service name `keycloak` resolves to Keycloak's `data` address, which `hr-data` drops); Caddy to the dashboard 3000; the dashboard to backend 8080 (never 9090); replies | dropped and counted (`edge_denied`), Keycloak's management port 9000 and the backend's 9090 from the dashboard included |
 | `hr-kc-egress` (with `compose.smtp.yml`) | replies; Keycloak (`172.32.0.30`) TCP 465 and 587 to public addresses | dropped and counted (`kc_egress_denied`): bogons/metadata, platform address, other ports, IPv6, other sources, every new inbound connection |
 | `hr-ingress` (Caddy) | replies; TCP 80 and 443 to public addresses (ACME) | dropped |
 | new connections to Caddy, on the forward and on the input path (edge admission) | every client; with `HOOKRELAY_EDGE_SOURCES_V4` set, only those IPv4 ranges | dropped and counted (`edge_admission_denied`), every IPv6 client included |
@@ -250,7 +254,9 @@ on the host's disks: it stays on the operator's workstation or in the password m
    then set every value: `HOOKRELAY_IMAGE` from the release's `image-digest.txt`,
    `HOOKRELAY_POSTGRES_IMAGE` from its `postgres-image-digest.txt`, `KEYCLOAK_IMAGE` from its
    `keycloak-image-digest.txt` (installed like the PostgreSQL asset, as
-   `/opt/hookrelay/deploy/keycloak-image-digest.txt`), the three host names (`HOOKRELAY_PUBLIC_HOST`,
+   `/opt/hookrelay/deploy/keycloak-image-digest.txt`), `HOOKRELAY_FRONTEND_IMAGE` from its
+   `frontend-image-digest.txt` (step F.3, installed the same way, as
+   `/opt/hookrelay/deploy/frontend-image-digest.txt`), the three host names (`HOOKRELAY_PUBLIC_HOST`,
    `HOOKRELAY_AUTH_HOST`, `HOOKRELAY_DASHBOARD_HOST`: `api.`, `auth.` and `app.` of one domain, each
    with an A record), `HOOKRELAY_SECRETS_DIR=/run/hookrelay/secrets` (as the example; `deploy.sh`
    refuses a directory that is not on tmpfs), `HOOKRELAY_DUMP_RECIPIENT` (the age recipient of the
@@ -271,10 +277,12 @@ on the host's disks: it stays on the operator's workstation or in the password m
    no unencrypted swap, no age identity on disk, modes,
    key length, password strength, the broker file matching its password, the key ring) and the firewall, refuses
    placeholders and unpinned images, refuses a PostgreSQL reference that differs from the installed
-   `postgres-image-digest.txt`, verifies the signature when `HOOKRELAY_REQUIRE_SIGNATURE=true`,
-   pulls by digest, starts with `up --wait`, imports the broker policies
-   (`rabbitmqctl import_definitions`), checks `https://<host>/v1/endpoints` for 401 with HSTS under
-   the publicly trusted certificate and `/actuator/health` for 404, and records the release in
+   `postgres-image-digest.txt` (and likewise for Keycloak and the dashboard), verifies the
+   signatures and SBOM attestations of the backend and the dashboard images when
+   `HOOKRELAY_REQUIRE_SIGNATURE=true`, pulls by digest, starts with `up --wait`, imports the broker
+   policies (`rabbitmqctl import_definitions`), checks `https://<host>/v1/endpoints` for 401 with
+   HSTS under the publicly trusted certificate, `/actuator/health` for 404 and
+   `https://<dashboard host>/healthz` for 200, and records the release in
    `deploy/.last-good`, then records the unlock (`deploy/bin/host-state.py mark-unlocked`).
    `deploy.sh --check` runs the checks only (while the host is unlocked: they need the rendered files).
 
@@ -296,7 +304,10 @@ on the host's disks: it stays on the operator's workstation or in the password m
    (`docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml exec postgres psql -U postgres -d hookrelay`),
    and hand the raw key to the customer once.
 7. **Keycloak** (step A.1): the temporary administrator, `configure-realm.sh` and the checks of
-   [Keycloak](#keycloak-dashboard-identity-step-a1) below.
+   [Keycloak](#keycloak-dashboard-identity-step-a1) below. The dashboard (step F.3) signs users in
+   only once `configure-realm.sh` has set its client secret; until then its `/healthz` answers 200
+   (it checks the process only) and every sign-in ends on the dashboard's error page with the
+   outcome `token_exchange_failed` in its log.
 8. **Verify the firewall.** `/opt/hookrelay/deploy/egress/verify-egress.sh` (expected output below).
 9. **Backups** (remediation step R8.5) before `RETENTION_ENABLED=true` and before customer data: the
    database runs the `hookrelay-postgres` image (`HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_BACKUP_AZURE_ACCOUNT` in
@@ -391,6 +402,57 @@ Provisioning order (after steps 1 to 4 of the [provisioning order](#provisioning
    reports the Keycloak expectations (Caddy and the backend reach 8080; 9000 and every other edge
    flow are dropped and counted by `edge_denied`; Keycloak reaches PostgreSQL only).
 
+## Dashboard (step F.3)
+
+The dashboard ([FRONTEND_PLAN.md](../docs/FRONTEND_PLAN.md), ADR-038) is the Next.js server of
+`frontend/`, a backend-for-frontend: the browser holds only an opaque session cookie, and the
+server keeps the tokens, calls Keycloak's token endpoint and the backend's console API.
+
+- **Image**: `hookrelay-frontend`, built by the release workflow from `frontend/Dockerfile` (the
+  pinned `node` Alpine image for both stages; the runtime stage holds only the standalone server,
+  its static files and `public/`, without npm), Trivy-scanned before push with no ignore file,
+  signed, and attested with the image SBOM of that scan after `scripts/check-frontend-sbom.py`
+  passed it. `deploy.sh` refuses a `HOOKRELAY_FRONTEND_IMAGE` other than the one in
+  `frontend-image-digest.txt` and, with `HOOKRELAY_REQUIRE_SIGNATURE=true`, an image without the
+  release workflow's signature or SBOM attestation.
+- **Container**: user `1000:1000` (`node`), read-only root file system with a 32 MiB `/tmp`, no
+  capability, `no-new-privileges`, 512 MiB with a V8 heap limit of 384 MiB
+  (`NODE_OPTIONS=--max-old-space-size=384`), 256 processes, a 15 s stop grace period, and the
+  image's health check on `/healthz`. Measured after the end-to-end suite: about 65 MiB of memory.
+- **Network**: `edge` only, `172.30.0.40`. It reaches the backend's API listener
+  (`http://backend:8080`, never 9090) and Keycloak by `http://keycloak-edge:8080` for the token and
+  JWKS requests; the browser reaches Keycloak's sign-in and end-session pages by
+  `HOOKRELAY_AUTH_HOST`. It has no Internet egress and no route to `data`.
+- **Secret**: `keycloak-dashboard-client-secret`, mounted at
+  `/run/secrets/keycloak-dashboard-client-secret` and read once at start
+  (`HOOKRELAY_OIDC_CLIENT_SECRET_FILE`); never in its environment.
+- **Configuration**: `HOOKRELAY_DASHBOARD_ORIGIN` is `https://<dashboard host>` and must equal the
+  backend's `HOOKRELAY_DASHBOARD_BASE_URL`; `HOOKRELAY_OIDC_ISSUER` must equal the backend's issuer
+  and `https://<auth host>/realms/hookrelay`; `scripts/verify-compose-prod.py` (rule
+  `frontend-service`) checks both, and that no service waits for the dashboard.
+- **Edge**: Caddy's site `HOOKRELAY_DASHBOARD_HOST` (`caddy/dashboard-site.caddy`) imports the
+  shared headers but its own `Referrer-Policy: same-origin` (the dashboard's Origin check needs the
+  browser's real `Origin` header, which the API site's `no-referrer` turns into `null` on every form
+  POST, as the Fetch standard requires), caps
+  bodies at 1 MB, routes only to a healthy dashboard (`/healthz` every 5 s) and writes its own
+  access log without cookies, `Set-Cookie`, `Location`, `Referer` and the callback's `code`,
+  `state`, `session_state` and `iss`. The dashboard sets the Content Security Policy (a nonce per
+  response) itself.
+
+Deploy order: the dashboard needs the Keycloak client secret in the store and in Keycloak (step 3
+and step 7 of the [provisioning order](#provisioning-order)). `deploy.sh` starts it with the rest of
+the stack; Caddy does not wait for it and answers 502 or 503 on the dashboard host until its
+`/healthz` passes.
+After rotating `keycloak-dashboard-client-secret`
+([keycloak-operations.md](../docs/runbooks/keycloak-operations.md#client-secret-rotation)), unlock
+with `--render-only`, run `configure-realm.sh`, and recreate the dashboard so that it reads the new
+file: `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml up -d --no-deps --force-recreate frontend`.
+The sessions live in the dashboard's memory (D-F06), so every recreate or restart ends them; a
+user's next request goes through Keycloak again, which signs them in without a password while their
+Keycloak session lasts. `deploy.sh --rollback` changes the backend image only; to roll the
+dashboard back, set `HOOKRELAY_FRONTEND_IMAGE` and `frontend-image-digest.txt` to the previous
+release's asset and run `deploy.sh`.
+
 ## Operating
 
 - Logs: `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml logs <service>`
@@ -473,17 +535,18 @@ finding again after its expiry.
 
 | Check | Where | Result (2026-12-04) |
 |---|---|---|
-| `python3 scripts/verify-compose-prod.py` (23 static rules, with and without `compose.smtp.yml`, `caddy validate` of both Caddyfiles; `postgres-readiness` added in v0.1.1, `secret-storage` and RabbitMQ's password-file mount in `secret-files` by R8.4b) | CI step and locally | passed (2026-12-07) |
+| `python3 scripts/verify-compose-prod.py` (26 static rules, with and without `compose.smtp.yml`, `caddy validate` of both Caddyfiles; `postgres-readiness` added in v0.1.1, `secret-storage` and RabbitMQ's password-file mount in `secret-files` by R8.4b; `frontend-service`, `host-guards` and `caddy-dashboard-site` by step F.3) | CI step and locally | passed (2026-12-07) |
 | `bin/deploy.sh --check` with the storage rules (secrets on tmpfs accepted; the same files on disk, an identity at R8.4's former path and a renamed copy under `/etc/hookrelay` refused) | locally, Docker-in-Docker (Engine 29.10.1) with the host firewall loaded | as expected (2026-12-07) |
-| `python3 scripts/verify-compose-prod.py --live --image <image> --keycloak-image <image>` (25 runtime assertions since the PR #53 review, which adds Caddy's error log with Keycloak stopped; before it 24, 9 of them for Keycloak and one for the console path on the API host; since the PR #48 review also the backend's by-name path to Keycloak on `edge`, forged forwarded headers from the backend ignored, and client registration 404 at the sign-in host; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring; v0.1.1 adds the held-initialisation readiness probe and the fresh-start assertion: no restart, no connection failure in the backend log, backend started after the TCP listener) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed (2026-12-07, all 24, with R8.4b's storage rules) |
+| `python3 scripts/verify-compose-prod.py --live --image <image> --keycloak-image <image> --frontend-image <image>` (28 runtime assertions since step F.3, which adds the dashboard site through Caddy, its redacted access log and the dashboard container's hardening, and the PR #53 review, which adds Caddy's error log with Keycloak stopped; before it 24, 9 of them for Keycloak and one for the console path on the API host; since the PR #48 review also the backend's by-name path to Keycloak on `edge`, forged forwarded headers from the backend ignored, and client registration 404 at the sign-in host; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring; v0.1.1 adds the held-initialisation readiness probe and the fresh-start assertion: no restart, no connection failure in the backend log, backend started after the TCP listener) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed (2026-12-07, all 24, with R8.4b's storage rules) |
 | `python3 scripts/verify-postgres-image.py --image <hookrelay-postgres> --live-tls <account>.blob.core.windows.net` (CA bundle as uid 999, offline Azure Blob Storage chain, pgBackRest CA settings and refusal of an untrusted server, live TLS) | CI step and locally | passed on v0.1.1; 9 of 10 checks fail on the v0.1.0 image definition (2026-12-06) |
 | `bin/render-secrets.sh` (`scripts/test_render_secrets.py`; the SOPS provider with the real SOPS 3.13.3 and age 1.1.1 as root in `ubuntu:24.04`) | CI step (unit tests) and locally | passed |
 | `bin/unlock.sh`, `bin/check-secret-storage.py`, `bin/host-state.py` (`scripts/test_unlock.py`, `scripts/test_check_secret_storage.py`, `scripts/test_host_state.py`; the unlock with the real SOPS 3.13.3 into a tmpfs; the beta topology rebooted with the secrets gone) | CI step (unit tests) and locally (Docker-in-Docker, Engine 29.10.1) | passed (2026-12-07); [docs/secrets.md](../docs/secrets.md#after-every-boot-the-host-is-locked) records what each service did |
 | `systemd/` units (`systemd-analyze verify`, the calendars, a refused catch-up at boot, the overdue run after the unlock; since the review round, run-overdue starting each overdue job's unit and waiting for it, a start that joins a timer's run in progress, the re-check under the job lock that skips a job another run just completed, an overdue job that completes after the operator's session hung up, and failed and refused jobs reported) | locally, systemd 255 of Ubuntu 24.04 in a container | passed (2026-12-07); not yet on a beta host |
 | PR #51 review round: `systemd-analyze verify` of every unit (with `hookrelay-storage-check.service` and `.timer`; `TimeoutStartSec=19h` read back); the real `unlock.sh`, `unlock-deploy.sh` and `render-secrets.sh` as root with fakes of sops, the storage check, `deploy.sh` and `host-state.py`: the deployment in the transient unit `hookrelay-unlock-deploy.service`, its exit statuses 0, 1 and 3, the environment file, umask 0077 and core size 0 in the unit, and the deployment and the overdue jobs completing after SIGHUP to the unlock; `host-state.py check-storage` through its unit writing `hookrelay_host_secret_storage_ok 1` | locally, systemd 255 of Ubuntu 24.04 in a container (no D-Bus: `systemd-run` without `--wait` uses the private bus) | passed (2026-12-07); not yet on a beta host |
 | Master-key rotation drill with the re-encryption job, a verified canary delivery and the rollback ([runbook](../docs/runbooks/signing-master-key-rotation.md#verification)) | locally, on this topology with the smoke override and on the local Compose stack | passed; not yet on a beta host (R9.2) |
+| `python3 scripts/verify-dashboard-e2e.py` (step F.3: the Playwright suite in Chromium and Firefox against this topology with the smoke override, the real Keycloak and the dashboard image; then the backend recreated with a mismatched audience for the loop-breaker test; logs scanned for secrets and tokens) | CI job `frontend-e2e` and locally (Docker Desktop, Playwright 1.65.2 image) | passed locally (2026-12-07: 24 of 24, then 2 of 2); CI pending |
 | `nft -c -f egress/hookrelay-egress.nft` | CI step; locally in `ubuntu:24.04` (nftables 1.0.9) | parsed; on 2026-12-07 the loader's batch was also loaded in a container's own namespace, and `load-egress-policy.sh --verify-loaded` accepted it, refused the raw file (placeholder marker) and refused a changed checkout |
-| `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running, edge admission on and off | every expectation met before step A.1; the Keycloak expectations of step A.1 not yet run (no beta host, R8.3a) |
+| `egress/verify-egress.sh` with the policy loaded | locally, Docker Engine 29.10.1 in Docker (Linux 7.0 kernel), the full topology running, edge admission on and off | every expectation met before step A.1; the Keycloak expectations of step A.1 and the dashboard expectations of step F.3 not yet run (no beta host, R8.3a) |
 | Edge admission against an outside client over IPv4 and IPv6 | locally, the same Docker-in-Docker host on a dual-stack network, production port publishing | a client outside `HOOKRELAY_EDGE_SOURCES_V4` gets no answer over IPv4 or IPv6; an admitted IPv4 client gets the API's 401 |
 | `bin/deploy.sh --check` positive and negative cases | locally in the same Docker-in-Docker host (Compose 5.8) | as expected, including environment files that Compose would read differently (`export`, indentation, `KEY: value`, quotes, `$`, inline comments, CRLF, duplicates, unknown and `COMPOSE_*` keys); a full `deploy.sh` run needs a published release and public DNS |
 | `scripts/scan-deploy-images.sh` (Trivy 0.76.2, database of 2026-12-03) | CI step; locally with a database fetched on the host and checked against its OCI digest | without exceptions: Caddy 9 HIGH, PostgreSQL 1 CRITICAL and 39 HIGH, Python 12 HIGH, RabbitMQ none; with `trivyignore.yaml` all four pass, the suppressed findings listed in the reports |
@@ -497,7 +560,13 @@ other than Caddy's reaches neither 9090 nor 8080. Caddy's ports are bound on IPv
 answers on `[::1]:80` or `:443`. With `HOOKRELAY_EDGE_SOURCES_V4` set, the admission chain is in
 place and a client outside the ranges (a container on Docker's default bridge, connecting to the
 host's IPv4 address) gets no answer on 443 or 80; without it the admission is reported as
-`[NOT CONFIGURED]`. Run it at provisioning, after every firewall change and in the R9.2 game day.
+`[NOT CONFIGURED]`. With the dashboard running (step F.3) it also proves the dashboard's flows:
+the frontend resolves `backend` and `keycloak-edge` to their `edge` addresses only and reaches
+8080 on both, its connections to 9090 and Keycloak's 9000 get no answer and grow `edge_denied`, it
+has no route to PostgreSQL, RabbitMQ or the Internet, Caddy reaches its `/healthz` on 3000 and
+nothing else, and neither the backend nor another `edge` address can open it; without a running
+frontend it prints `[NOT VERIFIED]`. Run it at provisioning, after every firewall change and in the
+R9.2 game day.
 
 ## Environments
 

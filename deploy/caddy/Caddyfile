@@ -1,7 +1,8 @@
 # HookRelay private-beta edge (remediation step R8.3, decision D-13, ADR-024): Caddy terminates TLS
 # with ACME certificates for HOOKRELAY_PUBLIC_HOST (the API, proxied to the backend's public listener
-# on the internal edge network) and HOOKRELAY_AUTH_HOST (the sign-in host, proxied to Keycloak's
-# realm paths only; step A.1, ADR-028). The site configurations are shared with Caddyfile.smoke, so
+# on the internal edge network), HOOKRELAY_AUTH_HOST (the sign-in host, proxied to Keycloak's realm
+# paths only; step A.1, ADR-028) and HOOKRELAY_DASHBOARD_HOST (the dashboard, proxied to the frontend;
+# FRONTEND_PLAN step F.3). The site configurations are shared with Caddyfile.smoke, so
 # the CI smoke run proves the same headers, limits, path blocks and proxy rules.
 {
 	# ACME account contact (Let's Encrypt by default). Certificates and the account key live in the
@@ -61,4 +62,9 @@ import /etc/caddy/snippets/edge-hardening.caddy
 
 {$HOOKRELAY_AUTH_HOST} {
 	import /etc/caddy/keycloak-site.caddy
+}
+
+# The dashboard (FRONTEND_PLAN step F.3): its own headers and access log, never hookrelay-site.caddy.
+{$HOOKRELAY_DASHBOARD_HOST} {
+	import /etc/caddy/dashboard-site.caddy
 }

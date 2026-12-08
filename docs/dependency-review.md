@@ -918,7 +918,10 @@ image), and the dashboard server F.3 will run speaks plain HTTP on the internal 
 Caddy, but the baseline should move to a patched Node.js before F.3 publishes an image. That is a
 foundational upgrade of its own (AGENTS.md section 2.1: `verify.yml`, the Newman base image,
 `frontend/.nvmrc`, `engines`, `packageManager`, AGENTS.md and `docs/stack-versions.md` together),
-**pending the maintainer's decision**.
+**pending the maintainer's decision**. Step F.3 (2026-12-07) builds the image on 26.13.0 and does
+not publish it (publication needs a release tag); the dashboard's listener is Node's HTTP/1.1
+server behind Caddy and its outbound calls are plain HTTP on `edge`, which narrows but does not
+remove the exposure. The decision is needed before the first release that carries the dashboard.
 
 ### Licence notes
 
@@ -940,3 +943,70 @@ Dependabot's `npm` ecosystem for `/frontend` (weekly; minor and patch updates gr
 separate) proposes updates; every proposal is reviewed by a human (AGENTS.md section 4.6), needs a
 new row above (`scripts/check-dependency-records.py` requires the exact version) and passes the
 `frontend` job (audit gate, licence allowlist, lock-file policy, `npm ls --all`, tests, build).
+
+## Dashboard image and end-to-end harness - 2026-12-07 (step F.3 of FRONTEND_PLAN.md)
+
+Step F.3 adds one CI test-harness image and one GitHub Action, and builds the dashboard image on a
+base the repository already pins. No npm package, Gradle dependency, lockfile entry or
+verification-metadata entry changed: `@playwright/test` 1.65.2 was admitted by step F.1 (table
+above) and is first used here.
+
+### Playwright: `mcr.microsoft.com/playwright:v1.65.2-noble` (CI test-harness image, new)
+
+- Identity: Microsoft's official Playwright image from the Microsoft Artifact Registry, documented
+  at https://playwright.dev/docs/docker; source `github.com/microsoft/playwright` (Apache-2.0,
+  active, security policy in the repository). Labels `org.opencontainers.image.source` and
+  `.version` 1.65.2; created 2026-12-01; Ubuntu 24.04.5 LTS with Node.js 26.14.0, Chromium
+  (build 1255, with the headless shell), Firefox (build 1572), WebKit (build 2388) and ffmpeg under
+  `/ms-playwright`.
+- Pin: `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5`,
+  the tag's multi-platform OCI index (checked with `docker buildx imagetools inspect` on
+  2026-12-07). Pinned in `scripts/verify-dashboard-e2e.py` (`PLAYWRIGHT_IMAGE`); the image version
+  must equal the locked `@playwright/test` and `playwright-core` (`scripts/check-stack-versions.py`
+  and `scripts/test_verify_dashboard_e2e.py`), because each Playwright release drives exactly its
+  own browser builds. `docs/stack-versions.md` lists it.
+- Use: CI job `frontend-e2e` and local runs only. It runs the locked `@playwright/test` from the
+  mounted, read-only `frontend/` as the invoking user, with all capabilities dropped,
+  `no-new-privileges` and a 1 GiB `/tmp`, in the network namespace of the disposable stack's Caddy
+  (it reaches only that Compose project and Caddy's internal-CA sites), with synthetic users and
+  generated secrets passed in files, never in arguments. No port is published, nothing it holds is
+  product data, and no HookRelay image or release contains it. It replaces `npx playwright install`,
+  which would download unpinned browser builds at test time.
+- Not read-only: Docker cannot mount `/etc/resolv.conf` into a read-only container that shares
+  another container's network namespace (observed with Docker Desktop on 2026-12-07).
+- Scan: not Trivy-scanned. It is a 3.6 GB test-tool image whose browsers are exercised only against
+  the local stack; a finding in it does not reach a deployed artefact. Recorded as a known gap, to
+  revisit if the image is ever used against anything but the disposable stack.
+- Licences: Playwright Apache-2.0; the browsers carry their own licences (Chromium BSD-3-Clause and
+  bundled third-party licences, Firefox MPL-2.0, WebKit LGPL-2.1 and BSD components, ffmpeg LGPL).
+  The image is used, not distributed, like the MPL-2.0 tools above; **flagged for the maintainer's
+  licence review** together with Q-F09's acceptance of `@axe-core/playwright`.
+- Updates: a Playwright upgrade changes `@playwright/test` in the lock file and this reference in
+  one pull request; Dependabot's `npm` ecosystem proposes the package, and the image digest is
+  updated by hand from the tag (the reference lives in a Python script, which Dependabot's `docker`
+  ecosystem does not read).
+
+### `actions/download-artifact` v8.0.2 (new)
+
+- Identity: GitHub's official action ([actions/download-artifact](https://github.com/actions/download-artifact)),
+  MIT, the counterpart of the already pinned `actions/upload-artifact` v7.0.2.
+- Pin: commit `9000827ccba6bdab643e8b6fd33ac0654aef8333`, the `v8.0.2` tag, checked with
+  `gh api repos/actions/download-artifact/git/ref/tags/v8.0.2` on 2026-12-07.
+- Use: job `frontend-e2e` downloads the artefact `e2e-images` (the four images the `image` job
+  built and scanned, kept for one day) instead of building them a second time; `contents: read`
+  only. Dependabot's `github-actions` ecosystem proposes its updates.
+
+### The dashboard image's base and packages
+
+`frontend/Dockerfile` uses `node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216`,
+the base admitted for Newman (section "CI test-harness images" above), for both stages. As there,
+the runtime stage removes the npm CLI and raises `busybox`, `busybox-binsh`, `ssl_client`
+(1.37.0-r32), `libcrypto3` and `libssl3` (3.5.10-r0) with minimum versions, so the build fails
+rather than ship the base's unfixed packages. Dependabot's `docker` ecosystem now watches
+`/frontend` too, so both images move together. The image SBOM of a local build listed 31
+components: Alpine 3.24.4 packages and the traced npm packages `next`, `react`, `react-dom`,
+`styled-jsx`, `client-only`, `@next/env`, `@swc/helpers` and the packages compiled into `next`;
+the local build left out the `apk` upgrade (the workstation's proxy blocks it), so its package
+versions are the base's, and the vulnerability gate itself runs in CI only. The Node.js 26.13.0
+residual (section "Node.js 26.13.0 and npm 11.20.0" above) applies to this image: it ships on 26.13.0 as approved, and the move to a
+patched release stays the maintainer's decision.

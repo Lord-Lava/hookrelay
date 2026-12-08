@@ -1089,6 +1089,9 @@ code is exchanged on Keycloak's internal address, yet every token carries the pu
 (`KC_HOSTNAME` fixed, `KC_HOSTNAME_BACKCHANNEL_DYNAMIC`), which is the issuer the backend accepts.
 In the beta the sign-in host is `https://<auth host>` and the internal address
 `http://keycloak-edge:8080` (Keycloak's alias on the `edge` network only); in the test they are `http://localhost:18180` and `http://127.0.0.1:18180`.
+Step F.3 runs the whole flow in Chromium and Firefox through Caddy against the real Keycloak and the
+dashboard image (`frontend/e2e/auth.spec.ts`, `scripts/verify-dashboard-e2e.py`), and checks that
+Caddy's access log of both hosts holds none of the code, state or session-state values.
 
 ```mermaid
 sequenceDiagram

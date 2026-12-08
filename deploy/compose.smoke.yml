@@ -2,8 +2,8 @@
 # step R8.3). Never deploy it. It changes only what a host without public DNS needs:
 #   - Caddy publishes 443/tcp on an ephemeral loopback port instead of 80 and 443 on every interface;
 #   - Caddyfile.smoke issues the certificates from Caddy's internal CA (tls internal) for
-#     api.localhost and auth.localhost, with the same shared site configurations as the production
-#     Caddyfile;
+#     api.localhost, auth.localhost and app.localhost (the dashboard, FRONTEND_PLAN step F.3), with the
+#     same shared site configurations as the production Caddyfile;
 # and one thing that makes the smoke stricter (step A.1): PostgreSQL logs every statement, so the
 # assertion that no generated password reaches a container log also proves the logging guards of the
 # role scripts (deploy/postgres/initdb, deploy/postgres/bin/ensure-keycloak-database.sh).
@@ -14,6 +14,7 @@ services:
     environment:
       HOOKRELAY_PUBLIC_HOST: api.localhost
       HOOKRELAY_AUTH_HOST: auth.localhost
+      HOOKRELAY_DASHBOARD_HOST: app.localhost
     ports: !override
       - {target: 443, host_ip: 127.0.0.1, published: "0", protocol: tcp}
     volumes:

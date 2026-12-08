@@ -55,14 +55,16 @@ updates:
     labels:
       - dependencies
   # The PostgreSQL image of the beta deployment (remediation step R8.5), the Keycloak image (step A.1;
-  # every bump needs a release-notes review, docs/runbooks/keycloak-operations.md) and the Newman
-  # test-tool image (R7.3) pin <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and
-  # digest together.
+  # every bump needs a release-notes review, docs/runbooks/keycloak-operations.md), the Newman
+  # test-tool image (R7.3) and the dashboard image (frontend/Dockerfile, step F.3 of
+  # docs/FRONTEND_PLAN.md; its Node.js base is the Newman image's, so both move together) pin
+  # <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and digest together.
   - package-ecosystem: docker
     directories:
       - /deploy/postgres
       - /deploy/keycloak
       - /postman/newman
+      - /frontend
     schedule:
       interval: weekly
     commit-message:
@@ -95,7 +97,9 @@ updates:
   # green frontend job (lock-file policy, licence allowlist, audit gate, npm ls --all). Routine minor
   # and patch updates arrive as one pull request; Next.js (with eslint-config-next, which must equal
   # it) and React (with react-dom) arrive as their own groups, TypeScript and ESLint individually,
-  # majors never grouped. The images of frontend/ are added with its Dockerfile (step F.3).
+  # majors never grouped. frontend/Dockerfile's base image is the docker ecosystem's above (step F.3);
+  # the Playwright image of scripts/verify-dashboard-e2e.py must equal @playwright/test's version
+  # (scripts/check-stack-versions.py), so a Playwright update changes both in one pull request.
   - package-ecosystem: npm
     directory: /frontend
     schedule:

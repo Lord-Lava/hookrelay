@@ -8,7 +8,9 @@ docs/stack-versions.md tables with it. A documented version without a machine so
 a machine pin without a docs/stack-versions.md row fails, so new pins must be documented.
 The dashboard's toolchain (step F.1 of docs/FRONTEND_PLAN.md) is read from frontend/.nvmrc,
 frontend/package.json and frontend/package-lock.json; eslint-config-next counts as a Next.js pin,
-so it must equal the Next.js version.
+so it must equal the Next.js version. Since step F.3 the dashboard image's Node.js base
+(frontend/Dockerfile) and the Playwright image of scripts/verify-dashboard-e2e.py, whose version must
+equal @playwright/test's, are pins as well.
 
 Prints a table; exit status 1 on any mismatch. Standard library only (Python 3.11+).
 """
@@ -68,6 +70,7 @@ LABEL_ALIASES = {
     'react': 'React',
     'typescript': 'TypeScript',
     'eslint': 'ESLint',
+    'playwright': 'Playwright',
 }
 SKIPPED_LABELS = frozenset()
 
@@ -136,6 +139,12 @@ TEXT_SOURCES = (
      r"^RECEIVER_IMAGE = 'python:([0-9][0-9.]*)-alpine@sha256:[0-9a-f]{64}'$"),
     ('postman/newman/Dockerfile', 'Node.js',
      r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}(?: AS [a-z]+)?$'),
+    # The dashboard image (step F.3 of docs/FRONTEND_PLAN.md): both stages build from the same pinned
+    # Node.js base, and the end-to-end tests run in the Playwright image of @playwright/test's version.
+    ('frontend/Dockerfile', 'Node.js',
+     r'^FROM node:([0-9][0-9.]*)-alpine[0-9.]*@sha256:[0-9a-f]{64}(?: AS [a-z]+)?$'),
+    ('scripts/verify-dashboard-e2e.py', 'Playwright',
+     r"^PLAYWRIGHT_IMAGE = 'mcr\.microsoft\.com/playwright:v([0-9][0-9.]*)-noble@sha256:[0-9a-f]{64}'$"),
     # Beta deployment and staging receiver (remediation step R8.3): every image is pinned by digest,
     # and the probe of verify-egress.sh uses the smoke receiver's image.
     ('deploy/compose.prod.yml', 'Caddy',
@@ -193,6 +202,7 @@ JSON_SOURCES = (
         ('React', 'dependencies', ('react', 'react-dom')),
         ('TypeScript', 'devDependencies', ('typescript',)),
         ('ESLint', 'devDependencies', ('eslint',)),
+        ('Playwright', 'devDependencies', ('@playwright/test',)),
     )
     for name in packages
     for source in ((FRONTEND_PACKAGE, label, (section, name), ''),

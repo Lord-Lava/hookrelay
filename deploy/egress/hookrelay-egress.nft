@@ -16,7 +16,9 @@
 #   - edge (hr-edge): Caddy (172.30.0.10) may open the backend's API (8080) and readiness (9090);
 #     Caddy, the backend (172.30.0.20) and the frontend (172.30.0.40, FRONTEND_PLAN F.3) may open
 #     Keycloak's HTTP listener (172.30.0.30:8080, step A.1). Keycloak's management port 9000 (health,
-#     metrics) is open to no container: its own health check uses 127.0.0.1.
+#     metrics) is open to no container: its own health check uses 127.0.0.1. Caddy may open the
+#     frontend's listener (3000), and the frontend the backend's API (8080) but never its management
+#     port 9090 (F.3); the frontend joins no other network, so it reaches nothing else.
 #   - kc-egress (hr-kc-egress, 172.32.0.0/24, step A.1): only when the SMTP overlay compose.smtp.yml
 #     runs; Keycloak (172.32.0.30) may open TCP 465 and 587 to public addresses (its SMTP relay),
 #     nothing else, no IPv6, and no new connection enters the bridge.
@@ -245,7 +247,8 @@ table inet hookrelay_egress {
 		counter name "backup_denied" drop
 	}
 
-	# Caddy reaches the backend's API listener and its readiness probe on the management port.
+	# Caddy reaches the backend's API listener and its readiness probe on the management port, Keycloak's
+	# HTTP listener and the dashboard; the backend and the dashboard reach Keycloak, the dashboard the API.
 	chain from_edge {
 		meta nfproto ipv6 counter name "edge_denied" drop
 		ct state established,related accept
@@ -253,6 +256,9 @@ table inet hookrelay_egress {
 		ip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport { 8080, 9090 } accept
 		# A.1: Caddy (.10), backend (.20) and frontend (.40, from F.3) reach Keycloak's HTTP listener only.
 		ip saddr { 172.30.0.10, 172.30.0.20, 172.30.0.40 } ip daddr 172.30.0.30 tcp dport 8080 accept
+		# F.3: Caddy reaches the dashboard's listener; the dashboard reaches the backend's API listener only.
+		ip saddr 172.30.0.10 ip daddr 172.30.0.40 tcp dport 3000 accept
+		ip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport 8080 accept
 		limit rate 10/second burst 20 packets log prefix "hookrelay-edge-deny: " level warn
 		counter name "edge_denied" drop
 	}

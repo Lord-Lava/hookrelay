@@ -55,3 +55,8 @@ import /etc/caddy/snippets/edge-hardening.caddy
 	tls internal
 	import /etc/caddy/keycloak-site.caddy
 }
+
+{$HOOKRELAY_DASHBOARD_HOST} {
+	tls internal
+	import /etc/caddy/dashboard-site.caddy
+}

@@ -40,11 +40,11 @@ COMPLIANT_CONFIG = {
             'sysctls': {'net.ipv4.ip_unprivileged_port_start': '80'},
             'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=16m'],
             'environment': {'HOOKRELAY_PUBLIC_HOST': 'api.example.com', 'HOOKRELAY_AUTH_HOST': 'auth.example.com',
-                            'ACME_EMAIL': 'ops@example.com'},
+                            'HOOKRELAY_DASHBOARD_HOST': 'app.example.com', 'ACME_EMAIL': 'ops@example.com'},
             'volumes': [{'type': 'bind', 'source': f'/srv/hookrelay/deploy/caddy/{name}', 'target': f'/etc/caddy/{name}',
                          'read_only': True}
                         for name in ('Caddyfile', 'hookrelay-site.caddy', 'keycloak-site.caddy',
-                                     'snippets/edge-hardening.caddy')],
+                                     'snippets/edge-hardening.caddy', 'dashboard-site.caddy')],
             'ports': [{'mode': 'ingress', 'host_ip': '0.0.0.0', 'target': target, 'published': str(target),
                        'protocol': protocol}
                       for target, protocol in ((80, 'tcp'), (443, 'tcp'), (443, 'udp'))],
@@ -148,6 +148,26 @@ COMPLIANT_CONFIG = {
             'depends_on': {'postgres': {'condition': 'service_healthy', 'required': True}},
             'networks': {'edge': {'ipv4_address': '172.30.0.30', 'aliases': ['keycloak-edge']},
                          'data': {'ipv4_address': '172.29.0.12'}},
+        },
+        # The dashboard (FRONTEND_PLAN step F.3, H.2).
+        'frontend': {
+            **HARDENED,
+            'image': f'ghcr.io/lord-lava/hookrelay-frontend@{DIGEST}',
+            'user': '1000:1000',
+            'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=32m'],
+            'environment': {
+                'HOOKRELAY_DASHBOARD_ORIGIN': 'https://app.example.com',
+                'HOOKRELAY_BACKEND_INTERNAL_URL': 'http://backend:8080',
+                'HOOKRELAY_OIDC_ISSUER': 'https://auth.example.com/realms/hookrelay',
+                'HOOKRELAY_OIDC_INTERNAL_BASE_URL': 'http://keycloak-edge:8080',
+                'HOOKRELAY_OIDC_CLIENT_ID': 'hookrelay-dashboard',
+                'HOOKRELAY_OIDC_CLIENT_SECRET_FILE': '/run/secrets/keycloak-dashboard-client-secret',
+                'HOOKRELAY_KEYCLOAK_ACCOUNT_URL': 'https://auth.example.com/realms/hookrelay/account'},
+            'secrets': [{'source': 'keycloak-dashboard-client-secret',
+                         'target': '/run/secrets/keycloak-dashboard-client-secret'}],
+            'deploy': {'resources': {'limits': {'memory': '536870912', 'pids': 256}}},
+            'stop_grace_period': '15s',
+            'networks': {'edge': {'ipv4_address': '172.30.0.40'}},
         },
     },
     'networks': {
@@ -303,6 +323,50 @@ COMPLIANT_CADDYFILE = '''{
 \t\trespond 404
 \t}
 }
+
+{$HOOKRELAY_DASHBOARD_HOST} {
+\theader {
+\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"
+\t\tX-Content-Type-Options "nosniff"
+\t\t-Server
+\t\t-Via
+\t}
+\tencode zstd gzip
+\trequest_body {
+\t\tmax_size 1MB
+\t}
+\theader {
+\t\tReferrer-Policy "same-origin"
+\t\tdefer
+\t}
+\treverse_proxy frontend:3000 {
+\t\theader_up -X-Forwarded-Prefix
+\t\theader_up -X-Forwarded-Port
+\t\theader_up -X-Forwarded-Ssl
+\t\theader_up -X-Real-IP
+\t\theader_up -Forwarded
+\t\thealth_uri /healthz
+\t}
+\tlog {
+\t\toutput stdout
+\t\tformat filter {
+\t\t\trequest>headers>X-Api-Key delete
+\t\t\trequest>headers>Authorization delete
+\t\t\trequest>headers>Proxy-Authorization delete
+\t\t\trequest>headers>Cookie delete
+\t\t\trequest>headers>Referer delete
+\t\t\tresp_headers>Set-Cookie delete
+\t\t\tresp_headers>Location delete
+\t\t\trequest>uri query {
+\t\t\t\tdelete code
+\t\t\t\tdelete state
+\t\t\t\tdelete session_state
+\t\t\t\tdelete iss
+\t\t\t}
+\t\t\twrap json
+\t\t}
+\t}
+}
 '''
 
 BOGONS = ('0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, '
@@ -342,6 +406,8 @@ COMPLIANT_POLICY = f'''table inet hookrelay_egress {{
 \t\tct state invalid drop
 \t\tip saddr 172.30.0.10 ip daddr 172.30.0.20 tcp dport {{ 8080, 9090 }} accept
 \t\tip saddr {{ 172.30.0.10, 172.30.0.20, 172.30.0.40 }} ip daddr 172.30.0.30 tcp dport 8080 accept
+\t\tip saddr 172.30.0.10 ip daddr 172.30.0.40 tcp dport 3000 accept
+\t\tip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport 8080 accept
 \t\tcounter name "edge_denied" drop
 \t}}
 \tchain from_kc_egress {{
@@ -1244,7 +1310,8 @@ def caddy_files():
     """The committed Caddyfiles and their imported files, as caddy_reader would read them."""
     caddyfiles = {name: (CADDY_DIR / name).read_text(encoding='utf-8') for name in ('Caddyfile', 'Caddyfile.smoke')}
     files = {name: (CADDY_DIR / name).read_text(encoding='utf-8')
-             for name in ('hookrelay-site.caddy', 'keycloak-site.caddy', 'snippets/edge-hardening.caddy')}
+             for name in ('hookrelay-site.caddy', 'keycloak-site.caddy', 'snippets/edge-hardening.caddy',
+                          'dashboard-site.caddy')}
     return caddyfiles, files
 
 
@@ -1655,7 +1722,7 @@ class KeycloakPolicyTest(unittest.TestCase):
         # Then
         self.assertEqual([], parsed.problems)
         self.assertEqual(sorted(verify.EDGE_SNIPPETS), sorted(parsed.snippets))
-        self.assertEqual({verify.API_SITE, verify.AUTH_SITE}, set(parsed.sites))
+        self.assertEqual({verify.API_SITE, verify.AUTH_SITE, verify.DASHBOARD_SITE}, set(parsed.sites))
         auth = '\n'.join(parsed.sites[verify.AUTH_SITE])
         self.assertIn('header_up -X-Forwarded-Prefix', auth)
         self.assertIn('resp_headers>Set-Cookie delete', auth)
@@ -2146,6 +2213,367 @@ STAGING_CONFIG = {
     },
     'networks': {'receiver': {'driver': 'bridge'}},
 }
+
+
+COMPOSE_TEXT = (REPOSITORY / 'deploy' / 'compose.prod.yml').read_text(encoding='utf-8')
+
+
+class FrontendPolicyTest(unittest.TestCase):
+    """FRONTEND_PLAN step F.3 (J, Python): the frontend service, the cross-service settings, the
+    host-name guards, the dashboard site of Caddy and the dashboard's flows in the host policy."""
+
+    # ==================== COMPLIANT DASHBOARD ====================
+
+    def test_givenCompliantFrontendAndRepositoryDashboardSite_whenChecked_thenNoViolation(self):
+        # Given
+        caddyfiles, files = caddy_files()
+        policy = (verify.DEPLOY / 'egress' / 'hookrelay-egress.nft').read_text(encoding='utf-8')
+
+        # When
+        violations = (verify.check_config(compliant()) + verify.check_host_guards(COMPOSE_TEXT)
+                      + verify.check_dashboard_site(verify.parse_caddyfile(caddyfiles['Caddyfile'], reader(files))
+                                                    .sites[verify.DASHBOARD_SITE])
+                      + [violation for violation in verify.check_caddy_structure(caddyfiles, files)
+                         if 'dashboard' in violation.detail]
+                      + verify.check_frontend_policy(policy))
+
+        # Then
+        self.assertEqual([], violations)
+
+    # ==================== FRONTEND SERVICE ====================
+
+    def test_givenFrontendPublishesPort_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        config['services']['frontend']['ports'] = [{'mode': 'ingress', 'host_ip': '127.0.0.1', 'target': 3000,
+                                                    'published': '3001', 'protocol': 'tcp'}]
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn(verify.Violation('published-ports', f'frontend publishes {config["services"]["frontend"]["ports"]}'),
+                      violations)
+
+    def test_givenFrontendOnDataNetwork_whenChecked_thenViolation(self):
+        # Given: the dashboard would reach PostgreSQL and RabbitMQ directly
+        config = compliant()
+        config['services']['frontend']['networks']['data'] = {'ipv4_address': '172.29.0.40'}
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn(verify.Violation('service-networks', "frontend joins ['data', 'edge'], expected ['edge']"),
+                      violations)
+
+    def test_givenFrontendOnEgressNetworkOrAnotherAddress_whenChecked_thenViolation(self):
+        mutations = {
+            'egress network': lambda frontend: frontend['networks'].update(egress={'ipv4_address': '172.28.0.40'}),
+            'another edge address': lambda frontend: frontend['networks']['edge'].update(ipv4_address='172.30.0.41'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                mutate(config['services']['frontend'])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertTrue({'service-networks', 'static-addresses'} & rules(violations), violations)
+
+    def test_givenFrontendClientSecretInEnvironment_whenChecked_thenViolation(self):
+        for variable in ('HOOKRELAY_OIDC_CLIENT_SECRET', 'KEYCLOAK_CLIENT_SECRET', 'HOOKRELAY_SESSION_TOKEN'):
+            with self.subTest(variable=variable):
+                # Given
+                config = compliant()
+                config['services']['frontend']['environment'][variable] = 'value-in-docker-inspect'
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(verify.Violation('secret-in-environment', f'frontend sets {variable} in its environment'),
+                              violations)
+
+    def test_givenFrontendSecretFileElsewhereOrSharedWithTheBackend_whenChecked_thenViolation(self):
+        mutations = {
+            'no secret file': lambda services: services['frontend'].pop('secrets'),
+            'another target': lambda services: services['frontend'].update(secrets=[{
+                'source': 'keycloak-dashboard-client-secret', 'target': '/app/secret'}]),
+            'also in the backend': lambda services: services['backend']['secrets'].append({
+                'source': 'keycloak-dashboard-client-secret', 'target': '/run/secrets/keycloak-dashboard-client-secret'}),
+            'secret file variable elsewhere': lambda services: services['frontend']['environment'].update(
+                HOOKRELAY_OIDC_CLIENT_SECRET_FILE='/app/secret'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                mutate(config['services'])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertTrue({'secret-files', 'frontend-service'} & rules(violations), violations)
+
+    def test_givenFrontendHardeningRemoved_whenChecked_thenViolation(self):
+        mutations = {
+            'writable root': (lambda frontend: frontend.update(read_only=False), 'container-hardening'),
+            'capabilities kept': (lambda frontend: frontend.pop('cap_drop'), 'container-hardening'),
+            'privilege escalation': (lambda frontend: frontend.update(security_opt=[]), 'container-hardening'),
+            'root user': (lambda frontend: frontend.update(user='0:0'), 'container-hardening'),
+            'no user': (lambda frontend: frontend.pop('user'), 'frontend-service'),
+            'no memory limit': (lambda frontend: frontend.pop('deploy'), 'container-hardening'),
+            'no /tmp tmpfs': (lambda frontend: frontend.pop('tmpfs'), 'frontend-service'),
+            'health check disabled': (lambda frontend: frontend.update(healthcheck={'disable': True}), 'frontend-service'),
+            'image by tag': (lambda frontend: frontend.update(image='ghcr.io/lord-lava/hookrelay-frontend:latest'),
+                             'image-digest'),
+        }
+        for label, (mutate, rule) in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                mutate(config['services']['frontend'])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn(rule, rules(violations), violations)
+
+    def test_givenFrontendInternalSettingWrong_whenChecked_thenViolation(self):
+        mutations = {
+            # The service name resolves to Keycloak's data address, which the host policy never admits.
+            'HOOKRELAY_OIDC_INTERNAL_BASE_URL': 'http://keycloak:8080',
+            'HOOKRELAY_BACKEND_INTERNAL_URL': 'http://backend:9090',
+            'HOOKRELAY_OIDC_CLIENT_ID': 'hookrelay-backend-admin',
+        }
+        for variable, value in mutations.items():
+            with self.subTest(variable=variable):
+                # Given
+                config = compliant()
+                config['services']['frontend']['environment'][variable] = value
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('frontend-service', rules(violations))
+                self.assertTrue(any(variable in violation.detail for violation in violations), violations)
+
+    def test_givenFrontendIssuerDifferentFromBackend_whenChecked_thenViolation(self):
+        # Given: the console API would refuse every token the dashboard holds
+        config = compliant()
+        config['services']['frontend']['environment']['HOOKRELAY_OIDC_ISSUER'] = 'https://login.example.com/realms/hookrelay'
+
+        # When
+        violations = verify.check_frontend(config)
+
+        # Then
+        details = [violation.detail for violation in violations]
+        self.assertTrue(any("differs from the backend's" in detail for detail in details), details)
+        self.assertTrue(any("is not Keycloak's KC_HOSTNAME/realms/hookrelay" in detail for detail in details), details)
+        self.assertTrue(any('HOOKRELAY_KEYCLOAK_ACCOUNT_URL' in detail for detail in details), details)
+
+    def test_givenDashboardOriginDifferentFromBackendBaseUrl_whenChecked_thenViolation(self):
+        mutations = {
+            'frontend origin': ('frontend', 'HOOKRELAY_DASHBOARD_ORIGIN', 'https://dashboard.example.com'),
+            "backend's base URL": ('backend', 'HOOKRELAY_DASHBOARD_BASE_URL', 'https://dashboard.example.com'),
+            "Caddy's dashboard host": ('caddy', 'HOOKRELAY_DASHBOARD_HOST', 'dashboard.example.com'),
+            'plain http origin': ('frontend', 'HOOKRELAY_DASHBOARD_ORIGIN', 'http://app.example.com'),
+        }
+        for label, (service, variable, value) in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                config['services'][service]['environment'][variable] = value
+
+                # When
+                violations = verify.check_frontend(config)
+
+                # Then
+                self.assertTrue(violations, label)
+                self.assertTrue(all(violation.rule == 'frontend-service' for violation in violations), violations)
+
+    def test_givenCaddyDependsOnFrontend_whenChecked_thenViolation(self):
+        # Given: Caddy, and with it the API and sign-in sites, would wait for the dashboard
+        config = compliant()
+        config['services']['caddy']['depends_on'] = {
+            'backend': {'condition': 'service_healthy', 'required': True},
+            'frontend': {'condition': 'service_healthy', 'required': True}}
+
+        # When
+        violations = verify.check_frontend(config)
+
+        # Then
+        self.assertEqual([verify.Violation('frontend-service', 'caddy depends on frontend: the API and sign-in sites '
+                                                               'must start without the dashboard')], violations)
+
+    # ==================== HOST-NAME GUARDS ====================
+
+    def test_givenAuthHostWithoutRequiredGuard_whenChecked_thenViolation(self):
+        guarded = '${HOOKRELAY_AUTH_HOST:?set the Keycloak public host}'
+        self.assertIn(guarded, COMPOSE_TEXT)
+        for replacement in ('${HOOKRELAY_AUTH_HOST}', '${HOOKRELAY_AUTH_HOST:-auth.example.com}',
+                            '${HOOKRELAY_AUTH_HOST-auth.example.com}', '$HOOKRELAY_AUTH_HOST', '${HOOKRELAY_AUTH_HOST:?}'):
+            with self.subTest(replacement=replacement):
+                # Given: the frontend's issuer would become https:///realms/hookrelay or a default host
+                text = COMPOSE_TEXT.replace(guarded, replacement, 1)
+
+                # When
+                violations = verify.check_host_guards(text)
+
+                # Then
+                self.assertEqual(1, len(violations), violations)
+                self.assertEqual('host-guards', violations[0].rule)
+                self.assertIn(replacement, violations[0].detail)
+
+    def test_givenRepositoryComposeFile_whenHostGuardsChecked_thenEveryHostInterpolationIsRequired(self):
+        # When
+        violations = verify.check_host_guards(COMPOSE_TEXT)
+
+        # Then
+        self.assertEqual([], violations)
+        self.assertGreaterEqual(COMPOSE_TEXT.count('${HOOKRELAY_DASHBOARD_HOST:?'), 3)
+
+    # ==================== CADDY DASHBOARD SITE ====================
+
+    def dashboard_violations(self, files, caddyfiles=None):
+        caddyfiles = caddyfiles or caddy_files()[0]
+        return (verify.check_caddyfile(caddyfiles['Caddyfile'], reader(files))
+                + verify.check_caddyfile(caddyfiles['Caddyfile.smoke'], reader(files))
+                + verify.check_caddy_structure(caddyfiles, files))
+
+    def test_givenDashboardSiteImportsTheApiSite_whenChecked_thenViolation(self):
+        # Given: the API site's no-referrer would make the dashboard's own forms send Origin: null
+        caddyfiles, files = caddy_files()
+        caddyfiles = {name: text.replace('\timport /etc/caddy/dashboard-site.caddy\n',
+                                         '\timport /etc/caddy/hookrelay-site.caddy\n')
+                      for name, text in caddyfiles.items()}
+
+        # When
+        violations = self.dashboard_violations(files, caddyfiles)
+
+        # Then
+        self.assertIn('caddy-dashboard-site', rules(violations))
+        self.assertTrue(any('imports /etc/caddy/hookrelay-site.caddy' in violation.detail for violation in violations),
+                        violations)
+
+    def test_givenDashboardSiteHeaderOrProxyDeviation_whenChecked_thenViolation(self):
+        mutations = {
+            'no-referrer': ('Referrer-Policy "same-origin"', 'Referrer-Policy "no-referrer"'),
+            'no edge headers': ('import edge-headers\n', ''),
+            'forwarded headers kept': ('\timport edge-proxy-headers\n', ''),
+            'another upstream': ('reverse_proxy frontend:3000 {', 'reverse_proxy backend:8080 {'),
+            'no health check': ('\thealth_uri /healthz\n', ''),
+            'larger body cap': ('max_size 1MB', 'max_size 10MB'),
+        }
+        for label, (old, new) in mutations.items():
+            with self.subTest(label):
+                # Given
+                caddyfiles, files = caddy_files()
+                self.assertIn(old, files['dashboard-site.caddy'])
+                files['dashboard-site.caddy'] = files['dashboard-site.caddy'].replace(old, new, 1)
+
+                # When
+                violations = self.dashboard_violations(files, caddyfiles)
+
+                # Then
+                self.assertTrue({'caddy-dashboard-site', 'caddy-structure'} & rules(violations), label)
+
+    def test_givenDashboardAccessLogKeepsACallbackValueOrHeader_whenChecked_thenViolation(self):
+        lines = ['\t\t\tdelete code\n', '\t\t\tdelete state\n', '\t\t\tdelete session_state\n', '\t\t\tdelete iss\n',
+                 '\t\tresp_headers>Location delete\n', '\t\trequest>headers>Referer delete\n',
+                 '\t\trequest>headers>Cookie delete\n', '\t\tresp_headers>Set-Cookie delete\n']
+        for line in lines:
+            with self.subTest(line=line.strip()):
+                # Given
+                caddyfiles, files = caddy_files()
+                self.assertIn(line, files['dashboard-site.caddy'])
+                files['dashboard-site.caddy'] = files['dashboard-site.caddy'].replace(line, '', 1)
+
+                # When
+                violations = self.dashboard_violations(files, caddyfiles)
+
+                # Then
+                self.assertIn('caddy-dashboard-site', rules(violations), line)
+
+    def test_givenDashboardSiteWithASecondLogger_whenChecked_thenViolation(self):
+        # Given: edge-log as well, a second logger whose redaction differs
+        caddyfiles, files = caddy_files()
+        files['dashboard-site.caddy'] = files['dashboard-site.caddy'].replace('import edge-headers\n',
+                                                                              'import edge-headers\nimport edge-log\n', 1)
+
+        # When
+        violations = self.dashboard_violations(files, caddyfiles)
+
+        # Then
+        self.assertIn(verify.Violation('caddy-structure', 'dashboard-site.caddy must not use "import edge-log": it '
+                                                          'defines its own headers and its one access log'), violations)
+        self.assertIn('caddy-dashboard-site', rules(violations))
+
+    def test_givenEdgeLogKeepsTheLocationHeader_whenChecked_thenViolation(self):
+        # Given: Keycloak's redirect to the dashboard's callback carries the authorization code
+        caddyfiles, files = caddy_files()
+        line = '\t\t\tresp_headers>Location delete\n'
+        self.assertIn(line, files['snippets/edge-hardening.caddy'])
+        files['snippets/edge-hardening.caddy'] = files['snippets/edge-hardening.caddy'].replace(line, '', 1)
+
+        # When
+        violations = self.dashboard_violations(files, caddyfiles)
+
+        # Then
+        self.assertTrue({'caddy-auth-site', 'caddy-structure'} <= rules(violations), violations)
+
+    def test_givenDashboardSiteFileNotMountedOrSiteMissing_whenChecked_thenViolation(self):
+        # Given
+        config = compliant()
+        caddy = config['services']['caddy']
+        caddy['volumes'] = [volume for volume in caddy['volumes'] if volume['target'] != '/etc/caddy/dashboard-site.caddy']
+        caddyfiles, files = caddy_files()
+        without_site = caddyfiles['Caddyfile'].replace('{$HOOKRELAY_DASHBOARD_HOST} {\n\timport /etc/caddy/dashboard-site.caddy\n}\n', '')
+        self.assertNotEqual(caddyfiles['Caddyfile'], without_site)
+
+        # When
+        mount = verify.check_config(config)
+        site = verify.check_caddyfile(without_site, reader(files))
+
+        # Then
+        self.assertIn(verify.Violation('caddy-structure', 'caddy does not mount deploy/caddy/dashboard-site.caddy '
+                                                          'read-only at /etc/caddy/dashboard-site.caddy'), mount)
+        self.assertIn(verify.Violation('caddy-dashboard-site', 'no site {$HOOKRELAY_DASHBOARD_HOST}'), site)
+
+    # ==================== HOST POLICY ====================
+
+    def test_givenNftDashboardFlowsDeviate_whenChecked_thenViolation(self):
+        policy = (verify.DEPLOY / 'egress' / 'hookrelay-egress.nft').read_text(encoding='utf-8')
+        mutations = {
+            'frontend to the management port': (
+                'ip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport 8080 accept',
+                'ip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport { 8080, 9090 } accept'),
+            'no Caddy rule': ('\t\tip saddr 172.30.0.10 ip daddr 172.30.0.40 tcp dport 3000 accept\n', ''),
+            'no backend rule': ('\t\tip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport 8080 accept\n', ''),
+            'backend to the frontend': (
+                '\t\tip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport 8080 accept\n',
+                '\t\tip saddr 172.30.0.40 ip daddr 172.30.0.20 tcp dport 8080 accept\n'
+                '\t\tip saddr 172.30.0.20 ip daddr 172.30.0.40 tcp dport 3000 accept\n'),
+        }
+        for label, (old, new) in mutations.items():
+            with self.subTest(label):
+                # Given
+                self.assertIn(old, policy)
+                mutated = policy.replace(old, new, 1)
+
+                # When
+                violations = verify.check_egress_policy(mutated)
+
+                # Then
+                self.assertIn('egress-policy', rules(violations), label)
+                self.assertTrue(any('172.30.0.40' in violation.detail for violation in violations), violations)
 
 
 class StagingReceiverTest(unittest.TestCase):

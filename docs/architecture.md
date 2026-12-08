@@ -4740,3 +4740,77 @@ licence summary and audit results become release artefacts.
    fails `npm ls --all`); Node.js 26.13.1 is a security release, and moving the baseline before F.3
    ships an image is pending the maintainer's decision (dependency-review.md, "Node.js 26.13.0 and
    npm 11.20.0").
+
+**Amendment (step F.3, 2026-12-07).** Step F.3 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md) ships the
+dashboard as a container of the beta topology and releases it with the backend image.
+
+1. **Attested SBOM.** The SBOM attested to the released `hookrelay-frontend` image is the image SBOM
+   that `scripts/scan-containers.sh` writes for that exact image
+   (`HOOKRELAY_SCAN_REPORT_NAME=frontend`: `backend/build/reports/trivy-frontend-sbom.cdx.json`,
+   next to `trivy-frontend.json`, so the backend's `trivy-image.json` is never overwritten) (D-F14).
+   `scripts/check-frontend-sbom.py` passes it before `cosign attest`: it fails on any component
+   named, grouped or `pkg:npm` purl-matched as `sharp`, `@img/sharp-*`, `@next/swc-*`, `playwright`,
+   `playwright-core` or `@playwright/*`, and on an SBOM without a `next` component or without an
+   operating-system component (the lock-file inventory passed by mistake). The lock-file inventory
+   of `scripts/frontend-sbom.sh` (all platforms, optional and dev-optional entries included) is a
+   release asset labelled as such and is never attested: it does not describe the image.
+2. **Image.** `frontend/Dockerfile` builds in two stages on the same base,
+   `node:26.13.0-alpine3.24` pinned by its multi-platform index digest (the base of
+   `postman/newman/Dockerfile`, so Dependabot proposes both together). The build stage runs
+   `npm ci --ignore-scripts` from the lock file and `next build`, and fails if `sharp` or `@img` was
+   traced into `.next/standalone`. The runtime stage raises `busybox`, `ssl_client`, `libcrypto3` and
+   `libssl3` to minimum fixed versions (the build fails rather than ship an unfixed package), removes
+   the npm CLI, and holds only the standalone server, `.next/static` and `public/`, owned by root.
+   It runs as `node` (uid 1000) with `NODE_OPTIONS=--max-old-space-size=384` under the 512 MiB
+   container limit, and its `HEALTHCHECK` fetches `/healthz`, which depends on no other service.
+   The image's OCI labels carry the release version and commit. Distroless was not evaluated
+   (question Q-F03): the Alpine base keeps one Node.js base for the repository.
+3. **Build context.** The context is `frontend/`, and `frontend/.dockerignore` denies everything and
+   admits exactly the copied files (`package.json`, `package-lock.json`, `.npmrc`, `next.config.ts`,
+   `tsconfig.json`, `src/`, `public/`), so a local `.env*` file, which `next build` would read and
+   copy into the standalone output, never enters the build. `scripts/test_frontend_build_context.sh`
+   plants `.env.local` and `node_modules/.probe` and builds a probe image from the same context.
+4. **Runtime.** Compose service `frontend` (`deploy/compose.prod.yml`): `edge` only at
+   `172.30.0.40`, user `1000:1000`, read-only root file system with a 32 MiB `/tmp` (the standalone
+   server writes nothing else, verified on the running image), no capability, `no-new-privileges`,
+   512 MiB and 256 processes, the client secret as the file secret `keycloak-dashboard-client-secret`.
+   No service depends on it, so the API and the sign-in host never wait for the dashboard.
+   `scripts/verify-compose-prod.py` checks its environment, the issuer and origin against the
+   backend's and Keycloak's settings, and every host variable's `${NAME:?message}` guard. The host
+   firewall admits Caddy to `.40:3000` and the dashboard to the backend's `8080` only (Keycloak's
+   8080 by A.1's rule).
+5. **Edge.** The dashboard's Caddy site (`deploy/caddy/dashboard-site.caddy`) imports the shared
+   `edge-headers` snippet and sets its own `Referrer-Policy: same-origin` in a deferred header block
+   (the API site's `no-referrer` makes browsers send `Origin: null` on form POSTs, which the
+   dashboard's Origin check refuses). It imports `edge-proxy-headers` for the forwarded-header
+   hygiene, routes only to a healthy dashboard, and has its own access log that deletes cookies,
+   `Set-Cookie`, `Location` and `Referer` and the callback's `code`, `state`, `session_state` and
+   `iss`. The browser test of the access log found that the shared `edge-log` of the sign-in site
+   still recorded the code and state: Keycloak's 302 `Location` after the sign-in form carries
+   them, the authorization request carries `state` and `nonce`, and Keycloak's `client_data`
+   parameter encodes the redirect URI and state. `edge-log` now deletes `Location` and replaces
+   `client_data`, `state` and `nonce` with `REDACTED`, and the live check
+   `live-auth-log-redaction` asserts it.
+6. **CI and release.** On every pull request the `image` job of `verify.yml` builds
+   `hookrelay-frontend:local`, asserts its user, health check, heap limit and revision label, runs
+   the build-context test, the Trivy gate (HIGH/CRITICAL, no ignore file) under the report name
+   `frontend` and `check-frontend-sbom.py`, and passes the images to job `frontend-e2e`, which runs
+   the Playwright suite (`scripts/verify-dashboard-e2e.py`). `release.yml` builds, scans and smoke-runs
+   the image before any push, pushes it, writes its digest reference to the release asset
+   `frontend-image-digest.txt` (`image-digest.txt` keeps naming only the backend), checks the pin,
+   signs it keyless by digest, attests the checked image SBOM and verifies both with the workflow's
+   certificate identity. `deploy/bin/deploy.sh` refuses a `HOOKRELAY_FRONTEND_IMAGE` that differs
+   from the installed `frontend-image-digest.txt` and, with `HOOKRELAY_REQUIRE_SIGNATURE=true`,
+   verifies the signature and attestation of both HookRelay images before anything starts.
+7. **End-to-end harness.** Playwright 1.65.2 runs from the official image pinned by digest (its
+   version equals the locked `@playwright/test`, checked by `scripts/check-stack-versions.py` and
+   the harness), in Caddy's network namespace, so `*.localhost` reaches Caddy's internal-CA sites;
+   `ignoreHTTPSErrors` is set only for that CA. The suite creates its users through Keycloak's admin
+   API with a temporary bootstrap administrator and runs a second phase with the backend's audience
+   mismatched for the loop-breaker test.
+
+**Evidence (step F.3).** The Playwright suite (13 tests, Chromium and Firefox) against the real
+Keycloak; `scripts/test_check_frontend_sbom.py`, `scripts/test_verify_compose_prod.py`
+(`FrontendPolicyTest`), `scripts/test_deploy_script.py`, `scripts/test_verify_dashboard_e2e.py` and
+`scripts/test_frontend_build_context.sh`; the Phase A gate record's addendum for criterion M.7
+([verification/phase-a-identity.md](verification/phase-a-identity.md#14-addendum-step-f3-2026-12-07-criterion-m7)).

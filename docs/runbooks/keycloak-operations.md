@@ -175,10 +175,12 @@ secret fail from the moment Keycloak has the new one until the client is redeplo
 2. Render, from the workstation that holds the host identity (step R8.4b, [docs/secrets.md](../secrets.md#the-secret-store-sops-with-age-private-beta)):
    `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey`.
 3. Create a temporary administrator, run `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin`,
-   and immediately redeploy the clients that use the secret: the dashboard BFF for
-   `keycloak-dashboard-client-secret` and the backend (`deploy/bin/deploy.sh --recreate-backend`) for
-   `hookrelay.console.keycloak-admin.client-secret`. Until steps A.2 and F.3 ship, no deployed
-   client reads either secret and the redeployment is a no-op.
+   and immediately redeploy the clients that use the secret: the dashboard for
+   `keycloak-dashboard-client-secret`, which reads its secret file once at start (step F.3:
+   `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml up -d --no-deps --force-recreate frontend`;
+   the recreate ends every dashboard session, and users sign in again through their Keycloak
+   session), and the backend (`deploy/bin/deploy.sh --recreate-backend`) for
+   `hookrelay.console.keycloak-admin.client-secret`.
 4. Delete the temporary administrator.
 
 ### Database password rotation (`keycloak-db-password`)

@@ -164,6 +164,38 @@ services:
         condition: service_healthy
     networks: [hookrelay]
 
+  # Opt-in dashboard (step F.3 of docs/FRONTEND_PLAN.md; frontend/README.md "Local run in Compose"):
+  #   docker compose --profile dashboard up --build
+  # The image of frontend/Dockerfile on http://localhost:3001 (Grafana has 3000) against the local
+  # Keycloak and backend above: the browser signs in at http://localhost:8180, the dashboard reaches
+  # Keycloak and the console API on the compose network. Keycloak generates the dashboard client's
+  # secret on import; read it once with a temporary administrator into the file named by
+  # HOOKRELAY_DASHBOARD_CLIENT_SECRET_FILE (default ~/.config/hookrelay/dashboard-client-secret,
+  # outside the repository). Read-only, no capability, like the beta's frontend service.
+  frontend:
+    build:
+      context: ./frontend
+    profiles: ["dashboard"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      HOOKRELAY_DASHBOARD_ORIGIN: http://localhost:3001
+      HOOKRELAY_BACKEND_INTERNAL_URL: http://backend:8080
+      HOOKRELAY_OIDC_ISSUER: http://localhost:8180/realms/hookrelay
+      HOOKRELAY_OIDC_INTERNAL_BASE_URL: http://keycloak:8080
+      HOOKRELAY_OIDC_CLIENT_ID: hookrelay-dashboard
+      HOOKRELAY_OIDC_CLIENT_SECRET_FILE: /run/secrets/keycloak-dashboard-client-secret
+      HOOKRELAY_KEYCLOAK_ACCOUNT_URL: http://localhost:8180/realms/hookrelay/account
+    secrets:
+      - keycloak-dashboard-client-secret
+    ports:
+      - "127.0.0.1:3001:3000"
+    networks: [hookrelay]
+
   # Opt-in observability stack (remediation step R6.3, ADR-022; docs/observability.md "Running the
   # observability profile"): docker compose --profile observability up --build
   # Local and beta tooling, not shipped artefacts. Images are pinned by tag and digest; every port is
@@ -256,6 +288,11 @@ services:
 networks:
   hookrelay:
     driver: bridge
+
+secrets:
+  # The local dashboard client's secret (profile dashboard); never a file of the repository.
+  keycloak-dashboard-client-secret:
+    file: ${HOOKRELAY_DASHBOARD_CLIENT_SECRET_FILE:-${HOME}/.config/hookrelay/dashboard-client-secret}
 
 volumes:
   postgres_data:
