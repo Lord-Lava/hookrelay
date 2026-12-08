@@ -585,7 +585,8 @@ image `hookrelay-frontend:local`, its image contract, the build-context test
 Chromium and Firefox from the digest-pinned Playwright image against the beta topology with the
 real Keycloak; reports in the artifact `frontend-e2e-reports`), `frontend` (the dashboard's
 `npm ci --ignore-scripts`, `npm audit signatures`, `npm ls --all`, lint, type check, unit tests,
-build, audit gate, lock-file inventory, `scripts/check-frontend.py` and generated-types freshness;
+build, the built standalone server against a fake realm and console API (`npm run test:standalone`),
+audit gate, lock-file inventory, `scripts/check-frontend.py` and generated-types freshness;
 [frontend/README.md](../frontend/README.md)) and `static-analysis-typescript` (CodeQL
 `javascript-typescript`; a job of its own because CodeQL's build mode is per job, and required
 through `build` so the required check names stay unchanged), runs even when one of them failed

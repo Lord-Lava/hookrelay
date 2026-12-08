@@ -4569,7 +4569,9 @@ cookie (HttpOnly, Secure, SameSite=Lax), re-issued at every sign-in. Refreshes a
 session because refresh tokens rotate. `proxy.ts` rejects every unsafe-method request whose `Origin`
 is missing, `null` or not exactly the dashboard origin (and whose `Sec-Fetch-Site`, when sent, is
 not `same-origin`), which covers Server Actions and route handlers without relying on Next.js
-internals; GET never changes state. The proxy serves a fixed list of public paths and redirects
+internals. GET requests are not Origin-checked: the only GET handlers that change server state
+(`/auth/login`, `/auth/callback`, `/auth/session-ended`) do so in the bounded ways of
+implementation note 5. The proxy serves a fixed list of public paths and redirects
 every other path without a session cookie to sign-in. A per-request nonce CSP (set on the request
 for Next.js and on the response) without `unsafe-inline`, `frame-ancestors 'none'`,
 `Referrer-Policy: same-origin` and related headers are set by `proxy.ts`; every route is rendered
