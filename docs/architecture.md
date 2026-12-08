@@ -4785,7 +4785,8 @@ dashboard as a container of the beta topology and releases it with the backend i
    release asset labelled as such and is never attested: it does not describe the image.
 2. **Image.** `frontend/Dockerfile` builds in two stages on the same base,
    `node:26.13.0-alpine3.24` pinned by its multi-platform index digest (the base of
-   `postman/newman/Dockerfile`, so Dependabot proposes both together). The build stage runs
+   `postman/newman/Dockerfile`; Dependabot's docker group `node-base` proposes both in one pull
+   request, and the build-context test reads the base from the Dockerfile, PR #53 review). The build stage runs
    `npm ci --ignore-scripts` from the lock file and `next build`, and fails if `sharp` or `@img` was
    traced into `.next/standalone`. The runtime stage raises `busybox`, `ssl_client`, `libcrypto3` and
    `libssl3` to minimum fixed versions (the build fails rather than ship an unfixed package), removes

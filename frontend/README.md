@@ -197,6 +197,16 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
   SBOM with `../scripts/check-frontend-sbom.py`; the release signs it and attests that SBOM
   ([docs/release-process.md](../docs/release-process.md)). The beta service is `frontend` in
   [deploy/compose.prod.yml](../deploy/compose.prod.yml) ([deploy/README.md](../deploy/README.md#dashboard-step-f3)).
+- Base updates: Dependabot's docker group `node-base` (`.github/dependabot.yml`) updates the
+  `node` base of this `Dockerfile` and of `../postman/newman/Dockerfile` in one pull request, and
+  `../scripts/test_frontend_build_context.sh` reads the base from this `Dockerfile` (both stages
+  must name the same digest-pinned reference), so a digest refresh needs no other change. A new
+  Node.js version (a tag change) is a reviewed upgrade (AGENTS.md 2.1) and still needs manual edits
+  on that pull request, which `../scripts/check-stack-versions.py` enforces: `.nvmrc`,
+  `package.json` `engines.node` (and `engines.npm` and `packageManager` when the bundled npm
+  changes), `node-version` in `../.github/workflows/verify.yml`, the Node.js rows of `AGENTS.md`
+  and `../docs/stack-versions.md`, and the admission record in `../docs/dependency-review.md`. The
+  pinned image in the offline command below is documentation and is refreshed by hand.
 
 ## End-to-end tests
 

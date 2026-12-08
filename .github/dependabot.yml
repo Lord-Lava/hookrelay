@@ -57,8 +57,8 @@ updates:
   # The PostgreSQL image of the beta deployment (remediation step R8.5), the Keycloak image (step A.1;
   # every bump needs a release-notes review, docs/runbooks/keycloak-operations.md), the Newman
   # test-tool image (R7.3) and the dashboard image (frontend/Dockerfile, step F.3 of
-  # docs/FRONTEND_PLAN.md; its Node.js base is the Newman image's, so both move together) pin
-  # <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and digest together.
+  # docs/FRONTEND_PLAN.md) pin <name>:<tag>@sha256:<digest>; the docker ecosystem proposes tag and
+  # digest together.
   - package-ecosystem: docker
     directories:
       - /deploy/postgres
@@ -71,6 +71,15 @@ updates:
       prefix: chore(deps)
     labels:
       - dependencies
+    groups:
+      # The dashboard and Newman images build on the same Node.js base, and
+      # scripts/check-stack-versions.py requires one Node.js version: group-by dependency-name makes
+      # a node update one pull request across both directories instead of one per directory (PR #53
+      # review, DEPLOY 2). A new tag still needs the manual edits listed in frontend/README.md.
+      node-base:
+        patterns:
+          - "node"
+        group-by: dependency-name
   - package-ecosystem: docker-compose
     directory: /
     schedule:

@@ -13,10 +13,16 @@
 # developer's file). Run by the image job of .github/workflows/verify.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# The base of frontend/Dockerfile (both stages), pinned by index digest.
-base='node:26.13.0-alpine3.24@sha256:8996bb5821d62a8fd9bb27c1cb07462f3fdce6e47d640c6a881ead0b064ce216'
-grep -qxF "FROM $base AS build" frontend/Dockerfile ||
-	{ echo "test_frontend_build_context: frontend/Dockerfile no longer builds from $base; update this script" >&2; exit 2; }
+# The base of frontend/Dockerfile, read from it, so a Dependabot refresh of the base changes the
+# Dockerfile alone (PR #53 review, DEPLOY 2): both stages must build from the same Node.js Alpine
+# reference pinned by index digest.
+bases=$(sed -nE 's/^FROM[[:space:]]+([^[:space:]]+).*$/\1/p' frontend/Dockerfile)
+base=$(printf '%s\n' "$bases" | sort -u)
+if [ "$(printf '%s\n' "$bases" | grep -c .)" -ne 2 ] || [ "$(printf '%s\n' "$base" | grep -c .)" -ne 1 ] ||
+	! printf '%s\n' "$base" | grep -Eqx 'node:[0-9]+\.[0-9]+\.[0-9]+-alpine[0-9.]*@sha256:[0-9a-f]{64}'; then
+	echo "test_frontend_build_context: frontend/Dockerfile must have two stages FROM one digest-pinned node:<version>-alpine base; found: ${bases//$'\n'/ }" >&2
+	exit 2
+fi
 if [ -e frontend/.env.local ]; then
 	echo "test_frontend_build_context: frontend/.env.local exists; move it away first (this script never overwrites it)" >&2
 	exit 2
