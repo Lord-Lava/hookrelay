@@ -2,15 +2,17 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { expect, test } from '@playwright/test';
+import type { Page, Response } from '@playwright/test';
 
 import {
   AUTH_CHECK,
   AUTHORIZATION_ENDPOINT,
+  CROSS_SITE_ORIGIN,
   DASHBOARD,
   expectNoKeycloakError,
-  FOREIGN_ORIGIN,
   JWT_PATTERN,
   recordCspViolations,
+  SAME_SITE_ORIGIN,
   SESSION_COOKIE,
   SIGNED_IN_HEADING,
   signIn,
@@ -147,31 +149,83 @@ test('givenPlantedSessionCookie_whenSignInCompletes_thenCookieValueChanged', asy
 
 // ==================== ORIGIN CHECK AND BACK NAVIGATION ====================
 
-test('givenForeignOriginForm_whenPostingLogout_thenForbiddenAndStillSignedIn', async ({ page }, testInfo) => {
-  // Given: a page of https://evil.localhost (same-site with the dashboard, so SameSite=Lax sends the
-  // session cookie: only the Origin check stands in the way) with a sign-out form aimed at the dashboard
-  await signIn(page, userFor(testInfo));
-  await page.route(`${FOREIGN_ORIGIN}/**`, (route) =>
+interface ForgedLogout {
+  readonly response: Response;
+  /** The `name=value` pairs of the request's Cookie headers, as the browser put them on the wire. */
+  readonly cookies: readonly string[];
+  readonly headers: Record<string, string>;
+}
+
+/** The `name=value` pair of the dashboard's session cookie in the browser's cookie jar. */
+async function sessionCookiePair(page: Page): Promise<string> {
+  const session = (await page.context().cookies(DASHBOARD)).find((cookie) => cookie.name === SESSION_COOKIE);
+  expect(session?.value).toBeTruthy();
+  return `${SESSION_COOKIE}=${session?.value ?? ''}`;
+}
+
+/**
+ * Serves `attacker` a page (Playwright answers it; nothing listens there) with a sign-out form aimed
+ * at the dashboard, submits it, and returns the BFF's answer with the headers of the forged request.
+ */
+async function submitForgedLogout(page: Page, attacker: string): Promise<ForgedLogout> {
+  await page.route(`${attacker}/**`, (route) =>
     route.fulfill({
       contentType: 'text/html',
       body: `<!DOCTYPE html><title>Elsewhere</title><form method="post" action="${DASHBOARD}/auth/logout"><button type="submit">Claim your prize</button></form>`,
     }),
   );
-  await page.goto(`${FOREIGN_ORIGIN}/offer`);
-
-  // When
+  await page.goto(`${attacker}/offer`);
   const [response] = await Promise.all([
     page.waitForResponse((candidate) => candidate.url() === `${DASHBOARD}/auth/logout`),
     page.getByRole('button', { name: 'Claim your prize' }).click(),
   ]);
+  const request = response.request();
+  const cookies = (await request.headersArray())
+    .filter((header) => header.name.toLowerCase() === 'cookie')
+    .flatMap((header) => header.value.split(';').map((pair) => pair.trim()));
+  return { response, cookies, headers: await request.allHeaders() };
+}
 
-  // Then
-  expect(response.status()).toBe(403);
-  expect(await response.request().headerValue('origin')).toBe(FOREIGN_ORIGIN);
-  expect((await response.text()).trim()).toBe('Forbidden');
+async function expectForbiddenAndStillSignedIn(page: Page, forged: ForgedLogout, attacker: string): Promise<void> {
+  expect(forged.response.status()).toBe(403);
+  expect(forged.headers['origin']).toBe(attacker);
+  expect((await forged.response.text()).trim()).toBe('Forbidden');
   await page.goto(AUTH_CHECK);
   await expect(page).toHaveURL(`${DASHBOARD}${AUTH_CHECK}`);
   await expect(page.getByRole('heading', { name: SIGNED_IN_HEADING })).toBeVisible();
+}
+
+test('givenSameSiteForeignOriginForm_whenPostingLogout_thenSessionCookieSentButForbiddenAndStillSignedIn', async ({
+  page,
+}, testInfo) => {
+  // Given: signed in; the attacker page is another origin of the dashboard's own site (SAME_SITE_ORIGIN
+  // differs only in its port, which SameSite ignores), as api.<domain> is to app.<domain> in
+  // production, so SameSite=Lax lets its forged POST carry the session cookie
+  await signIn(page, userFor(testInfo));
+  const sessionCookie = await sessionCookiePair(page);
+
+  // When
+  const forged = await submitForgedLogout(page, SAME_SITE_ORIGIN);
+
+  // Then: the premise holds (the browser sent the session cookie), so only the Origin check refused it
+  expect(forged.cookies).toContain(sessionCookie);
+  await expectForbiddenAndStillSignedIn(page, forged, SAME_SITE_ORIGIN);
+});
+
+test('givenCrossSiteOriginForm_whenPostingLogout_thenNoSessionCookieAndForbiddenAndStillSignedIn', async ({
+  page,
+}, testInfo) => {
+  // Given: signed in; the attacker page is another site (*.localhost hosts are distinct sites,
+  // because localhost is a public suffix)
+  await signIn(page, userFor(testInfo));
+  const sessionCookie = await sessionCookiePair(page);
+
+  // When
+  const forged = await submitForgedLogout(page, CROSS_SITE_ORIGIN);
+
+  // Then: SameSite=Lax withheld the session cookie, and the Origin check refused the request as well
+  expect(forged.cookies).not.toContain(sessionCookie);
+  await expectForbiddenAndStillSignedIn(page, forged, CROSS_SITE_ORIGIN);
 });
 
 test('givenSignedOut_whenBackNavigation_thenRedirectedToLogin', async ({ page }, testInfo) => {

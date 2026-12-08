@@ -4868,7 +4868,7 @@ dashboard as a container of the beta topology and releases it with the backend i
    only `/realms/hookrelay/protocol/openid-connect/token` and `/certs` (the paths the dashboard
    uses), and restrict the dashboard's host rule to that proxy; no proxy is added in the beta.
 
-**Evidence (step F.3).** The Playwright suite (13 tests, Chromium and Firefox) against the real
+**Evidence (step F.3).** The Playwright suite (14 tests, Chromium and Firefox) against the real
 Keycloak; `scripts/test_check_frontend_sbom.py`, `scripts/test_verify_compose_prod.py`
 (`FrontendPolicyTest`), `scripts/test_deploy_script.py`, `scripts/test_verify_dashboard_e2e.py` and
 `scripts/test_frontend_build_context.sh`; the Phase A gate record's addendum for criterion M.7

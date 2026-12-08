@@ -210,11 +210,12 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (13 tests, each in Chromium and Firefox): sign-in through
+`e2e/` holds the Playwright suite (14 tests, each in Chromium and Firefox): sign-in through
 Keycloak's own pages to the protected placeholder `/auth-check`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
-Origin check on sign-out from `https://evil.localhost`, the back button, the CSP blocking an
-injected script, the response headers, the API host's 404 for the console path, the loop breaker
+Origin check on sign-out from a same-site origin (`https://app.localhost:8443`, whose forged POST
+carries the session cookie) and from a cross-site one (`https://evil.localhost`), the back button,
+the CSP blocking an injected script, the response headers, the API host's 404 for the console path, the loop breaker
 with a backend that answers 401, and Caddy's access log without the callback's code and state.
 
 They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:

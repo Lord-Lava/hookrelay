@@ -7,8 +7,15 @@ import type { Page, TestInfo } from '@playwright/test';
 export const DASHBOARD = 'https://app.localhost';
 export const SIGN_IN_HOST = 'https://auth.localhost';
 export const API_HOST = 'https://api.localhost';
-/** Same-site with the dashboard (all *.localhost), as the production hosts are one site. */
-export const FOREIGN_ORIGIN = 'https://evil.localhost';
+/**
+ * Attacker pages for the Origin check (Playwright serves them; nothing listens there). Production's
+ * app.<domain> and api.<domain> are one site, so a page of the API host's origin may send the session
+ * cookie with a forged POST. *.localhost hosts are not one site (localhost is a public suffix), but
+ * SameSite ignores the port: the dashboard's own host on another port is cross-origin and same-site.
+ */
+export const SAME_SITE_ORIGIN = 'https://app.localhost:8443';
+/** Another site: SameSite=Lax withholds the session cookie from its cross-site POST. */
+export const CROSS_SITE_ORIGIN = 'https://evil.localhost';
 export const AUTHORIZATION_ENDPOINT = `${SIGN_IN_HOST}/realms/hookrelay/protocol/openid-connect/auth`;
 export const SESSION_COOKIE = '__Host-hr_session';
 /** The protected, non-mutating placeholder of the (dashboard) layout (F.2; F.4 deletes it). */
