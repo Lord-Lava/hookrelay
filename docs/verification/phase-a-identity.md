@@ -423,6 +423,7 @@ Commands and results (the last run of each on the final tree):
 | The same run's evidence | — | frontend 64.79 MiB after the suite, memory limit 536,870,912 bytes, 256 processes; `HEAD https://app.localhost/auth-check` without a session: 303 to `/auth/login?returnTo=%2Fauth-check` with the nonce CSP, `Cache-Control: no-store`, `Referrer-Policy: same-origin`, HSTS, `nosniff`, no `Server` |
 | `python3 scripts/verify-compose-prod.py --live … --frontend-image hookrelay-frontend:local` | 0 | 26 of 26 static rules and 27 of 27 live assertions, among them `live-dashboard-edge`, `live-dashboard-log-redaction`, `live-frontend-hardening` and `live-auth-log-redaction` with the extended redaction |
 | `npm ls --all`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run test:standalone` (in `node:26.13.0-alpine3.24`, offline) | 0 | `npm test` 240 of 240 (unchanged by F.3); standalone 4 of 4; lint and type check include `e2e/` and `playwright.config.ts` |
+| `deploy/egress/verify-egress.sh` in a Docker-in-Docker host (Docker Engine 29.10.1) with the committed firewall loaded and the topology running (production ports, Caddy's internal CA) | 0 | 58 expectations met, among them the dashboard's: it resolves `backend` and `keycloak-edge` to their `edge` addresses and reaches 8080 on both; 9090 and 9000 get no answer and `edge_denied` grows; no route to PostgreSQL, RabbitMQ or the Internet; Caddy reaches its `/healthz` and not 8080; neither another `edge` address nor the backend opens it |
 
 Red first (scratch logs, not committed):
 
@@ -431,6 +432,7 @@ Red first (scratch logs, not committed):
 | The dashboard site removed from `Caddyfile.smoke` | 1 | `givenTestUser_whenSigningInToAuthCheck_thenAuthenticatedPlaceholderShown` failed in both browsers (`net::ERR_SSL_PROTOCOL_ERROR`, `SSL_ERROR_UNKNOWN`): no site for `app.localhost` |
 | The access-log test before the `edge-log` change | 1 | failed in both browsers: `expect(log).not.toContain(value)` found the callback's code in the sign-in host's log line, from Keycloak's 302 `Location` after the sign-in form (and `state` in the authorization request's URI). `edge-log` now deletes `Location` and replaces `client_data`, `state` and `nonce` (ADR-038 amendment, item 5) |
 | `frontend/.dockerignore` without its `*` line | 1 | `scripts/test_frontend_build_context.sh`: `excluded from the build context but present: .env.local` |
+| The firewall without the two F.3 rules; then with an extra rule admitting the dashboard to the backend's 9090 | 1, 1 | `verify-egress.sh`: `frontend cannot reach backend:8080: timeout` and `Caddy cannot fetch http://172.30.0.40:3000/healthz`; then `172.30.0.20:9090 not blocked: connected` |
 
 **Gate.** Criterion M.7 is **met** on this branch, locally: the Playwright sign-in journey passes in
 Chromium and Firefox against the real Keycloak, on the protected `/auth-check` fixture without any
@@ -440,6 +442,6 @@ M.7 locally on this branch. The gate decision stays **CONDITIONAL PASS** until a
 branch passes the `frontend` and `frontend-e2e` jobs; it is PASS by the plan's rule from then on.
 
 **Not verified here.** A CI run (`frontend-e2e`, the dashboard image's Trivy gate, the release dry
-run); `deploy/egress/verify-egress.sh` with the dashboard's rules on a host with the firewall
-loaded (no beta host); the dashboard image built from the committed `frontend/Dockerfile` (the
-local build replaced two lines, above); WebKit (Q-F08, F.9).
+run); `deploy/egress/verify-egress.sh` on a beta host (it ran in Docker-in-Docker only); the
+dashboard image built from the committed `frontend/Dockerfile` (the local build replaced two lines,
+above); WebKit (Q-F08, F.9).
