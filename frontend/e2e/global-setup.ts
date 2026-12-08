@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 
 import { usersFile } from './support.ts';
 import type { TestUser, TestUsers } from './support.ts';
@@ -68,16 +68,39 @@ async function createUser(keycloak: string, token: string, label: string): Promi
   return { email, password };
 }
 
+function alreadyExists(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'EEXIST';
+}
+
 export default async function globalSetup(): Promise<void> {
   const path = usersFile();
-  if (existsSync(path)) {
-    return;
+  // Claim the file with an exclusive create instead of checking for it first, so no other process can
+  // create or swap it between a check and the write. It exists when an earlier phase of this run
+  // created the users; that phase's users are reused.
+  let descriptor: number;
+  try {
+    descriptor = openSync(path, 'wx', 0o600);
+  } catch (error) {
+    if (alreadyExists(error)) {
+      return;
+    }
+    throw error;
   }
-  const keycloak = required('HOOKRELAY_E2E_KEYCLOAK_URL');
-  const token = await adminToken(keycloak);
-  const users: TestUsers = {
-    first: await createUser(keycloak, token, 'first'),
-    second: await createUser(keycloak, token, 'second'),
-  };
-  writeFileSync(path, JSON.stringify(users), { mode: 0o600, flag: 'wx' });
+  let written = false;
+  try {
+    const keycloak = required('HOOKRELAY_E2E_KEYCLOAK_URL');
+    const token = await adminToken(keycloak);
+    const users: TestUsers = {
+      first: await createUser(keycloak, token, 'first'),
+      second: await createUser(keycloak, token, 'second'),
+    };
+    writeFileSync(descriptor, JSON.stringify(users));
+    written = true;
+  } finally {
+    closeSync(descriptor);
+    if (!written) {
+      // Never leave an empty claim behind: the next run would skip creating the users.
+      unlinkSync(path);
+    }
+  }
 }

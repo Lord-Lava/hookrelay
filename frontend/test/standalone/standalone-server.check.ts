@@ -174,7 +174,8 @@ describe('standalone server', () => {
     assert.ok(html.includes(FAKE_ME.email), 'the layout shows the email from GET /v1/console/me');
     const nonce = /'nonce-([^']+)'/.exec(page.headers.get('content-security-policy') ?? '')?.[1];
     assert.ok(nonce, 'no nonce in the response CSP');
-    const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map((match) => match[0]);
+    // Case-insensitive, as HTML tag names are: an upper-case <SCRIPT> without the nonce must fail too.
+    const scripts = [...html.matchAll(/<script\b[^>]*>/gi)].map((match) => match[0]);
     assert.ok(scripts.length > 0);
     assert.deepEqual(
       scripts.filter((tag) => !tag.includes(`nonce="${nonce}"`)),
