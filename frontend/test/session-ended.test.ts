@@ -244,14 +244,15 @@ describe('loop breaker', () => {
 
   test('givenEvictedFreshSession_whenEndedMarkerPresent_thenErrorPageWithoutSecondSignIn', async () => {
     // Given: a store so small that the new session is gone before the page renders, so the
-    // render cannot tell that it was fresh; only the 60-second marker can stop the loop
+    // render cannot tell that it was fresh; only the 60-second marker can stop the loop. The
+    // fillers are 100 users, because one subject holds at most 10 sessions
     bff = consoleBff({ HOOKRELAY_SESSION_MAX_ENTRIES: '100' });
     const jar = new CookieJar();
     jar.set(SESSION_COOKIE, 'E'.repeat(43));
     const evict = (): void => {
       for (let filler = 0; filler < 100; filler += 1) {
         bff.sessions.create({
-          subject: 'filler',
+          subject: `filler-${filler}`,
           accessToken: 'a',
           accessTokenExpiresAt: Number.MAX_SAFE_INTEGER,
           refreshToken: 'r',
