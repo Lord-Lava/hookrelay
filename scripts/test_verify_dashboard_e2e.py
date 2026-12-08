@@ -1,10 +1,15 @@
 """Unit tests for scripts/verify-dashboard-e2e.py (step F.3 of docs/FRONTEND_PLAN.md).
 
 The pure helpers: the Playwright image and package versions, the docker run command of each phase,
-the backend override of the backend-401 phase, the JUnit totals, the log scan and the log mirror
-(with a fake docker first on PATH). The stack itself is exercised by running the script.
+the backend override of the backend-401 phase, the JUnit totals and each phase's verdict, the
+expected test counts read from the spec files, the log capture before the backend is recreated,
+the log scan and the log mirror (with a fake docker first on PATH), the removal of the Playwright
+container and of the stack, and the report directory's bounds. The stack itself is exercised by
+running the script.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -103,7 +108,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
             with self.subTest(phase=phase):
                 # When
                 command = e2e.playwright_command('caddy0123', '501:20', Path('/repo/frontend'), Path('/s'), Path('/l'),
-                                                 Path('/o'), phase)
+                                                 Path('/o'), phase, name=f'run0123-playwright-{phase}')
 
                 # Then
                 self.assertEqual(['docker', 'run', '--rm', '--network', 'container:caddy0123', '--user', '501:20'],
@@ -115,7 +120,91 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                 self.assertIn(f'HOOKRELAY_E2E_OUTPUT_DIR=/e2e-output/{phase}', command)
                 self.assertIn('HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password', command)
                 self.assertIn('ALL', command[command.index('--cap-drop') + 1])
+                self.assertEqual(f'run0123-playwright-{phase}', command[command.index('--name') + 1])
                 self.assertFalse([argument for argument in command if 'PASSWORD=' in argument])
+
+    def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
+        # Given: the docker CLI times out; killing it would leave the container running
+        calls = []
+
+        def fake_run(command, **_):
+            calls.append(command)
+            if command[:2] == ['docker', 'run']:
+                raise subprocess.TimeoutExpired(command, 1800)
+            return subprocess.CompletedProcess(command, 0, '', '')
+
+        # When / Then
+        with mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                e2e.run_playwright(['docker', 'run', '--name', 'run0123-playwright-main'], 'run0123-playwright-main')
+        self.assertEqual(['docker', 'rm', '-f', 'run0123-playwright-main'], calls[-1][:4])
+
+    def test_givenFinishedPlaywrightRun_whenRun_thenExitStatusReturnedAndContainerRemovalAttempted(self):
+        # Given
+        calls = []
+
+        def fake_run(command, **_):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 1 if command[:2] == ['docker', 'run'] else 0, '', '')
+
+        # When
+        with mock.patch.object(e2e.subprocess, 'run', side_effect=fake_run):
+            status = e2e.run_playwright(['docker', 'run'], 'run0123-playwright-main')
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertEqual(['docker', 'rm', '-f', 'run0123-playwright-main'], calls[-1][:4])
+
+    # ==================== TEARDOWN AND REPORT DIRECTORY ====================
+
+    def test_givenTeardownOutcome_whenStackRemoved_thenFailureReportedWithTheProject(self):
+        for code, expected in ((0, True), (1, False)):
+            with self.subTest(code=code):
+                # Given
+                live = mock.Mock()
+                live.compose.return_value = subprocess.CompletedProcess([], code, '', 'network is in use')
+                out = io.StringIO()
+
+                # When
+                with contextlib.redirect_stdout(out):
+                    removed = e2e.teardown(live, 'hookrelay-dashboard-e2e-0123abcd')
+
+                # Then
+                self.assertIs(expected, removed)
+                self.assertEqual(('down', '--volumes', '--remove-orphans', '--timeout', '30'), live.compose.call_args.args)
+                if expected:
+                    self.assertEqual('', out.getvalue())
+                else:
+                    self.assertIn('[FAIL] e2e-teardown', out.getvalue())
+                    self.assertIn('hookrelay-dashboard-e2e-0123abcd', out.getvalue())
+                    self.assertIn('network is in use', out.getvalue())
+
+    def test_givenReportDirectories_whenChecked_thenOnlyBelowFrontendBuildOrTheTempDirectory(self):
+        temp = Path(tempfile.gettempdir())
+        cases = ((e2e.FRONTEND / 'build' / 'reports' / 'playwright', True), (temp / 'hookrelay-e2e-reports', True),
+                 (e2e.FRONTEND / 'build', False), (e2e.FRONTEND / 'build' / '..' / 'src', False), (e2e.ROOT, False),
+                 (Path('.'), False), (Path.home(), False), (temp, False), (Path('/'), False))
+        for path, expected in cases:
+            with self.subTest(path=str(path)):
+                # When / Then
+                self.assertIs(expected, e2e.report_dir_allowed(path))
+
+    def test_givenReportDirectoryOutsideTheBounds_whenRun_thenRefusedBeforeAnythingIsDeleted(self):
+        with tempfile.TemporaryDirectory(dir=e2e.ROOT) as directory:
+            # Given: a directory with a file, outside frontend/build and the temp directory
+            keep = Path(directory) / 'keep.txt'
+            keep.write_text('keep')
+            args = mock.Mock(playwright_image=e2e.PLAYWRIGHT_IMAGE, frontend_dir=str(e2e.FRONTEND), report_dir=directory)
+
+            # When
+            with mock.patch.object(e2e, 'installed_playwright', return_value='1.65.2'), \
+                    mock.patch.object(e2e, 'load_verify_compose_prod'), contextlib.redirect_stdout(io.StringIO()) as out:
+                status = e2e.run(args)
+
+            # Then
+            self.assertEqual(2, status)
+            self.assertIn('--report-dir', out.getvalue())
+            self.assertTrue(keep.is_file())
 
     def test_givenBackend401Phase_whenOverrideRendered_thenOnlyTheBackendAudienceChanges(self):
         # When
@@ -141,6 +230,90 @@ class VerifyDashboardE2eTest(unittest.TestCase):
         self.assertEqual({'tests': 4, 'failures': 1, 'errors': 0, 'skipped': 1}, overall)
         self.assertEqual({'tests': 2, 'failures': 1, 'errors': 0, 'skipped': 0}, per_project['chromium'])
         self.assertEqual({'tests': 2, 'failures': 0, 'errors': 0, 'skipped': 1}, per_project['firefox'])
+
+    def test_givenJunitOutcomes_whenPhaseJudged_thenOnlyACompleteRunWithoutSkipsPasses(self):
+        clean = {'tests': 13, 'failures': 0, 'errors': 0, 'skipped': 0}
+        cases = {
+            'complete': (0, {'chromium': clean, 'firefox': clean}, True),
+            'exit status 1': (1, {'chromium': clean, 'firefox': clean}, False),
+            'a skipped test': (0, {'chromium': clean, 'firefox': dict(clean, skipped=1)}, False),
+            'a failure': (0, {'chromium': dict(clean, failures=1), 'firefox': clean}, False),
+            'an error': (0, {'chromium': clean, 'firefox': dict(clean, errors=1)}, False),
+            'firefox missing': (0, {'chromium': dict(clean, tests=26)}, False),
+            'a third project': (0, {'chromium': clean, 'firefox': clean, 'webkit': clean}, False),
+            'one test fewer': (0, {'chromium': clean, 'firefox': dict(clean, tests=12)}, False),
+            'no report': (0, {}, False),
+        }
+        for label, (code, per_project, expected) in cases.items():
+            with self.subTest(case=label):
+                # When
+                passed, detail = e2e.phase_verdict(code, per_project, 13)
+
+                # Then
+                self.assertIs(expected, passed, detail)
+
+    def test_givenSpecFiles_whenExpectedTestsCounted_thenMainAndBackend401PerBrowser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given: one-line and multi-line declarations, one inside a describe block, one tagged
+            (Path(directory) / 'a.spec.ts').write_text(
+                "test('givenA_whenB_thenC', async () => {});\n"
+                "test.describe('group', () => {\n  test('givenD_whenE_thenF', async () => {});\n});\n"
+                "test(\n  'givenG_whenH_thenI',\n  { tag: '@backend-401' },\n  async () => {},\n);\n")
+            (Path(directory) / 'b.spec.ts').write_text("test('givenJ_whenK_thenL', async ({\n  page,\n}) => {});\n")
+            (Path(directory) / 'support.ts').write_text("test('givenNotASpec_whenX_thenY', async () => {});\n")
+
+            # When
+            counts = e2e.expected_tests(directory)
+
+        # Then
+        self.assertEqual({'main': 3, 'backend-401': 1}, counts)
+
+    def test_givenRepositorySuite_whenExpectedTestsCounted_thenTheDocumentationNamesTheTotal(self):
+        # When
+        counts = e2e.expected_tests(REPOSITORY / 'frontend' / 'e2e')
+
+        # Then: the counts the harness demands per browser, and the total the documentation states
+        total = counts['main'] + counts['backend-401']
+        self.assertEqual({'main': 13, 'backend-401': 1}, counts)
+        readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
+        self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
+        self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)
+        self.assertIn(f'({total} tests, Chromium and Firefox)',
+                      (REPOSITORY / 'docs' / 'architecture.md').read_text(encoding='utf-8'))
+
+    def test_givenMainPhaseLogs_whenBackendRecreated_thenEveryServiceLogCapturedBeforeTheRecreate(self):
+        # Given: the recreate discards the main phase's backend log
+        events = []
+        live = mock.Mock(command=['docker', 'compose'], environment={})
+
+        def compose(*arguments, **_):
+            events.append(('logs', arguments[-1]))
+            return subprocess.CompletedProcess([], 0, f'{arguments[-1]} log of the main phase', '')
+
+        def recreate(command, **_):
+            events.append(('recreate', command[-1]))
+            return subprocess.CompletedProcess(command, 0, '', '')
+
+        live.compose.side_effect = compose
+        captured = {}
+
+        # When
+        with mock.patch.object(e2e.subprocess, 'run', side_effect=recreate):
+            recreated = e2e.recreate_backend(live, Path('/t/compose.backend-401.yml'), ('caddy', 'backend'), captured)
+
+        # Then
+        self.assertEqual(0, recreated.returncode)
+        self.assertEqual([('logs', 'caddy'), ('logs', 'backend'), ('recreate', 'backend')], events)
+        self.assertEqual({'caddy (main phase)': 'caddy log of the main phase',
+                          'backend (main phase)': 'backend log of the main phase'}, captured)
+
+    def test_givenTokenOnlyInTheMainPhaseCapture_whenScanned_thenLeakNamedWithItsPhase(self):
+        # Given
+        token = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl'
+        captured = {'backend (main phase)': f'Bearer {token}', 'backend (end of run)': 'started'}
+
+        # When / Then
+        self.assertEqual([('a token (JWS)', 'backend (main phase)')], e2e.log_leaks(captured, {}))
 
     def test_givenLogsWithASecretOrAToken_whenScanned_thenLeaksNamed(self):
         # Given

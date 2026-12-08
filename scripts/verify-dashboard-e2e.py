@@ -15,16 +15,24 @@ Keycloak's Admin REST API on the internal edge network for the global setup's tw
   phase main          every test except @backend-401, in Chromium and Firefox
   phase backend-401   the backend recreated with an OIDC audience no dashboard token carries, so every
                       console call answers 401: the loop-breaker test (@backend-401)
-Caddy's output is streamed into a file the tests read (the access-log test). Afterwards it records
-evidence (the frontend's memory from docker stats, the image size, the response headers of
-/auth-check) and asserts that no generated secret, test password or token reached a container log.
-The project is always removed with its volumes, and the generated secrets and test users with it.
+A phase passes only when Playwright exits 0 and its JUnit report has exactly the two projects
+(chromium, firefox), each with the phase's number of tests (counted from the test declarations of
+frontend/e2e/*.spec.ts), and no failure, error or skipped test. Caddy's output is streamed into a
+file the tests read (the access-log test). Afterwards it records evidence (the frontend's memory
+from docker stats, the image size, the response headers of /auth-check) and asserts that no
+generated secret, test password or token reached a container log: every service's log is captured
+before the backend-401 phase recreates the backend (which discards the main phase's backend log)
+and again at the end, and both captures are scanned. Each Playwright container is named after the
+project and removed after its phase, also when the docker CLI timed out. The project is always
+removed with its volumes, and the generated secrets and test users with it; a failed removal fails
+the run and names the project.
 
 Reports (Playwright HTML report, JUnit XML, evidence) go to --report-dir, by default
-frontend/build/reports/playwright/ (git-ignored; CI uploads it). frontend/node_modules must hold the
-locked @playwright/test (npm ci --ignore-scripts); its version must equal the Playwright image's.
-Standard library only. Exit status 0 when every check passes, 1 on a failure, 2 when a prerequisite
-is missing.
+frontend/build/reports/playwright/ (git-ignored; CI uploads it). The script deletes that directory
+first, so it must lie below frontend/build/ or the temporary directory (tempfile.gettempdir()).
+frontend/node_modules must hold the locked @playwright/test (npm ci --ignore-scripts); its version
+must equal the Playwright image's. Standard library only. Exit status 0 when every check passes, 1
+on a failure, 2 when a prerequisite is missing or --report-dir is outside those bounds.
 """
 import argparse
 import importlib.util
@@ -56,6 +64,11 @@ KEYCLOAK_EDGE_URL = 'http://keycloak-edge:8080'
 ASSERTIONS = ('e2e-stack-healthy', 'e2e-realm-configured', 'e2e-playwright-main', 'e2e-backend-401-recreated',
               'e2e-playwright-backend-401', 'e2e-no-secrets-in-logs')
 JWT = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+')
+# The browser projects of frontend/playwright.config.ts; each runs every test of a phase.
+PROJECTS = ('chromium', 'firefox')
+# A test declaration of a spec file: test('<name>', [{ tag: '@backend-401' },] async ...). The
+# suite's names are plain given_when_then literals; a declaration this misses makes the phase fail.
+TEST_DECLARATION = re.compile(r"(?<![.\w])test\(\s*'(given\w+)'\s*,\s*(\{\s*tag:\s*'([^']+)'\s*\})?")
 
 
 def load_verify_compose_prod():
@@ -87,14 +100,16 @@ def backend_override(audience=MISMATCHED_AUDIENCE):
     return json.dumps({'services': {'backend': {'environment': {'HOOKRELAY_OIDC_AUDIENCE': audience}}}}, indent=2) + '\n'
 
 
-def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, phase, image=PLAYWRIGHT_IMAGE):
-    """docker run of the Playwright CLI in Caddy's network namespace. Secrets are never arguments or
-    environment values: the administrator's password and the test users are files of the state
-    directory. The repository's frontend/ is mounted read-only."""
+def playwright_command(caddy_container, uid_gid, frontend, state, logs, output, phase, image=PLAYWRIGHT_IMAGE, *,
+                       name):
+    """docker run of the Playwright CLI in Caddy's network namespace, as container `name` (so it can
+    be removed when the docker CLI is killed). Secrets are never arguments or environment values: the
+    administrator's password and the test users are files of the state directory. The repository's
+    frontend/ is mounted read-only."""
     selection = ['--grep', BACKEND_401_TAG] if phase == 'backend-401' else ['--grep-invert', BACKEND_401_TAG]
     # No --read-only: Docker cannot switch a read-only container that joins another's network namespace
     # to that namespace's DNS configuration (it remounts /etc/resolv.conf).
-    return ['docker', 'run', '--rm', '--network', f'container:{caddy_container}', '--user', uid_gid,
+    return ['docker', 'run', '--rm', '--network', f'container:{caddy_container}', '--user', uid_gid, '--name', name,
             '--tmpfs', '/tmp:rw,exec,size=1g', '--shm-size', '1g', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges:true',
             '-v', f'{frontend}:/work:ro', '-v', f'{state}:/e2e-state', '-v', f'{logs}:/e2e-logs:ro',
@@ -120,6 +135,74 @@ def junit_totals(path):
             entry['skipped'] += len(case.findall('skipped'))
     overall = {key: sum(entry[key] for entry in totals.values()) for key in ('tests', 'failures', 'errors', 'skipped')}
     return overall, totals
+
+
+def run_playwright(command, name, timeout=1800):
+    """Runs a Playwright container and returns its exit status. A timeout kills only the docker CLI,
+    and the container would keep running in Caddy's network namespace, so the named container is
+    removed afterwards in every case (`docker rm -f` of a container that --rm already removed only
+    reports that it does not exist)."""
+    try:
+        return subprocess.run(command, text=True, check=False, timeout=timeout).returncode
+    finally:
+        subprocess.run(['docker', 'rm', '-f', name], text=True, capture_output=True, check=False, timeout=120)
+
+
+def phase_verdict(returncode, per_project, expected):
+    """(passed, detail) of a phase: Playwright exited 0 and the JUnit report holds exactly the projects
+    of PROJECTS, each with `expected` tests and no failure, error or skipped test."""
+    problems = [] if returncode == 0 else [f'exit {returncode}']
+    if sorted(per_project) != sorted(PROJECTS):
+        problems.append(f'projects {sorted(per_project)} instead of {list(PROJECTS)}')
+    for project, entry in sorted(per_project.items()):
+        if entry['tests'] != expected:
+            problems.append(f'{project} ran {entry["tests"]} tests instead of {expected}')
+        problems += [f'{project} has {entry[key]} {key}' for key in ('failures', 'errors', 'skipped') if entry[key]]
+    return not problems, '; '.join(problems) or f'{expected} test(s) in each of {", ".join(PROJECTS)}'
+
+
+def expected_tests(e2e_dir):
+    """{'main': n, 'backend-401': m}: the tests each browser project runs in each phase, counted from
+    the test declarations of the *.spec.ts files of e2e_dir."""
+    counts = {'main': 0, 'backend-401': 0}
+    for spec in sorted(Path(e2e_dir).glob('*.spec.ts')):
+        for match in TEST_DECLARATION.finditer(spec.read_text(encoding='utf-8')):
+            counts['backend-401' if match.group(3) == BACKEND_401_TAG else 'main'] += 1
+    return counts
+
+
+def capture_logs(live, services, moment):
+    """{'<service> (<moment>)': its log} for every service of the project."""
+    return {f'{service} ({moment})': live.compose('logs', '--no-color', service).stdout for service in services}
+
+
+def recreate_backend(live, override, services, captured):
+    """Recreates the backend with the backend-401 override. The recreate discards the backend's log
+    of the main phase, so every service's log is captured into `captured` first."""
+    captured.update(capture_logs(live, services, 'main phase'))
+    return subprocess.run(
+        live.command + ['-f', str(override), 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps',
+                        '--force-recreate', 'backend'],
+        text=True, capture_output=True, env=live.environment, check=False, timeout=420)
+
+
+def teardown(live, project):
+    """Removes the project with its volumes; prints a failure naming the project when that fails, so
+    a leftover stack is reported instead of silently kept."""
+    removed = live.compose('down', '--volumes', '--remove-orphans', '--timeout', '30', check=False)
+    if removed.returncode != 0:
+        print(f'[FAIL] e2e-teardown: docker compose down of {project} exited {removed.returncode}: '
+              f'{removed.stderr.strip()[-300:]}; remove it with docker compose --project-name {project} down --volumes',
+              flush=True)
+    return removed.returncode == 0
+
+
+def report_dir_allowed(path):
+    """Whether the report directory, which the script deletes first, lies strictly below frontend/build
+    or the temporary directory."""
+    resolved = Path(path).resolve()
+    bounds = (FRONTEND / 'build', Path(tempfile.gettempdir()))
+    return any(resolved != bound.resolve() and resolved.is_relative_to(bound.resolve()) for bound in bounds)
 
 
 def log_leaks(texts, values):
@@ -180,6 +263,11 @@ def run(args):
         print(f'NOT VERIFIED: frontend/node_modules has @playwright/test {installed or "missing"} but the image is '
               f'{version or args.playwright_image}; run npm ci --ignore-scripts in frontend/ first', flush=True)
         return 2
+    if not report_dir_allowed(args.report_dir):
+        print(f'NOT VERIFIED: --report-dir {args.report_dir} is not below {FRONTEND / "build"} or '
+              f'{tempfile.gettempdir()}; the script deletes it first', flush=True)
+        return 2
+    expected = expected_tests(Path(args.frontend_dir) / 'e2e')
     report_dir = Path(args.report_dir).resolve()
     shutil.rmtree(report_dir, ignore_errors=True)
     report_dir.mkdir(parents=True)
@@ -187,6 +275,7 @@ def run(args):
     admin_password = ''.join(secrets.choice(vcp.ALPHANUMERIC) for _ in range(32))
     failed = False
     streamer = None
+    captured = {}
     uid_gid = f'{os.getuid()}:{os.getgid()}'
     with tempfile.TemporaryDirectory(prefix='hookrelay-dashboard-e2e-') as scratch:
         temp = Path(scratch)
@@ -245,24 +334,21 @@ def run(args):
             streamer.start()
             for phase in ('main', 'backend-401'):
                 if phase == 'backend-401':
-                    recreated = subprocess.run(
-                        live.command + ['-f', str(override), 'up', '-d', '--wait', '--wait-timeout', '300', '--no-deps',
-                                        '--force-recreate', 'backend'],
-                        text=True, capture_output=True, env=live.environment, check=False, timeout=420)
+                    recreated = recreate_backend(live, override, vcp.ADDRESSES, captured)
                     audience = dict(item.split('=', 1) for item in live.inspect('backend')['Config']['Env']
                                     if '=' in item).get('HOOKRELAY_OIDC_AUDIENCE')
                     report.check('e2e-backend-401-recreated', recreated.returncode == 0 and audience == MISMATCHED_AUDIENCE,
                                  f'backend recreated with HOOKRELAY_OIDC_AUDIENCE={audience} (exit {recreated.returncode})')
+                name = f'{project}-playwright-{phase}'
                 command = playwright_command(caddy, uid_gid, Path(args.frontend_dir).resolve(), state, logs,
-                                             report_dir, phase, args.playwright_image)
+                                             report_dir, phase, args.playwright_image, name=name)
                 print(f'Running Playwright ({phase}) in {args.playwright_image.split("@")[0]}', flush=True)
-                run_ = subprocess.run(command, text=True, check=False, timeout=1800)
+                status = run_playwright(command, name)
                 junit = report_dir / phase / 'junit.xml'
                 overall, per_project = junit_totals(junit) if junit.is_file() else ({}, {})
-                report.check(f'e2e-playwright-{phase}',
-                             run_.returncode == 0 and overall.get('tests', 0) > 0
-                             and not overall.get('failures') and not overall.get('errors'),
-                             f'exit {run_.returncode}; JUnit {overall or "missing"}; per project {per_project}')
+                passed, verdict = phase_verdict(status, per_project, expected[phase])
+                report.check(f'e2e-playwright-{phase}', passed,
+                             f'{verdict}; exit {status}; JUnit {overall or "missing"}; per project {per_project}')
 
             # Evidence (FRONTEND_PLAN F.3 L): the frontend's memory, the image size, the headers of /auth-check.
             stats = subprocess.run(['docker', 'stats', '--no-stream', '--format',
@@ -290,10 +376,11 @@ def run(args):
             users = json.loads((state / 'users.json').read_text()) if (state / 'users.json').is_file() else {}
             for label in ('first', 'second'):
                 sensitive[f'test user {label} password'] = (users.get(label) or {}).get('password', '')
-            texts = {service: live.compose('logs', '--no-color', service).stdout for service in vcp.ADDRESSES}
-            leaks = log_leaks(texts, sensitive)
+            captured.update(capture_logs(live, vcp.ADDRESSES, 'end of run'))
+            leaks = log_leaks(captured, sensitive)
             report.check('e2e-no-secrets-in-logs', not leaks,
-                         'no generated secret, test password, administrator password or token in any container log'
+                         'no generated secret, test password, administrator password or token in any container log '
+                         f'({len(captured)} captures: every service before the backend recreate and at the end)'
                          + (f'; leaked: {leaks}' if leaks else ''))
         except helpers.SmokeFailure:
             failed = True
@@ -309,11 +396,13 @@ def run(args):
                 for line in tail.splitlines():
                     print('log: ' + helpers.redact(line, list(sensitive.values()))[:300], flush=True)
                 report.not_verified()
-            live.compose('down', '--volumes', '--remove-orphans', '--timeout', '30', check=False)
+            if not teardown(live, project):
+                failed = True
     print(f'Reports: {report_dir}', flush=True)
     if failed:
         return 1
-    print('Dashboard end-to-end tests passed in Chromium and Firefox.', flush=True)
+    print(f'Dashboard end-to-end tests passed in Chromium and Firefox: {expected["main"]} (main) and '
+          f'{expected["backend-401"]} (backend-401) test(s) in each.', flush=True)
     return 0
 
 
@@ -326,7 +415,8 @@ def main(argv=None):
     parser.add_argument('--playwright-image', default=PLAYWRIGHT_IMAGE, help='the pinned Playwright image')
     parser.add_argument('--frontend-dir', default=str(FRONTEND), help='frontend/ with node_modules installed')
     parser.add_argument('--report-dir', default=str(FRONTEND / 'build' / 'reports' / 'playwright'),
-                        help='where the Playwright reports and the evidence go')
+                        help='where the Playwright reports and the evidence go; deleted first, so it must be below '
+                             'frontend/build/ or the temporary directory')
     args = parser.parse_args(argv)
     if shutil.which('docker') is None:
         print('NOT VERIFIED: docker is required', flush=True)

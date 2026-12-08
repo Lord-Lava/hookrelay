@@ -233,10 +233,15 @@ The script starts the stack with generated secrets, creates a temporary Keycloak
 runs `configure-realm.sh`, mirrors Caddy's log into a file the tests read, and runs Playwright in
 Caddy's network namespace (`global-setup.ts` creates two users through Keycloak's admin API). A
 second phase recreates the backend with a mismatched audience and runs only the tests tagged
-`@backend-401`. It scans every container log for the generated secrets, passwords and tokens and
-removes the stack. Reports: `build/reports/playwright/<phase>/` (HTML report, JUnit, screenshots of
-failures) and `evidence.txt` (memory, image size, the headers of `/auth-check`). CI runs it in the
-`frontend-e2e` job of `.github/workflows/verify.yml`.
+`@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
+count of test declarations in `e2e/*.spec.ts`: 13 and 1 per browser) without a failure, error or
+skip. It captures every container log before the backend is recreated (the recreate discards the
+main phase's backend log) and again at the end, scans both captures for the generated secrets,
+passwords and tokens, removes each Playwright container (also after a timeout) and the stack, and
+fails when the stack cannot be removed. Reports: `build/reports/playwright/<phase>/` (HTML report,
+JUnit, screenshots of failures) and `evidence.txt` (memory, image size, the headers of
+`/auth-check`); `--report-dir` is deleted first, so it must lie below `build/` or the temporary
+directory. CI runs it in the `frontend-e2e` job of `.github/workflows/verify.yml`.
 
 ## Rules (AGENTS.md section 15)
 
