@@ -405,7 +405,8 @@ runbook with the new unlock path.
    then `findmnt -n -o FSTYPE --target /run/hookrelay/secrets` prints `tmpfs`, `sudo
    /opt/hookrelay/deploy/bin/host-state.py status` prints `host: unlocked`, and a `sudo reboot`
    followed by `curl -sk -o /dev/null -w '%{http_code}\n' https://<api host>/v1/endpoints` (503) and
-   another unlock proves the locked boot on the real host.
+   another unlock proves the locked boot on the real host (once the beta host check runs, disable
+   it for that reboot as [host-unlock.md](runbooks/host-unlock.md#rollback) says).
 5. **Rotate** what sat on the disk, each with its runbook and `unlock.sh --render-only` or
    `--recreate-...` where the runbook renders. The maintainer decided on 2026-12-08 (APPROVED) to
    rotate everything that sat on the OS disk, now, while the beta holds no customer data and each

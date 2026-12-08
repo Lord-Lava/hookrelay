@@ -3616,7 +3616,8 @@ whose step A.1 changed the same deployment files; [secrets.md](secrets.md#where-
   refused at boot ([operations/backup-restore.md](operations/backup-restore.md#schedules-private-beta-host));
 - the locked state is published by `deploy/bin/host-state.py` (`hookrelay_host_unlocked`) and alerted
   by `HookRelayHostLocked`, 15 minutes after a boot (APPROVED 2026-12-08); the beta runs no Prometheus yet, so
-  nothing pages today ([observability.md](observability.md#host-lock-state)).
+  until it does the scheduled workflow `.github/workflows/beta-host-check.yml` pages for a locked
+  host from outside Azure ([observability.md](observability.md#host-lock-state)).
 
 A VM deployed with the R8.4 procedure, the beta VM included, takes no customer data until it is
 migrated ([secrets.md, Migrating a host](secrets.md#migrating-a-host-deployed-with-the-r84-procedure));

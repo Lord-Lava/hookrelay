@@ -614,11 +614,65 @@ therefore leaves the host-state series that the alerts read out of its emitted-m
 `task` has the five values of `deploy/systemd`: `backup-full`, `backup-diff`, `logical-dump`,
 `rabbitmq-export`, `backup-verify`. The label is not `job`, which Prometheus sets to the scrape job.
 
-**What pages today: nothing.** The beta topology runs no Prometheus, node exporter or Alertmanager
-yet ([deploy/README.md](../deploy/README.md), "Operating"), so `HookRelayHostLocked` is evaluated
-nowhere, and no external check is configured. Today the locked state is caught only by the operator:
-the planned boots are the operator's own VM starts, each followed by the unlock; an unplanned reboot
-(Azure maintenance, a host failure) leaves the API down (503 at the edge) until someone notices.
+**What pages today: the scheduled beta host check.** The beta topology runs no Prometheus, node
+exporter or Alertmanager yet ([deploy/README.md](../deploy/README.md), "Operating"), so
+`HookRelayHostLocked` is evaluated nowhere. Until it is, the workflow
+`.github/workflows/beta-host-check.yml` (maintainer decision 5 of step R8.4b, APPROVED 2026-12-08)
+runs `scripts/check-beta-host.py` on a GitHub-hosted runner every 15 minutes, at minutes 7, 22, 37 and 52 (`cron: '7-59/15 * * * *'`,
+and on demand with "Run workflow"). Each run sends one `GET https://<api host>/v1/endpoints` without
+any credential (no API key, no cookie), with certificate and hostname verification, no proxy and no
+redirect, a 5-second connect timeout per address and a 15-second total deadline, and reads the
+outcome:
+
+| Outcome | Read as | Run |
+|---|---|---|
+| HTTP 401 | the host is unlocked and the backend answers | passes |
+| connection refused, connect timeout, no route to the address | VM off (expected under the nightly auto-shutdown) | passes, with a notice annotation |
+| HTTP 502, 503 or 504 | the host is locked (Caddy runs, the backend has no secrets) or the backend is down | fails: [host-unlock.md](runbooks/host-unlock.md) |
+| any other status, a TLS failure, a DNS failure, a connection that never answers | a broken certificate, name, edge or backend | fails |
+
+A DNS failure never reads as "off": the static public address keeps the A record valid while the VM
+is deallocated, so a name that does not resolve is a DNS problem. The host is the repository
+variable `BETA_API_HOST` (`api.hook-relay.dev`, set as [deploy/azure/README.md](../deploy/azure/README.md#9-hand-off-to-the-deployment-unit)
+says); while it is unset the job probes nothing and ends with a notice, so forks and an unconfigured
+repository never send a request. The job reads the repository only (`contents: read`) and uses no
+secret.
+
+**The page is GitHub's failed-workflow notification.** GitHub sends the notifications of a
+scheduled workflow to the user who last modified the cron line of the workflow file
+([GitHub documentation, `schedule`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)).
+The maintainer must be that user, with e-mail notifications for failed workflow runs switched on in
+the personal notification settings (GitHub Actions); otherwise a failed run is visible only in the
+Actions tab. Each failed run is a failed workflow run of its own, so a lasting failure notifies
+again with the following runs until the cause is fixed. No phone or SMS paging exists: the e-mail reaches the maintainer whenever mail is
+read, which matches the beta's response targets
+([incident-response.md](runbooks/incident-response.md#alert-routing-and-paging)).
+
+Limits of the check, accepted with the decision:
+
+- **Cadence and delay.** The schedule is at most every 15 minutes, and GitHub delays scheduled runs
+  during high load by several minutes and may drop queued runs. The delay is worst at the start of
+  every hour, so the schedule runs at minutes 7, 22, 37 and 52 rather than on the quarter hour.
+  A host that stays locked is seen 0 to 15 minutes after it starts answering 503, plus that delay,
+  not exactly at `HookRelayHostLocked`'s 15 minutes after the boot.
+- **The nightly shutdown stays green by design.** A deallocated VM accepts no connection, which the
+  check reads as off and passes. It cannot tell an off VM from a running one that accepts no
+  connection on 443: a locked host whose Caddy is also down (Docker failed, Caddy crashed), or a VM
+  that started but whose edge never came up, reads as off and does not page.
+- **A start without an immediate unlock fails one run.** A run that lands between `az vm start` and
+  the unlock sees 503 and fails; unlock right after the start and the next run passes. A deliberate
+  lock ([host-unlock.md](runbooks/host-unlock.md#rollback)) fails every run until the unlock:
+  disable the workflow for the planned duration (Actions tab, or
+  `gh workflow disable beta-host-check.yml`) and enable it afterwards
+  (`gh workflow enable beta-host-check.yml`).
+- **Disabled after 60 days without activity.** GitHub disables scheduled workflows of a public
+  repository when the repository has had no activity for 60 days. The Actions tab then shows the
+  workflow as disabled and nothing pages; re-enable it there.
+- **Seen from the outside only.** It sees the API site's answer and nothing else: not a failed backup
+  job, not the sign-in or dashboard host, not a degraded backend that still answers 401.
+- Each run is one unauthenticated request; the backend counts it under
+  `hookrelay_auth_requests_total{outcome="unauthenticated"}`, four an hour, far below
+  `HookRelayAuthFailureSpike`.
 
 **What pages once observability is deployed**: a node exporter on the host started with
 `--collector.textfile.directory=/run/hookrelay/state`, scraped by a Prometheus that loads
@@ -642,12 +696,8 @@ follow from the lock itself:
   down instead, which is expected every evening under the daily auto-shutdown (APPROVED 2026-12-08)
   and must not page.
 
-APPROVED 2026-12-08 (maintainer decision 5 of step R8.4b, replacing the earlier proposal of an
-external HTTPS check whose provider was open): until the observability stack runs, a scheduled
-GitHub Actions workflow checks `https://<api host>/v1/endpoints` from outside Azure every 15
-minutes. 401 passes, no connection passes (the VM is off under the auto-shutdown), 502, 503 and any
-other answer fail, and the failed run's notification from GitHub is the page. It needs no secret on
-the host or in the request.
+Until that path runs, the scheduled beta host check above pages instead (decision 5, APPROVED
+2026-12-08); the change that deploys Prometheus and Alertmanager for the beta retires it.
 
 ## Verification
 

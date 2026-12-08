@@ -831,7 +831,7 @@ hookrelay/
 ├── scripts/                          # docs, stack and image-pin checks, Compose smoke, smoke receiver, scans, benchmarks
 ├── frontend/README.md                # Next.js app planned, not scaffolded
 ├── infrastructure/README.md
-├── .github/workflows/                # verify.yml (build, dependencies, static analysis), release.yml (tagged releases), nightly.yml (bench)
+├── .github/workflows/                # verify.yml (build, dependencies, static analysis), release.yml (tagged releases), nightly.yml (bench), beta-host-check.yml (beta paging)
 ├── docker-compose.yml                # local stack; observability profile
 └── .env.example                      # local-only placeholders
 ```

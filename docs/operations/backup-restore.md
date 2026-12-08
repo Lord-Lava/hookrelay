@@ -196,7 +196,8 @@ traffic hours), only unplanned reboots lock the host, and the jobs they miss run
 `pgbackrest` uploads require `postgres` to reach Azure Blob Storage over the isolated `backup`
 network (`hr-backup`, TCP 443; optionally pinned via `HOOKRELAY_BACKUP_EGRESS_V4` in
 `/etc/hookrelay/egress.conf`). A failing job must page the operator once alerting runs on the host
-([observability.md, Host lock state](../observability.md#host-lock-state): nothing pages today); a
+([observability.md, Host lock state](../observability.md#host-lock-state): today only the scheduled
+beta host check pages, and it does not see a failed job); a
 failed nightly drill is a release blocker for the beta host until explained, because it means
 restores cannot be trusted.
 

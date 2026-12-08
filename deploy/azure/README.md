@@ -430,6 +430,17 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
 7. **Backups** (step R8.5) before customer data, with the storage of step 10, and the timers of
    `deploy/systemd` (deploy/README.md, step 9), ending with `host-state.py run-overdue` for the jobs
    the first unlock deferred.
+8. **Paging** (beta only; decision 5 of step R8.4b, APPROVED 2026-12-08). Once the A record of the
+   API host exists and the first unlock answered 401, set the repository variable that the
+   scheduled workflow `.github/workflows/beta-host-check.yml` reads, from your workstation:
+   `gh variable set BETA_API_HOST --repo Lord-Lava/hookrelay --body api.hook-relay.dev` (or the
+   repository's Settings, Secrets and variables, Actions, Variables). It is a variable, not a secret:
+   it holds the public host name only, and the check sends no credential. Then start the workflow
+   once, `gh workflow run beta-host-check.yml --repo Lord-Lava/hookrelay`, and check that the run
+   passes with `answered HTTP 401`. Failed runs notify the user who last modified the workflow's
+   cron line; that user must be the maintainer, with e-mail notifications for failed workflow runs
+   on ([docs/observability.md, Host lock state](../../docs/observability.md#host-lock-state), which
+   also states what the check cannot see). While the variable is unset the workflow probes nothing.
 
 ### 10. Storage for off-host backups (beta)
 
@@ -577,7 +588,9 @@ Check the costs of the past days in **Cost Management > Cost analysis**.
   `az vm deallocate --resource-group <resource-group> --name <vm-name>`. After a start the host is
   locked: Caddy answers 503 until you unlock it from your workstation
   ([host-unlock.md](../../docs/runbooks/host-unlock.md)); the unlock runs `deploy.sh` (with its
-  checks) and the overdue backups. Run `verify-egress.sh` after the unlock.
+  checks) and the overdue backups. Run `verify-egress.sh` after the unlock. Unlock right after the
+  start: a run of the beta host check (hand-off step 8) that sees the 503 fails and notifies. While
+  the VM is deallocated the check passes with a notice; that is by design.
 - **Measurement windows** (R5.4, R9.2): `az vm deallocate`, then
   `az vm resize --resource-group <resource-group> --name <vm-name> --size Standard_B4s_v2`, then
   `az vm start`; afterwards back to the default size the same way. For a run past the shutdown time,
