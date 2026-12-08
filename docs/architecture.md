@@ -4846,6 +4846,27 @@ dashboard as a container of the beta topology and releases it with the backend i
    `ignoreHTTPSErrors` is set only for that CA. The suite creates its users through Keycloak's admin
    API with a temporary bootstrap administrator and runs a second phase with the backend's audience
    mismatched for the loop-breaker test.
+8. **Residual risk: the dashboard reaches all of Keycloak's port 8080** (PR #53 review, DEPLOY 3;
+   accepted for the beta, pending the maintainer's decision). The host policy's `from_edge` rule
+   lets the dashboard (`172.30.0.40`) open `172.30.0.30:8080` like Caddy and the backend, and that
+   listener serves every Keycloak path, including `/admin/*` (the admin console and the Admin REST
+   API) and `/realms/master/*`, which Caddy answers with 404 at the sign-in host. The dashboard
+   calls only realm `hookrelay`'s token and JWKS endpoints there (explicit server metadata, no
+   discovery: `src/server/oidc/client.ts`). The backend already has the same reach (ADR-024 item 3,
+   "G13 and the backend-to-Keycloak edge rule"). A
+   compromised dashboard process could therefore address the Admin REST API and the master realm
+   directly. Mitigations in place: the Admin REST API needs a bearer token, and the dashboard holds
+   only the secret of `hookrelay-dashboard`, a confidential client with the authorization-code flow
+   only (no service account, direct access grants disabled in the realm file); realm `hookrelay`'s
+   `admin-cli` has direct access grants disabled by `configure-realm.sh`; the master realm has no
+   standing administrator: a temporary one is created for a procedure and deleted at its end
+   ([keycloak-operations.md](runbooks/keycloak-operations.md#bootstrap-administrator)), so outside
+   that window there is no master-realm credential to obtain or guess. Inside that window, master's
+   own `admin-cli` (which `configure-realm.sh` does not change) accepts a password grant from any
+   edge peer, so the temporary administrator's password must be strong and the window short.
+   Follow-up: route the dashboard's Keycloak calls through an internal reverse proxy that admits
+   only `/realms/hookrelay/protocol/openid-connect/token` and `/certs` (the paths the dashboard
+   uses), and restrict the dashboard's host rule to that proxy; no proxy is added in the beta.
 
 **Evidence (step F.3).** The Playwright suite (13 tests, Chromium and Firefox) against the real
 Keycloak; `scripts/test_check_frontend_sbom.py`, `scripts/test_verify_compose_prod.py`
