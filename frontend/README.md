@@ -72,9 +72,10 @@ The Next.js server is the dashboard's backend-for-frontend (BFF, ADR-037 in
    signature (JWKS), `iss`, `aud`, `nonce` and `exp`, deletes any session named by an incoming
    cookie and creates a new one under a new 256-bit ID (`__Host-hr_session`: HttpOnly, Secure,
    SameSite=Lax, Path=/, no Max-Age).
-4. Sessions live in process memory (`src/server/session/store.ts`): at most
-   `HOOKRELAY_SESSION_MAX_ENTRIES`, idle and absolute timeouts, keyed by the SHA-256 of the cookie
-   value. A restart signs everyone out of the BFF; the next request signs in again through
+4. Sessions live in process memory (`src/server/session/store.ts`): at most 10 per Keycloak
+   subject (a new sign-in beyond that evicts the subject's own least recently used session) and at
+   most `HOOKRELAY_SESSION_MAX_ENTRIES` in all (the least recently used is evicted), idle and
+   absolute timeouts, keyed by the SHA-256 of the cookie value. A restart signs everyone out of the BFF; the next request signs in again through
    Keycloak's SSO session without a password prompt.
 5. Every Server Component and Server Action reads the session through `src/server/dal/session.ts`
    (`verifySession`, `getCurrentUser`), which refreshes the access token when it expires within 30

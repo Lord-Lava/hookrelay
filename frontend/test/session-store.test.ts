@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 import { describe, test } from 'node:test';
 
-import { hashId, SessionStore } from '#server/session/store.ts';
+import { hashId, MAX_SESSIONS_PER_SUBJECT, SessionStore } from '#server/session/store.ts';
 import type { NewSession } from '#server/session/store.ts';
 
 import { TestClock } from './support/bff.ts';
@@ -46,6 +46,87 @@ describe('bound', () => {
     assert.equal(sessions.get(second.session.idHash), null);
     for (const kept of [first, third, fourth]) {
       assert.ok(sessions.get(kept.session.idHash));
+    }
+  });
+
+  test('givenOneSubjectSigningInRepeatedly_whenSessionsCreated_thenOtherSubjectsKept', () => {
+    // Given: 50 other users in a store of 100, idle for three minutes
+    const clock = new TestClock();
+    const sessions = store(clock, 100);
+    const others = Array.from({ length: 50 }, (_, index) => sessions.create(newSession(`other-${index}`)));
+    clock.advance(3 * MINUTE);
+
+    // When: one account scripts 1,000 sign-ins and never reads a session
+    for (let attempt = 0; attempt < 1_000; attempt += 1) {
+      sessions.create(newSession('scripted-account'));
+    }
+
+    // Then: the account holds its own cap, and every other session is still there
+    assert.equal(sessions.size, others.length + MAX_SESSIONS_PER_SUBJECT);
+    for (const other of others) {
+      assert.ok(sessions.peek(other.session.idHash) !== null);
+    }
+  });
+
+  test('givenSubjectAtItsCap_whenSessionAdded_thenSubjectsLeastRecentlyUsedEvicted', () => {
+    // Given: the subject's cap reached; its first session was read since, so its second is the oldest
+    const clock = new TestClock();
+    const sessions = store(clock, 100);
+    const other = sessions.create(newSession('other-subject'));
+    const own = Array.from({ length: MAX_SESSIONS_PER_SUBJECT }, () => sessions.create(newSession('busy-subject')));
+    const [first, second] = own;
+    assert.ok(first && second);
+    sessions.get(first.session.idHash);
+
+    // When
+    const added = sessions.create(newSession('busy-subject'));
+
+    // Then
+    assert.equal(sessions.size, MAX_SESSIONS_PER_SUBJECT + 1);
+    assert.equal(sessions.peek(second.session.idHash), null);
+    for (const kept of [other, first, added, ...own.slice(2)]) {
+      assert.ok(sessions.peek(kept.session.idHash) !== null);
+    }
+  });
+
+  test('givenSubjectsSessionsRemovedOrExpired_whenSessionsAdded_thenCapCountsOnlyStoredSessions', () => {
+    // Given: a subject at its cap whose sessions are then signed out, expire or are swept
+    const clock = new TestClock();
+    const sessions = store(clock, 100);
+    const own = Array.from({ length: MAX_SESSIONS_PER_SUBJECT }, () => sessions.create(newSession('returning-subject')));
+    const [signedOut, expired] = own;
+    assert.ok(signedOut && expired);
+    sessions.remove(signedOut.session.idHash);
+    clock.advance(30 * MINUTE);
+    assert.equal(sessions.get(expired.session.idHash), null);
+    assert.equal(sessions.sweep(), MAX_SESSIONS_PER_SUBJECT - 2);
+
+    // When
+    const fresh = Array.from({ length: MAX_SESSIONS_PER_SUBJECT }, () => sessions.create(newSession('returning-subject')));
+
+    // Then: a full cap of new sessions, none evicting another
+    assert.equal(sessions.size, MAX_SESSIONS_PER_SUBJECT);
+    for (const kept of fresh) {
+      assert.ok(sessions.peek(kept.session.idHash) !== null);
+    }
+  });
+
+  test('givenManySubjectsBelowTheirCap_whenStoreFull_thenGlobalLeastRecentlyUsedEvicted', () => {
+    // Given: a full store of three subjects with one session each
+    const clock = new TestClock();
+    const sessions = store(clock, 3);
+    const first = sessions.create(newSession('subject-1'));
+    const second = sessions.create(newSession('subject-2'));
+    const third = sessions.create(newSession('subject-3'));
+
+    // When
+    const fourth = sessions.create(newSession('subject-4'));
+
+    // Then: the global bound still holds
+    assert.equal(sessions.size, 3);
+    assert.equal(sessions.peek(first.session.idHash), null);
+    for (const kept of [second, third, fourth]) {
+      assert.ok(sessions.peek(kept.session.idHash) !== null);
     }
   });
 

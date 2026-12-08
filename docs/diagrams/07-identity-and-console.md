@@ -1319,7 +1319,8 @@ persistent 401), [`frontend/test/cross-bundle.test.ts`](../../frontend/test/cros
 
 One entry of the in-memory store, keyed by the SHA-256 of the `__Host-hr_session` value. Idle
 timeout 30 minutes and absolute lifetime 12 hours by default
-(`HOOKRELAY_SESSION_IDLE_SECONDS`, `HOOKRELAY_SESSION_ABSOLUTE_SECONDS`), at most 10,000 entries
+(`HOOKRELAY_SESSION_IDLE_SECONDS`, `HOOKRELAY_SESSION_ABSOLUTE_SECONDS`), at most 10 entries per
+Keycloak subject (the subject's least recently used is evicted) and 10,000 in all
 (`HOOKRELAY_SESSION_MAX_ENTRIES`, the least recently used is evicted); nothing survives a restart.
 
 ```mermaid
@@ -1333,7 +1334,7 @@ stateDiagram-v2
     Live --> Ended: backend 401 (endSessionForRender)
     Live --> Ended: sign-out (POST /auth/logout)
     Live --> Ended: idle or absolute timeout, at the next read or the 60 s sweep
-    Live --> Ended: evicted (store full) or BFF restart
+    Live --> Ended: evicted (store full, or its subject's cap of 10) or BFF restart
     Ended --> [*]: /auth/session-ended clears the cookie
 ```
 

@@ -107,18 +107,28 @@ export interface NewSession extends SessionTokens {
   readonly subject: string;
 }
 
+/**
+ * Sessions one Keycloak subject may hold at once. At the cap, a new sign-in evicts that subject's
+ * own least recently used session, so one account that scripts sign-ins (self-registration is on,
+ * and an SSO cookie needs no password) cannot push other users out of the store.
+ */
+export const MAX_SESSIONS_PER_SUBJECT = 10;
+
 /** `lastSeenAt` is rewritten on a read at most once per this interval (F.2 H.4). */
 export const LAST_SEEN_THROTTLE_MS = 60_000;
 
 /**
  * The bounded in-memory session store of docs/FRONTEND_PLAN.md F.2 H.4 (D-F06). A `Map` in least
- * recently used order (every read moves the entry to the end), at most `maxEntries` sessions (the
- * least recently used one is evicted), idle and absolute timeouts checked on every read and by
- * {@link sweep}. No persistence: a restart signs everyone out of the BFF, and the next request
- * signs in again through Keycloak's SSO session.
+ * recently used order (every read moves the entry to the end), at most
+ * {@link MAX_SESSIONS_PER_SUBJECT} sessions per subject (the subject's least recently used one is
+ * evicted) and at most `maxEntries` in all (the least recently used one is evicted), idle and
+ * absolute timeouts checked on every read and by {@link sweep}. No persistence: a restart signs
+ * everyone out of the BFF, and the next request signs in again through Keycloak's SSO session.
  */
 export class SessionStore {
   readonly #sessions = new Map<string, Session>();
+  /** The ID hashes of each subject's sessions, in the same least recently used order. */
+  readonly #bySubject = new Map<string, Set<string>>();
   readonly #clock: Clock;
   readonly #random: RandomBytes;
   readonly #maxEntries: number;
@@ -143,14 +153,23 @@ export class SessionStore {
     const idHash = hashId(id);
     const { subject, ...tokens } = input;
     const session = new Session(idHash, subject, this.#clock(), tokens);
-    while (this.#sessions.size >= this.#maxEntries) {
-      const oldest = this.#sessions.keys().next();
-      if (oldest.done) {
+    const own = this.#bySubject.get(subject) ?? new Set<string>();
+    for (const oldestOwn of own) {
+      if (own.size < MAX_SESSIONS_PER_SUBJECT) {
         break;
       }
-      this.#sessions.delete(oldest.value);
+      this.#delete(oldestOwn);
+    }
+    while (this.#sessions.size >= this.#maxEntries) {
+      const [oldest] = this.#sessions.keys();
+      if (oldest === undefined) {
+        break;
+      }
+      this.#delete(oldest);
     }
     this.#sessions.set(idHash, session);
+    own.add(idHash);
+    this.#bySubject.set(subject, own);
     return { id, session };
   }
 
@@ -166,6 +185,9 @@ export class SessionStore {
     }
     this.#sessions.delete(idHash);
     this.#sessions.set(idHash, session);
+    const own = this.#bySubject.get(session.subject);
+    own?.delete(idHash);
+    own?.add(idHash);
     return session;
   }
 
@@ -205,7 +227,7 @@ export class SessionStore {
   /** Removes the entry and returns it, live or expired (sign-out still needs its ID token). */
   remove(idHash: string): Session | null {
     const session = this.#sessions.get(idHash);
-    this.#sessions.delete(idHash);
+    this.#delete(idHash);
     return session ?? null;
   }
 
@@ -215,7 +237,7 @@ export class SessionStore {
     let removed = 0;
     for (const [idHash, session] of this.#sessions) {
       if (this.#deadline(session) <= now) {
-        this.#sessions.delete(idHash);
+        this.#delete(idHash);
         removed += 1;
       }
     }
@@ -232,9 +254,23 @@ export class SessionStore {
       return null;
     }
     if (this.#deadline(session) <= this.#clock()) {
-      this.#sessions.delete(idHash);
+      this.#delete(idHash);
       return null;
     }
     return session;
+  }
+
+  /** Deletes an entry from the store and from its subject's index. */
+  #delete(idHash: string): void {
+    const session = this.#sessions.get(idHash);
+    if (session === undefined) {
+      return;
+    }
+    this.#sessions.delete(idHash);
+    const own = this.#bySubject.get(session.subject);
+    own?.delete(idHash);
+    if (own?.size === 0) {
+      this.#bySubject.delete(session.subject);
+    }
   }
 }

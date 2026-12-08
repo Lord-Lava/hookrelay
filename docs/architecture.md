@@ -4662,6 +4662,14 @@ verified (Q-F13).
 8. **Cache and compression.** The proxy's `Cache-Control: no-store` reaches page responses (Next.js
    does not replace it); RSC requests are first redirected by Next.js to add its `_rsc`
    cache-busting parameter, then answered with the same headers.
+9. **Store bounds (PR #53 review, 2026-12-09).** The global caps alone let one actor evict
+   everyone else. With self-registration on and an SSO cookie, one account that scripts
+   `/auth/login` and the callback from many addresses filled the 10,000 session slots and evicted
+   every other user idle for more than about three minutes. The session store therefore holds at
+   most 10 sessions per Keycloak subject (`MAX_SESSIONS_PER_SUBJECT`, a documented constant): at
+   the cap a new sign-in evicts that subject's own least recently used session, and the global
+   `HOOKRELAY_SESSION_MAX_ENTRIES` stays the backstop. The residual: many accounts can still fill
+   the store, at 10 sessions per account.
 
 **Evidence.** `frontend/test/`: `oidc-flow.test.ts` (sign-in, ID-token validation, fixation,
 refresh single flight), `session-ended.test.ts` (the handler and the loop breaker),
