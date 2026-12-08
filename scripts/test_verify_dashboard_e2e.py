@@ -7,9 +7,11 @@ the backend override of the backend-401 phase, the JUnit totals, the log scan an
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name('verify-dashboard-e2e.py')
 _spec = importlib.util.spec_from_file_location('verify_dashboard_e2e', SCRIPT)
@@ -34,6 +36,35 @@ JUNIT = '''<?xml version="1.0" encoding="UTF-8"?>
 class VerifyDashboardE2eTest(unittest.TestCase):
 
     # ==================== VERSIONS ====================
+
+    def test_givenComposeUpFailedBeforeAnyContainer_whenChecked_thenComposeErrorReportedAndRunStops(self):
+        # Given: `up` failed and `ps -aq` lists nothing
+        started = subprocess.CompletedProcess([], 1, '', 'Error: Pool overlaps with other one on this address space')
+        live = mock.Mock()
+        live.compose.return_value = subprocess.CompletedProcess([], 0, '', '')
+        report = mock.Mock()
+
+        # When / Then
+        with self.assertRaises(RuntimeError):
+            e2e.require_containers(started, live, report)
+        report.check.assert_called_once()
+        name, passed, detail = report.check.call_args.args
+        self.assertEqual(('e2e-stack-healthy', False), (name, passed))
+        self.assertIn('Pool overlaps', detail)
+        live.inspect.assert_not_called()
+
+    def test_givenComposeUpFailedWithContainers_whenChecked_thenStatesAreInspectedAsBefore(self):
+        # Given: `up` failed but containers exist (an unhealthy service), so their states explain it
+        started = subprocess.CompletedProcess([], 1, '', 'dependency failed to start')
+        live = mock.Mock()
+        live.compose.return_value = subprocess.CompletedProcess([], 0, 'abc123\n', '')
+        report = mock.Mock()
+
+        # When
+        e2e.require_containers(started, live, report)
+
+        # Then
+        report.check.assert_not_called()
 
     def test_givenPinnedPlaywrightReference_whenVersionRead_thenItsVersion(self):
         # When / Then

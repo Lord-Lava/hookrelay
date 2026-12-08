@@ -160,6 +160,16 @@ class LogMirror(threading.Thread):
         self.join(timeout=60)
 
 
+
+def require_containers(started, live, report):
+    """After `docker compose up`: when it failed before creating any container (for example a subnet
+    or bridge-name conflict with a leftover stack), report Compose's own error and stop, instead of
+    inspecting containers that do not exist (which hid the cause behind `docker inspect ''`)."""
+    if started.returncode != 0 and not live.compose('ps', '-aq', check=False).stdout.strip():
+        report.check('e2e-stack-healthy', False,
+                     f'up failed before any container existed: {started.stderr.strip()[-600:]}')
+        raise RuntimeError('docker compose up created no container; see e2e-stack-healthy')
+
 def run(args):
     vcp = load_verify_compose_prod()
     helpers = vcp.load_compose_helpers()
@@ -200,6 +210,7 @@ def run(args):
             if rendered.returncode != 0:
                 raise RuntimeError('render-realm.py failed: ' + rendered.stderr.strip()[-300:])
             started = live.compose('up', '-d', '--wait', '--wait-timeout', '420', check=False)
+            require_containers(started, live, report)
             states = {service: live.inspect(service)['State'] for service in vcp.ADDRESSES}
             report.check('e2e-stack-healthy',
                          started.returncode == 0 and all(state_['Status'] == 'running' for state_ in states.values()),
