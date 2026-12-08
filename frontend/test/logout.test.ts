@@ -76,7 +76,9 @@ describe('sign-out', () => {
   const forgeries: ReadonlyArray<readonly [label: string, headers: Record<string, string>]> = [
     ['no Origin', {}],
     ['Origin null', { origin: 'null' }],
-    ['sibling host', { origin: 'https://evil.localhost', 'sec-fetch-site': 'same-site' }],
+    // https://evil.localhost is not same-site with http://localhost:3001 (another scheme and host);
+    // the request only claims to be, so neither header may let it through.
+    ['foreign origin claiming Sec-Fetch-Site same-site', { origin: 'https://evil.localhost', 'sec-fetch-site': 'same-site' }],
   ];
   for (const [label, headers] of forgeries) {
     test(`givenForgedLogout_whenHandled_thenForbiddenAndSessionKept (${label})`, async () => {
