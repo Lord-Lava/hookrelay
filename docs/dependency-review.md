@@ -847,7 +847,7 @@ binaries of other platforms. `scripts/check-frontend.py` enforces these properti
 | `eslint-config-next` | 16.5.0 | development | MIT | github.com/vercel/next.js, Vercel | 2026-12-02 | Next.js lint configuration; pinned to the Next.js version (`check-stack-versions.py` compares them). Provenance. |
 | `openapi-typescript` | 7.13.0 | development | MIT | github.com/openapi-ts/openapi-typescript | 2026-02-11 | Generates `src/server/backend/types.gen.ts` from `docs/openapi.yaml` offline; CI checks freshness. Provenance. |
 | `@playwright/test` | 1.65.2 | development | Apache-2.0 | github.com/microsoft/playwright, Microsoft | 2026-12-01 | End-to-end tests (F.3). An optional peer of `next`, so npm marks it `devOptional`. Browsers come from the pinned Playwright image, never from `npx playwright install`. Provenance. |
-| `@axe-core/playwright` | 4.14.1 | development | MPL-2.0 | github.com/dequelabs/axe-core-npm, Deque | 2026-11-24 | Accessibility assertions (F.3). MPL-2.0 dev-only test tool, never shipped: accepted by the maintainer on 2026-12-07 (Q-F09). Provenance. |
+| `@axe-core/playwright` | 4.14.1 | development | MPL-2.0 | github.com/dequelabs/axe-core-npm, Deque | 2026-11-24 | Accessibility assertions: admitted in F.3 with the Playwright suite, first used by F.4's axe scans (nothing in `frontend/e2e/` imports it in F.3). MPL-2.0 dev-only test tool, never shipped: accepted by the maintainer on 2026-12-07 (Q-F09). Provenance. |
 
 ### Checklist (AGENTS.md section 4.1)
 
