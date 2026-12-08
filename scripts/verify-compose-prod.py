@@ -832,15 +832,15 @@ def caddy_redacts_secrets(block):
                     for header in ('X-Api-Key', 'Authorization', 'Proxy-Authorization', 'Cookie')))
 
 
-# Query parameters whose values the access log of the sign-in site replaces (pull request #48 review):
-# Keycloak's action tokens (password reset and email verification links), its login-flow session
-# code, the ID token of a logout, a login hint (an address) and an authorization code.
-REDACTED_QUERY_KEYS = ('key', 'session_code', 'id_token_hint', 'login_hint', 'code')
-# Query values of the sign-in flows that edge-log does not replace but Caddy's error log must (PR #53
-# review, DEPLOY 1): the authorization request's state and nonce, Keycloak's login-action client_data
-# (its redirect URI and state), and session_state and iss, which only a callback on the sign-in host
-# would carry (kept so the list equals the dashboard release's).
-SIGN_IN_FLOW_QUERY_KEYS = ('state', 'nonce', 'client_data', 'session_state', 'iss')
+# Query parameters whose values the access log of the sign-in site replaces (pull request #48 review,
+# extended by the PR #53 review): Keycloak's action tokens (password reset and email verification
+# links), its login-flow session code, the sign-in's client_data (its redirect URI and state), state
+# and nonce, the ID token of a logout, a login hint (an address) and an authorization code.
+REDACTED_QUERY_KEYS = ('key', 'session_code', 'client_data', 'state', 'nonce', 'id_token_hint', 'login_hint', 'code')
+# Query values that edge-log does not replace but Caddy's error log must (PR #53 review, DEPLOY 1):
+# session_state and iss, which only a callback on the sign-in host would carry (kept so the list
+# equals the dashboard release's).
+SIGN_IN_FLOW_QUERY_KEYS = ('session_state', 'iss')
 # The default (error) logger of both Caddyfiles redacts edge-log's keys and the sign-in flow's.
 ERROR_LOG_QUERY_KEYS = tuple(dict.fromkeys(REDACTED_QUERY_KEYS + SIGN_IN_FLOW_QUERY_KEYS))
 
@@ -1047,6 +1047,9 @@ def check_caddy_structure(caddyfiles, files):
         problem('edge-log does not redact X-Api-Key and credentials')
     if not any(caddy_redacts_query(block) for block in edge_log):
         problem(f'edge-log does not replace the query values {", ".join(REDACTED_QUERY_KEYS)}')
+    if not any(re.search(r'resp_headers>Location\s+delete\b', block) for block in edge_log):
+        problem('edge-log does not delete the Location header (Keycloak\'s redirect after the sign-in form '
+                'carries the authorization code and state)')
     for file in (SITE_SNIPPET, AUTH_SITE_FILE):
         lines = strip_comments(files.get(file, '')).splitlines()
         stripped = [line.strip() for line in lines]
@@ -2028,13 +2031,17 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
     live.https('GET', '/realms/hookrelay/protocol/openid-connect/logout?' + urllib.parse.urlencode(
         {'id_token_hint': id_token_hint}), host=AUTH_HOST)
     caddy_log = live.compose('logs', '--no-color', 'caddy').stdout
+    # The login's state and nonce are replaced too (PR #53 review; the sign-in's state never reaches
+    # the access log); the code challenge is a hash and stays, so the request can be found by it.
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(login).query)
     leaked = [label for label, value in [('bearer token', bearer), ('cookie', cookie), ('action token', action_token),
-                                         ('id_token_hint', id_token_hint)]
+                                         ('id_token_hint', id_token_hint), ('state', query['state'][0]),
+                                         ('nonce', query['nonce'][0])]
               + [(f'Set-Cookie value {index}', value) for index, value in enumerate(session_values)] if value in caddy_log]
     # The query filter re-encodes the logged query string with sorted keys, so the login request is
-    # found by its path and its state value rather than by the exact URL.
-    state = urllib.parse.parse_qs(urllib.parse.urlsplit(login).query)['state'][0]
-    logged = '/realms/hookrelay/protocol/openid-connect/auth?' in caddy_log and f'state={state}' in caddy_log
+    # found by its path, its code challenge and the replaced state rather than by the exact URL.
+    logged = any('/realms/hookrelay/protocol/openid-connect/auth?' in line and f'code_challenge={challenge}' in line
+                 and 'state=REDACTED' in line and 'nonce=REDACTED' in line for line in caddy_log.splitlines())
     report.check('live-auth-log-redaction',
                  status == 200 and session_values and not leaked and logged and 'key=REDACTED' in caddy_log
                  and 'id_token_hint=REDACTED' in caddy_log,

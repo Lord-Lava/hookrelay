@@ -265,9 +265,13 @@ COMPLIANT_CADDYFILE = '''{
 \t\t\trequest>headers>Proxy-Authorization delete
 \t\t\trequest>headers>Cookie delete
 \t\t\tresp_headers>Set-Cookie delete
+\t\t\tresp_headers>Location delete
 \t\t\trequest>uri query {
 \t\t\t\treplace key REDACTED
 \t\t\t\treplace session_code REDACTED
+\t\t\t\treplace client_data REDACTED
+\t\t\t\treplace state REDACTED
+\t\t\t\treplace nonce REDACTED
 \t\t\t\treplace id_token_hint REDACTED
 \t\t\t\treplace login_hint REDACTED
 \t\t\t\treplace code REDACTED
@@ -1522,6 +1526,20 @@ class KeycloakPolicyTest(unittest.TestCase):
 
                 # Then both the sign-in site and the snippet structure report it
                 self.assertTrue({'caddy-auth-site', 'caddy-structure'} <= rules(violations), violations)
+
+    def test_givenAccessLogKeepsTheLocationHeader_whenChecked_thenViolation(self):
+        # Given the shared access log without the deletion of the response's Location header, which
+        # carries the authorization code and state of Keycloak's redirect after the sign-in form
+        caddyfiles, files = caddy_files()
+        line = '\t\t\tresp_headers>Location delete\n'
+        self.assertIn(line, files['snippets/edge-hardening.caddy'])
+        files['snippets/edge-hardening.caddy'] = files['snippets/edge-hardening.caddy'].replace(line, '')
+
+        # When
+        violations = verify.check_caddy_structure(caddyfiles, files)
+
+        # Then
+        self.assertIn('caddy-structure', rules(violations), violations)
 
     def test_givenSiteWithoutEdgeHardeningSnippet_whenChecked_thenViolation(self):
         for file in ('hookrelay-site.caddy', 'keycloak-site.caddy'):
