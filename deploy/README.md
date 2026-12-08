@@ -32,7 +32,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
 | `egress/load-egress-policy.sh`, `egress/egress.conf.example` | loads the firewall with the host's SSH allowlist (and optional edge ranges) in one transaction |
 | `egress/hookrelay-egress.service`, `egress/docker-requires-egress.conf` | systemd unit, and a Docker drop-in that refuses to start Docker without the firewall |
 | `egress/verify-egress.sh` | proves the firewall at runtime on the host |
-| `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release; `--recreate-backend`, `--recreate-postgres` or `--recreate-keycloak` after a secrets-only change |
+| `bin/deploy.sh` | checks, pulls by digest, starts, smoke-tests and records a release; `--recreate-backend`, `--recreate-frontend`, `--recreate-postgres` or `--recreate-keycloak` after a secrets-only change |
 | `bin/render-secrets.sh` | renders `HOOKRELAY_SECRETS_DIR` from the SOPS store (or a plain directory) after checking every value and permission (remediation step R8.4, [docs/secrets.md](../docs/secrets.md)) |
 | `bin/unlock.sh`, `bin/unlock-deploy.sh` | the unlock after every boot (step R8.4b, ADR-025): the host identity on standard input into a private tmpfs file, render, delete; then, detached from the SSH session as the transient unit `hookrelay-unlock-deploy.service`, `deploy.sh` and the overdue scheduled jobs ([host-unlock.md](../docs/runbooks/host-unlock.md)) |
 | `bin/check-secret-storage.py` | refuses a secrets directory that is not on tmpfs, unencrypted swap and an age identity on disk; run by `unlock.sh` and `deploy.sh` |
@@ -448,7 +448,12 @@ the stack; Caddy does not wait for it and answers 502 or 503 on the dashboard ho
 After rotating `keycloak-dashboard-client-secret`
 ([keycloak-operations.md](../docs/runbooks/keycloak-operations.md#client-secret-rotation)), unlock
 with `--render-only`, run `configure-realm.sh`, and recreate the dashboard so that it reads the new
-file: `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml up -d --no-deps --force-recreate frontend`.
+file: `sudo deploy/bin/deploy.sh --recreate-frontend`. It runs every check of a deployment first
+(the scrubbed Compose environment, `HOOKRELAY_FRONTEND_IMAGE` equal to `frontend-image-digest.txt`,
+the signatures with `HOOKRELAY_REQUIRE_SIGNATURE=true`), recreates only `frontend`, waits for its
+`/healthz` health check and then for `/healthz` through Caddy. Never recreate it with a raw
+`docker compose ... up`: Compose prefers an exported `HOOKRELAY_FRONTEND_IMAGE` over the
+environment file, so a stray variable in the shell would start another image unchecked.
 The sessions live in the dashboard's memory (D-F06), so every recreate or restart ends them; a
 user's next request goes through Keycloak again, which signs them in without a password while their
 Keycloak session lasts. `deploy.sh --rollback` changes the backend image only; to roll the

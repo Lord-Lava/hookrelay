@@ -8,6 +8,12 @@
 #                                        Compose sees no change: after deploy/bin/render-secrets.sh
 #                                        changed only backend secret files, which a container reads when it
 #                                        starts (docs/secrets.md, step R8.4)
+#   sudo deploy/bin/deploy.sh --recreate-frontend
+#                                        as the first form, but recreate the dashboard (frontend) container
+#                                        even if Compose sees no change: after a rotation of
+#                                        keycloak-dashboard-client-secret, which the dashboard reads when it
+#                                        starts (docs/runbooks/keycloak-operations.md); waits for its /healthz
+#                                        health check, and the smoke for /healthz through Caddy
 #   sudo deploy/bin/deploy.sh --recreate-postgres
 #                                        recreate only postgres and leave the backend release records
 #                                        unchanged: after deploy/bin/render-secrets.sh
@@ -91,6 +97,7 @@ deploy_lock=/run/lock/hookrelay-deploy.lock
 systemd_unit_dir=/etc/systemd/system
 check_only=false
 recreate_backend=false
+recreate_frontend=false
 recreate_postgres=false
 recreate_keycloak=false
 rollback=false
@@ -98,10 +105,11 @@ case "${1:-}" in
 '') ;;
 --check) check_only=true ;;
 --recreate-backend) recreate_backend=true ;;
+--recreate-frontend) recreate_frontend=true ;;
 --recreate-postgres) recreate_postgres=true ;;
 --recreate-keycloak) recreate_keycloak=true ;;
 --rollback) rollback=true ;;
-*) echo "usage: deploy.sh [--check | --recreate-backend | --recreate-postgres | --recreate-keycloak | --rollback]" >&2; exit 2 ;;
+*) echo "usage: deploy.sh [--check | --recreate-backend | --recreate-frontend | --recreate-postgres | --recreate-keycloak | --rollback]" >&2; exit 2 ;;
 esac
 
 # Secret files of compose.prod.yml, rendered by render-secrets.sh; each is root-owned, mode 0444,
@@ -616,6 +624,34 @@ smoke_dashboard() { # the dashboard host answers its health route through Caddy 
 	note "smoke passed: https://$host/healthz 200 (the dashboard)"
 }
 
+# Starts the stack, or recreates the one service of a --recreate-* mode, and waits until it is healthy.
+start_stack() {
+	if $recreate_backend; then
+		# Compose sees no configuration change when only the content of a secret file changed.
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate backend ||
+			fail "the backend did not become healthy; inspect 'docker compose ... ps' and the logs"
+	elif $recreate_frontend; then
+		# The dashboard reads its client secret file only when it starts; --wait waits for the image's
+		# health check of /healthz. Through compose(), so only the checked HOOKRELAY_FRONTEND_IMAGE of the
+		# environment file (equal to frontend-image-digest.txt) can be started.
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate frontend ||
+			fail "the dashboard did not become healthy; inspect 'docker compose ... logs frontend'"
+	elif $recreate_postgres; then
+		# Postgres renders /run/pgbackrest/pgbackrest.conf from mounted secret files only at startup.
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate postgres ||
+			fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
+		HOOKRELAY_COMPOSE=$(compose_string) "$deploy_dir/postgres/bin/ensure-keycloak-database.sh" ||
+			fail "role and database keycloak could not be ensured after recreating postgres"
+	elif $recreate_keycloak; then
+		# Keycloak reads keycloak.conf only when it starts; prepare_keycloak has applied the password.
+		compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate keycloak ||
+			fail "keycloak did not become healthy; inspect 'docker compose ... logs keycloak'"
+	else
+		compose up --detach --wait --wait-timeout 300 --remove-orphans ||
+			fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
+	fi
+}
+
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
 	return 0
 fi
@@ -660,24 +696,7 @@ if ! $recreate_postgres && ! $recreate_keycloak; then
 	release_started=true
 fi
 prepare_keycloak
-if $recreate_backend; then
-	# Compose sees no configuration change when only the content of a secret file changed.
-	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate backend ||
-		fail "the backend did not become healthy; inspect 'docker compose ... ps' and the logs"
-elif $recreate_postgres; then
-	# Postgres renders /run/pgbackrest/pgbackrest.conf from mounted secret files only at startup.
-	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate postgres ||
-		fail "postgres did not become healthy; inspect 'docker compose ... ps' and the logs"
-	HOOKRELAY_COMPOSE=$(compose_string) "$deploy_dir/postgres/bin/ensure-keycloak-database.sh" ||
-		fail "role and database keycloak could not be ensured after recreating postgres"
-elif $recreate_keycloak; then
-	# Keycloak reads keycloak.conf only when it starts; prepare_keycloak has applied the password.
-	compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate keycloak ||
-		fail "keycloak did not become healthy; inspect 'docker compose ... logs keycloak'"
-else
-	compose up --detach --wait --wait-timeout 300 --remove-orphans ||
-		fail "the stack did not become healthy; inspect 'docker compose ... ps' and the logs"
-fi
+start_stack
 
 # Queue bounds of config/rabbitmq/definitions.json (ADR-021 addendum), imported through the Erlang
 # cookie inside the container: the application user has no management permission.

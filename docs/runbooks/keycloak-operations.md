@@ -177,7 +177,8 @@ secret fail from the moment Keycloak has the new one until the client is redeplo
 3. Create a temporary administrator, run `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin`,
    and immediately redeploy the clients that use the secret: the dashboard for
    `keycloak-dashboard-client-secret`, which reads its secret file once at start (step F.3:
-   `docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml up -d --no-deps --force-recreate frontend`;
+   `deploy/bin/deploy.sh --recreate-frontend`, which checks the dashboard image against
+   `frontend-image-digest.txt` through the scrubbed Compose environment and waits for `/healthz`;
    the recreate ends every dashboard session, and users sign in again through their Keycloak
    session), and the backend (`deploy/bin/deploy.sh --recreate-backend`) for
    `hookrelay.console.keycloak-admin.client-secret`.

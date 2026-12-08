@@ -362,6 +362,83 @@ class DeployScriptTest(unittest.TestCase):
         self.assertIn("https://app.hook-relay.dev/healthz answered '502', expected 200", result.stderr)
 
 
+    # ==================== RECREATING THE DASHBOARD (PR #53 review, DEPLOY 4) ====================
+
+    MODES = ('check_only', 'recreate_backend', 'recreate_frontend', 'recreate_postgres', 'recreate_keycloak', 'rollback')
+
+    def parse(self, option):
+        """Sources deploy.sh with option as its argument and prints the mode flags it set."""
+        script = ('set -euo pipefail; source "$1" "$2"; for mode in ' + ' '.join(self.MODES)
+                  + '; do printf "%s=%s\\n" "$mode" "${!mode}"; done')
+        return subprocess.run(['bash', '-c', script, 'test', str(DEPLOY_SCRIPT), option],
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def recording_docker(self, status=0):
+        """A docker that records its arguments, the names (never the values) of its environment and the
+        HOOKRELAY_IMAGE it was given."""
+        self.fake('docker', '#!/usr/bin/env bash\nstate=$(dirname "$0")/state\nprintf \'%s\\n\' "$*" >> "$state/docker.log"\n'
+                            'compgen -e | sort > "$state/docker.env-names"\n'
+                            'printf \'%s\\n\' "${HOOKRELAY_IMAGE-}" > "$state/docker.image"\n'
+                            f'exit {status}\n')
+
+    def test_givenRecreateFrontendOption_whenParsed_thenOnlyTheFrontendModeIsSet(self):
+        # When
+        result = self.parse('--recreate-frontend')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([f'{mode}={"true" if mode == "recreate_frontend" else "false"}' for mode in self.MODES],
+                         result.stdout.split())
+
+    def test_givenUnknownOption_whenParsed_thenUsageListsTheFrontendMode(self):
+        # When
+        result = self.parse('--recreate-everything')
+
+        # Then
+        self.assertEqual(2, result.returncode)
+        self.assertIn('--recreate-frontend', result.stderr)
+
+    def test_givenRecreateFrontend_whenTheStackStarts_thenOnlyTheFrontendIsRecreatedThroughTheScrubbedCompose(self):
+        # Given: an exported image variable, which Compose would prefer over the checked environment file
+        self.recording_docker()
+        exported = 'export HOOKRELAY_FRONTEND_IMAGE=ghcr.io/attacker/hookrelay-frontend@sha256:' + 'c' * 64
+
+        # When
+        result = self.run_function('start_stack', 'recreate_frontend=true', exported)
+
+        # Then: one force-recreate of frontend that waits for its /healthz health check, and Compose
+        # never sees the exported reference
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([f'compose --env-file {self.env_file} -f {REPOSITORY}/deploy/compose.prod.yml up --detach '
+                          '--wait --wait-timeout 300 --no-deps --force-recreate frontend'],
+                         (self.state / 'docker.log').read_text().splitlines())
+        names = set((self.state / 'docker.env-names').read_text().split()) - {'PWD', 'OLDPWD', 'SHLVL', '_'}
+        self.assertEqual({'PATH', 'HOME', 'HOOKRELAY_IMAGE'}, names)
+        self.assertEqual('example\n', (self.state / 'docker.image').read_text())
+
+    def test_givenUnhealthyDashboard_whenRecreated_thenRefusedNamingTheFrontend(self):
+        # Given: Compose's --wait reports the dashboard unhealthy
+        self.recording_docker(status=1)
+
+        # When
+        result = self.run_function('start_stack', 'recreate_frontend=true')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertIn('the dashboard did not become healthy', result.stderr)
+
+    def test_givenNoRecreateOption_whenTheStackStarts_thenTheWholeStackIsStarted(self):
+        # Given
+        self.recording_docker()
+
+        # When
+        result = self.run_function('start_stack')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue((self.state / 'docker.log').read_text().strip().endswith(
+            'up --detach --wait --wait-timeout 300 --remove-orphans'))
+
     # ==================== DUMP RECIPIENT (PR #51 review, maintainer comment 9) ====================
 
     def check_dump_recipient(self, recipient, timer_installed):
