@@ -38,7 +38,8 @@ Rules that hold everywhere (AGENTS.md sections 7.4, 7.5 and 13):
 | PostgreSQL superuser password `postgres-superuser-password` | the store; rendered file read by PostgreSQL once, for a new data directory | operator | as the application password | everything in the database, roles included | compromise case 3 |
 | RabbitMQ application password `spring.rabbitmq.password` (and the derived `rabbitmq-application-password.conf`) | the store; rendered files read by the backend and, for a new broker volume, by RabbitMQ | operator | as the database passwords | publish to and consume from `hookrelay.*` on the data network: a forged notification is rejected unless it names an existing outbox row, and fan-out deduplicates by event; a consumed one delays fan-out until the outbox row is published again; notifications carry identifiers only | compromise case 4 |
 | Backup credential `pgbackrest-repo1-azure-key` (step R8.5): a service SAS of the `hookrelay-backups` container, bound to a stored access policy | the store; rendered file, mounted into the `postgres` container as a Compose file secret (step R8.5; required) | operator | before the policy expires (at most 90 days), and at once on suspicion | read, overwrite and delete the backups (soft delete keeps deleted blobs 7 days); backups are encrypted with the cipher passphrase | [deploy/azure/README.md](../deploy/azure/README.md#10-storage-for-off-host-backups-beta) step 10; compromise case 8 |
-| Backup cipher passphrase `pgbackrest-repo1-cipher-pass` (step R8.5) | the store; rendered file, mounted into the `postgres` container as a Compose file secret (step R8.5; required) | operator | on exposure (a new passphrase needs a new pgBackRest repository, R8.5) | with the SAS: every backup, so the database contents and, with a master key, the endpoint secrets | compromise case 8 |
+| Backup cipher passphrase `pgbackrest-repo1-cipher-pass` (step R8.5) | the store; rendered file, mounted into the `postgres` container as a Compose file secret (step R8.5; required) | operator | on exposure: a new passphrase goes with a new pgBackRest repository at a new path (`HOOKRELAY_PGBACKREST_REPO_PATH`) | with the SAS: every backup, so the database contents and, with a master key, the endpoint secrets | [Rotating the backup cipher passphrase](#rotating-the-backup-cipher-passphrase-a-new-repository); compromise case 8 |
+| Retired backup cipher passphrase `pgbackrest-repo1-cipher-pass.<old path>` (for example `pgbackrest-repo1-cipher-pass.hookrelay`) | the escrow store only, never rendered, while the old repository it opens still exists (including the 7 days of soft delete), then destroyed | maintainer | follows the passphrase | with a read credential of the container, every backup of the old repository | [Rotating the backup cipher passphrase](#rotating-the-backup-cipher-passphrase-a-new-repository) steps 2 and 9 |
 | Keycloak database password `keycloak-db-password` (step A.1; 32 or more of `[A-Za-z0-9]`) and the derived `keycloak.conf` | the store; rendered file read by PostgreSQL's init script once and by `ensure-keycloak-database.sh` on every deployment (`ALTER ROLE keycloak ... PASSWORD`); `keycloak.conf` (`db-password=`, derived by `render-secrets.sh`, refused in the store) read by Keycloak at start | operator | on a trigger; paid production: every 90 days | read and write of database `keycloak` only (accounts, credential hashes, sessions, the realm's signing keys), from the data network only | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) (database password rotation); compromise case 3 |
 | Keycloak client secret `keycloak-dashboard-client-secret` (step A.1; 43 or more base64url characters) | the store; rendered file applied to client `hookrelay-dashboard` by `configure-realm.sh`; read by the dashboard BFF from step F.3 | operator | on a trigger; paid production: every 90 days | with a user's authorization code: that user's tokens (PKCE S256 and the exact redirect URI still apply); no access to other users | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) (client-secret rotation) |
 | Keycloak client secret `hookrelay.console.keycloak-admin.client-secret` (step A.1; 43 or more base64url characters) | the store; rendered file applied to client `hookrelay-backend-admin` by `configure-realm.sh`; mounted into the backend since step A.7 (`KeycloakAdminClient`: account deletion and the live claim lookup) | operator | on a trigger; paid production: every 90 days | Keycloak's Admin API for realm `hookrelay` users only (`manage-users`, `view-users`): create, change, disable or delete accounts and reset their credentials; no client, realm or master-realm access | [keycloak-operations.md](runbooks/keycloak-operations.md#actions) (client-secret rotation); [keycloak-outage.md](runbooks/keycloak-outage.md) |
@@ -421,12 +422,137 @@ runbook with the new unlock path.
 | `hookrelay.console.keycloak-admin.client-secret` | rotate | keycloak-operations.md | a client-credentials token of `hookrelay-backend-admin` (`manage-users`) from the sign-in host's public token endpoint: create, change or delete the realm's accounts |
 | `keycloak-dashboard-client-secret` | rotate | keycloak-operations.md | with a user's authorization code, that user's tokens (PKCE S256 and the exact redirect URI still apply) |
 | `pgbackrest-repo1-azure-key` (SAS) | rotate: new stored access policy, then delete the old one, which revokes the old token | [deploy/azure/README.md](../deploy/azure/README.md#10-storage-for-off-host-backups-beta) step 10, Rotation | read, overwrite and delete the backups until the policy expires (at most 90 days), from the VM's subnet or the admin address only (storage firewall) |
-| `pgbackrest-repo1-cipher-pass` | rotate, which means a new repository: a new `repo1-path`, a full backup into it, and the old repository kept until the new one is verified (or deleted at once while it holds no customer data) | [backup-restore.md](operations/backup-restore.md#retention-and-encryption-rules) | with the SAS (same disk, same snapshot) every backup of the old repository, so the database and, with the old master key, the endpoint secrets |
+| `pgbackrest-repo1-cipher-pass` | rotate (APPROVED 2026-12-09), which means a new repository: a new path `HOOKRELAY_PGBACKREST_REPO_PATH` in the same container `hookrelay-backups` (no Azure change), the new passphrase and a fresh full backup. The old repository and its passphrase (escrowed under a retired name) stay restorable until the new repository has a verified full backup and a passing restore drill; then the old path's blobs and the retired passphrase are deleted. Rejected: deleting and recreating the repository (loses the backups from before the migration), a new container (an Azure change), not rotating | [Rotating the backup cipher passphrase](#rotating-the-backup-cipher-passphrase-a-new-repository) below | with the SAS (same disk, same snapshot) every backup of the old repository, so the database and, with the old master key, the endpoint secrets |
 | `keycloak-smtp-password` | only if SMTP is enabled (it is off) | keycloak-operations.md | sending mail as the configured sender |
 | the old host identity | retired by step 1 (recipient removed, new data key) | this section | earlier revisions of the store in the operations repository stay readable with it, which is why the values themselves rotate |
 
 The Caddy ACME account key is not affected (the `caddy_data` volume lies on the data disk and was
 never a rendered secret).
+
+### Rotating the backup cipher passphrase: a new repository
+
+pgBackRest encrypts a repository with one passphrase for its whole life, so a new passphrase needs a
+new repository. The maintainer decided on 2026-12-09 to start it at a new path in the same
+container, keep the old repository and its passphrase restorable until the new one is proven, and
+only then delete both. The path is `HOOKRELAY_PGBACKREST_REPO_PATH` of `deploy/.env.prod` (empty or
+unset: `/hookrelay`, the repository of every host deployed before the setting;
+[configuration.md](configuration.md#beta-deployment-variables)). The SAS stays as it is: it covers
+the whole container (rotating it is its own row above). The commands run on the maintainer's
+machine, from the workstation that holds the host identity (`ssh hr-beta`), or from the admin
+address that the storage firewall admits (`az`); `<storage-account>` is `HOOKRELAY_BACKUP_AZURE_ACCOUNT`.
+The examples use `/hookrelay` as the old path and `/hookrelay-202612` as the new one.
+
+**VERIFY BEFORE RUNNING** the `az storage` commands of steps 1, 5 and 8: they are not part of a
+tested procedure. Check their options against `az storage blob list --help` and
+`az storage blob delete-batch --help` of the installed CLI. Step 5 confirms that the blob names
+of a repository start with its path without the leading slash, which step 8's deletion relies on.
+
+1. **Choose the path and check both sides.** `/hookrelay-<yyyymm>` of the rotation's month: a
+   sibling of the old path, never inside it (step 8 deletes everything under the old path), and
+   never under `/logical`, where the dumps' lifecycle rule deletes blobs (`deploy.sh` refuses it).
+   Its prefix must be empty, and the old repository must be healthy:
+
+   ```bash
+   az storage blob list --account-name <storage-account> --container-name hookrelay-backups --auth-mode key \
+     --prefix hookrelay-202612/ --num-results '*' --query 'length(@)'      # 0
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh info'  # the old repository's backups
+   ```
+
+   Note the oldest full backup that `info` lists. From step 4 on pgBackRest no longer expires the
+   old repository, so step 8 must run before that backup is 28 days old, or the 35-day maximum
+   backup lifetime of [backup-restore.md](operations/backup-restore.md#retention-and-encryption-rules)
+   does not hold. Steps 4 to 6 take a few hours.
+2. **Escrow the old passphrase, then replace it** (maintainer's machine). In
+   `sops edit hookrelay.escrow.enc.yaml` add `pgbackrest-repo1-cipher-pass.hookrelay`: the store
+   name, a dot and the old path without its slash (slashes inside it become dashes), as a retired
+   signing key is `hookrelay.signing.decryption-keys.<version>`. Read the live value into the
+   editor, never through the terminal or the clipboard: in vim
+   `:r !sops decrypt --extract '["pgbackrest-repo1-cipher-pass"]' hookrelay.prod.enc.yaml`, then turn
+   the line into `pgbackrest-repo1-cipher-pass.hookrelay: <that value>` and add a comment with
+   today's date, the old path and "delete at step 9". The escrow store is encrypted to the
+   maintainer identity only and never reaches the host; the live store cannot hold the retired
+   passphrase, because `render-secrets.sh` refuses a name it does not know. Then, in
+   `sops edit hookrelay.prod.enc.yaml`, replace the value of `pgbackrest-repo1-cipher-pass` with a
+   new one generated in the editor (`:r !openssl rand -base64 48`). Commit both files and copy the
+   live store to the host ([Editing](#the-secret-store-sops-with-age-private-beta)). Nothing is
+   rendered yet: the host still runs on the old passphrase and the old path.
+3. **Set the path** in `deploy/.env.prod` (a file made from an older example lacks the line, so it
+   is appended), and let `deploy.sh` check it before anything changes:
+
+   ```bash
+   ssh hr-beta "sudo sed -i 's#^HOOKRELAY_PGBACKREST_REPO_PATH=.*\$#HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612#' /opt/hookrelay/deploy/.env.prod"
+   ssh hr-beta "sudo grep -qx 'HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612' /opt/hookrelay/deploy/.env.prod || echo 'HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612' | sudo tee -a /opt/hookrelay/deploy/.env.prod >/dev/null"
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh --check'
+   ```
+
+   The new path and the new passphrase must reach PostgreSQL in the same start, which step 4 does:
+   a path change with the old passphrase would create the new repository under the exposed one.
+4. **Render and recreate PostgreSQL, without the scheduled jobs** (the new repository has no
+   stanza yet):
+
+   ```bash
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --defer-overdue --recreate-postgres' < hr-beta-host.agekey
+   ```
+
+   On a locked host (after a boot) use `unlock.sh --defer-overdue`, which starts every container.
+   PostgreSQL now renders `repo1-path=/hookrelay-202612` with the new passphrase; WAL archiving
+   fails and is retried until step 5 creates the stanza, and no customer traffic runs before its
+   `check` succeeds.
+5. **Stanza, check, full backup and verification** of the new repository, on the host
+   ([backup-restore.md, First setup](operations/backup-restore.md#first-setup-on-the-host) step 3;
+   the backup jobs through `host-state.py`, so that their successes are recorded):
+
+   ```bash
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh stanza-create'
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh check'
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py run backup-full'
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py run backup-verify'
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh info'      # one full backup, WAL from it on
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py run-overdue'   # the jobs step 4 deferred
+   az storage blob list --account-name <storage-account> --container-name hookrelay-backups --auth-mode key \
+     --prefix hookrelay-202612/ --num-results '*' --query 'length(@)'          # now more than 0
+   ```
+
+   The last command shows the new repository's blobs under `hookrelay-202612/`; the same command
+   with `--prefix hookrelay/` still counts the old repository's.
+6. **Restore drill against the new repository**: the `--latest` drill of
+   [backup-restore.md, The drill](operations/backup-restore.md#the-drill), with its drill-only,
+   read-only secrets directory ([Azure guide](../deploy/azure/README.md#10-storage-for-off-host-backups-beta)
+   step 10; the passphrase it copies from `/run/hookrelay/secrets` is now the new one). The drill
+   reads its repository settings from `deploy/.env.prod`, so it restores from the path the host
+   writes to. It must report `PASS`; record the report's `status` and `rto_seconds` in the deployment
+   log. With a wrong path the drill fails, because the old repository does not open with the new
+   passphrase; it cannot pass against the old repository by mistake.
+7. **Rollback, possible until step 8.** The old repository is unchanged. If step 5 or 6 fails and
+   cannot be fixed, put the retired value back as `pgbackrest-repo1-cipher-pass` in the live store,
+   set `HOOKRELAY_PGBACKREST_REPO_PATH=` (empty) again, run step 4's unlock, then
+   `pgbackrest.sh check` and `host-state.py run backup-full`. The old repository lacks the WAL
+   archived to the new path in the meantime, so that new full backup is its first recoverable point
+   after the switch.
+8. **Delete the old repository**, only after steps 5 and 6 passed. The pattern matches the old
+   path's blobs only (`hookrelay/...`), not `hookrelay-202612/` and not `logical/`; check the dry
+   run's list before the deletion:
+
+   ```bash
+   az storage blob delete-batch --account-name <storage-account> --source hookrelay-backups --auth-mode key \
+     --pattern 'hookrelay/*' --dryrun
+   # IRREVERSIBLE once soft delete ends (7 days): deletes every backup of the old repository
+   az storage blob delete-batch --account-name <storage-account> --source hookrelay-backups --auth-mode key \
+     --pattern 'hookrelay/*'
+   az storage blob list --account-name <storage-account> --container-name hookrelay-backups --auth-mode key \
+     --prefix hookrelay/ --num-results '*' --query 'length(@)'           # 0
+   ssh hr-beta 'sudo /opt/hookrelay/scripts/backup/pgbackrest.sh check'  # the new repository is unaffected
+   ```
+
+   Soft delete keeps the deleted blobs 7 days ([inventory](#inventory), the backup credential's
+   row); within that time `az storage blob undelete` can bring one back, and the 7 days count
+   toward the 35-day maximum backup lifetime.
+9. **Delete the retired passphrase** when the soft delete of step 8 has ended (7 days later): until
+   then an undelete of the old repository is still possible, and it needs the passphrase; after
+   that nothing of the old repository remains. In `sops edit hookrelay.escrow.enc.yaml` delete
+   `pgbackrest-repo1-cipher-pass.hookrelay` and commit. Earlier revisions of the escrow store in the
+   operations repository still hold it, readable by the maintainer identity only
+   ([Editing](#the-secret-store-sops-with-age-private-beta)).
 
 ## Handling rules
 

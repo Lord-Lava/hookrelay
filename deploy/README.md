@@ -300,7 +300,9 @@ on the host's disks: it stays on the operator's workstation or in the password m
 8. **Verify the firewall.** `/opt/hookrelay/deploy/egress/verify-egress.sh` (expected output below).
 9. **Backups** (remediation step R8.5) before `RETENTION_ENABLED=true` and before customer data: the
    database runs the `hookrelay-postgres` image (`HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_BACKUP_AZURE_ACCOUNT` in
-   `deploy/.env.prod`; the two backup secrets rendered by the unlock); then `stanza-create`,
+   `deploy/.env.prod`, and `HOOKRELAY_PGBACKREST_REPO_PATH` left empty for the repository `/hookrelay`
+   unless a [passphrase rotation](../docs/secrets.md#rotating-the-backup-cipher-passphrase-a-new-repository)
+   chose a new path; the two backup secrets rendered by the unlock); then `stanza-create`,
    `check`, the first full backup, the schedules and the first drill of
    [docs/operations/backup-restore.md](../docs/operations/backup-restore.md). The schedules are the
    units of `systemd/` (step R8.4b):

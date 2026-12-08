@@ -208,7 +208,8 @@ restores cannot be trusted.
    `pgbackrest-repo1-cipher-pass` (`openssl rand -base64 48`) into the secret store (both files are
    required since compose mounts them).
 2. `deploy/.env.prod`: `HOOKRELAY_POSTGRES_IMAGE` (release asset `postgres-image-digest.txt`),
-   `HOOKRELAY_BACKUP_AZURE_ACCOUNT` and `HOOKRELAY_DUMP_RECIPIENT`. Then unlock, which renders and
+   `HOOKRELAY_BACKUP_AZURE_ACCOUNT` and `HOOKRELAY_DUMP_RECIPIENT`; `HOOKRELAY_PGBACKREST_REPO_PATH`
+   stays empty (the repository `/hookrelay`) unless a passphrase rotation chose a new path. Then unlock, which renders and
    deploys ([secrets.md, Rendering](../secrets.md#the-secret-store-sops-with-age-private-beta)):
    - a new host, before the stanza and the job units exist: `unlock.sh --defer-overdue` (starts no
      job; a plain unlock would start every job, none having a success record, and end with exit 3);
@@ -331,8 +332,13 @@ on a small data set; the host drill measures the real number including the downl
   "Restore drills use their own, read-only credential"). On the host that directory lives in tmpfs
   like every rendered secret (`/run/hookrelay/drill-secrets`, ADR-025) and is deleted after the drill.
   Rotation and compromise: [secrets.md](../secrets.md), compromise case 8. A new cipher passphrase
-  starts a new repository (a full backup into a new `repo1-path`); keep the old repository until the
-  new one is verified and the old backups have aged out.
+  starts a new repository at a new path, `HOOKRELAY_PGBACKREST_REPO_PATH` of `deploy/.env.prod`
+  (empty: `/hookrelay`, which pgBackRest renders as `repo1-path`), in the same container: stanza,
+  full backup, verification and a passing drill of the new repository first, then the old
+  repository's blobs and its escrowed passphrase are deleted
+  ([secrets.md, Rotating the backup cipher passphrase](../secrets.md#rotating-the-backup-cipher-passphrase-a-new-repository)). pgBackRest does not expire a
+  repository the host no longer writes to, so the old one must be deleted before its oldest full
+  backup is 28 days old, or the 35 days above do not hold.
 
 ## Restore semantics
 
@@ -390,14 +396,19 @@ scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --dump hookr
   --lower hookrelay-<UTC>.manifest.json --upper hookrelay-<UTC>.manifest-after.json \
   --app-check "$HOOKRELAY_IMAGE" --report drill-report.json --max-rto 7200
 
-# point-in-time drill on the host (reads the Azure repository; --secrets-dir is a drill-only directory
-# with the read-and-list token, never $HOOKRELAY_SECRETS_DIR, see "Credential scope")
-export HOOKRELAY_PGBACKREST_REPO_TYPE=azure HOOKRELAY_PGBACKREST_AZURE_ACCOUNT=<storage-account>
+# point-in-time drill on the host (reads the Azure repository the host writes to: account and path come
+# from deploy/.env.prod, and an empty path is /hookrelay, as for postgres in compose.prod.yml;
+# --secrets-dir is a drill-only directory with the read-and-list token, never $HOOKRELAY_SECRETS_DIR,
+# see "Credential scope")
+export HOOKRELAY_PGBACKREST_REPO_TYPE=azure
+export HOOKRELAY_PGBACKREST_AZURE_ACCOUNT=$(sed -n 's/^HOOKRELAY_BACKUP_AZURE_ACCOUNT=//p' /opt/hookrelay/deploy/.env.prod)
+export HOOKRELAY_PGBACKREST_REPO_PATH=$(sed -n 's/^HOOKRELAY_PGBACKREST_REPO_PATH=//p' /opt/hookrelay/deploy/.env.prod)
 scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --pitr "2026-12-04 10:15:00+00" \
   --secrets-dir "$HOOKRELAY_DRILL_SECRETS_DIR" --lower <manifest at the earlier state> --upper <manifest now> \
   --report drill-report.json --max-rto 7200
 
-# latest drill: the newest backup plus every archived WAL segment (pgBackRest --type=default)
+# latest drill: the newest backup plus every archived WAL segment (pgBackRest --type=default), with
+# the same three settings
 scripts/backup/restore-drill.sh --image "$HOOKRELAY_POSTGRES_IMAGE" --latest \
   --secrets-dir "$HOOKRELAY_DRILL_SECRETS_DIR" --expected <manifest of the release> \
   --report drill-report.json --max-rto 7200
@@ -453,7 +464,8 @@ key components and client `hookrelay-dashboard` are present.
 2. Choose the source.
    - **Point in time or latest.** `restore-drill.sh --pitr` shows the exact commands working; for the
      real restore run `pgbackrest --stanza=hookrelay --type=time --target="<UTC>" --target-action=promote restore`
-     in a container of the image with the new volume mounted (archiving off until the result is
+     in a container of the image with the new volume mounted and the repository settings of the
+     drill above, `HOOKRELAY_PGBACKREST_REPO_PATH` included (archiving off until the result is
      verified). For "the latest possible point" use `--type=default` (no `--target`): recovery replays
      every archived WAL segment and promotes at the end (`restore-drill.sh --latest`). A
      `--type=time` target after the last commit in the archive does not promote: PostgreSQL stops
