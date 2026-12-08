@@ -125,7 +125,7 @@ reference.
 | `HOOKRELAY_OIDC_CLIENT_SECRET_FILE` | `/run/secrets/keycloak-dashboard-client-secret` | a readable file of at most 256 bytes; never an environment value |
 | `HOOKRELAY_SESSION_IDLE_SECONDS` | `1800` (default) | 300 to 7,200 |
 | `HOOKRELAY_SESSION_ABSOLUTE_SECONDS` | `43200` (default) | 3,600 to 86,400 |
-| `HOOKRELAY_SESSION_MAX_ENTRIES` | `10000` (default) | 100 to 100,000 |
+| `HOOKRELAY_SESSION_MAX_ENTRIES` | `10000` (default) | 100 to 25,000; the bound fits the image's 384 MiB heap (`SESSION_MAX_ENTRIES_LIMIT` in `src/server/config.ts`), so raise it only with the heap limit |
 | `HOOKRELAY_BACKEND_TIMEOUT_MS` | `5000` (default) | 500 to 30,000 |
 
 ### Local run against the local Keycloak

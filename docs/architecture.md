@@ -4669,7 +4669,14 @@ verified (Q-F13).
    most 10 sessions per Keycloak subject (`MAX_SESSIONS_PER_SUBJECT`, a documented constant): at
    the cap a new sign-in evicts that subject's own least recently used session, and the global
    `HOOKRELAY_SESSION_MAX_ENTRIES` stays the backstop. The residual: many accounts can still fill
-   the store, at 10 sessions per account.
+   the store, at 10 sessions per account. That backstop must fit the heap: the image limits it to
+   384 MiB (`--max-old-space-size=384`), and the review saw the process run out of heap near 80,000
+   sessions while the setting allowed 100,000. Measured on Node 26.13.0 under that limit, a
+   session with tokens of 1,400, 750 and 1,300 characters takes about 4.1 KB of heap (25,000: about
+   105 MiB; 50,000: about 203 MiB; 100,000: out of heap) and the warmed-up standalone server about
+   41 MiB, so the setting now accepts at most 25,000 (`SESSION_MAX_ENTRIES_LIMIT`), which leaves
+   room for tokens twice that size and for request garbage. A larger store needs a larger heap and
+   a new measurement.
 
 **Evidence.** `frontend/test/`: `oidc-flow.test.ts` (sign-in, ID-token validation, fixation,
 refresh single flight), `session-ended.test.ts` (the handler and the loop breaker),

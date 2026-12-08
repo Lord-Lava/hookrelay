@@ -56,7 +56,8 @@ COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
 USER node
-# The heap stays below the 512 MiB container limit of deploy/compose.prod.yml.
+# The heap stays below the 512 MiB container limit of deploy/compose.prod.yml. The session store's
+# largest size (SESSION_MAX_ENTRIES_LIMIT in src/server/config.ts) was measured against this heap.
 ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \

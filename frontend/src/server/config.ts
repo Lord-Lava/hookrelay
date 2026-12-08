@@ -130,6 +130,16 @@ function integer(min: number, max: number, fallback: number): z.ZodType<number> 
     .refine((value) => value >= min && value <= max);
 }
 
+/**
+ * The largest `HOOKRELAY_SESSION_MAX_ENTRIES`. It depends on the image's heap limit
+ * (`--max-old-space-size=384` in frontend/Dockerfile): measured on Node 26.13.0 under that limit
+ * (PR #53 review, BFF finding 2), one session with tokens of 1,400, 750 and 1,300 characters
+ * (access, refresh, ID) takes about 4.1 KB of heap, so 25,000 sessions take about 105 MiB (about
+ * 190 MiB with tokens twice that size) beside about 41 MiB for the warmed-up standalone server,
+ * and 100,000 ran out of heap. Raise it only together with the heap limit, after measuring again.
+ */
+export const SESSION_MAX_ENTRIES_LIMIT = 25_000;
+
 const VARIABLES = {
   HOOKRELAY_DASHBOARD_ORIGIN: publicOrigin,
   HOOKRELAY_BACKEND_INTERNAL_URL: internalOrigin,
@@ -138,7 +148,7 @@ const VARIABLES = {
   HOOKRELAY_OIDC_CLIENT_ID: clientId,
   HOOKRELAY_SESSION_IDLE_SECONDS: integer(300, 7_200, 1_800),
   HOOKRELAY_SESSION_ABSOLUTE_SECONDS: integer(3_600, 86_400, 43_200),
-  HOOKRELAY_SESSION_MAX_ENTRIES: integer(100, 100_000, 10_000),
+  HOOKRELAY_SESSION_MAX_ENTRIES: integer(100, SESSION_MAX_ENTRIES_LIMIT, 10_000),
   HOOKRELAY_BACKEND_TIMEOUT_MS: integer(500, 30_000, 5_000),
 } as const;
 

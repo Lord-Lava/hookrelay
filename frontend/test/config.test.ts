@@ -73,6 +73,17 @@ describe('accepted', () => {
     assert.equal(config.dashboardOrigin, 'http://localhost:3001');
     assert.equal(config.oidcIssuer, 'http://localhost:8180/realms/hookrelay');
   });
+
+  test('givenSessionMaxEntriesAtHeapBound_whenConfigLoaded_thenAccepted', () => {
+    // Given: the largest store that fits the image's 384 MiB heap with headroom (config.ts)
+    const env = { ...PRODUCTION, HOOKRELAY_SESSION_MAX_ENTRIES: '25000' };
+
+    // When
+    const config = parseConfig(env, readSecret);
+
+    // Then
+    assert.equal(config.sessionMaxEntries, 25_000);
+  });
 });
 
 // ==================== REFUSED CONFIGURATION TESTS ====================
@@ -135,6 +146,7 @@ describe('refused', () => {
     ['HOOKRELAY_SESSION_IDLE_SECONDS', '7201'],
     ['HOOKRELAY_SESSION_ABSOLUTE_SECONDS', '86401'],
     ['HOOKRELAY_SESSION_MAX_ENTRIES', '99'],
+    ['HOOKRELAY_SESSION_MAX_ENTRIES', '25001'],
     ['HOOKRELAY_BACKEND_TIMEOUT_MS', '30001'],
     ['HOOKRELAY_BACKEND_TIMEOUT_MS', '5e3'],
   ];

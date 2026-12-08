@@ -263,7 +263,7 @@ All variables are read by `loadConfig()` in `src/server/config.ts` (zod-validate
 | `HOOKRELAY_OIDC_CLIENT_SECRET_FILE` | `/run/secrets/keycloak-dashboard-client-secret` | path to a secret | file readable, non-empty, ≤ 256 bytes | F.2 |
 | `HOOKRELAY_SESSION_IDLE_SECONDS` | `1800` | no | 300 to 7,200 (default 1,800, APPROVED 2026-12-07, D-F15) | F.2 |
 | `HOOKRELAY_SESSION_ABSOLUTE_SECONDS` | `43200` | no | 3,600 to 86,400 (default 43,200, APPROVED 2026-12-07, D-F15) | F.2 |
-| `HOOKRELAY_SESSION_MAX_ENTRIES` | `10000` | no | 100 to 100,000 | F.2 |
+| `HOOKRELAY_SESSION_MAX_ENTRIES` | `10000` | no | 100 to 25,000 (the bound fits the 384 MiB heap of `NODE_OPTIONS`, measured in the PR #53 review: about 4.1 KB per session; it was 100,000, which ran out of heap; ADR-037 note 9) | F.2 |
 | `HOOKRELAY_BACKEND_TIMEOUT_MS` | `5000` | no | 500 to 30,000 | F.2 |
 | `HOOKRELAY_KEYCLOAK_ACCOUNT_URL` | `https://auth.example.in/realms/hookrelay/account` | no | localhost rule; must start with `HOOKRELAY_OIDC_ISSUER` | F.7 |
 | `HOOKRELAY_RAZORPAY_CHECKOUT_ENABLED` | `false` | no | — | F.8 |
