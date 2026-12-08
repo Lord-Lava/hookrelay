@@ -4643,7 +4643,12 @@ verified (Q-F13).
    transaction and its `__Host-hr_login` cookie, `state` compared in constant time) and
    `/auth/session-ended` (never touches a live session). `/auth/login` creates a bounded login
    transaction and is limited to 30 starts per minute per client address (the last
-   `X-Forwarded-For` entry, which Caddy writes) by an in-process token bucket.
+   `X-Forwarded-For` entry, which Caddy writes) by an in-process token bucket. HEAD is not a sign-in
+   start: Next.js 16.5.0 answers HEAD with a route's GET handler unless the route exports HEAD
+   (`autoImplementMethods` in `next/dist/server/route-modules/app-route/helpers/`), so the login
+   route exports HEAD (405, `Allow: GET, OPTIONS`, no transaction, no cookie) and OPTIONS (that
+   `Allow`, instead of the automatic one that lists HEAD); the standalone check proves it on the
+   built server.
 6. **Refresh outcomes.** `invalid_grant`, any other refusal or invalid answer, or an expired refresh
    token ends the session; an unreachable Keycloak keeps it and the current access token is used
    while it is still valid, after which the render fails with an error rather than a sign-out
@@ -4676,7 +4681,12 @@ verified (Q-F13).
    105 MiB; 50,000: about 203 MiB; 100,000: out of heap) and the warmed-up standalone server about
    41 MiB, so the setting now accepts at most 25,000 (`SESSION_MAX_ENTRIES_LIMIT`), which leaves
    room for tokens twice that size and for request garbage. A larger store needs a larger heap and
-   a new measurement.
+   a new measurement. Pending sign-ins had the same shape: one FIFO of 10,000 login transactions,
+   one per sign-in start, so about 170 addresses at the rate limit could evict a sign-in that takes
+   longer than two minutes (registration with email verification). Each client address (the rate
+   limit's key) now holds at most 10 (`LOGIN_TRANSACTIONS_PER_ADDRESS`); a start beyond that
+   evicts the address's own oldest, and the 10,000 stay the backstop. The residual is the key
+   itself: one IPv6 host can use many addresses of its prefix, which the rate limit shares.
 
 **Evidence.** `frontend/test/`: `oidc-flow.test.ts` (sign-in, ID-token validation, fixation,
 refresh single flight), `session-ended.test.ts` (the handler and the loop breaker),

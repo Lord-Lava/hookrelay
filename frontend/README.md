@@ -61,11 +61,13 @@ The Next.js server is the dashboard's backend-for-frontend (BFF, ADR-037 in
 [docs/AUTH_PLAN.md](../docs/AUTH_PLAN.md)). Tokens never reach the browser:
 
 1. `GET /auth/login?returnTo=` creates a login transaction (`state`, `nonce` and a PKCE verifier,
-   32 random bytes each; single use, 10 minutes, at most 10,000), sets `__Host-hr_login` and
+   32 random bytes each; single use, 10 minutes, at most 10 pending per client address and 10,000
+   in all, the oldest evicted first), sets `__Host-hr_login` and
    redirects to Keycloak's authorization endpoint (`response_type=code`, S256 challenge,
    `scope=openid email profile`). `returnTo` must be a same-origin path outside `/auth`
    (`src/server/security/return-to.ts`); anything else becomes `/organizations`. Sign-in starts are
-   limited to 30 per minute per client address.
+   limited to 30 per minute per client address. `HEAD /auth/login` answers 405 and creates nothing
+   (Next.js would otherwise run the GET handler for it).
 2. Keycloak's sign-in pages run on the sign-in host; HookRelay never sees the password.
 3. `GET /auth/callback` consumes the transaction, compares `state`, exchanges the code at the
    **internal** token endpoint with `client_secret_basic` and the verifier, checks the ID token's

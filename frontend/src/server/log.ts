@@ -10,6 +10,7 @@ export type Outcome =
   | 'ok'
   | 'origin_rejected'
   | 'rate_limited'
+  | 'method_not_allowed'
   | 'login_started'
   | 'login_completed'
   | 'login_expired'

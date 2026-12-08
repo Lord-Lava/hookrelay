@@ -236,6 +236,23 @@ describe('standalone server', () => {
     assert.equal(browser.cookies.get('__Host-hr_session'), undefined);
   });
 
+  test('givenHeadRequest_whenSignInRouteAsked_then405WithoutLoginCookieAndOptionsOmitsHead', async () => {
+    // Given / When: Next.js answers HEAD with the GET handler unless the route exports HEAD
+    const head = await fetch(new URL(`/auth/login?returnTo=${encodeURIComponent(PROTECTED_PATH)}`, base), {
+      method: 'HEAD',
+      redirect: 'manual',
+    });
+    const options = await fetch(new URL('/auth/login', base), { method: 'OPTIONS', redirect: 'manual' });
+
+    // Then: no login transaction, so no cookie and no Location (the PR #53 review saw 303 and a cookie)
+    assert.equal(head.status, 405);
+    assert.equal(head.headers.get('allow'), 'GET, OPTIONS');
+    assert.equal(head.headers.get('location'), null);
+    assert.deepEqual(head.headers.getSetCookie(), []);
+    assert.equal(options.status, 204);
+    assert.equal(options.headers.get('allow'), 'GET, OPTIONS');
+  });
+
   test('givenLookalikesOfExcludedPaths_whenRequested_thenProxyHeadersAndOriginCheckApply', async () => {
     for (const path of ['/favicon.icoX', '/_next/staticX/a.js', '/_next/imageX']) {
       // Given / When: a page request and a cross-site POST to a path that only resembles an exclusion

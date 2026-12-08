@@ -25,14 +25,28 @@ export interface LoginTransactionsOptions {
 
 export const LOGIN_TRANSACTION_TTL_MS = 600_000;
 export const LOGIN_TRANSACTION_MAX_ENTRIES = 10_000;
+/**
+ * Pending sign-ins one client address (the sign-in rate limit's key) may hold at once. At the cap,
+ * a new sign-in start evicts that address's own oldest one, so a few hundred addresses at the rate
+ * limit cannot push out a slow sign-in (registration with email verification) of another address.
+ */
+export const LOGIN_TRANSACTIONS_PER_ADDRESS = 10;
+
+interface PendingTransaction {
+  readonly transaction: LoginTransaction;
+  readonly address: string;
+}
 
 /**
  * Pending sign-ins, keyed by the SHA-256 of the ID in the `__Host-hr_login` cookie: at most
- * 10,000 (the oldest is evicted), each valid for 10 minutes and readable once ({@link take}
- * deletes it, whatever the callback then finds).
+ * {@link LOGIN_TRANSACTIONS_PER_ADDRESS} per client address and 10,000 in all (the oldest is
+ * evicted), each valid for 10 minutes and readable once ({@link take} deletes it, whatever the
+ * callback then finds).
  */
 export class LoginTransactions {
-  readonly #entries = new Map<string, LoginTransaction>();
+  readonly #entries = new Map<string, PendingTransaction>();
+  /** The keys of each address's pending sign-ins, in creation order. */
+  readonly #byAddress = new Map<string, Set<string>>();
   readonly #clock: Clock;
   readonly #random: RandomBytes;
   readonly #maxEntries: number;
@@ -49,14 +63,22 @@ export class LoginTransactions {
     return this.#entries.size;
   }
 
-  create(returnTo: string): { readonly id: string; readonly transaction: LoginTransaction } {
+  /** A new sign-in for `returnTo`, started from `address` (the key of the sign-in rate limit). */
+  create(returnTo: string, address: string): { readonly id: string; readonly transaction: LoginTransaction } {
     this.sweep();
-    while (this.#entries.size >= this.#maxEntries) {
-      const oldest = this.#entries.keys().next();
-      if (oldest.done) {
+    const own = this.#byAddress.get(address) ?? new Set<string>();
+    for (const oldestOwn of own) {
+      if (own.size < LOGIN_TRANSACTIONS_PER_ADDRESS) {
         break;
       }
-      this.#entries.delete(oldest.value);
+      this.#delete(oldestOwn);
+    }
+    while (this.#entries.size >= this.#maxEntries) {
+      const [oldest] = this.#entries.keys();
+      if (oldest === undefined) {
+        break;
+      }
+      this.#delete(oldest);
     }
     const id = base64Url(this.#random(32));
     const transaction: LoginTransaction = Object.freeze({
@@ -66,15 +88,18 @@ export class LoginTransactions {
       returnTo,
       createdAt: this.#clock(),
     });
-    this.#entries.set(hashId(id), transaction);
+    const key = hashId(id);
+    this.#entries.set(key, { transaction, address });
+    own.add(key);
+    this.#byAddress.set(address, own);
     return { id, transaction };
   }
 
   /** Reads and deletes the transaction; null when unknown, already used or older than 10 minutes. */
   take(id: string): LoginTransaction | null {
     const key = hashId(id);
-    const transaction = this.#entries.get(key);
-    this.#entries.delete(key);
+    const transaction = this.#entries.get(key)?.transaction;
+    this.#delete(key);
     if (transaction === undefined || this.#clock() - transaction.createdAt >= this.#ttlMs) {
       return null;
     }
@@ -85,13 +110,27 @@ export class LoginTransactions {
   sweep(): number {
     const now = this.#clock();
     let removed = 0;
-    for (const [key, transaction] of this.#entries) {
+    for (const [key, { transaction }] of this.#entries) {
       if (now - transaction.createdAt < this.#ttlMs) {
         break;
       }
-      this.#entries.delete(key);
+      this.#delete(key);
       removed += 1;
     }
     return removed;
+  }
+
+  /** Deletes an entry and its key from its address's set. */
+  #delete(key: string): void {
+    const pending = this.#entries.get(key);
+    if (pending === undefined) {
+      return;
+    }
+    this.#entries.delete(key);
+    const own = this.#byAddress.get(pending.address);
+    own?.delete(key);
+    if (own?.size === 0) {
+      this.#byAddress.delete(pending.address);
+    }
   }
 }

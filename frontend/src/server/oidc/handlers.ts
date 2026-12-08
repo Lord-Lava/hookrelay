@@ -90,18 +90,38 @@ function signInExpiredPage(): HtmlPage {
 /** `GET /auth/login?returnTo=`: a new login transaction, then 303 to Keycloak's authorization endpoint. */
 export async function handleLogin(request: Request, bff: Bff): Promise<Response> {
   const handled = begin(request, bff, '/auth/login');
-  const retryAfter = bff.loginLimiter.take(clientAddress(request.headers));
+  const address = clientAddress(request.headers);
+  const retryAfter = bff.loginLimiter.take(address);
   if (retryAfter > 0) {
     const limited = plainTextResponse('Too many requests', 429);
     limited.headers.set('Retry-After', String(retryAfter));
     return finish(bff, handled, 'rate_limited', limited);
   }
   const returnTo = validateReturnTo(new URL(request.url).searchParams.get('returnTo'), bff.config.dashboardOrigin);
-  const { id, transaction } = bff.transactions.create(returnTo);
+  const { id, transaction } = bff.transactions.create(returnTo, address);
   const authorizationUrl = await bff.oidc.authorizationUrl(transaction);
   const headers = new Headers();
   headers.append('Set-Cookie', serializeCookie(LOGIN_COOKIE, id, LOGIN_COOKIE_MAX_AGE_SECONDS));
   return finish(bff, handled, 'login_started', redirect(authorizationUrl.href, headers));
+}
+
+/** The methods `/auth/login` answers. */
+const LOGIN_METHODS = 'GET, OPTIONS';
+
+/**
+ * `HEAD /auth/login`: 405 without a login transaction or a cookie. Next.js 16.5 answers HEAD with a
+ * route's GET handler unless the route exports HEAD, and that GET creates a transaction for any
+ * link checker or prefetcher that sends HEAD.
+ */
+export function handleLoginHead(request: Request, bff: Bff): Response {
+  const handled = begin(request, bff, '/auth/login');
+  const refused = new Response(null, { status: 405, headers: { Allow: LOGIN_METHODS, 'Cache-Control': 'no-store' } });
+  return finish(bff, handled, 'method_not_allowed', refused);
+}
+
+/** `OPTIONS /auth/login`: Next.js's automatic answer would list HEAD, which {@link handleLoginHead} refuses. */
+export function handleLoginOptions(): Response {
+  return new Response(null, { status: 204, headers: { Allow: LOGIN_METHODS } });
 }
 
 /**
