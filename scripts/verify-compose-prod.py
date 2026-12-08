@@ -45,6 +45,8 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         (a plain path matcher would let /v1;x/console/me through), sends HSTS (max-age >= 1 year), nosniff and no-referrer, removes
                         the Server banner, caps request bodies between the application's cap and
                         1 MiB, sets the slow-client timeouts and header cap, disables the admin API,
+                        has a global (default, error) logger that deletes the credential, cookie and
+                        Referer headers and replaces or deletes edge-log's and the sign-in flow's query values,
                         proxies only to backend:8080 and strips client forwarded headers; the smoke
                         Caddyfile shares the same site snippet
   egress-policy         deploy/egress/hookrelay-egress.nft matches the topology: the bogon set
@@ -106,6 +108,9 @@ with its volumes:
   live-ingest-through-edge    an event posted through Caddy is accepted (202) and fanned out through
                               RabbitMQ; a spoofed X-Forwarded-Prefix does not reach the application
   live-broker-policies        rabbitmqctl import_definitions applies the two queue policies
+  live-error-log-redaction    with Keycloak stopped, sign-in requests with synthetic credentials in the
+                              query string and a Referer answer 502/503/504; Caddy's error entries of the
+                              sign-in host (the default logger, PR #53 review DEPLOY 1) carry none of them
   live-no-secrets-in-logs     no generated secret or the API key appears in any container log
 Each assertion prints [PASS]/[FAIL]; the first failure stops the run and the rest are listed as NOT
 VERIFIED. Secret values are generated per run, kept in mode-0444 files of a 0700 temporary directory
@@ -831,13 +836,20 @@ def caddy_redacts_secrets(block):
 # Keycloak's action tokens (password reset and email verification links), its login-flow session
 # code, the ID token of a logout, a login hint (an address) and an authorization code.
 REDACTED_QUERY_KEYS = ('key', 'session_code', 'id_token_hint', 'login_hint', 'code')
+# Query values of the sign-in flows that edge-log does not replace but Caddy's error log must (PR #53
+# review, DEPLOY 1): the authorization request's state and nonce, Keycloak's login-action client_data
+# (its redirect URI and state), and session_state and iss, which only a callback on the sign-in host
+# would carry (kept so the list equals the dashboard release's).
+SIGN_IN_FLOW_QUERY_KEYS = ('state', 'nonce', 'client_data', 'session_state', 'iss')
+# The default (error) logger of both Caddyfiles redacts edge-log's keys and the sign-in flow's.
+ERROR_LOG_QUERY_KEYS = tuple(dict.fromkeys(REDACTED_QUERY_KEYS + SIGN_IN_FLOW_QUERY_KEYS))
 
 
-def caddy_redacts_query(block):
+def caddy_redacts_query(block, keys=REDACTED_QUERY_KEYS):
     query = re.search(r'request>uri\s+query\s*\{([^}]*)\}', block)
     return query is not None and all(
         re.search(rf'^\s*(replace\s+{key}\s+\S+|delete\s+{key})\s*$', query.group(1), re.MULTILINE) is not None
-        for key in REDACTED_QUERY_KEYS)
+        for key in keys)
 
 
 def check_global_options(text):
@@ -851,8 +863,18 @@ def check_global_options(text):
         require(re.search(rf'timeouts\s*\{{[^}}]*\b{setting}\s+\S+', text), f'servers timeouts lack {setting}')
     require(re.search(r'max_header_size\s+\S+', text), 'servers max_header_size is not set')
     require(re.search(r'^\s*admin\s+off\s*$', text, re.MULTILINE), 'the admin API is not off')
-    require(any(caddy_redacts_secrets(block) for block in log_filter_blocks(text)),
+    blocks = log_filter_blocks(text)
+    require(any(caddy_redacts_secrets(block) for block in blocks),
             'the global log options do not redact X-Api-Key and credentials (default error log)')
+    # PR #53 review, DEPLOY 1: the error entry of a failed proxy request (logger http.log.error.logN)
+    # is written by this default logger, never by a site's access log, with the full request URI and
+    # headers, so it needs the sites' redactions (and the sign-in flow's) while an upstream is down.
+    require(any(re.search(r'request>headers>Referer\s+delete\b', block) for block in blocks),
+            'the global log options do not delete the Referer (default error log)')
+    missing = [key for key in ERROR_LOG_QUERY_KEYS
+               if not any(caddy_redacts_query(block, (key,)) for block in blocks)]
+    require(not missing, f'the global log options do not replace or delete the query values {missing} (default error '
+                         'log of a failed proxy request)')
     return found
 
 
@@ -1697,7 +1719,7 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-ingest-through-edge', 'live-broker-policies', 'live-auth-discovery',
                    'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
                    'live-keycloak-database', 'live-configure-realm', 'live-backend-keycloak-by-name',
-                   'live-keycloak-trusted-proxy', 'live-api-without-keycloak',
+                   'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
@@ -2137,6 +2159,45 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
                  f'the API key HTTP {status_202}, the sign-in host HTTP {sign_in}')
 
 
+def error_log_entries(caddy_log, values):
+    """Caddy's error-log entries (logger http.log.error.*, the default logger's) in caddy_log, and the
+    sorted labels of the values that appear in one of them."""
+    entries = [line for line in caddy_log.splitlines() if '"logger":"http.log.error.' in line]
+    return entries, sorted(label for label, value in values.items() if value and any(value in entry for entry in entries))
+
+
+# Sign-in requests whose query strings carry every value the error log redacts: an authorization
+# request, a login action, an action-token link, a logout and a callback on the sign-in host.
+ERROR_LOG_PROBES = {
+    '/realms/hookrelay/protocol/openid-connect/auth': ('state', 'nonce', 'login_hint'),
+    '/realms/hookrelay/login-actions/authenticate': ('session_code', 'client_data'),
+    '/realms/hookrelay/login-actions/action-token': ('key',),
+    '/realms/hookrelay/protocol/openid-connect/logout': ('id_token_hint',),
+    '/realms/hookrelay/account/': ('code', 'state', 'session_state', 'iss'),
+}
+
+
+def error_log_checks(live, report):
+    """PR #53 review, DEPLOY 1: while an upstream is down, Caddy's default logger (never a site's access
+    log) writes an error entry with the request's URI and headers. Keycloak is already stopped
+    (live-api-without-keycloak). Only the error entries are searched: on this branch the sign-in site's
+    access log keeps the Referer and the state, nonce, client_data, session_state and iss values."""
+    synthetic = {key: f'synthetic-{key}-' + secrets.token_hex(16) for key in ERROR_LOG_QUERY_KEYS}
+    referer = 'synthetic-referer-' + secrets.token_hex(16)
+    statuses = {path: live.https('GET', path + '?' + urllib.parse.urlencode({key: synthetic[key] for key in keys}),
+                                 host=AUTH_HOST, headers={'Referer': f'https://{AUTH_HOST}/?code={referer}'})[0]
+                for path, keys in ERROR_LOG_PROBES.items()}
+    entries, leaked = error_log_entries(live.compose('logs', '--no-color', 'caddy').stdout,
+                                        dict(synthetic, Referer=referer))
+    sign_in = sum(f'"host":"{AUTH_HOST}' in entry for entry in entries)
+    report.check('live-error-log-redaction',
+                 all(status in (502, 503, 504) for status in statuses.values()) and sign_in >= len(statuses)
+                 and not leaked,
+                 f'with Keycloak stopped: {len(statuses)} sign-in requests with synthetic '
+                 f'{", ".join(ERROR_LOG_QUERY_KEYS)} and a Referer answered {sorted(set(statuses.values()))}; Caddy '
+                 f'error entries of {AUTH_HOST}: {sign_in}; values in them: {leaked or "none"}')
+
+
 def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local'):
     helpers = load_compose_helpers()
     report = helpers.Report(LIVE_ASSERTIONS)
@@ -2352,6 +2413,7 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
                          f'{sorted(p["name"] for p in policies)}')
 
             keycloak_checks(live, helpers, report, env_file, values, api_key, admin_password, bearer, cookie)
+            error_log_checks(live, report)
 
             # Force a proxy error with X-Api-Key sent so Caddy's default/error logger is also verified.
             live.compose('stop', 'backend')

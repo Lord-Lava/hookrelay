@@ -186,7 +186,20 @@ COMPLIANT_CADDYFILE = '''{
 \t\t\trequest>headers>Authorization delete
 \t\t\trequest>headers>Proxy-Authorization delete
 \t\t\trequest>headers>Cookie delete
+\t\t\trequest>headers>Referer delete
 \t\t\tresp_headers>Set-Cookie delete
+\t\t\trequest>uri query {
+\t\t\t\treplace code REDACTED
+\t\t\t\treplace state REDACTED
+\t\t\t\treplace session_state REDACTED
+\t\t\t\treplace iss REDACTED
+\t\t\t\treplace key REDACTED
+\t\t\t\treplace session_code REDACTED
+\t\t\t\treplace client_data REDACTED
+\t\t\t\treplace nonce REDACTED
+\t\t\t\treplace id_token_hint REDACTED
+\t\t\t\treplace login_hint REDACTED
+\t\t\t}
 \t\t\twrap json
 \t\t}
 \t}
@@ -1187,6 +1200,12 @@ def caddy_files():
     return caddyfiles, files
 
 
+def global_block(caddyfile):
+    """The global options block of a committed Caddyfile, comments included: up to its first top-level
+    closing brace (nested blocks close indented)."""
+    return caddyfile[:caddyfile.index('\n}\n') + 3]
+
+
 def reader(files):
     return lambda path: files[path[len('/etc/caddy/'):]]
 
@@ -1579,6 +1598,80 @@ class KeycloakPolicyTest(unittest.TestCase):
         self.assertIn('header_up -X-Forwarded-Prefix', auth)
         self.assertIn('resp_headers>Set-Cookie delete', auth)
         self.assertNotIn('import', auth)
+
+    # ==================== CADDY ERROR LOG (PR #53 review, DEPLOY 1) ====================
+
+    def test_givenGlobalLogKeepsTheRefererOrAQueryCredential_whenChecked_thenViolation(self):
+        lines = ['\t\t\trequest>headers>Referer delete\n'] + [f'\t\t\t\treplace {key} REDACTED\n'
+                                                            for key in verify.ERROR_LOG_QUERY_KEYS]
+        for name in ('Caddyfile', 'Caddyfile.smoke'):
+            for line in lines:
+                with self.subTest(caddyfile=name, line=line.strip()):
+                    # Given the committed Caddyfile whose global (default, error) logger lacks one redaction
+                    caddyfiles, files = caddy_files()
+                    block = global_block(caddyfiles[name])
+                    self.assertIn(line, block)
+                    caddyfile = caddyfiles[name].replace(block, block.replace(line, '', 1), 1)
+
+                    # When
+                    violations = verify.check_caddyfile(caddyfile, reader(files))
+
+                    # Then
+                    self.assertIn('caddy-edge', rules(violations), line)
+
+    def test_givenRepositoryCaddyfiles_whenGlobalLogComparedWithTheSites_thenEverySiteQueryRedactionIsCovered(self):
+        # Given the query keys the committed site logs redact
+        caddyfiles, files = caddy_files()
+        query_block = re.compile(r'request>uri\s+query\s*\{([^}]*)\}')
+        query_keys = re.compile(r'^\s*(?:replace|delete)\s+(\S+)', re.MULTILINE)
+        site_keys = set()
+        for text in files.values():
+            for block in verify.log_filter_blocks(text):
+                query = query_block.search(block)
+                site_keys |= set(query_keys.findall(query.group(1))) if query else set()
+
+        # When
+        global_keys = {name: set(query_keys.findall(query_block.search(global_block(text)).group(1)))
+                       for name, text in caddyfiles.items()}
+
+        # Then the rule's lists match the sites, and both global loggers cover the sites' keys and the
+        # sign-in flow's
+        self.assertEqual(set(verify.REDACTED_QUERY_KEYS), site_keys)
+        self.assertEqual(site_keys | set(verify.SIGN_IN_FLOW_QUERY_KEYS), set(verify.ERROR_LOG_QUERY_KEYS))
+        for name, keys in global_keys.items():
+            self.assertEqual(set(verify.ERROR_LOG_QUERY_KEYS), keys, name)
+
+    def test_givenErrorLogProbes_whenListed_thenEveryRedactedKeyIsSentToTheSignInHost(self):
+        # Given / When
+        probed = {key for keys in verify.ERROR_LOG_PROBES.values() for key in keys}
+
+        # Then
+        self.assertEqual(set(verify.ERROR_LOG_QUERY_KEYS), probed)
+        self.assertTrue(all(path.startswith('/realms/hookrelay/') for path in verify.ERROR_LOG_PROBES))
+
+    def test_givenCaddyErrorEntries_whenRead_thenOnlyValuesInErrorEntriesReported(self):
+        # Given Caddy 2.11.9's error entries of failed proxy requests, one unredacted, and an access entry
+        # that keeps a value this branch's access log does not redact
+        leaking = ('caddy-1  | {"level":"error","logger":"http.log.error.log1","msg":"dial tcp 172.30.0.30:8080",'
+                   '"request":{"host":"auth.localhost:4443","uri":"/realms/hookrelay/login-actions/action-token'
+                   '?key=synthetic-key-1","headers":{"Referer":["https://auth.localhost/?code=synthetic-referer-1"]}},'
+                   '"status":502}')
+        redacted = ('caddy-1  | {"level":"error","logger":"http.log.error.log1","msg":"dial tcp 172.30.0.30:8080",'
+                    '"request":{"host":"auth.localhost:4443","uri":"/realms/hookrelay/protocol/openid-connect/auth'
+                    '?state=REDACTED","headers":{}},"status":502}')
+        access = ('caddy-1  | {"level":"info","logger":"http.log.access.log1","msg":"handled request",'
+                  '"request":{"uri":"/realms/hookrelay/protocol/openid-connect/auth?state=synthetic-state-1"}}')
+        values = {'key': 'synthetic-key-1', 'state': 'synthetic-state-1', 'Referer': 'synthetic-referer-1'}
+
+        # When
+        entries, leaked = verify.error_log_entries('\n'.join([leaking, redacted, access]), values)
+        clean_entries, clean = verify.error_log_entries('\n'.join([redacted, access]), values)
+
+        # Then
+        self.assertEqual([leaking, redacted], entries)
+        self.assertEqual(['Referer', 'key'], leaked)
+        self.assertEqual([redacted], clean_entries)
+        self.assertEqual([], clean)
 
     # ==================== HOST POLICY ====================
 

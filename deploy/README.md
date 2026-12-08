@@ -90,7 +90,11 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   trusts forwarded headers. It routes only to a ready backend (readiness on 9090, every 5 s). Its
   access log deletes `X-Api-Key`, `Authorization`, `Proxy-Authorization` and cookies, and replaces
   credential query values (Keycloak's action tokens, `id_token_hint` and the others listed in
-  `snippets/edge-hardening.caddy`) with `REDACTED`. Its admin API is off: a configuration change is a container restart.
+  `snippets/edge-hardening.caddy`) with `REDACTED`. Its default logger (the global `log` option of
+  both Caddyfiles), which writes Caddy's error entry of a failed proxy request with the request's
+  URI and headers whenever an upstream is down, deletes the same headers and the `Referer` and
+  replaces those query values and the sign-in flow's `state`, `nonce`, `client_data`,
+  `session_state` and `iss` (PR #53 review). Its admin API is off: a configuration change is a container restart.
 
 ### Host firewall
 
@@ -469,7 +473,7 @@ finding again after its expiry.
 |---|---|---|
 | `python3 scripts/verify-compose-prod.py` (23 static rules, with and without `compose.smtp.yml`, `caddy validate` of both Caddyfiles; `postgres-readiness` added in v0.1.1, `secret-storage` and RabbitMQ's password-file mount in `secret-files` by R8.4b) | CI step and locally | passed (2026-12-07) |
 | `bin/deploy.sh --check` with the storage rules (secrets on tmpfs accepted; the same files on disk, an identity at R8.4's former path and a renamed copy under `/etc/hookrelay` refused) | locally, Docker-in-Docker (Engine 29.10.1) with the host firewall loaded | as expected (2026-12-07) |
-| `python3 scripts/verify-compose-prod.py --live --image <image> --keycloak-image <image>` (24 runtime assertions, 9 of them for Keycloak and one for the console path on the API host; since the PR #48 review also the backend's by-name path to Keycloak on `edge`, forged forwarded headers from the backend ignored, and client registration 404 at the sign-in host; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring; v0.1.1 adds the held-initialisation readiness probe and the fresh-start assertion: no restart, no connection failure in the backend log, backend started after the TCP listener) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed (2026-12-07, all 24, with R8.4b's storage rules) |
+| `python3 scripts/verify-compose-prod.py --live --image <image> --keycloak-image <image>` (25 runtime assertions since the PR #53 review, which adds Caddy's error log with Keycloak stopped; before it 24, 9 of them for Keycloak and one for the console path on the API host; since the PR #48 review also the backend's by-name path to Keycloak on `edge`, forged forwarded headers from the backend ignored, and client registration 404 at the sign-in host; secrets rendered by `bin/render-secrets.sh`, one retired key in the key ring; v0.1.1 adds the held-initialisation readiness probe and the fresh-start assertion: no restart, no connection failure in the backend log, backend started after the TCP listener) | CI step and locally (Docker Desktop, the Dockerfile's runtime stage on a host-built jar) | passed (2026-12-07, all 24, with R8.4b's storage rules) |
 | `python3 scripts/verify-postgres-image.py --image <hookrelay-postgres> --live-tls <account>.blob.core.windows.net` (CA bundle as uid 999, offline Azure Blob Storage chain, pgBackRest CA settings and refusal of an untrusted server, live TLS) | CI step and locally | passed on v0.1.1; 9 of 10 checks fail on the v0.1.0 image definition (2026-12-06) |
 | `bin/render-secrets.sh` (`scripts/test_render_secrets.py`; the SOPS provider with the real SOPS 3.13.3 and age 1.1.1 as root in `ubuntu:24.04`) | CI step (unit tests) and locally | passed |
 | `bin/unlock.sh`, `bin/check-secret-storage.py`, `bin/host-state.py` (`scripts/test_unlock.py`, `scripts/test_check_secret_storage.py`, `scripts/test_host_state.py`; the unlock with the real SOPS 3.13.3 into a tmpfs; the beta topology rebooted with the secrets gone) | CI step (unit tests) and locally (Docker-in-Docker, Engine 29.10.1) | passed (2026-12-07); [docs/secrets.md](../docs/secrets.md#after-every-boot-the-host-is-locked) records what each service did |
