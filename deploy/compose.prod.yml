@@ -216,6 +216,9 @@ services:
       # With archiving on the container refuses to start without the repository secrets.
       HOOKRELAY_PGBACKREST_REPO_TYPE: azure
       HOOKRELAY_PGBACKREST_AZURE_ACCOUNT: ${HOOKRELAY_BACKUP_AZURE_ACCOUNT:?set the storage account of the backup container}
+      # The repository's path in the container: empty or unset keeps /hookrelay, the repository of
+      # every host deployed before the setting (deploy.sh validates it; docs/secrets.md for a new one).
+      HOOKRELAY_PGBACKREST_REPO_PATH: ${HOOKRELAY_PGBACKREST_REPO_PATH:-/hookrelay}
       HOOKRELAY_ARCHIVE: ${HOOKRELAY_ARCHIVE:-on}
     # Statement logging without bound parameter values (AGENTS.md section 7.5): slow statements
     # (1 s) and lock waits are logged, payload and ciphertext parameters never are.

@@ -222,7 +222,29 @@ check_environment_file() {
 	# The recipient of the logical dump job (step R8.4b); empty until the dump identity exists off the host.
 	[[ $(setting HOOKRELAY_DUMP_RECIPIENT) =~ ^(age1[02-9ac-hj-np-z]{58})?$ ]] ||
 		fail "HOOKRELAY_DUMP_RECIPIENT must be empty or an age recipient (age1 and 58 bech32 characters)"
+	check_repository_path
 	check_keycloak_settings
+}
+
+# The path of the pgBackRest repository in the backup container (maintainer decision of 2026-12-09):
+# optional, and compose.prod.yml gives postgres /hookrelay when it is empty or unset, the repository
+# of every host deployed before the setting existed. A new path is a new repository that needs its
+# own stanza (docs/secrets.md, "Rotating the backup cipher passphrase"). An absolute path of 1 to 100
+# of [A-Za-z0-9._/-] after the slash, without an empty, . or .. segment or a trailing slash, and not
+# under logical/: the logical dumps live there, and its lifecycle rule deletes blobs after 21 days
+# (deploy/azure/README.md, step 10), which would corrupt a repository.
+check_repository_path() {
+	local path
+	path=$(setting HOOKRELAY_PGBACKREST_REPO_PATH)
+	[ -n "$path" ] || return 0
+	[[ $path =~ ^/[A-Za-z0-9._/-]{1,100}$ ]] ||
+		fail "HOOKRELAY_PGBACKREST_REPO_PATH must be empty (/hookrelay) or an absolute path of 1 to 100 of [A-Za-z0-9._/-] after the slash, such as /hookrelay-202612; it is $path"
+	if [[ $path/ == *//* || $path/ == */./* || $path/ == */../* ]]; then
+		fail "HOOKRELAY_PGBACKREST_REPO_PATH $path has an empty, . or .. segment or a trailing slash"
+	fi
+	if [[ $path == /logical || $path == /logical/* ]]; then
+		fail "HOOKRELAY_PGBACKREST_REPO_PATH $path lies under logical/, the prefix of the logical dumps, whose lifecycle rule would delete the repository's files"
+	fi
 }
 
 # Keycloak's deployment settings (step A.1): the release's hookrelay-keycloak digest, recorded like the

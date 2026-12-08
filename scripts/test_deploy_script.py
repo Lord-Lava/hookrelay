@@ -4,7 +4,8 @@ deploy.sh defines its functions and stops when it is sourced (`source deploy/bin
 each test runs one check function in bash against fakes first on PATH: `nft` prints a canned table
 listing, `systemctl` reports the unit active, and `docker` plays `docker compose ps` and `exec` of a
 running Keycloak from files next to it (compose() scrubs the environment, so the fake cannot read
-variables). No test needs root, Docker or a kernel firewall.
+variables) and records every call in state/docker-calls. No test needs root, Docker or a kernel
+firewall.
 """
 import fcntl
 import hashlib
@@ -35,6 +36,7 @@ exit 1
 # Keycloak started with (state/mounted-keycloak.conf), or a failure when it is absent.
 FAKE_DOCKER = """#!/usr/bin/env bash
 state=$(dirname "$0")/state
+printf '%s\\n' "$*" >>"$state/docker-calls"
 case " $* " in
 *" ps --status running --quiet keycloak "*) [ -f "$state/keycloak-running" ] && echo 0123456789ab; exit 0 ;;
 *" exec -T keycloak cat /run/secrets/keycloak.conf "*)
@@ -284,6 +286,85 @@ class DeployScriptTest(unittest.TestCase):
                 if not accepted:
                     self.assertIn('is not an age recipient', result.stderr)
                     self.assertNotIn(recipient, result.stderr)
+
+    # ==================== BACKUP REPOSITORY PATH (maintainer decision of 2026-12-09) ====================
+
+    def check_repository_path(self, path):
+        """check_environment_syntax and check_repository_path on an environment file with path as
+        HOOKRELAY_PGBACKREST_REPO_PATH (None: the line is absent)."""
+        if path is None:
+            self.settings(KEYCLOAK_SMTP_ENABLED='false')
+        else:
+            self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_PGBACKREST_REPO_PATH=path)
+        return self.run_function('check_environment_syntax; check_repository_path')
+
+    def docker_calls(self):
+        calls = self.state / 'docker-calls'
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_givenRepositoryPathInTheEnvironmentFile_whenSyntaxChecked_thenTheKeyIsAccepted(self):
+        # Given: before this setting deploy.sh refused every key that deploy/.env.prod.example lacks
+        self.settings(KEYCLOAK_SMTP_ENABLED='false', HOOKRELAY_PGBACKREST_REPO_PATH='/hookrelay-202612')
+
+        # When
+        result = self.run_function('check_environment_syntax')
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_givenValidRepositoryPath_whenChecked_thenAccepted(self):
+        for path in ('/hookrelay', '/hookrelay-202612', '/hookrelay/beta.2026-12', '/a', '/' + 'a' * 100, ''):
+            with self.subTest(path=path):
+                # Given / When
+                result = self.check_repository_path(path)
+
+                # Then
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([], self.docker_calls())
+
+    def test_givenNoRepositoryPath_whenChecked_thenAcceptedAndComposeKeepsTheDefault(self):
+        # Given / When: a host deployed before the setting existed
+        result = self.check_repository_path(None)
+
+        # Then: accepted, and compose.prod.yml gives postgres /hookrelay, the repository it writes to
+        self.assertEqual(0, result.returncode, result.stderr)
+        compose = (REPOSITORY / 'deploy' / 'compose.prod.yml').read_text(encoding='utf-8')
+        self.assertIn('HOOKRELAY_PGBACKREST_REPO_PATH: ${HOOKRELAY_PGBACKREST_REPO_PATH:-/hookrelay}', compose)
+
+    def test_givenInvalidRepositoryPath_whenChecked_thenRefusedBeforeAnyDockerCommand(self):
+        cases = {'hookrelay': 'relative', '/': 'the container root', '/hookrelay/': 'trailing slash',
+                 '/hookrelay/../logical': 'a .. segment', '/hookrelay/./x': 'a . segment',
+                 '/..': 'only a .. segment', '/hookrelay//x': 'an empty segment',
+                 '/' + 'a' * 101: 'too long', '/hook@relay': 'a character outside [A-Za-z0-9._/-]',
+                 '/hookrelay:2026': 'a colon', '/hook relay': 'a space (no plain KEY=VALUE line)',
+                 '/logical': 'the prefix of the logical dumps', '/logical/pgbackrest': 'under the dump prefix'}
+        for path, label in cases.items():
+            with self.subTest(label):
+                # Given / When
+                result = self.check_repository_path(path)
+
+                # Then
+                self.assertEqual(1, result.returncode, label)
+                self.assertIn('deploy: ', result.stderr)
+                self.assertIn('HOOKRELAY_PGBACKREST_REPO_PATH' if ' ' not in path else 'not a plain KEY=VALUE line',
+                              result.stderr)
+                self.assertNotIn('is not a variable of deploy/.env.prod.example', result.stderr)
+                self.assertEqual([], self.docker_calls())
+
+    def test_givenDeployScript_whenItsMainFlowRuns_thenTheRepositoryPathIsCheckedBeforeTheFirstDockerCommand(self):
+        # Given
+        text = DEPLOY_SCRIPT.read_text(encoding='utf-8')
+        body = text.split('\ncheck_environment_file() {\n', 1)[1].split('\n}\n', 1)[0]
+        main = text.split('if [ "${BASH_SOURCE[0]}" != "$0" ]; then\n\treturn 0\nfi\n', 1)[1].splitlines()
+
+        # When
+        checked = next(index for index, line in enumerate(main) if line == 'check_environment_file')
+        first_docker = next(index for index, line in enumerate(main)
+                            if line.startswith(('compose ', 'docker ')) or ' compose ' in line or '$(compose ' in line)
+
+        # Then
+        self.assertIn('\tcheck_repository_path\n', body + '\n')
+        self.assertLess(checked, first_docker)
 
     # ==================== UNLOCK RECORD (PR #51 review, comment 1) ====================
 

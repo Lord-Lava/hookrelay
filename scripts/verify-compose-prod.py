@@ -40,6 +40,10 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
   postgres-readiness    PostgreSQL's health check connects over TCP to 127.0.0.1:5432 (never the Unix
                         socket, on which the entrypoint's temporary initialisation server also
                         answers) and the backend starts only once that check passes (service_healthy)
+  backup-repository     PostgreSQL gets HOOKRELAY_PGBACKREST_REPO_PATH of the environment file: /hookrelay
+                        with deploy/.env.prod.example (empty: the repository of every host deployed
+                        before the setting), and the file's value once it sets one (resolved again
+                        with /hookrelay-verify)
   caddy-edge            the effective Caddyfile (imports resolved) answers 404 for /actuator and
                         /actuator/*, and for the console API with the path_regexp matcher of step A.2
                         (a plain path matcher would let /v1;x/console/me through), sends HSTS (max-age >= 1 year), nosniff and no-referrer, removes
@@ -169,7 +173,7 @@ Violation = namedtuple('Violation', 'rule detail')
 
 RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-networks',
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
-         'image-digest', 'postgres-logging', 'postgres-readiness', 'keycloak-service', 'smtp-overlay', 'caddy-edge',
+         'image-digest', 'postgres-logging', 'postgres-readiness', 'backup-repository', 'keycloak-service', 'smtp-overlay', 'caddy-edge',
          'caddy-auth-site', 'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
          'render-secrets', 'staging-receiver', 'deploy-scripts', 'secret-storage')
 
@@ -587,6 +591,29 @@ def check_readiness(config):
     if condition != 'service_healthy':
         problem(f'backend depends on postgres with {condition!r}, expected service_healthy')
     return found
+
+
+# The pgBackRest repository path (maintainer decision of 2026-12-09, docs/secrets.md): optional in
+# deploy/.env.prod, and /hookrelay when empty or unset, so an existing host keeps its repository.
+REPOSITORY_PATH_SETTING = 'HOOKRELAY_PGBACKREST_REPO_PATH'
+DEFAULT_REPOSITORY_PATH = '/hookrelay'
+OVERRIDE_REPOSITORY_PATH = '/hookrelay-verify'
+
+
+def check_backup_repository(config, expected):
+    """PostgreSQL renders its pgBackRest repository path from HOOKRELAY_PGBACKREST_REPO_PATH, which
+    must arrive as expected (the environment file's value, or the default)."""
+    actual = environment_of((config.get('services', {}).get('postgres') or {})).get(REPOSITORY_PATH_SETTING)
+    if actual == expected:
+        return []
+    return [Violation('backup-repository', f'postgres gets {REPOSITORY_PATH_SETTING}={actual!r}, expected '
+                      f'{expected!r}: the host would write to another pgBackRest repository than its environment file names')]
+
+
+def with_repository_path(env_text, path):
+    """deploy/.env.prod.example's text with HOOKRELAY_PGBACKREST_REPO_PATH set to path."""
+    return re.sub(rf'^{REPOSITORY_PATH_SETTING}=.*$', f'{REPOSITORY_PATH_SETTING}={path}', env_text,
+                  flags=re.MULTILINE)
 
 
 def check_keycloak(config):
@@ -1653,6 +1680,10 @@ def run_static():
                 (secrets_dir / name).write_text('placeholder')
         config = resolved_config([COMPOSE_FILE], ENV_EXAMPLE, secrets_dir)
         smtp_config = resolved_config([COMPOSE_FILE, SMTP_FILE], ENV_EXAMPLE, secrets_dir)
+        override_env = Path(scratch) / 'env-repository-path'
+        override_env.write_text(with_repository_path(ENV_EXAMPLE.read_text(encoding='utf-8'),
+                                                     OVERRIDE_REPOSITORY_PATH), encoding='utf-8')
+        override_config = resolved_config([COMPOSE_FILE], override_env, secrets_dir)
     staging = json.loads(subprocess.run(
         compose_command([STAGING_COMPOSE], STAGING_ENV_EXAMPLE) + ['config', '--format', 'json'],
         check=True, text=True, capture_output=True).stdout)
@@ -1679,6 +1710,8 @@ def run_static():
     groups = {
         'compose': check_config(config),
         'smtp': check_smtp_overlay(smtp_config),
+        'backup-repository': (check_backup_repository(config, DEFAULT_REPOSITORY_PATH)
+                              + check_backup_repository(override_config, OVERRIDE_REPOSITORY_PATH)),
         'caddy': caddy,
         'egress': check_egress_policy(EGRESS_POLICY.read_text(encoding='utf-8')),
         'keycloak': (check_keycloak_sql({path.name: path.read_text(encoding='utf-8') for path in KEYCLOAK_DB_SCRIPTS})

@@ -876,6 +876,50 @@ class ComposePolicyTest(unittest.TestCase):
         self.assertEqual(len(violations), 1)
         self.assertIn('service_healthy', violations[0].detail)
 
+    # ==================== BACKUP REPOSITORY PATH (maintainer decision of 2026-12-09) ====================
+
+    def test_givenPostgresWithTheExpectedRepositoryPath_whenChecked_thenNoViolation(self):
+        for expected in (verify.DEFAULT_REPOSITORY_PATH, '/hookrelay-202612'):
+            with self.subTest(expected=expected):
+                # Given
+                config = compliant()
+                config['services']['postgres']['environment']['HOOKRELAY_PGBACKREST_REPO_PATH'] = expected
+
+                # When
+                violations = verify.check_backup_repository(config, expected)
+
+                # Then
+                self.assertEqual([], violations)
+
+    def test_givenPostgresWithoutOrWithAnotherRepositoryPath_whenChecked_thenViolation(self):
+        for actual in (None, '/hookrelay', ''):
+            with self.subTest(actual=actual):
+                # Given: Compose no longer passes the setting, or passes another value than the file's
+                config = compliant()
+                if actual is not None:
+                    config['services']['postgres']['environment']['HOOKRELAY_PGBACKREST_REPO_PATH'] = actual
+
+                # When
+                violations = verify.check_backup_repository(config, '/hookrelay-202612')
+
+                # Then
+                self.assertEqual({'backup-repository'}, rules(violations))
+                self.assertIn('/hookrelay-202612', violations[0].detail)
+
+    def test_givenEnvironmentExample_whenRepositoryPathOverridden_thenOnlyThatLineChanges(self):
+        # Given
+        example = verify.ENV_EXAMPLE.read_text(encoding='utf-8')
+
+        # When
+        overridden = verify.with_repository_path(example, '/hookrelay-verify')
+
+        # Then: the example leaves the setting empty (existing hosts keep /hookrelay)
+        self.assertIn('\nHOOKRELAY_PGBACKREST_REPO_PATH=\n', example)
+        changed = [(before, after) for before, after in zip(example.splitlines(), overridden.splitlines())
+                   if before != after]
+        self.assertEqual([('HOOKRELAY_PGBACKREST_REPO_PATH=', 'HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-verify')],
+                         changed)
+
     # ==================== IMAGES (criterion 5) ====================
 
     def test_givenImageWithoutDigest_whenChecked_thenViolation(self):
@@ -2221,6 +2265,7 @@ class LiveHelpersTest(unittest.TestCase):
             'DOCKER_CONFIG': '/home/runner/.docker', 'DOCKER_TLS_VERIFY': '1',
             'HOOKRELAY_IMAGE': 'evil/other:latest', 'HOOKRELAY_POSTGRES_IMAGE': 'postgres:other',
             'HOOKRELAY_SECRETS_DIR': '/tmp/wrong-secrets', 'HOOKRELAY_ARCHIVE': 'on',
+            'HOOKRELAY_PGBACKREST_REPO_PATH': '/elsewhere',
             'FANOUT_ENABLED': 'false', 'DELIVERY_DISPATCHER_ENABLED': 'true',
             'RETENTION_ENABLED': 'true', 'SIGNING_KEY_VERSION': 'v99',
             'COMPOSE_PROJECT_NAME': 'wrong-project', 'COMPOSE_FILE': 'docker-compose.yml',
@@ -2234,8 +2279,9 @@ class LiveHelpersTest(unittest.TestCase):
         self.assertEqual('default', cleaned['DOCKER_CONTEXT'])
         self.assertEqual('/home/runner/.docker', cleaned['DOCKER_CONFIG'])
         for key in ('HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_SECRETS_DIR',
-                    'HOOKRELAY_ARCHIVE', 'FANOUT_ENABLED', 'DELIVERY_DISPATCHER_ENABLED',
-                    'RETENTION_ENABLED', 'SIGNING_KEY_VERSION', 'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE'):
+                    'HOOKRELAY_ARCHIVE', 'HOOKRELAY_PGBACKREST_REPO_PATH', 'FANOUT_ENABLED',
+                    'DELIVERY_DISPATCHER_ENABLED', 'RETENTION_ENABLED', 'SIGNING_KEY_VERSION',
+                    'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE'):
             self.assertNotIn(key, cleaned)
 
 

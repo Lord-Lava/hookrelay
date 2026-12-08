@@ -109,6 +109,16 @@ class ClassificationTest(unittest.TestCase):
         self.assertFalse(verify.world_readable('-rw-r-----'))
         self.assertFalse(verify.world_readable('drwxr-xr-x'))
 
+    def test_givenRenderedRepositoryPaths_whenJudged_thenPassOnlyForDefaultSettingAndRefusal(self):
+        default, configured = (0, 'repo1-path=/hookrelay'), (0, f'repo1-path={verify.REPOSITORY_PATH}')
+        refused = (1, 'render-pgbackrest: HOOKRELAY_PGBACKREST_REPO_PATH must be an absolute path')
+        self.assertEqual(verify.repository_path_verdict(default, configured, refused), verify.PASS)
+        # the setting ignored, the default changed, or the bad path rendered
+        self.assertEqual(verify.repository_path_verdict(default, default, refused), verify.FAIL)
+        self.assertEqual(verify.repository_path_verdict((0, 'repo1-path=/other'), configured, refused), verify.FAIL)
+        self.assertEqual(verify.repository_path_verdict(default, configured, (0, 'repo1-path=/hookrelay/../x')),
+                         verify.FAIL)
+
     def test_givenCheck_whenDockerArgumentsBuilt_thenRunsLikeComposeProd(self):
         arguments = verify.hardened_run('hookrelay-postgres:test', 'true')
         self.assertEqual(arguments[arguments.index('--user') + 1], '999:999')

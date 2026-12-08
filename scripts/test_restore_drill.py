@@ -83,7 +83,7 @@ class DrillRun:
                     if call['arguments'][1] == '-d' and call['arguments'][3].endswith(suffix))
 
 
-def run_drill(arguments, secret_files=(), server_up=False):
+def run_drill(arguments, secret_files=(), server_up=False, settings=None):
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         bin_directory = directory / 'bin'
@@ -101,6 +101,7 @@ def run_drill(arguments, secret_files=(), server_up=False):
             'FAKE_DOCKER_LOG': str(directory / 'docker.log'),
             'HOOKRELAY_PGBACKREST_REPO_TYPE': 'posix',
             'FAKE_MANIFEST': json.dumps(MANIFEST),
+            **(settings or {}),
         }
         if server_up:
             environment['FAKE_DOCKER_SERVER'] = 'up'
@@ -218,6 +219,32 @@ class RestoreDrillArgumentTest(unittest.TestCase):
         command = restore[restore.index('-c') + 1]
         self.assertEqual('render-pgbackrest.sh && exec pgbackrest --stanza=hookrelay "$@" restore', command)
         self.assertNotIn('2026', command)
+
+    def test_givenTheHostsRepositorySettings_whenRepositoryDrillRuns_thenRestoreAndServerGetThem(self):
+        # Given the settings of the repository the host writes to, read from deploy/.env.prod
+        # (docs/operations/backup-restore.md, "The drill"), with a path other than the default
+        settings = {'HOOKRELAY_PGBACKREST_REPO_TYPE': 'azure', 'HOOKRELAY_PGBACKREST_AZURE_ACCOUNT': 'examplebackups',
+                    'HOOKRELAY_PGBACKREST_REPO_PATH': '/hookrelay-202612'}
+
+        # When a --latest drill restores and starts the restored server
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}'], ['pgbackrest-repo1-cipher-pass'],
+                           settings=settings)
+
+        # Then both containers render the same repository: that path, not the renderer's default
+        for call in (result.restore_run(), result.server_run()):
+            self.assertIsNotNone(call, result.stderr)
+            for name, value in settings.items():
+                self.assertIn(f'{name}={value}', call['arguments'])
+
+    def test_givenNoRepositoryPath_whenRepositoryDrillRuns_thenTheRendererDefaultApplies(self):
+        # Given / When: a host without HOOKRELAY_PGBACKREST_REPO_PATH (an empty value is the same)
+        result = run_drill(['--latest', '--secrets-dir', '{secrets}'], ['pgbackrest-repo1-cipher-pass'],
+                           settings={'HOOKRELAY_PGBACKREST_REPO_PATH': ''})
+
+        # Then no container is given a path, so render-pgbackrest.sh uses /hookrelay (azure) as compose.prod.yml does
+        restore = result.restore_run()
+        self.assertIsNotNone(restore, result.stderr)
+        self.assertFalse(any(argument.startswith('HOOKRELAY_PGBACKREST_REPO_PATH=') for argument in restore['arguments']))
 
     # ==================== REPOSITORY RESTORE WITH --app-check ====================
 
