@@ -8,7 +8,10 @@
 #   load-egress-policy.sh --print             print the generated batch, change nothing
 #   load-egress-policy.sh --verify-loaded     exit 0 only when the loaded table is this --policy file
 #                                             (deploy/bin/deploy.sh and verify-egress.sh run it)
-#   options: --config FILE (default /etc/hookrelay/egress.conf), --policy FILE
+#   options: --config FILE (default /etc/hookrelay/egress.conf), --policy FILE,
+#            --docker-daemon-config FILE (default /etc/docker/daemon.json): the Docker daemon
+#            configuration whose "dns" override requires HOOKRELAY_DNS_RESOLVERS_V4; tests and CI
+#            pass a file of their own so the machine's Docker configuration does not decide the result
 #
 # Version marker (PR #48 review, comment 4). The policy's table comment holds the placeholder
 # "hookrelay-egress-policy sha256:@POLICY_SHA256@" exactly once; the batch carries the policy text
@@ -33,6 +36,7 @@
 set -euo pipefail
 
 config=/etc/hookrelay/egress.conf
+docker_daemon_config=/etc/docker/daemon.json
 policy="$(cd "$(dirname "$0")" && pwd)/hookrelay-egress.nft"
 mode=apply
 while [ $# -gt 0 ]; do
@@ -42,6 +46,7 @@ while [ $# -gt 0 ]; do
 	--verify-loaded) mode=verify-loaded ;;
 	--config) config=${2:?--config needs a file}; shift ;;
 	--policy) policy=${2:?--policy needs a file}; shift ;;
+	--docker-daemon-config) docker_daemon_config=${2:?--docker-daemon-config needs a file}; shift ;;
 	*) echo "load-egress-policy: unknown argument: $1" >&2; exit 2 ;;
 	esac
 	shift
@@ -103,8 +108,8 @@ ssh_v4=$(ipv4_list HOOKRELAY_SSH_ALLOW_V4 "$(setting HOOKRELAY_SSH_ALLOW_V4)")
 ssh_v6=$(ipv6_list HOOKRELAY_SSH_ALLOW_V6 "$(setting HOOKRELAY_SSH_ALLOW_V6)")
 [ -n "$ssh_v4$ssh_v6" ] || fail "HOOKRELAY_SSH_ALLOW_V4 or HOOKRELAY_SSH_ALLOW_V6 must name the operator addresses (the input chain drops SSH from everyone else)"
 dns_v4=$(ipv4_list HOOKRELAY_DNS_RESOLVERS_V4 "$(setting HOOKRELAY_DNS_RESOLVERS_V4)")
-if [ -z "$dns_v4" ] && [ -f /etc/docker/daemon.json ] && grep -q '"dns"' /etc/docker/daemon.json; then
-	fail "/etc/docker/daemon.json sets \"dns\": set HOOKRELAY_DNS_RESOLVERS_V4 to the same servers (containers query them from their own namespace)"
+if [ -z "$dns_v4" ] && [ -f "$docker_daemon_config" ] && grep -q '"dns"' "$docker_daemon_config"; then
+	fail "$docker_daemon_config sets \"dns\": set HOOKRELAY_DNS_RESOLVERS_V4 to the same servers (containers query them from their own namespace)"
 fi
 edge_v4=$(ipv4_list HOOKRELAY_EDGE_SOURCES_V4 "$(setting HOOKRELAY_EDGE_SOURCES_V4)")
 backup_v4=$(ipv4_list HOOKRELAY_BACKUP_EGRESS_V4 "$(setting HOOKRELAY_BACKUP_EGRESS_V4)")
