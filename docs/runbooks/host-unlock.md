@@ -15,9 +15,28 @@ checkout in `/opt/hookrelay`.
 
 ## Trigger
 
+- A failed run of the **Beta host check** workflow (`.github/workflows/beta-host-check.yml`, every
+  15 minutes; GitHub's failed-workflow e-mail): this is what pages today, because the beta does not
+  run Prometheus yet ([observability.md, Host lock state](../observability.md#host-lock-state)).
+  Open the run from the e-mail and read its error annotation:
+  - `answered HTTP 503` (or 502, 504): the host is locked or its backend is down. Run Diagnosis
+    below: `host: LOCKED` means this runbook, Action 1; `host: unlocked` means the backend is down
+    ([backend-down.md](backend-down.md)). A run that lands between `az vm start` and the unlock
+    fails this way once; after the unlock the next run passes.
+  - `does not resolve`: the A record of the API host is missing or wrong (the static address does
+    not change while the VM is off); fix DNS, the host itself may be fine.
+  - `TLS ... failed`: the certificate is expired, not trusted or for another name
+    ([certificate-acme-failure.md](certificate-acme-failure.md)).
+  - any other status, or `did not answer in time`: Caddy or the backend answers wrongly; start with
+    [backend-down.md](backend-down.md).
+
+  A passing run with the notice `VM off (expected under the nightly auto-shutdown)` is normal while
+  the VM is deallocated. The check cannot see a locked host whose Caddy is down as well: such a VM is
+  up but accepts no connection on 443, which reads as off, so after a planned start always confirm
+  the unlock yourself (Verification).
 - Alert `HookRelayHostLocked` (critical): the host booted more than 15 minutes ago and is still
-  locked. The beta does not run Prometheus yet, so today nothing pages: see
-  [observability.md, Host lock state](../observability.md#host-lock-state) for what pages and when.
+  locked. It pages once Prometheus and Alertmanager run for the beta
+  ([observability.md, Host lock state](../observability.md#host-lock-state)).
 - Alert `HookRelayHostStateMissing` (critical): the host's node exporter is scraped but exports no
   lock state, so `HookRelayHostLocked` cannot fire. `hookrelay-host-state.service` failed or is not
   enabled (`systemctl status hookrelay-host-state.service`; deploy/README.md, Provisioning order,
@@ -155,6 +174,8 @@ time() - hookrelay_host_task_last_success_timestamp_seconds
 - No identity or decrypted render directory is left:
   `sudo find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' \)` prints
   nothing.
+- The next run of the Beta host check passes with `answered HTTP 401`; to confirm at once, start it
+  by hand (Actions tab, "Run workflow", or `gh workflow run beta-host-check.yml`).
 - `HookRelayHostLocked` resolves once Prometheus scrapes `hookrelay_host_unlocked 1`.
 
 ## Rollback
@@ -174,10 +195,19 @@ a decrypted render directory that an unlock killed by SIGKILL left behind), the 
 refuse again and `hookrelay_host_unlocked` returns to 0. Run it when no unlock is in progress. A
 reboot does the same. Unlock again with Action 1.
 
-A deliberate lock pages: the boot is long past, so `HookRelayHostLocked` fires at its next
-evaluation. Once alerting runs, create a silence for it first, for the planned duration and with
-the reason (Alertmanager UI, or `amtool silence add alertname=HookRelayHostLocked --duration=2h
---comment='planned lock: <reason>'`), and expire the silence after the unlock.
+Today this lock does not page. The `stop` above also stops Caddy, so the Beta host check finds no
+connection on 443, reads the host as off and passes with its "VM off" notice: this is the check's
+no-connection blind spot ([observability.md, Host lock state](../observability.md#host-lock-state)),
+and the check sees nothing until the unlock. A lock that leaves Caddy serving does page: after a
+reboot, Caddy starts and answers 503 until the unlock, and every run fails. For a planned reboot
+that will stay locked, the maintainer disables the workflow first
+(`gh workflow disable beta-host-check.yml`, or the Actions tab) and re-enables it after the unlock
+(`gh workflow enable beta-host-check.yml`). The maintainer does both, because GitHub sends a
+re-enabled scheduled workflow's notifications to whoever re-enabled it. Once alerting runs, the boot
+is long past, so `HookRelayHostLocked` fires at its next evaluation: create a silence for it first,
+for the planned duration and with the reason (Alertmanager UI, or
+`amtool silence add alertname=HookRelayHostLocked --duration=2h --comment='planned lock: <reason>'`),
+and expire the silence after the unlock.
 
 ## Escalation
 

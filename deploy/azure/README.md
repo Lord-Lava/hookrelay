@@ -36,7 +36,7 @@ One set per environment, in its own resource group:
 | Public IPv4 address | `<vm-name>-ip` | Standard SKU, static, DNS name `<dns-label>.<region>.cloudapp.azure.com` |
 | Managed data disk | `<vm-name>-data` | 64 GiB Standard SSD at LUN 0: Docker's data root, so every named volume (PostgreSQL, RabbitMQ, Caddy) |
 | Virtual machine | `<vm-name>` | Ubuntu 24.04 LTS, Trusted Launch, SSH keys only, user `deploy`, custom data `cloud-init.yaml` |
-| Auto-shutdown schedule | (on the VM) | daily at 19:00 UTC, with mail to `<alert-email>`; on the beta VM too under the PROPOSED default of step 7 (every start then needs an unlock, which runs the day's overdue backups) |
+| Auto-shutdown schedule | (on the VM) | daily at 19:00 UTC, with mail to `<alert-email>`; on the beta VM too (step 7, APPROVED 2026-12-08: every start then needs an unlock, which runs the day's overdue backups) |
 | Storage account and container | `<storage-account>`, `hookrelay-backups` | beta only: off-host backups of step R8.5 |
 
 Per subscription: one monthly budget with alerts.
@@ -310,15 +310,15 @@ Check: `az consumption budget list --output table` lists `hookrelay-monthly`; on
 shutdown time `az vm get-instance-view --resource-group <resource-group> --name <vm-name> --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" --output tsv`
 prints `VM deallocated` (if it prints `VM stopped`, the VM is still billed: run `az vm deallocate`).
 
-- **Auto-shutdown of the beta VM** (remediation step R8.4b; **PROPOSED default, maintainer
-  decision pending**): keep the daily 19:00 UTC auto-shutdown on the beta VM as well, for the
+- **Auto-shutdown of the beta VM** (remediation step R8.4b; **APPROVED 2026-12-08**): keep the
+  daily 19:00 UTC auto-shutdown on the beta VM as well, for the
   credit of the subscription. The secrets live in memory only (ADR-025), so every start (`az vm
   start`) needs an unlock ([host-unlock.md](../../docs/runbooks/host-unlock.md)); the unlock runs
   every backup job that is overdue, so each day's first unlock produces that day's backups instead of
   the 01:30–03:30 UTC schedule of
   [docs/operations/backup-restore.md](../../docs/operations/backup-restore.md#schedules-private-beta-host),
   which states the resulting RPO and cadence. Every evening is an outage until the next unlock. The
-  alternative is `az vm auto-shutdown --resource-group <resource-group> --name <vm-name> --off` on
+  alternative, not chosen, is `az vm auto-shutdown --resource-group <resource-group> --name <vm-name> --off` on
   the beta VM: the timers then run at their times, and only unplanned reboots need an unlock. Use
   `--time 1900` for `staging`, the staging receiver VM and idle setups in any case. Never deallocate
   with `--hibernate true`: hibernation writes the memory, and with it the rendered secrets, to the OS
@@ -407,7 +407,8 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
    (`/run/hookrelay/secrets`), including the backup credential of step 10. A VM set up with the
    earlier R8.4 procedure (secrets and identity under `/etc/hookrelay` on the OS disk) is migrated
    with [docs/secrets.md, Migrating a host](../../docs/secrets.md#migrating-a-host-deployed-with-the-r84-procedure)
-   before it takes customer data; until then its snapshots and images are secret material.
+   before it takes customer data; until then its snapshots and images are secret material, and the
+   migration deletes them (step 3 there, APPROVED 2026-12-08).
 4. **Environment.** In `deploy/.env.prod`: `HOOKRELAY_PUBLIC_HOST=api.<domain>`,
    `HOOKRELAY_AUTH_HOST=auth.<domain>` and `HOOKRELAY_DASHBOARD_HOST=app.<domain>` (the beta:
    `api.hook-relay.dev`, `auth.hook-relay.dev`, `app.hook-relay.dev`, D-A14), each with its A record
@@ -429,6 +430,18 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
 7. **Backups** (step R8.5) before customer data, with the storage of step 10, and the timers of
    `deploy/systemd` (deploy/README.md, step 9), ending with `host-state.py run-overdue` for the jobs
    the first unlock deferred.
+8. **Paging** (beta only; decision 5 of step R8.4b, APPROVED 2026-12-08). Once the A record of the
+   API host exists and the first unlock answered 401, set the repository variable that the
+   scheduled workflow `.github/workflows/beta-host-check.yml` reads, from your workstation:
+   `gh variable set BETA_API_HOST --repo Lord-Lava/hookrelay --body api.hook-relay.dev` (or the
+   repository's Settings, Secrets and variables, Actions, Variables). It is a variable, not a secret:
+   it holds the public host name only, and the check sends no credential. Then start the workflow
+   once, `gh workflow run beta-host-check.yml --repo Lord-Lava/hookrelay`, and check that the run
+   passes with `answered HTTP 401`. Failed runs notify the user who last modified the workflow's
+   cron line, or, once the workflow has been disabled and re-enabled, the user who re-enabled it.
+   That user must be the maintainer: only the maintainer re-enables the workflow, and then checks
+   that e-mail notifications for failed workflow runs are on ([docs/observability.md, Host lock state](../../docs/observability.md#host-lock-state), which
+   also states what the check cannot see). While the variable is unset the workflow probes nothing.
 
 ### 10. Storage for off-host backups (beta)
 
@@ -576,7 +589,9 @@ Check the costs of the past days in **Cost Management > Cost analysis**.
   `az vm deallocate --resource-group <resource-group> --name <vm-name>`. After a start the host is
   locked: Caddy answers 503 until you unlock it from your workstation
   ([host-unlock.md](../../docs/runbooks/host-unlock.md)); the unlock runs `deploy.sh` (with its
-  checks) and the overdue backups. Run `verify-egress.sh` after the unlock.
+  checks) and the overdue backups. Run `verify-egress.sh` after the unlock. Unlock right after the
+  start: a run of the beta host check (hand-off step 8) that sees the 503 fails and notifies. While
+  the VM is deallocated the check passes with a notice; that is by design.
 - **Measurement windows** (R5.4, R9.2): `az vm deallocate`, then
   `az vm resize --resource-group <resource-group> --name <vm-name> --size Standard_B4s_v2`, then
   `az vm start`; afterwards back to the default size the same way. For a run past the shutdown time,

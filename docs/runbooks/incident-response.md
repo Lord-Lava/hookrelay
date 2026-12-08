@@ -57,8 +57,9 @@ This is what the beta promises and what it does not. No alert is staffed around 
 | SEV3 | single failed delivery, cosmetic or documentation defect | next business day | on resolution |
 
 There is **no 24/7 coverage, no on-call rotation and no uptime or recovery commitment** in the
-beta. A page reaches the maintainer's phone through the configured receiver; if it is asleep or
-away, the incident waits. These targets are proposed values for the maintainer to confirm (see
+beta. A page reaches the maintainer through the configured receiver (on the beta today, GitHub's
+e-mail about a failed beta host check, [Alert routing and paging](#alert-routing-and-paging)); if the
+maintainer is asleep or away, the incident waits. These targets are proposed values for the maintainer to confirm (see
 the report of remediation step R8.6, "PROPOSED maintainer decisions"); paid production adds a
 second responder and a staffed rotation.
 
@@ -124,18 +125,26 @@ not assume) and whether any replay is needed.
 
 ### Alert routing and paging
 
+| Source | Evaluated by | Notifies | Where it runs |
+|---|---|---|---|
+| Beta host check: the API answers 502, 503 or 504 (locked host or backend down), any other status than 401, a TLS or a DNS failure | `.github/workflows/beta-host-check.yml` on a GitHub-hosted runner, every 15 minutes ([observability.md, Host lock state](../observability.md#host-lock-state)) | GitHub's failed-workflow notification, by e-mail, to the user who last modified the workflow's cron line (the maintainer) | the beta, once the repository variable `BETA_API_HOST` is set (decision 5 of step R8.4b, APPROVED 2026-12-08); runbook [host-unlock.md](host-unlock.md) |
+| `critical` rules of `deploy/alerts/` (`HookRelayHostLocked` included) | Prometheus | Alertmanager receiver `page`, repeated every 4 hours | Compose profile `observability`; not yet the beta |
+| `warning` and `info` rules | Prometheus | Alertmanager receiver `ticket`, repeated every 24 hours | Compose profile `observability`; not yet the beta |
+
 Alertmanager (Compose profile `observability`, `deploy/observability/alertmanager.yml`) routes
-`critical` alerts to the `page` receiver (repeat every 4 hours) and `warning` and `info` alerts to
-the `ticket` receiver (repeat every 24 hours). Both are webhook receivers whose URL is read from a
-git-ignored file, `deploy/observability/alert-secrets/page-webhook-url` and
-`ticket-webhook-url`; the provider behind each URL is a maintainer decision. Four inhibition rules
+`critical` alerts to the `page` receiver and `warning` and `info` alerts to the `ticket` receiver.
+Both are webhook receivers whose URL is read from a git-ignored file,
+`deploy/observability/alert-secrets/page-webhook-url` and `ticket-webhook-url`; the provider behind
+each URL is a maintainer decision. Four inhibition rules
 silence symptoms: `HookRelayHostLocked` (the beta host locked after a boot, step R8.4b) silences
 every other HookRelay alert, `HookRelayTargetDown` every other one except `HookRelayHostLocked`,
 `HookRelayBrokerDisconnected` silences the outbox-age, publish-failure and fan-out-paused alerts,
 and `HookRelayDbPoolTimeouts` silences the dispatch-lag, scheduler, lease-expiry and sampler
 alerts. Known gaps: the beta host does not run Prometheus or Alertmanager yet
-([deploy/README.md](../../deploy/README.md)), so on the host nothing pages until the observability
-profile or an external scraper is deployed there; a locked host cannot page about itself through an
+([deploy/README.md](../../deploy/README.md)), so on the beta only the beta host check pages, and it
+sees the API's answer from outside only: not a failed backup job, not the sign-in or dashboard host,
+and not a locked host whose Caddy is down too (no connection reads as the VM being off, which passes
+during the nightly auto-shutdown by design). A locked host cannot page about itself through an
 Alertmanager on the same host whose URL files come from the locked secret store
 ([observability.md, Host lock state](../observability.md#host-lock-state)); and without the two URL
 files notifications fail (logged by Alertmanager) while alerts stay visible in its UI.

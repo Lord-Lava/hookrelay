@@ -1,0 +1,51 @@
+name: Beta host check
+# Paging for the beta host until Prometheus and Alertmanager run for it (maintainer decision 5 of
+# remediation step R8.4b, 2026-12-08; docs/observability.md, "Host lock state"). Every 15 minutes one
+# unauthenticated GET https://<BETA_API_HOST>/v1/endpoints from a GitHub-hosted runner:
+# 401 passes; no connection passes with a notice (the VM is off under the nightly auto-shutdown);
+# 502, 503 or 504 fails (the host is locked or the backend is down: docs/runbooks/host-unlock.md);
+# any other status, a TLS failure or a DNS failure fails. A failed run is the page: GitHub notifies
+# the user who last modified the cron line below. scripts/check-beta-host.py holds the rules.
+#
+# The host is the repository variable BETA_API_HOST (api.hook-relay.dev for the beta,
+# deploy/azure/README.md); while it is unset the job probes nothing and ends with a notice, so a fork
+# or an unconfigured repository never sends a request. The request carries no secret, no API key and
+# no cookie; the job needs no secret and reads the repository only.
+on:
+  schedule:
+    # Minutes 7, 22, 37 and 52: GitHub delays scheduled runs most at the start of each hour, so the
+    # schedule stays clear of minute 0.
+    - cron: '7-59/15 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+# One run at a time; a run that is due while one is queued replaces the queued one instead of piling up.
+concurrency:
+  group: beta-host-check
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      BETA_API_HOST: ${{ vars.BETA_API_HOST }}
+    steps:
+      - name: Skip unless the BETA_API_HOST repository variable is set
+        id: configured
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${BETA_API_HOST//[[:space:]]/}" ]; then
+            echo "::notice title=Beta host check::The BETA_API_HOST repository variable is not set: nothing probed (deploy/azure/README.md)."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.configured.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Probe the beta API
+        if: steps.configured.outputs.configured == 'true'
+        timeout-minutes: 1
+        run: python3 scripts/check-beta-host.py --connect-timeout 5 --timeout 15
