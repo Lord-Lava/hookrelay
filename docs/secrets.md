@@ -347,8 +347,8 @@ No service starts with an empty or a default secret. The host counts as unlocked
   the decrypted work directory of `render-secrets.sh` in tmpfs, until the next unlock removes them
   under its lock or the next boot (or the Rollback of [host-unlock.md](runbooks/host-unlock.md#rollback));
   with bash 5.2 (Ubuntu 24.04) both are removed on SIGHUP, SIGINT and SIGTERM (`scripts/test_unlock.py`).
-- Every boot is an outage until the unlock, and with the PROPOSED daily auto-shutdown every evening
-  is one ([backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)).
+- Every boot is an outage until the unlock, and with the daily auto-shutdown (APPROVED 2026-12-08)
+  every evening is one ([backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)).
 - Alternatives considered (step R8.4b E): systemd-creds or a secret sealed to the VM's vTPM (the VM
   is created with Trusted Launch) would unlock without the operator, which ADR-025 rejected: it
   protects against a copied disk, not against whoever can boot the VM. The identity in Azure Key
@@ -395,20 +395,23 @@ runbook with the new unlock path.
    on a cloud disk does not remove it from snapshots or images taken before, and on a journaling
    filesystem over SSD-backed storage `shred` cannot guarantee that the blocks are overwritten: the
    earlier snapshots remain the exposure.
-3. **Snapshots and images**: list those of the OS disk taken since the R8.4 deployment
-   (`az snapshot list`, `az image list`, `az restore-point collection list`) and delete them, or tag
-   them as secret material and restrict who may read them.
+3. **Snapshots and images** (APPROVED 2026-12-08: delete them): list the snapshots, images and
+   restore points of the OS disk taken since the R8.4 deployment (`az snapshot list`,
+   `az image list`, `az restore-point collection list`), record the list (names and creation times,
+   no content), then delete every one of them (`az snapshot delete`, `az image delete`,
+   `az restore-point collection delete`) and list again to confirm that none is left. They are not
+   kept or tagged instead: each holds the identity and every rendered secret of its time.
 4. **Unlock and verify**: `ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < hr-beta-host.agekey`;
    then `findmnt -n -o FSTYPE --target /run/hookrelay/secrets` prints `tmpfs`, `sudo
    /opt/hookrelay/deploy/bin/host-state.py status` prints `host: unlocked`, and a `sudo reboot`
    followed by `curl -sk -o /dev/null -w '%{http_code}\n' https://<api host>/v1/endpoints` (503) and
    another unlock proves the locked boot on the real host.
 5. **Rotate** what sat on the disk, each with its runbook and `unlock.sh --render-only` or
-   `--recreate-...` where the runbook renders. The decision per secret is the maintainer's; the
-   PROPOSED default is to rotate everything now, while the beta holds no customer data and each
+   `--recreate-...` where the runbook renders. The maintainer decided on 2026-12-08 (APPROVED) to
+   rotate everything that sat on the OS disk, now, while the beta holds no customer data and each
    rotation is cheap:
 
-| Secret | PROPOSED | Procedure | Risk if it is not rotated |
+| Secret | Decision (APPROVED 2026-12-08) | Procedure | Risk if it is not rotated |
 |---|---|---|---|
 | `hookrelay.signing.encryption-key` | rotate | [signing-master-key-rotation.md](runbooks/signing-master-key-rotation.md) (new version, re-encryption job) | with a snapshot of the OS disk and a copy of the database (a data-disk snapshot, or a backup with its passphrase, which sat on the same disk), every endpoint signing secret of that era; after a rotation the old key still opens copies taken before it, so endpoints that existed then rotate their secrets too (compromise case 2) |
 | `spring.datasource.password`, `postgres-superuser-password` | rotate | [secret-compromise.md](runbooks/secret-compromise.md) case 3 | the database for anyone who also reaches the data network (5432 is never published) |

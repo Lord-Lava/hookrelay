@@ -3615,14 +3615,23 @@ whose step A.1 changed the same deployment files; [secrets.md](secrets.md#where-
   is locked, and the unlock starts the overdue ones through their units, because `Persistent=true` loses a catch-up that is
   refused at boot ([operations/backup-restore.md](operations/backup-restore.md#schedules-private-beta-host));
 - the locked state is published by `deploy/bin/host-state.py` (`hookrelay_host_unlocked`) and alerted
-  by `HookRelayHostLocked`, 15 minutes after a boot (PROPOSED); the beta runs no Prometheus yet, so
+  by `HookRelayHostLocked`, 15 minutes after a boot (APPROVED 2026-12-08); the beta runs no Prometheus yet, so
   nothing pages today ([observability.md](observability.md#host-lock-state)).
 
 A VM deployed with the R8.4 procedure, the beta VM included, takes no customer data until it is
 migrated ([secrets.md, Migrating a host](secrets.md#migrating-a-host-deployed-with-the-r84-procedure));
-the snapshots and images of its OS disk taken before stay secret material. Two defaults await the
-maintainer's decision: keeping the daily auto-shutdown of the beta VM (PROPOSED, with the RPO stated
-in backup-restore.md) and rotating every secret that sat on that disk (PROPOSED). Residual risks of
+the snapshots and images of its OS disk taken before are secret material until they are deleted.
+
+**Maintainer decisions (2026-12-08), recorded here.** The five PROPOSED defaults of step R8.4b are
+approved: `HookRelayHostLocked` fires 15 minutes after a boot; the beta VM keeps its daily 19:00 UTC
+auto-shutdown and each day's first unlock runs the overdue backups (the RPO is stated in
+[backup-restore.md](operations/backup-restore.md#schedules-private-beta-host)); the migration rotates
+every secret that sat on the OS disk ([secrets.md](secrets.md#migrating-a-host-deployed-with-the-r84-procedure),
+step 5); the snapshots, images and restore points of the OS disk taken since the R8.4 deployment are
+listed and then deleted (step 3 there); and until Prometheus runs for the beta, a scheduled GitHub
+Actions check of the public API is the paging path ([observability.md](observability.md#host-lock-state)).
+
+Residual risks of
 the decision: while the host is unlocked, whoever controls it reads the secrets in memory, as below;
 a memory image (hibernation, a crash dump) would contain them, so hibernation and crash dumps stay
 off; SIGKILL or a power loss during an unlock leaves the identity in tmpfs until the next boot; every

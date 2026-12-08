@@ -324,7 +324,7 @@ groups:
       # runs deploy/bin/unlock.sh. The series come from deploy/bin/host-state.py's textfile
       # (/run/hookrelay/state/hookrelay-host.prom) through a node-exporter textfile collector, which the
       # beta does not run yet: docs/observability.md "Host lock state" says what pages today. The
-      # 15 minutes are PROPOSED (an unlock takes one or two; longer means nobody is unlocking).
+      # 15 minutes are APPROVED (2026-12-08; an unlock takes one or two; longer means nobody is unlocking).
       - alert: HookRelayHostLocked
         expr: |-
           hookrelay_host_unlocked == 0

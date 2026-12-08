@@ -174,7 +174,7 @@ those limits of all the other jobs plus 15 minutes; a job whose wait runs out fa
 (no success record: it runs at its next timer or unlock). The unit's `TimeoutStartSec=19h` covers
 the longest wait plus run (18 h 40 min), so systemd never stops a job inside its own budget.
 
-**Auto-shutdown and the RPO (PROPOSED default, maintainer decision pending).** Keep the daily 19:00
+**Auto-shutdown and the RPO (APPROVED 2026-12-08).** Keep the daily 19:00
 UTC auto-shutdown of the beta VM ([deploy/azure/README.md](../../deploy/azure/README.md#7-auto-shutdown-and-budget)
 step 7), and let each day's first unlock run that day's backups. With it:
 
@@ -191,7 +191,7 @@ step 7), and let each day's first unlock run that day's backups. With it:
 - Every evening is an outage until the next unlock, and `HookRelayHostLocked` would page every
   morning start that is not unlocked within 15 minutes.
 
-The alternative is `az vm auto-shutdown ... --off`: the timers run at their scheduled times (outside
+The alternative, not chosen, is `az vm auto-shutdown ... --off`: the timers run at their scheduled times (outside
 traffic hours), only unplanned reboots lock the host, and the jobs they miss run at that unlock.
 `pgbackrest` uploads require `postgres` to reach Azure Blob Storage over the isolated `backup`
 network (`hr-backup`, TCP 443; optionally pinned via `HOOKRELAY_BACKUP_EGRESS_V4` in
@@ -265,7 +265,7 @@ files in `pg_wal` by hand.
 |---|---|---|---|---|
 | Local development | nothing required (`pg-dump.sh --plaintext-local-only` works against `docker-compose.yml`) | none | none | none |
 | Internal test (CI) | JUnit dump/restore on every PR (`BackupRestoreDrillIntegrationTest`) plus the nightly `drill-ci.sh` with a posix repository | n/a | CI limit 600 s, measured in `drill-report.json` | every PR; nightly |
-| Private beta (one Azure VM) | pgBackRest to Azure Blob (weekly full, daily differential, continuous WAL, weekly `verify`) plus the nightly encrypted dump; with the PROPOSED daily auto-shutdown the base backups and dumps run at each day's first unlock ([Schedules](#schedules-private-beta-host)) | <= 15 min (the archive delay bound, `archive_timeout` 60 s, plus the upload time of a segment), for what the host accepted while it ran | <= 2 h, plus the unlock | monthly on the host (first: R9.2) |
+| Private beta (one Azure VM) | pgBackRest to Azure Blob (weekly full, daily differential, continuous WAL, weekly `verify`) plus the nightly encrypted dump; with the daily auto-shutdown (APPROVED 2026-12-08) the base backups and dumps run at each day's first unlock ([Schedules](#schedules-private-beta-host)) | <= 15 min (the archive delay bound, `archive_timeout` 60 s, plus the upload time of a segment), for what the host accepted while it ran | <= 2 h, plus the unlock | monthly on the host (first: R9.2) |
 | Paid production | managed PostgreSQL automated backups with PITR, plus logical dumps to a second account or provider | <= 5 min | <= 1 h | quarterly, from a provider snapshot, `restore-drill.sh --app-check` |
 | Business-critical | cross-region streaming replica, object-lock (immutable) backups | <= 1 min | <= 15 min | semi-annual full DR exercise |
 
@@ -300,7 +300,7 @@ on a small data set; the host drill measures the real number including the downl
   unlock, and the residual above grows by that time. The logical dumps in the container are
   unaffected (the lifecycle rule runs without the host); the host's own dumps wait for the next
   dump job.
-- **After a host was locked or off for more than about 3 weeks** (with the PROPOSED daily
+- **After a host was locked or off for more than about 3 weeks** (with the daily
   shutdown, a host not started for that long), restore the bound manually once it is unlocked and
   the overdue full backup has succeeded (`host-state.py status`): list the backups, then expire each
   backup set whose full backup is older than 28 days by its label, as root on the host:

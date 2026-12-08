@@ -528,7 +528,7 @@ Thresholds are beta defaults, to be revisited with production traffic (R9.2 game
 | `HookRelayConsoleJwksFetchFailing` | `increase(hookrelay_console_jwks_fetch_failures_total[10m]) > 0` | 10m | warning | a fetch fails only when a console request needs keys the cache cannot serve; failures in every window for 10 minutes mean Keycloak is unreachable from the backend, not a restart (a single failed fetch does not fire). The cached key set keeps console use alive for at most the 1-hour outage tolerance |
 | `HookRelayConsoleOffboardingStuck` | `sum(increase(hookrelay_console_offboarding_stuck_total[25h])) > 0` | none | warning | the plan's `hookrelay_console_offboarding_stuck > 0` reads a gauge; the meter is a counter (step A.7) that the job increments once a day per deletion still stuck, so the rule fires on the first report and the 25-hour window (a day plus the job's retry interval and margin) keeps it active between daily reports and across a restart; it resolves 25 hours after the last report |
 | `HookRelayConsoleAuthFailureSpike` | console `unauthenticated` / (`authenticated` + `unauthenticated` + `email_unverified` + `rate_limited`) over 5m `> 0.5`, and that denominator `>= 50` | 15m | warning | the BFF refreshes tokens before they expire, so sustained 401s are a broken BFF, missing keys or forged and replayed tokens; the 50-request floor keeps one user with an expired session from firing it. The denominator counts each console request once (`forbidden` and `not_found` are later decisions on an `authenticated` request and are left out), except a request refused by an action quota, which counts under both `authenticated` and `rate_limited` (a request-window 429 counts only under `rate_limited`); that can only lower the ratio |
-| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | PROPOSED 15 minutes: an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included, because the locked host causes them ([Host lock state](#host-lock-state)) |
+| `HookRelayHostLocked` | `hookrelay_host_unlocked == 0` and `time() - hookrelay_host_boot_time_seconds > 900`, per host | none (the boot time is the delay) | critical | 15 minutes (APPROVED 2026-12-08): an unlock takes a minute or two, so a host still locked 15 minutes after its boot has nobody unlocking it (an unplanned reboot, or a start without the unlock). It inhibits every other HookRelay alert, `HookRelayTargetDown` included, because the locked host causes them ([Host lock state](#host-lock-state)) |
 
 Notes on the rule set:
 
@@ -639,12 +639,15 @@ follow from the lock itself:
   not depend on the host's secrets: Prometheus and Alertmanager off the host, or URL files kept
   outside the locked store;
 - a stopped VM (the auto-shutdown) produces no series at all: an off-host Prometheus sees its target
-  down instead, which is expected every evening under the PROPOSED auto-shutdown and must not page.
+  down instead, which is expected every evening under the daily auto-shutdown (APPROVED 2026-12-08)
+  and must not page.
 
-PROPOSED for the maintainer (no provider is chosen, [incident-response.md](runbooks/incident-response.md#alert-routing-and-paging)):
-until the observability stack runs, an external HTTPS check of `https://<api host>/v1/endpoints`
-from outside Azure, expecting 401 during the hours the beta is meant to be up. It needs no secret
-on the host and detects a locked host (503) as well as a stopped one (no answer).
+APPROVED 2026-12-08 (maintainer decision 5 of step R8.4b, replacing the earlier proposal of an
+external HTTPS check whose provider was open): until the observability stack runs, a scheduled
+GitHub Actions workflow checks `https://<api host>/v1/endpoints` from outside Azure every 15
+minutes. 401 passes, no connection passes (the VM is off under the auto-shutdown), 502, 503 and any
+other answer fail, and the failed run's notification from GitHub is the page. It needs no secret on
+the host or in the request.
 
 ## Verification
 
