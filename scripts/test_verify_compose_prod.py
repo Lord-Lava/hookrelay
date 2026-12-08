@@ -1754,8 +1754,8 @@ class KeycloakPolicyTest(unittest.TestCase):
         query_block = re.compile(r'request>uri\s+query\s*\{([^}]*)\}')
         query_keys = re.compile(r'^\s*(?:replace|delete)\s+(\S+)', re.MULTILINE)
         site_keys = set()
-        for text in files.values():
-            for block in verify.log_filter_blocks(text):
+        for file in ('snippets/edge-hardening.caddy', 'dashboard-site.caddy'):
+            for block in verify.log_filter_blocks(files[file]):
                 query = query_block.search(block)
                 site_keys |= set(query_keys.findall(query.group(1))) if query else set()
 
@@ -1763,12 +1763,11 @@ class KeycloakPolicyTest(unittest.TestCase):
         global_keys = {name: set(query_keys.findall(query_block.search(global_block(text)).group(1)))
                        for name, text in caddyfiles.items()}
 
-        # Then the rule's lists match the sites, and both global loggers cover the sites' keys and the
-        # sign-in flow's
-        self.assertEqual(set(verify.REDACTED_QUERY_KEYS), site_keys)
-        self.assertEqual(site_keys | set(verify.SIGN_IN_FLOW_QUERY_KEYS), set(verify.ERROR_LOG_QUERY_KEYS))
+        # Then the rule's key list and both global loggers cover exactly the sites' keys
+        self.assertEqual(set(verify.REDACTED_QUERY_KEYS) | set(verify.DASHBOARD_REDACTED_QUERY_KEYS), site_keys)
+        self.assertEqual(site_keys, set(verify.ERROR_LOG_QUERY_KEYS))
         for name, keys in global_keys.items():
-            self.assertEqual(set(verify.ERROR_LOG_QUERY_KEYS), keys, name)
+            self.assertEqual(site_keys, keys, name)
 
     def test_givenErrorLogProbes_whenListed_thenEveryRedactedKeyIsSentToTheSignInHost(self):
         # Given / When
@@ -1780,17 +1779,15 @@ class KeycloakPolicyTest(unittest.TestCase):
 
     def test_givenCaddyErrorEntries_whenRead_thenOnlyValuesInErrorEntriesReported(self):
         # Given Caddy 2.11.9's error entries of failed proxy requests, one unredacted, and an access entry
-        # that keeps a value this branch's access log does not redact
-        leaking = ('caddy-1  | {"level":"error","logger":"http.log.error.log1","msg":"dial tcp 172.30.0.30:8080",'
-                   '"request":{"host":"auth.localhost:4443","uri":"/realms/hookrelay/login-actions/action-token'
-                   '?key=synthetic-key-1","headers":{"Referer":["https://auth.localhost/?code=synthetic-referer-1"]}},'
-                   '"status":502}')
+        leaking = ('caddy-1  | {"level":"error","logger":"http.log.error.log2","msg":"no upstreams available",'
+                   '"request":{"host":"app.localhost:4443","uri":"/auth/callback?code=synthetic-code-1&state=REDACTED",'
+                   '"headers":{"Referer":["https://app.localhost/?code=synthetic-referer-1"]}},"status":503}')
         redacted = ('caddy-1  | {"level":"error","logger":"http.log.error.log1","msg":"dial tcp 172.30.0.30:8080",'
-                    '"request":{"host":"auth.localhost:4443","uri":"/realms/hookrelay/protocol/openid-connect/auth'
-                    '?state=REDACTED","headers":{}},"status":502}')
+                    '"request":{"host":"auth.localhost:4443","uri":"/realms/hookrelay/login-actions/action-token'
+                    '?key=REDACTED","headers":{}},"status":502}')
         access = ('caddy-1  | {"level":"info","logger":"http.log.access.log1","msg":"handled request",'
-                  '"request":{"uri":"/realms/hookrelay/protocol/openid-connect/auth?state=synthetic-state-1"}}')
-        values = {'key': 'synthetic-key-1', 'state': 'synthetic-state-1', 'Referer': 'synthetic-referer-1'}
+                  '"request":{"uri":"/realms/hookrelay/login-actions/action-token?key=synthetic-key-1"}}')
+        values = {'code': 'synthetic-code-1', 'key': 'synthetic-key-1', 'Referer': 'synthetic-referer-1'}
 
         # When
         entries, leaked = verify.error_log_entries('\n'.join([leaking, redacted, access]), values)
@@ -1798,7 +1795,7 @@ class KeycloakPolicyTest(unittest.TestCase):
 
         # Then
         self.assertEqual([leaking, redacted], entries)
-        self.assertEqual(['Referer', 'key'], leaked)
+        self.assertEqual(['Referer', 'code'], leaked)
         self.assertEqual([redacted], clean_entries)
         self.assertEqual([], clean)
 
@@ -1839,7 +1836,7 @@ class KeycloakPolicyTest(unittest.TestCase):
         self.assertEqual([], complete_leaked)
         self.assertEqual(sorted(paths), verify.error_log_probe_matches(complete_entries, marker))
 
-    def test_givenErrorLogChecks_whenPriorDiscoveryMasksMissingProbe_thenPollsAndRequiresAllFiveProbes(self):
+    def test_givenErrorLogChecks_whenPriorDiscoveryMasksMissingProbe_thenPollsAndRequiresAllProbes(self):
         class FakeHelpers:
             def __init__(self, max_polls=3):
                 self.max_polls = max_polls
@@ -1863,41 +1860,48 @@ class KeycloakPolicyTest(unittest.TestCase):
             def check(self, name, condition, detail):
                 self.recorded.append((name, condition, detail))
 
-        def make_entry(uri):
+        def make_entry(host, uri):
             return (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
-                    f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{uri}"}},"status":502}}')
+                    f'"request":{{"host":"{host}:4443","uri":"{uri}"}},"status":502}}')
 
         class FakeLive:
             def __init__(self, complete_on_poll):
                 self.sent = []
+                self.stopped = []
                 self.complete_on_poll = complete_on_poll
                 self.log_calls = 0
 
             def https(self, method, path, host=None, headers=None):
-                self.sent.append((method, path, host, headers))
+                self.sent.append((host, path))
                 return 502, {}, b''
 
             def compose(self, *args, timeout=None):
+                if args and args[0] == 'stop':
+                    self.stopped.append(args[1])
+                    return type('ComposeResult', (), {'stdout': ''})()
                 self.log_calls += 1
-                limit = len(self.sent) if self.complete_on_poll and self.log_calls >= self.complete_on_poll else 4
+                sent = self.sent if self.complete_on_poll and self.log_calls >= self.complete_on_poll else self.sent[:4]
                 # Redact synthetic secrets just as Caddy's global log filter does, keeping probe=<marker>.
-                redacted_uris = [re.sub(r'=synthetic-[^&]+', '=REDACTED', uri) for _, uri, _, _ in self.sent[:limit]]
-                entries = [make_entry(verify.DISCOVERY)] + [make_entry(uri) for uri in redacted_uris]
+                redacted = [(host, re.sub(r'=synthetic-[^&]+', '=REDACTED', uri)) for host, uri in sent]
+                entries = [make_entry(verify.AUTH_HOST, verify.DISCOVERY)] + [
+                    make_entry(host, uri) for host, uri in redacted
+                ]
                 return type('ComposeResult', (), {'stdout': '\n'.join(entries)})()
 
-        # Given all 5 probes reach Caddy only on the second log poll (with discovery error always present)
+        # Given all 5 auth probes and the dashboard probe reach Caddy only on the second poll
+        live_delayed = FakeLive(complete_on_poll=2)
         helpers_delayed = FakeHelpers(max_polls=3)
         report_delayed = FakeReport()
-        verify.error_log_checks(FakeLive(complete_on_poll=2), helpers_delayed, report_delayed)
+        verify.error_log_checks(live_delayed, helpers_delayed, report_delayed)
+        self.assertEqual(['frontend'], live_delayed.stopped)
         self.assertEqual([('live-error-log-redaction', True)], [(n, c) for n, c, _ in report_delayed.recorded])
         self.assertEqual(2, helpers_delayed.polls)
 
-        # When only 4 of the 5 probes ever reach the error log despite the discovery error making 5 host entries
+        # When only 4 of the 5 auth probes ever reach the error log despite discovery making 5 host entries
         report_missing = FakeReport()
         verify.error_log_checks(FakeLive(complete_on_poll=None), FakeHelpers(max_polls=2), report_missing)
         self.assertEqual([('live-error-log-redaction', False)], [(n, c) for n, c, _ in report_missing.recorded])
-        self.assertIn('matched 4/5', report_missing.recorded[0][2])
-
+        self.assertIn(f'{verify.AUTH_HOST} 4/5', report_missing.recorded[0][2])
     # ==================== HOST POLICY ====================
 
     def test_givenNftFromEdgeAllowsKeycloakPort9000_whenChecked_thenViolation(self):

@@ -61,7 +61,7 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         the Server banner, caps request bodies between the application's cap and
                         1 MiB, sets the slow-client timeouts and header cap, disables the admin API,
                         has a global (default, error) logger that deletes the credential, cookie and
-                        Referer headers and replaces or deletes edge-log's and the sign-in flow's query values,
+                        Referer headers and replaces or deletes every query value either site redacts,
                         proxies only to backend:8080 and strips client forwarded headers; the smoke
                         Caddyfile shares the same site snippet
   caddy-dashboard-site  the dashboard site of F.3 (H.3): HSTS, nosniff and its own Referrer-Policy
@@ -147,6 +147,10 @@ with its volumes:
   live-frontend-hardening     the frontend runs as 1000:1000 without capabilities on a read-only root (touch
                               /app/probe fails, /tmp is writable), healthy, with only its client secret under
                               /run/secrets, no secret variable, and the image's NODE_OPTIONS heap cap
+  live-error-log-redaction    with the frontend and Keycloak stopped, a callback and a login action with
+                              synthetic credentials in the query string (and a Referer on the dashboard host)
+                              answer 502/503/504; Caddy's error log (the default logger, PR #53 review
+                              DEPLOY 1) has entries of both hosts and none of the values
   live-no-secrets-in-logs     no generated secret or the API key appears in any container log
 Each assertion prints [PASS]/[FAIL]; the first failure stops the run and the rest are listed as NOT
 VERIFIED. Secret values are generated per run, kept in mode-0444 files of a 0700 temporary directory
@@ -984,12 +988,6 @@ def caddy_redacts_secrets(block):
 # redirect URI and state), state and nonce, the ID token of a logout, a login hint (an address)
 # and an authorization code.
 REDACTED_QUERY_KEYS = ('key', 'session_code', 'client_data', 'state', 'nonce', 'id_token_hint', 'login_hint', 'code')
-# Query values that edge-log does not replace but Caddy's error log must (PR #53 review, DEPLOY 1):
-# session_state and iss, which only a callback on the sign-in host would carry (kept so the list
-# equals the dashboard release's).
-SIGN_IN_FLOW_QUERY_KEYS = ('session_state', 'iss')
-# The default (error) logger of both Caddyfiles redacts edge-log's keys and the sign-in flow's.
-ERROR_LOG_QUERY_KEYS = tuple(dict.fromkeys(REDACTED_QUERY_KEYS + SIGN_IN_FLOW_QUERY_KEYS))
 
 
 def caddy_redacts_query(block, keys=REDACTED_QUERY_KEYS):
@@ -1015,7 +1013,7 @@ def check_global_options(text):
             'the global log options do not redact X-Api-Key and credentials (default error log)')
     # PR #53 review, DEPLOY 1: the error entry of a failed proxy request (logger http.log.error.logN)
     # is written by this default logger, never by a site's access log, with the full request URI and
-    # headers, so it needs the sites' redactions (and the sign-in flow's) while an upstream is down.
+    # headers, so it needs the union of the sites' redactions while an upstream is down.
     require(any(re.search(r'request>headers>Referer\s+delete\b', block) for block in blocks),
             'the global log options do not delete the Referer (default error log)')
     missing = [key for key in ERROR_LOG_QUERY_KEYS
@@ -1127,6 +1125,8 @@ def check_auth_site(lines):
 
 # Query values of the dashboard's sign-in callback that its access log deletes (F.3 H.3).
 DASHBOARD_REDACTED_QUERY_KEYS = ('code', 'state', 'session_state', 'iss')
+# The default (error) logger of both Caddyfiles redacts the union of both sites' query values.
+ERROR_LOG_QUERY_KEYS = tuple(dict.fromkeys(DASHBOARD_REDACTED_QUERY_KEYS + REDACTED_QUERY_KEYS))
 DASHBOARD_FORWARDED_HEADERS = ('X-Forwarded-Prefix', 'X-Forwarded-Port', 'X-Forwarded-Ssl', 'X-Real-IP', 'Forwarded')
 
 
@@ -1970,7 +1970,7 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-keycloak-database', 'live-configure-realm', 'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-log-redaction', 'live-frontend-hardening',
-                   'live-no-secrets-in-logs')
+                   'live-error-log-redaction', 'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
 AUTH_HOST = 'auth.localhost'
@@ -2459,22 +2459,30 @@ def error_log_probe_matches(entries, marker, paths=ERROR_LOG_PROBES, host=AUTH_H
 def error_log_checks(live, helpers, report):
     """PR #53 review, DEPLOY 1: while an upstream is down, Caddy's default logger (never a site's access
     log) writes an error entry with the request's URI and headers. Keycloak is already stopped
-    (live-api-without-keycloak). Only the error entries are searched: on this branch the sign-in site's
-    access log keeps the Referer and the state, nonce, client_data, session_state and iss values."""
+    (live-api-without-keycloak); the frontend is stopped here, and every probe request on both hosts
+    must produce an error entry matching this run's probe marker that carries none of the synthetic values."""
+    live.compose('stop', 'frontend')
     synthetic = {key: f'synthetic-{key}-' + secrets.token_hex(16) for key in ERROR_LOG_QUERY_KEYS}
     referer = 'synthetic-referer-' + secrets.token_hex(16)
     # Non-sensitive per-run marker (outside ERROR_LOG_QUERY_KEYS so Caddy keeps it in request.uri);
-    # distinguishes each of these probe entries from live-api-without-keycloak's discovery error.
+    # distinguishes each of these probe entries from earlier smoke entries on AUTH_HOST and DASHBOARD_HOST.
     marker = 'probe-' + secrets.token_hex(12)
-    statuses = {
-        path: live.https(
-            'GET',
-            path + '?' + urllib.parse.urlencode(dict({key: synthetic[key] for key in keys}, probe=marker)),
-            host=AUTH_HOST,
-            headers={'Referer': f'https://{AUTH_HOST}/?code={referer}'},
-        )[0]
-        for path, keys in ERROR_LOG_PROBES.items()
-    }
+    dashboard_probes = {'/auth/callback': DASHBOARD_REDACTED_QUERY_KEYS}
+
+    def send_probes(probes, host):
+        return {
+            path: live.https(
+                'GET',
+                path + '?' + urllib.parse.urlencode(dict({key: synthetic[key] for key in keys}, probe=marker)),
+                host=host,
+                headers={'Referer': f'https://{host}/?code={referer}'},
+            )[0]
+            for path, keys in probes.items()
+        }
+
+    auth_statuses = send_probes(ERROR_LOG_PROBES, AUTH_HOST)
+    dashboard_statuses = send_probes(dashboard_probes, DASHBOARD_HOST)
+    all_statuses = list(auth_statuses.values()) + list(dashboard_statuses.values())
     values = dict(synthetic, Referer=referer)
     observed = {}
 
@@ -2484,19 +2492,22 @@ def error_log_checks(live, helpers, report):
         except subprocess.TimeoutExpired:
             return False
         entries, leaked = error_log_entries(caddy_log, values)
-        matched = error_log_probe_matches(entries, marker)
-        observed.update(matched=matched, leaked=leaked)
-        return len(matched) == len(statuses)
+        auth_matched = error_log_probe_matches(entries, marker, ERROR_LOG_PROBES, AUTH_HOST)
+        dashboard_matched = error_log_probe_matches(entries, marker, dashboard_probes, DASHBOARD_HOST)
+        observed.update(auth_matched=auth_matched, dashboard_matched=dashboard_matched, leaked=leaked)
+        return len(auth_matched) == len(ERROR_LOG_PROBES) and len(dashboard_matched) == len(dashboard_probes)
 
     logged = bool(helpers.poll_until(all_probes_logged, 15, interval=0.5))
-    matched = observed.get('matched', [])
+    auth_matched = observed.get('auth_matched', [])
+    dashboard_matched = observed.get('dashboard_matched', [])
     leaked = observed.get('leaked', [])
     report.check('live-error-log-redaction',
-                 all(status in (502, 503, 504) for status in statuses.values()) and logged and not leaked,
-                 f'with Keycloak stopped: {len(statuses)} sign-in requests with synthetic '
-                 f'{", ".join(ERROR_LOG_QUERY_KEYS)} and a Referer answered {sorted(set(statuses.values()))}; Caddy '
-                 f'error entries matched {len(matched)}/{len(statuses)} probe paths of {AUTH_HOST}; '
-                 f'values in them: {leaked or "none"}')
+                 all(status in (502, 503, 504) for status in all_statuses) and logged and not leaked,
+                 f'with the frontend and Keycloak stopped: {len(auth_statuses)} {AUTH_HOST} and '
+                 f'{len(dashboard_statuses)} {DASHBOARD_HOST} requests with synthetic {", ".join(ERROR_LOG_QUERY_KEYS)} '
+                 f'and Referer answered {sorted(set(all_statuses))}; Caddy error entries matched '
+                 f'{AUTH_HOST} {len(auth_matched)}/{len(ERROR_LOG_PROBES)}, '
+                 f'{DASHBOARD_HOST} {len(dashboard_matched)}/{len(dashboard_probes)}; values in them: {leaked or "none"}')
 
 
 # The dashboard's run-time settings of the image (frontend/Dockerfile) that the live smoke expects.

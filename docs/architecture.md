@@ -4819,7 +4819,15 @@ dashboard as a container of the beta topology and releases it with the backend i
    them, the authorization request carries `state` and `nonce`, and Keycloak's `client_data`
    parameter encodes the redirect URI and state. `edge-log` now deletes `Location` and replaces
    `client_data`, `state` and `nonce` with `REDACTED`, and the live check
-   `live-auth-log-redaction` asserts it.
+   `live-auth-log-redaction` asserts it. The access logs do not cover Caddy's error entry of a
+   failed proxy request (logger `http.log.error.logN`), which the default logger of the global
+   `log` option writes with the full request URI and headers on every restart or crash of the
+   dashboard or Keycloak (PR #53 review, DEPLOY 1): that logger of both Caddyfiles therefore deletes
+   the `Referer` as well and replaces every query value either site redacts (`code`, `state`,
+   `session_state`, `iss`, `key`, `session_code`, `client_data`, `nonce`, `id_token_hint`,
+   `login_hint`). Rule `caddy-edge` of `scripts/verify-compose-prod.py` requires the union, and
+   `live-error-log-redaction` stops the dashboard (Keycloak is already stopped) and asserts the
+   error entries of both hosts carry none of the synthetic values.
 6. **CI and release.** On every pull request the `image` job of `verify.yml` builds
    `hookrelay-frontend:local`, asserts its user, health check, heap limit and revision label, runs
    the build-context test, the Trivy gate (HIGH/CRITICAL, no ignore file) under the report name
