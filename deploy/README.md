@@ -419,6 +419,9 @@ server keeps the tokens, calls Keycloak's token endpoint and the backend's conso
   capability, `no-new-privileges`, 512 MiB with a V8 heap limit of 384 MiB
   (`NODE_OPTIONS=--max-old-space-size=384`), 256 processes, a 15 s stop grace period, and the
   image's health check on `/healthz`. Measured after the end-to-end suite: about 65 MiB of memory.
+  The heap limit also bounds the in-memory session store: `HOOKRELAY_SESSION_MAX_ENTRIES` accepts
+  at most 25,000 (about 4.1 KB of heap per session, measured under this limit; ADR-037 note 9), so
+  a larger store needs a larger heap and a new measurement first.
 - **Network**: `edge` only, `172.30.0.40`. It reaches the backend's API listener
   (`http://backend:8080`, never 9090) and Keycloak by `http://keycloak-edge:8080` for the token and
   JWKS requests; the browser reaches Keycloak's sign-in and end-session pages by
