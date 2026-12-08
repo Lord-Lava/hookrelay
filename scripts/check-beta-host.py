@@ -144,14 +144,35 @@ def describe(error):
     return f'{type(error).__name__}: {text}' if text else type(error).__name__
 
 
+def resolve_bounded(resolve, host, port, timeout):
+    """Runs the resolver in a daemon thread and waits at most timeout seconds: getaddrinfo has no
+    timeout of its own. Raises TimeoutError when the resolver has not answered in time."""
+    outcome = {}
+
+    def run():
+        try:
+            outcome['addresses'] = resolve(host, port, type=socket.SOCK_STREAM)
+        except BaseException as error:  # handed to the caller's thread, which re-raises it
+            outcome['error'] = error
+
+    resolver = threading.Thread(target=run, daemon=True)
+    resolver.start()
+    resolver.join(max(0.0, timeout))
+    if resolver.is_alive():
+        raise TimeoutError('no DNS answer before the deadline')
+    if 'error' in outcome:
+        raise outcome['error']
+    return outcome['addresses']
+
+
 def probe(host, *, port=443, connect_timeout=5.0, total_timeout=15.0, resolve=socket.getaddrinfo,
-          connect=tcp_connect, wrap=tls_wrap):
+          connect=tcp_connect, wrap=tls_wrap, resolve_within=resolve_bounded):
     """Sends GET https://<host>/v1/endpoints once and returns what it saw; never raises for a
-    network outcome. resolve, connect and wrap are the seams of the unit tests."""
+    network outcome. resolve, connect, wrap and resolve_within are the seams of the unit tests."""
     deadline = time.monotonic() + total_timeout
     try:
-        addresses = resolve(host, port, type=socket.SOCK_STREAM)
-    except (socket.gaierror, UnicodeError) as error:
+        addresses = resolve_within(resolve, host, port, total_timeout)
+    except (socket.gaierror, UnicodeError, TimeoutError) as error:
         return Observation(failure=DNS_FAILURE, detail=describe(error))
     if not addresses:
         return Observation(failure=DNS_FAILURE, detail='no address')
@@ -161,6 +182,9 @@ def probe(host, *, port=443, connect_timeout=5.0, total_timeout=15.0, resolve=so
     for family, _, _, _, address in addresses:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if not failures:
+                # Resolution used the whole deadline: nothing was tried, so this is not a VM that is off.
+                return Observation(failure=DNS_FAILURE, detail='name resolution used the whole deadline')
             failures.append((CONNECT_TIMEOUT, 'total deadline reached'))
             break
         try:
@@ -208,6 +232,10 @@ def exchange(host, port, sock, deadline, wrap):
         connection.putheader('Connection', 'close')
         connection.endheaders()
         response = connection.getresponse()
+        if expired.is_set():
+            # The deadline shut the socket down while the headers were being read; http.client takes
+            # that end of stream for the end of the headers, so the status is not a complete answer.
+            return Observation(failure=RESPONSE_TIMEOUT, detail='the answer was incomplete at the deadline')
         return Observation(status=response.status)
     except TimeoutError as error:
         return Observation(failure=RESPONSE_TIMEOUT, detail=describe(error))

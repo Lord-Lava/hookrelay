@@ -195,11 +195,17 @@ a decrypted render directory that an unlock killed by SIGKILL left behind), the 
 refuse again and `hookrelay_host_unlocked` returns to 0. Run it when no unlock is in progress. A
 reboot does the same. Unlock again with Action 1.
 
-A deliberate lock pages. Today the Beta host check fails every run while the host answers 503:
-disable the workflow for the planned duration first (`gh workflow disable beta-host-check.yml`, or
-the Actions tab) and enable it after the unlock (`gh workflow enable beta-host-check.yml`). Once
-alerting runs, the boot is long past, so `HookRelayHostLocked` fires at its next evaluation: create
-a silence for it first, for the planned duration and with the reason (Alertmanager UI, or
+Today this lock does not page. The `stop` above also stops Caddy, so the Beta host check finds no
+connection on 443, reads the host as off and passes with its "VM off" notice: this is the check's
+no-connection blind spot ([observability.md, Host lock state](../observability.md#host-lock-state)),
+and the check sees nothing until the unlock. A lock that leaves Caddy serving does page: after a
+reboot, Caddy starts and answers 503 until the unlock, and every run fails. For a planned reboot
+that will stay locked, the maintainer disables the workflow first
+(`gh workflow disable beta-host-check.yml`, or the Actions tab) and re-enables it after the unlock
+(`gh workflow enable beta-host-check.yml`). The maintainer does both, because GitHub sends a
+re-enabled scheduled workflow's notifications to whoever re-enabled it. Once alerting runs, the boot
+is long past, so `HookRelayHostLocked` fires at its next evaluation: create a silence for it first,
+for the planned duration and with the reason (Alertmanager UI, or
 `amtool silence add alertname=HookRelayHostLocked --duration=2h --comment='planned lock: <reason>'`),
 and expire the silence after the unlock.
 

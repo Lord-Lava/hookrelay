@@ -438,8 +438,9 @@ Continue with [deploy/README.md, "Provisioning order"](../README.md#provisioning
    it holds the public host name only, and the check sends no credential. Then start the workflow
    once, `gh workflow run beta-host-check.yml --repo Lord-Lava/hookrelay`, and check that the run
    passes with `answered HTTP 401`. Failed runs notify the user who last modified the workflow's
-   cron line; that user must be the maintainer, with e-mail notifications for failed workflow runs
-   on ([docs/observability.md, Host lock state](../../docs/observability.md#host-lock-state), which
+   cron line, or, once the workflow has been disabled and re-enabled, the user who re-enabled it.
+   That user must be the maintainer: only the maintainer re-enables the workflow, and then checks
+   that e-mail notifications for failed workflow runs are on ([docs/observability.md, Host lock state](../../docs/observability.md#host-lock-state), which
    also states what the check cannot see). While the variable is unset the workflow probes nothing.
 
 ### 10. Storage for off-host backups (beta)

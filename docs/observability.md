@@ -641,9 +641,13 @@ secret.
 **The page is GitHub's failed-workflow notification.** GitHub sends the notifications of a
 scheduled workflow to the user who last modified the cron line of the workflow file
 ([GitHub documentation, `schedule`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)).
-The maintainer must be that user, with e-mail notifications for failed workflow runs switched on in
-the personal notification settings (GitHub Actions); otherwise a failed run is visible only in the
-Actions tab. Each failed run is a failed workflow run of its own, so a lasting failure notifies
+When a scheduled workflow is disabled and re-enabled, GitHub sends its notifications to the user who
+re-enabled it instead
+([GitHub documentation, notifications for workflow runs](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs)).
+The maintainer must be that user in both cases: the maintainer edits the cron line and is the only
+one who re-enables the workflow (after a planned lock or GitHub's 60-day disable below), and then
+checks that e-mail notifications for failed workflow runs are switched on in the personal
+notification settings (GitHub Actions); otherwise a failed run is visible only in the Actions tab. Each failed run is a failed workflow run of its own, so a lasting failure notifies
 again with the following runs until the cause is fixed. No phone or SMS paging exists: the e-mail reaches the maintainer whenever mail is
 read, which matches the beta's response targets
 ([incident-response.md](runbooks/incident-response.md#alert-routing-and-paging)).
@@ -660,14 +664,17 @@ Limits of the check, accepted with the decision:
   connection on 443: a locked host whose Caddy is also down (Docker failed, Caddy crashed), or a VM
   that started but whose edge never came up, reads as off and does not page.
 - **A start without an immediate unlock fails one run.** A run that lands between `az vm start` and
-  the unlock sees 503 and fails; unlock right after the start and the next run passes. A deliberate
-  lock ([host-unlock.md](runbooks/host-unlock.md#rollback)) fails every run until the unlock:
-  disable the workflow for the planned duration (Actions tab, or
-  `gh workflow disable beta-host-check.yml`) and enable it afterwards
+  the unlock sees 503 and fails; unlock right after the start and the next run passes. The documented
+  lock ([host-unlock.md](runbooks/host-unlock.md#rollback)) stops Caddy too, so it falls into the
+  no-connection blind spot above: the check passes with the "VM off" notice until the unlock. Only a
+  lock that leaves Caddy serving 502, 503 or 504 (a reboot that is not unlocked) fails every run;
+  for a planned one, the maintainer disables the workflow (Actions tab, or
+  `gh workflow disable beta-host-check.yml`) and re-enables it after the unlock
   (`gh workflow enable beta-host-check.yml`).
 - **Disabled after 60 days without activity.** GitHub disables scheduled workflows of a public
   repository when the repository has had no activity for 60 days. The Actions tab then shows the
-  workflow as disabled and nothing pages; re-enable it there.
+  workflow as disabled and nothing pages; the maintainer re-enables it there, so that the
+  notifications stay with the maintainer.
 - **Seen from the outside only.** It sees the API site's answer and nothing else: not a failed backup
   job, not the sign-in or dashboard host, not a degraded backend that still answers 401.
 - Each run is one unauthenticated request; the backend counts it under

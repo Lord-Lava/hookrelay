@@ -13,6 +13,7 @@ import io
 import socket
 import ssl
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -70,17 +71,23 @@ class LoopbackServer:
 
 
 class RawServer:
-    """A loopback TCP server that accepts and then either stays silent or closes at once."""
+    """A loopback TCP server that accepts, sends the given (delay in seconds, bytes) chunks, and then
+    either stays silent or closes at once."""
 
-    def __init__(self, close_at_once):
+    def __init__(self, close_at_once, send=()):
         self.listener = socket.create_server(('127.0.0.1', 0))
         self.close_at_once = close_at_once
+        self.send = send
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.serve, daemon=True)
 
     def serve(self):
         connection, _ = self.listener.accept()
         with connection:
+            for delay, chunk in self.send:
+                if self.stop.wait(delay):
+                    return
+                connection.sendall(chunk)
             if not self.close_at_once:
                 self.stop.wait(10)
 
@@ -296,6 +303,41 @@ class ProbeTest(unittest.TestCase):
         # Then
         self.assertEqual(check.DNS_FAILURE, observation.failure)
 
+    def test_givenResolverSlowerThanTotalTimeout_whenProbe_thenDnsFailureWithinDeadlineNotVmOff(self):
+        # Given
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def resolve(host, port, *args, **kwargs):
+            release.wait(5)
+            return loopback(closed_port())(host, port)
+
+        # When
+        started = time.monotonic()
+        observation = check.probe(HOST, resolve=resolve, connect=failing_connect(AssertionError('no connect')),
+                                  total_timeout=0.3)
+
+        # Then
+        self.assertEqual(check.DNS_FAILURE, observation.failure)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(1, check.classify(HOST, observation).exit_code)
+
+    def test_givenResolverAnswersAfterTotalTimeout_whenProbe_thenDnsFailureAndNoConnectAttempt(self):
+        # Given
+        def resolve(host, port, *args, **kwargs):
+            time.sleep(0.2)  # a resolver that answers, but only after the whole deadline
+            return loopback(closed_port())(host, port)
+
+        def resolve_within(resolver, host, port, timeout):
+            return resolver(host, port)  # unbounded, so the answer arrives after the deadline
+
+        # When
+        observation = check.probe(HOST, resolve=resolve, connect=failing_connect(AssertionError('no connect')),
+                                  total_timeout=0.1, resolve_within=resolve_within)
+
+        # Then
+        self.assertEqual(check.DNS_FAILURE, observation.failure)
+
     def test_givenResolverReturnsNoAddress_whenProbe_thenDnsFailure(self):
         # When
         observation = check.probe(HOST, resolve=lambda *args, **kwargs: [])
@@ -348,6 +390,20 @@ class ProbeTest(unittest.TestCase):
 
             # Then
             self.assertEqual(check.RESPONSE_TIMEOUT, observation.failure)
+
+    def test_givenStatusLineThenStall_whenProbe_thenResponseTimeoutNotHealthy(self):
+        # Given: the status line at once, one header line 0.3 s later, then nothing; the read of the
+        # next header line starts after 0.3 s, so its socket timeout outlasts the 0.5 s deadline and
+        # only the deadline timer ends it
+        chunks = ((0, b'HTTP/1.1 401 Unauthorized\r\n'), (0.3, b'Content-Type: application/problem+json\r\n'))
+        with RawServer(close_at_once=False, send=chunks) as server:
+            # When
+            observation = check.probe(HOST, resolve=server.resolve, wrap=identity_wrap,
+                                      connect_timeout=1, total_timeout=0.5)
+
+            # Then
+            self.assertEqual(check.RESPONSE_TIMEOUT, observation.failure)
+            self.assertIsNone(observation.status)
 
     def test_givenServerClosesWithoutAnswer_whenProbe_thenProtocolError(self):
         with RawServer(close_at_once=True) as server:
