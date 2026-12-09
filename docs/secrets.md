@@ -500,15 +500,23 @@ of a repository start with its path without the leading slash, which step 8's de
    back. The new path and the new passphrase must reach PostgreSQL in the same start, which step 4
    does: a path change with the old passphrase would create the new repository under the exposed
    one. On a **locked host** (`/run/hookrelay/secrets` is empty after a boot), `deploy.sh --check`
-   fails at `check_secrets` before checking the path or Compose configuration; do **not** render the
-   new secrets here yet—verify the `HOOKRELAY_PGBACKREST_REPO_PATH` line matches `/<segment>` (not
-   under `/logical`) and run `deploy.sh --check` right after step 4's `--render-only`.
+   validates the environment file first, including `HOOKRELAY_PGBACKREST_REPO_PATH`, and then stops
+   at `check_secrets` on the missing rendered files: that failure is expected, and a refused path is
+   reported before it. Do **not** render the new secrets here yet; step 4 renders them and runs
+   `deploy.sh --check` again right after `--render-only`.
 4. **Hold customer traffic and scheduled jobs, render secrets, check, and start PostgreSQL alone**
-   (the new repository has no stanza yet):
+   (the new repository has no stanza yet). The writers of the PostgreSQL cluster are the backend
+   and Keycloak, whose database lives in the same cluster: both stay stopped until the new
+   repository holds a verified full backup. The API answers 503 and the sign-in host 502 for the
+   whole hold (a few hours), so the beta host check would fail every run: first disable it
+   (`gh workflow disable beta-host-check.yml`, or the Actions tab), and have the maintainer enable it
+   again after the stack is back (`gh workflow enable beta-host-check.yml`; GitHub sends a
+   re-enabled workflow's notifications to whoever re-enables it, [observability.md, Host lock
+   state](observability.md#host-lock-state)).
 
    ```bash
-   # Running host only (a locked host after boot already has host-state locked and backend stopped):
-   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py lock && sudo docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop backend'
+   # Running host only (a locked host after boot already has host-state locked and backend and keycloak stopped):
+   ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/host-state.py lock && sudo docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml stop backend keycloak'
    # Both running and locked hosts:
    ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/unlock.sh --render-only' < hr-beta-host.agekey
    ssh hr-beta 'sudo /opt/hookrelay/deploy/bin/deploy.sh --check'
@@ -518,12 +526,13 @@ of a repository start with its path without the leading slash, which step 8's de
    Neither `unlock.sh --defer-overdue --recreate-postgres` (whose `smoke` check expects `backend` to
    answer 401) nor `unlock.sh --defer-overdue` on a locked host (which starts every container
    including `backend`) is used here, because both would let writes hit PostgreSQL before step 5's
-   stanza and initial full backup exist. Locking `host-state` and keeping `backend` stopped (Caddy
-   answers 503) prevents writes and scheduled backup runs while PostgreSQL starts with
+   stanza and initial full backup exist. Locking `host-state` and keeping `backend` and `keycloak` stopped
+   (`--no-deps` leaves them stopped while `postgres` is recreated) prevents writes and scheduled
+   backup runs while PostgreSQL starts with
    `repo1-path=/hookrelay-202612` and the new passphrase; WAL archiving fails and retries safely
    until step 5 creates the stanza.
 5. **Stanza, check, full backup and verification** of the new repository, on the host while
-   `backend` stays stopped and `host-state` is locked (direct `pgbackrest.sh` commands run while
+   `backend` and `keycloak` stay stopped and `host-state` is locked (direct `pgbackrest.sh` commands run while
    locked; `host-state.py run ...` refuses until unlocked):
 
    ```bash
@@ -568,15 +577,15 @@ of a repository start with its path without the leading slash, which step 8's de
    repository settings from `deploy/.env.prod`, so it restores from the path the host writes to. It
    must report `PASS`; record the report's `status` and `rto_seconds` in the deployment log. With a
    wrong path the drill fails, because the old repository does not open with the new passphrase; it
-   cannot pass against the old repository by mistake. (If `backend` was kept stopped during the
+   cannot pass against the old repository by mistake. (If `backend` and `keycloak` were kept stopped during the
    drill, run `deploy.sh` and `host-state.py run-overdue` now that the drill passed.)
 7. **Rollback, possible until step 8.** The old repository is unchanged. If step 5 or 6 fails and
    cannot be fixed, put the retired value `pgbackrest-repo1-cipher-pass.<old-path-name>` back as
-   `pgbackrest-repo1-cipher-pass` in the live store, restore `HOOKRELAY_PGBACKREST_REPO_PATH` in
-   `deploy/.env.prod` to the exact value recorded in step 1 (empty `HOOKRELAY_PGBACKREST_REPO_PATH=`
+   `pgbackrest-repo1-cipher-pass` in the live store, copy the live store to the host as step 2 does,
+   restore `HOOKRELAY_PGBACKREST_REPO_PATH` in `deploy/.env.prod` to the exact value recorded in step 1 (empty `HOOKRELAY_PGBACKREST_REPO_PATH=`
    when the old repository was the default `/hookrelay`, or e.g.
    `HOOKRELAY_PGBACKREST_REPO_PATH=/hookrelay-202612` if rotating from `/hookrelay-202612`), then
-   repeat step 4 (`host-state.py lock` / `stop backend`, `unlock.sh --render-only`, `deploy.sh --check`,
+   repeat step 4 (`host-state.py lock` / `stop backend keycloak`, `unlock.sh --render-only`, `deploy.sh --check`,
    recreate `postgres`), run `pgbackrest.sh check`, `pgbackrest.sh backup full`, `pgbackrest.sh verify`,
    and bring the stack back up (`deploy.sh`, then `host-state.py run-overdue`). The old repository
    lacks the WAL archived to the new path in the meantime, so that new full backup is its first
