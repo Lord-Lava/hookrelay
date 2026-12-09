@@ -276,13 +276,32 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   if (scanTypedForms) {
     await expectNoSeriousAxeViolations(page, testInfo, 'invitations with the one-time link');
   }
+  // a second invitation, so the table (and its status message) stays after one is revoked
+  const revoked = `axe-revoked-${randomBytes(4).toString('hex')}@example.test`;
+  await invite(page, organizationId, revoked, 'Viewer');
   await page.reload();
-  await page.getByRole('button', { name: /^Revoke/ }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
+  const revoke = page.getByRole('button', { name: `Revoke the invitation for ${revoked}` });
+  const dialog = page.getByRole('dialog');
+  await revoke.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await expectNoSeriousAxeViolations(page, testInfo, 'revoke dialog');
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  await expect(revoke).toBeFocused();
+  // a close that the browser makes on its own (without a cancelable cancel event) leaves the
+  // dialog able to open again
+  await revoke.click();
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate((element) => (element as HTMLDialogElement).close());
+  await expect(dialog).toHaveCount(0);
+  await revoke.click();
+  await expect(dialog).toBeVisible();
+  // the revoked row's button is gone: focus moves to the status message once the dialog has closed
+  await dialog.getByRole('button', { name: 'Revoke invitation' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: `Invitation for ${revoked} revoked.` })).toBeFocused();
+  await expect(revoke).toHaveCount(0);
   await page.goto(`/organizations/${crypto.randomUUID()}`);
   await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
   await expectNoSeriousAxeViolations(page, testInfo, 'not found');

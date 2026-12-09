@@ -24,14 +24,32 @@ export interface ConfirmDialogProps {
   readonly error?: string | undefined;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
+  /**
+   * Runs once the dialog has closed because `open` became false, after the browser returned focus
+   * to the trigger: the place to move focus elsewhere (the page's status message when the trigger
+   * is gone), since nothing outside a modal dialog can take focus while it is open.
+   */
+  readonly onClosed?: () => void;
 }
 
 /**
  * The confirmation of every destructive action (docs/design/dashboard.md D-UI6 and D.10): a modal
  * dialog naming the resource and the effect, Cancel focused when it opens, Escape cancels, focus
- * trapped by the modal top layer and returned to the trigger by the browser when it closes.
+ * trapped by the modal top layer and returned to the trigger by the browser when it closes. A close
+ * that the browser makes on its own is reported as a cancel, so the parent's state follows it.
  */
-export function ConfirmDialog({ open, title, children, confirmLabel, pendingLabel, pending, error, onConfirm, onCancel }: ConfirmDialogProps) {
+export function ConfirmDialog({
+  open,
+  title,
+  children,
+  confirmLabel,
+  pendingLabel,
+  pending,
+  error,
+  onConfirm,
+  onCancel,
+  onClosed,
+}: ConfirmDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const titleId = useId();
@@ -61,6 +79,15 @@ export function ConfirmDialog({ open, title, children, confirmLabel, pendingLabe
         if (!pending) {
           onCancel();
         }
+      }}
+      onClose={() => {
+        if (open) {
+          // The browser closed it without a cancelable cancel event (a repeated close request, for
+          // example): follow it, or the dialog could never open again.
+          onCancel();
+          return;
+        }
+        onClosed?.();
       }}
     >
       <h3 id={titleId} className={styles['title']}>

@@ -63,12 +63,23 @@ export function MemberTable({ organizationName, rows, changeRole, remove, leave 
   const [dialogError, setDialogError] = useState<string | undefined>(undefined);
   const [busy, startTransition] = useTransition();
   const statusRef = useRef<HTMLDivElement>(null);
+  const focusStatusOnClose = useRef(false);
 
+  /** A result without a dialog; `focus` moves focus to the message (an error, or the own role). */
   function announce(tone: 'success' | 'danger', text: string, focus: boolean): void {
     setStatus({ tone, text });
     if (focus) {
       requestAnimationFrame(() => statusRef.current?.focus());
     }
+  }
+
+  /**
+   * A dialog's result: the message is set now, and focus moves to it only once the dialog has
+   * closed (nothing outside a modal dialog can take focus while it is open).
+   */
+  function announceAfterDialog(text: string, focus: boolean): void {
+    setStatus({ tone: 'success', text });
+    focusStatusOnClose.current = focus;
   }
 
   function send(change: Pending): void {
@@ -83,13 +94,13 @@ export function MemberTable({ organizationName, rows, changeRole, remove, leave 
         setDialogError(result.message ?? 'The change was not saved.');
         return;
       }
+      if (change.kind === 'remove') {
+        announceAfterDialog(`${change.row.name} was removed.`, true);
+      } else if (change.kind === 'lower') {
+        announceAfterDialog(change.row.self ? `Your role is now ${ROLE_LABELS[change.role]}.` : `${change.row.name} is now ${ROLE_LABELS[change.role]}.`, change.row.self);
+      }
       setPendingChange(null);
       setDialogError(undefined);
-      if (change.kind === 'remove') {
-        announce('success', `${change.row.name} was removed.`, true);
-      } else if (change.kind === 'lower') {
-        announce('success', change.row.self ? `Your role is now ${ROLE_LABELS[change.role]}.` : `${change.row.name} is now ${ROLE_LABELS[change.role]}.`, change.row.self);
-      }
     });
   }
 
@@ -188,6 +199,12 @@ export function MemberTable({ organizationName, rows, changeRole, remove, leave 
         pending={busy}
         error={dialogError}
         onCancel={() => setPendingChange(null)}
+        onClosed={() => {
+          if (focusStatusOnClose.current) {
+            focusStatusOnClose.current = false;
+            statusRef.current?.focus();
+          }
+        }}
         onConfirm={() => {
           if (pendingChange !== null) {
             send(pendingChange);

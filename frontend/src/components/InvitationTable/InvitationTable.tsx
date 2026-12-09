@@ -38,6 +38,7 @@ export function InvitationTable({ rows, revoke }: InvitationTableProps) {
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, startTransition] = useTransition();
   const statusRef = useRef<HTMLDivElement>(null);
+  const focusStatusOnClose = useRef(false);
 
   function confirm(row: InvitationRow): void {
     startTransition(async () => {
@@ -48,9 +49,9 @@ export function InvitationTable({ rows, revoke }: InvitationTableProps) {
         setError(result.message ?? 'The invitation was not revoked.');
         return;
       }
+      focusStatusOnClose.current = true;
       setTarget(null);
       setStatus(`Invitation for ${row.email} revoked.`);
-      requestAnimationFrame(() => statusRef.current?.focus());
     });
   }
 
@@ -106,6 +107,13 @@ export function InvitationTable({ rows, revoke }: InvitationTableProps) {
         pending={busy}
         error={error}
         onCancel={() => setTarget(null)}
+        // The revoked row and its button are gone: focus goes to the status message once the dialog has closed.
+        onClosed={() => {
+          if (focusStatusOnClose.current) {
+            focusStatusOnClose.current = false;
+            statusRef.current?.focus();
+          }
+        }}
         onConfirm={() => {
           if (target !== null) {
             confirm(target);
