@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+import AxeBuilder from '@axe-core/playwright';
 import { expect } from '@playwright/test';
-import type { Page, TestInfo } from '@playwright/test';
+import type { Browser, BrowserContext, Locator, Page, TestInfo } from '@playwright/test';
 
 /** The hosts of the end-to-end stack (deploy/compose.smoke.yml, Caddyfile.smoke). */
 export const DASHBOARD = 'https://app.localhost';
@@ -18,29 +20,68 @@ export const SAME_SITE_ORIGIN = 'https://app.localhost:8443';
 export const CROSS_SITE_ORIGIN = 'https://evil.localhost';
 export const AUTHORIZATION_ENDPOINT = `${SIGN_IN_HOST}/realms/hookrelay/protocol/openid-connect/auth`;
 export const SESSION_COOKIE = '__Host-hr_session';
-/** The protected, non-mutating placeholder of the (dashboard) layout (F.2; F.4 deletes it). */
-export const AUTH_CHECK = '/auth-check';
-export const SIGNED_IN_HEADING = 'You are signed in';
+/**
+ * A protected page every signed-in user can open whatever their memberships: `/onboarding` (step
+ * F.4; it replaced F.3's `/auth-check` placeholder). The `primary` users never create an
+ * organization, so `/organizations` sends them here and the heading is the first-use one.
+ */
+export const PROTECTED_PAGE = '/onboarding';
+export const PROTECTED_HEADING = 'Create your organization';
 /** A compact JWS (header.payload.signature): an access, refresh or ID token. */
 export const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
+export const ORGANIZATION_URL = /\/organizations\/([0-9a-f-]{36})(?:\?joined=1)?$/;
+
+/** The browser projects of playwright.config.ts; each has its own set of users. */
+export const PROJECTS = ['chromium', 'firefox'] as const;
+
+/**
+ * The users of one browser project (e2e/global-setup.ts). `primary` signs in for the F.3 journeys
+ * and never joins an organization; `newcomer` has no membership until its onboarding test; the
+ * others are the roles of the F.4 journeys, each test with its own owner, because one user may
+ * create at most five organizations a day (docs/AUTH_PLAN.md A.8).
+ */
+export const USER_LABELS = [
+  'primary',
+  'newcomer',
+  'inviter',
+  'invitee',
+  'stranger',
+  'viewerOwner',
+  'viewer',
+  'adminOwner',
+  'admin',
+  'paging',
+  'auditor',
+  'originOwner',
+] as const;
+
+export type UserLabel = (typeof USER_LABELS)[number];
 
 export interface TestUser {
   readonly email: string;
   readonly password: string;
+  /** Keycloak's `name` claim, which the backend stores as the display name. */
+  readonly name: string;
 }
 
-export interface TestUsers {
-  readonly first: TestUser;
-  readonly second: TestUser;
+export type TestUsers = Readonly<Record<string, Readonly<Record<UserLabel, TestUser>>>>;
+
+function environmentFile(name: string): string {
+  const path = process.env[name];
+  if (path === undefined || path === '') {
+    throw new Error(`${name} is not set (scripts/verify-dashboard-e2e.py sets it)`);
+  }
+  return path;
 }
 
 /** The file that global-setup.ts writes, outside the repository (HOOKRELAY_E2E_USERS_FILE). */
 export function usersFile(): string {
-  const path = process.env['HOOKRELAY_E2E_USERS_FILE'];
-  if (path === undefined || path === '') {
-    throw new Error('HOOKRELAY_E2E_USERS_FILE is not set (scripts/verify-dashboard-e2e.py sets it)');
-  }
-  return path;
+  return environmentFile('HOOKRELAY_E2E_USERS_FILE');
+}
+
+/** The harness's paging seed (HOOKRELAY_E2E_PAGING_FILE): address, token and member names per project. */
+export function pagingFile(): string {
+  return environmentFile('HOOKRELAY_E2E_PAGING_FILE');
 }
 
 function isUser(value: unknown): value is TestUser {
@@ -48,44 +89,130 @@ function isUser(value: unknown): value is TestUser {
     return false;
   }
   const record = value as Record<string, unknown>;
-  return typeof record['email'] === 'string' && typeof record['password'] === 'string';
+  return typeof record['email'] === 'string' && typeof record['password'] === 'string' && typeof record['name'] === 'string';
 }
 
-export function readUsers(): TestUsers {
+/** The user `label` of the test's browser project, so the two projects' Keycloak sessions never meet. */
+export function userFor(testInfo: TestInfo, label: UserLabel = 'primary'): TestUser {
   const parsed: unknown = JSON.parse(readFileSync(usersFile(), 'utf8'));
-  const record = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
-  const first = record['first'];
-  const second = record['second'];
-  if (!isUser(first) || !isUser(second)) {
-    throw new Error(`${usersFile()} does not hold the two test users`);
+  const set = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>)[testInfo.project.name] : undefined;
+  const user = typeof set === 'object' && set !== null ? (set as Record<string, unknown>)[label] : undefined;
+  if (!isUser(user)) {
+    throw new Error(`${usersFile()} has no ${label} user for ${testInfo.project.name}`);
   }
-  return { first, second };
+  return user;
 }
 
-/** Each browser project signs in as its own user, so their Keycloak sessions never meet. */
-export function userFor(testInfo: TestInfo): TestUser {
-  const users = readUsers();
-  return testInfo.project.name === 'firefox' ? users.second : users.first;
+export interface PagingSeed {
+  readonly email: string;
+  readonly token: string;
+  readonly organizationName: string;
+  /** The seeded members' display names in join order. */
+  readonly members: readonly string[];
 }
 
-/** Starts at /auth/login, fills Keycloak's own sign-in form and waits for the callback's redirect. */
-export async function signIn(page: Page, user: TestUser, returnTo: string = AUTH_CHECK): Promise<void> {
-  await submitSignIn(page, user, returnTo);
-  await page.waitForURL(`${DASHBOARD}${returnTo}`);
+export function pagingSeedFor(testInfo: TestInfo): PagingSeed {
+  const parsed = JSON.parse(readFileSync(pagingFile(), 'utf8')) as Record<string, PagingSeed | undefined>;
+  const seed = parsed[testInfo.project.name];
+  if (seed === undefined) {
+    throw new Error(`${pagingFile()} has no seed for ${testInfo.project.name}`);
+  }
+  return seed;
 }
 
-/** The sign-in up to the submission of Keycloak's form, for journeys that do not end at returnTo. */
-export async function submitSignIn(page: Page, user: TestUser, returnTo: string = AUTH_CHECK): Promise<void> {
-  await page.goto(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
+/** A unique, recognisable name for an organization a test creates. */
+export function uniqueName(prefix: string): string {
+  return `${prefix} ${randomBytes(3).toString('hex')}`;
+}
+
+/** A second browser context (another person) with the options of the project's own context. */
+export function newPersonContext(browser: Browser): Promise<BrowserContext> {
+  return browser.newContext({ baseURL: DASHBOARD, ignoreHTTPSErrors: true });
+}
+
+const SIGN_IN_ATTEMPTS = 4;
+
+/**
+ * Opens `/auth/login`, waiting out the dashboard's sign-in limit (30 starts per minute per client
+ * address, FRONTEND_PLAN section 7; every test of both browsers shares one address) by honouring
+ * its Retry-After, then waits for Keycloak's own sign-in form.
+ */
+async function openSignIn(page: Page, returnTo: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    const response = await page.goto(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
+    if (response?.status() !== 429 || attempt === SIGN_IN_ATTEMPTS) {
+      break;
+    }
+    const wait = Number(response.headers()['retry-after'] ?? '5');
+    await page.waitForTimeout(Math.min(Math.max(wait, 1), 30) * 1000);
+  }
   await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
+}
+
+/** Fills Keycloak's own sign-in form, which the browser shows now. */
+export async function submitKeycloakForm(page: Page, user: TestUser): Promise<void> {
   await page.locator('#username').fill(user.email);
   await page.locator('#password').fill(user.password);
   await page.locator('#kc-login').click();
 }
 
+/** The sign-in up to the submission of Keycloak's form, for journeys that do not end at a page. */
+export async function submitSignIn(page: Page, user: TestUser, returnTo = '/organizations'): Promise<void> {
+  await openSignIn(page, returnTo);
+  await submitKeycloakForm(page, user);
+}
+
+/** Signs in and waits until a dashboard page (not a sign-in route) is shown. */
+export async function signIn(page: Page, user: TestUser, returnTo = '/organizations'): Promise<void> {
+  await submitSignIn(page, user, returnTo);
+  await page.waitForURL((url) => url.origin === DASHBOARD && !url.pathname.startsWith('/auth/'));
+}
+
+/** The visible account menu (the sidebar's on wide screens, the public pages' header otherwise). */
+export function accountMenu(page: Page): Locator {
+  return page.locator('[data-account-menu]:visible');
+}
+
+/** Opens the account menu (a native disclosure, so this works without JavaScript) and signs out. */
 export async function signOut(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  await accountMenu(page).locator('summary').click();
+  await accountMenu(page).getByRole('button', { name: 'Sign out' }).click();
   await page.waitForURL(`${DASHBOARD}/signed-out`);
+}
+
+/** Creates an organization through /onboarding and returns its ID. */
+export async function createOrganization(page: Page, name: string): Promise<string> {
+  await page.goto('/onboarding');
+  await page.getByLabel('Organization name').fill(name);
+  await page.getByRole('button', { name: 'Create organization' }).click();
+  await page.waitForURL(ORGANIZATION_URL);
+  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+  return ORGANIZATION_URL.exec(new URL(page.url()).pathname)?.[1] ?? '';
+}
+
+/** Creates an invitation on the organization's invitations page and returns the accept link it shows once. */
+export async function invite(page: Page, organizationId: string, email: string, role: 'Owner' | 'Admin' | 'Developer' | 'Viewer'): Promise<string> {
+  await page.goto(`/organizations/${organizationId}/invitations`);
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Role', { exact: true }).selectOption({ label: role });
+  await page.getByRole('button', { name: 'Create invitation' }).click();
+  const link = page.locator('code', { hasText: '/invitations/accept#token=' });
+  await expect(link).toBeVisible();
+  return (await link.textContent()) ?? '';
+}
+
+/**
+ * Opens an accept link signed out, signs in as `user` (the page stashes the token and sends the
+ * browser to sign-in), accepts on "Join this organization?" and waits for the organization's page.
+ */
+export async function acceptInvitation(page: Page, acceptUrl: string, user: TestUser): Promise<void> {
+  await page.goto(acceptUrl);
+  await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
+  await submitKeycloakForm(page, user);
+  await page.waitForURL(`${DASHBOARD}/invitations/accept`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Join this organization?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Accept invitation' }).click();
+  await page.waitForURL(ORGANIZATION_URL);
 }
 
 /**
@@ -111,6 +238,31 @@ export async function recordCspViolations(page: Page): Promise<string[]> {
     });
   });
   return violations;
+}
+
+/** The WCAG 2.2 A and AA rules of axe-core (plan section 1.2 targets WCAG 2.2 AA). */
+const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+
+/**
+ * Scans the page as it is now with axe-core and fails on any serious or critical violation (plan F.4
+ * M.2). Every scan's counts are attached to the test and printed, the axe summary of the evidence.
+ */
+export async function expectNoSeriousAxeViolations(page: Page, testInfo: TestInfo, label: string): Promise<void> {
+  const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+  const serious = results.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical');
+  const summary = {
+    page: label,
+    url: new URL(page.url()).pathname,
+    passes: results.passes.length,
+    violations: results.violations.map((violation) => ({ id: violation.id, impact: violation.impact, nodes: violation.nodes.length })),
+    incomplete: results.incomplete.length,
+  };
+  console.log(`axe ${testInfo.project.name} ${JSON.stringify(summary)}`);
+  await testInfo.attach(`axe-${label}`, { body: JSON.stringify(summary, null, 2), contentType: 'application/json' });
+  expect(
+    serious.map((violation) => ({ id: violation.id, impact: violation.impact, help: violation.help, targets: violation.nodes.map((node) => node.target) })),
+    `serious or critical axe violations on ${label}`,
+  ).toEqual([]);
 }
 
 /** Fails the test when the page shows Keycloak's error page. */

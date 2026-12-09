@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { API_HOST, AUTH_CHECK, DASHBOARD, recordCspViolations, SIGNED_IN_HEADING, signIn, userFor } from './support.ts';
+import { API_HOST, DASHBOARD, PROTECTED_HEADING, PROTECTED_PAGE, recordCspViolations, signIn, userFor } from './support.ts';
 
 /**
  * The response headers of the dashboard and the CSP's enforcement in the browser (FRONTEND_PLAN
@@ -17,7 +17,7 @@ test('givenInjectedInlineScript_whenPageLoaded_thenBlockedByCspAndViolationObser
   // nonce added to its HTML (the shape of a stored script injection) and every header of the
   // response kept, its nonce Content-Security-Policy included
   await signIn(page, userFor(testInfo));
-  const original = await page.goto(AUTH_CHECK);
+  const original = await page.goto(PROTECTED_PAGE);
   expect(original?.status()).toBe(200);
   const headers = Object.fromEntries(
     Object.entries((await original?.allHeaders()) ?? {}).filter(
@@ -26,14 +26,14 @@ test('givenInjectedInlineScript_whenPageLoaded_thenBlockedByCspAndViolationObser
   );
   expect(headers['content-security-policy']).toContain("'nonce-");
   const html = ((await original?.text()) ?? '').replace('</body>', `<script>window.${INJECTED_MARKER} = true;</script></body>`);
-  await page.route(`${DASHBOARD}${AUTH_CHECK}`, (route) => route.fulfill({ status: 200, headers, body: html }), {
+  await page.route(`${DASHBOARD}${PROTECTED_PAGE}`, (route) => route.fulfill({ status: 200, headers, body: html }), {
     times: 1,
   });
   const violations = await recordCspViolations(page);
 
   // When
-  await page.goto(AUTH_CHECK);
-  await expect(page.getByRole('heading', { name: SIGNED_IN_HEADING })).toBeVisible();
+  await page.goto(PROTECTED_PAGE);
+  await expect(page.getByRole('heading', { name: PROTECTED_HEADING })).toBeVisible();
 
   // Then: exactly one violation (the injected script), its side effect absent, the nonced scripts ran
   await expect.poll(() => violations.length).toBe(1);
@@ -42,12 +42,12 @@ test('givenInjectedInlineScript_whenPageLoaded_thenBlockedByCspAndViolationObser
   expect(await page.evaluate(() => Array.isArray((self as unknown as Record<string, unknown>)['__next_f']))).toBe(true);
 });
 
-test('givenAuthCheckDashboardPage_whenHeadersInspected_thenCspNonceFrameAncestorsNoneNoStoreAndReferrerPolicySameOrigin', async ({ page }, testInfo) => {
+test('givenProtectedDashboardPage_whenHeadersInspected_thenCspNonceFrameAncestorsNoneNoStoreAndReferrerPolicySameOrigin', async ({ page }, testInfo) => {
   // Given
   await signIn(page, userFor(testInfo));
 
   // When
-  const response = await page.goto(AUTH_CHECK);
+  const response = await page.goto(PROTECTED_PAGE);
   expect(response).not.toBeNull();
   const headers = (await response?.headersArray()) ?? [];
   const values = (name: string): string[] =>

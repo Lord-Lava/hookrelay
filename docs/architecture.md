@@ -4889,3 +4889,7 @@ the first non-npm runtime asset, the unmodified `InterVariable.woff2` of Inter 4
 its checksum is committed with the release tag and tested on every run, because no lock file or
 image SBOM records it. Open for the maintainer's licence review: the icons' ISC/MIT notice is not
 carried by the minified bundles and the font's licence text is not copied into the image.
+
+**Evidence (step F.4).** The Playwright suite (25 tests, Chromium and Firefox) against the real
+Keycloak and backend, with axe scans of every F.4 page; `test/font-checksum.test.ts`,
+`test/tokens.test.ts` and `test/lint-rules.test.ts` (the inline-style rules).

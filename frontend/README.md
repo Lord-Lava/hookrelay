@@ -7,8 +7,9 @@ are [AGENTS.md](../AGENTS.md) section 15. Step F.1 is the scaffold: `GET /health
 type-check, test, audit, licence and inventory gates, and CI. Step F.2 adds sign-in, server-side
 sessions, the CSRF and CSP defences and the backend client (ADR-037; see "Sign-in and sessions"
 below). Step F.3 adds the container image, the beta deployment and the Playwright suite (see
-"Container image" and "End-to-end tests" below); the product pages follow from F.4, designed in
-[docs/design/dashboard.md](../docs/design/dashboard.md) (APPROVED 2026-12-09: shell, tokens, components, copy).
+"Container image" and "End-to-end tests" below). Step F.4 adds the shell and the organization
+pages (see "Pages" below), designed in [docs/design/dashboard.md](../docs/design/dashboard.md)
+(APPROVED 2026-12-09: shell, tokens, components, copy).
 
 ## Toolchain
 
@@ -51,7 +52,7 @@ python3 ../scripts/check-frontend.py --summary          # lock-file policy, sour
 build. The image of step F.3 runs `node .next/standalone/server.js`. `npm run test:standalone`
 starts that server (`test/standalone/standalone-server.check.ts`) with the fake realm of
 `test/support/fake-oidc.ts` and the fake console API of `test/support/fake-console.ts`, signs in,
-opens the protected placeholder `/auth-check`, and checks the backend-401 loop breaker and the 502
+opens the protected page `/onboarding`, and checks the backend-401 loop breaker and the 502
 of an unreachable token endpoint on the real build, where every bundle has its own copy of
 `src/server` (unit tests load one module graph only).
 
@@ -103,13 +104,15 @@ it refuses every POST, PUT, PATCH and DELETE whose `Origin` is missing, `null` o
 request and the response, sends any path outside the public list of
 `src/server/security/public-paths.ts` without a session cookie to sign-in, and adds
 `Referrer-Policy: same-origin`, `nosniff`, a closed Permissions-Policy, cross-origin isolation and
-`Cache-Control: no-store`. The state-changing endpoints are `POST /auth/logout` and, in bounded
-ways, the two GET handlers `/auth/callback` (bound to the login transaction) and
-`/auth/session-ended` (it never touches a live session); there is no Server Action yet.
+`Cache-Control: no-store`. The state-changing endpoints are `POST /auth/logout`,
+`POST /invitations/stash`, the Server Actions of the pages below (each verifies the session again
+and validates its input) and, in bounded ways, the two GET handlers `/auth/callback` (bound to the
+login transaction) and `/auth/session-ended` (it never touches a live session).
 
-Logs are one JSON line per BFF request and OIDC step on stdout (`bff_request`), plus `bff_stats`
-every 60 seconds (live sessions, login transactions, refresh failures). They never contain
-cookies, tokens, `code`, `state`, `nonce`, query strings or bodies (`src/server/log.ts`).
+Logs are one JSON line per BFF request, Server Action and OIDC step on stdout (`bff_request`),
+plus `bff_stats` every 60 seconds (live sessions, login transactions, invitation stash entries,
+refresh failures). They never contain cookies, tokens, invitation tokens, `code`, `state`,
+`nonce`, query strings or bodies (`src/server/log.ts`).
 
 ### Configuration
 
@@ -173,6 +176,43 @@ docker compose --profile dashboard up -d --build
 It runs read-only without capabilities, like the beta's service. Step F.3 checked it with
 `docker compose config` only; the end-to-end stack below is the tested path.
 
+## Pages
+
+The routes of step F.4 (FRONTEND_PLAN section 6; wireframes E.1 to E.8 of
+[docs/design/dashboard.md](../docs/design/dashboard.md)). Every dashboard page renders per request
+behind the session; organization IDs come only from validated UUID path segments, and any other
+organization's ID is "Page not found". Controls a role cannot use are not rendered
+(`src/server/permissions.ts` mirrors AUTH_PLAN section 6.2 for display only); the backend still
+decides, and its 403 reads "You do not have permission".
+
+| Route | Content | Role |
+|---|---|---|
+| `/` | redirect: `/organizations` with a session cookie, else sign-in | — |
+| `/verify-email` | the verification hint, "Sign in again", "Use a different account"; every other dashboard path except `/account` redirects here while the email is unverified (the "Delete account" link follows with `/account` in F.7) | session, unverified |
+| `/onboarding` | create an organization (the creator becomes its owner); `/organizations` sends a user without memberships here | session |
+| `/organizations` | the user's organizations (bounded, at most 100) | session |
+| `/organizations/[organizationId]` | name, the user's role and the sections; the projects panel arrives with F.5, usage with F.8 | every member |
+| `…/settings` | rename (deactivation is F.7) | owner, admin |
+| `…/members` | keyset pages of 50 (`limit` always sent, "Next page" carries the cursor unchanged, "First page"; the browser's Back returns), role changes and removal within the rank rule, leaving | every member; changes: owner, admin |
+| `…/invitations` | invite by address and role (the accept link is shown once), open invitations as keyset pages of 50, revoke | owner, admin |
+| `/invitations/accept#token=…` | public: the page's script reads the token from the fragment, removes it from the address bar at once, posts it to `/invitations/stash` and signs in; then "Join this organization?" accepts it with a Server Action | public, then session |
+| `/signed-out` | the post-logout page | public |
+
+`POST /invitations/stash` keeps the token on the server across the sign-in redirect
+(`src/server/invitations/stash.ts`): the Origin check and the sign-in bucket of `/auth/login`, a
+JSON body of at most 1 KiB with a well-formed token, at most 10,000 entries for 15 minutes, named
+by the `__Host-hr_invite` cookie and used once.
+
+Lowering a role, removing a member, leaving and revoking an invitation ask in a modal dialog first
+(decision D-UI6: Cancel focused, focus trapped and returned); results appear in a status region
+above the list. Timestamps show the exact UTC time from the server and switch to relative text with
+a local-time tooltip in the browser (`src/components/RelativeTime`). Styles are CSS Modules over
+the tokens of `src/styles/tokens.css` (design section C) and the self-hosted Inter font
+(`src/styles/fonts/`, checksums in `SHA256SUMS`); icons are `lucide-react`. There is no inline
+style anywhere: the production CSP refuses them, and ESLint forbids `style` props and `<style>`.
+Links never prefetch (`src/components/Link`): a prefetch from a public page would follow the
+proxy's redirect into `/auth/login`.
+
 ## Container image
 
 `Dockerfile` (step F.3, ADR-038 amendment) builds the standalone server in two stages on the pinned
@@ -211,13 +251,20 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (14 tests, each in Chromium and Firefox): sign-in through
-Keycloak's own pages to the protected placeholder `/auth-check`, sign-out with and without
+`e2e/` holds the Playwright suite (25 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
+own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
 Origin check on sign-out from a same-site origin (`https://app.localhost:8443`, whose forged POST
 carries the session cookie) and from a cross-site one (`https://evil.localhost`), the back button,
 the CSP blocking an injected script, the response headers, the API host's 404 for the console path, the loop breaker
 with a backend that answers 401, and Caddy's access log without the callback's code and state.
+`organizations.spec.ts` and `invitations.spec.ts` (step F.4): onboarding, a viewer without role
+controls, an admin's crafted "owner" refused by the backend, sixty members paged in order, axe on
+every page (no serious or critical violation), an invitation accepted in a second browser with a
+second user (the token in no request URL), the email mismatch, the fragment removed from the
+address bar, the accept page's script under the CSP, and Server Action posts with `Origin: null`
+from a sandboxed frame and with the signed-in session cookie, both refused with 403.
 
 They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:
 Caddy's internal CA at `https://app.localhost`, `https://auth.localhost`, `https://api.localhost`)
@@ -232,16 +279,20 @@ python3 scripts/verify-dashboard-e2e.py --image hookrelay-review:local   --postg
 
 The script starts the stack with generated secrets, creates a temporary Keycloak administrator,
 runs `configure-realm.sh`, mirrors Caddy's log into a file the tests read, and runs Playwright in
-Caddy's network namespace (`global-setup.ts` creates two users through Keycloak's admin API). A
+Caddy's network namespace, with a hosts file that maps the `*.localhost` names to Caddy for the
+test runner's own HTTP client (`global-setup.ts` creates a set of users per browser project
+through Keycloak's admin API; before the tests the script inserts each project's paging
+organization of 59 members and an invitation for its paging user with `psql`, because the console's
+invitation quota of 30 per hour rules out building it through the API). A
 second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
-count of test declarations in `e2e/*.spec.ts`: 13 and 1 per browser) without a failure, error or
+count of test declarations in `e2e/*.spec.ts`: 24 and 1 per browser) without a failure, error or
 skip. It captures every container log before the backend is recreated (the recreate discards the
 main phase's backend log) and again at the end, scans both captures for the generated secrets,
 passwords and tokens, removes each Playwright container (also after a timeout) and the stack, and
 fails when the stack cannot be removed. Reports: `build/reports/playwright/<phase>/` (HTML report,
-JUnit, screenshots of failures) and `evidence.txt` (memory, image size, the headers of
-`/auth-check`); `--report-dir` is deleted first, so it must lie below `build/` or the temporary
+JUnit, screenshots of failures, the axe summaries) and `evidence.txt` (memory, image size, the
+headers of `/organizations`); `--report-dir` is deleted first, so it must lie below `build/` or the temporary
 directory. CI runs it in the `frontend-e2e` job of `.github/workflows/verify.yml`.
 
 ## Rules (AGENTS.md section 15)
@@ -257,7 +308,9 @@ directory. CI runs it in the `frontend-e2e` job of `.github/workflows/verify.yml
   `scripts/check-frontend.py`). Authorization is enforced by the backend; hiding a control is not
   authorization.
 - Testable modules (`src/lib`, `src/server/session`, `src/server/oidc`, `src/server/security`,
-  `src/server/backend`, `src/server/dal/render.ts`, `src/server/errors.ts`) take clock, `fetch`,
+  `src/server/backend`, `src/server/invitations`, `src/server/dal/render.ts`, the DAL modules
+  `organizations.ts`, `members.ts` and `invitations.ts`, `src/server/permissions.ts`, `forms.ts`,
+  `shell.ts` and `errors.ts`) take clock, `fetch`,
   configuration and randomness as parameters and never import `next/*`; they are unit-tested with
   `node --test`.
 - Never test an error with `instanceof` of a BFF class. Next.js evaluates a server module once per
@@ -276,6 +329,11 @@ directory. CI runs it in the `frontend-e2e` job of `.github/workflows/verify.yml
   `legacy-peer-deps` or `force`, packages from `https://registry.npmjs.org/` only, sha512 integrity
   for every entry, no package with an install script unless reviewed.
 - `next.config.ts` has no `experimental` key, and image optimisation is off.
+- No inline style: no `style` prop and no `<style>` element (ESLint `react/forbid-dom-props`,
+  `react/forbid-component-props`, `react/forbid-elements`); the production CSP allows styles from
+  `'self'` and the nonce only, while `next dev` allows inline styles, so a mistake would only show
+  in the built image. Component CSS uses only `--hr-*` tokens.
+- Components (`src/components/`) import nothing from `#server/*`; they get display data as props.
 - Test names follow `givenX_whenY_thenZ`, with Given, When and Then comments.
 
 ## Adding or updating a dependency
@@ -353,27 +411,34 @@ Node.js 26.13.0 directly with `engine-strict`, so CI stays the authority for the
 
 ## Layout
 
-See FRONTEND_PLAN section 5.2. After step F.3:
+See FRONTEND_PLAN section 5.2. After step F.4:
 
 - `src/proxy.ts` — Origin check, nonce CSP, public-path allowlist, security headers;
 - `src/instrumentation.ts` — configuration check and housekeeping at server start;
-- `src/app/` — `layout.tsx` (dynamic rendering), `page.tsx` (redirect), `signed-out/page.tsx`,
-  `auth/{login,callback,logout,session-ended}/route.ts`, `(dashboard)/layout.tsx` (the
-  authenticated shell, placeholder until F.4), `(dashboard)/auth-check/page.tsx` (a protected
-  placeholder for the standalone check and F.3's e2e tests; F.4 deletes it), `healthz/route.ts`;
+- `src/app/` — `layout.tsx` (dynamic rendering, tokens, styles, font), `page.tsx` (redirect),
+  `signed-out/page.tsx`, `not-found.tsx`, `error.tsx`, `global-error.tsx`,
+  `auth/{login,callback,logout,session-ended}/route.ts`, `invitations/stash/route.ts`,
+  `invitations/accept/` (page and Server Action), `(dashboard)/layout.tsx` (session gate and the
+  verify-email redirect), `(dashboard)/{verify-email,onboarding,organizations}/` with the
+  organization layout, pages and Server Actions (`actions.ts` next to each page), `healthz/route.ts`;
+- `src/components/` — one folder per component of design section D, with its CSS Module;
+- `src/styles/` — `tokens.css`, `globals.css`, `fonts.ts` and `fonts/` (Inter, OFL, checksums);
 - `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
   `errors.ts` (error kinds that survive separate module instances),
   `session/` (store, cookies, verification and refresh), `oidc/` (client, login transactions,
   route handlers), `security/` (Origin check, `returnTo`, CSP and headers, public paths, the
   sign-in rate limit, forwarded request headers), `backend/` (client, problems, zod schemas,
-  generated types), `dal/` (`render.ts` decisions, `session.ts` Next.js adapter, `current-user.ts`
-  DTO);
-- `src/lib/` — `format.ts`, `plain-text.ts`, `html-page.ts` (the route handlers' error pages);
+  generated types), `dal/` (`render.ts` decisions, `session.ts` and `pages.ts` Next.js adapters,
+  `current-user.ts` DTO, `organizations.ts`, `members.ts`, `invitations.ts`), `invitations/stash.ts`,
+  `permissions.ts`, `forms.ts`, `shell.ts`;
+- `src/lib/` — `format.ts`, `plain-text.ts`, `html-page.ts` (the route handlers' error pages),
+  `time.ts`, `roles.ts`, `labels.ts`, `invitation-token.ts`, `form-state.ts`;
 - `test/` — `node:test` unit tests, with `test/support/fake-oidc.ts` (a fake realm with RS256
   tokens, JWKS, PKCE and rotating refresh tokens), `test/support/fake-console.ts` (a fake console
   API) and `test/support/second-bundle.ts` (a second instance of `src/server`);
   `test/standalone/` (checks of the built server); `scripts/audit-gate.mjs`; `audit-exceptions.json`;
 - `Dockerfile`, `.dockerignore`, `public/favicon.ico` — the image (F.3);
-- `e2e/` — `auth.spec.ts`, `security-headers.spec.ts`, `support.ts` (hosts, users, sign-in and
-  sign-out steps, the CSP violation recorder), `global-setup.ts` (Keycloak test users);
+- `e2e/` — `auth.spec.ts`, `security-headers.spec.ts`, `organizations.spec.ts`,
+  `invitations.spec.ts`, `support.ts` (hosts, users, sign-in, invitation and axe steps, the CSP
+  violation recorder), `global-setup.ts` (Keycloak test users per browser project);
   `playwright.config.ts` (Chromium and Firefox, `*.localhost` mapped to Caddy).

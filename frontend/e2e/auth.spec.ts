@@ -5,16 +5,16 @@ import { expect, test } from '@playwright/test';
 import type { Page, Response } from '@playwright/test';
 
 import {
-  AUTH_CHECK,
   AUTHORIZATION_ENDPOINT,
   CROSS_SITE_ORIGIN,
   DASHBOARD,
   expectNoKeycloakError,
   JWT_PATTERN,
+  PROTECTED_HEADING,
+  PROTECTED_PAGE,
   recordCspViolations,
   SAME_SITE_ORIGIN,
   SESSION_COOKIE,
-  SIGNED_IN_HEADING,
   signIn,
   signOut,
   submitSignIn,
@@ -23,29 +23,15 @@ import {
 
 /**
  * The sign-in chain in a real browser (FRONTEND_PLAN F.3, H.7 and J; Phase A gate criterion M.7):
- * Keycloak's own sign-in pages, the BFF's callback, the protected placeholder /auth-check of the F.2
- * dashboard layout and DAL, sign-out through Keycloak's end-session endpoint, and the browser-level
- * proofs of section I (cookie attributes, no token in browser storage, session fixation, the Origin
- * check on sign-out, the back button, the loop breaker).
+ * Keycloak's own sign-in pages, the BFF's callback, the dashboard's real pages (step F.4 replaced
+ * the /auth-check placeholder: a sign-in now lands on /organizations, or on /onboarding without a
+ * membership), sign-out through Keycloak's end-session endpoint, and the browser-level proofs of
+ * section I (cookie attributes, no token in browser storage, session fixation, the Origin check on
+ * sign-out, the back button, the loop breaker). The first sign-in journey is
+ * givenTestUser_whenSigningIn_thenOrganizationsOrOnboardingShown in organizations.spec.ts.
  */
 
 // ==================== SIGN-IN AND SIGN-OUT ====================
-
-test('givenTestUser_whenSigningInToAuthCheck_thenAuthenticatedPlaceholderShown', async ({ page }, testInfo) => {
-  // Given
-  const user = userFor(testInfo);
-  const violations = await recordCspViolations(page);
-
-  // When
-  await signIn(page, user);
-
-  // Then
-  await expect(page).toHaveURL(`${DASHBOARD}${AUTH_CHECK}`);
-  await expect(page.getByRole('heading', { name: SIGNED_IN_HEADING })).toBeVisible();
-  await expect(page.getByText(`Signed in as ${user.email}`)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
-  expect(violations).toEqual([]);
-});
 
 test('givenSignedIn_whenSignOut_thenLandsOnSignedOutWithoutKeycloakError', async ({ page }, testInfo) => {
   // Given
@@ -69,14 +55,14 @@ test.describe('without JavaScript', () => {
   test('givenJavaScriptDisabled_whenSignOutFormSubmitted_thenSignedOut', async ({ page }, testInfo) => {
     // Given: Keycloak's form and the dashboard's sign-out form are plain HTML forms
     await signIn(page, userFor(testInfo));
-    await expect(page.getByRole('heading', { name: SIGNED_IN_HEADING })).toBeVisible();
+    await expect(page.getByRole('heading', { name: PROTECTED_HEADING })).toBeVisible();
 
     // When
     await signOut(page);
 
     // Then: signed out at the dashboard and at Keycloak (a new visit asks for the password again)
     await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible();
-    await page.goto(AUTH_CHECK);
+    await page.goto(PROTECTED_PAGE);
     await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
     await expect(page.locator('#password')).toBeVisible();
   });
@@ -144,7 +130,7 @@ test('givenPlantedSessionCookie_whenSignInCompletes_thenCookieValueChanged', asy
   const session = (await page.context().cookies(DASHBOARD)).find((cookie) => cookie.name === SESSION_COOKIE);
   expect(session?.value).toBeDefined();
   expect(session?.value).not.toBe(planted);
-  await expect(page.getByRole('heading', { name: SIGNED_IN_HEADING })).toBeVisible();
+  await expect(page.getByRole('heading', { name: PROTECTED_HEADING })).toBeVisible();
 });
 
 // ==================== ORIGIN CHECK AND BACK NAVIGATION ====================
@@ -190,9 +176,9 @@ async function expectForbiddenAndStillSignedIn(page: Page, forged: ForgedLogout,
   expect(forged.response.status()).toBe(403);
   expect(forged.headers['origin']).toBe(attacker);
   expect((await forged.response.text()).trim()).toBe('Forbidden');
-  await page.goto(AUTH_CHECK);
-  await expect(page).toHaveURL(`${DASHBOARD}${AUTH_CHECK}`);
-  await expect(page.getByRole('heading', { name: SIGNED_IN_HEADING })).toBeVisible();
+  await page.goto(PROTECTED_PAGE);
+  await expect(page).toHaveURL(`${DASHBOARD}${PROTECTED_PAGE}`);
+  await expect(page.getByRole('heading', { name: PROTECTED_HEADING })).toBeVisible();
 }
 
 test('givenSameSiteForeignOriginForm_whenPostingLogout_thenSessionCookieSentButForbiddenAndStillSignedIn', async ({
@@ -239,7 +225,7 @@ test('givenSignedOut_whenBackNavigation_thenRedirectedToLogin', async ({ page },
   // Then
   await page.waitForURL((url) => url.href.startsWith(AUTHORIZATION_ENDPOINT));
   await expect(page.locator('#password')).toBeVisible();
-  await expect(page.getByRole('heading', { name: SIGNED_IN_HEADING })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: PROTECTED_HEADING })).toHaveCount(0);
 });
 
 // ==================== LOOP BREAKER (backend phase with a mismatched audience) ====================
@@ -273,7 +259,7 @@ test(
     expect(sessionEnded).toHaveLength(1);
     expect(sessionEnded[0]?.status).toBe(200);
     const ended = new URL(sessionEnded[0]?.url ?? DASHBOARD);
-    expect(ended.searchParams.get('returnTo')).toBe(AUTH_CHECK);
+    expect(ended.searchParams.get('returnTo')).toBe('/organizations');
     expect(ended.searchParams.get('fresh')).toBe('1');
     await expect(page.getByRole('heading', { name: 'We could not open your dashboard' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();

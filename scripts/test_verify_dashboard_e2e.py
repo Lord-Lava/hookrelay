@@ -119,9 +119,50 @@ class VerifyDashboardE2eTest(unittest.TestCase):
                 self.assertIn('/l:/e2e-logs:ro', command)
                 self.assertIn(f'HOOKRELAY_E2E_OUTPUT_DIR=/e2e-output/{phase}', command)
                 self.assertIn('HOOKRELAY_E2E_ADMIN_PASSWORD_FILE=/e2e-state/admin-password', command)
+                self.assertIn('HOOKRELAY_E2E_PAGING_FILE=/e2e-state/paging.json', command)
+                self.assertIn('/s/hosts:/etc/hosts:ro', command)
                 self.assertIn('ALL', command[command.index('--cap-drop') + 1])
                 self.assertEqual(f'run0123-playwright-{phase}', command[command.index('--name') + 1])
                 self.assertFalse([argument for argument in command if 'PASSWORD=' in argument])
+
+    def test_givenE2eHosts_whenHostsFileWritten_thenEveryHostOnTheLoopback(self):
+        # When
+        hosts = e2e.hosts_file()
+
+        # Then: the test runner's own HTTP client resolves the stack's names to Caddy's listener
+        self.assertEqual('127.0.0.1\tlocalhost app.localhost auth.localhost api.localhost evil.localhost\n::1\tlocalhost\n', hosts)
+
+    def test_givenProject_whenPagingSeeded_thenFiftyNineMembersAndAViewerInvitationForTheProjectsAddress(self):
+        # Given
+        seed = e2e.paging_seed('chromium')
+
+        # When
+        sql = e2e.paging_seed_sql(seed)
+
+        # Then: one transaction, the owner first, the members in join order, the token only as its hash
+        self.assertEqual(59, len(seed['members']))
+        self.assertEqual(59, len({member['email'] for member in seed['members']}))
+        self.assertEqual('Paging member 01', seed['members'][0]['name'])
+        self.assertRegex(seed['token'], r'^hri_[A-Za-z0-9_-]{43}$')
+        self.assertRegex(seed['email'], r'^e2e-paging-chromium-[0-9a-f]{8}@example\.test$')
+        self.assertTrue(sql.startswith('BEGIN;\n') and sql.endswith('COMMIT;\n'))
+        self.assertNotIn(seed['token'], sql)
+        self.assertIn(e2e.hashlib.sha256(seed['token'].encode()).hexdigest(), sql)
+        self.assertIn(f"'{seed['organizationId']}', '{seed['members'][0]['id']}', 'owner'", sql)
+        self.assertEqual(58, sql.count("'viewer', now() - interval '1 day'"))
+        self.assertIn("interval '1 second' * 58", sql)
+        literals = e2e.re.findall(r"'([^']*)'", sql)
+        self.assertEqual([], [literal for literal in literals if not e2e.re.fullmatch(r'[A-Za-z0-9 @._:-]*', literal)])
+
+    def test_givenUsersFile_whenPasswordsCollected_thenEveryUserOfEveryProject(self):
+        # Given
+        users = {'chromium': {'primary': {'email': 'a@x', 'password': 'p1'}, 'invitee': {'email': 'b@x', 'password': 'p2'}},
+                 'firefox': {'primary': {'email': 'c@x', 'password': 'p3'}, 'broken': 'x'}}
+
+        # When / Then
+        self.assertEqual({'test user chromium primary password': 'p1', 'test user chromium invitee password': 'p2',
+                          'test user firefox primary password': 'p3'}, e2e.user_passwords(users))
+        self.assertEqual({}, e2e.user_passwords({}))
 
     def test_givenTimedOutPlaywrightRun_whenRun_thenNamedContainerRemovedAndTimeoutRaised(self):
         # Given: the docker CLI times out; killing it would leave the container running
@@ -274,7 +315,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 13, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 24, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)
