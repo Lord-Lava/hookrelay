@@ -709,8 +709,14 @@ that first takes paying customers (the maintainer to assign a date).
 ### Software-composition scanning without an NVD key
 
 - Authoritative gate: `./gradlew --no-daemon dependencyCheckAnalyze` (CVSS >= 7 fails) needs
-  `NVD_API_KEY`; request one at https://nvd.nist.gov/developers/request-an-api-key and export it
-  before running. It is unchanged by R8.7. Without a key it cannot run: report it as not verified.
+  `NVD_API_KEY` for live updates; request one at https://nvd.nist.gov/developers/request-an-api-key and export it
+  before running. It is unchanged by R8.7. Without a key live updates cannot run: report it as not verified.
+  To absorb transient NIST NVD `503` bursts, `backend/build.gradle.kts` configures `nvd.delay`
+  (`750` ms default, configurable via `HOOKRELAY_NVD_DELAY_MS`) and `nvd.maxRetryCount = 30`,
+  `scripts/gradle-ci.sh` adds bounded retries on transient NVD `429`/`502`/`503`/`504` errors,
+  and `.github/workflows/nvd-refresh.yml` refreshes and SHA-256-stamps (`scripts/nvd-cache.py`) the
+  Dependency-Check H2 database every 6 hours on `main` (never masking stale/corrupt databases or
+  scanner failures).
 - Key-less gate: the `osv-lockfile` job of `.github/workflows/verify.yml` runs OSV-Scanner
   (`google/osv-scanner-action` v2.7.1, SHA-pinned) over `backend/gradle.lockfile` on every pull
   request, forks included. Locally: `osv-scanner --config=backend/osv-scanner.toml --lockfile=backend/gradle.lockfile`

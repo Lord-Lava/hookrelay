@@ -629,8 +629,19 @@ needs actions that the repository has not admitted, and every image is built fro
 run.
 
 `scripts/gradle-ci.sh` runs every CI Gradle invocation. It retries only a build that failed with
-HTTP 429 from a repository, at most five attempts, after 10, 20, 40 and 80 s, each with a random
-jitter of up to a quarter of the delay, so the waits add up to at most 187 s.
+HTTP 429 from a dependency repository or a transient NVD API error (`429`, `502`, `503`, `504` or
+`NVD Update Failed: attempted to retrieve`), at most five attempts, after 10, 20, 40 and 80 s, each
+with a random jitter of up to a quarter of the delay, so the waits add up to at most 187 s.
+
+The scheduled [`.github/workflows/nvd-refresh.yml`](../.github/workflows/nvd-refresh.yml) workflow
+runs every 6 hours (`13 */6 * * *`) on `main` to refresh the OWASP Dependency-Check H2 database
+under `~/.cache/hookrelay/nvd-data`, stamps and verifies `odc.mv.db` via
+`scripts/nvd-cache.py` (`hookrelay-nvd-meta.json`), and saves the `nvd-db-v1-` GitHub Actions cache
+entry only when update, stamp and integrity verification all pass. `backend/build.gradle.kts` also
+sets `nvd.delay` to `750` ms and `nvd.maxRetryCount` to `30` (with
+`HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR` and `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE` overrides) so
+`NvdApiRetryStrategy` backs off over roughly three and a half minutes rather than exhausting retries
+immediately when `delay` is zero.
 
 ## Rules for new tests
 

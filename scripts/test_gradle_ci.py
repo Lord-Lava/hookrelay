@@ -1,4 +1,4 @@
-"""Unit tests for scripts/gradle-ci.sh, the HTTP 429 retry loop of the CI Gradle steps."""
+"""Unit tests for scripts/gradle-ci.sh, the transient HTTP retry loop of the CI Gradle steps."""
 import os
 import subprocess
 import tempfile
@@ -15,6 +15,10 @@ outcome=$(sed -n "$(($(wc -l < calls)))p" plan)
 case "$outcome" in
   ok) echo "BUILD SUCCESSFUL"; exit 0 ;;
   429) echo "Could not GET 'https://repo.maven.apache.org/x.pom'. Received status code 429 from server: Too Many Requests"; exit 1 ;;
+  nvd503) echo "org.owasp.dependencycheck.data.update.exception.UpdateException: io.github.jeremylong.openvulnerability.client.nvd.NvdApiException: NVD Returned Status Code: 503"; exit 1 ;;
+  nvd429) echo "io.github.jeremylong.openvulnerability.client.nvd.NvdApiException: NVD Returned Status Code: 429"; exit 1 ;;
+  nvd_retry_exceeded) echo "io.github.jeremylong.openvulnerability.client.nvd.NvdApiRetryExceededException: NVD Update Failed: attempted to retrieve data from the NVD unsuccessfully five times."; exit 1 ;;
+  nvd403) echo "io.github.jeremylong.openvulnerability.client.nvd.NvdApiException: NVD Returned Status Code: 403"; exit 1 ;;
   *) echo "BUILD FAILED"; exit 3 ;;
 esac
 '''
@@ -133,6 +137,36 @@ class GradleCiTest(unittest.TestCase):
 
         # Then
         self.assertEqual(first, second)
+
+    def test_givenTransientNvdErrorsThenSuccess_whenRun_thenRetriesAndSucceeds(self):
+        # When: transient NVD 503, 429, and NvdApiRetryExceededException recover on attempt 4
+        result, calls, _, sleeps = self._run(
+            ['nvd503', 'nvd429', 'nvd_retry_exceeded', 'ok'], 'gradle-test', 'dependencyCheckAnalyze')
+
+        # Then
+        self.assertEqual(0, result.returncode)
+        self.assertEqual(4, len(calls))
+        self.assertEqual(3, len(sleeps))
+        self.assertIn('Transient NVD API HTTP error; retrying in', result.stdout)
+
+    def test_givenPersistentNvd503_whenRun_thenFailsAfterFiveAttempts(self):
+        # When
+        result, calls, _, sleeps = self._run(['nvd503'] * 6, 'gradle-test', 'dependencyCheckUpdate')
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(5, len(calls))
+        self.assertEqual(4, len(sleeps))
+        self.assertIn('Transient NVD API HTTP error persisted after 5 attempts', result.stdout)
+
+    def test_givenNvd403InvalidKey_whenRun_thenFailsImmediatelyWithoutRetry(self):
+        # When
+        result, calls, _, sleeps = self._run(['nvd403', 'ok'], 'gradle-test', 'dependencyCheckAnalyze')
+
+        # Then: non-transient 403/404 auth errors fail closed on the first attempt
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(1, len(calls))
+        self.assertEqual([], sleeps)
 
     # ==================== USAGE TESTS ====================
 

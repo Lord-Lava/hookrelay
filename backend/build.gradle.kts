@@ -113,16 +113,44 @@ spotless {
 }
 
 configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension> {
-    // NVD_API_KEY is required: without it the NVD update rejects the empty key and the task fails
-    // (audit L-12), which is "not verified", never a pass. The key does not change the CVSS gate.
-    // Missing/stale advisory data and scanner errors must not produce a passing audit.
-    autoUpdate = true
+    // NVD_API_KEY is required for live updates (audit L-12); missing/stale data and scanner
+    // errors must not produce a passing audit. PR builds use HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false
+    // against a workflow-verified NVD database cache (<= 24 h old).
+    val autoUpdateEnv =
+        providers.environmentVariable("HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE")
+            .filter { it.isNotBlank() }
+            .orNull
+    autoUpdate =
+        autoUpdateEnv?.let { value ->
+            value.toBooleanStrictOrNull()
+                ?: throw GradleException(
+                    "HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE must be 'true' or 'false', got '$value'",
+                )
+        } ?: true
+    providers.environmentVariable("HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR")
+        .filter { it.isNotBlank() }
+        .orNull
+        ?.let { data.directory.set(rootProject.file(it).absolutePath) }
     failOnError = true
     failBuildOnCVSS = 7.0F
     skipTestGroups = false
     scanBuildEnv = true
     formats = listOf("HTML", "JSON")
     nvd.apiKey.set(providers.environmentVariable("NVD_API_KEY").filter { it.isNotBlank() })
+    // Default nvd.delay=0 exhausts NvdApiRetryStrategy's 30 retries in ~1.5 s; 750 ms keeps NVD
+    // requests under 50 / 30 s and spreads 30 retries over ~214 s against transient 503 spikes.
+    val nvdDelayEnv =
+        providers.environmentVariable("HOOKRELAY_NVD_DELAY_MS")
+            .filter { it.isNotBlank() }
+            .orNull
+    nvd.delay =
+        nvdDelayEnv?.let { value ->
+            value.toIntOrNull()?.takeIf { it >= 0 }
+                ?: throw GradleException(
+                    "HOOKRELAY_NVD_DELAY_MS must be a non-negative integer, got '$value'",
+                )
+        } ?: 750
+    nvd.maxRetryCount = 30
     // Narrow, documented suppressions only (AGENTS.md 4.5): build-environment and
     // false-positive findings are listed in gradle/dependency-check-suppressions.xml
     // with per-CVE justification, owner and review date. No wildcard rules.
