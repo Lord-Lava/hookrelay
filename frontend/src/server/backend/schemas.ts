@@ -94,6 +94,70 @@ export const invitationAcceptedSchema = z.object({
   role: memberRoleSchema,
 });
 
+/**
+ * A display name of 1 to `max` characters as the console counts them: Unicode code points (the
+ * backend's `codePointCount`, and JSON Schema's `maxLength`), not UTF-16 units, so a name of
+ * emoji or other astral characters that the backend accepted is never refused here.
+ */
+function displayName(max: number) {
+  return z
+    .string()
+    .min(1)
+    .max(max * 2)
+    .refine((value) => Array.from(value).length <= max);
+}
+
+export const environmentSchema = z.enum(['development', 'staging', 'production']);
+
+/** A project of an organization (step A.5); the environment never changes. */
+export const projectSchema = z.object({
+  id: z.uuid(),
+  organizationId: z.uuid(),
+  name: displayName(120),
+  environment: environmentSchema,
+  createdAt: instant,
+});
+
+/** `GET …/projects`: bounded by `hookrelay.console.projects.max-per-organization` (not paged). */
+export const projectListSchema = z.object({
+  projects: z.array(projectSchema).max(1000),
+});
+
+export const apiKeyUserSchema = z.object({
+  userId: z.uuid(),
+  email: z.string().max(320).nullable(),
+});
+
+/** The public part of a key between `hr_live_` and the next underscore (docs/openapi.yaml `ApiKey.keyPrefix`). */
+export const API_KEY_PREFIX_PATTERN = /^[A-Za-z0-9]{4,16}$/;
+
+/** A key created through the console: `hr_live_<12 letters or digits>_<43 base64url characters>`. */
+export const API_KEY_SECRET_PATTERN = /^hr_live_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}$/;
+
+/** An API key's metadata (step A.5): never the secret or its hash. */
+export const apiKeySchema = z.object({
+  id: z.uuid(),
+  name: displayName(80),
+  keyPrefix: z.string().regex(API_KEY_PREFIX_PATTERN),
+  createdAt: instant,
+  createdBy: apiKeyUserSchema.nullable(),
+  lastUsedAt: instant.nullable(),
+  revokedAt: instant.nullable(),
+  revokedBy: apiKeyUserSchema.nullable(),
+});
+
+/** `GET …/api-keys`: a keyset page, newest first. */
+export const apiKeyListSchema = z.object({
+  apiKeys: z.array(apiKeySchema).max(100),
+  nextCursor,
+});
+
+/** The 201 of key creation: the only response that ever holds the secret. */
+export const createdApiKeySchema = z.object({
+  apiKey: apiKeySchema,
+  secret: z.string().regex(API_KEY_SECRET_PATTERN),
+});
+
 type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 
 /** Compile-time checks against the generated contract types. */
@@ -108,4 +172,11 @@ export const contractChecks: readonly [
   Exact<z.infer<typeof invitationListSchema>, components['schemas']['InvitationList']>,
   Exact<z.infer<typeof createdInvitationSchema>, components['schemas']['CreatedInvitation']>,
   Exact<z.infer<typeof invitationAcceptedSchema>, components['schemas']['InvitationAccepted']>,
-] = [true, true, true, true, true, true, true, true, true, true];
+  Exact<z.infer<typeof environmentSchema>, components['schemas']['Environment']>,
+  Exact<z.infer<typeof projectSchema>, components['schemas']['Project']>,
+  Exact<z.infer<typeof projectListSchema>, components['schemas']['ProjectList']>,
+  Exact<z.infer<typeof apiKeyUserSchema>, components['schemas']['ApiKeyUser']>,
+  Exact<z.infer<typeof apiKeySchema>, components['schemas']['ApiKey']>,
+  Exact<z.infer<typeof apiKeyListSchema>, components['schemas']['ApiKeyList']>,
+  Exact<z.infer<typeof createdApiKeySchema>, components['schemas']['CreatedApiKey']>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
