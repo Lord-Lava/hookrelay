@@ -1983,8 +1983,7 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-keycloak-database', 'live-configure-realm', 'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
-                   'live-frontend-hardening',
-                   'live-error-log-redaction', 'live-no-secrets-in-logs')
+                   'live-frontend-hardening', 'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
 AUTH_HOST = 'auth.localhost'

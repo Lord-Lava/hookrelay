@@ -2848,5 +2848,20 @@ class LiveProbeContractTest(unittest.TestCase):
                                  f'{name} must take exactly one positional argument (remaining)')
 
 
+class LiveAssertionListTest(unittest.TestCase):
+
+    def test_givenLiveAssertions_whenListed_thenEachNameAppearsOnce(self):
+        # Given: the report keeps a name pending until it is checked once, so a duplicate stays
+        # pending and is printed as NOT VERIFIED after any later failure
+        names = list(verify.LIVE_ASSERTIONS)
+
+        # When
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+
+        # Then
+        self.assertEqual([], duplicates)
+
+
 if __name__ == '__main__':
     unittest.main()
+
