@@ -82,6 +82,21 @@ describe('organizations', () => {
     assert.deepEqual([lastRequest().method, lastRequest().url], ['GET', '/v1/console/organizations']);
   });
 
+  test('givenNameOf120Emoji_whenListed_thenAcceptedAs120CodePointsAnd121Refused', async () => {
+    // Given: the backend counts code points, so 120 emoji (240 UTF-16 units) is a valid name
+    const name = '\u{1F680}'.repeat(120);
+    consoleApi.answer = () => ({ status: 200, json: { organizations: [{ ...ORGANIZATION, name }] } });
+
+    // When
+    const accepted = await listOrganizations(call);
+    consoleApi.answer = () => ({ status: 200, json: { organizations: [{ ...ORGANIZATION, name: `${name}\u{1F680}` }] } });
+    const refused = listOrganizations(call);
+
+    // Then
+    assert.deepEqual(accepted, { ok: true, value: [{ ...ORGANIZATION, name }] });
+    await assert.rejects(refused, (error: unknown) => isBackendError(error) && error.failure === 'invalid_response');
+  });
+
   test('givenUpperCaseUuid_whenRead_thenLowerCasePathFromTheUuid', async () => {
     // Given
     consoleApi.answer = () => ({ status: 200, json: ORGANIZATION });

@@ -41,7 +41,6 @@ export function OrganizationNameForm({ action, submitLabel, pendingLabel, hint, 
         error={nameError}
         defaultValue={failed ? (state.values?.['name'] ?? defaultName) : defaultName}
         required
-        maxLength={120}
         autoComplete="organization"
       />
       <button type="submit" className={button.primary} disabled={pending}>

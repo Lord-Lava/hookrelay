@@ -29,14 +29,17 @@ function failure(fieldErrors: Record<string, string>, values: Record<string, str
   return { ok: false, state: { status: 'error', fieldErrors, values } };
 }
 
-/** The organization name of onboarding and settings: 1 to 120 characters after trimming. */
+/**
+ * The organization name of onboarding and settings: 1 to 120 characters after trimming, counted
+ * in Unicode code points as the backend counts them (not UTF-16 units: an emoji is one).
+ */
 export function parseOrganizationName(formData: FormData): Parsed<string> {
   const raw = field(formData, 'name');
   const name = raw.trim();
   if (name === '') {
     return failure({ name: 'Enter an organization name.' }, { name: raw });
   }
-  if (name.length > 120) {
+  if (Array.from(name).length > 120) {
     return failure({ name: 'Use at most 120 characters.' }, { name: raw });
   }
   if (CONTROL.test(name)) {

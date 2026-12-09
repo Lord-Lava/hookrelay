@@ -53,6 +53,21 @@ describe('form validation', () => {
     });
   }
 
+  test('givenNameOf120EmojiAnd121Emoji_whenParsed_thenCodePointsCountedAsTheBackendCounts', () => {
+    // Given: 120 astral characters are 240 UTF-16 units; the backend counts 120 code points
+    const accepted = '\u{1F680}'.repeat(120);
+    const refused = '\u{1F680}'.repeat(121);
+
+    // When
+    const first = parseOrganizationName(form({ name: accepted }));
+    const second = parseOrganizationName(form({ name: refused }));
+
+    // Then
+    assert.deepEqual(first, { ok: true, value: accepted });
+    assert.equal(second.ok, false);
+    assert.deepEqual(second.ok ? null : second.state.fieldErrors, { name: 'Use at most 120 characters.' });
+  });
+
   test('givenMissingNameField_whenParsed_thenFieldError', () => {
     // Given / When
     const parsed = parseOrganizationName(new FormData());
