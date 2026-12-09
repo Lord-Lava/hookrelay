@@ -132,18 +132,25 @@ export function CreateApiKeyForm({ title, crumbs, action, empty, children }: Cre
           </div>
         </form>
       </section>
-      <div role="status" className={styles['result']}>
-        {created === null ? null : (
+      {/* Only a short line is announced: the key itself stays out of every live region, so a screen
+          reader never reads the secret aloud on its own. */}
+      <div role="status">
+        {created === null ? null : <p className="visuallyHidden">API key &quot;{created.name}&quot; created.</p>}
+        {created === null && dismissedName !== null ? (
+          <div className={styles['result']}>
+            <Banner tone="success">
+              <p>API key &ldquo;{dismissedName}&rdquo; created. The key is no longer shown.</p>
+            </Banner>
+          </div>
+        ) : null}
+      </div>
+      {created === null ? null : (
+        <div className={styles['result']}>
           <OneTimeSecret warning="Store this key now; it cannot be shown again." label={`API key "${created.name}"`} value={created.secret} onDone={done}>
             <p>Your services send it with each request to the machine API.</p>
           </OneTimeSecret>
-        )}
-        {created === null && dismissedName !== null ? (
-          <Banner tone="success">
-            <p>API key &ldquo;{dismissedName}&rdquo; created. The key is no longer shown.</p>
-          </Banner>
-        ) : null}
-      </div>
+        </div>
+      )}
       {children}
       {empty ? (
         <EmptyState

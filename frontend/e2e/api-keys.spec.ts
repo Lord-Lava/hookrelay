@@ -124,6 +124,11 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   await expect(developerPage.getByText(STORE_NOW)).toBeVisible();
   await expect(developerPage.getByText(secret, { exact: true })).toHaveCount(1);
   await expect(developerPage.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+  // only a short line is announced; the key is in no live region, so no screen reader reads it out
+  await expect(developerPage.getByRole('status').filter({ hasText: 'API key "orders service" created.' })).toHaveCount(1);
+  await expect(developerPage.getByRole('status').filter({ hasText: secret })).toHaveCount(0);
+  await expect(developerPage.getByRole('alert').filter({ hasText: secret })).toHaveCount(0);
+  await expect(developerPage.locator('[aria-live]').filter({ hasText: secret })).toHaveCount(0);
   const row = developerPage.getByRole('table', { name: 'API keys' }).getByRole('row', { name: /orders service/ });
   await expect(row).toContainText(`hr_live_${prefix}_…`);
   await expect(row).toContainText(developer.email);
