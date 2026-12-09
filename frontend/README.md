@@ -301,7 +301,10 @@ dashboard client's access-token lifespan in Keycloak for its own duration (and r
 next render refreshes the token that carries the new `email_verified`.
 `api-keys.spec.ts` (step F.5): a developer's key shown once and accepted by the machine API at
 `https://api.localhost/v1/events` (202, `Idempotent-Replayed: false`), each secret in exactly one
-HTTP response of the browser's network log (the Server Action's, `no-store`) and in no request;
+HTTP response body of the browser's network log (the Server Action's, `no-store`), in no response or
+request header (`Set-Cookie`, `Location`, `Cookie` and the rest, read with `allHeaders()`) and in no
+request URL or body, with every request finished before each navigation and the test failing on
+anything it could not read;
 nothing of it after a reload or a return; a revoked key refused with 401 at once; a viewer without
 create or revoke controls whose crafted creation call gets the backend's 403; the project form
 without an environment and a key name over 80 characters; no page-level horizontal scroll at 320 CSS

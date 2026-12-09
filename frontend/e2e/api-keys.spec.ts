@@ -39,7 +39,7 @@ const SECRET_PATTERN = /^hr_live_([A-Za-z0-9]{12})_[A-Za-z0-9_-]{43}$/;
 /** The secret part of a key: its last 43 base64url characters, which may themselves hold "_". */
 const SECRET_TAIL_LENGTH = 43;
 
-/** A response of the browser's network log with its body, read as soon as it arrived. */
+/** A response of the browser's network log with its body and headers, read as soon as it arrived. */
 interface LoggedResponse {
   readonly url: string;
   readonly method: string;
@@ -48,52 +48,124 @@ interface LoggedResponse {
   readonly isServerAction: boolean;
   /** Null when the browser kept no body (a redirect, 204, or a body the browser could not give). */
   readonly body: string | null;
+  /** Every header as "name: value" lines, Set-Cookie included (`allHeaders`); null when unreadable. */
+  readonly headers: string | null;
 }
 
-/**
- * Logs every response and request of a browser context. Bodies are read at once, and `responses`
- * waits for every read so far: call it before a navigation, after which the browser may discard a
- * body that was still streaming (a Server Action's answer).
- */
-function networkLog(context: BrowserContext): { responses: () => Promise<LoggedResponse[]>; requests: Request[] } {
+/** A request of the browser's network log: what the browser sent. */
+interface LoggedRequest {
+  readonly url: string;
+  readonly postData: string;
+  /** Every header as "name: value" lines, Cookie included (`allHeaders`; `headers` omits it); null when unreadable. */
+  readonly headers: string | null;
+  /** A Server Action request that failed: its answer, which could carry a secret, never arrived. */
+  readonly failedServerAction: boolean;
+}
+
+interface NetworkLog {
+  /**
+   * Waits until no request of the context is in flight (each finished or failed, so every body has
+   * arrived), then for every read so far. Call it before a navigation, after which the browser may
+   * discard a body that was still streaming (a Server Action's answer) or abort a request whose
+   * answer has not arrived yet. A request the page starts in the very moment of the call may not
+   * be known yet; in this journey each call follows an assertion on the page's settled state.
+   */
+  readonly settled: () => Promise<{ readonly responses: LoggedResponse[]; readonly requests: LoggedRequest[] }>;
+}
+
+function headerLines(headers: Record<string, string>): string {
+  return Object.entries(headers)
+    .map(([name, value]) => `${name}: ${value}`)
+    .join('\n');
+}
+
+/** Logs every request and response of a browser context; bodies and headers are read at once. */
+function networkLog(context: BrowserContext): NetworkLog {
   const pending: Promise<LoggedResponse>[] = [];
   const requests: Request[] = [];
-  context.on('request', (request) => requests.push(request));
+  const inFlight = new Set<Request>();
+  const failed = new Set<Request>();
+  context.on('request', (request) => {
+    requests.push(request);
+    inFlight.add(request);
+  });
+  context.on('requestfinished', (request) => inFlight.delete(request));
+  context.on('requestfailed', (request) => {
+    inFlight.delete(request);
+    failed.add(request);
+  });
   context.on('response', (response: Response) => {
     const request = response.request();
     pending.push(
-      response
-        .body()
-        .then((body): string | null => body.toString('latin1'))
-        .catch((): string | null => null)
-        .then((body) => ({
-          url: response.url(),
-          method: request.method(),
-          status: response.status(),
-          cacheControl: response.headers()['cache-control'],
-          isServerAction: request.headers()['next-action'] !== undefined,
-          body,
-        })),
+      Promise.all([
+        response.body().then(
+          (body): string | null => body.toString('latin1'),
+          (): string | null => null,
+        ),
+        response.allHeaders().then(headerLines, (): string | null => null),
+      ]).then(([body, headers]) => ({
+        url: response.url(),
+        method: request.method(),
+        status: response.status(),
+        cacheControl: response.headers()['cache-control'],
+        isServerAction: request.headers()['next-action'] !== undefined,
+        body,
+        headers,
+      })),
     );
   });
-  return { responses: () => Promise.all(pending), requests };
+  return {
+    settled: async () => {
+      await expect.poll(() => [...inFlight].map((request) => `${request.method()} ${request.url()}`), { message: 'requests still in flight' }).toEqual([]);
+      const sent = await Promise.all(
+        requests.map(async (request) => ({
+          url: request.url(),
+          postData: request.postData() ?? '',
+          headers: await request.allHeaders().then(headerLines, (): string | null => null),
+          failedServerAction: failed.has(request) && request.headers()['next-action'] !== undefined,
+        })),
+      );
+      return { responses: await Promise.all(pending), requests: sent };
+    },
+  };
 }
 
 /**
- * The responses whose body holds `secret`; it fails when a body that could hold it was not readable.
- * Files under /_next/static/ are the image's build output (the browser may not hand out a preloaded
- * font's body), so they cannot hold a key created at run time.
+ * Where `secret` travelled: the responses whose body holds it, and the responses and requests that
+ * carry it anywhere else (a header such as Set-Cookie, Location or Cookie; a request URL or body). It
+ * fails when anything that could hold the secret was not readable: a response body (files under
+ * /_next/static/ are the image's build output, and the browser may not hand out a preloaded font's
+ * body, so they cannot hold a key created at run time), the headers of a response or request, or
+ * the answer of a Server Action request that failed.
  */
-function responsesWith(log: readonly LoggedResponse[], secret: string): LoggedResponse[] {
-  const unreadable = log.filter(
-    (entry) =>
-      entry.body === null &&
-      !(entry.status >= 300 && entry.status < 400) &&
-      entry.status !== 204 &&
-      !new URL(entry.url).pathname.startsWith('/_next/static/'),
-  );
-  expect(unreadable.map((entry) => `${entry.method} ${entry.url} ${entry.status}`), 'responses without a readable body').toEqual([]);
-  return log.filter((entry) => entry.body?.includes(secret) === true);
+function secretCarriers(
+  log: { readonly responses: readonly LoggedResponse[]; readonly requests: readonly LoggedRequest[] },
+  secret: string,
+): { readonly bodies: LoggedResponse[]; readonly elsewhere: string[] } {
+  const unreadable = [
+    ...log.responses
+      .filter(
+        (entry) =>
+          entry.body === null &&
+          !(entry.status >= 300 && entry.status < 400) &&
+          entry.status !== 204 &&
+          !new URL(entry.url).pathname.startsWith('/_next/static/'),
+      )
+      .map((entry) => `body of ${entry.method} ${entry.url} ${entry.status}`),
+    ...log.responses.filter((entry) => entry.headers === null).map((entry) => `headers of ${entry.method} ${entry.url} ${entry.status}`),
+    ...log.requests.filter((entry) => entry.headers === null).map((entry) => `headers of the request ${entry.url}`),
+    ...log.requests.filter((entry) => entry.failedServerAction).map((entry) => `answer of the failed Server Action request ${entry.url}`),
+  ];
+  expect(unreadable, 'parts of the network log that could not be read').toEqual([]);
+  return {
+    bodies: log.responses.filter((entry) => entry.body?.includes(secret) === true),
+    elsewhere: [
+      ...log.responses.filter((entry) => entry.headers?.includes(secret) === true).map((entry) => `response headers of ${entry.method} ${entry.url}`),
+      ...log.requests
+        .filter((entry) => entry.url.includes(secret) || entry.postData.includes(secret) || entry.headers?.includes(secret) === true)
+        .map((entry) => `request ${entry.url}`),
+    ],
+  };
 }
 
 async function openApiKeys(page: Page, projectId: string): Promise<void> {
@@ -151,20 +223,21 @@ test('givenDeveloper_whenCreatingApiKey_thenSecretShownOnceAndWorksAgainstMachin
   expect(second).not.toBe(secret);
   await expect(developerPage.getByText(STORE_NOW)).toBeFocused();
   await expect(developerPage.getByText(secret, { exact: true })).toHaveCount(0);
-  await log.responses();
+  await log.settled();
   await developerPage.reload();
   await expect(developerPage.getByRole('table', { name: 'API keys' }).getByRole('row')).toHaveCount(3);
 
-  // and the network log: each secret in exactly one HTTP response, the Server Action's, never stored;
-  // in no request URL or body
-  const responses = await log.responses();
+  // and the network log: each secret in exactly one HTTP response, the body of the Server Action's,
+  // never stored; in no header of any response or request (Set-Cookie, Location, Cookie), and in no
+  // request URL or body
+  const network = await log.settled();
   for (const value of [secret, second]) {
-    const carriers = responsesWith(responses, value);
-    expect(carriers.map((entry) => [entry.method, new URL(entry.url).pathname, entry.isServerAction, entry.status])).toEqual([
+    const carriers = secretCarriers(network, value);
+    expect(carriers.bodies.map((entry) => [entry.method, new URL(entry.url).pathname, entry.isServerAction, entry.status])).toEqual([
       ['POST', `/projects/${projectId}/api-keys`, true, 200],
     ]);
-    expect((carriers[0]?.cacheControl ?? '').split(',').map((directive) => directive.trim())).toContain('no-store');
-    expect(log.requests.filter((request) => request.url().includes(value) || (request.postData() ?? '').includes(value)).map((request) => request.url())).toEqual([]);
+    expect((carriers.bodies[0]?.cacheControl ?? '').split(',').map((directive) => directive.trim())).toContain('no-store');
+    expect(carriers.elsewhere).toEqual([]);
   }
   const storage = await developerPage.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), document.cookie]));
   expect(storage).not.toContain(secret);
