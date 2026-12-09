@@ -55,5 +55,5 @@ vulnerabilities:
       - pkg:rpm/redhat/glibc-common@2.34-290.el9_9
       - pkg:rpm/redhat/glibc-langpack-en@2.34-290.el9_9
     statement: >-
-      HIGH (RHSA-2026:110775 / USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged AT_SECURE programs; quay.io/keycloak/keycloak:26.8.2 ships no package manager and has no UBI rebuild with fixed glibc yet. Not reachable: Keycloak runs unprivileged (user 1000:0), read-only root file system, all capabilities dropped, no-new-privileges, and no published host port (reachable only on the internal edge network behind Caddy), with no untrusted local user able to execute setuid binaries.
-    expired_at: 2027-01-04
+      HIGH (RHSA-2026:110775 / USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged AT_SECURE programs; quay.io/keycloak/keycloak:26.8.2 ships no package manager and has no UBI rebuild with fixed glibc yet. Not reachable: Keycloak runs unprivileged (user 1000:0), read-only root file system, all capabilities dropped, no-new-privileges, and no published host port (reachable only on the internal edge network behind Caddy), with no untrusted local user able to execute setuid binaries. Reviewed 2026-12-09 (owner: maintainer). Removal condition: pin a rebuilt upstream Keycloak digest carrying a UBI 9 glibc rebuild, and delete this entry in that same PR.
+    expired_at: 2026-12-23
