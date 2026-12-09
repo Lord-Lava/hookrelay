@@ -1,5 +1,7 @@
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
+import org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension
+import org.owasp.dependencycheck.gradle.tasks.ConfiguredTask
 import org.w3c.dom.Element
 
 buildscript {
@@ -112,7 +114,13 @@ spotless {
     }
 }
 
-configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension> {
+val dependencyCheckDataDir =
+    providers.environmentVariable("HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR")
+        .filter { it.isNotBlank() }
+        .orNull
+        ?.let { rootProject.file(it).absolutePath }
+
+configure<DependencyCheckExtension> {
     // NVD_API_KEY is required for live updates (audit L-12); missing/stale data and scanner
     // errors must not produce a passing audit. PR builds use HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false
     // against a workflow-verified NVD database cache (<= 24 h old).
@@ -127,10 +135,7 @@ configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension> {
                     "HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE must be 'true' or 'false', got '$value'",
                 )
         } ?: true
-    providers.environmentVariable("HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR")
-        .filter { it.isNotBlank() }
-        .orNull
-        ?.let { data.directory.set(rootProject.file(it).absolutePath) }
+    dependencyCheckDataDir?.let { data.directory.set(it) }
     failOnError = true
     failBuildOnCVSS = 7.0F
     skipTestGroups = false
@@ -155,6 +160,14 @@ configure<org.owasp.dependencycheck.gradle.extension.DependencyCheckExtension> {
     // false-positive findings are listed in gradle/dependency-check-suppressions.xml
     // with per-CVE justification, owner and review date. No wildcard rules.
     suppressionFile.set(rootProject.file("gradle/dependency-check-suppressions.xml").absolutePath)
+}
+
+dependencyCheckDataDir?.let { resolvedDataDir ->
+    // DataExtension's constructor calls directory.set(...) instead of convention(...), so
+    // ConfiguredTask's convention(defaults.data.directory) never overrides each task's own directory.
+    tasks.withType<ConfiguredTask>().configureEach {
+        data.directory.set(resolvedDataDir)
+    }
 }
 
 tasks.withType<JavaCompile>().configureEach {
