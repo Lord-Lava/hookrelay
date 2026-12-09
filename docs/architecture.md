@@ -4917,6 +4917,13 @@ inline-style rules).
 Keycloak and backend: a console-created API key shown once and accepted by `POST /v1/events`, its
 secret in exactly one HTTP response body of the browser's network log (the Server Action's,
 `no-store`) and in no response or request header and no request URL or body, a revoked key refused with 401, a viewer's crafted key creation refused by the
-backend, and axe scans of the F.5 pages. `scripts/verify-dashboard-e2e.py` adds every key secret
+backend, and axe scans (no serious or critical violation) of these states in both browsers: the
+overview without and with a project, the new project form, the project overview and settings, the
+API keys page empty, with one key and with a revoked key, the revoke dialog, and the drawer at 375 px
+on a project page. Three states are scanned in Chromium only: the new project form with its error
+summary, the API keys page with the key form open, and with the one-time secret; Playwright 1.65.2's
+Firefox crashed its content process when a scan followed typing into, or focusing, a form field in
+the same document (2026-12-09), and Firefox still runs those steps without the scan.
+`scripts/verify-dashboard-e2e.py` adds every key secret
 the tests create to its container-log scan. No ADR changes: the step adds no dependency and no BFF
 endpoint.

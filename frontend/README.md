@@ -309,7 +309,13 @@ nothing of it after a reload or a return; a revoked key refused with 401 at once
 create or revoke controls whose crafted creation call gets the backend's 403; the project form
 without an environment and a key name over 80 characters; no page-level horizontal scroll at 320 CSS
 px with a 120-character project name and an 80-character key name, neither with a break
-opportunity; and axe scans of the F.5 pages.
+opportunity; and axe scans of the F.5 pages. axe scans, in both browsers, the overview without and
+with a project, the new project form, the project overview and settings, the API keys page empty,
+with one key and with a revoked key, the revoke dialog and the drawer at 375 px on a project page.
+Three states are scanned in Chromium only: the new project form with its error summary, the API keys
+page with the key form open, and with the one-time secret. Playwright 1.65.2's Firefox crashed its
+content process when a scan followed typing into, or focusing, a form field in the same document
+(2026-12-09); Firefox still runs those steps without the scan.
 No e2e test exercises the back-forward cache: Playwright launches Chromium with
 `--disable-back-forward-cache`, and Firefox's behaviour with these `no-store` pages is not verified.
 `OneTimeSecret` discards its value in a synchronous commit on `pagehide` and again on a `pageshow`
