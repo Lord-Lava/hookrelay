@@ -715,8 +715,10 @@ that first takes paying customers (the maintainer to assign a date).
   (`750` ms default, configurable via `HOOKRELAY_NVD_DELAY_MS`) and `nvd.maxRetryCount = 30`,
   `scripts/gradle-ci.sh` adds bounded retries on transient NVD `429`/`502`/`503`/`504` errors,
   and `.github/workflows/nvd-refresh.yml` refreshes and SHA-256-stamps (`scripts/nvd-cache.py`) the
-  Dependency-Check H2 database every 6 hours on `main` (never masking stale/corrupt databases or
-  scanner failures).
+  Dependency-Check H2 database every 6 hours on `main`. Pull-request runs of `Verify / dependencies`
+  restore that cache, verify integrity and freshness (`<= 24` hours, failing closed otherwise), and
+  run with `HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE=false`, while `push` and `release.yml` runs
+  keep live updates enabled and `osv-lockfile` plus `image` Trivy scans stay independent gates.
 - Key-less gate: the `osv-lockfile` job of `.github/workflows/verify.yml` runs OSV-Scanner
   (`google/osv-scanner-action` v2.7.1, SHA-pinned) over `backend/gradle.lockfile` on every pull
   request, forks included. Locally: `osv-scanner --config=backend/osv-scanner.toml --lockfile=backend/gradle.lockfile`
