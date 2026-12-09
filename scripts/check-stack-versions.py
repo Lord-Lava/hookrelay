@@ -111,6 +111,7 @@ TEXT_SOURCES = (
     ('backend/Dockerfile', 'Java', r'eclipse-temurin:([0-9][0-9._+]*)-(?:jdk|jre)'),
     ('.github/workflows/verify.yml', 'Java', r"java-version:\s*'([^']+)'"),
     ('.github/workflows/nightly.yml', 'Java', r"java-version:\s*'([^']+)'"),
+    ('.github/workflows/nvd-refresh.yml', 'Java', r"java-version:\s*'([^']+)'"),
     ('.github/workflows/verify.yml', 'Node.js', r"node-version:\s*'([^']+)'"),
     ('.github/workflows/verify.yml', 'Trivy', r'trivy-\$\{\{ runner\.os \}\}-([0-9][0-9.]*)-'),
     ('scripts/scan-containers.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),

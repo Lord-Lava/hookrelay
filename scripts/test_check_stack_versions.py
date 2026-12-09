@@ -137,6 +137,7 @@ class CheckStackVersionsTest(unittest.TestCase):
                                   'FROM eclipse-temurin:25.0.5_8-jre-noble\n',
             '.github/workflows/verify.yml': WORKFLOW,
             '.github/workflows/nightly.yml': NIGHTLY_WORKFLOW,
+            '.github/workflows/nvd-refresh.yml': NIGHTLY_WORKFLOW,
             '.github/workflows/release.yml': RELEASE_WORKFLOW,
             'scripts/scan-containers.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'scripts/frontend-sbom.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",

@@ -34,16 +34,22 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
   if ./gradlew --no-daemon "$@" 2>&1 | tee "$log"; then
     exit 0
   fi
-  if ! grep -q 'Received status code 429 from server' "$log"; then
+  if grep -q 'Received status code 429 from server' "$log"; then
+    retry_reason='Gradle dependency resolution received HTTP 429'
+    exhausted_reason='Gradle dependency resolution still received HTTP 429'
+  elif grep -qE 'NVD Returned Status Code: (429|502|503|504)|NVD Update Failed: attempted to retrieve' "$log"; then
+    retry_reason='Transient NVD API HTTP error'
+    exhausted_reason='Transient NVD API HTTP error persisted'
+  else
     exit 1
   fi
   if [ "$attempt" -eq "$attempts" ]; then
-    echo "Gradle dependency resolution still received HTTP 429 after $attempt attempts."
+    echo "$exhausted_reason after $attempt attempts."
     exit 1
   fi
   nominal=$((delay_unit << (attempt - 1)))
   spread=$((nominal / 4))
   delay=$((nominal - spread + RANDOM % (2 * spread + 1)))
-  echo "Gradle dependency resolution received HTTP 429; retrying in ${delay}s (attempt $((attempt + 1))/$attempts)."
+  echo "$retry_reason; retrying in ${delay}s (attempt $((attempt + 1))/$attempts)."
   "$sleep_command" "$delay"
 done

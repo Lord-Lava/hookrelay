@@ -1,0 +1,72 @@
+name: NVD Refresh
+# Refreshes and stamps the OWASP Dependency-Check vulnerability database on a 6-hour schedule so
+# pull-request scans can verify dependencies against a stamped, fresh (<= 24 h) cache without
+# failing on cold NIST NVD API 503 bursts. Never weakens CVSS or error gates; saves cache only
+# when update, stamp, and verification all succeed.
+on:
+  schedule:
+    - cron: '13 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nvd-refresh-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Require NVD API key secret
+        shell: bash
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          if [ -z "${NVD_API_KEY:-}" ]; then
+            echo "NVD_API_KEY secret is required to refresh the NVD database." >&2
+            exit 1
+          fi
+      - name: Restore the Gradle dependency cache (downloaded modules only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Restore latest NVD database cache for incremental update
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hookrelay/nvd-data
+          key: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: nvd-db-v1-${{ runner.os }}-
+      - name: Update OWASP Dependency-Check vulnerability database
+        shell: bash
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+          HOOKRELAY_DEPENDENCY_CHECK_AUTO_UPDATE: 'true'
+        run: |
+          export HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR="$HOME/.cache/hookrelay/nvd-data"
+          mkdir -p "$HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR"
+          rm -f "$HOOKRELAY_DEPENDENCY_CHECK_DATA_DIR/hookrelay-nvd-meta.json"
+          scripts/gradle-ci.sh nvd-refresh dependencyCheckUpdate
+      - name: Stamp and verify the refreshed NVD database
+        shell: bash
+        run: |
+          python3 scripts/nvd-cache.py stamp --data-dir "$HOME/.cache/hookrelay/nvd-data"
+          python3 scripts/nvd-cache.py verify --data-dir "$HOME/.cache/hookrelay/nvd-data" --max-age-hours 1
+      - name: Save the refreshed NVD database cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hookrelay/nvd-data
+          key: nvd-db-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
