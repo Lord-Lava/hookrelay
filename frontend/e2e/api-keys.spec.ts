@@ -36,6 +36,8 @@ import {
 const STORE_NOW = 'Store this key now; it cannot be shown again.';
 const PERMISSION_DENIED = 'You do not have permission. Your role does not allow this action.';
 const SECRET_PATTERN = /^hr_live_([A-Za-z0-9]{12})_[A-Za-z0-9_-]{43}$/;
+/** The secret part of a key: its last 43 base64url characters, which may themselves hold "_". */
+const SECRET_TAIL_LENGTH = 43;
 
 /** A response of the browser's network log with its body, read as soon as it arrived. */
 interface LoggedResponse {
@@ -179,7 +181,8 @@ test('givenCreatedKey_whenPageReloaded_thenSecretNotShownAgain', async ({ page }
   const projectId = await createProject(page, organizationId, 'ledger-sync', 'Staging');
   await openApiKeys(page, projectId);
   const secret = await createApiKey(page, 'nightly export');
-  const tail = secret.slice(secret.lastIndexOf('_') + 1);
+  const tail = secret.slice(-SECRET_TAIL_LENGTH);
+  expect(tail).toHaveLength(SECRET_TAIL_LENGTH);
 
   // When: the page is reloaded
   await page.reload();
