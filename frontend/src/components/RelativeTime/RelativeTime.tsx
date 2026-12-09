@@ -2,6 +2,7 @@
 
 import { useId, useState, useSyncExternalStore } from 'react';
 
+import { createSharedClock } from '#lib/shared-clock.ts';
 import { formatLocalExact, formatRelative, formatTooltip, formatUtcExact } from '#lib/time.ts';
 
 import styles from './RelativeTime.module.css';
@@ -12,38 +13,10 @@ import styles from './RelativeTime.module.css';
  * both show the exact UTC text, then React renders again with the browser's clock and time zone,
  * so the HTML never differs during hydration. This is the approach the Next.js 16.5 documentation
  * gives for a value that changes in the browser ("useSyncExternalStore with a server snapshot",
- * docs/app/guides/preventing-flash-before-hydration.md); it needs no state set in an effect.
+ * docs/app/guides/preventing-flash-before-hydration.md); it needs no state set in an effect. The
+ * clock forgets its time when the last timestamp unmounts (`#lib/shared-clock.ts`).
  */
-const TICK_MS = 30_000;
-let current = 0;
-let timer: ReturnType<typeof setInterval> | undefined;
-const listeners = new Set<() => void>();
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  if (timer === undefined) {
-    timer = setInterval(() => {
-      current = Date.now();
-      for (const notify of listeners) {
-        notify();
-      }
-    }, TICK_MS);
-  }
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0 && timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
-    }
-  };
-}
-
-function clientNow(): number {
-  if (current === 0) {
-    current = Date.now();
-  }
-  return current;
-}
+const clock = createSharedClock(() => Date.now(), 30_000);
 
 function serverNow(): number {
   return 0;
@@ -60,7 +33,7 @@ export interface RelativeTimeProps {
 
 /** A timestamp of docs/design/dashboard.md section D.13 (decisions D-UI5, Q-D3 and Q-D8). */
 export function RelativeTime({ dateTime, variant = 'list', past = true }: RelativeTimeProps) {
-  const now = useSyncExternalStore(subscribe, clientNow, serverNow);
+  const now = useSyncExternalStore(clock.subscribe, clock.snapshot, serverNow);
   const tooltipId = useId();
   const [dismissed, setDismissed] = useState(false);
   const utc = formatUtcExact(dateTime);
