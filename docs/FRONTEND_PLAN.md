@@ -165,13 +165,16 @@ frontend/
       forms.ts, shell.ts      Server Action input parsing and problem mapping; the shell's navigation and account label (F.4)
       invitations/stash.ts    the invitation stash and the /invitations/stash handler (F.4 H.2)
       dal/pages.ts            the pages' load helpers and the Server Actions' context (F.4)
+      dal/project-pages.ts    a project page's project and organization (from the project's organizationId) and a project action's project from its path (F.5)
+      project-forms.ts        zod validation of the project and API-key forms (F.5)
     lib/format.ts             pure formatting helpers (paise → rupees, instants as UTC ISO-8601)
     lib/time.ts               timestamps in fixed `en-GB` patterns in the user's time zone, with UTC (docs/design/dashboard.md F.4, Q-D3; F.4)
     lib/html-page.ts          the escaped, script-free error pages of the route handlers (F.2)
+    lib/environments.ts, lib/api-key-form-state.ts  the project environments and the API key form's result type (F.5)
   test/                       node:test unit tests (*.test.ts)
   test/standalone/            checks of the built standalone server (*.check.ts, `npm run test:standalone` after `npm run build`; F.2)
   public/                     favicon.ico only (excluded from the proxy matcher); every other asset is imported through the bundler and served from /_next/static
-  e2e/                        Playwright tests (auth.spec.ts, security-headers.spec.ts from F.3; organizations.spec.ts, invitations.spec.ts from F.4), support.ts, global-setup.ts that creates the Keycloak test users (F.3; one set per browser project and role since F.4)
+  e2e/                        Playwright tests (auth.spec.ts, security-headers.spec.ts from F.3; organizations.spec.ts, invitations.spec.ts from F.4; api-keys.spec.ts from F.5), support.ts, global-setup.ts that creates the Keycloak test users (F.3; one set per browser project and role since F.4)
   playwright.config.ts        Chromium and Firefox projects, https://app.localhost, reports under HOOKRELAY_E2E_OUTPUT_DIR (F.3)
   build/reports/              CI output only (SBOM from scripts/frontend-sbom.sh, licence summary); ignored by Git
 ```
@@ -751,6 +754,15 @@ F.1 commands; `scripts/verify-dashboard-e2e.py`.
 
 #### N. Risk, rollback and scope
 Risk MEDIUM. Rollback: revert. Not here: endpoints (F.6).
+
+#### O. Implementation record (2026-12-09)
+Where the implementation of F.5 settles a detail D to J leave open:
+- The project pages' URL has no organization segment; `dal/project-pages.ts` reads the project and then its organization (`organizationId`, with the caller's role) on every render, so the shell's organization never comes from a cookie or browser storage (docs/design/dashboard.md section A, interpretations). A Server Action takes the project from the path it was posted to.
+- The API key Server Action takes the form data only: the form calls it from a client function instead of handing it the previous state, because `useActionState` would otherwise send the previous result, and with it the secret, back in the next request. The e2e test asserts that each secret is in exactly one response of the browser's network log (the action's, `no-store`) and in no request.
+- `scripts/verify-dashboard-e2e.py` passes `HOOKRELAY_E2E_SECRETS_FILE`; every API key secret a test creates is appended to it, and the log scan of `e2e-no-secrets-in-logs` looks for each one ("not logged", I).
+- Name fields have no `maxLength`: the backend counts code points (a name of emoji is 80 code points but 160 UTF-16 units, which `maxLength` counts), so a longer name gets the zod field error instead of being cut. The zod schemas of the responses count code points too.
+- "Show revoked keys" is a link (`includeRevoked=true&limit=50`); the BFF sends `includeRevoked` on every page, since a cursor is bound to it. The revocation's status message lives in a page-level region that survives the switch from the table to the empty state.
+- The sidebar's Projects group (design D.2) shows the current project's Overview, API keys and, for owners and admins, Settings; Endpoints and Deliveries arrive with F.6, so no link is rendered for them yet. "All projects" is the overview's projects panel.
 
 ---
 

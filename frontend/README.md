@@ -9,7 +9,9 @@ sessions, the CSRF and CSP defences and the backend client (ADR-037; see "Sign-i
 below). Step F.3 adds the container image, the beta deployment and the Playwright suite (see
 "Container image" and "End-to-end tests" below). Step F.4 adds the shell and the organization
 pages (see "Pages" below), designed in [docs/design/dashboard.md](../docs/design/dashboard.md)
-(APPROVED 2026-12-09: shell, tokens, components, copy).
+(APPROVED 2026-12-09: shell, tokens, components, copy). Step F.5 adds projects and API keys: the
+projects panel of the overview, project creation and settings, and the API keys page with the
+secret shown once.
 
 ## Toolchain
 
@@ -180,10 +182,12 @@ It runs read-only without capabilities, like the beta's service. Step F.3 checke
 
 ## Pages
 
-The routes of step F.4 (FRONTEND_PLAN section 6; wireframes E.1 to E.8 of
-[docs/design/dashboard.md](../docs/design/dashboard.md)). Every dashboard page renders per request
-behind the session; organization IDs come only from validated UUID path segments, and any other
-organization's ID is "Page not found". Controls a role cannot use are not rendered
+The routes of steps F.4 and F.5 (FRONTEND_PLAN section 6; wireframes E.1 to E.12 of
+[docs/design/dashboard.md](../docs/design/dashboard.md); the endpoints panel and dead letters of
+E.10 are F.6). Every dashboard page renders per request behind the session; organization and
+project IDs come only from validated UUID path segments, and any other organization's ID or
+project is "Page not found". Project URLs have no organization segment: the shell takes the
+organization from the project's `organizationId`, read from the console API with the project. Controls a role cannot use are not rendered
 (`src/server/permissions.ts` mirrors AUTH_PLAN section 6.2 for display only); the backend still
 decides, and its 403 reads "You do not have permission".
 
@@ -193,10 +197,14 @@ decides, and its 403 reads "You do not have permission".
 | `/verify-email` | the verification hint, "Sign in again", "Use a different account"; every other dashboard path except `/account` redirects here while the email is unverified (the "Delete account" link follows with `/account` in F.7) | session, unverified |
 | `/onboarding` | create an organization (the creator becomes its owner); `/organizations` sends a user without memberships here | session |
 | `/organizations` | the user's organizations (bounded, at most 100) | session |
-| `/organizations/[organizationId]` | name, the user's role and the sections; the projects panel arrives with F.5, usage with F.8 | every member |
+| `/organizations/[organizationId]` | name, the user's role, the projects with their environment (F.5; "New project" for owners and admins) and the sections; usage arrives with F.8 | every member |
+| `…/projects/new` | create a project: a name (1 to 120 characters) and an environment chosen deliberately (the select preselects none; it never changes) | owner, admin |
 | `…/settings` | rename (deactivation is F.7) | owner, admin |
 | `…/members` | keyset pages of 50 (`limit` always sent, "Next page" carries the cursor unchanged, "First page"; the browser's Back returns), role changes and removal within the rank rule, leaving | every member; changes: owner, admin |
 | `…/invitations` | invite by address and role (the accept link is shown once), open invitations as keyset pages of 50, revoke | owner, admin |
+| `/projects/[projectId]` | the project's name, environment and ID, and the way to its API keys (the endpoints panel and dead letters arrive with F.6) | every member |
+| `/projects/[projectId]/settings` | rename; the environment and the ID | owner, admin |
+| `/projects/[projectId]/api-keys` | keyset pages of 50 (active keys; "Show revoked keys" adds `includeRevoked=true`): name, the public prefix `hr_live_<prefix>_…`, created by ("Operator" for an operator's key), last used (accurate to about a minute) and status; "Create key" shows the new secret once ("Store this key now; it cannot be shown again"); revoking asks first | every member; create and revoke: owner, admin, developer |
 | `/invitations/accept#token=…` | public: the page's script reads the token from the fragment, removes it from the address bar at once, posts it to `/invitations/stash` and signs in; then "Join this organization?" accepts it with a Server Action | public, then session |
 | `/signed-out` | the post-logout page | public |
 
@@ -207,9 +215,14 @@ by the `__Host-hr_invite` cookie and used once. The 1 KiB limit holds at the edg
 body for `proxy.ts` before the handler runs, so Caddy answers 413 to a larger stash body
 (`deploy/caddy/dashboard-site.caddy`); the handler's own bounds are the second layer.
 
-Lowering a role, removing a member, leaving and revoking an invitation ask in a modal dialog first
-(decision D-UI6: Cancel focused, focus trapped and returned); results appear in a status region
-above the list. Timestamps show the exact UTC time from the server and switch to relative text with
+A new API key's secret exists only in its Server Action's result and the form's state: the action
+takes the form data only (no earlier result goes back to the server), the BFF never logs or stores
+it, the response is `Cache-Control: no-store` like every response of the proxy, and Done, leaving
+the page or a reload discards it. The project of every project action comes from the page's path.
+
+Lowering a role, removing a member, leaving, revoking an invitation and revoking an API key ask in
+a modal dialog first (decision D-UI6: Cancel focused, focus trapped and returned); results appear in
+a status region above the list. Timestamps show the exact UTC time from the server and switch to relative text with
 a local-time tooltip in the browser (`src/components/RelativeTime`). Styles are CSS Modules over
 the tokens of `src/styles/tokens.css` (design section C) and the self-hosted Inter font
 (`src/styles/fonts/`, checksums in `SHA256SUMS`); icons are `lucide-react`. There is no inline
@@ -262,7 +275,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (29 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (36 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
@@ -286,6 +299,12 @@ Playwright 1.65.2's Firefox crashed its content process whenever a scan followed
 document; Firefox still runs those steps without the scan. The verify-email test shortens the
 dashboard client's access-token lifespan in Keycloak for its own duration (and restores it), so the
 next render refreshes the token that carries the new `email_verified`.
+`api-keys.spec.ts` (step F.5): a developer's key shown once and accepted by the machine API at
+`https://api.localhost/v1/events` (202, `Idempotent-Replayed: false`), each secret in exactly one
+HTTP response of the browser's network log (the Server Action's, `no-store`) and in no request;
+nothing of it after a reload or a return; a revoked key refused with 401 at once; a viewer without
+create or revoke controls whose crafted creation call gets the backend's 403; the project form
+without an environment and a key name over 80 characters; and axe scans of the F.5 pages.
 
 They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:
 Caddy's internal CA at `https://app.localhost`, `https://auth.localhost`, `https://api.localhost`)
@@ -311,10 +330,11 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when both browser projects ran every test of the phase (the
-count of test declarations in `e2e/*.spec.ts`: 28 and 1 per browser) without a failure, error or
+count of test declarations in `e2e/*.spec.ts`: 35 and 1 per browser) without a failure, error or
 skip. It captures every container log before the backend is recreated (the recreate discards the
 main phase's backend log) and again at the end, scans both captures for the generated secrets,
-passwords and tokens, removes each Playwright container (also after a timeout) and the stack, and
+passwords and tokens and for every API key secret the tests created (they append each to a state
+file, `HOOKRELAY_E2E_SECRETS_FILE`), removes each Playwright container (also after a timeout) and the stack, and
 fails when the stack cannot be removed. Reports: `build/reports/playwright/<phase>/` (HTML report,
 JUnit, screenshots of failures, the axe summaries) and `evidence.txt` (memory, image size, the
 headers of `/organizations`); `--report-dir` is deleted first, so it must lie below `build/` or the temporary
@@ -436,7 +456,7 @@ Node.js 26.13.0 directly with `engine-strict`, so CI stays the authority for the
 
 ## Layout
 
-See FRONTEND_PLAN section 5.2. After step F.4:
+See FRONTEND_PLAN section 5.2. After step F.5:
 
 - `src/proxy.ts` — Origin check, nonce CSP, public-path allowlist, security headers;
 - `src/instrumentation.ts` — configuration check and housekeeping at server start;
@@ -444,8 +464,9 @@ See FRONTEND_PLAN section 5.2. After step F.4:
   `signed-out/page.tsx`, `not-found.tsx`, `error.tsx`, `global-error.tsx`,
   `auth/{login,callback,logout,session-ended}/route.ts`, `invitations/stash/route.ts`,
   `invitations/accept/` (page and Server Action), `(dashboard)/layout.tsx` (session gate and the
-  verify-email redirect), `(dashboard)/{verify-email,onboarding,organizations}/` with the
-  organization layout, pages and Server Actions (`actions.ts` next to each page), `healthz/route.ts`;
+  verify-email redirect), `(dashboard)/{verify-email,onboarding,organizations,projects}/` with the
+  organization and project layouts, pages and Server Actions (`actions.ts` next to each page),
+  `healthz/route.ts`;
 - `src/components/` — one folder per component of design section D, with its CSS Module;
 - `src/styles/` — `tokens.css`, `globals.css`, `fonts.ts` and `fonts/` (Inter, OFL, checksums);
 - `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
@@ -454,16 +475,19 @@ See FRONTEND_PLAN section 5.2. After step F.4:
   route handlers), `security/` (Origin check, `returnTo`, CSP and headers, public paths, the
   sign-in rate limit, forwarded request headers), `backend/` (client, problems, zod schemas,
   generated types), `dal/` (`render.ts` decisions, `session.ts` and `pages.ts` Next.js adapters,
-  `current-user.ts` DTO, `organizations.ts`, `members.ts`, `invitations.ts`), `invitations/stash.ts`,
-  `permissions.ts`, `forms.ts`, `shell.ts`;
+  `current-user.ts` DTO, `organizations.ts`, `members.ts`, `invitations.ts`, `projects.ts`,
+  `apiKeys.ts`, `project-pages.ts`), `invitations/stash.ts`, `permissions.ts`, `forms.ts`,
+  `project-forms.ts` (zod validation of the project and key forms), `shell.ts`;
 - `src/lib/` — `format.ts`, `plain-text.ts`, `html-page.ts` (the route handlers' error pages),
-  `time.ts`, `roles.ts`, `labels.ts`, `invitation-token.ts`, `form-state.ts`;
+  `time.ts`, `roles.ts`, `labels.ts`, `invitation-token.ts`, `form-state.ts`, `environments.ts`,
+  `api-key-form-state.ts`;
 - `test/` — `node:test` unit tests, with `test/support/fake-oidc.ts` (a fake realm with RS256
   tokens, JWKS, PKCE and rotating refresh tokens), `test/support/fake-console.ts` (a fake console
   API) and `test/support/second-bundle.ts` (a second instance of `src/server`);
   `test/standalone/` (checks of the built server); `scripts/audit-gate.mjs`; `audit-exceptions.json`;
 - `Dockerfile`, `.dockerignore`, `public/favicon.ico` — the image (F.3);
 - `e2e/` — `auth.spec.ts`, `security-headers.spec.ts`, `organizations.spec.ts`,
-  `invitations.spec.ts`, `support.ts` (hosts, users, sign-in, invitation and axe steps, the CSP
+  `invitations.spec.ts`, `api-keys.spec.ts`, `support.ts` (hosts, users, sign-in, invitation,
+  project, API key and axe steps, the created secrets for the log scan, the CSP
   violation recorder), `global-setup.ts` (Keycloak test users per browser project);
   `playwright.config.ts` (Chromium and Firefox, `*.localhost` mapped to Caddy).

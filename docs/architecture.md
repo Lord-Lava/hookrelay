@@ -4909,3 +4909,11 @@ content process whenever an axe-core scan followed typing in the same document (
 2026-12-09); their behaviour is still asserted in Firefox, without the scan. Also
 `test/font-checksum.test.ts`, `test/tokens.test.ts` and `test/lint-rules.test.ts` (the
 inline-style rules).
+
+**Evidence (step F.5).** The Playwright suite (35 tests per browser in the main phase and one in the backend-401 phase, Chromium and Firefox) against the real
+Keycloak and backend: a console-created API key shown once and accepted by `POST /v1/events`, its
+secret in exactly one HTTP response of the browser's network log (the Server Action's, `no-store`)
+and in no request, a revoked key refused with 401, a viewer's crafted key creation refused by the
+backend, and axe scans of the F.5 pages. `scripts/verify-dashboard-e2e.py` adds every key secret
+the tests create to its container-log scan. No ADR changes: the step adds no dependency and no BFF
+endpoint.
