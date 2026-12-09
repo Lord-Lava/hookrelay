@@ -24,14 +24,19 @@ export interface RecordedConsoleRequest {
   readonly url: string | undefined;
   readonly authorization: string | undefined;
   readonly cookie: string | undefined;
+  readonly idempotencyKey: string | undefined;
   readonly body: string;
 }
 
 export type FakeConsoleStatus = 200 | 401 | 503;
 
-/** An answer of a fake route: JSON (`application/json`), a problem, or an empty 204. */
+/**
+ * An answer of a fake route: JSON (`application/json`), JSON written as the given text (numbers the
+ * test spells out digit by digit), a problem, or an empty 204.
+ */
 export type FakeAnswer =
-  | { readonly status: 200 | 201; readonly json: unknown }
+  | { readonly status: 200 | 201 | 202; readonly json: unknown }
+  | { readonly status: 200 | 201 | 202; readonly text: string }
   | { readonly status: 204 }
   | {
       readonly status: number;
@@ -78,6 +83,7 @@ export async function startFakeConsole(): Promise<FakeConsole> {
         url: request.url,
         authorization: request.headers.authorization,
         cookie: request.headers.cookie,
+        idempotencyKey: typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'] : undefined,
         body,
       });
       const method = request.method ?? 'GET';
@@ -94,6 +100,11 @@ export async function startFakeConsole(): Promise<FakeConsole> {
       if ('json' in answer) {
         response.writeHead(answer.status, { 'Content-Type': 'application/json' });
         response.end(JSON.stringify(answer.json));
+        return;
+      }
+      if ('text' in answer) {
+        response.writeHead(answer.status, { 'Content-Type': 'application/json' });
+        response.end(answer.text);
         return;
       }
       if (!('problem' in answer)) {
