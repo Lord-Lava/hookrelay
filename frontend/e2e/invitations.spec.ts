@@ -7,6 +7,7 @@ import {
   acceptInvitation,
   createOrganization,
   DASHBOARD,
+  expectNoSeriousAxeViolations,
   invite,
   newPersonContext,
   openAcceptLinkAndSignIn,
@@ -21,7 +22,8 @@ import {
  * Invitations end to end (docs/FRONTEND_PLAN.md F.4 J, H.2 and H.3): the link shown once, the
  * invitee joining after sign-in in a second browser context with a second Keycloak user, the email
  * mismatch, and the accept page's handling of the token: read from the fragment, removed from the
- * address bar at once, posted to the stash and never part of any request URL.
+ * address bar at once, posted to the stash and never part of any request URL. axe scans the signed-in
+ * "Join this organization?" state, the email-mismatch outcome and the used link's state.
  */
 
 /** A token of the right shape that no invitation has (the stash accepts it; acceptance would not). */
@@ -90,6 +92,7 @@ test('givenInviteeWithOtherEmail_whenAccepting_thenEmailMismatchMessage', async 
 
   // When
   await openAcceptLinkAndSignIn(strangerPage, acceptUrl, stranger);
+  await expectNoSeriousAxeViolations(strangerPage, testInfo, 'invitation accept, join');
   await strangerPage.getByRole('button', { name: 'Accept invitation' }).click();
 
   // Then: the specific message as an alert, focus on its title (the Accept button is gone), and no membership
@@ -97,11 +100,13 @@ test('givenInviteeWithOtherEmail_whenAccepting_thenEmailMismatchMessage', async 
   await expect(title).toBeVisible();
   await expect(title).toBeFocused();
   await expect(strangerPage.getByRole('alert').filter({ hasText: `You are signed in as ${stranger.email}.` })).toBeVisible();
+  await expectNoSeriousAxeViolations(strangerPage, testInfo, 'invitation accept, email mismatch');
   await strangerPage.goto(`/organizations/${organizationId}`);
   await expect(strangerPage.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
   // and the stashed token was used once: the page has nothing left to accept
   await strangerPage.goto('/invitations/accept');
   await expect(strangerPage.getByRole('heading', { level: 1, name: 'This invitation link has expired in this browser; open it again' })).toBeVisible();
+  await expectNoSeriousAxeViolations(strangerPage, testInfo, 'invitation accept, expired in this browser');
   await strangerContext.close();
 });
 

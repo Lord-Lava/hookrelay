@@ -17,6 +17,8 @@ import {
   ORGANIZATION_URL,
   pagingSeedFor,
   recordCspViolations,
+  setDashboardAccessTokenLifespan,
+  setEmailVerified,
   signIn,
   signOut,
   uniqueName,
@@ -239,11 +241,12 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await expectNoSeriousAxeViolations(page, testInfo, 'onboarding');
   const organizationId = await createOrganization(page, uniqueName('Accessibility'));
   const base = `/organizations/${organizationId}`;
-  // Playwright 1.65.2's Firefox crashed its content process when a complete axe-core scan and typing
-  // into a form field (Playwright's fill, or setting the value from the page) met in one document:
-  // the settings page and the invitations page after an invitation, on every run on 2026-12-09
-  // (not the pages scanned without typing, and not with a subset of the rules). Those three states
-  // are scanned in Chromium only; their behaviour is still checked in both browsers.
+  // Playwright 1.65.2's Firefox crashed its content process when a complete axe-core scan followed
+  // typing into a form field (Playwright's fill, or setting the value from the page) in the same
+  // document: the settings page with its error summary and the invitations page with the one-time
+  // link, on every run on 2026-12-09 (not a page scanned before any typing, and not with a subset of
+  // the rules). Those two states are scanned in Chromium only; their behaviour is still checked in
+  // both browsers. Every other state, the pristine settings page included, is scanned in both.
   const scanTypedForms = testInfo.project.name !== 'firefox';
 
   // When / Then: every F.4 page, the one-time link, the confirmation dialog and the narrow drawer
@@ -251,9 +254,9 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await page.goto('/organizations');
   await expectNoSeriousAxeViolations(page, testInfo, 'organizations');
   await page.goto(`${base}/settings`);
-  if (scanTypedForms) {
-    await expectNoSeriousAxeViolations(page, testInfo, 'settings');
-  }
+  await expectNoSeriousAxeViolations(page, testInfo, 'settings');
+  // a new document for the typing, so the pristine scan above and the typing never share one
+  await page.reload();
   await page.getByLabel('Organization name').fill('');
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect(page.locator('main [tabindex="-1"]', { hasText: 'There is a problem' })).toBeFocused();
@@ -328,6 +331,43 @@ test('givenOrganizationPages_whenScannedWithAxe_thenNoSeriousOrCriticalViolation
   await signOut(page);
   await expectNoSeriousAxeViolations(page, testInfo, 'signed out');
   expect(violations).toEqual([]);
+});
+
+// ==================== EMAIL VERIFICATION ====================
+
+test('givenEmailNoLongerVerified_whenOpeningDashboard_thenVerifyEmailShownWithoutAxeViolations', async ({ page }, testInfo) => {
+  // Given: a signed-in user whose address Keycloak then marks unverified. A user created unverified
+  // would meet Keycloak's own verify-email step at sign-in (the realm sets verifyEmail), so the flag
+  // changes after sign-in; a short access-token lifespan makes the next render refresh the token,
+  // which carries the new email_verified to the backend.
+  const user = userFor(testInfo, 'unverified');
+  const violations = await recordCspViolations(page);
+  const restoreLifespan = await setDashboardAccessTokenLifespan(20);
+  try {
+    await signIn(page, user);
+    await setEmailVerified(user, false);
+
+    // When: a dashboard route is opened (each try is a new render with a refreshed token)
+    await expect
+      .poll(
+        async () => {
+          await page.goto('/organizations');
+          return new URL(page.url()).pathname;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe('/verify-email');
+
+    // Then: the verify-email page, without the axe violations of serious or critical impact
+    await expect(page.getByRole('heading', { level: 1, name: 'Verify your email address' })).toBeVisible();
+    await expect(page.getByText(`We sent a verification link to ${user.email}. Open it, then sign in again to continue.`)).toBeVisible();
+    await expectNoSeriousAxeViolations(page, testInfo, 'verify email');
+    await page.goto('/onboarding');
+    await expect(page).toHaveURL(`${DASHBOARD}/verify-email`);
+    expect(violations).toEqual([]);
+  } finally {
+    await restoreLifespan();
+  }
 });
 
 // ==================== NULL-ORIGIN SERVER ACTIONS ====================

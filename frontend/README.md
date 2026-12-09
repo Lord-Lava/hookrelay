@@ -260,11 +260,21 @@ carries the session cookie) and from a cross-site one (`https://evil.localhost`)
 the CSP blocking an injected script, the response headers, the API host's 404 for the console path, the loop breaker
 with a backend that answers 401, and Caddy's access log without the callback's code and state.
 `organizations.spec.ts` and `invitations.spec.ts` (step F.4): onboarding, a viewer without role
-controls, an admin's crafted "owner" refused by the backend, sixty members paged in order, axe on
-every page (no serious or critical violation), an invitation accepted in a second browser with a
-second user (the token in no request URL), the email mismatch, the fragment removed from the
-address bar, the accept page's script under the CSP, and Server Action posts with `Origin: null`
-from a sandboxed frame and with the signed-in session cookie, both refused with 403.
+controls, an admin's crafted "owner" refused by the backend, sixty members paged in order, the
+timestamp tooltip, `/verify-email` for an address Keycloak no longer marks verified, axe scans (no
+serious or critical violation), an invitation accepted in a second browser with a second user (the
+token in no request URL), the email mismatch, the fragment removed from the address bar, the accept
+page's script under the CSP, and Server Action posts with `Origin: null` from a sandboxed frame and
+with the signed-in session cookie, both refused with 403. axe scans, in both browsers, onboarding,
+the overview, the organizations list, the pristine settings page, the members page and an invalid
+members page link, the empty invitations page, the revoke dialog, not found, the drawer at 375 px,
+the accept page (incomplete link; signed in at "Join this organization?"; after an email mismatch;
+after the link was used), `/verify-email` and the signed-out page. The settings page with its
+error summary and the invitations page with the one-time link are scanned in Chromium only:
+Playwright 1.65.2's Firefox crashed its content process whenever a scan followed typing in the same
+document; Firefox still runs those steps without the scan. The verify-email test shortens the
+dashboard client's access-token lifespan in Keycloak for its own duration (and restores it), so the
+next render refreshes the token that carries the new `email_verified`.
 
 They run against the beta topology (`deploy/compose.prod.yml` with `deploy/compose.smoke.yml`:
 Caddy's internal CA at `https://app.localhost`, `https://auth.localhost`, `https://api.localhost`)

@@ -4890,6 +4890,16 @@ its checksum is committed with the release tag and tested on every run, because 
 image SBOM records it. Open for the maintainer's licence review: the icons' ISC/MIT notice is not
 carried by the minified bundles and the font's licence text is not copied into the image.
 
-**Evidence (step F.4).** The Playwright suite (25 tests, Chromium and Firefox) against the real
-Keycloak and backend, with axe scans of every F.4 page; `test/font-checksum.test.ts`,
-`test/tokens.test.ts` and `test/lint-rules.test.ts` (the inline-style rules).
+**Evidence (step F.4).** The Playwright suite (26 tests per browser in the main phase and one in
+the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend, with axe scans
+(no serious or critical violation) of these states in both browsers: onboarding, the overview, the
+organizations list, the settings page before any typing, the members page and an invalid members
+page link, the empty invitations page, the revoke dialog, not found, the navigation drawer at
+375 px, the invitation accept page with an incomplete link, signed in at "Join this
+organization?", after an email mismatch and after the link was used, the verify-email page, and
+signed out. Two states are scanned in Chromium only: the settings page with its error summary and
+the invitations page with the one-time link. In both, Playwright 1.65.2's Firefox crashed its
+content process whenever an axe-core scan followed typing in the same document (every run on
+2026-12-09); their behaviour is still asserted in Firefox, without the scan. Also
+`test/font-checksum.test.ts`, `test/tokens.test.ts` and `test/lint-rules.test.ts` (the
+inline-style rules).

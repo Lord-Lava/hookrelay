@@ -54,6 +54,7 @@ export const USER_LABELS = [
   'auditor',
   'originOwner',
   'clockOwner',
+  'unverified',
 ] as const;
 
 export type UserLabel = (typeof USER_LABELS)[number];
@@ -67,22 +68,114 @@ export interface TestUser {
 
 export type TestUsers = Readonly<Record<string, Readonly<Record<UserLabel, TestUser>>>>;
 
-function environmentFile(name: string): string {
-  const path = process.env[name];
-  if (path === undefined || path === '') {
+/** A setting that scripts/verify-dashboard-e2e.py passes to the Playwright run; never printed. */
+export function requiredEnvironment(name: string): string {
+  const value = process.env[name];
+  if (value === undefined || value === '') {
     throw new Error(`${name} is not set (scripts/verify-dashboard-e2e.py sets it)`);
   }
-  return path;
+  return value;
 }
 
 /** The file that global-setup.ts writes, outside the repository (HOOKRELAY_E2E_USERS_FILE). */
 export function usersFile(): string {
-  return environmentFile('HOOKRELAY_E2E_USERS_FILE');
+  return requiredEnvironment('HOOKRELAY_E2E_USERS_FILE');
 }
 
 /** The harness's paging seed (HOOKRELAY_E2E_PAGING_FILE): address, token and member names per project. */
 export function pagingFile(): string {
-  return environmentFile('HOOKRELAY_E2E_PAGING_FILE');
+  return requiredEnvironment('HOOKRELAY_E2E_PAGING_FILE');
+}
+
+/**
+ * An access token of the temporary master-realm administrator that verify-dashboard-e2e.py
+ * creates (its password is read from a file, never from the environment or an argument), for the
+ * Keycloak Admin REST API on the internal edge network (HOOKRELAY_E2E_KEYCLOAK_URL).
+ */
+export async function adminToken(keycloak: string): Promise<string> {
+  const password = readFileSync(requiredEnvironment('HOOKRELAY_E2E_ADMIN_PASSWORD_FILE'), 'utf8').trim();
+  const response = await fetch(`${keycloak}/realms/master/protocol/openid-connect/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      client_id: 'admin-cli',
+      username: requiredEnvironment('HOOKRELAY_E2E_ADMIN_USER'),
+      password,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const body: unknown = await response.json();
+  const token = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['access_token'] : undefined;
+  if (response.status !== 200 || typeof token !== 'string') {
+    throw new Error(`the master-realm administrator could not sign in (HTTP ${response.status})`);
+  }
+  return token;
+}
+
+/** A call of the hookrelay realm's Admin REST API; fails the test on any status other than `expected`. */
+async function adminCall(path: string, init: RequestInit, expected: number): Promise<unknown> {
+  const keycloak = requiredEnvironment('HOOKRELAY_E2E_KEYCLOAK_URL');
+  const token = await adminToken(keycloak);
+  const response = await fetch(`${keycloak}/admin/realms/hookrelay${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status !== expected) {
+    throw new Error(`Keycloak Admin REST API ${init.method ?? 'GET'} ${path.split('?')[0]} answered HTTP ${response.status}`);
+  }
+  return expected === 200 ? ((await response.json()) as unknown) : undefined;
+}
+
+function idOf(list: unknown, what: string): string {
+  const first: unknown = Array.isArray(list) ? list[0] : undefined;
+  const id = typeof first === 'object' && first !== null ? (first as Record<string, unknown>)['id'] : undefined;
+  if (typeof id !== 'string') {
+    throw new Error(`Keycloak has no ${what}`);
+  }
+  return id;
+}
+
+/** Sets a test user's `emailVerified` in Keycloak; the next token issued for the user carries it. */
+export async function setEmailVerified(user: TestUser, verified: boolean): Promise<void> {
+  const users = await adminCall(`/users?exact=true&email=${encodeURIComponent(user.email)}`, { method: 'GET' }, 200);
+  const id = idOf(users, 'user with the test address');
+  // The whole representation goes back: the realm's user profile validates every attribute of an update.
+  const representation = (await adminCall(`/users/${id}`, { method: 'GET' }, 200)) as Record<string, unknown>;
+  await adminCall(`/users/${id}`, { method: 'PUT', body: JSON.stringify({ ...representation, emailVerified: verified }) }, 204);
+}
+
+const DASHBOARD_CLIENT = 'hookrelay-dashboard';
+const ACCESS_TOKEN_LIFESPAN = 'access.token.lifespan';
+
+/**
+ * Sets the dashboard client's access-token lifespan (seconds) and returns the function that puts
+ * the previous value back. Below the dashboard's 30-second refresh window, every render refreshes
+ * the session's access token, so a change of the user in Keycloak reaches the backend at once
+ * instead of after the realm's 5 minutes. Tests run one at a time (playwright.config.ts), so no
+ * other test sees the change while it lasts.
+ */
+export async function setDashboardAccessTokenLifespan(seconds: number): Promise<() => Promise<void>> {
+  const clients = await adminCall(`/clients?clientId=${DASHBOARD_CLIENT}`, { method: 'GET' }, 200);
+  const id = idOf(clients, `client ${DASHBOARD_CLIENT}`);
+  const client = (await adminCall(`/clients/${id}`, { method: 'GET' }, 200)) as { attributes?: Record<string, string> };
+  const attributes = client.attributes ?? {};
+  const previous = attributes[ACCESS_TOKEN_LIFESPAN];
+  const put = (value: string | undefined): Promise<unknown> => {
+    const next = { ...attributes };
+    if (value === undefined) {
+      delete next[ACCESS_TOKEN_LIFESPAN];
+    } else {
+      next[ACCESS_TOKEN_LIFESPAN] = value;
+    }
+    return adminCall(`/clients/${id}`, { method: 'PUT', body: JSON.stringify({ ...client, attributes: next }) }, 204);
+  };
+  await put(String(seconds));
+  return async () => {
+    // An empty lifespan is Keycloak's "not set": the realm's default applies again.
+    await put(previous ?? '');
+  };
 }
 
 function isUser(value: unknown): value is TestUser {
