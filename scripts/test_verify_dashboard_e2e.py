@@ -315,12 +315,14 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 24, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 28, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)
-        self.assertIn(f'({total} tests, Chromium and Firefox)',
-                      (REPOSITORY / 'docs' / 'architecture.md').read_text(encoding='utf-8'))
+        architecture = ' '.join((REPOSITORY / 'docs' / 'architecture.md').read_text(encoding='utf-8').split())
+        backend_401 = {1: 'one'}.get(counts['backend-401'], str(counts['backend-401']))
+        self.assertIn(f"({counts['main']} tests per browser in the main phase and {backend_401} in the backend-401 "
+                      f'phase, Chromium and Firefox)', architecture)
 
     def test_givenMainPhaseLogs_whenBackendRecreated_thenEveryServiceLogCapturedBeforeTheRecreate(self):
         # Given: the recreate discards the main phase's backend log
