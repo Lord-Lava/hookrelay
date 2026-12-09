@@ -1,0 +1,9 @@
+/* The attempts of docs/design/dashboard.md E.17. */
+.table {
+  min-width: 52rem;
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

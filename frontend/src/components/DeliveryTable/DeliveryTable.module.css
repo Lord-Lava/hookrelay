@@ -1,0 +1,25 @@
+/* The deliveries tables of docs/design/dashboard.md E.10, E.16 and E.18. */
+.list {
+  min-width: 48rem;
+}
+
+.event,
+.dead-letters {
+  min-width: 36rem;
+}
+
+.id {
+  font-family: var(--hr-font-mono);
+  font-weight: var(--hr-font-weight-regular);
+  white-space: nowrap;
+}
+
+.url {
+  max-width: 20rem;
+  font-family: var(--hr-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
+}
