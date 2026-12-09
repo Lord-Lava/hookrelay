@@ -483,7 +483,15 @@ test('givenLongUnbrokenNames_whenProjectAndKeyPagesOpenedAt320_thenNoPageLevelHo
   const projectId = await createProject(page, organizationId, projectName, 'Production');
   await page.setViewportSize({ width: 320, height: 640 });
 
-  // When / Then: the one-time panel with the key's name, and the message after Done
+  // When / Then: the project's overview and settings (the name in the breadcrumb and the heading)
+  await page.goto(`/projects/${projectId}`);
+  await expect(page.getByRole('heading', { level: 1, name: projectName })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).locator('[aria-current="page"]')).toHaveText(projectName);
+  await expectNoPageScroll(page, 'project overview at 320 px');
+  await page.goto(`/projects/${projectId}/settings`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Project settings' })).toBeVisible();
+  await expectNoPageScroll(page, 'project settings at 320 px');
+  // and the one-time panel with the key's name, and the message after Done
   await openApiKeys(page, projectId);
   await expectNoPageScroll(page, 'API keys at 320 px');
   await createApiKey(page, keyName);
