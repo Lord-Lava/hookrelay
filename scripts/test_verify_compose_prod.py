@@ -1735,6 +1735,102 @@ class KeycloakPolicyTest(unittest.TestCase):
         self.assertEqual([redacted], clean_entries)
         self.assertEqual([], clean)
 
+    def test_givenPriorDiscoveryAndIncompleteProbes_whenMatched_thenEveryProbePathAndMarkerRequired(self):
+        # Given the earlier live-api-without-keycloak discovery error, a stale probe marker, a duplicate
+        # hit on one probe path, an access-log entry, and only 4 of the 5 current probe paths
+        marker = 'probe-current-run'
+        paths = list(verify.ERROR_LOG_PROBES)
+        discovery = (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                     f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{verify.DISCOVERY}"}},"status":502}}')
+        stale = (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                 f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{paths[4]}?code=REDACTED&probe=old-run"}},'
+                 f'"status":502}}')
+        wrong_host = (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                      f'"request":{{"host":"{verify.API_HOST}:4443","uri":"{paths[4]}?code=REDACTED&probe={marker}"}},'
+                      f'"status":502}}')
+        access = (f'caddy-1  | {{"level":"info","logger":"http.log.access.log1","msg":"handled request",'
+                  f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{paths[4]}?code=REDACTED&probe={marker}"}}}}')
+        first_four = [
+            f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+            f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{path}?state=REDACTED&probe={marker}"}},"status":502}}'
+            for path in (*paths[:4], paths[0])
+        ]
+        fifth = (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                 f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{paths[4]}?code=REDACTED&probe={marker}"}},'
+                 f'"status":502}}')
+
+        # When only 4 probe paths have been logged alongside unrelated/stale error entries (5+ host errors total)
+        partial_entries, partial_leaked = verify.error_log_entries(
+            '\n'.join([discovery, stale, wrong_host, access, *first_four]), {})
+        complete_entries, complete_leaked = verify.error_log_entries(
+            '\n'.join([discovery, stale, wrong_host, access, *first_four, fifth]), {})
+
+        # Then
+        self.assertEqual([], partial_leaked)
+        self.assertEqual(sorted(paths[:4]), verify.error_log_probe_matches(partial_entries, marker))
+        self.assertLess(len(verify.error_log_probe_matches(partial_entries, marker)), len(verify.ERROR_LOG_PROBES))
+        self.assertEqual([], complete_leaked)
+        self.assertEqual(sorted(paths), verify.error_log_probe_matches(complete_entries, marker))
+
+    def test_givenErrorLogChecks_whenPriorDiscoveryMasksMissingProbe_thenPollsAndRequiresAllFiveProbes(self):
+        class FakeHelpers:
+            def __init__(self, max_polls=3):
+                self.max_polls = max_polls
+                self.polls = 0
+
+            def call_timeout(self, remaining):
+                return min(10.0, max(1.0, remaining))
+
+            def poll_until(self, probe, timeout, interval=0.5):
+                for step in range(self.max_polls):
+                    self.polls += 1
+                    result = probe(max(0.0, timeout - step * interval))
+                    if result:
+                        return result
+                return False
+
+        class FakeReport:
+            def __init__(self):
+                self.recorded = []
+
+            def check(self, name, condition, detail):
+                self.recorded.append((name, condition, detail))
+
+        def make_entry(uri):
+            return (f'caddy-1  | {{"level":"error","logger":"http.log.error.log1","msg":"dial tcp",'
+                    f'"request":{{"host":"{verify.AUTH_HOST}:4443","uri":"{uri}"}},"status":502}}')
+
+        class FakeLive:
+            def __init__(self, complete_on_poll):
+                self.sent = []
+                self.complete_on_poll = complete_on_poll
+                self.log_calls = 0
+
+            def https(self, method, path, host=None, headers=None):
+                self.sent.append((method, path, host, headers))
+                return 502, {}, b''
+
+            def compose(self, *args, timeout=None):
+                self.log_calls += 1
+                limit = len(self.sent) if self.complete_on_poll and self.log_calls >= self.complete_on_poll else 4
+                # Redact synthetic secrets just as Caddy's global log filter does, keeping probe=<marker>.
+                redacted_uris = [re.sub(r'=synthetic-[^&]+', '=REDACTED', uri) for _, uri, _, _ in self.sent[:limit]]
+                entries = [make_entry(verify.DISCOVERY)] + [make_entry(uri) for uri in redacted_uris]
+                return type('ComposeResult', (), {'stdout': '\n'.join(entries)})()
+
+        # Given all 5 probes reach Caddy only on the second log poll (with discovery error always present)
+        helpers_delayed = FakeHelpers(max_polls=3)
+        report_delayed = FakeReport()
+        verify.error_log_checks(FakeLive(complete_on_poll=2), helpers_delayed, report_delayed)
+        self.assertEqual([('live-error-log-redaction', True)], [(n, c) for n, c, _ in report_delayed.recorded])
+        self.assertEqual(2, helpers_delayed.polls)
+
+        # When only 4 of the 5 probes ever reach the error log despite the discovery error making 5 host entries
+        report_missing = FakeReport()
+        verify.error_log_checks(FakeLive(complete_on_poll=None), FakeHelpers(max_polls=2), report_missing)
+        self.assertEqual([('live-error-log-redaction', False)], [(n, c) for n, c, _ in report_missing.recorded])
+        self.assertIn('matched 4/5', report_missing.recorded[0][2])
+
     # ==================== HOST POLICY ====================
 
     def test_givenNftFromEdgeAllowsKeycloakPort9000_whenChecked_thenViolation(self):

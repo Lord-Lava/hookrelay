@@ -2217,25 +2217,71 @@ ERROR_LOG_PROBES = {
 }
 
 
-def error_log_checks(live, report):
+def error_log_probe_matches(entries, marker, paths=ERROR_LOG_PROBES, host=AUTH_HOST):
+    """Sorted probe paths logged as Caddy error entries for host with this run's probe marker."""
+    matched = set()
+    for entry in entries:
+        start = entry.find('{')
+        if start < 0:
+            continue
+        try:
+            record = json.loads(entry[start:])
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        request = record.get('request')
+        if not isinstance(request, dict):
+            continue
+        if str(request.get('host') or '').split(':', 1)[0] != host:
+            continue
+        path, _, query = str(request.get('uri') or '').partition('?')
+        if path in paths and urllib.parse.parse_qs(query).get('probe') == [marker]:
+            matched.add(path)
+    return sorted(matched)
+
+
+def error_log_checks(live, helpers, report):
     """PR #53 review, DEPLOY 1: while an upstream is down, Caddy's default logger (never a site's access
     log) writes an error entry with the request's URI and headers. Keycloak is already stopped
     (live-api-without-keycloak). Only the error entries are searched: on this branch the sign-in site's
     access log keeps the Referer and the state, nonce, client_data, session_state and iss values."""
     synthetic = {key: f'synthetic-{key}-' + secrets.token_hex(16) for key in ERROR_LOG_QUERY_KEYS}
     referer = 'synthetic-referer-' + secrets.token_hex(16)
-    statuses = {path: live.https('GET', path + '?' + urllib.parse.urlencode({key: synthetic[key] for key in keys}),
-                                 host=AUTH_HOST, headers={'Referer': f'https://{AUTH_HOST}/?code={referer}'})[0]
-                for path, keys in ERROR_LOG_PROBES.items()}
-    entries, leaked = error_log_entries(live.compose('logs', '--no-color', 'caddy').stdout,
-                                        dict(synthetic, Referer=referer))
-    sign_in = sum(f'"host":"{AUTH_HOST}' in entry for entry in entries)
+    # Non-sensitive per-run marker (outside ERROR_LOG_QUERY_KEYS so Caddy keeps it in request.uri);
+    # distinguishes each of these probe entries from live-api-without-keycloak's discovery error.
+    marker = 'probe-' + secrets.token_hex(12)
+    statuses = {
+        path: live.https(
+            'GET',
+            path + '?' + urllib.parse.urlencode(dict({key: synthetic[key] for key in keys}, probe=marker)),
+            host=AUTH_HOST,
+            headers={'Referer': f'https://{AUTH_HOST}/?code={referer}'},
+        )[0]
+        for path, keys in ERROR_LOG_PROBES.items()
+    }
+    values = dict(synthetic, Referer=referer)
+    observed = {}
+
+    def all_probes_logged(remaining):
+        try:
+            caddy_log = live.compose('logs', '--no-color', 'caddy', timeout=helpers.call_timeout(remaining)).stdout
+        except subprocess.TimeoutExpired:
+            return False
+        entries, leaked = error_log_entries(caddy_log, values)
+        matched = error_log_probe_matches(entries, marker)
+        observed.update(matched=matched, leaked=leaked)
+        return len(matched) == len(statuses)
+
+    logged = bool(helpers.poll_until(all_probes_logged, 15, interval=0.5))
+    matched = observed.get('matched', [])
+    leaked = observed.get('leaked', [])
     report.check('live-error-log-redaction',
-                 all(status in (502, 503, 504) for status in statuses.values()) and sign_in >= len(statuses)
-                 and not leaked,
+                 all(status in (502, 503, 504) for status in statuses.values()) and logged and not leaked,
                  f'with Keycloak stopped: {len(statuses)} sign-in requests with synthetic '
                  f'{", ".join(ERROR_LOG_QUERY_KEYS)} and a Referer answered {sorted(set(statuses.values()))}; Caddy '
-                 f'error entries of {AUTH_HOST}: {sign_in}; values in them: {leaked or "none"}')
+                 f'error entries matched {len(matched)}/{len(statuses)} probe paths of {AUTH_HOST}; '
+                 f'values in them: {leaked or "none"}')
 
 
 def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local'):
@@ -2453,7 +2499,7 @@ VALUES ('{uuid.uuid4()}', '{SMOKE_PROJECT_ID}', 'Smoke', 'prodsmke', '{key_hash}
                          f'{sorted(p["name"] for p in policies)}')
 
             keycloak_checks(live, helpers, report, env_file, values, api_key, admin_password, bearer, cookie)
-            error_log_checks(live, report)
+            error_log_checks(live, helpers, report)
 
             # Force a proxy error with X-Api-Key sent so Caddy's default/error logger is also verified.
             live.compose('stop', 'backend')
